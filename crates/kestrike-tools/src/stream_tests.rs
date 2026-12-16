@@ -114,21 +114,6 @@ fn soft_limit(which: Limit, soft: libc::rlim_t) -> libc::rlim_t {
     }
 }
 
-/// `file_size_raised` raises the soft file size limit to the hard limit and returns the hard limit.
-fn file_size_raised() -> libc::rlim_t {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `limit` is one initialized `rlimit` that outlives both calls.
-    unsafe {
-        assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
-        limit.rlim_cur = limit.rlim_max;
-        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
-    }
-    limit.rlim_max
-}
-
 /// `no_free_slot` lowers the soft limit of open descriptors to the process's lowest free slot, so each
 /// slot under the limit is taken and the descriptors opened ahead of the call stay open. It returns the
 /// soft limit it replaced and the error number of one duplication of descriptor 0 behind the change.
@@ -650,7 +635,7 @@ const FULL: usize = 512;
 
 /// The soft and the hard file size limit, in bytes, that a case gives the role in place of the
 /// limits this process holds.
-type Limits = (libc::rlim_t, libc::rlim_t);
+type Limits = (u64, u64);
 
 /// `uncaught_role` starts the role for `tool` and `arm` and returns its output and its scratch
 /// directory. `Some(limits)` sets the role's file size limits in the forked child ahead of the
@@ -667,37 +652,40 @@ fn uncaught_role(tool: &str, arm: &str, limits: Option<Limits>) -> (std::process
         .env(ROLE, &scratch.0)
         .env(ARM, format!("{tool} {arm}"));
     if let Some((soft, hard)) = limits {
-        let limit = libc::rlimit {
+        command.env("LLVM_PROFILE_FILE", "/dev/null");
+        let limit = libc::rlimit64 {
             rlim_cur: soft,
             rlim_max: hard,
         };
-        // SAFETY: the closure runs in the child between fork and exec. It calls `setrlimit`, a
-        // system call that takes no lock and allocates nothing, on the `rlimit` it captured, and
-        // reads `errno`.
+        // SAFETY: the closure runs in the child between fork and exec. Its captured `limit` stays
+        // valid throughout the `setrlimit64` call. If the call fails, the closure reads `errno`
+        // immediately.
         unsafe {
-            command.pre_exec(move || match libc::setrlimit(libc::RLIMIT_FSIZE, &limit) {
-                0 => Ok(()),
-                _ => Err(io::Error::last_os_error()),
-            });
+            command.pre_exec(
+                move || match libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) {
+                    0 => Ok(()),
+                    _ => Err(io::Error::last_os_error()),
+                },
+            );
         }
     }
     let output = crate::restart::bounded(command, Duration::from_secs(120));
     (output, scratch)
 }
 
-/// `uncaught_by` starts the role for `tool` and `arm` under `limits`, as [`uncaught_role`] reads
-/// them, and returns the role's exit status, the bytes it added to its standard error file, and the
-/// result it noted.
-///
-/// # Panics
-///
-/// `uncaught_by` panics with the role's output where the role left no standard error file.
-fn uncaught_by(
+/// `uncaught_by` starts the role for `tool` and `arm` and returns the role's exit status, the bytes it
+/// added to its standard error file, and the result it noted.
+fn uncaught_by(tool: &str, arm: &str) -> (std::process::ExitStatus, String, Option<String>) {
+    let (output, scratch) = uncaught_role(tool, arm, None);
+    left_by(tool, arm, &output, &scratch)
+}
+
+fn left_by(
     tool: &str,
     arm: &str,
-    limits: Option<Limits>,
+    output: &std::process::Output,
+    scratch: &Scratch,
 ) -> (std::process::ExitStatus, String, Option<String>) {
-    let (output, scratch) = uncaught_role(tool, arm, limits);
     let bytes = fs::read(scratch.0.join("errors")).unwrap_or_else(|error| {
         panic!(
             "{tool} {arm}: the role's standard error file reads: {error}: {}{}",
@@ -726,58 +714,65 @@ fn a_tool_without_its_file_size_handler_writes_its_diagnostic_with_the_signal_bl
     use std::os::unix::process::ExitStatusExt;
 
     for (tool, _, line) in ENTRIES {
-        let (status, added, result) = uncaught_by(tool, "blocked", None);
+        let (status, added, result) = uncaught_by(tool, "blocked");
         assert!(status.success(), "{tool}: {status}");
         assert_eq!(
             (added.as_str(), result.as_deref()),
             ("", Some("120 true false")),
             "{tool}"
         );
-        let (status, added, result) = uncaught_by(tool, "unlowered", None);
+        let (status, added, result) = uncaught_by(tool, "unlowered");
         assert!(status.success(), "{tool}: {status}");
         assert_eq!(
             (added.as_str(), result.as_deref()),
             (line, Some("2 false false")),
             "{tool}"
         );
-        let (status, added, result) = uncaught_by(tool, "default", None);
+        let (status, added, result) = uncaught_by(tool, "default");
         assert_eq!(status.signal(), Some(libc::SIGXFSZ), "{tool}: {status}");
         assert_eq!((added.as_str(), result), ("", None), "{tool}");
     }
 }
 
-/// The finite hard file size limit, in bytes, of the roles that
-/// [`a_role_below_a_finite_hard_file_size_limit_raises_its_soft_limit_to_it_or_refuses`] starts.
-const ROOM: libc::rlim_t = 1 << 20;
-
-/// An unprivileged process may raise its soft file size limit up to its hard limit.
 #[test]
 fn a_role_below_a_finite_hard_file_size_limit_raises_its_soft_limit_to_it_or_refuses() {
-    let full = libc::rlim_t::try_from(FULL).expect("the size is a limit");
+    const ROOM: u64 = 1 << 20;
+    let own = rustix::process::getrlimit(rustix::process::Resource::Fsize).maximum;
+    let room = own.map_or(ROOM, |own| own.min(ROOM));
+    let full = u64::try_from(FULL).expect("the size is a limit");
     for (tool, _, line) in ENTRIES {
-        let (status, added, result) = uncaught_by(tool, "unlowered", Some((0, ROOM)));
-        assert!(status.success(), "{tool}: {status}");
-        assert_eq!(
-            (added.as_str(), result.as_deref()),
-            (line, Some("2 false false")),
-            "{tool}"
+        let needed = u64::try_from(FULL + line.len()).expect("the size is a limit");
+        for (soft, hard) in [(0, room), (full, needed)] {
+            let (output, scratch) = uncaught_role(tool, "unlowered", Some((soft, hard)));
+            let (status, added, result) = left_by(tool, "unlowered", &output, &scratch);
+            assert!(status.success(), "{tool} {soft} {hard}: {status}");
+            assert_eq!(
+                (added.as_str(), result.as_deref()),
+                (line, Some("2 false false")),
+                "{tool} {soft} {hard}"
+            );
+            assert_eq!(
+                read(&scratch.0.join("limits")),
+                format!("{hard} {hard}"),
+                "{tool} {soft} {hard}"
+            );
+        }
+        let short = needed - 1;
+        let (output, scratch) = uncaught_role(tool, "unlowered", Some((0, short)));
+        let shown = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         );
-        let (output, scratch) = uncaught_role(tool, "unlowered", Some((0, full)));
-        let shown = String::from_utf8_lossy(&output.stdout);
         assert_eq!(output.status.code(), Some(101), "{tool}: {shown}");
-        let owed = format!(
-            "the hard file size limit of {FULL} bytes is below the {} bytes",
-            FULL + line.len()
-        );
+        let owed = format!("the hard file size limit of {short} bytes is below the {needed} bytes");
         assert!(shown.contains(&owed), "{tool}: {shown}");
         let left = fs::read_dir(&scratch.0).expect("the scratch directory lists");
         assert_eq!(left.count(), 0, "{tool}");
     }
 }
 
-/// The role first raises its soft file size limit to the hard limit.
-/// Each arm starts with the soft file size limit at the hard limit, regardless of the role's
-/// initial soft limit.
+/// Each arm starts with the soft file size limit at the hard limit.
 ///
 /// The role sets SIGXFSZ to its default action, unblocks it and sets its core file limit to 0. It
 /// puts a file of [`FULL`] bytes, opened for appending, on descriptor 2. Under the arms `blocked` and
@@ -798,12 +793,24 @@ fn role_of_an_uncaught_file_size_signal() {
         .iter()
         .find(|(name, _, _)| *name == tool)
         .expect("the tool is listed");
-    let needed = libc::rlim_t::try_from(FULL + line.len()).expect("the size is a limit");
-    let hard = file_size_raised();
-    assert!(
-        hard >= needed,
-        "the hard file size limit of {hard} bytes is below the {needed} bytes of the role's \
-         standard error file with the tool's diagnostic"
+    let needed = u64::try_from(FULL + line.len()).expect("the size is a limit");
+    let hard = rustix::process::getrlimit(rustix::process::Resource::Fsize).maximum;
+    let top = hard.map_or(libc::RLIM_INFINITY, |hard| {
+        libc::rlim_t::try_from(hard).expect("the hard limit is a limit")
+    });
+    soft_limit(Limit::FileSize, top);
+    if let Some(hard) = hard.filter(|hard| *hard < needed) {
+        panic!(
+            "the hard file size limit of {hard} bytes is below the {needed} bytes of the role's \
+             standard error file with the tool's diagnostic"
+        );
+    }
+    let raised = rustix::process::getrlimit(rustix::process::Resource::Fsize);
+    let shown =
+        |limit: Option<u64>| limit.map_or_else(|| "unlimited".to_owned(), |l| l.to_string());
+    noted(
+        &scratch.join("limits"),
+        &format!("{} {}", shown(raised.current), shown(raised.maximum)),
     );
     // SAFETY: all-zero bytes are a valid `sigset_t`. `sigemptyset` initializes the set before
     // `sigaddset` and `pthread_sigmask` read it, and a null old set makes `pthread_sigmask` write
