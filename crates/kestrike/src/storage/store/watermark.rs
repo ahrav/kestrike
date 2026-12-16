@@ -533,7 +533,8 @@ fn read_slot(index: usize, bytes: &[u8; SLOT]) -> Result<Option<(Entry, Mark)>, 
 /// bytes and the marks still fill a prefix of the slots. A raise replaces the file whole when it brings two or more
 /// new marks, when a new mark finds no free slot, and when the log holds no open file: before its first record or
 /// reload and after a failed record, reload or raise. A whole replacement changes which file the path names, so
-/// every other name of the replaced file keeps its bytes.
+/// every other name of the replaced file keeps its bytes. An in-place raise of a file with more than one hard link
+/// returns `InvalidData`.
 pub struct FileLog {
     path: PathBuf,
     table: Option<Table>,
