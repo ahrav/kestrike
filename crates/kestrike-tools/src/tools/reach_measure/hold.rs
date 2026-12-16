@@ -64,6 +64,11 @@ const SCAN: Duration = Duration::from_millis(100);
 /// `TICK` sets the interval between line feeds on `STATUS`.
 const TICK: Duration = Duration::from_millis(100);
 
+/// `WAKE` caps each `ppoll` timeout during child termination. The kernel resumes a `ppoll` that a
+/// job-control stop interrupted with the time that was left at the stop, so the tool reads the
+/// monotonic clock again within `WAKE` of its resume.
+const WAKE: Duration = Duration::from_secs(1);
+
 const ZERO: libc::c_long = 0;
 
 /// `ADOPTED` limits descriptor adoption to one attempt per process.
@@ -375,6 +380,8 @@ fn launched(
 /// sent before `settled` began. A single deadline, [`REAP`] behind the first SIGKILL, bounds the
 /// waits for the child's end, its group's scans and its reap. With `group == false`, a child that
 /// reads as running here gets `UNREAD` when the SIGKILL that `settled` sends ends it.
+/// With `group == false`, `settled` also returns `UNREAD` when a SIGKILL the tool sent before
+/// `settled` began ends the child, because processes the child started may still run.
 fn settled(mut child: Child, group: bool, killed: Option<Instant>, cut: u8, name: &str) -> u8 {
     let pid = child.id();
     let read = killed.is_none().then(|| state(pid));
@@ -412,9 +419,14 @@ fn settled(mut child: Child, group: bool, killed: Option<Instant>, cut: u8, name
     if cut == UNREAD {
         return UNREAD;
     }
-    if ours && forced && !group {
+    if ours && !group {
+        let place = if forced {
+            "behind its execve"
+        } else {
+            "ahead of its start's return"
+        };
         say(&format!(
-            "reach-measure: the tool's SIGKILL ended {name} ({pid}) behind its execve; what it started may run"
+            "reach-measure: the tool's SIGKILL ended {name} ({pid}) {place}; what it started may run"
         ));
         return UNREAD;
     }
@@ -586,16 +598,25 @@ fn ended_by(pid: u32, deadline: Instant) -> Option<bool> {
 }
 
 /// `drained` runs while the ended leader `pid` stays unreaped, which keeps the group's ID its own.
+/// A scan can miss a process that a member starts after the scan lists `/proc`. `drained` sends
+/// the group SIGKILL regardless of `emptied`'s result and returns `true` only when a scan after
+/// that SIGKILL finds no running member.
 fn drained(pid: u32, signal: libc::c_int, name: &str) -> bool {
     let _ = by_id(pid, true, signal).and_then(|()| by_id(pid, true, libc::SIGCONT));
-    if emptied(pid, Instant::now() + ESCALATE).is_ok() {
-        return true;
+    let quiet = emptied(pid, Instant::now() + ESCALATE).is_ok();
+    let sent = by_id(pid, true, libc::SIGKILL);
+    if !quiet {
+        say(&format!(
+            "reach-measure: a member of the group of {name} ({pid}) ran {} seconds after the group's stop; the group got SIGKILL",
+            ESCALATE.as_secs()
+        ));
     }
-    let _ = by_id(pid, true, libc::SIGKILL);
-    say(&format!(
-        "reach-measure: a member of the group of {name} ({pid}) ran {} seconds after the group's stop; the group got SIGKILL",
-        ESCALATE.as_secs()
-    ));
+    if let Err(error) = sent {
+        say(&format!(
+            "reach-measure: the SIGKILL of the group of {name} ({pid}) failed: {error}; its members are unknown"
+        ));
+        return false;
+    }
     swept(pid, name, Instant::now() + REAP)
 }
 
@@ -752,7 +773,7 @@ fn ended(
             if marks.tried.is_some() && time.is_zero() {
                 break Ok(ready_now(descriptor.as_raw_fd(), open));
             }
-            left = Some(timespec(time));
+            left = Some(timespec(time.min(WAKE)));
         }
         let ends = [descriptor.as_raw_fd(), stop];
         let watched = if watching { &ends[..] } else { &ends[..1] };

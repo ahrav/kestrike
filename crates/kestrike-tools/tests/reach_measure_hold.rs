@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -408,10 +409,11 @@ fn a_stop_during_a_launch_held_in_execve_kills_the_child_and_writes_one_status_l
         let line = hold.line_within(PROMPT);
         drop(lease);
         let log = fs::read_to_string(case.path("err")).unwrap_or_default();
-        assert_eq!(line.as_deref(), Some("143\n"), "{leg}: {log}");
+        let answer = if leg == "group" { 143 } else { 125 };
+        assert_eq!(line, Some(format!("{answer}\n")), "{leg}: {log}");
         hold.stop();
         let code = hold.exit_within(PROMPT).and_then(|status| status.code());
-        assert_eq!(code, Some(143), "{leg}: {log}");
+        assert_eq!(code, Some(answer), "{leg}: {log}");
     }
 }
 
@@ -732,6 +734,51 @@ fn a_tool_that_wakes_past_both_bounds_still_waits_the_reap_behind_its_sigkill() 
     hold.signal(libc::SIGCONT);
     let line = hold.line_within(short + REAP + PROMPT);
     assert_eq!(line.as_deref(), Some("143\n"), "the child {child}");
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(143));
+}
+
+#[test]
+fn a_tool_that_a_job_control_stop_holds_past_its_bound_sends_sigkill_at_its_resume() {
+    own_proc();
+    let case = Case::new();
+    let (pid, taken) = (case.path("pid"), case.path("taken"));
+    let lines = "trap ': > \"$2\"' TERM; echo $$ > \"$1\"; while :; do sleep 0.1; done";
+    let words = [
+        "--group",
+        "3",
+        "4",
+        "sh",
+        "-c",
+        lines,
+        "sh",
+        text(&pid),
+        text(&taken),
+    ];
+    let mut hold = Hold::started(&case, &words, false, Stdio::null());
+    let child = case.written("pid");
+    let asked = Instant::now();
+    hold.stop();
+    assert!(
+        within(PROMPT, || taken.exists()),
+        "premise: the child {child} takes the stop signal"
+    );
+    hold.signal(libc::SIGSTOP);
+    let tool = hold.tool.id();
+    assert!(
+        within(PROMPT, || state(tool) == Some(b'T')),
+        "premise: the tool stops"
+    );
+    thread::sleep((ESCALATE + Duration::from_secs(1)).saturating_sub(asked.elapsed()));
+    hold.signal(libc::SIGCONT);
+    let resumed = Instant::now();
+    let line = hold.line_within(ESCALATE + REAP + PROMPT);
+    let took = resumed.elapsed();
+    assert_eq!(line.as_deref(), Some("143\n"), "the child {child}");
+    assert!(
+        took < PROMPT,
+        "the answer came {took:?} after the tool's resume"
+    );
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(143));
 }
@@ -1367,6 +1414,155 @@ impl Traced {
         let reaped = unsafe { libc::waitpid(self.0, &raw mut status, libc::__WALL) };
         reaped == self.0
     }
+
+    fn halted(&self) -> bool {
+        let none = std::ptr::null_mut::<libc::c_void>();
+        // SAFETY: `PTRACE_INTERRUPT` ignores `addr` and `data`.
+        let asked = unsafe { libc::ptrace(libc::PTRACE_INTERRUPT, self.0, none, none) };
+        if asked != 0 {
+            return false;
+        }
+        let mut status = 0;
+        // SAFETY: `waitpid` writes one `c_int` into `status`, which outlives the call.
+        let read = unsafe { libc::waitpid(self.0, &raw mut status, libc::__WALL) };
+        read == self.0 && libc::WIFSTOPPED(status)
+    }
+
+    fn resumed(&self) -> bool {
+        let none = std::ptr::null_mut::<libc::c_void>();
+        // SAFETY: `PTRACE_DETACH` ignores `addr`, and a null `data` resumes the thread with
+        // signal number 0.
+        unsafe { libc::ptrace(libc::PTRACE_DETACH, self.0, none, none) == 0 }
+    }
+
+    /// On `true`, the thread stays stopped at its entry into the system call `number` whose first
+    /// argument is `first`, so the caller acts before the kernel runs that call. A
+    /// signal-delivery stop on the way passes its signal to the thread.
+    fn entered(&self, number: libc::c_long, first: u64, bound: Duration) -> bool {
+        let none = std::ptr::null_mut::<libc::c_void>();
+        let marked = usize::try_from(libc::PTRACE_O_TRACESYSGOOD).unwrap_or_default();
+        let marked = marked as *mut libc::c_void;
+        // SAFETY: `PTRACE_SETOPTIONS` ignores `addr` and reads `data` as the option bits.
+        if unsafe { libc::ptrace(libc::PTRACE_SETOPTIONS, self.0, none, marked) } != 0 {
+            return false;
+        }
+        let began = Instant::now();
+        let mut signal = 0;
+        while began.elapsed() < bound {
+            let passed = usize::try_from(signal).unwrap_or_default() as *mut libc::c_void;
+            // SAFETY: `PTRACE_SYSCALL` ignores `addr` and reads `data` as a signal number.
+            if unsafe { libc::ptrace(libc::PTRACE_SYSCALL, self.0, none, passed) } != 0 {
+                return false;
+            }
+            let mut status = 0;
+            let mut read = 0;
+            while read == 0 && began.elapsed() < bound {
+                // SAFETY: `waitpid` writes one `c_int` into `status`, which outlives the call.
+                read =
+                    unsafe { libc::waitpid(self.0, &raw mut status, libc::__WALL | libc::WNOHANG) };
+                if read == 0 {
+                    thread::sleep(Duration::from_micros(100));
+                }
+            }
+            if read != self.0 || !libc::WIFSTOPPED(status) {
+                return false;
+            }
+            let stop = libc::WSTOPSIG(status);
+            if stop != libc::SIGTRAP | 0x80 {
+                signal = if status >> 16 == 0 { stop } else { 0 };
+                continue;
+            }
+            signal = 0;
+            let mut call = std::mem::MaybeUninit::<Call>::zeroed();
+            let size = size_of::<Call>() as *mut libc::c_void;
+            // SAFETY: `PTRACE_GET_SYSCALL_INFO` reads `addr` as the size of the buffer at `data`
+            // and writes at most that many bytes into `call`, which outlives the call.
+            let filled =
+                unsafe { libc::ptrace(SYSCALL_INFO.into(), self.0, size, call.as_mut_ptr()) };
+            // SAFETY: every bit pattern is a valid `Call`, and `call` began zeroed.
+            let call = unsafe { call.assume_init() };
+            let wanted = u64::try_from(number).is_ok_and(|number| number == call.number);
+            if filled > 0 && call.op == 1 && wanted && call.arguments[0] == first {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// `u16` lets the kernel's `PTRACE_GET_SYSCALL_INFO` request number convert to GNU libc's
+/// `c_uint` or musl's `c_int`.
+const SYSCALL_INFO: u16 = 0x420e;
+
+/// `Call` holds the head of the kernel's `ptrace_syscall_info` for a stop at a system call's
+/// entry: `op` is 1 at syscall entry and 2 at syscall exit.
+#[repr(C)]
+struct Call {
+    op: u8,
+    pad: [u8; 3],
+    arch: u32,
+    instruction: u64,
+    stack: u64,
+    number: u64,
+    arguments: [u64; 6],
+}
+
+/// Linux tracks children per thread, so the `children` entry identifies the thread that forked
+/// `child`.
+fn forker(pid: u32, child: u32) -> Option<u32> {
+    let tasks = fs::read_dir(format!("/proc/{pid}/task")).ok()?;
+    tasks.flatten().find_map(|task| {
+        let list = fs::read_to_string(task.path().join("children")).ok()?;
+        let listed = list.split_whitespace().any(|id| id.parse() == Ok(child));
+        listed.then(|| task.file_name().to_str()?.parse().ok())?
+    })
+}
+
+/// The ptrace stop keeps the starting thread suspended while the child completes `execve` and the
+/// tool's SIGKILL ends the child.
+#[test]
+fn a_direct_child_that_the_tool_s_sigkill_ends_behind_its_execve_and_ahead_of_the_start_s_return_reads_125()
+ {
+    own_proc();
+    let case = Case::new();
+    let leased = case.path("leased");
+    fs::copy(program("sleep"), &leased).expect("a copy of sleep");
+    let lease = Lease::taken(&leased);
+    let err = File::create(case.path("err")).expect("the log");
+    let words = ["3", "4", text(&leased), "30"];
+    let mut hold = Hold::started(&case, &words, false, err.into());
+    assert!(
+        within(PROMPT, || lease.breaking()),
+        "premise: the launch waits in execve on the lease"
+    );
+    let child = only_child(hold.tool.id(), "the tool");
+    let thread = forker(hold.tool.id(), child).expect("premise: the thread that forked the child");
+    let starter = Traced::seized(thread);
+    assert!(
+        starter.halted(),
+        "premise: the starting thread {thread} stops"
+    );
+    drop(lease);
+    let mut line = leased.as_os_str().as_encoded_bytes().to_vec();
+    line.extend_from_slice(b"\x0030\0");
+    let ran = within(PROMPT, || {
+        fs::read(format!("/proc/{child}/cmdline")).is_ok_and(|read| read == line)
+    });
+    assert!(ran, "premise: the child {child} runs its command");
+    hold.stop();
+    let ended = within(PROMPT, || state(child) == Some(b'Z'));
+    let early = hold.answered_now();
+    let resumed = starter.resumed();
+    let answer = hold.line_within(REAP + PROMPT);
+    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    assert!(
+        ended && !early && resumed,
+        "premise: the tool's SIGKILL ends the child {child} ahead of the start's return: \
+         ended {ended}, answered {early}, resumed {resumed}: {log}"
+    );
+    assert_eq!(answer.as_deref(), Some("125\n"), "the child {child}: {log}");
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(125), "{log}");
 }
 
 #[test]
@@ -1397,6 +1593,69 @@ fn a_child_that_a_tracer_holds_as_a_zombie_reads_125_at_the_reap_bound() {
     hold.stop();
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125), "{log}");
+}
+
+/// The scanner pauses at `getpgid(member)` after the pass lists `/proc`, while the member starts a
+/// child and exits. Even though the child starts after the listing, the child must end before the
+/// status line.
+#[test]
+fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_line() {
+    own_proc();
+    let case = Case::new();
+    let (pid, gate, started) = (case.path("pid"), case.path("gate"), case.path("started"));
+    let made = Command::new("mkfifo").arg(&gate).status();
+    assert!(made.is_ok_and(|status| status.success()), "premise: a FIFO");
+    let member = "echo $$ > \"$1\"; read line < \"$2\"; sleep 300 & echo $! > \"$3\"";
+    let words = [
+        "--group",
+        "3",
+        "4",
+        "sh",
+        "-c",
+        "trap '' HUP INT TERM; \"$@\" & exit 0",
+        "sh",
+        "sh",
+        "-c",
+        member,
+        "sh",
+        text(&pid),
+        text(&gate),
+        text(&started),
+    ];
+    let err = File::create(case.path("err")).expect("the log");
+    let mut hold = Hold::started(&case, &words, false, err.into());
+    let member = case.written("pid");
+    let tool = Traced::seized(hold.tool.id());
+    assert!(tool.halted(), "premise: the tool's first thread stops");
+    assert!(
+        tool.entered(libc::SYS_getpgid, u64::from(member), REAP),
+        "premise: a pass reads the process group of the member {member} behind its listing"
+    );
+    let opened = within(PROMPT, || {
+        let gate = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&gate);
+        gate.is_ok_and(|mut gate| gate.write_all(b"go\n").is_ok())
+    });
+    assert!(opened, "premise: the member {member} reads the FIFO");
+    let child = case.written("started");
+    let ended = within(PROMPT, || state(member).is_none_or(|state| state == b'Z'));
+    let runs = state(child).is_some_and(|state| state != b'Z');
+    let resumed = tool.resumed();
+    assert!(
+        ended && runs && resumed,
+        "premise: the member {member} ends and its child {child} runs behind the listing: \
+         ended {ended}, runs {runs}, resumed {resumed}"
+    );
+    let line = hold.line_within(ESCALATE + REAP + PROMPT);
+    let gone = state(child).is_none_or(|state| state == b'Z');
+    let log = fs::read_to_string(case.path("err")).unwrap_or_default();
+    assert_eq!(line.as_deref(), Some("0\n"), "{log}");
+    assert!(gone, "the child {child} runs at the status line: {log}");
+    hold.stop();
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(0), "{log}");
 }
 
 #[test]
