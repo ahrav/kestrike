@@ -3363,6 +3363,42 @@ fn a_control_directory_that_left_its_name_is_judged_held_with_the_counts_unchang
     assert_eq!(controls(&plan.root), (1, 0, false));
 }
 
+#[test]
+fn a_control_directory_displaced_during_the_judgment_s_reads_is_held_uncounted() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let control = control(&plan.root);
+    let stored = claimed(&session, PLANTED);
+    let caught = Filed {
+        key: stored.key,
+        rerun: Some("reproduced"),
+        cut: false,
+    };
+    let (named, aside) = (plan.root.join("control"), plan.root.join("aside"));
+    for filed in [None, Some(&caught)] {
+        let (from, to, mut moved) = (named.clone(), aside.clone(), false);
+        let observe = move |step| {
+            if step != Step::Check && !std::mem::replace(&mut moved, true) {
+                std::fs::rename(&from, &to).unwrap();
+                std::fs::create_dir(&from).unwrap();
+            }
+        };
+        let judge = || session.judged(&control, filed);
+        let held = crate::store::fixture::observed(observe, judge);
+        assert!(
+            aside.is_dir(),
+            "premise: {filed:?}: the judgment reached a read"
+        );
+        assert!(
+            matches!(&held, Err(Error::Held(reason)) if reason.contains("control gives another")),
+            "{filed:?}: {held:?}"
+        );
+        assert_eq!(controls(&plan.root), (0, 0, false), "{filed:?}");
+        std::fs::remove_dir(&named).unwrap();
+        std::fs::rename(&aside, &named).unwrap();
+    }
+}
+
 /// `session.controlled` returns `Error::Held` when `control/` names a
 /// directory other than the one the session opened.
 #[test]
