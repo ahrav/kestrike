@@ -156,12 +156,12 @@ fn answer(
 
 /// What the connection of a `fill` notes for its command: the connection itself, kept for the stream behind the
 /// standing fill, with the pattern and the session it was made under; the count of the owner's acknowledgments;
-/// and whether the last call ended with no reply.
+/// and the error of the first call that returned one.
 pub(super) struct Noted<C> {
     call: RefCell<Option<C>>,
     under: RefCell<Option<(Pattern, Option<u64>)>>,
     acked: Cell<u64>,
-    cut: Cell<bool>,
+    failed: RefCell<Option<String>>,
 }
 
 impl<C> Noted<C> {
@@ -171,7 +171,7 @@ impl<C> Noted<C> {
             call: RefCell::new(Some(call)),
             under: RefCell::new(Some((pattern, Some(session)))),
             acked: Cell::new(0),
-            cut: Cell::new(false),
+            failed: RefCell::new(None),
         }
     }
 
@@ -209,10 +209,22 @@ impl<C: Call> Call for Relay<'_, C> {
                 }
             }
             Ok(_) => {}
-            Err(_) => noted.cut.set(true),
+            Err(why) => {
+                noted.failed.borrow_mut().get_or_insert_with(|| why.clone());
+            }
         }
         reply
     }
+}
+
+/// `unanswered` classifies channel failures and reply timeouts as unanswered calls.
+fn unanswered(error: &str) -> bool {
+    let texts = [
+        "the channel ended",
+        "the channel failed on an earlier operation",
+        "the owner did not answer inside the limit",
+    ];
+    texts.contains(&error) || error.starts_with("the channel: ")
 }
 
 /// `Ended` raises its flag at its drop, so the watcher of a fill ends also where the fill's scope unwinds.
@@ -441,7 +453,7 @@ pub(crate) fn filling<C: Call>(
         call: RefCell::new(None),
         under: RefCell::new(None),
         acked: Cell::new(0),
-        cut: Cell::new(false),
+        failed: RefCell::new(None),
     };
     let at: At<'_> = (dir, base, last);
     let (asked, finished) = (AtomicU64::new(0), AtomicBool::new(false));
@@ -501,11 +513,12 @@ pub(crate) fn filling<C: Call>(
         Ok(relayed) => relayed,
         Err(why) => return failed(&why),
     };
+    let cut = noted.failed.borrow().as_deref().is_some_and(unanswered);
     match (given.instant, standing, behind) {
         (None, 0, Err(why)) => failed(&why),
         (None, exit, _) => exit,
         (Some(_), 0, Ok(())) if relayed => 0,
-        (Some(_), 0 | 1, behind) if relayed && noted.cut.get() => {
+        (Some(_), 0 | 1, behind) if relayed && cut => {
             if let Err(why) = behind {
                 told(format_args!("{why}"));
             }

@@ -3040,6 +3040,87 @@ fn a_stream_sends_no_refill_behind_a_ledger_that_is_not_the_whole_pattern_under_
     }
 }
 
+struct Erring<'e, C> {
+    call: C,
+    ended: &'e AtomicBool,
+    error: &'e str,
+}
+
+impl<C: Call> Call for Erring<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        if self.ended.load(Ordering::Acquire) {
+            return Err(self.error.to_owned());
+        }
+        self.call.call(request)
+    }
+}
+
+#[test]
+fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_another_error_of_a_call()
+ {
+    let errors = [
+        ("the channel ended", 0),
+        ("the channel: ConnectionReset", 0),
+        ("the channel failed on an earlier operation", 0),
+        ("the owner did not answer inside the limit", 0),
+        ("the reply is of session 9", 1),
+        ("the clock is unreadable", 1),
+    ];
+    for (error, expected) in errors {
+        let given = Given {
+            instant: Some(Instant::Streaming),
+            rounds: 2,
+            pace_ms: 1,
+        };
+        let cycle = Cycle::new();
+        let (exercise, sent) = (&cycle.exercise, cycle.acts.steps().count() as u64);
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let acked = AtomicU64::new(0);
+        let (_, (exit, relayed), _) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+                let (seen, ended) = (AtomicBool::new(false), AtomicBool::new(false));
+                let answered = || seen.load(Ordering::Acquire);
+                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    let call = Cutting {
+                        call: commands::remote(exercise, acts, opening)?,
+                        left: sent + 3,
+                        kill: &ended,
+                        acked: &acked,
+                        answered: &answered,
+                    };
+                    Ok(Erring {
+                        call,
+                        ended: &ended,
+                        error,
+                    })
+                };
+                let mut out = Relayed::of(Instant::Streaming, &seen);
+                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
+                kill.store(true, Ordering::Release);
+                (exit, seen.load(Ordering::Acquire))
+            });
+        assert!(
+            relayed,
+            "{error}: the INSTANT line stands ahead of the call"
+        );
+        assert_eq!(
+            (
+                cycle.ledger().lines.len() as u64,
+                acked.load(Ordering::Acquire)
+            ),
+            (sent + 3, sent + 3),
+            "{error}: the call that ends with the error is the stream's fourth refill"
+        );
+        assert_eq!(
+            exit, expected,
+            "{error}: a fill exits 0 on a call with no reply or at its limit, and 1 on another error"
+        );
+    }
+}
+
 /// The cycle's units as a `kill` meets them: the live units, and whether each ends once it takes the signal.
 struct Signalled(Vec<String>, bool);
 
