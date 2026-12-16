@@ -3504,8 +3504,8 @@ fn a_change_another_check_refuses_records_nothing_in_the_open_suffix() {
 
 /// A sealed block whose prefix unit lies outside the metadata area ends the metadata `MetadataFailed` at once, whatever
 /// `metadata_retries` allows, with nothing submitted and the journal cell empty, which closes admission. The cold
-/// volume admits a layout over its own metadata units alone, so the delta writer refuses the log's layout before it
-/// takes the block: the recovery I/O share takes no charge.
+/// volume admits the layout its attach bound alone, over its own metadata units, so the delta writer refuses the
+/// log's layout before it takes the block: the recovery I/O share takes no charge.
 #[test]
 fn a_delta_block_the_area_cannot_hold_ends_the_metadata_whatever_the_retries() {
     let storage = storage(1);

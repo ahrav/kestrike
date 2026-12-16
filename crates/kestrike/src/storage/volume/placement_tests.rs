@@ -228,8 +228,8 @@ fn tenure_volume<'s, 'a>(
 }
 
 /// The layout over the default test volume's prefix of [`TEST_METADATA_UNITS`](crate::storage::TEST_METADATA_UNITS)
-/// units, which that volume admits: three slots of two units, each holding one data unit's entries, and one delta
-/// block.
+/// units, which that volume admits once its attach binds it: three slots of two units, each holding one data unit's
+/// entries, and one delta block.
 pub(super) fn default_prefix_layout() -> Layout {
     Layout {
         units: crate::storage::TEST_METADATA_UNITS,

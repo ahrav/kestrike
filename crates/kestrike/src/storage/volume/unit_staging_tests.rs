@@ -25,7 +25,7 @@ const CAPTURE: u32 = 2;
 /// Ticks after the refusal, enough for any staged command to reach the device.
 const TICKS: usize = 32;
 
-/// A storage whose metadata prefix holds the units of [`test_layout`], so its volume admits that layout.
+/// A storage whose metadata prefix holds the units of [`test_layout`], the layout each case's attach binds.
 fn storage() -> Storage<TestPlatform> {
     prefixed_storage_with(|volume| volume.metadata_commands = 2)
 }
