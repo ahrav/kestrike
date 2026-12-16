@@ -34,7 +34,7 @@ use super::owner::{Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use super::reading::{
     Driven, Failed, Found, Judged, Medium, Observed, Open, Prebind, READING, Report, Road, Settled,
-    Start, UNIT_BYTES, UNREAD, UNSTORED, Wait, direct, observed, replayed, standing, taken, timed,
+    Start, UNREAD, UNSTORED, Wait, compared, direct, observed, replayed, standing, taken, timed,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::ROOT_UNITS;
@@ -69,9 +69,20 @@ fn record(lines: &[Value]) -> Vec<u8> {
     text.into_bytes()
 }
 
+/// What the profile of the cases' writing attach gives for a write of `len` bytes at `start`, as a write's
+/// line states it: the profile of a unit of 16,384 bytes with no boundary, which qualifies one, two or four
+/// pieces at a start that is a multiple of the length.
+fn qualified(start: u64, len: u64) -> bool {
+    len.is_multiple_of(UNIT) && [1, 2, 4].contains(&(len / UNIT)) && start.is_multiple_of(len)
+}
+
 fn write(number: u64, start: u64, bytes: &[u8]) -> Value {
     let digests: Vec<String> = bytes.chunks(PIECE).map(sha256_of).collect();
-    json!({ "write": number, "start": start, "len": bytes.len(), "sha256": digests })
+    let qualified = qualified(start, bytes.len() as u64);
+    json!({
+        "write": number, "start": start, "len": bytes.len(), "sha256": digests,
+        "qualified": qualified,
+    })
 }
 
 fn completed(number: u64, ok: bool) -> Value {
@@ -108,8 +119,8 @@ fn settled_as(write: u64, start: u64, bytes: &[u8]) -> Judged {
 
 /// The replay settles a piece with the digest of the last write over it whose completion states a whole
 /// transfer, also over a piece an earlier write left open. A write with no recorded terminal leaves a settled
-/// piece under it settled and adds its own digest to what the piece may read as, and so does a write of at
-/// most the judged unit's bytes whose completion's `ok` is false; over a piece no completed write stands under
+/// piece under it settled and adds its own digest to what the piece may read as, and so does a qualified
+/// write whose completion's `ok` is false; over a piece no completed write stands under
 /// either settles nothing, and the piece is counted as unjudged. A write the device refused changes no piece. A
 /// write's last shorter piece has its own digest. A torn last line reads as absent, at every cut inside it.
 #[test]
@@ -436,6 +447,8 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
         writes: Some(sha256_of(&nine_pieces())),
         settled: 9,
         unjudged: 0,
+        whole: Vec::new(),
+        by_piece: Vec::new(),
         observed: Observed {
             read,
             failed,
@@ -524,7 +537,8 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
     let members = json!({
         "record": "cell-reading", "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2,
         "authority": "gated", "coverage": "store", "road": "kernel", "writer": 1, "writes": record,
-        "settled": 9, "unjudged": 0, "read": 9, "failed": null, "unread": null,
+        "settled": 9, "unjudged": 0, "whole": [], "by_piece": [], "read": 9, "failed": null,
+        "unread": null,
     });
     assert_eq!(stated, members, "the report's members");
     let lost: Value = serde_json::from_str(failing_reports()[0].1.line().trim_end()).unwrap();
@@ -1026,7 +1040,7 @@ fn read_back(
 }
 
 /// A completed write under a later write with no seen terminal is read back and judged. The later write here is
-/// one command of the judged unit's bytes over the completed write's range, so its four pieces are one unit.
+/// one the profile qualifies, over the completed write's range, so its four pieces are one unit.
 /// The unit passes as the completed write's bytes whole and as the later write's bytes whole. It reads
 /// `check:completed-write` as a third image, and as a mix of pieces that each read as one of the two writes'.
 /// A piece of the unit that the medium gives no read of reads `check:reading`, whichever write's bytes the
@@ -1039,7 +1053,10 @@ fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_eit
  {
     let at = 4 * UNIT;
     let (a, b) = (pieces_of(0x10, 4), pieces_of(0x20, 4));
-    assert_eq!(a.len() as u64, UNIT_BYTES, "one command of the judged unit");
+    assert!(
+        qualified(at, a.len() as u64),
+        "a write the profile qualifies"
+    );
     let mut third = a.clone();
     third[2 * PIECE] ^= 1;
     let mixed = |first: &[u8], last: &[u8]| [&first[..2 * PIECE], &last[2 * PIECE..]].concat();
@@ -1134,6 +1151,67 @@ fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_eit
     }
 }
 
+/// The rule that judges a write with no recorded terminal is the profile's of the attach that passed it on, and
+/// no length of a buffer. A write of 16,384 bytes that starts half its length off a multiple of it is not
+/// qualified: it is judged piece by piece, so its first half as the write's beside its second half as it
+/// stood passes. The same write at a multiple of its length is qualified and compared whole: the same mix
+/// reads `check:completed-write`. A write of 12,288 bytes is no unit at any start and is judged by piece.
+#[test]
+fn a_write_with_no_recorded_terminal_is_compared_whole_only_where_the_profile_qualifies_it() {
+    let laid = |lines: &[Value]| {
+        let scratch = Scratch::new();
+        started(scratch.path(), 2);
+        std::fs::write(scratch.path().join(WRITES), record(lines)).unwrap();
+        scratch
+    };
+    let (a, b) = (pieces_of(0x10, 4), pieces_of(0x20, 4));
+    let half = [&b[..2 * PIECE], &a[2 * PIECE..]].concat();
+    let (off, on) = (73_728, 65_536);
+    let (c, d) = (pieces_of(0x30, 3), pieces_of(0x40, 3));
+    let third = [&d[..PIECE], &c[PIECE..]].concat();
+    let rows: [(&str, u64, [&[u8]; 3], Option<(u64, u64)>); 3] = [
+        (
+            "16,384 bytes at byte 73,728, the first half landed",
+            off,
+            [&a, &b, &half],
+            None,
+        ),
+        (
+            "16,384 bytes at byte 65,536, the first half landed",
+            on,
+            [&a, &b, &half],
+            Some((0, on)),
+        ),
+        (
+            "12,288 bytes at byte 0, the first piece landed",
+            0,
+            [&c, &d, &third],
+            None,
+        ),
+    ];
+    for (what, at, [under, over, image], fails) in rows {
+        let lines = [write(0, at, under), completed(0, true), write(1, at, over)];
+        let scratch = laid(&lines);
+        let (report, (ok, reason)) = read_back(scratch.path(), (at, image), None);
+        let pieces = (under.len() / PIECE) as u64;
+        let read = (report.settled, report.observed.read);
+        assert_eq!(read, (pieces, pieces), "{what}");
+        let failed = (report.observed.failed.as_ref()).map(|piece| (piece.write, piece.start));
+        assert_eq!(failed, fails, "{what}");
+        let verdict = match fails {
+            None => (true, "Warm"),
+            Some(_) => (false, UNSTORED),
+        };
+        assert_eq!((ok, reason.as_str()), verdict, "{what}");
+        // The report says which rule judged the write with no recorded terminal, and lists the two apart.
+        let rules = match qualified(at, over.len() as u64) {
+            true => (vec![1], Vec::new()),
+            false => (Vec::new(), vec![1]),
+        };
+        assert_eq!((report.whole, report.by_piece), rules, "{what}");
+    }
+}
+
 /// What the replay admits beside the one unit. A write with no seen terminal that is longer than the judged
 /// unit is judged at each settled piece alone: a mix of the two writes' pieces passes and a third image at a
 /// piece fails. Two writes with no seen terminal over one piece are judged the same way, and that piece may read
@@ -1154,8 +1232,8 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
     };
     let (a, b) = (pieces_of(0x10, 8), pieces_of(0x20, 8));
     assert!(
-        a.len() as u64 > UNIT_BYTES,
-        "a command past the judged unit"
+        !qualified(0, a.len() as u64),
+        "a write the profile does not qualify"
     );
     let longer = [write(0, 0, &a), completed(0, true), write(1, 0, &b)];
     let alternating: Vec<u8> = (0..8)
@@ -1278,7 +1356,7 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
         assert_eq!(failed, fails, "a write that completed whole");
     }
 
-    // A write of at most the judged unit's bytes whose completion states a failure is judged against both
+    // A qualified write whose completion states a failure is judged against both
     // images where a completed write stands under it: its piece reads as it stood or as that write's, and as
     // no third image. Here it shares its piece with the write with no recorded terminal, so neither is one
     // unit and each piece is judged alone.
@@ -1495,6 +1573,7 @@ fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
     let count = settled.len() as u64;
     let record = std::fs::read(dir.join(WRITES)).unwrap();
     let (_, _, unjudged) = replayed(&record).unwrap();
+    let (whole, by_piece) = compared(settled);
     Report {
         by: start(2),
         road,
@@ -1502,6 +1581,8 @@ fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
         writes: Some(sha256_of(&record)),
         settled: count,
         unjudged,
+        whole,
+        by_piece,
         observed: Observed {
             read: count,
             failed: None,

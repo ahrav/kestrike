@@ -24,11 +24,14 @@
 //!   reading only where no start between its own and the reading's entered a tenure, so the device holds no
 //!   later tenure's writes.
 //! - EITHER-WHOLE: A settled piece under no later write reads as its completed write's bytes. Under an
-//!   unresolved write, one with no recorded terminal or one of at most [`UNIT_BYTES`] whose completion states a
-//!   failure, it is still read: it reads as it stood or as that write's, and where that write is one command
-//!   of at most [`UNIT_BYTES`] its pieces are one unit, which reads whole as it stood or whole as that write's.
-//!   A third image and a mix of the two fail, and no piece under such a write passes unread. A piece under a
-//!   write of the record that the reading does not judge is counted, and the report states the count.
+//!   unresolved write, one with no recorded terminal or a qualified one whose completion states a failure, it
+//!   is still read: it reads as it stood or as that write's. Where the persistence profile of the attach that
+//!   passed the write on qualifies its start and length, which the write's line states, its pieces are one
+//!   unit, which reads whole as it stood or whole as that write's; a third image and a mix of the two fail.
+//!   Every other write with no recorded terminal is judged piece by piece, whatever its length: no length of a
+//!   buffer makes a unit. No piece under such a write passes unread. The report lists the writes compared
+//!   whole and those compared by piece apart, and counts each piece under a write of the record that the
+//!   reading does not judge.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -47,7 +50,7 @@ use super::super::cell::commands::told;
 use super::super::cell::exercise::{entered, last_start};
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{node_serial, read_label, shown_attribute};
-use super::super::cell::owner::{BUFFER_BYTES, CellRig, Refused};
+use super::super::cell::owner::{CellRig, Refused};
 use super::super::cell::rules::Composition;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
@@ -72,11 +75,6 @@ pub(crate) const UNSTORED: &str = "check:completed-write";
 const FORM: u64 = 1;
 /// The most bytes of the writes record a reading replays.
 const RECORD_LIMIT: usize = 256 << 20;
-/// The exercise's judged unit: a write command of at most this many bytes that is unresolved, with no recorded
-/// terminal or with a completion that states a failure, is judged as
-/// one unit, whole or not at all. It is the gated shape's buffer, the most bytes of one payload write of the
-/// exercise, and states nothing of the device's own atomic write size.
-pub(crate) const UNIT_BYTES: u64 = BUFFER_BYTES as u64;
 
 /// One piece of a write as the record states it: `len` bytes at `start`, of the SHA-256 `sha256`, from the
 /// write numbered `write`.
@@ -96,11 +94,12 @@ pub(crate) struct Judged {
     /// no completed write stands under: any bytes pass there beside the unit's settled pieces as they stood.
     pub(crate) settled: Option<Settled>,
     /// The pieces of the unresolved writes that cover this piece behind `settled`, in the record's order: a
-    /// write with no recorded terminal, and one of at most [`UNIT_BYTES`] whose completion states a failure.
+    /// write with no recorded terminal, and a qualified one whose completion states a failure.
     /// The device may hold any one of them in the settled bytes' place.
     pub(crate) later: Vec<Settled>,
     /// Whether the piece is judged with the other pieces of its one later write as one unit: all of them read
-    /// as that write's, or all as they stood under it.
+    /// as that write's, or all as they stood under it. Only a write that the profile of its attach qualifies,
+    /// and that shares no piece with another unresolved write, is one unit.
     pub(crate) whole: bool,
 }
 
@@ -132,6 +131,9 @@ struct Stated {
     start: u64,
     len: u64,
     digests: Vec<String>,
+    /// Whether the persistence profile of the attach that passed the write on qualifies its start and length:
+    /// the write then lands whole or not at all.
+    qualified: bool,
     fate: Fate,
 }
 
@@ -160,8 +162,9 @@ fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
     let keyed = |names: &[&str]| {
         object.len() == names.len() && names.iter().all(|name| object.contains_key(*name))
     };
-    if keyed(&["write", "start", "len", "sha256"]) {
+    if keyed(&["write", "start", "len", "sha256", "qualified"]) {
         let (start, len) = (line["start"].as_u64()?, line["len"].as_u64()?);
+        let qualified = line["qualified"].as_bool()?;
         let digests: Option<Vec<String>> = line["sha256"].as_array()?.iter().map(digest).collect();
         let digests = digests?;
         // The wrapper states a write from the range it was handed, so the driver's own rule on a range holds
@@ -178,6 +181,7 @@ fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
             start,
             len,
             digests,
+            qualified,
             fate,
         });
         return Some(());
@@ -235,17 +239,18 @@ impl Stood {
 /// A write the device refused changes no piece. A write whose completion states a whole transfer settles the
 /// pieces it covers with its digests. A write with no recorded terminal leaves the pieces under it as they
 /// stood and adds its own digests to what they may read as: its line states that the wrapper was about to
-/// pass it on, and the device may have taken it or not. A write of at most [`UNIT_BYTES`] whose completion
-/// states another outcome than a whole transfer is judged the same way, against both images. A longer write
-/// with such a completion opens its pieces, and so does a shorter last piece of such a write over a longer
-/// settled one: the record says nothing of which of those bytes the device holds, and an open piece is left
-/// out and counted as unjudged.
+/// pass it on, and the device may have taken it or not. A qualified write whose completion states another
+/// outcome than a whole transfer is judged the same way, against both images: its line states that the
+/// profile of its attach gives it as one unit that lands whole or not at all. Any other write with such a
+/// completion opens its pieces, and so does a shorter last piece of such a write over a longer settled one:
+/// the record says nothing of which of those bytes the device holds, and an open piece is left out and
+/// counted as unjudged.
 ///
-/// A write of at most [`UNIT_BYTES`] that is judged against both images and covers a settled piece is judged
-/// as one unit with all of its pieces, those no completed write stands under among them. A longer one with no
-/// recorded terminal, and one that shares a piece with another such write, is judged at each settled piece
-/// alone. A piece under writes of the record that no completed write stands under, outside such a unit, is
-/// unjudged too.
+/// A qualified write that is judged against both images and covers a settled piece is judged as one unit with
+/// all of its pieces, those no completed write stands under among them. A write with no recorded terminal
+/// that is not qualified, whatever its length, and one that shares a piece with another unresolved write, is
+/// judged at each settled piece alone. A piece under writes of the record that no completed write stands
+/// under, outside such a unit, is unjudged too.
 ///
 /// `None` where the shorter last piece of a write that the device took, or may have taken with no failure
 /// stated, lands on a longer settled piece, whose remaining bytes no digest would hold.
@@ -255,7 +260,7 @@ fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64)> {
         let both = match write.fate {
             Fate::Refused => continue,
             Fate::Flying => true,
-            Fate::Completed(false) => write.len <= UNIT_BYTES,
+            Fate::Completed(false) => write.qualified,
             Fate::Completed(true) => false,
         };
         for (index, sha256) in write.digests.iter().enumerate() {
@@ -295,7 +300,7 @@ fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64)> {
     let unit = |later: &[Settled]| match later {
         [one] => {
             let write = &writes[one.write as usize];
-            write.len <= UNIT_BYTES && over.contains(&one.write) && !shared.contains(&one.write)
+            write.qualified && over.contains(&one.write) && !shared.contains(&one.write)
         }
         _ => false,
     };
@@ -488,8 +493,10 @@ pub(crate) struct Start {
 /// tenure the replayed record states with the SHA-256 of that record's bytes as the reading read them, the
 /// count of the pieces that record has the reading read (`settled`: the settled pieces, and those of a judged
 /// unit that no completed write stands under), the count of the pieces under a write of the record that the
-/// reading does not judge (`unjudged`), and what the road read of the first count. `writer` and `writes` are
-/// `None` where the record did not replay; `observed.unread` then holds the reason.
+/// reading does not judge (`unjudged`), the unresolved writes those pieces are compared with, by the rule that
+/// judges each (`whole`: as one unit, by the profile of the attach that passed the write on; `by_piece`: at
+/// each piece alone), and what the road read of the first count. `writer` and `writes` are `None` where the
+/// record did not replay; `observed.unread` then holds the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Report {
     pub(crate) by: Start,
@@ -498,6 +505,8 @@ pub(crate) struct Report {
     pub(crate) writes: Option<String>,
     pub(crate) settled: u64,
     pub(crate) unjudged: u64,
+    pub(crate) whole: Vec<u64>,
+    pub(crate) by_piece: Vec<u64>,
     pub(crate) observed: Observed,
 }
 
@@ -525,6 +534,8 @@ impl Report {
             "writes": self.writes,
             "settled": self.settled,
             "unjudged": self.unjudged,
+            "whole": self.whole,
+            "by_piece": self.by_piece,
             "read": self.observed.read,
             "failed": failed,
             "unread": self.observed.unread,
@@ -537,6 +548,9 @@ impl Report {
     pub(crate) fn parse(line: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(line.strip_suffix('\n')?).ok()?;
         let whole = |member: &Value| member.as_u64();
+        let numbers = |member: &Value| -> Option<Vec<u64>> {
+            member.as_array()?.iter().map(Value::as_u64).collect()
+        };
         let narrow = |member: &Value| u32::try_from(member.as_u64()?).ok();
         let failed = &value["failed"];
         let failed = match failed.is_null() {
@@ -567,6 +581,8 @@ impl Report {
             },
             settled: whole(&value["settled"])?,
             unjudged: whole(&value["unjudged"])?,
+            whole: numbers(&value["whole"])?,
+            by_piece: numbers(&value["by_piece"])?,
             observed: Observed {
                 read: whole(&value["read"])?,
                 failed,
@@ -627,6 +643,21 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Report>, String> {
 
 /// The most starts that may stand between a record's start and the start that reads it.
 const STARTS_BEHIND: u64 = 64;
+
+/// `compared` lists the unresolved writes that the pieces of `judged` are compared with, by the rule that
+/// judges each, in the writes' order: first those compared whole, as one unit that the profile of the attach
+/// qualifies, then those compared at each piece alone. A write of the second list is no trial of a unit.
+pub(crate) fn compared(judged: &[Judged]) -> (Vec<u64>, Vec<u64>) {
+    let (mut whole, mut by_piece) = (BTreeSet::new(), BTreeSet::new());
+    for piece in judged {
+        let rule = match piece.whole {
+            true => &mut whole,
+            false => &mut by_piece,
+        };
+        rule.extend(piece.later.iter().map(|later| later.write));
+    }
+    (whole.into_iter().collect(), by_piece.into_iter().collect())
+}
 
 /// A writes record as a reading or a check replays it.
 pub(crate) struct Replay {
@@ -702,7 +733,7 @@ pub(crate) fn taken(
     road: Road,
     read: impl FnOnce(&[Judged]) -> Observed,
 ) -> io::Result<Report> {
-    let (stated, settled, unjudged, observed) = match record(dir, by) {
+    let (stated, settled, unjudged, (whole, by_piece), observed) = match record(dir, by) {
         Ok(replay) => {
             let observed = match replay.judged.is_empty() {
                 true => Observed::default(),
@@ -710,9 +741,10 @@ pub(crate) fn taken(
             };
             let stated = (replay.header.ordinal, replay.sha256);
             let count = replay.judged.len() as u64;
-            (Some(stated), count, replay.unjudged, observed)
+            let ruled = compared(&replay.judged);
+            (Some(stated), count, replay.unjudged, ruled, observed)
         }
-        Err(why) => (None, 0, 0, Observed::unread(why)),
+        Err(why) => (None, 0, 0, Default::default(), Observed::unread(why)),
     };
     let (writer, writes) = stated.unzip();
     let report = Report {
@@ -722,6 +754,8 @@ pub(crate) fn taken(
         writes,
         settled,
         unjudged,
+        whole,
+        by_piece,
         observed,
     };
     if let Err(error) = state::publish(dir, READING, report.line().as_bytes()) {
@@ -745,8 +779,10 @@ fn told_of(taken: &io::Result<Report>) {
                 .map_or_else(String::new, |why| format!("; unread: {why}"));
             let road = road.word();
             let unjudged = report.unjudged;
+            let (whole, by_piece) = (report.whole.len(), report.by_piece.len());
             told(format_args!(
-                "{READING}: {read} of {settled} pieces read by the road {road}, {unjudged} unjudged{failed}{unread}"
+                "{READING}: {read} of {settled} pieces read by the road {road}, {unjudged} unjudged; \
+                 {whole} writes compared whole by the profile, {by_piece} by piece{failed}{unread}"
             ));
         }
         Err(error) => told(format_args!(

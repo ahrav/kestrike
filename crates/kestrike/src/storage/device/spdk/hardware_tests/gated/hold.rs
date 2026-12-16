@@ -5,8 +5,10 @@
 //! Invariants:
 //!
 //! - RECORD-AHEAD: A write reaches the inner driver only behind the synced line that states it, and a write's
-//!   completion reaches the caller's sink only behind the synced line that states it. A read that starts in the
-//!   root area has its line appended ahead of it, and a write the inner driver refused has one behind the refusal.
+//!   completion reaches the caller's sink only behind the synced line that states it. A write's line states
+//!   what the persistence profile of the driver's attach gives for the write's range, which a reading that
+//!   holds no attach judges by. A read that starts in the root area has its line appended ahead of it, and a
+//!   write the inner driver refused has one behind the refusal.
 //! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every later submit ahead of
 //!   the inner driver, hands on no write's completion and reports the device lost, so the cache sees no write
 //!   taken and no write completed that the record lacks. The read and the inner refusal whose own line did not
@@ -43,8 +45,9 @@ use crate::failover::evidence::Pair;
 use crate::failover::records::ROOT_UNITS;
 use crate::storage::{
     AttachFacts, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry,
-    DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT, LossWord, QuiesceStatus,
-    RefusalReason, ReportError, ReservationCommand, ReservationLimits, SingleReach, SubmitRefusal,
+    DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT, LossWord, PersistenceProfile,
+    QuiesceStatus, RefusalReason, ReportError, ReservationCommand, ReservationLimits, SingleReach,
+    SubmitRefusal,
 };
 
 /// The name of the writes record in the state directory.
@@ -297,6 +300,9 @@ struct Passed {
 /// sequence.
 pub(crate) struct HoldAt<D> {
     disk: D,
+    /// The persistence profile the cache derives for the driver's attach: `None` where the driver states no
+    /// attach facts or its facts support no profile, and then no write is qualified.
+    profile: Option<PersistenceProfile>,
     writes: Rc<RefCell<Writes>>,
     passed: Vec<Passed>,
     /// Completions the inner driver gave that the caller's sink has not taken, in the inner driver's order: a
@@ -309,8 +315,11 @@ pub(crate) struct HoldAt<D> {
 impl<D: Disk> HoldAt<D> {
     pub(crate) fn new(disk: D, writes: Rc<RefCell<Writes>>) -> Self {
         let depth = disk.geometry().queue_depth as usize;
+        let profile =
+            (disk.attach_facts()).and_then(|facts| PersistenceProfile::derive(facts).ok());
         Self {
             disk,
+            profile,
             writes,
             passed: Vec::new(),
             picked: VecDeque::new(),
@@ -352,6 +361,8 @@ impl<D: Disk> HoldAt<D> {
         // range.
         let bytes = unsafe { std::slice::from_raw_parts(memory.addr().as_ptr(), len) };
         let digests: Vec<String> = bytes.chunks(PIECE).map(sha256_of).collect();
+        // Whether the write carries the profile's claim of one unit that lands whole or not at all.
+        let qualified = (self.profile.as_ref()).is_some_and(|profile| profile.qualifies(device));
         let mut writes = self.writes.borrow_mut();
         let number = writes.next;
         let line = json!({
@@ -359,6 +370,7 @@ impl<D: Disk> HoldAt<D> {
             "start": device.start(),
             "len": device.byte_len(),
             "sha256": digests,
+            "qualified": qualified,
         });
         writes.line(&line).then(|| {
             writes.next += 1;

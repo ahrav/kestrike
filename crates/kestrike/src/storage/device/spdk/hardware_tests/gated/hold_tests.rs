@@ -30,8 +30,8 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena, arena_with, attached, config_for};
 use crate::storage::{
     CommandTable, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange,
-    DeviceStatus, Disk, DmaRange, EngineBudget, Fenced, IO_UNIT, Operation, PoolKind,
-    QuiesceStatus, RefusalReason, ReservationCommand, SubmitRefusal, Terminal,
+    DeviceStatus, Disk, DmaRange, EngineBudget, Fenced, IO_UNIT, Operation, PersistenceProfile,
+    PoolKind, QuiesceStatus, RefusalReason, ReservationCommand, SubmitRefusal, Terminal,
 };
 
 const UNIT: u64 = IO_UNIT as u64;
@@ -268,7 +268,7 @@ fn scripted<D: Disk>(disk: &mut D, control: &SimControl, faulted: (u64, Fault)) 
 /// PASS-THROUGH and the record's lines: one script over a bare device and over a wrapped device of the same seed
 /// gives the same geometry, the same answer to each submit and the same completions in the same order, in the
 /// kernel's status form and in NVMe's. The durable record states the script in order, with one digest for each
-/// piece of a write and the status of each completion. A write the device fails and one it cuts short read `ok`
+/// piece of a write, what the profile of the attach qualifies of its range, and the status of each completion. A write the device fails and one it cuts short read `ok`
 /// false, the short one with the count the device gave. Of the two reads, the one that starts in the root area's
 /// last unit has a line and the one that starts behind it has none.
 #[test]
@@ -322,12 +322,26 @@ fn the_wrapper_changes_no_geometry_refusal_status_or_order() {
             json!({ "completed": number, "status": { member: raw }, "ok": ok })
         };
         let digest = |fill: u64| sha256_of(&[fill as u8; PIECE]);
-        let write = |number: u64, at: u64| json!({ "write": number, "start": at * UNIT, "len": UNIT, "sha256": [digest(number + 1)] });
-        let two = [digest(3), digest(103)];
+        // A write's line states what the profile of the attach gives for its range: here a unit of one
+        // piece, so the writes of one unit are qualified and the write of two is not.
+        let facts = held.attach_facts().expect("the attach's facts");
+        let profile = PersistenceProfile::derive(facts).expect("the attach's profile");
+        let qualified = |at: u64, count: u64| profile.qualifies(units(at, count));
+        assert_eq!((qualified(9, 1), qualified(11, 2)), (true, false));
+        let write = |number: u64, at: u64| {
+            json!({
+                "write": number, "start": at * UNIT, "len": UNIT, "sha256": [digest(number + 1)],
+                "qualified": qualified(at, 1),
+            })
+        };
+        let two = json!({
+            "write": 2, "start": 11 * UNIT, "len": 2 * UNIT, "sha256": [digest(3), digest(103)],
+            "qualified": qualified(11, 2),
+        });
         let expected = vec![
             write(0, 9),
             write(1, 10),
-            json!({ "write": 2, "start": 11 * UNIT, "len": 2 * UNIT, "sha256": two }),
+            two,
             write(3, 13),
             json!({ "refused": 3, "reason": "QueueFull" }),
             completed(of_writes[0]),
