@@ -2934,7 +2934,7 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
 #[test]
 fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_exit_2() {
     const ROW: &str = "KESTRIKE_CELL_CASE_UNREAD_OWNER";
-    const FAILED: &str = "failed";
+    const PLANTED: &str = "failed-skip";
     const UNRECORDED: &str = "unrecorded";
     let limit = std::time::Duration::from_secs(CHILD_LIMIT_S);
     if let Err(premise) = super::tools_tests::filter_premise(limit) {
@@ -2951,10 +2951,10 @@ fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_e
         use std::os::unix::fs::MetadataExt;
         let row = row.into_string().unwrap();
         let (flags, ended) = row.split_once(':').unwrap();
-        if flags == FAILED {
-            let marker = b"skipped: the child fails behind this marker";
-            super::owner_tests::put(&Path::new(ended).join("ended"), marker).unwrap();
-            panic!("the child fails behind its skip marker");
+        if flags == PLANTED {
+            let text = "skipped: this row's child fails behind its skip text";
+            super::owner_tests::put(&Path::new(ended).join("ended"), text.as_bytes()).unwrap();
+            panic!("{text}");
         }
         if flags == UNRECORDED {
             return;
@@ -3021,7 +3021,7 @@ fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_e
         ("11", Some(unread), einval.as_str()),
         ("21", Some(alone.as_str()), "None 2 0 true"),
     ];
-    let row = |flags: &str| -> Result<(String, String), String> {
+    let told = |flags: &str| {
         let dir = scratch.path().join(flags);
         std::fs::create_dir(&dir).unwrap();
         let said = dir.join("stderr");
@@ -3031,23 +3031,23 @@ fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_e
             child.env(ROW, row).stderr(stream);
         });
         let said = std::fs::read_to_string(&said).unwrap();
-        if !status.success() {
-            return Err(format!("{flags}: {status}\n{said}"));
-        }
         let read = std::fs::read_to_string(dir.join("ended"));
+        if !status.success() {
+            let read = read.unwrap_or_default();
+            return Err(format!("{flags}: {status}: {read:?}\n{said}"));
+        }
         let read = read.map_err(|error| format!("{flags}: the child's record: {error}\n{said}"))?;
         Ok((read, said))
     };
-    let failed = row(FAILED).expect_err("a child that exits unsuccessfully fails its row");
-    let marker = std::fs::read_to_string(scratch.path().join(FAILED).join("ended"));
-    let marked = marker.is_ok_and(|marker| marker.starts_with("skipped: "));
-    assert!(marked, "premise: the failed child recorded a skip marker");
-    assert!(failed.starts_with("failed: exit status: 101\n"), "{failed}");
-    let unrecorded = row(UNRECORDED).expect_err("a child that records nothing fails its row");
+    // A row's `skipped: ` text is a skip only when the row's child exits successfully.
+    let failed = told(PLANTED).unwrap_err();
+    let behind_its_skip_text = format!("{PLANTED}: exit status: 101: \"skipped: ");
+    assert!(failed.starts_with(&behind_its_skip_text), "{failed}");
+    let unrecorded = told(UNRECORDED).expect_err("a child that records nothing fails its row");
     let named = unrecorded.starts_with("unrecorded: the child's record: ");
     assert!(named, "{unrecorded}");
     for (flags, first, ended) in rows {
-        let (read, said) = row(flags).unwrap_or_else(|failed| panic!("{failed}"));
+        let (read, said) = told(flags).unwrap_or_else(|failed| panic!("{failed}"));
         if read.starts_with("skipped: ") {
             eprintln!("{read}");
             return;

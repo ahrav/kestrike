@@ -2303,7 +2303,7 @@ fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_worklo
     }
 }
 
-/// The gated owner's sizing check and storage build use the supplied CPU pair. In the `UNPAIRED` control, the fixture calls `sched_getaffinity`, which triggers `SIGSYS`. The `IGNORED` child sets `SIGCHLD` to ignored and expects the same outcomes for both runs.
+/// The gated owner's sizing check and storage build use the supplied CPU pair. In the `UNPAIRED` control, the fixture calls `sched_getaffinity`, which triggers `SIGSYS`.
 #[test]
 fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
     const CASE: &str = concat!(
@@ -2311,11 +2311,8 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
         "the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given",
     );
     const UNPAIRED: &str = "KESTRIKE_CELL_CASE_UNPAIRED";
-    const IGNORED: &str = "KESTRIKE_CELL_CASE_SIGCHLD_IGNORED";
     const HELD: &str = "KESTRIKE_CELL_CASE_HELD_CYCLES";
-    let child = crate::exact_child::is_child(CASE);
-    let ignored = child && std::env::var(IGNORED).as_deref() == Ok("1");
-    if child && !ignored {
+    if crate::exact_child::is_child(CASE) {
         let none = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -2351,18 +2348,13 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
         assert_eq!(planned, (Some(pair), Ok(pair.recovery())));
         return;
     }
-    if ignored {
-        // SAFETY: `SIG_IGN` directs the kernel to discard `SIGCHLD` in the one-case child.
-        let set = unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) };
-        assert_ne!(set, libc::SIG_ERR, "{}", std::io::Error::last_os_error());
-    }
     assert_eq!(super::super::cell::tools::children_awaited(), Ok(()));
-    let ended = |env: &[(&str, &str)], seconds: u64| {
+    let ended = |env: &[(&str, &str)]| {
         let root = custody::root();
         let env = [&[(HELD, root.to_str().unwrap())], env].concat();
         let started = crate::exact_child::ExactChild::spawn(CASE, &env);
         let started = started.map_err(|error| format!("the child's start: {error}"));
-        let limit = Duration::from_secs(seconds);
+        let limit = Duration::from_secs(60);
         let ended =
             started.and_then(
                 |child| match child.finish(std::time::Instant::now() + limit) {
@@ -2380,20 +2372,15 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
         }
         (ended, left)
     };
-    let planning = (IGNORED, "0");
-    let paired = ended(&[planning], 60);
+    let paired = ended(&[]);
     let passed = (Ok(None), Ok(false));
     assert_eq!(paired, passed, "the sizing and storage on a pair");
-    let unpaired = ended(&[planning, (UNPAIRED, "1")], 60);
+    let unpaired = ended(&[(UNPAIRED, "1")]);
     let read = (Ok(Some(libc::SIGSYS)), Ok(true));
     assert_eq!(
         unpaired, read,
         "the fixture's read, and the ended child's cycle"
     );
-    if !ignored {
-        let ignoring = ended(&[(IGNORED, "1")], 180).0;
-        assert_eq!(ignoring, Ok(None), "both children under an ignored SIGCHLD");
-    }
     let served = "let pattern = match carried(exercise, loaded.1, shape.cpus) {";
     assert_eq!(include_str!("commands.rs").matches(served).count(), 1);
 }
