@@ -1123,6 +1123,14 @@ pub(super) fn run_cycle_as(
                 return Err(format!("the teardown kept the owner under {:?}", kept.1));
             }
         }
+        // `AllReturned` is the owner's proof; the device double counts the commands it still holds.
+        let device = &stage.rounds.control;
+        let (pending, outstanding) = (device.pending(), device.outstanding());
+        if (pending, outstanding) != (0, 0) {
+            return Err(format!(
+                "the tenure shut down over {pending} pending and {outstanding} outstanding device commands"
+            ));
+        }
         if roll.is_some_and(|roll| roll != super::roll_tests::Trigger::Abrupt) {
             let Some((withdrawn, session, durable)) = exited.take() else {
                 return Err("the roll ended with no planned exit turn".to_owned());
