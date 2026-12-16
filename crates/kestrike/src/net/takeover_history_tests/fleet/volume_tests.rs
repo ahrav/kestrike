@@ -897,6 +897,26 @@ fn a_copied_restart_row_fails_the_zone_rule_where_it_stands_in_for_another_resta
     assert_eq!(copied, Verdict::Fail(hosts::RESTART_TWICE, at));
 }
 
+#[test]
+fn a_restart_row_at_a_boot_tenure_fails_the_zone_rule_where_it_stands_in_for_another_restart() {
+    let zone = passing(&Config::zone_loss(1));
+    let (shard, host, returned, _) = zone.zones.restarts[0];
+    let boot = zone.shards[shard as usize - 1].recoveries[0];
+    assert_ne!(boot.tenure, returned);
+    assert_eq!((boot.host.get(), boot.after_crash), (host, false));
+    let (_, versions) = &zone.evidence.histories[shard as usize - 1];
+    let bump = versions.iter().find(|version| {
+        (version.generation.get(), u64::from(version.attempts) * 2)
+            == (boot.tenure.g, boot.tenure.a)
+    });
+    assert_eq!(bump.map(|bump| bump.owner.get()), Some(host));
+    assert_eq!(boot.sweep, Some((8, 8)));
+    let booted = (shard, host, boot.tenure, (boot.tenure.a / 2 - 1) as u32);
+    let stood_in = altered(&zone, |r| r.zones.restarts[1] = booted);
+    let at = format!("shard {shard} host {host}");
+    assert_eq!(stood_in, Verdict::Fail(hosts::NO_BUMP, at));
+}
+
 /// `zones.restarts`, `volumes.lost` and `volumes.stalled` use one-based shard IDs to reference `report.shards`.
 #[test]
 fn a_shard_id_that_names_no_row_fails_the_unrowed_rule_from_each_log_that_names_it() {

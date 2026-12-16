@@ -1829,7 +1829,7 @@ pub(crate) fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
         }
         let recoveries = &report.shards[row].recoveries;
         let at = recoveries.iter().rposition(|r| r.tenure == tenure);
-        let at = at.filter(|&at| recoveries[at].host.get() == host);
+        let at = at.filter(|&at| recoveries[at].host.get() == host && recoveries[at].after_crash);
         let bump = bump_of(report, shard, tenure).filter(|bump| bump.owner.get() == host);
         let (Some(at), Some(bump)) = (at, bump) else {
             return Some(Verdict::Fail(NO_BUMP, format!("shard {shard} host {host}")));

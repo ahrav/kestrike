@@ -4929,6 +4929,8 @@ fn a_cell_s_report_with_its_judged_shard_s_row_cut_is_judged_ahead_of_its_witnes
 /// s2's boot tenure from that row; a stopped-successor cell's witness reads the incarnations alone. The cell's
 /// judgment then fails the report by the seeded rule: at the shape check under the `small` layout, which places
 /// six shards, and at the first row under the counts of the `tiny` layout, which seeds that row on other hosts.
+/// In the returning cell `hosts::expected` returns `hosts::UNROWED` instead: the cell's zone restart names the
+/// taken shard.
 #[test]
 fn a_successive_report_of_two_shards_and_two_rows_is_failed_behind_witnesses_that_return() {
     for cell in Cell::ALL {
