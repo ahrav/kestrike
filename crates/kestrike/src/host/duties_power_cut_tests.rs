@@ -1481,6 +1481,130 @@ fn chain(seed: u64, depth: usize, shape: Shape, span: u64) -> Swept {
     }
 }
 
+/// Pairs the store's copy of each cut of one warm tenure with the media copy of the cut `gap` rounds earlier, for
+/// each gap, and judges a restart over each pair whose media differ. The pair is a volume that came back with an
+/// older image under the store's newer record. A restart that reaches `Live` must serve a prefix of the ledger no
+/// shorter than the prefix the store's record had certified at the later cut.
+fn sweep_stale(seed: u64, prior: usize, gaps: &[usize]) -> Result<Swept, String> {
+    let mut choices = Choices::of(seed);
+    let mut held = warm_objects();
+    let mut reached = Reached::default();
+    let mut base = warm_volume_certified(0);
+    for at in 0..prior {
+        (base, _, _) = contained((seed, at), || {
+            cycle(base, &mut held, &mut choices, &mut reached)
+        })?;
+    }
+    let from = |base: &(Shared, Media)| (copied_store(&base.0), copied_media(&base.1));
+    let run = |cut| {
+        let (choices, fills) = (&mut Choices(choices.0), &mut { reached.fills });
+        tenure(
+            from(&base),
+            &held,
+            choices,
+            fills,
+            PLAIN,
+            &Start::Owner,
+            cut,
+        )
+    };
+    let whole = run(None)?;
+    let lefts = (0..=whole.rounds - whole.first)
+        .map(|offset| run(Some((offset, offset))))
+        .collect::<Result<Vec<Left>, String>>()?;
+    let (mut lines, mut rows) = (Vec::new(), Vec::new());
+    let (mut cuts, mut marked) = (0, 0);
+    for (at, newer) in lefts.iter().enumerate() {
+        for &gap in gaps.iter().filter(|&&gap| gap <= at) {
+            let older = &lefts[at - gap];
+            if *older.media.borrow() == *newer.media.borrow() {
+                continue;
+            }
+            cuts += 1;
+            let (store, media) = (copied_store(&newer.store), copied_media(&older.media));
+            let mut line = format!(
+                "stale seed {seed} round {at} image {gap} back: ledger {} certified {} image ledger {} named {:?}",
+                newer.acked.len(),
+                newer.certified,
+                older.acked.len(),
+                newer
+                    .record
+                    .checkpoint
+                    .map(|named| (named.capture, named.slot)),
+            );
+            let (mut marks, mut served_prefix, mut tries) = (Vec::new(), None, 0);
+            loop {
+                tries += 1;
+                match restart(&store, &media) {
+                    Opened::Live {
+                        reason,
+                        installed,
+                        served,
+                    } => {
+                        let (prefix, judged) = judged(newer, &held, &served);
+                        line.push_str(&format!(
+                            " -> Live {reason} installed {installed} prefix {prefix:?}"
+                        ));
+                        let shown = served.values().filter(|got| **got != Got::Missing).count();
+                        if tries == 1 {
+                            marks.extend(
+                                judged
+                                    .into_iter()
+                                    .filter(|mark| !mark.starts_with("DURABLE")),
+                            );
+                            if prefix.is_some_and(|prefix| prefix < newer.certified) {
+                                marks.push(format!(
+                                    "STALE: the restart serves prefix {prefix:?} below the certified prefix {}",
+                                    newer.certified
+                                ));
+                            }
+                        } else if shown > 0 {
+                            marks.push(format!(
+                                "COLD: the restart behind the drop answers {shown} GETs"
+                            ));
+                        }
+                        served_prefix = prefix;
+                        break;
+                    }
+                    Opened::Short { exit, outcome } => {
+                        let answer = fallen(&store, &media);
+                        line.push_str(&format!(" -> Short {exit} {outcome}; fallback {answer};"));
+                        if tries == 3 {
+                            marks.push("HELD: three restarts ended short of Live".to_owned());
+                            break;
+                        }
+                    }
+                    Opened::Panicked(panic) => {
+                        line.push_str(&format!(" -> panicked at {panic}"));
+                        marks.push("PANIC: the restart panicked".to_owned());
+                        break;
+                    }
+                }
+            }
+            if !marks.is_empty() {
+                marked += 1;
+                line.push_str(&format!(" MARKS {marks:?}"));
+            }
+            lines.push(line);
+            rows.push(Row {
+                waiting: regions(&newer.waiting),
+                landed: String::new(),
+                named: newer.record.checkpoint.is_some(),
+                ledger: newer.acked.len(),
+                prefix: served_prefix,
+                covered: 0,
+                marks,
+            });
+        }
+    }
+    Ok(Swept {
+        lines,
+        rows,
+        cuts,
+        marked,
+    })
+}
+
 fn swept(seed: u64, prior: usize, draws: u64, shape: Shape, over: Base) -> Swept {
     crate::host::serve::tests::inline(|| sweep(seed, prior, draws, shape, over))
         .unwrap_or_else(|failure| panic!("seed {seed} prior {prior} {shape:?} {over:?}: {failure}"))
@@ -1648,5 +1772,26 @@ fn a_displaced_owner_s_restart_behind_a_takeover_behind_each_cut_ends_deposed_an
         assert_eq!(ends.len(), swept.rows.len());
         let deposed = |end: &String| end.contains("the sequence ended Deposed");
         assert!(ends.iter().all(deposed), "{ends:#?}");
+    }
+}
+
+#[test]
+fn a_restart_over_an_older_image_under_a_newer_record_serves_a_certified_prefix_or_drops_and_opens_cold()
+ {
+    for (seed, prior) in [(1, 0), (2, 1)] {
+        let swept = crate::host::serve::tests::inline(|| sweep_stale(seed, prior, &[1, 3, 8, 21]))
+            .unwrap_or_else(|failure| panic!("seed {seed} prior {prior}: {failure}"));
+        unmarked("older image", &swept);
+        let warm = |line: &&String| !line.contains("Short") && line.contains("-> Live");
+        let dropped =
+            |line: &&String| line.contains("fallback Dropped") && line.contains("installed 0");
+        assert!(
+            swept.lines.iter().any(|line| warm(&line)),
+            "seed {seed}: no warm open"
+        );
+        assert!(
+            swept.lines.iter().any(|line| dropped(&line)),
+            "seed {seed}: no drop"
+        );
     }
 }
