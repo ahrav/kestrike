@@ -34,7 +34,7 @@ use super::owner::{Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use super::reading::{
     Driven, Failed, Found, Judged, Medium, Observed, Open, Prebind, READING, Report, Road, Settled,
-    Start, UNIT_BYTES, UNREAD, UNSTORED, Wait, observed, owed, replayed, standing, taken, timed,
+    Start, UNIT_BYTES, UNREAD, UNSTORED, Wait, observed, replayed, standing, taken, timed,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{Fault as DeviceFault, SimControl};
@@ -823,6 +823,10 @@ fn pieces_of(first: u8, pieces: u8) -> Vec<u8> {
     (0..pieces).flat_map(|at| piece(first + at)).collect()
 }
 
+/// One row of a read-back: what it shows, the record's lines, the image the medium holds, and the first piece
+/// that fails, by its write and its place, or none.
+type ReadBack<'r> = (&'r str, &'r [Value], &'r [u8], Option<(u64, u64)>);
+
 /// `read_back` makes the reading of the start 2 in `dir` over a medium that holds `image` from the byte `from`
 /// on and gives no read of the unit at `refused`, and returns its report with the gated check's verdict.
 fn read_back(
@@ -859,8 +863,7 @@ fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_eit
     let flying = vec![write(0, at, &a), completed(0, true), write(1, at, &b)];
     let unsent = [&flying[..], &[refused(1)]].concat();
     let landed = [&flying[..], &[completed(1, true)]].concat();
-    // Each row: the record, the image the medium holds, and the first piece that fails, by its write and place.
-    let rows: [(&str, &[Value], &[u8], Option<(u64, u64)>); 9] = [
+    let rows: [ReadBack<'_>; 9] = [
         ("no terminal: the completed write whole", &flying, &a, None),
         ("no terminal: the later write whole", &flying, &b, None),
         (

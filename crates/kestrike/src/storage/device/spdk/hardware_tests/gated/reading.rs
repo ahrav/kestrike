@@ -390,8 +390,8 @@ fn watched(
             let len = stated.len as usize;
             given >= len && sha256_of(&unit[..len]) == stated.sha256
         };
-        let stood = piece.settled.as_ref().is_none_or(&reads);
-        let landed = piece.later.iter().any(&reads);
+        let stood = piece.settled.as_ref().is_none_or(reads);
+        let landed = piece.later.iter().any(reads);
         let failed = match piece.later.first() {
             Some(later) if piece.whole => {
                 let (unlanded, moved) = units.entry(later.write).or_default();
