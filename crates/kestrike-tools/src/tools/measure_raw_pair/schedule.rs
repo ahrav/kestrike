@@ -1,19 +1,23 @@
 //! [`Schedule::of`] builds the tape of a workload and seed again with `measure::tape::write` and keeps what a raw
 //! samples file is held to: the open section's rows for the steady span, and the classes of the load and the
-//! saturation sections in the tape's order, with the workload's digest and the seed the tape is built from.
+//! saturation sections in the tape's order, with the workload's digest, the seed the tape is built from and the
+//! SHA-256 of the tape's text, which a raw samples file names as the tape its case read.
 //!
 //! A part of a raw samples file holds at most `bounds::COUNT_MAX` rows, and its open part holds
 //! `requests_per_second * steady_s` rows: [`open_rows`] refuses a workload above that count, and
 //! [`Schedule::of`] refuses it before it builds the tape.
 //!
 //! A schedule holds 16 bytes for each open row of the steady span, and a byte for each object of the population
-//! in each of the two other sections. The tape's text is held a line at a time, and a row of the open section
-//! behind the steady span is read and dropped.
+//! in each of the two other sections. While it is built, the tape's text is held whole, since the digest is
+//! taken of all of it: about 30 bytes for each row of the tape's open section, which holds
+//! `requests_per_second * max(steady_s, restart_span_s)` rows, and for each object of the population twice. The
+//! text is read a line at a time and dropped as the schedule is returned.
 
 use std::fmt;
-use std::io::{self, Write};
+use std::io::Write;
 
 use crate::measure::bounds::COUNT_MAX;
+use crate::measure::sha256;
 use crate::measure::tape::{self, TapeError};
 use crate::measure::workload::Workload;
 
@@ -26,13 +30,15 @@ pub struct Entry {
     pub class: u8,
 }
 
-/// The rows a raw samples file follows, with the digest of their workload and the seed of their tape. `open`
-/// holds the open section's first `rate * steady_s` rows; `load` and `saturation` hold each row's class, one row
-/// for each object of the population, so neither is empty. [`Schedule::of`] alone builds one.
+/// The rows a raw samples file follows, with the digest of their workload, the seed of their tape and the
+/// SHA-256 of the tape's text. `open` holds the open section's first `rate * steady_s` rows; `load` and
+/// `saturation` hold each row's class, one row for each object of the population, so neither is empty.
+/// [`Schedule::of`] alone builds one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Schedule {
     workload_sha256: String,
     seed: u64,
+    tape_sha256: String,
     open: Vec<Entry>,
     load: Vec<u8>,
     saturation: Vec<u8>,
@@ -162,34 +168,9 @@ fn line(text: &str, within: Option<Section>) -> Result<Line, String> {
     }))
 }
 
-/// A writer that hands `take` each line written to it, without its line feed. A line may arrive over several
-/// writes, and one write may hold several lines; the writer holds one line at a time.
-struct ByLine<F: FnMut(&str)> {
-    line: Vec<u8>,
-    take: F,
-}
-
-impl<F: FnMut(&str)> Write for ByLine<F> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        for piece in bytes.split_inclusive(|byte| *byte == b'\n') {
-            self.line.extend_from_slice(piece);
-            if self.line.last() == Some(&b'\n') {
-                self.line.pop();
-                (self.take)(std::str::from_utf8(&self.line).expect("a tape is UTF-8"));
-                self.line.clear();
-            }
-        }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 impl Schedule {
-    /// Builds the schedule as `measure::tape::write` prints the tape, a line at a time: it holds the rows it
-    /// keeps and one line of the tape's text.
+    /// Builds the schedule from the tape `measure::tape::write` prints. The tape's text is held whole for its
+    /// digest and read a line at a time.
     ///
     /// # Errors
     ///
@@ -218,7 +199,8 @@ impl Schedule {
         })
     }
 
-    /// Builds the schedule of `workload` and `seed` from the tape `print` writes, a line at a time. The tape's
+    /// Builds the schedule of `workload` and `seed` from the tape `print` writes: its digest is taken of the
+    /// whole text, and its lines are read one at a time. The tape's
     /// first line is its header, which names what `workload` and `seed` name, and is not read.
     ///
     /// # Errors
@@ -233,20 +215,21 @@ impl Schedule {
         seed: u64,
         print: impl FnOnce(&mut dyn Write) -> Result<(), TapeError>,
     ) -> Result<Schedule, Unbuilt> {
+        let mut bytes = Vec::new();
+        print(&mut bytes).map_err(Unbuilt::Tape)?;
         let steady_us = workload.steady_s() * 1_000_000;
         let population = workload.population_objects();
         let mut schedule = Schedule {
             workload_sha256: workload.sha256().to_owned(),
             seed,
+            tape_sha256: sha256::hex(&bytes),
             open: Vec::new(),
             load: Vec::new(),
             saturation: Vec::new(),
         };
-        let (mut header, mut within) = (true, None);
-        let take = |text: &str| {
-            if std::mem::take(&mut header) {
-                return;
-            }
+        let mut within = None;
+        let tape = std::str::from_utf8(&bytes).expect("a tape is UTF-8");
+        for text in tape.lines().skip(1) {
             match line(text, within) {
                 Ok(Line::Opens(section)) => within = Some(section),
                 Ok(Line::Row(row)) => match (within, row.offset_us) {
@@ -261,12 +244,7 @@ impl Schedule {
                 },
                 Err(fault) => panic!("a line of the tape {fault}: {text}"),
             }
-        };
-        let mut sink = ByLine {
-            line: Vec::new(),
-            take,
-        };
-        print(&mut sink).map_err(Unbuilt::Tape)?;
+        }
         Ok(schedule)
     }
 
@@ -276,6 +254,11 @@ impl Schedule {
 
     pub fn seed(&self) -> u64 {
         self.seed
+    }
+
+    /// The SHA-256 of the tape's text, as 64 lowercase hexadecimal digits.
+    pub fn tape_sha256(&self) -> &str {
+        &self.tape_sha256
     }
 
     pub fn open(&self) -> &[Entry] {

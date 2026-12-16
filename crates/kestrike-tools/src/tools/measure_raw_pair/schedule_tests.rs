@@ -1,10 +1,6 @@
 //! The schedule's cases: the rows it keeps of a tape are the tape's own, for the steady span alone.
 
-use std::io::Write;
-
-use super::{
-    ByLine, Entry, Line, Row, Schedule, Section, Unbuilt, line, open_rows, open_rows_within,
-};
+use super::{Entry, Line, Row, Schedule, Section, Unbuilt, line, open_rows, open_rows_within};
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::tape::TapeError;
 use crate::measure::workload::Workload;
@@ -187,7 +183,8 @@ fn a_line_of_another_form_than_a_tape_s_is_refused_with_what_it_holds() {
 }
 
 /// A schedule is built from the tape as it is printed: the header is not read, a row of the open section behind
-/// the steady span of six seconds is dropped, and a key of the population of 64 stands below it.
+/// the steady span of six seconds is dropped, and a key of the population of 64 stands below it. The schedule
+/// keeps the SHA-256 of the whole text, the header's line and the dropped row among it.
 #[test]
 fn a_schedule_is_built_from_the_lines_of_a_printed_tape() {
     let tape = "{\"form\":1}
@@ -218,6 +215,10 @@ fn a_schedule_is_built_from_the_lines_of_a_printed_tape() {
         (schedule.open(), schedule.load(), schedule.saturation()),
         (&open[..], &[2][..], &[3][..])
     );
+    assert_eq!(
+        schedule.tape_sha256(),
+        "ed760dcf65b0f9b482c80c9506ccd1fcafd0310ab3720a4627cc9735ac5e5d53"
+    );
 }
 
 /// A tape that holds a line of another form ends the schedule's building with what the line holds: a load row of
@@ -229,33 +230,6 @@ fn a_schedule_is_built_from_the_lines_of_a_printed_tape() {
 fn a_tape_with_a_line_of_another_form_ends_the_schedule_s_building() {
     let tape = "{\"form\":1}\n{\"section\":\"load\",\"rows\":1}\n[null,\"fill\",x,2]\n";
     let _ = Schedule::printed(&workload(), 3, |out| Ok(out.write_all(tape.as_bytes())?));
-}
-
-/// The writer a tape is printed into hands on each line once and whole: a line that arrives over three writes,
-/// two lines and an empty one in a single write, and no bytes that no line feed has ended.
-#[test]
-fn the_tape_s_writer_hands_on_each_line_whole() {
-    let mut lines: Vec<String> = Vec::new();
-    {
-        let mut sink = ByLine {
-            line: Vec::new(),
-            take: |line: &str| lines.push(line.to_owned()),
-        };
-        let writes: [&[u8]; 4] = [
-            b"[0,\"ge",
-            b"t\",2,",
-            b"1,1]\n{\"section\":\"open\"}\n\n[1]\n",
-            b"held",
-        ];
-        for bytes in writes {
-            assert_eq!(sink.write(bytes).unwrap(), bytes.len());
-        }
-        sink.flush().unwrap();
-    }
-    assert_eq!(
-        lines,
-        ["[0,\"get\",2,1,1]", "{\"section\":\"open\"}", "", "[1]"]
-    );
 }
 
 /// The fixture workload with `rate` requests a second for a steady span of `steady_s` seconds.
