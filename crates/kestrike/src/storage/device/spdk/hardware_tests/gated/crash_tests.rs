@@ -1530,6 +1530,68 @@ fn a_check_behind_no_interruption_prints_the_standing_lines_and_an_armed_start_t
     assert_eq!(report["result"], Value::Null);
 }
 
+#[test]
+fn a_last_start_behind_a_clean_stop_and_an_entered_start_with_no_open_stands_behind_no_interruption()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let listed = |last: u64| {
+        let (_, opening) = last_open(exercise, &exercise.snapshot().unwrap()).unwrap();
+        let all = Interrupted::all(dir, base, (last, &opening)).unwrap();
+        all.iter().map(|start| start.ordinal).collect::<Vec<u64>>()
+    };
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, filled, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let filled = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        filled
+    });
+    assert_eq!(
+        filled,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, older, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| listed(2));
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    assert_eq!(older, [1], "start 2 stands behind the killed start 1");
+    cycle.ended(2);
+    cycle.started(3, &given);
+    let latest = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &latest);
+    let both = || (standing_check(exercise), check(exercise));
+    let (fourth, (all, (plain, tapped)), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (4, &given), |_| {
+            (listed(4), both())
+        });
+    assert_eq!(fourth.open, Opened::Warm, "{fourth:?}");
+    assert_eq!(
+        all,
+        Vec::<u64>::new(),
+        "the latest accepted open ahead of start 4 ended in a clean stop and start 3 entered with no \
+         open: the interruption of start 1 lies ahead of that stop and is none of start 4's"
+    );
+    assert_eq!(plain.0, 0, "{}", plain.1);
+    assert_eq!(
+        tapped, plain,
+        "the check of start 4 prints the standing check's exit and its lines, byte for byte"
+    );
+    let report = cycle.report(4);
+    assert_eq!(
+        (report.get("interrupted"), report.get("no_result")),
+        (None, None),
+        "the report of start 4 holds no member of the crash: {report}"
+    );
+}
+
 /// A connection that hands each call on and changes the answer to a fill: a refusal where `refused`, and else
 /// the owner's acknowledgment under another session than the owner's.
 struct Unacked<C> {

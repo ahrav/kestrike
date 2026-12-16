@@ -476,10 +476,25 @@ impl Interrupted {
         }))
     }
 
-    /// `all` returns every interrupted start of the cycle below `last`, oldest first: for `last` and for each
-    /// start below it whose open was accepted behind no clean stop, the start that [`Interrupted::read`] finds
-    /// behind it. It is empty where `last` itself stands behind no interruption.
-    fn all(dir: &Path, base: &Base, (last, opening): (u64, &Opening)) -> Result<Vec<Self>, String> {
+    /// `all` returns the interrupted starts of the cycle, oldest first, where `last` itself stands behind an
+    /// interruption. Each accepted open with an ordinal in `2..last` for which `clean` returns `false`
+    /// contributes the start that [`Interrupted::read`] finds behind it, if any. `all` places the start behind
+    /// `last` at the end of the list.
+    ///
+    /// It resolves `last`'s own interruption first. Where `clean` returns `true` for `last`, or
+    /// [`Interrupted::read`] returns `None` for `last`, `all` returns an empty list before reading an older
+    /// interruption's records.
+    pub(super) fn all(
+        dir: &Path,
+        base: &Base,
+        (last, opening): (u64, &Opening),
+    ) -> Result<Vec<Self>, String> {
+        if clean(dir, last, opening, base)? {
+            return Ok(Vec::new());
+        }
+        let Some(latest) = Self::read(dir, base, last)? else {
+            return Ok(Vec::new());
+        };
         let any_launch = Base {
             launch: None,
             ..base.clone()
@@ -490,25 +505,17 @@ impl Interrupted {
         opens.retain(|ordinal| (2..last).contains(ordinal));
         opens.sort_unstable();
         opens.dedup();
-        for ordinal in opens.into_iter().chain((last >= 2).then_some(last)) {
-            let accepted = match ordinal == last {
-                true => Some(opening.clone()),
-                false => (opened(dir, ordinal, &any_launch)?.map(|(opening, _)| opening))
-                    .filter(|opening| opening.open != Opened::Refused),
-            };
+        for ordinal in opens {
+            let accepted = (opened(dir, ordinal, &any_launch)?.map(|(opening, _)| opening))
+                .filter(|opening| opening.open != Opened::Refused);
             let Some(accepted) = accepted else {
                 continue;
             };
-            let cut = !clean(dir, ordinal, &accepted, base)?;
-            if ordinal == last && !cut {
-                return Ok(Vec::new());
-            }
-            if let Some(before) = Self::read(dir, base, ordinal)?.filter(|_| cut)
-                && (interrupted.last()).is_none_or(|earlier| earlier.ordinal != before.ordinal)
-            {
-                interrupted.push(before);
+            if !clean(dir, ordinal, &accepted, base)? {
+                interrupted.extend(Self::read(dir, base, ordinal)?);
             }
         }
+        interrupted.push(latest);
         Ok(interrupted)
     }
 
