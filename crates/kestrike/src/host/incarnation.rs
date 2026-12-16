@@ -128,7 +128,8 @@ pub enum Begun<'a, P: Platform, D: Disk> {
         role: Role,
     },
     /// The incarnation ended ahead of a tenure: the `Starting` status went unpublished ([`UNANNOUNCED`]), the
-    /// role read failed ([`Rerun::Records`]) or unwound ([`Rerun::Unwound`]), the volume read returned another
+    /// role read failed ([`Rerun::Records`]) or unwound ([`Rerun::Unwound`]), a reading of the turn clock or the
+    /// lookup of an instance unwound ahead of the sequence ([`Rerun::Unwound`]), the volume read returned another
     /// volume's record ([`MISREAD`]), the record's reach is none the reserving fencer serves, or [`recover`]
     /// ended.
     Ended(Box<Unbegun<'a, D>>),
@@ -205,7 +206,9 @@ pub struct Unbegun<'a, D: Disk> {
 /// alone, so a restart or fresh role over a record of another reach than `Shared` is refused ahead of its
 /// sequence, with no write and no device touched: [`Exit::Refused`] with [`SingleReachCheck::Reach`], which
 /// parks. A role read that fails ends [`Rerun::Records`], and one that unwinds ends [`Rerun::Unwound`], each with
-/// no device touched.
+/// no device touched. So does an unwind of the caller's own code ahead of the sequence: the reading of `now_us`
+/// that dates the start, ahead of the `Starting` status, and behind that status a reading of the wait for the
+/// take and the lookup of `instance`.
 pub fn begin<'a, P, D, C, S, L, R, K>(
     gate: &HostGate,
     announce: &Announce<'_>,
@@ -237,14 +240,24 @@ where
             unpublished: None,
         }))
     };
-    let started = now_us();
+    // The clock and the lookup of `instance` are the caller's: an unwind of the reading that dates the start, of a
+    // reading of the wait for the take or of the lookup ends the incarnation through its one exit, with no
+    // device touched, as an unwind of the role read does.
+    let unwound = || ended(Exit::Rerun(Rerun::Unwound));
+    let Ok(started) = contain(&mut now_us) else {
+        return unwound();
+    };
     let starting = Status::idle(shard, holder.volume, announce.run, Phase::Starting);
     if retried(tries, || cell.publish(starting)).is_err() {
         return ended(Exit::Fault(UNANNOUNCED.to_owned()));
     }
     let bound = announce.taken_us.min(STATUS_US);
-    while bound > 0 && cell.waiting() && now_us().saturating_sub(started) < bound {
-        std::thread::yield_now();
+    while bound > 0 && cell.waiting() {
+        match contain(&mut now_us) {
+            Ok(now) if now.saturating_sub(started) < bound => std::thread::yield_now(),
+            Ok(_) => break,
+            Err(_) => return unwound(),
+        }
     }
     // The role read is the store's work: an unwind of the store or of its watermark log ends the incarnation
     // through its one exit, with no device touched.
@@ -252,10 +265,12 @@ where
     let (role, volume, record) = match surveyed {
         Ok(Ok(surveyed)) => surveyed,
         Ok(Err(_)) => return ended(Exit::Rerun(Rerun::Records)),
-        Err(_) => return ended(Exit::Rerun(Rerun::Unwound)),
+        Err(_) => return unwound(),
     };
-    let Some(peers) = inputs::peers(&holder, &volume, instance) else {
-        return ended(Exit::Fault(MISREAD.to_owned()));
+    let peers = match contain(|| inputs::peers(&holder, &volume, instance)) {
+        Ok(Some(peers)) => peers,
+        Ok(None) => return ended(Exit::Fault(MISREAD.to_owned())),
+        Err(_) => return unwound(),
     };
     // The fencer below is the reserving one. A record of another reach selects a sequence of single reach, whose
     // fresh arm persists its local record and writes the volume's records ahead of the statement check that

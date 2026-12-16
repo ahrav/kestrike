@@ -2913,6 +2913,127 @@ fn a_role_read_that_unwinds_ends_the_incarnation_unwound_with_no_connect() {
     assert_eq!((start.connects, start.unconnected), (0, true));
 }
 
+/// The caller's code ahead of the sequence that unwinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ahead {
+    /// The reading of the turn clock that dates the start.
+    Start,
+    /// The first reading of the wait for the agent's take.
+    Wait,
+    /// The lookup of a host's instance.
+    Lookup,
+}
+
+/// An unwind of the caller's own code ahead of the sequence ends the incarnation through its one exit,
+/// [`Rerun::Unwound`], with no connect and nothing released: the turn clock's reading that dates the start,
+/// ahead of the `Starting` status; a reading of the wait for the agent's take; and the lookup of a standby
+/// host's instance, over a volume record that holds another host's attach. The readings behind the one that
+/// unwound are not taken.
+#[test]
+fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends_unwound() {
+    use crate::failover::records::{ERA, EventKind, Record};
+    use crate::storage::device::connect::Connected;
+    for ahead in [Ahead::Start, Ahead::Wait, Ahead::Lookup] {
+        let world = World::warm(false);
+        if ahead == Ahead::Lookup {
+            // The volume record gains the attach of another host, which binds no instance, by a raw
+            // exact-version write: the role read's record then names a host the lookup is asked for.
+            let key = Key::Volume(inputs().holder().volume);
+            let item = world.store.0.borrow().current(&key).cloned().unwrap();
+            let mut record = VolumeRecord::decode(&item.value).unwrap();
+            record.push(EventKind::Attach, c_host(), ERA).unwrap();
+            let write = Write::Exact {
+                expect: item.version,
+                value: record.encode(),
+            };
+            let committed = Store::write(&mut world.store.clone(), &key, &write);
+            assert!(matches!(committed, Outcome::Committed(_)));
+        }
+        let store = world.store.clone();
+        let (arena, steps) = (arena_with(16, 9), Ticking::default());
+        let (mut local, mut plane) = (world.local(), fresh_tests::plane());
+        let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
+        let link = Link::default();
+        let announce = Announce {
+            link: &link,
+            run: run(2),
+            tries: NonZeroU32::MIN,
+            taken_us: match ahead {
+                Ahead::Wait => STATUS_US,
+                Ahead::Start | Ahead::Lookup => 0,
+            },
+        };
+        let (reads, lookups, connects) = (Cell::new(0_u32), Cell::new(0_u32), Cell::new(0_u32));
+        let instance = |_| {
+            lookups.set(lookups.get() + 1);
+            match ahead {
+                Ahead::Lookup => std::panic::resume_unwind(Box::new("the lookup unwound")),
+                Ahead::Start | Ahead::Wait => None,
+            }
+        };
+        let connect = || -> Connected<Reserving> {
+            connects.set(connects.get() + 1);
+            Err(ConnectError::Attach(SpdkAttachError::Connect))
+        };
+        let mut client = Client::open(store, MemLog::default()).unwrap();
+        let begun = begin(
+            &HostGate::qualified(),
+            &announce,
+            (&inputs(), &instance, Execution::new([0; EXECUTION])),
+            Sources {
+                client: &mut client,
+                local: &mut local,
+                plane: &mut plane,
+                refusals: &mut refusals,
+            },
+            Device {
+                connect,
+                arena: &arena,
+                clock: &steps,
+            },
+            Box::new(ZeroClock),
+            (&mut status, || {
+                reads.set(reads.get() + 1);
+                let unwinds = match ahead {
+                    Ahead::Start => 1,
+                    Ahead::Wait => 2,
+                    Ahead::Lookup => 0,
+                };
+                if reads.get() == unwinds {
+                    std::panic::resume_unwind(Box::new("the turn clock unwound"));
+                }
+                0
+            }),
+        );
+        let Begun::Ended(ended) = begun else {
+            panic!("{ahead:?}: the incarnation acquired a tenure or waits");
+        };
+        let unwound = Exit::Rerun(Rerun::Unwound);
+        assert_eq!(ended.cause, Cause::Exit(unwound.clone()), "{ahead:?}");
+        assert_eq!(ended.exit, unwound, "{ahead:?}");
+        assert!(
+            matches!(ended.device, crate::host::fencer::Release::Unconnected),
+            "{ahead:?}"
+        );
+        assert!(
+            ended.role.is_none() && ended.unpublished.is_none(),
+            "{ahead:?}"
+        );
+        let (readings, looked, published) = match ahead {
+            Ahead::Start => (1, 0, false),
+            Ahead::Wait => (2, 0, true),
+            Ahead::Lookup => (1, 1, true),
+        };
+        assert_eq!(
+            (reads.get(), lookups.get(), connects.get()),
+            (readings, looked, 0),
+            "{ahead:?}"
+        );
+        let starting = link.status.take().map(|status| status.phase);
+        assert_eq!(starting, published.then_some(Phase::Starting), "{ahead:?}");
+    }
+}
+
 /// A restart role over a record of another reach than `Shared` is refused ahead of its sequence: the reserving
 /// fencer serves no single reach, and the sequence of single reach would write ahead of the check that refuses
 /// it. The incarnation ends with a refusal that parks, the record's reach as its cause, no store write and no
