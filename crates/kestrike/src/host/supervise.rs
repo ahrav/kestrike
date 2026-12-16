@@ -327,8 +327,8 @@ impl Event {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
     /// Start an incarnation numbered `incarnation`. `ended` is for that incarnation to report as
-    /// [`Status::ended`] in the statuses it publishes while it runs; a status it parks under carries the label
-    /// of its own exit ([`Status::parked`]).
+    /// [`Status::ended`] in the statuses it publishes while it runs; its final status, held or parked, carries
+    /// the label of its own exit ([`Status::parked`]).
     Start {
         incarnation: Incarnation,
         /// The exit label of the volume's last end, and `None` for a first start and behind a death by signal.

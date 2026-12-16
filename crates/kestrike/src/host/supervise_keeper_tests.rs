@@ -9,7 +9,7 @@ use crate::host::link::Status;
 use crate::net::ownership::Shard;
 
 /// The final status of incarnation `of`, held, with a payload no rebuilt status carries: counts above zero and
-/// the exit label of the incarnation before it.
+/// the label of its own exit, a held end.
 fn held(of: u64) -> Box<Status> {
     let volume = VolumeId::new("vol-1").unwrap();
     let run = (41, inc(of));
