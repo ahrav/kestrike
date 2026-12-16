@@ -7,7 +7,7 @@
 //! four is one function, called in that order.
 
 use super::fault::Fault;
-use super::pointer_frozen::frozen;
+use super::pointer_frozen::{frozen, pathspec};
 use super::pointer_items::{Items, Registered, differing, member_item, property_items, row_items};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, held, refused};
 use super::pointer_links::{KEPT, UNCHECKED, linked, text};
@@ -170,12 +170,14 @@ fn risen(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) {
     }
 }
 
-/// `thawed` refuses a verification ledger whose rows read `credited` where a tracked file under
-/// the `frozen_paths` of the base's project file differs between the base and the working tree,
-/// where that list gives nothing to compare, or where the head's list lacks a path of the
-/// base's: containment is read by the written entry, so a head whose list cannot be read, or
-/// that holds a narrower or a wider entry in a path's place, lacks that path. A list that only
-/// gains entries lacks none.
+/// `thawed` refuses a verification ledger whose rows read `credited` where a file under the
+/// `frozen_paths` of the base's project file is not held as the base holds it (a tracked file
+/// that differs, a file Git does not track, a file the index holds as unchanged or skipped),
+/// where that list gives nothing to compare, or where the head's list lacks an entry of the
+/// base's. Containment is read by the written entry, the `/` behind a directory with it, so a
+/// head whose list cannot be read, or that holds a narrower entry, a wider one or the other
+/// form of a name in an entry's place, lacks that entry. A list that only gains entries lacks
+/// none.
 fn thawed(
     sides: (&Registered, &Registered),
     ledger: &Ledger,
@@ -193,13 +195,21 @@ fn thawed(
     let (project, listed) = frozen(&base.side, ledger, "base")?;
     let now = frozen(&tree.side, ledger, "tree")?.1.unwrap_or_default();
     let gap = match listed {
-        Ok(paths) => match paths.iter().find(|path| !now.contains(path)) {
-            Some(path) => Some(format!(
-                "the head's frozen_paths lack {path}, which the base's list holds"
+        Ok(entries) => match entries.iter().find(|entry| !now.contains(entry)) {
+            Some(entry) => Some(format!(
+                "the head's frozen_paths lack {entry}, which the base's list holds"
             )),
-            None => base.side.changed(&paths)?.map(|file| {
-                format!("{file}, under the base's frozen_paths, differs from the base")
-            }),
+            None => {
+                let paths: Vec<&str> = entries.iter().map(|entry| pathspec(entry)).collect();
+                base.side.changed(&paths)?.map(|(file, how)| {
+                    let file = if file.contains(char::is_control) {
+                        format!("{file:?}")
+                    } else {
+                        file
+                    };
+                    format!("{file}, under the base's frozen_paths, {how}")
+                })
+            }
         },
         Err(reason) => Some(format!(
             "the base's {project} gives no frozen_paths to compare: {reason}"

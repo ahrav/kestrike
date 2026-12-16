@@ -53,18 +53,25 @@ fn confined(top: &Path, environ: &Environ) -> Result<Environ, Fault> {
 /// The words of Git that list one path of a commit's tree with its size, the path read as it is
 /// written and as no pattern.
 const LISTING: [&str; 5] = ["--literal-pathspecs", "ls-tree", "-z", "-l", "--full-tree"];
-/// The words of Git that name the tracked files a commit and the working tree hold otherwise,
-/// each path read as it is written, in the checkout's own work tree whatever the environment or
-/// the configuration names as one.
-const COMPARING: [&str; 7] = [
+/// The words ahead of each Git command of the frozen comparison: each path is read as it is
+/// written, in the checkout's own work tree whatever the environment or the configuration names
+/// as one, and Git is asked to take no lock it can do without. The comparison asks that of Git
+/// and does not rest on it: a command may still refresh the index's record of a file's size and
+/// times, and it writes no file of the tree.
+const IN_TREE: [&str; 3] = [
     "--no-optional-locks",
     "--literal-pathspecs",
     "--work-tree=.",
-    "diff",
-    "--name-only",
-    "--no-renames",
-    "-z",
 ];
+/// The words that name the tracked files a commit and the working tree hold otherwise.
+const COMPARING: [&str; 4] = ["diff", "--name-only", "--no-renames", "-z"];
+/// The words that name the files of the working tree Git does not track, ignored ones among
+/// them.
+const UNTRACKED: [&str; 3] = ["ls-files", "-z", "--others"];
+/// The words that list the tracked files with the index's mark ahead of each: `H` for a file
+/// whose bytes a comparison reads, another letter for one the index holds as unchanged,
+/// skipped or unmerged.
+const MARKED: [&str; 3] = ["ls-files", "-z", "-v"];
 
 #[derive(Clone, Copy)]
 pub(super) struct Side<'a> {
@@ -158,27 +165,51 @@ impl Side<'_> {
         Ok(self.file(path)?.and_then(|bytes| held_json(&bytes).ok()))
     }
 
-    /// `changed` returns the first file at or under one of `paths` that Git's comparison of this
-    /// side's commit with the working tree names: a tracked file whose content or mode differs,
-    /// or that one of the two lacks. The working tree's own side names none. Git compares what
-    /// its index tracks: a file it does not track yet is none of them, nor is one the index marks
-    /// as unchanged or skipped, which a fresh checkout holds none of. The comparison takes no
-    /// lock and writes no index.
+    /// `changed` names the first file at or under one of `paths` that the working tree does not
+    /// hold as this side's commit holds it, with how: a tracked file whose content or mode
+    /// differs or that one of the two lacks, by Git's comparison of the commit with the working
+    /// tree; a file of the working tree that Git does not track, an ignored one among them; and
+    /// a tracked file that the index marks as unchanged, skipped or unmerged, whose bytes that
+    /// comparison does not read. The working tree's own side names none. A difference that a
+    /// conversion of the checkout hides from Git's comparison is none it names.
     ///
     /// # Errors
     ///
-    /// `changed` returns a crash where Git cannot make the comparison.
-    pub(super) fn changed(&self, paths: &[String]) -> Result<Option<String>, Fault> {
+    /// `changed` returns a crash where Git cannot make the comparison or one of the listings.
+    pub(super) fn changed(&self, paths: &[&str]) -> Result<Option<(String, &'static str)>, Fault> {
         let Some(commit) = self.commit else {
             return Ok(None);
         };
-        let mut words = COMPARING.to_vec();
-        words.extend([commit, "--"]);
-        words.extend(paths.iter().map(String::as_str));
-        let unread = || Crash::new(Text::from(format!("git diff cannot compare with {commit}")));
-        let printed = self.git(&words)?.ok_or_else(unread)?;
-        let first = printed.split(|&byte| byte == 0).next().unwrap_or_default();
-        Ok((!first.is_empty()).then(|| String::from_utf8_lossy(first).into_owned()))
+        let asked = |command: &[&str]| -> Result<Vec<u8>, Fault> {
+            let words = [&IN_TREE[..], command, &["--"], paths].concat();
+            let unread = || {
+                let word = command.first().copied().unwrap_or_default();
+                Crash::new(Text::from(format!(
+                    "git {word} cannot compare with {commit}"
+                )))
+            };
+            Ok(self.git(&words)?.ok_or_else(unread)?)
+        };
+        let named = |entry: &[u8]| String::from_utf8_lossy(entry).into_owned();
+        let first = |printed: &[u8], held: &dyn Fn(&[u8]) -> bool| {
+            let mut entries = printed.split(|&byte| byte == 0);
+            entries
+                .find(|entry| !entry.is_empty() && held(entry))
+                .map(named)
+        };
+        let differing = asked(&[&COMPARING[..], &[commit]].concat())?;
+        if let Some(file) = first(&differing, &|_| true) {
+            return Ok(Some((file, "differs from the base")));
+        }
+        if let Some(file) = first(&asked(&UNTRACKED)?, &|_| true) {
+            return Ok(Some((file, "is a file Git does not track")));
+        }
+        let marked = first(&asked(&MARKED)?, &|entry| !entry.starts_with(b"H "));
+        Ok(marked.map(|entry| {
+            let file = entry.get(2..).unwrap_or_default().to_owned();
+            let how = "stands in the index as unchanged, skipped or unmerged, so its bytes are not compared";
+            (file, how)
+        }))
     }
 }
 

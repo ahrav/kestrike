@@ -291,17 +291,20 @@ fn two_lists_of_items_differ_at_the_first_place_that_holds_another_item() {
     assert_eq!(differing(&both, &vec![one]), Some("other"));
 }
 
-/// The list is read where both of its readers give the same paths, each without the `/` behind
-/// a directory, and is refused in each form they read differently, where Git would read an item
-/// as a pattern, where it reads empty and past its bounds.
+/// The list is read where both of its readers give the same entries, each as it is written, and
+/// is refused in each form they read differently, where Git would read an item as a pattern,
+/// where it reads empty and past its bounds. A key that only holds the list's key in its name
+/// opens no list.
 #[test]
 fn the_frozen_paths_are_read_only_in_a_form_both_list_readers_give_alike() {
     let project =
         "scope:\n  - x\nfrozen_paths:\n  - a/b.rs\n  - c/d/\n\n  # kept\ntools:\n  - t 1\n";
     assert_eq!(
         frozen_paths(project),
-        Ok(vec!["a/b.rs".to_owned(), "c/d".to_owned()])
+        Ok(vec!["a/b.rs".to_owned(), "c/d/".to_owned()])
     );
+    let other = "not_frozen_paths:\n  - x\nfrozen_paths:\n  - a\nfrozen_paths_old:\n  - y\n";
+    assert_eq!(frozen_paths(other), Ok(vec!["a".to_owned()]));
     let long = format!("frozen_paths:\n  - {}\n", "a".repeat(1025));
     let many = format!("frozen_paths:\n{}", "  - a\n".repeat(513));
     for (text, part) in [
@@ -335,6 +338,14 @@ fn the_frozen_paths_are_read_only_in_a_form_both_list_readers_give_alike() {
         ),
         (
             "frozen_paths:\n  - a\n\tkey: v\n  - b\n",
+            "white space other than a space",
+        ),
+        (
+            "frozen_paths:\n  - a\n\u{1f}# c\n  - b\n",
+            "white space other than a space",
+        ),
+        (
+            "frozen_paths:\n  - a\n\u{1f}key: v\n  - b\n",
             "white space other than a space",
         ),
         ("frozen_paths:\n  - a\n    b\n", "a line that is no item"),

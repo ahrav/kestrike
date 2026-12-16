@@ -268,6 +268,8 @@ struct Case {
     tip: &'static [&'static [Edit]],
     /// Whether the repository names its objects by SHA-256, where 40 digits are a part of an id.
     long: bool,
+    /// Tracked files that the index is told to take as unchanged, ahead of the head's edits.
+    assumed: &'static [&'static str],
     /// Left in the working tree.
     head: &'static [&'static [Edit]],
     /// The arguments behind `admit`.
@@ -346,6 +348,9 @@ fn ran(case: &Case) -> Ran {
     if !case.tip.is_empty() {
         apply(&top, case.tip, &commits);
         commits.push(("{tip}", committed("the tip")));
+    }
+    for path in case.assumed {
+        run(&["update-index", "--assume-unchanged", path]);
     }
     apply(&top, case.head, &commits);
     // A reader leaves the checkout as it found it. A sparse file past the read limit is not
@@ -553,7 +558,7 @@ const MODEL_REFUSED: &[(&str, &str, &str)] = &[
 /// or behind the base: each row of the table starts from one of them.
 #[rustfmt::skip]
 const GOOD: Case = Case {
-    name: "", falsifier: "", side: &[], base: &[], ahead: &[], tip: &[], long: false, head: &[], args: &[], refused: &[], read: &[], notice: "",
+    name: "", falsifier: "", side: &[], base: &[], ahead: &[], tip: &[], long: false, assumed: &[], head: &[], args: &[], refused: &[], read: &[], notice: "",
 };
 const ON_E: Case = Case {
     args: &["--ledger", E],
@@ -1085,7 +1090,7 @@ const CASES: &[Case] = &[
     Case { name: "the head's list of frozen paths lacks a path of the base's, beside a credited row",
         falsifier: "PT4: a frozen path leaves the list in one change and its file changes in the next",
         base: &[ROW_CREDITED], head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/other/\n")]],
-        refused: &[("ledger-change", E, "the head's frozen_paths lack verification/e/statements, which the base's list holds, and these rows read credited: e-unit-one-holds")], ..BASE_E },
+        refused: &[("ledger-change", E, "the head's frozen_paths lack verification/e/statements/, which the base's list holds, and these rows read credited: e-unit-one-holds")], ..BASE_E },
     Case { name: "the head's list of frozen paths holds a narrower entry in a path's place",
         falsifier: "PT4: a frozen directory is narrowed to one of its files beside a credited row",
         base: &[ROW_CREDITED], head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/one.md\n")]],
@@ -1104,9 +1109,42 @@ const CASES: &[Case] = &[
         falsifier: "PT4: a row reads credited where a frozen directory gains a file",
         base: &[ROW_CREDITED], tip: &[&[Write("verification/e/statements/two.md", "new\n")]],
         refused: &[("ledger-change", E, "verification/e/statements/two.md, under the base's frozen_paths")], ..BASE_E },
-    Case { name: "a file Git does not track yet stands in a frozen directory",
-        falsifier: "the comparison's stated limit: a file outside the index is none of the frozen files",
-        base: &[ROW_CREDITED], head: &[&[Write("verification/e/statements/two.md", "new\n")]], ..BASE_E },
+    Case { name: "a file Git does not track stands in a frozen directory",
+        falsifier: "PT4: a row reads credited where a frozen directory gains a file outside the index",
+        base: &[ROW_CREDITED], head: &[&[Write("verification/e/statements/two.md", "new\n")]],
+        refused: &[("ledger-change", E, "verification/e/statements/two.md, under the base's frozen_paths, is a file Git does not track")], ..BASE_E },
+    Case { name: "a frozen file changes behind a mark of the index that hides it from Git's comparison",
+        falsifier: "PT4: a frozen file changes under a mark of the index and the row stays credited",
+        base: &[ROW_CREDITED], assumed: &[E_FROZEN], head: &[FROZEN_EDIT],
+        refused: &[("ledger-change", E, "verification/e/statements/one.md, under the base's frozen_paths, stands in the index as unchanged")], ..BASE_E },
+    Case { name: "a base's entry for a file stands in the head's list as a directory of that name",
+        falsifier: "PT4: a written entry of the base's list gives way to another form of its name beside a credited row",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/one.md\n")]],
+        head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/one.md/\n")]],
+        refused: &[("ledger-change", E, "the head's frozen_paths lack verification/e/statements/one.md, which")], ..BASE_E },
+    Case { name: "a base's entry for a directory stands in the head's list without its slash",
+        falsifier: "PT4: a written entry of the base's list gives way to another form of its name beside a credited row",
+        base: &[ROW_CREDITED], head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements\n")]],
+        refused: &[("ledger-change", E, "the head's frozen_paths lack verification/e/statements/, which")], ..BASE_E },
+    Case { name: "the head's list keeps one of the base's two paths",
+        falsifier: "PT4: the head's list is held to the first path of the base's alone",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/other/\n  - verification/e/statements/\n")]],
+        head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/other/\n")]],
+        refused: &[("ledger-change", E, "the head's frozen_paths lack verification/e/statements/, which")], ..BASE_E },
+    Case { name: "the head's list of frozen paths holds a wider entry in a path's place",
+        falsifier: "PT4: a frozen directory gives way to the directory above it beside a credited row",
+        base: &[ROW_CREDITED], head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/\n")]],
+        refused: &[("ledger-change", E, "the head's frozen_paths lack verification/e/statements/, which")], ..BASE_E },
+    Case { name: "the head holds no project file beside a credited row",
+        falsifier: "PT4: a head whose list cannot be read keeps a credited row",
+        base: &[ROW_CREDITED], head: &[&[Remove(E_PROJECT)]],
+        refused: &[("ledger-project", E, "verification/e/project.yaml: the tree holds no such file"),
+            ("ledger-change", E, "the head's frozen_paths lack verification/e/statements/, which")], ..BASE_E },
+    Case { name: "the head's list gains a path where the base freezes its own project file",
+        falsifier: "PT4: a list that grows passes where the project file is itself frozen",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - verification/e/project.yaml\n")]],
+        head: &[&[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/\n  - verification/e/project.yaml\n  - verification/e/other/\n")]],
+        refused: &[("ledger-change", E, "verification/e/project.yaml, under the base's frozen_paths, differs from the base")], ..BASE_E },
     Case { name: "the base ref's tip holds the head's change of a record under a credited row",
         falsifier: "PT4: an item is compared with the tip of the base ref, which the head does not reach",
         base: &[ROW_CREDITED], ahead: &[RECORD_EDIT], head: &[RECORD_EDIT],

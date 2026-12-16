@@ -21,16 +21,26 @@ const KEY: &str = "frozen_paths";
 /// command line of the comparison that names each path.
 const MOST: (usize, usize) = (512, 1024);
 
-/// `plain_item` is the path of a list item both readers give alike, without the one `/` behind
-/// a directory: a [`plain`] path of ASCII letters, digits, `.`, `_`, `-`, `+`, `@` and `/`.
-fn plain_item(item: &str) -> Option<&str> {
-    let path = item.strip_suffix('/').unwrap_or(item);
-    let lettered = |c: char| c.is_ascii_alphanumeric() || "._-+@/".contains(c);
-    (plain(path) && path.len() <= MOST.1 && path.chars().all(lettered)).then_some(path)
+/// `pathspec` is the path a list item names: the item without the one `/` behind a directory.
+pub(super) fn pathspec(item: &str) -> &str {
+    item.strip_suffix('/').unwrap_or(item)
 }
 
-/// `frozen_paths` reads the list of the project file `text`, each path without the `/` behind
-/// it.
+/// `plain_item` holds for a list item both readers give alike: its [`pathspec`] is a [`plain`]
+/// path of ASCII letters, digits, `.`, `_`, `-`, `+`, `@` and `/`.
+fn plain_item(item: &str) -> bool {
+    let path = pathspec(item);
+    let lettered = |c: char| c.is_ascii_alphanumeric() || "._-+@/".contains(c);
+    plain(path) && path.len() <= MOST.1 && path.chars().all(lettered)
+}
+
+/// `spaced` holds for a character that one of the list's readers takes as white space.
+fn spaced(c: char) -> bool {
+    c.is_whitespace() || is_space(u32::from(c))
+}
+
+/// `frozen_paths` reads the list of the project file `text`, each item as it is written, so
+/// that an entry for a file and an entry for a directory of the same name are two entries.
 ///
 /// # Errors
 ///
@@ -46,13 +56,14 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
     let mut openers = Vec::new();
     for line in lines {
         let first = line.chars().next();
-        if first.is_some_and(|c| c.is_whitespace() && c != ' ') && !line.trim().is_empty() {
+        if first.is_some_and(|c| spaced(c) && c != ' ') && !line.chars().all(spaced) {
             return Err(format!(
                 "its line {line:?} opens with white space other than a space, which the list's two readers read differently"
             ));
         }
         let key = line.split(':').next().unwrap_or_default();
-        if first.is_some_and(|c| c != ' ' && c != '#') && line.contains(':') && key.contains(KEY) {
+        let named = key.trim_matches(|c: char| spaced(c) || c == '"' || c == '\'') == KEY;
+        if first.is_some_and(|c| c != ' ' && c != '#') && line.contains(':') && named {
             openers.push(line);
         }
     }
@@ -79,8 +90,8 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
             "its list {KEY} reads empty or holds more than {most} items"
         ));
     }
-    let path = |item: &Text| match item.to_str().and_then(plain_item) {
-        Some(path) => Ok(path.to_owned()),
+    let path = |item: &Text| match item.to_str().filter(|item| plain_item(item)) {
+        Some(item) => Ok(item.to_owned()),
         None => Err(format!(
             "its item {} takes a form the list's two readers read differently: write a path below the checkout's top in ASCII letters, digits and `._-+@/`, with no quote and no comment",
             item.repr_prefix(80)
