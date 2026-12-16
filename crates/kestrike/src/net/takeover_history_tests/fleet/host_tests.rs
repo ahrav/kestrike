@@ -5935,6 +5935,26 @@ fn a_returning_restart_is_judged_by_the_rows_of_its_shard_and_the_bump_of_its_ge
     );
 }
 
+#[test]
+fn a_returning_restart_whose_bump_names_another_owner_fails_the_zone_rule_with_no_bump() {
+    let script = lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint, Some(2));
+    let (report, _) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
+    let shard = hosts::FAULTED as u32 + 1;
+    let restart = Tenure { g: 4, a: 4 };
+    assert_eq!(returning_restarts_of_s3(&report), [(shard, H0, restart, 1)]);
+    assert_eq!(hosts::zone_outcome(&report), None);
+    let mut elsewhere = report.clone();
+    let versions = elsewhere.evidence.histories[hosts::FAULTED].1.iter_mut();
+    let bump = versions.into_iter().find(|version| {
+        (version.generation.get(), u64::from(version.attempts) * 2) == (restart.g, restart.a)
+    });
+    let bump = bump.expect("the restart's bump");
+    assert_eq!(bump.owner.get(), H0);
+    bump.owner = Host::new(H1).unwrap();
+    let unbumped = Verdict::Fail(hosts::NO_BUMP, format!("shard {shard} host {H0}"));
+    assert_eq!(hosts::zone_outcome(&elsewhere), Some(unbumped));
+}
+
 /// A takeover over a replacement whose first tenure published loads that checkpoint warm. s3's volume is lost
 /// alone, H0's fresh activation serves the replacement cold, its duties publish capture 1 of that tenure and the
 /// reconciler names H2 standby on the replacement. H0 is then lost for good: H2 takes s3 over at `E = 2` with a
