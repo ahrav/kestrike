@@ -4,8 +4,9 @@
 //!
 //! - CHECK-BEFORE-APPLY: a block applies only after its identity, crc, content and continuation checks, and a record
 //!   only when whole; any failed check is a hole.
-//! - FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a whole record of any suffix excludes its
-//!   identity whatever the holes: a tombstone depends on no other record, and an identity names one incarnation.
+//! - FRONTIER: every REMOVE, and the REMOVE half of every REPLACE, in a record that decoded whole of any suffix
+//!   excludes its identity whatever the holes: a tombstone depends on no other record, and an identity names one
+//!   incarnation.
 //! - NO-SKIP: an INSERT applies only before its suffix's first hole; the inserts behind it are named as dropped. A
 //!   hole below the certified end, in a block that passed its identity and crc checks, or followed by such a block
 //!   of its suffix, which the one-outstanding writer wrote only after it, is damage; any other hole is the tail.
@@ -624,7 +625,8 @@ fn records(
                     Record::Remove { identity, .. } => (Some(identity), None),
                     Record::Replace { old, new, .. } => (Some(old), Some(new)),
                 };
-                // FRONTIER: a whole record excludes its removed identity whatever the check of its insert finds.
+                // FRONTIER: a record that decoded whole, one `Record::decode` returned, excludes its removed identity
+                // ahead of the reader's limits and session check of its insert, whatever that check finds.
                 #[cfg(test)]
                 let removed = removed.filter(|_| !planted(Plant::NoExclusion));
                 load.excluded.extend(removed);
