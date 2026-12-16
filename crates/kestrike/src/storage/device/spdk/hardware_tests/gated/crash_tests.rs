@@ -2563,11 +2563,16 @@ fn a_fill_with_no_instant_fails_at_its_limit_where_no_record_answers_its_ask() {
         Some(now)
     };
     let at = (cycle.dir(), cycle.base(), 1);
-    let unanswered = settled(at, 4, (&mut clock, &mut |_| {})).unwrap_err();
+    let unanswered = settled(at, (4, SESSION), (&mut clock, &mut |_| {})).unwrap_err();
     assert!(
         unanswered.contains("stated no record for ask 2"),
         "a record that answers an earlier ask does not answer this one: {unanswered}"
     );
+}
+
+fn connected(exercise: &Exercise) -> u64 {
+    let (_, opening) = last_open(exercise, WORKLOAD).unwrap();
+    opening.session.expect("the open's session")
 }
 
 #[test]
@@ -2596,7 +2601,8 @@ fn a_fill_at_an_instant_exits_1_with_no_record_and_relays_a_record_behind_its_la
                     if late && readings == 3 {
                         let ledger = Book::open(dir, &exercise.header()).unwrap();
                         rows = ledger.map(|(ledger, _)| ledger.lines.len() as u64);
-                        let record = held_record(instant.word(), (1, 0), &[]);
+                        let mut record = held_record(instant.word(), (1, 0), &[]);
+                        record.session = connected(exercise);
                         let name = record_name("instant", 1);
                         state::publish(dir, &name, line(&record).as_bytes()).unwrap();
                     }
@@ -2737,6 +2743,114 @@ fn a_fill_asks_settles_and_relays_in_the_directory_it_holds_whatever_the_state_p
                 format!("INSTANT {}", instant.word())
             ],
             "the record of the held directory is relayed"
+        );
+    }
+}
+
+#[test]
+fn a_fill_with_no_instant_refuses_an_answer_to_its_ask_under_another_session_and_names_the_session()
+{
+    for foreign in [false, true] {
+        let cycle = Cycle::new();
+        let (dir, name) = (cycle.dir(), record_name("instant", 1));
+        let mut record = held_record(super::instants::ASKED, (0, 0), &[]);
+        (record.ask, record.session) = (Some(1), SESSION + u64::from(foreign));
+        let mut readings = 0;
+        let mut clock = || {
+            readings += 1;
+            if readings == 2 {
+                state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+            }
+            Some(readings)
+        };
+        let at = (dir, cycle.base(), 1);
+        let settled = settled(at, (4, SESSION), (&mut clock, &mut |_| {}));
+        if !foreign {
+            assert_eq!(
+                settled,
+                Ok(()),
+                "an answer under the open's session that counts each act as owed"
+            );
+            continue;
+        }
+        let refused = settled.unwrap_err();
+        let (answered, opened) = (
+            format!("answers ask 1 under session {}", SESSION + 1),
+            format!("names session {SESSION}"),
+        );
+        assert!(
+            refused.contains(&answered) && refused.contains(&opened),
+            "the refusal names the record's session and the open's: {refused}"
+        );
+    }
+}
+
+#[test]
+fn a_fill_at_a_held_instant_relays_no_record_of_another_session_and_exits_1_on_an_answer_to_ask_0()
+{
+    let instant = Instant::PayloadWrite;
+    for unpaired in [false, true] {
+        let (held, unheld) = (
+            Given {
+                instant: Some(instant),
+                ..Given::default()
+            },
+            Given::default(),
+        );
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (first, (exit, out), parks) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
+                assert_eq!(super::commands::armed(exercise, &held), 0);
+                let (mut now, mut readings) = (0, 0);
+                let mut clock = || {
+                    readings += 1;
+                    now += 1_000_000;
+                    if readings == 1 {
+                        let mut record = match unpaired {
+                            true => held_record(super::instants::ASKED, (0, 0), &[]),
+                            false => held_record(instant.word(), (1, 0), &[]),
+                        };
+                        record.session = connected(exercise) + u64::from(!unpaired);
+                        record.ask = unpaired.then_some(0);
+                        let name = record_name("instant", 1);
+                        state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+                    }
+                    Some(now)
+                };
+                let mut out = Vec::new();
+                let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(
+                    exercise,
+                    own_euid(),
+                    &held,
+                    commands::remote,
+                    timing,
+                    &mut out,
+                );
+                kill.store(true, Ordering::Release);
+                (exit, String::from_utf8(out).unwrap())
+            });
+        assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
+        let read = Record::read(dir, cycle.base(), 1);
+        match unpaired {
+            true => assert!(
+                read.is_err(),
+                "a record that states an answer to ask 0 is refused: {read:?}"
+            ),
+            false => assert_eq!(
+                read.unwrap().map(|record| record.instant),
+                Some(instant.word().to_owned()),
+                "the record of another session names the instant's word"
+            ),
+        }
+        assert_eq!(
+            (exit, out.as_str()),
+            (1, ""),
+            "unpaired {unpaired}: no HELD and no INSTANT line for a record of another session or of ask 0"
         );
     }
 }

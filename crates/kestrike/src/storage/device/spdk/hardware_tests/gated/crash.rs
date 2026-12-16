@@ -118,8 +118,11 @@ pub(crate) type Timing<'t> = (
 ///
 /// `answer` returns [`instants::ask`]'s error, the refusal of the owner's record, and an error where no record
 /// states the ask ahead of `limit_us`.
+/// `answer` returns an error that names both sessions when a record states the ask under a session other than
+/// `session`, the session of the start's open record.
 fn answer(
     at: At<'_>,
+    session: u64,
     (clock, limit_us): Clock<'_>,
     pause: &mut dyn FnMut(Duration),
 ) -> Result<Record, String> {
@@ -127,6 +130,13 @@ fn answer(
     let number = instants::ask(dir, base, ordinal)?;
     loop {
         match Record::read(dir, base, ordinal)? {
+            Some(record) if record.ask == Some(number) && record.session != session => {
+                return Err(format!(
+                    "the record of start {ordinal} answers ask {number} under session {}, and the open record \
+                     names session {session}",
+                    record.session
+                ));
+            }
             Some(record) if record.ask == Some(number) => return Ok(record),
             _ if !inside(clock(), limit_us) => {
                 return Err(format!(
@@ -146,6 +156,15 @@ struct Noted<C> {
     under: RefCell<Option<(Pattern, Option<u64>)>>,
     acked: Cell<u64>,
     cut: Cell<bool>,
+}
+
+impl<C> Noted<C> {
+    /// The session of the open record that the fill connected under.
+    fn session(&self) -> Result<u64, String> {
+        let under = self.under.borrow();
+        let (_, session) = under.as_ref().ok_or("the fill connected to no owner")?;
+        session.ok_or_else(|| "the open record names no session".to_owned())
+    }
 }
 
 /// `Relay` is the `Call` the standing fill sends through. Beside `streaming` it publishes the fill's one ask
@@ -192,21 +211,26 @@ impl Drop for Ended<'_> {
 /// `watched` reads for the owner's record of `instant` until it stands or `done` is raised, and relays it: `HELD`
 /// with the record, then `INSTANT` with the word on a line of its own. A held instant's record names the word;
 /// the record beside `streaming` answers the fill's one ask, whose number `asked` holds once it is published.
+/// `watched` relays a matching record only when `session` is `Some(record.session)`.
 ///
 /// # Errors
 ///
 /// `watched` returns the refusal of the owner's record and the failure of a line's write.
 fn watched(
     (dir, base, ordinal): At<'_>,
-    instant: Instant,
+    (instant, session): (Instant, Option<u64>),
     (asked, done): (&AtomicU64, &AtomicBool),
     out: &mut impl Write,
 ) -> Result<bool, String> {
     loop {
         let last = done.load(Ordering::Acquire);
-        let fits = |record: &Record| match instant.held() {
-            true => record.instant == instant.word(),
-            false => record.ask == Some(asked.load(Ordering::Acquire)),
+        let fits = |record: &Record| {
+            let number = asked.load(Ordering::Acquire);
+            let named = match instant.held() {
+                true => record.instant == instant.word(),
+                false => number != 0 && record.ask == Some(number),
+            };
+            named && Some(record.session) == session
         };
         if let Some(record) = Record::read(dir, base, ordinal)?.filter(fits) {
             let relayed = tagged(out, "HELD", instants::line(&record).trim_end())
@@ -257,8 +281,8 @@ fn streamed<C: Call>(
     pause: &mut dyn FnMut(Duration),
 ) -> Result<(), String> {
     let under = noted.under.borrow();
-    let (pattern, session) = under.as_ref().ok_or("the fill connected to no owner")?;
-    let session = session.ok_or("the open record names no session")?;
+    let (pattern, _) = under.as_ref().ok_or("the fill connected to no owner")?;
+    let session = noted.session()?;
     let dir = exercise.base.state.as_path();
     let (ledger, mut book) =
         Book::open(dir, &exercise.header())?.ok_or("the ledger left its name behind the fill")?;
@@ -284,10 +308,14 @@ fn streamed<C: Call>(
 
 /// `settled` asks for the owner's record, at most once in `ASK_AGAIN`, until it counts each of the `acked` acts
 /// as owed. It waits by its `pause` alone: one of `ASK_AGAIN` between two asks, beside those of [`answer`].
-pub(super) fn settled(at: At<'_>, acked: u64, (clock, pause): Timing<'_>) -> Result<(), String> {
+pub(super) fn settled(
+    at: At<'_>,
+    (acked, session): (u64, u64),
+    (clock, pause): Timing<'_>,
+) -> Result<(), String> {
     let limit_us = window(clock, at.1.limit_s)?;
     loop {
-        let record = answer(at, (&mut *clock, limit_us), &mut *pause)?;
+        let record = answer(at, session, (&mut *clock, limit_us), &mut *pause)?;
         if (record.acked, record.owed) == (acked, acked) {
             return Ok(());
         }
@@ -396,9 +424,13 @@ pub(crate) fn filling<C: Call>(
         launch: None,
         ..base.clone()
     };
+    let session = match opened(dir, last, &any_launch) {
+        Ok(open) => open.and_then(|(open, _)| open.session),
+        Err(why) => return usage(&why),
+    };
     let noting = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
         let armed = opened(dir, last, &any_launch)?.map(|(open, _)| open.session);
-        if armed != Some(opening.session) {
+        if armed != Some(opening.session) || opening.session != session {
             return Err(format!(
                 "another start than start {last} opened behind the read of its armed record"
             ));
@@ -409,11 +441,15 @@ pub(crate) fn filling<C: Call>(
     };
     let (standing, behind, relayed) = std::thread::scope(|threads| {
         let ended = Ended(done);
-        let watcher = (given.instant)
-            .map(|instant| threads.spawn(move || watched(at, instant, (asking, done), out)));
+        let watcher = (given.instant).map(|instant| {
+            threads.spawn(move || watched(at, (instant, session), (asking, done), out))
+        });
         let standing = commands::filled(exercise, noting);
         let behind = match (standing, given.instant) {
-            (0, None) => settled(at, noted.acked.get(), (&mut *clock, &mut *pause)),
+            (0, None) => noted.session().and_then(|session| {
+                let counted = (noted.acked.get(), session);
+                settled(at, counted, (&mut *clock, &mut *pause))
+            }),
             (0, Some(Instant::Streaming)) => streamed(exercise, given, &noted, pause),
             _ => Ok(()),
         };
@@ -643,7 +679,12 @@ fn tried(
         refill(call, book, pattern, (key, version), session)?;
         if let Some((at, clock)) = covering.as_mut() {
             let limit_us = window(&mut **clock, at.1.limit_s)?;
-            let record = answer(*at, (&mut **clock, limit_us), &mut std::thread::sleep)?;
+            let record = answer(
+                *at,
+                session,
+                (&mut **clock, limit_us),
+                &mut std::thread::sleep,
+            )?;
             tally.covered = stated(record.reuse, tally)?;
             if tally.covered >= tally.ranges {
                 return Ok(());
