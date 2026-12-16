@@ -2934,6 +2934,7 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
 #[test]
 fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_exit_2() {
     const ROW: &str = "KESTRIKE_CELL_CASE_UNREAD_OWNER";
+    const PLANTED: &str = "failed-skip";
     let limit = std::time::Duration::from_secs(CHILD_LIMIT_S);
     if let Err(premise) = super::tools_tests::filter_premise(limit) {
         eprintln!("skipped: {premise}");
@@ -2949,6 +2950,11 @@ fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_e
         use std::os::unix::fs::MetadataExt;
         let row = row.into_string().unwrap();
         let (flags, ended) = row.split_once(':').unwrap();
+        if flags == PLANTED {
+            let text = "skipped: this row's child fails behind its skip text";
+            super::owner_tests::put(&Path::new(ended).join("ended"), text.as_bytes()).unwrap();
+            panic!("{text}");
+        }
         let (scratch, mut vars) = launchable_in(private_scratch());
         let state = scratch.path().join("state");
         launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
@@ -3011,7 +3017,7 @@ fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_e
         ("11", Some(unread), einval.as_str()),
         ("21", Some(alone.as_str()), "None 2 0 true"),
     ];
-    for (flags, first, ended) in rows {
+    let told = |flags: &str| {
         let dir = scratch.path().join(flags);
         std::fs::create_dir(&dir).unwrap();
         let said = dir.join("stderr");
@@ -3022,11 +3028,21 @@ fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_e
         });
         let said = std::fs::read_to_string(&said).unwrap();
         let read = std::fs::read_to_string(dir.join("ended")).unwrap_or_default();
+        if !status.success() {
+            return Err(format!("{flags}: {status}: {read:?}\n{said}"));
+        }
+        Ok((read, said))
+    };
+    // A row's `skipped: ` text is a skip only when the row's child exits successfully.
+    let failed = told(PLANTED).unwrap_err();
+    let behind_its_skip_text = format!("{PLANTED}: exit status: 101: \"skipped: ");
+    assert!(failed.starts_with(&behind_its_skip_text), "{failed}");
+    for (flags, first, ended) in rows {
+        let (read, said) = told(flags).unwrap_or_else(|failed| panic!("{failed}"));
         if read.starts_with("skipped: ") {
             eprintln!("{read}");
             return;
         }
-        assert!(status.success(), "{flags}: {status}\n{said}");
         assert!(read.starts_with(ended), "{flags}: {read:?}\n{said}");
         let told = match first {
             Some(_) => said.lines().next(),
