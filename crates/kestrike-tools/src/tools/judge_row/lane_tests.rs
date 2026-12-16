@@ -1,17 +1,77 @@
-//! The lane's unit cases: the command of a selection, the environment of a run, the values held
-//! with the lane script and the workflow, and the run of a command under a limit.
+//! The lane's unit cases: the command of a selection, the environment of a run, the Cargo
+//! configuration a run refuses, the values held with the lane script and the workflow, and the
+//! run of a command under a limit.
 
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{Ended, PROFILE, Selection, command, ended, lane_environ, pin};
+use super::{Ended, PROFILE, Selection, command, ended, lane_environ, pin, unconfigured};
 use crate::environ::{Environ, get};
 use crate::paths::tests::Scratch;
 
 fn words(words: &[&str]) -> Vec<OsString> {
     words.iter().map(OsString::from).collect()
+}
+
+/// Cargo merges a configuration file of its home and of each directory above its working
+/// directory into the build's. The judge refuses the first such file by its path, under both
+/// names Cargo reads, and passes the copy's own. The home is `CARGO_HOME`, read from the tree
+/// where it is relative, or else `.cargo` of `HOME`.
+#[test]
+fn a_cargo_configuration_of_the_home_or_of_a_directory_above_the_copy_is_refused() {
+    let scratch = Scratch::new("judge-row");
+    let tree = scratch.0.join("above/run/tree");
+    let (cargo, home) = (scratch.0.join("cargo"), scratch.0.join("home"));
+    let above = scratch.0.join("above/.cargo");
+    for directory in [&tree.join(".cargo"), &cargo, &home.join(".cargo"), &above] {
+        fs::create_dir_all(directory).expect("a directory");
+    }
+    let environ = |pairs: &[(&str, &Path)]| -> Environ {
+        let pair = |(name, value): &(&str, &Path)| (OsString::from(name), OsString::from(value));
+        pairs.iter().map(pair).collect()
+    };
+    let named = environ(&[("CARGO_HOME", &cargo), ("HOME", &home)]);
+    // A directory above the scratch directory is the host's, and what it holds decides a run
+    // with nothing planted: each case below plants a file that Cargo reads ahead of it.
+    let host = unconfigured(&tree, &named);
+    let refused = |file: &Path| {
+        let file = file.display();
+        Err(format!(
+            "the Cargo configuration {file} stands outside the copy, and a receipt binds the \
+             copy's own alone"
+        ))
+    };
+    let planted = |file: &Path, environ: &Environ| {
+        fs::write(file, "[build]\n").expect("a configuration file");
+        let found = unconfigured(&tree, environ);
+        fs::remove_file(file).expect("the file is removed");
+        found
+    };
+    for name in ["config", "config.toml"] {
+        let file = cargo.join(name);
+        assert_eq!(planted(&file, &named), refused(&file), "CARGO_HOME");
+        let file = home.join(".cargo").join(name);
+        assert_eq!(planted(&file, &named), host, "HOME behind a CARGO_HOME");
+        let fallen = environ(&[("CARGO_HOME", Path::new("")), ("HOME", &home)]);
+        assert_eq!(planted(&file, &fallen), refused(&file), "HOME");
+        let file = above.join(name);
+        assert_eq!(planted(&file, &named), refused(&file), "above the copy");
+        let relative = environ(&[("CARGO_HOME", Path::new("held"))]);
+        fs::create_dir_all(tree.join("held")).expect("a directory");
+        let file = tree.join("held").join(name);
+        assert_eq!(planted(&file, &relative), refused(&file), "a relative home");
+    }
+    let own = tree.join(".cargo/config.toml");
+    assert_eq!(planted(&own, &named), host, "the copy's own configuration");
+    let second = tree.join(".cargo/config");
+    let reason = "the commit holds .cargo/config, which Cargo reads in the place of \
+                  .cargo/config.toml, the file a receipt binds";
+    assert_eq!(planted(&second, &named), Err(reason.to_owned()));
+    let homeless = unconfigured(&tree, &Environ::new());
+    let reason = "neither CARGO_HOME nor HOME names a Cargo home";
+    assert_eq!(homeless, Err(reason.to_owned()));
 }
 
 #[test]

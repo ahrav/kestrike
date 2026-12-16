@@ -7,13 +7,14 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::time::Duration;
 
 use super::command::Selection;
 use super::copy::{TreeCopy, WORKFLOW};
 use super::decide::{Capture, Ended, LIMIT, pinned};
-use crate::environ::{Environ, set};
+use crate::environ::{Environ, get, set};
 use crate::process::{self, GroupStop, GroupStopped, INTERRUPT, Leader, POLL};
 use crate::test_run::start_leader;
 
@@ -56,6 +57,10 @@ const GRACE: Duration = Duration::from_secs(10);
 
 /// The status of a command that did not start, as a shell gives it.
 const UNSTARTED: i32 = 127;
+
+/// The names under which Cargo reads a configuration file in a `.cargo` directory and in its
+/// home.
+const CONFIGURATIONS: [&str; 2] = ["config", "config.toml"];
 
 /// The command of a selection, which a receipt's `command` holds word for word:
 /// `cargo test --locked -p kestrike --lib -- --exact` and the tests, with `--test` and the target
@@ -177,13 +182,59 @@ pub(super) fn lane_environ(caller: &Environ, pin: &str, build: &Path) -> Environ
     environ
 }
 
-/// `captured` probes the toolchain with `cargo --version` and, where the probe prints the pin,
-/// runs `command`, both in the copy's tree under [`lane_environ`] with a build directory in the
+/// `unconfigured` holds where Cargo, started in `tree` under `environ`, reads no configuration
+/// file but the copy's `.cargo/config.toml`: the copy holds no `.cargo/config`, which Cargo
+/// reads in the place of that file, and no entry `config` or `config.toml` stands in the Cargo
+/// home, which is `CARGO_HOME` read from `tree` or else `.cargo` of `HOME`, or in the `.cargo`
+/// directory of a directory above `tree`. Cargo merges each such file into the build's
+/// configuration, and a receipt binds the copy's `.cargo/config.toml` alone.
+///
+/// # Errors
+///
+/// The first such entry by its path, an entry whose place cannot be read, and an environment
+/// that names no Cargo home.
+pub(super) fn unconfigured(tree: &Path, environ: &Environ) -> Result<(), String> {
+    let named = |name: &str| get(environ, name).filter(|value| !value.is_empty());
+    let home = match (named("CARGO_HOME"), named("HOME")) {
+        (Some(home), _) => tree.join(home),
+        (None, Some(home)) => Path::new(home).join(".cargo"),
+        (None, None) => return Err("neither CARGO_HOME nor HOME names a Cargo home".to_owned()),
+    };
+    if fs::symlink_metadata(tree.join(".cargo").join(CONFIGURATIONS[0])).is_ok() {
+        let reason = "the commit holds .cargo/config, which Cargo reads in the place of \
+                      .cargo/config.toml, the file a receipt binds";
+        return Err(reason.to_owned());
+    }
+    let above = tree.ancestors().skip(1).map(|above| above.join(".cargo"));
+    for directory in std::iter::once(home).chain(above) {
+        for name in CONFIGURATIONS {
+            let file = directory.join(name);
+            let refused = match fs::symlink_metadata(&file) {
+                Ok(_) => {
+                    "stands outside the copy, and a receipt binds the copy's own alone".to_owned()
+                }
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+                {
+                    continue;
+                }
+                Err(error) => format!("cannot be looked for: {error}"),
+            };
+            let file = file.display();
+            return Err(format!("the Cargo configuration {file} {refused}"));
+        }
+    }
+    Ok(())
+}
+
+/// `captured` holds the run to the copy's own Cargo configuration as [`unconfigured`] reads it,
+/// probes the toolchain with `cargo --version` and, where the probe prints the pin, runs
+/// `command`, both in the copy's tree under [`lane_environ`] with a build directory in the
 /// scratch directory.
 ///
 /// # Errors
 ///
-/// The refusal of [`ended`], or a stream's file that cannot be read.
+/// The refusal of [`unconfigured`] or of [`ended`], or a stream's file that cannot be read.
 pub(super) fn captured(
     copy: &TreeCopy<'_>,
     environ: &Environ,
@@ -192,6 +243,7 @@ pub(super) fn captured(
 ) -> Result<Capture, String> {
     let (scratch, tree) = (copy.scratch(), copy.tree());
     let environ = lane_environ(environ, pin, &scratch.join("target"));
+    unconfigured(&tree, &environ)?;
     let run = |words: &[String], name: &str, limit| {
         let argv: Vec<OsString> = words.iter().map(OsString::from).collect();
         let files = ["stdout", "stderr"].map(|stream| scratch.join(format!("{name}.{stream}")));

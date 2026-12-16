@@ -7,8 +7,8 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
 use super::{
-    Capture, Ended, Key, Outcome, Run, Selection, Verdict, decide, detail, ending, rendered,
-    request, row,
+    Capture, Ended, Key, Outcome, Run, Selection, Verdict, caught, decide, detail, ending,
+    rendered, request, row,
 };
 use crate::json::{self, Object, Value};
 
@@ -411,6 +411,29 @@ fn a_receipt_is_its_key_and_its_run_as_one_indented_object() {
         refused.starts_with("the receipt holds a tracker reference: "),
         "{refused}"
     );
+}
+
+/// A panic of the judge is a fault of the judge and no verdict on the row: the run ends as a
+/// refusal, exit 2 behind one line, and what the judge returned without a panic ends as itself.
+#[test]
+fn a_panic_of_the_judge_ends_as_a_refusal_with_exit_2() {
+    let refused = caught(|| panic!("a fault planted in the judge")).expect_err("a refusal");
+    let stated = (2, "", "the judge panicked", true);
+    assert_eq!(
+        (
+            refused.code,
+            refused.stdout.as_str(),
+            refused.stderr.as_str(),
+            refused.named
+        ),
+        stated
+    );
+    let line = "d-row: live: credited: said\n";
+    let credited = caught(|| Ok((Outcome::Credited, line.to_owned())));
+    assert_eq!(credited, Ok(line.to_owned()));
+    let incomplete = caught(|| Ok((Outcome::Incomplete, line.to_owned())));
+    let incomplete = incomplete.expect_err("an exit other than 0");
+    assert_eq!((incomplete.code, incomplete.stdout.as_str()), (3, line));
 }
 
 /// A run that selects no test, or whose command did not start, gives no credit whatever its

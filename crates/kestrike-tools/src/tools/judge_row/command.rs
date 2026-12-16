@@ -188,13 +188,21 @@ pub fn ending(judged: Result<(Outcome, String), String>) -> Result<String, Stop>
     }
 }
 
+/// `caught` ends the run that `judged` makes as [`ending`] does, and a panic of the judge itself
+/// as a refusal: exit 2 behind one line, since a fault of the judge says nothing of the row.
+/// What `judged` held when it panicked is dropped by then, the copy of a run among it.
+pub fn caught<Judged>(judged: Judged) -> Result<String, Stop>
+where
+    Judged: FnOnce() -> Result<(Outcome, String), String> + std::panic::UnwindSafe,
+{
+    let unwound = std::panic::catch_unwind(judged);
+    ending(unwound.unwrap_or_else(|_| Err("the judge panicked".to_owned())))
+}
+
 /// `run` judges one row and exits 0 credited, 1 mismatch, 2 tool failure or drift, 3 incomplete,
 /// each behind the line `<row>: <mode>: <outcome>: <detail>` on standard output and a written
 /// receipt. A refusal is `judge-row: ` and its reason on standard error, exit 2 and no receipt.
 /// A panic of the judge itself ends as such a refusal, behind the removal of a copy that stood.
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
-    finish(NAME, || {
-        let unwound = std::panic::catch_unwind(|| judged(top, args));
-        ending(unwound.unwrap_or_else(|_| Err("the judge panicked".to_owned())))
-    })
+    finish(NAME, || caught(|| judged(top, args)))
 }
