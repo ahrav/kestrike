@@ -2185,6 +2185,44 @@ fn a_run_ends_at_a_git_read_of_the_chain_that_fails_or_names_no_directory() {
     }
 }
 
+#[test]
+fn a_run_and_a_join_end_at_a_repository_whose_index_is_missing_beside_a_commit() {
+    for words in [&["quint", "1"][..], &["quint", "join"]] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let held = root.join("held");
+        directory(&held.join("shards"), 0o700);
+        written(&held.join("report.json"), "tracked\n");
+        git(&lane, &root, &["add", "held/report.json"]);
+        let commit = ["commit", "--quiet", "-m", "held"];
+        git(&lane, &root, &[&IDENTITY[..], &commit[..]].concat());
+        written(&held.join("report.json"), "edited\n");
+        fs::remove_file(root.join(".git/index")).expect("the index is removed");
+        let kind = if words.ends_with(&["join"]) {
+            "join"
+        } else {
+            "run"
+        };
+        let mut command = quint(&lane, &root, words);
+        command.env("EVIDENCE", &held);
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{words:?}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{words:?}");
+        assert_eq!(
+            step.stderr,
+            format!(
+                "::error::a Quint {kind} removes the earlier records under EVIDENCE, and the \
+                 repository at {} holds a commit and no index, so Git lists no tracked entry under \
+                 {}\n",
+                fs::canonicalize(&root).expect("the top resolves").display(),
+                held.display()
+            ),
+            "{words:?}"
+        );
+        assert_eq!(read(&held.join("report.json")), "edited\n", "{words:?}");
+    }
+}
+
 /// The join uses the checkout's index to decide whether cleanup would remove a tracked file.
 #[test]
 fn the_lane_reads_its_checkout_under_five_exported_variables_that_name_another_repository() {

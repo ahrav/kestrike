@@ -2260,6 +2260,7 @@ quint_judge() {
 # environment names and writes the lane's receipt.
 quint() {
   local prefix workers code=0 shard=$1 names name resolved tracked configured above nested refusal= made head
+  local index born
   local kind=run lead word found
   local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
@@ -2322,9 +2323,27 @@ quint() {
         done
         if [ -n "$refusal" ]; then
           break
+        fi
+        # Git reads a missing index file as an empty index and then lists no entry of the checked-out commit.
+        if ! index=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute --git-path index && printf x) \
+          || [[ $index != /*$'\nx' ]]; then
+          refusal="git rev-parse --git-path could not name the index at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+          break
+        fi
+        if [ ! -e "${index%$'\nx'}" ]; then
+          born=0
+          "${own[@]}" git -C "${above:-/}" show-ref --verify --quiet HEAD || born=$?
+          if [ "$born" -eq 0 ]; then
+            refusal="$lead, and the repository at ${above:-/} holds a commit and no index, so Git lists no tracked entry under $EVIDENCE"
+            break
+          elif [ "$born" -ne 1 ]; then
+            refusal="git show-ref could not read HEAD at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
+            break
+          fi
+        fi
         # `--work-tree=.` overrides `core.worktree` and sets `${above:-/}` as Git's work tree. The second listing
         # reads the index against the work tree the repository is configured with.
-        elif ! tracked=$("${own[@]}" git -c core.fsmonitor=false --literal-pathspecs -C "${above:-/}" --work-tree=. ls-files --full-name -- "${paths[@]}") \
+        if ! tracked=$("${own[@]}" git -c core.fsmonitor=false --literal-pathspecs -C "${above:-/}" --work-tree=. ls-files --full-name -- "${paths[@]}") \
           || ! configured=$("${own[@]}" git -c core.fsmonitor=false --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "${paths[@]}"); then
           refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint $kind removes"
         elif [ -n "$tracked$configured" ]; then
