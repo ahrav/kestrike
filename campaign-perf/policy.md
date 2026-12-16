@@ -85,6 +85,14 @@ Throughput is bounded at this workload and shape. The first survey's runs read 1
 hits a second, 97.9 percent of the 16,000 operations a second the volume serves, so
 `hit_throughput` can rise by at most 2.1 percent (`survey/noise.md`).
 
+What the metric reads is **working** until the head lead rules it in the owner's place.
+In each of the second survey's twenty runs the measured process's processor time over
+the saturation interval equals the interval, to one clock tick of 10 milliseconds. So
+`cpu_ns_per_hit` is the interval divided by the hits there, and the row's metric and the
+guardrails `verified_hits` and `hit_throughput` read one quantity
+(`survey/noise-cpu.md`). Whether the row keeps that reading is the open question. The
+numbers below stand for the metric as this section defines it.
+
 - Smallest effect worth keeping (`min_effect`): 0.005. The second survey's twenty runs
   read `cpu_ns_per_hit` with a standard deviation of 0.001170 on the log scale, at which
   a null session takes 12 blocks (`survey/noise-cpu.md`).

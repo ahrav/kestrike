@@ -3,7 +3,8 @@
 Second survey of the unit `ebs-hit-path` on c-ebs-6: twenty runs of the correctness
 command's measure run with no profiler, each read for the row's metric `cpu_ns_per_hit`
 by a reader outside the measure process. The figures size the block count a session
-needs at a given `min_effect`, and they show what the metric reads at this harness.
+needs at a given `min_effect`, and they show that the metric, as these runs read it, is
+the saturation interval divided by the hits.
 
 ## What ran
 
@@ -93,7 +94,7 @@ within 0.03 percent. The standard deviation of `cpu_ns_per_hit` taken from the
 differences of neighbouring runs is 0.000940, so the values show no trend inside the 54
 minutes.
 
-## What the metric reads at this harness
+## What the runs show
 
 The measure process spends one processor's whole time over the saturation interval.
 `cpu_ns` equals the span in every run to one clock tick: it stands within 365
@@ -153,6 +154,11 @@ of 0.0075 is 489. A `max_block_regression` of 0.05 is 0.0513 on the contrast sca
 
 ## Limits
 
+- `cpu_ns_per_hit` is the interval over the hits in every one of these runs: `cpu_ns`
+  stands within one tick of the span, with an `sd` of 0.000074 against 0.001161 for
+  `verified_hits`. The noise above is therefore the noise of the hit count, and the
+  block counts are those of a metric that moves with the hit rate alone. The runs hold
+  no reading that separates the surface's processor time from the rest of the interval.
 - Twenty runs, one seed, one build, one boot and one volume, inside 54 minutes. The
   figures hold no drift over hours, no second seed and no second build of the tree.
 - The runs started 143 to 207 seconds apart, each behind a load of 0.24 or under. A
