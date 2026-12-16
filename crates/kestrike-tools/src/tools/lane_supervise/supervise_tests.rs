@@ -10,8 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    Cleared, End, Kernel, REAP, Request, TIMED_OUT, UNREAD, cleared, probed, reporting, run,
-    settled, stated, stopped, supervised,
+    Cleared, End, Kernel, REAP, Request, TIMED_OUT, UNREAD, cleared, pinned, probed, reporting,
+    run, settled, stated, stopped, supervised,
 };
 use crate::paths::tests::Scratch;
 use crate::process::{self, Environment, Held, Interrupt};
@@ -1382,5 +1382,27 @@ fn an_end_file_holds_one_line_of_the_exit_code_or_of_the_signal() {
         assert_eq!(wrote.is_ok(), line.is_some(), "{raw:#x}: {wrote:?}");
         let text = std::fs::read_to_string(&path).expect("the end file reads");
         assert_eq!(text, line.unwrap_or(""), "{raw:#x}");
+    }
+}
+
+#[test]
+fn a_reported_id_of_a_process_that_is_no_child_is_refused_at_the_first_open_and_each_retry() {
+    use std::io::Write;
+    let (read, mut write) = std::io::pipe().expect("premise: a pipe");
+    let report = File::from(std::os::fd::OwnedFd::from(read));
+    let parent = std::os::unix::process::parent_id();
+    let id = libc::pid_t::try_from(parent).expect("a process id fits pid_t");
+    write
+        .write_all(&id.to_ne_bytes())
+        .expect("premise: the report is written");
+    drop(write);
+    let mut kept = None;
+    for call in 0..3 {
+        let descriptor = pinned(&report, &mut kept);
+        assert!(
+            descriptor.is_none(),
+            "call {call}: the parent {parent} is pinned"
+        );
+        assert_eq!(kept, Some(parent), "call {call}: the kept ID");
     }
 }

@@ -18,6 +18,17 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 
 - **Kernel.** Linux 5.14 or later. Attempt custody uses `cgroup.kill`, so
   `admit`, `dispatch`, `triage` and `calibrate` fail on older kernels.
+  Each child started through the supervisor's spawn forms requests
+  SIGKILL at its spawner's death (`PR_SET_PDEATHSIG`) and then checks
+  that its parent is still the spawner. A start outside those forms makes
+  no request, as the archive loader's listing outside a launch context,
+  and a hardware gate clears its request before it starts the controller's
+  program. On a kernel without upstream commit `634cdfd6b394` ("prevent
+  prctl(PR_SET_PDEATHSIG) from racing with parent process exit", in Linux
+  6.18) that request races with the spawner's exit: a successful request
+  and a matching parent do not show that the signal will arrive, so a
+  child whose spawner dies inside that race can run on without its
+  supervisor. Linux 6.18 and later hold the fix.
 - **`/proc`.** Mounted, and numbering processes in the supervisor's own PID
   namespace. A launch owns its gate's process descriptor only once `/proc`
   shows it as the gate's; under another `/proc` every launch fails before
