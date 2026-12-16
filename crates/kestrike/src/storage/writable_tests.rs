@@ -2407,8 +2407,12 @@ fn negative_control_a_header_released_ahead_of_the_count_reads_no_held_right() {
 /// A fill abandoned with its header write held, once with the abort taking
 /// the pool gate and once parked behind it. With `header_released_early` the
 /// header's hold ends, and the volume settles, between the payload
-/// completions and the first reading of the count, where the first pass
-/// stops; otherwise it ends after the reservations that probe the extent.
+/// completions and the check that the count is one: the run asserts the
+/// planted state there, the header's terminal applied, no command with the
+/// device and the right released, and the first pass stops at that check.
+/// Otherwise the hold ends after the reservations that probe the extent, and
+/// the run reads that the last service pass returns the slot beside those
+/// dropped reservations.
 fn abandoned_fill(header_released_early: bool) {
     for parked in [false, true] {
         let storage = wide(4, 8);
@@ -2442,8 +2446,18 @@ fn abandoned_fill(header_released_early: bool) {
             locator.len_units() - 4
         );
         if header_released_early {
+            let ends = dev.volume.write_ends();
             dev.control.release(header);
             settle(&mut dev.volume, &dev.control);
+            assert_eq!(
+                (
+                    dev.volume.write_ends() - ends,
+                    dev.control.outstanding(),
+                    refs(&storage, slot)
+                ),
+                (1, 0, 0),
+                "planted: the header write's terminal is applied, the device holds no command and the right is released"
+            );
         }
         assert_eq!(refs(&storage, slot), 1, "held to the last terminal");
         let held = parked.then(|| storage.live_pool().unwrap().lock().unwrap());
@@ -2478,13 +2492,24 @@ fn abandoned_fill(header_released_early: bool) {
             !others.is_empty(),
             "parked {parked}: premise: the storage grants reservations beside the held extent"
         );
+        let granted = others.len();
         drop(others);
         assert_eq!(dev.volume.write_sets(), 1, "the set outlives its fill");
         dev.control.release(header);
         settle(&mut dev.volume, &dev.control);
         assert_eq!(refs(&storage, slot), 0, "released at the last terminal");
         assert_eq!(dev.volume.write_sets(), 0, "freed at the last terminal");
-        storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+        assert_ne!(
+            storage.slot_state(SlotIndex(slot)).unwrap().0,
+            SlotState::Free,
+            "parked {parked}: the slot is not free ahead of the service pass"
+        );
+        let pass = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+        assert_eq!(
+            (pass.serviced, pass.held),
+            (granted + 1, 0),
+            "parked {parked}: service returns the slot and each dropped reservation behind the last terminal"
+        );
         assert_eq!(
             storage.slot_state(SlotIndex(slot)).unwrap().0,
             SlotState::Free
@@ -2514,10 +2539,12 @@ fn negative_control_both_held_writes_released_ahead_of_the_count_read_no_held_ri
 /// A fill of three write commands abandoned while the device holds its
 /// second payload write and its header write. The payload write's hold ends
 /// behind the abandonment; with `header_released_early` the header's ends
-/// with it and the volume settles, and the run stops at the count's reading.
-/// Otherwise the volume applies the payload write's terminal with the header
-/// write held, and the run reads the count, the set and a service pass
-/// there, then ends the header's hold.
+/// with it and the volume settles, the run asserts that planted state, both
+/// terminals applied, no command with the device and the right released,
+/// and stops at the count's reading. Otherwise the volume applies the
+/// payload write's terminal with the header write held, and the run reads
+/// the count, the set and a service pass there, then ends the header's hold
+/// and reads that the next service pass returns the slot.
 fn abandoned_with_two_in_flight(header_released_early: bool) {
     let storage = wide(4, 8);
     let buffers = arena_with(4, 5);
@@ -2551,6 +2578,15 @@ fn abandoned_with_two_in_flight(header_released_early: bool) {
     if header_released_early {
         dev.control.release(header);
         settle(&mut dev.volume, &dev.control);
+        assert_eq!(
+            (
+                dev.volume.write_ends() - ends,
+                dev.control.outstanding(),
+                refs(&storage, slot)
+            ),
+            (2, 0, 0),
+            "planted: both held writes' terminals are applied, the device holds no command and the right is released"
+        );
     } else {
         turn_until(|| {
             step(&mut dev.volume, &dev.control, &mut out);
@@ -2582,7 +2618,17 @@ fn abandoned_with_two_in_flight(header_released_early: bool) {
     settle(&mut dev.volume, &dev.control);
     assert_eq!(refs(&storage, slot), 0, "released at the last terminal");
     assert_eq!(dev.volume.write_sets(), 0, "freed at the last terminal");
-    storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+    assert_ne!(
+        storage.slot_state(SlotIndex(slot)).unwrap().0,
+        SlotState::Free,
+        "the slot is not free ahead of the service pass"
+    );
+    let pass = storage.service(&mut WorkBudget::new(1 << 12)).unwrap();
+    assert_eq!(
+        (pass.serviced, pass.held),
+        (1, 0),
+        "service returns the slot behind the last terminal"
+    );
     assert_eq!(
         storage.slot_state(SlotIndex(slot)).unwrap().0,
         SlotState::Free

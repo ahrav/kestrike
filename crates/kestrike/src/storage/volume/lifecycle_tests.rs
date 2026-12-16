@@ -199,7 +199,7 @@ fn timed_out_read(released_early: bool) {
     assert_eq!(
         custody(&volume, &arena),
         cancel_held,
-        "at the cancel: the cancelled command is quarantined and its record and buffer are held"
+        "at the Cancelled Done: the cancelled command is quarantined and its record and buffer are held"
     );
     control.release(token);
     for _ in 0..4 {
