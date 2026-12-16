@@ -751,7 +751,7 @@ fn accounts(judged: Result<Vec<Preserved>, Verdict>) -> Vec<(u64, u32, u32)> {
 /// with C's four members and D's three served. The first pinned root runs twice and records an equal history
 /// and equal ownership steps.
 #[test]
-fn a_deposed_tenures_capture_pass_ahead_of_its_successors_fence_changes_nothing_a_recovery_reads() {
+fn a_deposed_tenures_refused_publish_keeps_the_named_checkpoint_and_slot() {
     let draws = ROOTS.map(Drawn::under);
     let objects: BTreeSet<u8> = draws.iter().map(|drawn| drawn.object).collect();
     let tightest = |drawn: &Drawn| (drawn.ahead, drawn.ceiling) == (WAIT - 1, CEILING);

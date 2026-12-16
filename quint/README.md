@@ -2707,7 +2707,7 @@ table entry states.
 | suffix `mutant-wrap-before-floor` | Planted in both places the capacity rule holds, the store's reservation bound and the log's capacity: a block lands over the replacement record the replay needs, and the replaced label is lost. A plant in either place alone is refused by the other. |
 
 `run-deposedWrites` is witnessed by the history
-`a_deposed_tenures_capture_pass_ahead_of_its_successors_fence_changes_nothing_a_recovery_reads`
+`a_deposed_tenures_refused_publish_keeps_the_named_checkpoint_and_slot`
 in `crates/kestrike/src/net/takeover_history_tests/deposed_commands.rs`. The
 history is written by hand and carries no trace-replay credit: no ITF trace,
 model digest or registry entry binds it to the run, and a trace replay of the
