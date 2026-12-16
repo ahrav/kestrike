@@ -11,7 +11,8 @@
 //!   synced, each before the cache opens; a reading whose publish fails at any of those steps takes the
 //!   report's name away, so only a report that was synced ahead of the cache's open stands.
 //! - ONE-READ: The kernel's node, the attached driver and the simulated medium are each a [`Medium`], and one
-//!   function, [`observed`], reads the record's pieces through it.
+//!   function reads the record's pieces through it: [`observed`], which the kernel's road runs as [`watched`]
+//!   so that the start's wait keeps what the reads had observed.
 //! - NEVER-UNREAD: [`Report::fact`] passes only the report of the checked start, of its run and cycle, that
 //!   states the start and the count of pieces the writes record states when the check replays it, and in
 //!   which every one of those pieces was read and read back as an image the record admits. The gated check
@@ -45,15 +46,17 @@ use super::super::cell::cap::Capped;
 use super::super::cell::commands::told;
 use super::super::cell::exercise::{entered, last_start};
 use super::super::cell::inputs::Base;
-use super::super::cell::measure::{node_serial, shown_attribute};
+use super::super::cell::measure::{node_serial, read_label, shown_attribute};
 use super::super::cell::owner::{BUFFER_BYTES, CellRig, Refused};
 use super::super::cell::rules::Composition;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
+use super::super::cell::units::digest_formed;
 use super::hold::{Header, PIECE, WRITES};
 use super::owner::Inside;
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
+use crate::failover::records::ROOT_UNITS;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     BufferArena, Classification, CommandToken, CompletionSink, DeviceRange, DeviceStatus, Disk,
@@ -133,9 +136,8 @@ struct Stated {
 }
 
 fn digest(value: &Value) -> Option<String> {
-    let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     let digest = value.as_str()?;
-    (digest.len() == 64 && digest.bytes().all(hex)).then(|| digest.to_owned())
+    digest_formed(digest).then(|| digest.to_owned())
 }
 
 /// `fated` gives the write numbered `number` the fate its line states: `None` for a number no `write` line
@@ -201,9 +203,12 @@ fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
         return fated(writes, &line["completed"], Fate::Completed(whole));
     }
     if keyed(&["read"]) {
+        // The wrapper states a read of the cache's that starts in the root area, from the range it was handed.
         let read = line["read"].as_object()?;
-        let ranged = read.len() == 2 && read.get("start")?.is_u64() && read.get("len")?.is_u64();
-        return ranged.then_some(());
+        let (start, len) = (read.get("start")?.as_u64()?, read.get("len")?.as_u64()?);
+        let ranged = u32::try_from(len).is_ok_and(|len| DeviceRange::new(start, len).is_ok());
+        let rooted = start < ROOT_UNITS * PIECE as u64;
+        return (read.len() == 2 && ranged && rooted).then_some(());
     }
     None
 }
@@ -328,7 +333,10 @@ pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Judged>, u64), Stri
         let Some(line) = line.strip_suffix(b"\n") else {
             break;
         };
-        let stated = serde_json::from_slice::<Value>(line).ok();
+        // The wrapper writes each line as the one text of its value, so a whole line that is not that text,
+        // one that states a member twice among them, is none of its lines.
+        let stated = (serde_json::from_slice::<Value>(line).ok())
+            .filter(|stated| stated.to_string().as_bytes() == line);
         if stated.and_then(|line| lined(&line, &mut writes)).is_none() {
             let line = at + 2;
             return Err(format!("line {line} of {WRITES} is no line of the record"));
@@ -424,6 +432,9 @@ fn watched(
         let stood = !short && piece.settled.as_ref().is_none_or(reads);
         let landed = piece.later.iter().any(reads);
         let failed = match piece.later.first() {
+            // A piece of a unit that reads as neither image fails by itself; one that reads as the later
+            // write's fails the unit once another piece reads as other than that write's.
+            Some(_) if piece.whole && !stood && !landed => piece.failed(given),
             Some(later) if piece.whole => {
                 let (unlanded, moved) = units.entry(later.write).or_default();
                 *unlanded |= !landed;
@@ -634,7 +645,8 @@ pub(crate) struct Replay {
 ///
 /// The reason, where no record stands, where it does not read inside [`RECORD_LIMIT`] bytes or does not
 /// replay, where it is of another run or cycle than `by`, and where the device may hold a later tenure's
-/// writes: the record states no earlier start than `by`, or a start between the two entered its tenure.
+/// writes: the record states no earlier start than `by` or one more than [`STARTS_BEHIND`] starts back, or a
+/// start between the two entered its tenure or left a tenure record that is not the run's and cycle's.
 pub(crate) fn record(dir: &Path, by: &Start) -> Result<Replay, String> {
     let bytes = state::read_bounded(dir, WRITES, RECORD_LIMIT)
         .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?
@@ -811,10 +823,7 @@ impl Medium for Node {
         let aligned = (self.bounce)
             .get_mut(self.at..self.at.saturating_add(PIECE))
             .ok_or("no aligned unit")?;
-        let read = (self.read)(aligned, start).map_err(|error| match error.raw_os_error() {
-            Some(code) => format!("{:?} errno {code}", error.kind()),
-            None => format!("{:?}", error.kind()),
-        })?;
+        let read = (self.read)(aligned, start).map_err(|error| read_label(Err(error)))?;
         let read = read.min(PIECE);
         into[..read].copy_from_slice(&aligned[..read]);
         Ok(read)

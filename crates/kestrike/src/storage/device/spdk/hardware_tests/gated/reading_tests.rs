@@ -37,6 +37,7 @@ use super::reading::{
     Start, UNIT_BYTES, UNREAD, UNSTORED, Wait, direct, observed, replayed, standing, taken, timed,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::failover::records::ROOT_UNITS;
 use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena_with, attached, config_for};
@@ -252,6 +253,14 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
             "a read of no range",
             vec![json!({ "read": { "start": 0 } })],
         ),
+        (
+            "a read of no length",
+            vec![json!({ "read": { "start": 0, "len": 0 } })],
+        ),
+        (
+            "a read that starts past the root area",
+            vec![json!({ "read": { "start": ROOT_UNITS * UNIT, "len": PIECE } })],
+        ),
     ];
     for (what, lines) in plants {
         let refused = replayed(&record(&lines)).unwrap_err();
@@ -264,6 +273,17 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
     let mut unparsed = record(&whole);
     unparsed.extend_from_slice(b"no line\n");
     assert!(replayed(&unparsed).unwrap_err().contains("line 4"));
+    // A whole line that is not the one text of its value is no line of the record: a member stated twice, and
+    // a space the wrapper does not write.
+    for respelled in [
+        "{\"completed\":0,\"completed\":0,\"ok\":true,\"status\":{\"nvme\":0}}\n",
+        "{\"completed\": 0,\"ok\":true,\"status\":{\"nvme\":0}}\n",
+    ] {
+        let mut bytes = record(std::slice::from_ref(&stated));
+        bytes.extend_from_slice(respelled.as_bytes());
+        let refused = replayed(&bytes).unwrap_err();
+        assert!(refused.contains("line 3"), "{respelled}: {refused}");
+    }
     let shorter = [&whole[..], &[write(1, 0, &[1; 512]), completed(1, true)]].concat();
     let refused = replayed(&record(&shorter)).unwrap_err();
     assert!(
@@ -1024,11 +1044,13 @@ fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_eit
     third[2 * PIECE] ^= 1;
     let mixed = |first: &[u8], last: &[u8]| [&first[..2 * PIECE], &last[2 * PIECE..]].concat();
     let (b_then_a, a_then_b) = (mixed(&b, &a), mixed(&a, &b));
+    let mut b_then_third = b.clone();
+    b_then_third[PIECE] ^= 1;
     let flying = vec![write(0, at, &a), completed(0, true), write(1, at, &b)];
     let unsent = [&flying[..], &[refused(1)]].concat();
     let landed = [&flying[..], &[completed(1, true)]].concat();
     let ended = [&flying[..], &[completed(1, false)]].concat();
-    let rows: [ReadBack<'_>; 13] = [
+    let rows: [ReadBack<'_>; 14] = [
         ("no terminal: the completed write whole", &flying, &a, None),
         ("no terminal: the later write whole", &flying, &b, None),
         (
@@ -1071,6 +1093,12 @@ fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_eit
             &ended,
             &b_then_a,
             Some((0, at)),
+        ),
+        (
+            "no terminal: the later write's first piece, then a third image",
+            &flying,
+            &b_then_third,
+            Some((0, at + UNIT)),
         ),
     ];
     let laid = |lines: &[Value]| {
@@ -1384,7 +1412,15 @@ fn the_reading_opens_the_kernel_s_node_as_the_cell_s_own_read_does() {
 fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
     let entry = host.sys().join("block").join(NODE);
     let device = host.sys().join("dev/block/259:1/device");
-    for (dir, name, text) in [(&entry, "dev", "259:1\n"), (&device, "serial", SERIAL)] {
+    // The other numbers a renumbered node gives name a device of the same serial, so that row is refused by
+    // the numbers alone.
+    let other = host.sys().join("dev/block/259:2/device");
+    let named = [
+        (&entry, "dev", "259:1\n"),
+        (&device, "serial", SERIAL),
+        (&other, "serial", SERIAL),
+    ];
+    for (dir, name, text) in named {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(dir.join(name), text).unwrap();
     }
