@@ -489,6 +489,58 @@ fn an_empty_store_opens_fresh_and_its_clean_stop_opens_warm_with_one_stop_a_tenu
     assert_eq!(Some(named.session), open["session"].as_u64());
 }
 
+/// A seccomp filter that answers `sched_getaffinity` with `action` and admits every other call.
+pub(super) fn affinity_filter(action: u32) -> [libc::sock_filter; 4] {
+    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).unwrap(),
+        jt,
+        jf: 0,
+        k,
+    };
+    let read = u32::try_from(libc::SYS_sched_getaffinity).unwrap();
+    // The system call's number is the first word of `seccomp_data`. A matching call jumps over the admitting statement.
+    [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
+        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, read),
+        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
+        statement(libc::BPF_RET, 0, action),
+    ]
+}
+
+/// The gated owner starts its store lane on its storage's recovery CPUs. A tenure on a thread whose `sched_getaffinity` fails with `EINVAL` opens fresh and stops clean.
+#[test]
+fn a_tenure_on_a_thread_whose_affinity_read_fails_opens_fresh_on_its_storage_s_recovery_cpus() {
+    let tenure = std::thread::spawn(|| {
+        let setup = owner_setup();
+        let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
+        let pair = super::super::cell::owner::cpus_of(Ok(set), Ok(7)).unwrap();
+        let placed = Shape {
+            cpus: Some(pair),
+            ..shape()
+        };
+        let arena = placed.arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let invalid = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EINVAL).unwrap();
+        crate::seccomp::install(&affinity_filter(invalid), 0);
+        let unread = crate::storage::CpuSet::current();
+        let unread = unread.err().and_then(|error| error.raw_os_error());
+        let run = Run {
+            shape: placed,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+        let opened = (tenured.open, tenured.code, tenured.stopped);
+        (unread, opened, tenured.ended)
+    });
+    let (unread, opened, ended) = tenure.join().unwrap();
+    assert_eq!(unread, Some(libc::EINVAL), "premise: the filter's answer");
+    let fresh = (Opened::Cold, "opened fresh".to_owned(), Stopped::Clean);
+    assert_eq!((opened, ended), (fresh, None));
+    let placed = "Lane::start(&gate, threads, client, storage, storage.recovery.cpus)";
+    assert_eq!(include_str!("owner.rs").matches(placed).count(), 1);
+}
+
 #[test]
 fn a_stop_request_ahead_of_the_first_publish_refuses_the_open_and_stops_the_driver_once() {
     let setup = owner_setup();
