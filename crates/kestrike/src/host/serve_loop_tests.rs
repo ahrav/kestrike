@@ -1646,43 +1646,69 @@ fn an_owner_poisoned_before_its_serving_turn_reruns() {
 /// A turn whose poll unwinds ahead of the volume's tick, over a device that was lost since the turn before,
 /// leaves the owner poisoned with the loss unread: the storage's readiness still reads `Live`. The readings
 /// behind the unwound turn read the loss all the same and withdraw that readiness ahead of the teardown, where
-/// the exit reading of a completed turn returns for the poisoned owner ahead of the loss.
+/// the exit reading of a completed turn returns for the poisoned owner ahead of the loss. The rows with a sink
+/// serve one GET first, so the line stands unwritten at the unwound turn: the line is attempted, and a sink
+/// that unwinds under it keeps the loss's reading, which has an unwind boundary of its own.
 #[test]
 fn a_poll_that_unwinds_ahead_of_the_volume_s_tick_still_reads_a_lost_device() {
     use crate::net::owner_tests::RECLAIM_UNWINDS;
     use crate::storage::Readiness;
-    staged(|mut stage| {
-        let mut owner = stage.owner.take().unwrap();
-        let now = stage.rounds.round();
-        owner.poll(now);
-        assert_eq!(owner.readiness(), Readiness::Live);
-        stage.rounds.control.set_gone();
-        RECLAIM_UNWINDS.set(true);
-        let now = stage.rounds.round();
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.poll(now)));
-        assert!(unwound.is_err());
-        assert_eq!(super::ended(&owner), Some(Exit::Rerun(Rerun::Poisoned)));
-        assert_eq!(
-            owner.readiness(),
-            Readiness::Live,
-            "the poll unwound ahead of the volume's tick, so nothing read the loss"
-        );
-        let mut recorded = false;
-        let exit = super::unwound(&owner, (&mut recorded, &mut std::io::sink()));
-        assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
-        assert_ne!(
-            owner.readiness(),
-            Readiness::Live,
-            "the loss reading withdrew the storage's readiness"
-        );
-    });
+    for (sink, written) in [
+        (None, 0),
+        (Some(Answer::Accept), 1),
+        (Some(Answer::Unwind), 0),
+    ] {
+        staged(|mut stage| {
+            let mut owner = stage.owner.take().unwrap();
+            let now = stage.rounds.round();
+            owner.poll(now);
+            if let Some(answer) = sink {
+                stage.rounds.sink.set(answer);
+                let mut get = None;
+                while get.is_none_or(|id| stage.rounds.fetched(id, &mut Vec::new()).is_none()) {
+                    let now = stage.rounds.round();
+                    owner.poll(now);
+                    let active = stage.rounds.client.borrow().state() == SessionState::Active;
+                    if active && get.is_none() {
+                        get = Some(stage.rounds.get(1));
+                    }
+                }
+            }
+            assert_eq!(super::recovery_line(&owner).is_some(), sink.is_some());
+            assert_eq!(owner.readiness(), Readiness::Live);
+            stage.rounds.control.set_gone();
+            RECLAIM_UNWINDS.set(true);
+            let now = stage.rounds.round();
+            let unwound =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.poll(now)));
+            assert!(unwound.is_err());
+            assert_eq!(super::ended(&owner), Some(Exit::Rerun(Rerun::Poisoned)));
+            assert_eq!(
+                owner.readiness(),
+                Readiness::Live,
+                "the poll unwound ahead of the volume's tick, so nothing read the loss"
+            );
+            let mut recorded = false;
+            let exit = super::unwound(&owner, (&mut recorded, &mut Sink(&stage.rounds)));
+            assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
+            assert_eq!(recorded, sink.is_some(), "the line's one attempt");
+            assert_eq!(stage.rounds.writes.get(), u32::from(sink.is_some()));
+            assert_eq!(stage.rounds.lines().len(), written);
+            assert_ne!(
+                owner.readiness(),
+                Readiness::Live,
+                "the loss reading withdrew the storage's readiness"
+            );
+        });
+    }
 }
 
 /// A record sink that refuses the line takes one write attempt for the tenure: a second completed GET adds none,
 /// and the refusal changes neither the exit nor the teardown. A sink that answers `Interrupted`, and one that
 /// takes a part of the line, are offered the line once too: the write is one `write` call, where `write_all`
-/// would offer the line again for as long as the sink answers so. The sink of this stage fails the tenure's
-/// rounds where a write goes on past a hundred calls.
+/// would offer the line again for as long as the sink answers so. The write's outcome changes no serving
+/// decision: the tenure serves the second GET whole and ends on its stop request. The sink of this stage fails
+/// the tenure's rounds where a write goes on past a hundred calls.
 #[test]
 fn a_refused_recovery_line_is_attempted_once() {
     for answer in [Answer::Refuse, Answer::Interrupt, Answer::Short] {
@@ -1702,8 +1728,13 @@ fn attempted_once(answer: Answer) {
                     gets.push(rounds.get(1 + done as u8));
                 }
                 if let Some(id) = gets.get(done)
-                    && rounds.fetched(*id, &mut Vec::new()).is_some()
+                    && let Some(outcome) = rounds.fetched(*id, &mut Vec::new())
                 {
+                    assert_eq!(
+                        outcome,
+                        Fetched::Complete,
+                        "the tenure served on behind the write"
+                    );
                     done += 1;
                 }
                 if done == 2 {
@@ -1713,6 +1744,10 @@ fn attempted_once(answer: Answer) {
             idle,
         );
         assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(
+            done, 2,
+            "the stop request ended the tenure, behind both GETs"
+        );
         assert!(served.teardown.is_ok());
         assert_eq!(stage.rounds.writes.get(), 1, "one attempt, with no retry");
         let whole = stage.rounds.lines().iter().any(|line| line.len() > 1);
