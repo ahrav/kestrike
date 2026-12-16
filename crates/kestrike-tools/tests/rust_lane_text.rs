@@ -616,7 +616,8 @@ fn each_resolving_cargo_command_of_the_lane_script_passes_locked_behind_its_subc
     }
 }
 
-/// The entries under `directory` whose names end in one of `suffixes`, in the order of their paths.
+/// The regular files under `directory`, links followed, whose names end in one of `suffixes`, in the order
+/// of their paths. A directory, a FIFO or a dangling link of such a name is no source and is left unopened.
 fn sources(directory: &Path, suffixes: &[&str]) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = genmc::walk(directory)
         .unwrap_or_else(|error| panic!("{} lists: {error}", directory.display()))
@@ -627,7 +628,8 @@ fn sources(directory: &Path, suffixes: &[&str]) -> Vec<PathBuf> {
                 suffixes
                     .iter()
                     .any(|suffix| name.ends_with(suffix.as_bytes()))
-            })
+            }) && genmc::is_file(path)
+                .unwrap_or_else(|error| panic!("{} is looked up: {error}", path.display()))
         })
         .collect();
     found.sort_by_cached_key(|path| {
@@ -654,6 +656,10 @@ fn file_name(path: &Path) -> OsString {
 /// whose documentation holds such a block and that the step leaves out states its codes unchecked,
 /// so the step's `-p` words are exactly the packages under `crates/` with a fence that names
 /// `compile_fail` in a Rust or Markdown file under `src/`, the files rustdoc takes doc text from.
+///
+/// The case reads text and asks rustdoc nothing: a block that a `#[doc = include_str!(..)]` or a
+/// `#[path]` brings in from outside `src/` is outside it, and a fence in a string, a comment or a
+/// file no library target documents counts as a block.
 #[test]
 fn the_doctest_step_names_exactly_the_packages_whose_sources_hold_a_compile_fail_block() {
     let script = read(LANE_SCRIPT);
@@ -663,7 +669,10 @@ fn the_doctest_step_names_exactly_the_packages_whose_sources_hold_a_compile_fail
     );
     let named: BTreeSet<String> = step[1].split(" -p ").skip(1).map(str::to_owned).collect();
     let fence = compiled(r"(?:```|~~~)[^\n]*compile_fail");
-    let fenced = |path: &PathBuf| fence.is_match(&read_source(path));
+    let fenced = |path: &PathBuf| {
+        let text = read_source(path);
+        text.contains("compile_fail") && fence.is_match(&text)
+    };
     let crates = top().join("crates");
     let mut holding = BTreeSet::new();
     for entry in std::fs::read_dir(&crates)
@@ -677,7 +686,12 @@ fn the_doctest_step_names_exactly_the_packages_whose_sources_hold_a_compile_fail
             .any(fenced)
         {
             let manifest = read_source(&package.join("Cargo.toml"));
-            holding.insert(matched(r#"(?m)^name = "([^"]+)"$"#, &manifest)[1].to_owned());
+            let table = manifest
+                .strip_prefix("[package]\n")
+                .or_else(|| manifest.split_once("\n[package]\n").map(|(_, rest)| rest))
+                .unwrap_or_else(|| panic!("{} holds no [package] table", package.display()));
+            let table = table.split_once("\n[").map_or(table, |(table, _)| table);
+            holding.insert(matched(r#"(?m)^name = "([^"]+)"$"#, table)[1].to_owned());
         }
     }
     assert_eq!(named, holding);
