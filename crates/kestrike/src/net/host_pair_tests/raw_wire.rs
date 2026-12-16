@@ -169,6 +169,8 @@ const ROWS_PER_SECOND: u64 = 300_000;
 const PART_ROWS: u64 = 1 << 25;
 /// The longest `steady_s` and `saturation_s` of a plan, the longest duration of the workload's form.
 const DURATION_MAX_S: u64 = 86_400;
+/// The classes a plan names at most.
+const CLASSES: usize = 255;
 // A row's stamp is 16 bytes, the figure the module's text states the storage of a part by.
 const _: () = assert!(size_of::<Stamp>() == 16);
 // A pinger's sequence is a `u32` that rises by one for each row of a run's five parts.
@@ -232,9 +234,11 @@ impl Plan {
     /// count of lines, a plan whose sizes name no class, more than 255 classes or another count of metadata
     /// sizes, a concurrency outside 1 to [`SLOTS`], a `steady_s` or a `saturation_s` outside 1 to
     /// [`DURATION_MAX_S`], and a text of other bytes than the plan's lines written again, as one with a carriage
-    /// return, without its last line feed or with a number written `+2` or `02`.
+    /// return, without its last line feed or with a number written `+2` or `02`. The reader takes of a text one
+    /// line more than a plan's lines and of a line one value more than a plan's classes, so a text of more lines
+    /// or values is refused with none of the further ones read or kept.
     fn read(text: &str) -> Result<Self, String> {
-        let lines: Vec<&str> = text.lines().collect();
+        let lines: Vec<&str> = text.lines().take(usize::MAX).collect();
         let value = |at: usize| {
             let line = lines.get(at).copied().unwrap_or("");
             let rest = line
@@ -249,7 +253,8 @@ impl Plan {
             })
         };
         let numbers = |at: usize| {
-            let parsed: Result<Vec<u64>, _> = value(at)?.split(' ').map(str::parse).collect();
+            let values = value(at)?.split(' ').take(usize::MAX);
+            let parsed: Result<Vec<u64>, _> = values.map(str::parse).collect();
             parsed.map_err(|_| format!("the plan's {} holds a value that is no number", PLAN[at]))
         };
         let number = |at: usize| match numbers(at)?[..] {
@@ -273,7 +278,7 @@ impl Plan {
         }
         let classes = plan.object_bytes.len();
         if lines.len() != PLAN.len()
-            || !(1..=255).contains(&classes)
+            || !(1..=CLASSES).contains(&classes)
             || plan.metadata_bytes.len() != classes
         {
             return Err("the plan's lines or classes are outside its form".to_owned());

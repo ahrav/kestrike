@@ -205,6 +205,25 @@ fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
         "the plan's lines or classes are outside its form",
         "more than 255 classes"
     );
+    // A text of more sizes or of more lines than a plan's form holds is refused with none of the further ones
+    // read or kept: its refusal allocates as often as the refusal of the text one size, or one line, over.
+    let refusal = |text: &str| {
+        let before = crate::instrument::allocations();
+        let refused = Plan::read(text).unwrap_err();
+        (refused, crate::instrument::allocations() - before)
+    };
+    let wide = |count: usize| {
+        let (objects, metadata) = (" 8192".repeat(count), " 48".repeat(count));
+        let text = PLAN_TEXT.replace(" 8192 15743 241011 8076", &objects);
+        text.replace(" 48 48 48 0", &metadata)
+    };
+    assert_eq!(refusal(&wide(100_000)), refusal(&wide(256)));
+    let long = |count: usize| format!("{PLAN_TEXT}{}", "seeds 1\n".repeat(count));
+    assert_eq!(refusal(&long(100_000)), refusal(&long(1)));
+    assert_eq!(
+        refusal(&long(1)).0,
+        "the plan's lines or classes are outside its form"
+    );
 }
 
 /// The tape's three sections read in the tape's order with the header's members kept as written, and the open
