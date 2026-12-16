@@ -823,7 +823,7 @@ fn incarnation(unit: u64, serial: u64) -> CaptureEntry {
 }
 
 /// The removals and inserts a record makes.
-fn effects(record: &Record) -> (Option<Identity>, Option<&CaptureEntry>) {
+pub(crate) fn effects(record: &Record) -> (Option<Identity>, Option<&CaptureEntry>) {
     match record {
         Record::Insert(entry) => (None, Some(entry)),
         Record::Remove { identity, .. } => (Some(*identity), None),
