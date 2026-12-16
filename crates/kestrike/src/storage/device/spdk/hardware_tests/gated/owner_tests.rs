@@ -2010,11 +2010,12 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
             row,
             Left::ReplacedAtTheSync | Left::RefusedBytesReplaceTheLineAtTheSync | Left::FailedSync
         ) {
-            let stood = (outgoing.as_deref()).expect("the premise: an entry at the refusal's sync");
-            let stood: serde_json::Value = serde_json::from_slice(stood).unwrap();
+            let stood = (outgoing.as_deref())
+                .and_then(|stood| serde_json::from_slice::<serde_json::Value>(stood).ok());
+            let stood = (stood.as_ref()).map(|stood| (&stood["open"], &stood["reason_code"]));
             assert_eq!(
-                (&stood["open"], &stood["reason_code"]),
-                (&"refused".into(), &"driver-start".into()),
+                stood,
+                Some((&"refused".into(), &"driver-start".into())),
                 "{label}: the premise, the refused line stands at its sync"
             );
         }
