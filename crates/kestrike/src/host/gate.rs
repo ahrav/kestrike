@@ -122,10 +122,17 @@ impl HostGate {
     /// the gate names no host and no volume. Public visibility makes `#[cfg(kestrike_lab)]` the access boundary:
     /// the `compile_fail` doctest in the module documentation names this constructor and passes only while no
     /// default build compiles it. The crate's source rule (`gates_closed_tests`) holds the attribute to that one
-    /// predicate, so a test build without the lab cfg compiles no lab constructor.
+    /// predicate, so a test build without the lab cfg compiles no lab constructor. A build without `test` has
+    /// the unit as the gate's one value. A test build under the lab cfg gives the gate the value of
+    /// `HostGate::serving`, so in every build `HostGate::admit` holds a lab gate to `AttachShape::EBS`.
     #[cfg(kestrike_lab)]
     pub fn lab(_qualification: &LabQualification) -> Self {
-        Self(())
+        Self(
+            #[cfg(not(test))]
+            (),
+            #[cfg(test)]
+            Held::Ebs,
+        )
     }
 }
 
