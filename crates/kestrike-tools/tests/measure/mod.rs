@@ -23,6 +23,7 @@ mod impls;
 mod judge;
 mod names;
 mod samples;
+mod storm;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ROOTS: [&str; 2] = ["measure_judge.rs", "measure_tape.rs"];
@@ -836,6 +837,11 @@ fn a_usage_fault_exits_2_with_no_output() {
                    measure-judge fio-run writes the job file, starts fio with that command and \
                    writes the receipt that measure-judge fio --targets requires.";
     assert_eq!(joined.matches(receipt).count(), 1, "{text}");
+    let blocked = "A run by hand starts that command with SIGUSR1 blocked, as behind env \
+                   --block-signal=USR1, or sends fio no SIGUSR1 while it runs: the usage text of \
+                   measure-judge states the rule, and measure-judge fio-run starts fio with \
+                   SIGUSR1 blocked.";
+    assert_eq!(joined.matches(blocked).count(), 1, "{text}");
     let whole = |line: &str| line.strip_prefix("  ") == Some(command);
     assert!(
         text.split('\n').any(whole),

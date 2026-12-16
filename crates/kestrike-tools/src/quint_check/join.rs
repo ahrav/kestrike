@@ -95,6 +95,7 @@ const PROJECTIONS: &[Row] = &[
             "witnessSuccessorRefusesAcked",
             "witnessFailedCasRetained",
             "witnessLostReplyRetained",
+            "witnessFallbackKeepsAcked",
         ],
         mutants: &[
             (
@@ -123,6 +124,15 @@ const PROJECTIONS: &[Row] = &[
                         "all { host(r.t), acked, joint(\"ack\"), C::replyId(i), keepP },",
                     ),
                 ],
+            ),
+            (
+                "fallback-before-page-fence",
+                "DropCovered",
+                "witnessFallbackKeepsAcked",
+                &[(
+                    "action fallback = all { C::fenced.get(P::st.ten) == C::PAGES, joint(",
+                    "action fallback = all { joint(",
+                )],
             ),
         ],
     },
