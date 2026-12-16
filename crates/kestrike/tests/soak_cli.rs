@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 #[path = "../src/scratch.rs"]
+#[allow(
+    dead_code,
+    reason = "the soak run's state-directory rule admits a private base alone, so this target makes its directories under the base `scratch()` prepares"
+)]
 mod scratch;
 
 /// A fresh 0700 state directory under a unique name in a private parent, created exclusively so the test owns

@@ -1021,7 +1021,11 @@ fn a_receipt_linking_a_retained_refusal_record_or_its_staging_file_is_refused() 
     fs::create_dir(&outside).unwrap();
     let receipt = outside.join("receipt");
     let mut results = Vec::new();
-    for name in [REFUSAL.to_owned(), format!("{REFUSAL}.tmp")] {
+    for name in [
+        REFUSAL.to_owned(),
+        format!("{REFUSAL}.tmp"),
+        REFUSAL.replacen("authority", "author\u{ad}ity", 1),
+    ] {
         let record = state.join(&name);
         for link in ["hard", "symbolic"] {
             fs::write(&record, RECORD).unwrap();
@@ -1245,6 +1249,12 @@ fn reserved_names() -> Vec<String> {
     names.extend([
         "Authority".to_owned(),
         "HOST.KEY.TMP".to_owned(),
+        "mappings.t\u{ad}mp".to_owned(),
+        "authority.tmp\u{200b}".to_owned(),
+        "assignment.TMP.".to_owned(),
+        REFUSAL.replacen("authority", "author\u{ad}ity", 1),
+        format!("\u{200b}{}", other_case(REFUSAL, "AUTHORITY-Refused-")),
+        "Authority-Unconf\u{ad}irmed-0f".to_owned(),
         other_case(REFUSAL, "AUTHORITY-Refused-"),
         format!("{}.tmp", other_case(REFUSAL, "AUTHORITY-Refused-")),
         // A regular file named `STORE_DIR` would occupy the path the soak store needs as a directory.
@@ -1252,6 +1262,37 @@ fn reserved_names() -> Vec<String> {
         "Soak-Store".to_owned(),
     ]);
     names
+}
+
+#[test]
+fn a_receipt_at_the_staging_name_of_a_record_that_is_no_fixed_record_opens() {
+    let state = state("receipt-distinct-stem");
+    let names = [
+        "mappings\u{e9}.tmp",
+        "\u{e9}authority.TMP",
+        "host\u{e9}.key.tmp.",
+        "assignments.tmp",
+    ];
+    let mut results = Vec::new();
+    for name in names {
+        let receipt = state.join(name);
+        let opened = open(&receipt, &state).map(drop);
+        let listed: Vec<_> = fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|entry| entry != "bind.lock")
+            .collect();
+        results.push((name, opened, listed));
+        let _removed = fs::remove_file(&receipt);
+    }
+    remove(&state);
+    for (name, opened, listed) in results {
+        assert_eq!(
+            (opened, listed),
+            (Ok(()), vec![std::ffi::OsString::from(name)]),
+            "(the open of a receipt at {name}, the entries of the state directory beside the lock)"
+        );
+    }
 }
 
 #[test]
