@@ -23,18 +23,18 @@ use crate::native::{DmaReport, Environment};
 use crate::storage::BufferArena;
 use crate::storage::owner_fixture::TestPlatform;
 
-/// The stand of a measured run over the bound volume, which holds the tenure's owner lock exclusively. Each stretch of the capture tenure runs over a fresh rig whose drivers borrow the lock shared, and the draw between the two borrows it exclusively. The five phases run over the cell's own bench, built over the same lock, environment and arena. The stand owns its rig's construction and its stop state: [`rigged`](Self::rigged) builds each rig and keeps what it left, and `unstopped` is set once a rig or the bench left a registration or an unproven driver stop behind. The state is only ever set: the stand then refuses every further rig and draw, and the cell's bench does the same. The three members that carry that rule, `unstopped`, `started` and `drawn`, are the module's own; a caller outside it reads the stop state through [`unstopped`](Self::unstopped) and runs over a rig through `rigged`.
+/// The stand of a measured run over the bound volume, which holds the tenure's owner lock exclusively. Each stretch of the capture tenure runs over a fresh rig whose drivers borrow the lock shared, and the draw between the two borrows it exclusively. The five phases run over the cell's own bench, built over the same lock, environment and arena. The stand owns its rig's construction and its stop state: [`rigged`](Self::rigged) builds each rig and keeps what it left, and `unstopped` is set once a rig or the bench left a registration or an unproven driver stop behind. The state is only ever set: the stand then refuses every further rig and draw, and the cell's bench does the same. Every member is the module's own, so no caller outside it builds a rig of its own past the stop state, replaces the stand's lock, or writes the three members that carry the rule, `unstopped`, `started` and `drawn`: such a caller reads the stop state through [`unstopped`](Self::unstopped) and runs over a rig through `rigged`. Inside its own run a closure holds its rig whole, and the stand reads the rig's stop state and registration where the closure returns: what a closure clears in its own rig ahead of that is not seen.
 pub(crate) struct Volume<'a, 'l> {
-    pub(crate) lock: &'l mut OwnerLock,
-    pub(crate) env: &'a Environment,
-    pub(crate) arena: &'a BufferArena<TestPlatform>,
-    pub(crate) serial: String,
-    pub(crate) run: String,
-    pub(crate) cycle: u64,
-    pub(crate) bytes: u64,
-    pub(crate) depth: u16,
+    pub(super) lock: &'l mut OwnerLock,
+    pub(super) env: &'a Environment,
+    pub(super) arena: &'a BufferArena<TestPlatform>,
+    pub(super) serial: String,
+    pub(super) run: String,
+    pub(super) cycle: u64,
+    pub(super) bytes: u64,
+    pub(super) depth: u16,
     pub(super) unstopped: bool,
-    pub(crate) io: Option<Value>,
+    pub(super) io: Option<Value>,
     pub(super) started: Vec<DmaReport>,
     pub(super) drawn: VecDeque<Result<Queued, Refused>>,
 }
