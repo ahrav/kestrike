@@ -145,7 +145,8 @@ pub(crate) struct Timed<D> {
 
 impl<D: Disk> Timed<D> {
     /// The wrapper of `disk` that counts on `clock` into `counts`. It reads the driver's own count of timeout
-    /// reports through `reports`, once here and once behind each pick, and adds each rise to `counts`.
+    /// reports through `reports`, once here and once behind each pick, and adds each rise to `counts`. A first
+    /// reading that unwinds is taken as 0, so the next one adds the driver's whole count.
     ///
     /// # Safety
     ///
@@ -158,7 +159,7 @@ impl<D: Disk> Timed<D> {
         reports: fn(&mut D) -> u64,
         counts: Rc<Counts>,
     ) -> Self {
-        let seen = reports(&mut disk);
+        let seen = contain(|| reports(&mut disk)).unwrap_or(0);
         Self {
             disk,
             clock,

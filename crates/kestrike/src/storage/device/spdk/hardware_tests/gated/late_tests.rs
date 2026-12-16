@@ -615,6 +615,15 @@ impl Bench {
     /// The bench whose wrapper counts against `timeout_us`, over a driver that read `reported` timeout reports
     /// ahead of the wrapper.
     fn of(timeout_us: u64, reported: u64) -> Self {
+        let script = Script {
+            read: reported,
+            ..Script::default()
+        };
+        Self::over(timeout_us, script)
+    }
+
+    /// The bench whose wrapper counts against `timeout_us` and takes a driver that stands as `script` says.
+    fn over(timeout_us: u64, script: Script) -> Self {
         let (now, counts) = (
             Rc::new(Cell::new(Some(1_000))),
             Rc::new(Counts::against(timeout_us)),
@@ -631,10 +640,7 @@ impl Bench {
             script.read += 1;
             script.read
         };
-        let script = Rc::new(RefCell::new(Script {
-            read: reported,
-            ..Script::default()
-        }));
+        let script = Rc::new(RefCell::new(script));
         let driver = Scripted(Rc::clone(&script));
         // SAFETY: The reader touches the case's script alone, which the scripted driver shares: it takes no
         // completion and changes no command of the driver.
@@ -808,6 +814,19 @@ fn the_wrapper_states_the_rise_of_the_driver_s_count_behind_its_first_reading() 
         (bench.pick(1), bench.stated().reports),
         (vec![], 3),
         "the next reading adds its rise over the last one that returned"
+    );
+    let unread = Script {
+        read: 5,
+        unread: true,
+        ..Script::default()
+    };
+    let mut bench = Bench::over(TIMEOUT_US, unread);
+    bench.script.borrow_mut().unread = false;
+    assert_eq!(
+        (bench.pick(1), bench.stated().reports),
+        (vec![], 6),
+        "a reader that unwinds as the wrapper takes the driver ends no start: the first reading is taken \
+         as 0, and the next one adds the driver's whole count"
     );
 }
 
