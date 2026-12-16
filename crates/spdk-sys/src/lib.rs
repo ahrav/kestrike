@@ -164,6 +164,9 @@ mod generated_tests;
 mod generators_tests;
 
 #[cfg(test)]
+mod heap;
+
+#[cfg(test)]
 #[path = "../native/layout_table.rs"]
 mod layout_generator;
 

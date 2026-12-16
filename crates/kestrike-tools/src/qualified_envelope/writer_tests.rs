@@ -19,7 +19,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch as Owned;
 use crate::python::{hexdigest, truthy};
 use crate::qualified_envelope::records::{
-    Unread, checkout_path, exhausted, lineage, pure, read_closed, read_json, sha256,
+    LINEAGE_LINE, Unread, checkout_path, exhausted, lineage, pure, read_closed, read_json, sha256,
 };
 use crate::qualified_envelope::{
     ACCELERATORS, Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, WriterFault,
@@ -1755,6 +1755,40 @@ fn a_lineage_holds_source_and_patches_once_each_with_a_value() {
         assert_eq!(named, Err(refusal.clone()), "{lines:?}");
         assert_eq!(unrecorded, Err(refusal), "{lines:?}");
     }
+}
+
+/// The allocation bound distinguishes counting repeated `Source: ` lines from storing a slice for each.
+#[test]
+fn a_repeated_lineage_line_is_counted_without_a_list_of_the_record_s_lines() {
+    const LINES: usize = 100_000;
+    let scratch = Owned::new("lineage-repeated");
+    let record = scratch.0.join("record");
+    let path = Text::from_os(record.as_os_str());
+    let text = format!(
+        "Target: t\nHeader digest: h\nOutput: o\n{}",
+        "Source: x\n".repeat(LINES)
+    );
+    fs::write(&record, text).expect("the record is written");
+    let (matched, pass) = heap::asked(|| {
+        let read = read_closed(&record, close).expect("the record is read");
+        let read = str::from_utf8(&read).expect("the record is UTF-8");
+        LINEAGE_LINE
+            .captures_iter(read)
+            .filter(|found| &found[1] == "Source")
+            .count()
+    });
+    assert_eq!(matched, LINES);
+    let (refused, counted) = heap::asked(|| lineage(&path, &Text::from("unrecorded")));
+    let held = format!(
+        "{} holds {LINES} lines that start with Source; a record's lineage holds Source and \
+         Patches once each",
+        record.display()
+    );
+    assert_eq!(refused, Err(Refusal::Sentence(Text::from(held))));
+    assert!(
+        counted < pass + LINES * size_of::<&str>(),
+        "the refusal requested {counted} bytes and one pass over the record {pass}"
+    );
 }
 
 #[test]

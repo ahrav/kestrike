@@ -65,30 +65,21 @@ pub fn lineage(text: &str) -> Result<Option<Lineage>, String> {
              crates/spdk-sys/native/install.sh record writes them"
         ));
     }
-    let lines: Vec<&str> = lines(text)
-        .filter(|line| LINEAGE.iter().any(|prefix| line.starts_with(prefix)))
-        .collect();
-    if lines.is_empty() {
+    if !LINEAGE.iter().any(|prefix| starts(prefix)) {
         return Ok(None);
     }
     let mut values = LINEAGE.map(|_| String::new());
     for (value, prefix) in values.iter_mut().zip(LINEAGE) {
-        let found: Vec<&str> = lines
-            .iter()
-            .filter_map(|line| line.strip_prefix(prefix))
-            .collect();
-        match found.as_slice() {
-            [""] => return Err(std::format!("the lineage line `{prefix}` is empty")),
-            ["unrecorded" | "stale"] => {
+        let mut found = lines(text).filter_map(|line| line.strip_prefix(prefix));
+        let first = found.next();
+        let count = usize::from(first.is_some()).saturating_add(found.count());
+        match (count, first) {
+            (1, Some("")) => return Err(std::format!("the lineage line `{prefix}` is empty")),
+            (1, Some("unrecorded" | "stale")) => {
                 return Err(std::format!("the lineage line `{prefix}` names no digest"));
             }
-            [one] => *value = one.to_string(),
-            _ => {
-                return Err(std::format!(
-                    "the lineage records `{prefix}` {} times",
-                    found.len()
-                ));
-            }
+            (1, Some(one)) => *value = one.to_string(),
+            _ => return Err(std::format!("the lineage records `{prefix}` {count} times")),
         }
     }
     Ok(Some(Lineage { values }))

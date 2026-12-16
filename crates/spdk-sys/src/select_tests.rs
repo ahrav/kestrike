@@ -549,6 +549,24 @@ fn a_lineage_needs_each_of_its_two_lines_once_and_refuses_a_line_of_a_measuremen
     );
 }
 
+/// The allocation bound distinguishes counting repeated `Source: ` lines from storing a slice for each.
+#[test]
+fn a_repeated_lineage_line_is_counted_without_a_list_of_the_record_s_lines() {
+    const LINES: usize = 100_000;
+    let record = std::format!("{HEAD}{}", "Source: x\n".repeat(LINES));
+    let (refused, counted) = crate::heap::asked(|| crate::select::lineage(&record));
+    assert_eq!(
+        refused,
+        Err(std::format!("the lineage records `Source: ` {LINES} times"))
+    );
+    let (listed, list) = crate::heap::asked(|| record.lines().collect::<Vec<&str>>());
+    assert!(listed.len() > LINES, "{}", listed.len());
+    assert!(
+        counted < LINES && list >= LINES * size_of::<&str>(),
+        "the refusal requested {counted} bytes and a list of the lines {list}"
+    );
+}
+
 fn executable(dir: &Path, name: &str, body: &str) {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join(name);

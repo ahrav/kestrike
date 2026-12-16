@@ -57,7 +57,8 @@ static OUTPUT: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?m)^Output: ({NONSPACE}+)$")));
 
 /// A line of the controlled native build's lineage in an install record.
-static LINEAGE_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^(Source|Patches): (.*)$"));
+pub(super) static LINEAGE_LINE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?m)^(Source|Patches): (.*)$"));
 
 /// Each matching line measures a single build.
 static MEASUREMENT_LINE: LazyLock<Regex> =

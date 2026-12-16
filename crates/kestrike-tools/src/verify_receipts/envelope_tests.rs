@@ -363,6 +363,47 @@ fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs()
     );
 }
 
+/// The allocation bound distinguishes counting repeated `Source: ` lines from storing a slice for each.
+/// The `Sourcf: ` padding holds record size constant while the `Source: ` count varies.
+#[test]
+fn a_repeated_lineage_line_is_counted_without_a_list_of_the_record_s_lines() {
+    const LINES: usize = 100_000;
+    let top = top("lineage-repeated");
+    let installs = top.0.join(INSTALLS);
+    let twice = format!(
+        "Target: t\n{}{}",
+        "Source: x\n".repeat(2),
+        "Sourcf: x\n".repeat(LINES - 2)
+    );
+    fs::write(installs.join("twice"), twice).unwrap();
+    let repeated = format!("Target: t\n{}", "Source: x\n".repeat(LINES));
+    fs::write(installs.join("often"), repeated).unwrap();
+    let asked = |name: &str, lines: usize| {
+        let envelope =
+            format!(r#"{{"install": "{INSTALLS}/{name}", "native": {{"lineage": "unrecorded"}}}}"#);
+        let Value::Object(envelope) = parsed(&envelope) else {
+            panic!("the envelope is an object");
+        };
+        let (gaps, bytes) = crate::heap::asked(|| lineage_gaps(&envelope, &top.0));
+        let gaps: Vec<String> = gaps
+            .expect("the record is read")
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let gap = format!(
+            "the committed {INSTALLS}/{name} holds {lines} lines that start with Source; a record's \
+             lineage holds Source and Patches once each"
+        );
+        assert_eq!(gaps, [gap]);
+        bytes
+    };
+    let (twice, often) = (asked("twice", 2), asked("often", LINES));
+    assert!(
+        often < twice + LINES,
+        "the count of {LINES} lines requested {often} bytes and the count of two {twice}"
+    );
+}
+
 #[test]
 fn a_guest_record_off_its_rules_leaves_the_qemu_receipt_unqualified() {
     let top = top("envelope-qemu");
