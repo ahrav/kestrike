@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{
     Announce, Begun, Composition, Device, Ending, Fell, Held, Incarnated, Opening, Point, Serving,
-    Stopped, UNANNOUNCED, UNWINDOWED, begin, dutied, incarnate,
+    Stopped, UNANNOUNCED, UNWINDOWED, begin, dutied, incarnate, settle,
 };
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::tests::{self as fresh_tests, registrant};
@@ -33,7 +33,7 @@ use crate::host::recover_tests::{fresh_own, inputs, own_holds, recovered_on};
 use crate::host::serve::tests::{
     Wire, attachment, endpoint, host_over, inline, turns, warm_volume_with,
 };
-use crate::host::serve::{bring_up, teardown};
+use crate::host::serve::{Handover, Rising, bring_up, ended_short, start_up, teardown, turn_up};
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
 use crate::net::Owner;
 use crate::net::owner_tests::Mux;
@@ -1189,6 +1189,113 @@ fn a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back()
     assert!(
         ending.unpublished.is_none(),
         "a committed clear releases no status"
+    );
+}
+
+/// The test models a single-threaded caller that advances bring-up one turn per call. Over the warm volume whose
+/// suffix block fails its check, [`settle`] matches [`incarnate`] on exit, cause, fallback, recovery status and
+/// shard record, and returns the disk driver.
+#[test]
+fn the_phases_stepped_one_turn_a_call_settle_a_held_load_as_the_blocking_driver_does() {
+    let (blocking, commits, record) = held_load(Short::Clears);
+    let driven = blocking.ending.expect("a restart role runs its sequence");
+
+    let (world, link, gate) = (World::warm(true), Link::default(), HostGate::qualified());
+    let (disk, control) = world.driver();
+    let (arena, steps) = (arena_with(16, 9), Ticking::default());
+    let mut client = Client::open(world.store.clone(), MemLog::default()).unwrap();
+    let (mut local, mut plane) = (world.local(), fresh_tests::plane());
+    let (mut refusals, mut status) = (Refusals::default(), RecoveryStatus::NO_ATTEMPT);
+    let announce = Announce {
+        link: &link,
+        run: run(2),
+        tries: NonZeroU32::MIN,
+        taken_us: 0,
+    };
+    let (inputs, unbound) = (inputs(), |_| None);
+    let (volume, wire) = (storage(1), Wire::new());
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let mut ticks = turns(&control);
+    let (settled, turned) = inline(|| {
+        let begun = begin(
+            &gate,
+            &announce,
+            (&inputs, &unbound, Execution::new([0; EXECUTION])),
+            Sources {
+                client: &mut client,
+                local: &mut local,
+                plane: &mut plane,
+                refusals: &mut refusals,
+            },
+            Device {
+                connect: move || Ok((disk, own())),
+                arena: &arena,
+                clock: &steps,
+            },
+            Box::new(ZeroClock),
+            (&mut status, &mut ticks),
+        );
+        let Begun::Tenure { tenure, .. } = begun else {
+            panic!("the restart acquired no tenure");
+        };
+        let (attached, ended) = (attachment(&volume), endpoint(&wire, &receive));
+        let started = start_up(&gate, *tenure, attached, ended, &mut budget, None);
+        let Ok(mut owner) = started else {
+            panic!("the bring-up's setup refused");
+        };
+        // `at` is the rise's last reading of the turn clock.
+        let (mut at, mut turned) = (0, 0_u32);
+        let exit = loop {
+            turned += 1;
+            let now = || {
+                at = ticks();
+                at
+            };
+            match turn_up(&gate, &mut owner, None, now) {
+                Rising::Initializing => {}
+                Rising::Live => panic!("the damaged suffix loaded"),
+                Rising::Short(exit) => break exit,
+            }
+        };
+        let handover = Handover {
+            holder: *inputs.holder(),
+            shard: inputs.shard(),
+            run: run(2),
+            status: &link.status,
+            recovery: status,
+            tries: 1,
+            sink: &mut std::io::sink(),
+        };
+        let unbrought = ended_short(owner, exit, handover, at);
+        let handing = (&link.status, NonZeroU32::MIN);
+        let bounded = (&mut ticks, u64::MAX);
+        let settled = settle(&gate, unbrought, &mut client, &mut status, handing, bounded);
+        (settled, turned)
+    });
+    assert!(turned > 1, "the rise took {turned} turns, one a call");
+    assert!(
+        matches!(settled.exit, Exit::Held { recovery } if recovery.attempts == 5),
+        "{:?}",
+        settled.exit
+    );
+    let stepped = (
+        settled.exit,
+        Opening::Refused(settled.cause),
+        Some(settled.fallback),
+    );
+    assert_eq!(stepped, (driven.exit, driven.open, driven.fallback));
+    assert!(
+        matches!(settled.held, Held::Driver { .. }),
+        "the owner tears down to its driver"
+    );
+    assert!(settled.unpublished.is_none());
+    assert_eq!(status, blocking.status);
+    let cleared = shard_now(&world.store);
+    let stepped = (world.store.0.borrow()).commit_count(&Key::Shard(shard()));
+    assert_eq!(
+        (stepped, cleared.attempts, cleared.checkpoint),
+        (commits, record.attempts, record.checkpoint)
     );
 }
 
