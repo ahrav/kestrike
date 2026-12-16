@@ -119,15 +119,24 @@ pub(crate) struct Judged {
 }
 
 impl Judged {
-    /// The piece as the report states it failed, with `given` bytes read of it: by the completed write under
-    /// it, or by the later write where none stands under it.
+    /// The most bytes an image the record admits for the piece holds: the completed write's piece, or a later
+    /// write's where that is longer. A read that gives fewer is short of the piece, whichever image its
+    /// bytes begin as.
+    fn extent(&self) -> u32 {
+        let images = self.settled.iter().chain(&self.later);
+        images.map(|image| image.len).max().unwrap_or(0)
+    }
+
+    /// The piece as the report states it failed, with `given` bytes read of its extent: by the completed
+    /// write under it, or by the later write where none stands under it.
     fn failed(&self, given: usize) -> Option<Failed> {
         let stated = self.settled.as_ref().or(self.later.first())?;
+        let len = self.extent();
         Some(Failed {
             write: stated.write,
             start: self.start,
-            len: stated.len,
-            given: (given as u32).min(stated.len),
+            len,
+            given: (given as u32).min(len),
         })
     }
 }
@@ -484,8 +493,9 @@ pub(crate) trait Medium {
 }
 
 /// The first piece a reading found to hold no image the record admits: `write` is the completed write over the
-/// piece, or the later write where none stands under it, and `given` is the count of the piece's bytes the
-/// medium gave, below `len` for a short read and `len` for a piece that read whole with other bytes.
+/// piece, or the later write where none stands under it, `len` is the piece's extent, the most bytes an image
+/// the record admits for it holds, and `given` is the count of those bytes the medium gave, below `len` for a
+/// short read and `len` for a piece that read whole with other bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Failed {
     pub(crate) write: u64,
@@ -518,7 +528,9 @@ impl Observed {
 /// `observed` reads each piece of `judged` through `medium`, one unit of [`PIECE`] bytes a read, and holds the
 /// piece's bytes to the images the record admits for it: the completed write's digest, or a later write's
 /// where an unresolved one covers the piece. A short read counts as a piece the device does not hold,
-/// also for a piece of a unit that no completed write stands under.
+/// also for a piece of a unit that no completed write stands under. A read is short where it gives fewer
+/// bytes than the longest image the record admits for the piece, so the shorter last piece of a completed
+/// write under a later write's whole piece is read at the later write's length.
 /// The pieces of a later write judged as one unit pass only where all of them read as that write's or all as
 /// they stood under it; the first of them that reads as other than it stood fails once another reads as other
 /// than the later write's. A piece under a write the profile does not qualify that reads whole as neither
@@ -555,10 +567,11 @@ fn watched(
             given >= len && sha256_of(&unit[..len]) == stated.sha256
         };
         // A piece no completed write stands under has no digest to read as it stood, and still must read whole.
-        let stated = piece.settled.as_ref().or(piece.later.first());
-        let short = stated.is_some_and(|stated| given < stated.len as usize);
+        // A read is short where it gives fewer bytes than the longest image the record admits for the piece:
+        // under a later write's whole piece, the bytes of a completed write's shorter one are no whole read.
+        let short = given < piece.extent() as usize;
         let stood = !short && piece.settled.as_ref().is_none_or(reads);
-        let landed = piece.later.iter().any(reads);
+        let landed = !short && piece.later.iter().any(reads);
         let failed = match piece.later.first() {
             // A piece of a unit that reads as neither image fails by itself; one that reads as the later
             // write's fails the unit once another piece reads as other than that write's.

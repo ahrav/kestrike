@@ -239,7 +239,8 @@ unresolved writes. Any other write with a `completed` line whose `ok` is false o
 at their full extent, since the record says nothing of which of those bytes the device holds; an open piece
 is not read. The reading then reads each piece from the device
 and holds its SHA-256 to the digests the record admits for it. A short read counts as a piece the device does
-not hold.
+not hold; a read is short where it gives fewer bytes than the longest image the record admits for the piece,
+so the shorter last piece of a completed write under a later write's whole piece is read at the whole piece.
 
 Whether a write is one unit is the cache's own rule and no length of a buffer. The cache derives a
 persistence profile from the facts of each driver attach, and that profile qualifies a write by its start
@@ -369,7 +370,7 @@ removal fails as well, and `check` then judges it.
 | `profiles` | what the record's `profile` lines state, one for each attach of the recorded tenure, in their order, as they stand: null, or the profile's facts. The reading judges nothing by them |
 | `read` | the count of those pieces the road gave a read of |
 | `neither` | the count of the pieces read whole as neither what they stood as nor an unresolved write's, under a write with no recorded terminal that the profile does not qualify. They fail nothing and are among `unjudged` |
-| `failed` | null, or the first piece that read short or as no image the record admits: `write` (the number of the completed write over the piece, or of the later write where none stands under it), `start` and `len` (bytes on the device) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes). For a unit that read as a mix it is the first piece that read as other than it stood |
+| `failed` | null, or the first piece that read short or as no image the record admits: `write` (the number of the completed write over the piece, or of the later write where none stands under it), `start` and `len` (the piece's place on the device and its extent, the most bytes an image the record admits for it holds) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes). For a unit that read as a mix it is the first piece that read as other than it stood |
 | `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table or passes 1 MiB; a shorter piece lies over a settled one at the record's end, with no later whole write over the piece; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read |
 
 A record that settles no piece is read by neither road and leaves a report whose `settled` is 0. The check

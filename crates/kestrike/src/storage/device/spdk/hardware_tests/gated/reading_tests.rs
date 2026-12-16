@@ -1827,7 +1827,8 @@ type Landed<'r> = (&'r str, u64, [&'r [u8]; 3], Option<(u64, u64)>, u64);
 /// A third image at a settled piece follows the same line. Under the write the profile does not qualify, which
 /// may leave arbitrary bytes in its range, it fails nothing: the piece is counted as unjudged, in the report's
 /// `unjudged` and `neither`, and the check passes. Under the qualified write it reads `check:completed-write`,
-/// as a mix does. A short read of such a piece is no image, and fails under either.
+/// as a mix does. A short read of such a piece is no image, and fails under either; a read is short where it
+/// gives fewer bytes than the longest image the record admits for the piece.
 #[test]
 fn a_write_with_no_recorded_terminal_is_compared_whole_only_where_the_profile_qualifies_it() {
     let laid = |lines: &[Value]| {
@@ -1943,6 +1944,51 @@ fn a_write_with_no_recorded_terminal_is_compared_whole_only_where_the_profile_qu
             (0, Some((0, at + UNIT, given))),
             "{at}"
         );
+    }
+    // A read is short of a piece where it gives fewer bytes than the longest image the record admits there.
+    // Over a completed write of 512 bytes, a later write's whole piece with no recorded terminal admits 4,096:
+    // a read that gives the 512 bytes that stood, or one byte less than the piece of either image, is short.
+    // It fails under the qualified write, of one piece, as under the one of three pieces, which the profile
+    // does not qualify, and is not counted as unjudged. The whole piece passes as either image.
+    for (later, whole) in [(&b[..PIECE], true), (&d[..], false)] {
+        let old = &a[..512];
+        let lines = [write(0, on, old), completed(0, true), write(1, on, later)];
+        let (_, judged, _) = replayed(&record(&lines)).unwrap();
+        let first = &judged[0];
+        let lens = (
+            first.settled.as_ref().map(|piece| piece.len),
+            first.later[0].len,
+        );
+        assert_eq!(lens, (Some(512), PIECE as u32), "{whole}: {judged:?}");
+        assert_eq!(
+            (first.whole, first.unqualified),
+            (whole, !whole),
+            "{judged:?}"
+        );
+        let ahead = vec![0xee; on as usize];
+        let stood = [&ahead[..], old, &vec![0xee; later.len() - 512][..]].concat();
+        let landed = [&ahead[..], later].concat();
+        let rows = [
+            ("the bytes that stood, and no more", &stood, 512, true),
+            ("as it stood, a byte short", &stood, PIECE - 1, true),
+            (
+                "as the later write's, a byte short",
+                &landed,
+                PIECE - 1,
+                true,
+            ),
+            ("as it stood, whole", &stood, PIECE, false),
+            ("as the later write's, whole", &landed, PIECE, false),
+        ];
+        for (what, image, given, fails) in rows {
+            let mut medium = Stored::of(image);
+            medium.short = (given < PIECE).then_some((on, given));
+            let cut = observed(&mut medium, &judged);
+            let failed =
+                (cut.failed).map(|piece| (piece.write, piece.start, piece.len, piece.given));
+            let short = fails.then_some((0, on, PIECE as u32, given as u32));
+            assert_eq!((cut.neither, failed), (0, short), "{whole}: {what}");
+        }
     }
 }
 
