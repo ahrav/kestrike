@@ -966,7 +966,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
             "if let Err(reason) = kind(binder(base), None) {\n        return usage(&reason);\n    }",
             "let own = || {",
             "let binder = kind(binder(base), None)?;",
-            "stop_run(base, units, &mut waited, own, custody)",
+            "stop_run(base, &held, units, &mut waited, own, custody)",
         ],
     );
     ordered(
@@ -976,8 +976,8 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
             "let _cycle = match alone(base, clock) {",
             "let release = match own() {",
             "Err(reason) => return usage(&reason),",
-            "stopped(base, units, clock,",
-            "unidentified(base, units, clock, &reason)",
+            "stopped(base, state, units, clock,",
+            "unidentified(base, state, units, clock, &reason)",
         ],
     );
     let waits = &commands[commands.find("\npub(crate) fn alone(").unwrap()..];
@@ -1566,6 +1566,10 @@ impl super::super::super::units::Units for Running {
         self.stopped.push(unit.to_owned());
         Ok(super::super::super::units::Stopped::Ended)
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl Cycle {
@@ -1609,7 +1613,22 @@ impl Cycle {
         let caller = (euid(), (0, &Host::system()));
         let kind = |made: Binder, word: Option<&str>| {
             assert_eq!(word, None, "stop is given no kind word");
-            assert_eq!(made.state_dir(), self.state);
+            let id = |dir: &Path| {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(dir)
+                    .map(|meta| (meta.dev(), meta.ino()))
+                    .ok()
+            };
+            assert_ne!(
+                made.state_dir(),
+                self.state,
+                "stop hands its kind a held directory"
+            );
+            assert_eq!(
+                id(made.state_dir()),
+                id(&self.state),
+                "that directory is the state path's"
+            );
             stopping(&stated, self.binder())
         };
         let mut readings = 0_u64;

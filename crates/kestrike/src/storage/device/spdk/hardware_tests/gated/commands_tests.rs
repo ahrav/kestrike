@@ -2122,6 +2122,10 @@ impl super::super::cell::units::Units for Lingering {
         self.stopped.push(unit.to_owned());
         Ok(super::super::cell::units::Stopped::Ended)
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl super::super::cell::units::Runner for Lingering {

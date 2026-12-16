@@ -265,8 +265,8 @@ refuses ends stop with 1 behind the unit's end and the release, a refused releas
 names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
-identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
-end failed, and 2 where it ended none and no custody mark holds it at 1.
+identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's
+end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1.
 Over a mappings file that reads whole and that the kind's read of a standing record refuses, such as one that
 records an ENI, another original driver than nvme or a device of another kind than ebs,
 or that records an ebs volume of another serial than the identity record's, stop exits 2 and ends no unit, a
@@ -278,6 +278,15 @@ command that keeps the lock holds each stop at exit 1 with its unit running unti
 ended. Under
 that lock, which a start holds from ahead of its bind through its wait for its owner's open, stop reads its
 kind's standing record ahead of its first unit's stop.
+stop opens the state directory once: it takes its lock, reads its records and releases in that directory,
+whatever the path names later. stop ends a listed unit of the cycle only where the unit's environment holds
+exactly one KESTRIKE_CELL_STATE_ID and that entry names the directory stop opened. Every other listed unit stays
+running: a unit that names another state directory, a unit that states no such entry or more than one, and a
+unit whose environment stop could not read. stop names each such unit with its reason behind the end of its own
+units, makes its release where the state directory's identity admits one, and exits 1. End such a unit with a
+stop over its own state directory, or by its name through the service manager. stop's read of a unit and its
+stop request are two calls: a unit that ends between them, and whose name a start over another state
+directory takes in that interval, receives the request.
 stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of
 a release ahead of its unit's launch: a line that standard output has not taken at that limit is a failed
 write, and the command exits 1.

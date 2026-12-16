@@ -975,7 +975,7 @@ fn stopping(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let local = Local::of(var, binder)?;
     let recorded = local.recorded()?;
     let base = Reader(var).stop_base()?;
-    if identity_serial(&base.state, &base).is_ok_and(|held| held != local.stated.serial) {
+    if identity_serial(local.state_dir(), &base).is_ok_and(|held| held != local.stated.serial) {
         return Err(
             "the state directory's device has another serial than the stated one".to_owned(),
         );

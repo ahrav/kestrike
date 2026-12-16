@@ -75,6 +75,10 @@ impl Units for Fake {
         self.stopped.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// `launch_data` sets the two variables `start` gives its owner beside the starter's own: the ordinal 1 and the
@@ -1059,7 +1063,10 @@ fn stops_exit_is_one_wherever_the_release_refuses() {
             asked = true;
             freed
         };
-        assert_eq!(stopped(&base, &mut units, &mut clock, release), Ok(exit));
+        assert_eq!(
+            stopped(&base, held_id(&base.state), &mut units, &mut clock, release),
+            Ok(exit)
+        );
         assert!(asked);
     }
 }
@@ -1765,6 +1772,7 @@ fn a_clean_end_whose_confirmation_finds_no_record_attempts_its_failed_line() {
         };
         let exit = stop_run(
             base,
+            &directory_held(&base.state),
             &mut units,
             &mut counting(),
             || Ok(release),
@@ -3200,6 +3208,10 @@ impl Units for Gone {
     fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
         Ok(Stopped::Absent)
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// For an absent, a truncated and a foreign identity record, `stop_run` ends the cycle's unit and calls no release.
@@ -3236,6 +3248,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
             let row = format!("{fault}, live {live}, lingering {lingering}, {custody:?}");
             let got = stop_run(
                 &base,
+                &directory_held(&base.state),
                 &mut units,
                 &mut stepping(step),
                 || Ok(release),
@@ -3253,6 +3266,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
     let mut gone = Gone(0);
     let exit = stop_run(
         &base,
+        &directory_held(&base.state),
         &mut gone,
         &mut counting(),
         || Ok(|_: &str, _: u64| true),
@@ -3267,6 +3281,7 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
     };
     let exit = stop_run(
         &base,
+        &directory_held(&base.state),
         &mut units,
         &mut counting(),
         || Ok(|_: &str, _: u64| true),
@@ -3299,6 +3314,7 @@ fn stop_beside_a_start_that_keeps_its_lock_ends_no_unit_and_releases_nothing() {
         };
         let exit = stop_run(
             &base,
+            &directory_held(&base.state),
             &mut units,
             &mut stepping(10_000_000),
             own,
@@ -3318,6 +3334,7 @@ fn stop_beside_a_start_that_keeps_its_lock_ends_no_unit_and_releases_nothing() {
         };
         stop_run(
             &base,
+            &directory_held(&base.state),
             &mut units,
             &mut stepping(1),
             own,
@@ -3378,6 +3395,10 @@ impl Units for Starting {
         self.stopped.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[test]
@@ -3420,7 +3441,14 @@ fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
             read.set(true);
             Ok(release)
         };
-        let got = stop_run(&base, &mut units, &mut clock, own, (Some(BOOT), false));
+        let got = stop_run(
+            &base,
+            &directory_held(&base.state),
+            &mut units,
+            &mut clock,
+            own,
+            (Some(BOOT), false),
+        );
         assert_eq!(got, exit, "{row}");
         assert_eq!(units.stopped.len(), usize::from(starting), "{row}");
         assert!(units.census > 0, "{row}: stop lists the units");
@@ -3551,7 +3579,7 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
         releases += 1;
         true
     };
-    let refused = stopped(&base, &mut units, &mut clock, release);
+    let refused = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
     let quota = Err("the state directory: QuotaExceeded".to_owned());
     assert_eq!(
         (refused, releases),
@@ -3570,6 +3598,7 @@ fn a_stop_past_the_scan_budget_ends_the_cycle_s_units_and_releases_the_device_an
     };
     let exit = stop_run(
         &base,
+        &directory_held(&base.state),
         &mut units,
         &mut clock,
         || Ok(release),
@@ -3613,6 +3642,7 @@ fn a_stop_at_the_scan_budget_ends_as_one_under_it_and_its_lock_files_refuse_no_l
             let release = |_: &str, _| OwnerLock::acquire(dir).is_ok();
             stop_run(
                 &base,
+                &directory_held(&base.state),
                 &mut units,
                 &mut clock,
                 || Ok(release),
@@ -3728,7 +3758,14 @@ fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
             Some(if calls < 4 { calls } else { late })
         };
         let mut units = Counted(0);
-        let exit = stop_run(&base, &mut units, &mut clock, unread, (Some(BOOT), false));
+        let exit = stop_run(
+            &base,
+            &directory_held(&base.state),
+            &mut units,
+            &mut clock,
+            unread,
+            (Some(BOOT), false),
+        );
         assert_eq!(
             (exit, units.0, calls),
             (1, 0, 4),
@@ -3741,7 +3778,14 @@ fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
             calls += 1;
             Some(if calls <= 2 { calls } else { late })
         };
-        let exit = stop_run(&base, &mut units, &mut clock, unread, (Some(BOOT), false));
+        let exit = stop_run(
+            &base,
+            &directory_held(&base.state),
+            &mut units,
+            &mut clock,
+            unread,
+            (Some(BOOT), false),
+        );
         assert_eq!(
             (exit, units.0, calls),
             (1, 0, 3),
@@ -3769,7 +3813,14 @@ fn a_kind_s_refusal_under_the_lifecycle_lock_exits_2_beside_a_custody_mark_and_l
             read += 1;
             Err("a refused kind".to_owned())
         };
-        let exit = stop_run(&base, &mut units, &mut counting(), own, (Some(BOOT), false));
+        let exit = stop_run(
+            &base,
+            &directory_held(&base.state),
+            &mut units,
+            &mut counting(),
+            own,
+            (Some(BOOT), false),
+        );
         assert_eq!((exit, read, units.0), (2, 1, 0), "marked {marked}");
         let free = lifecycle(dir).is_ok();
         assert!(free, "marked {marked}: stop frees the lock");
@@ -3931,6 +3982,10 @@ impl Units for Stuck {
         self.0.push(unit.to_owned());
         Err(format!("systemctl stop {unit}: exit status: 1"))
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[test]
@@ -4091,6 +4146,10 @@ impl Units for Counted {
         self.0 += 1;
         Ok(Stopped::Ended)
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -4110,6 +4169,12 @@ type Tree = Vec<(std::path::PathBuf, u32, Option<std::path::PathBuf>, Vec<u8>)>;
 /// `tree` opens `dir` as a directory, with a final symbolic link refused, and snapshots it through `tree_held`.
 fn tree(dir: &Path) -> Tree {
     tree_held(&directory_held(dir), dir)
+}
+
+fn held_id(dir: &Path) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    let meta = directory_held(dir).metadata().unwrap();
+    (meta.dev(), meta.ino())
 }
 
 fn directory_held(dir: &Path) -> std::fs::File {
@@ -4968,7 +5033,7 @@ fn stop_releases_in_a_window_of_its_own_behind_a_unit_that_outlives_its_wait() {
         asked = Some(limit);
         true
     };
-    let stopped = stopped(&base, &mut units, &mut clock, release);
+    let stopped = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
     assert!(stopped.is_err_and(|why| why.contains("past the limit")));
     assert_eq!(asked, Some(180_000_000));
 }
@@ -5007,6 +5072,7 @@ fn stop_over_a_record_name_the_other_commands_refuse_ends_the_unit_releases_and_
         let mut released = None;
         let exit = stop_run(
             &base,
+            &directory_held(&base.state),
             &mut units,
             &mut counting(),
             || {
@@ -5111,7 +5177,7 @@ fn stopped_behind(
             &mut out,
         )
     };
-    let exit = stopped(&base, &mut units, &mut clock, release);
+    let exit = stopped(&base, held_id(&base.state), &mut units, &mut clock, release);
     (settle, exit, String::from_utf8(out).unwrap())
 }
 
@@ -5659,6 +5725,7 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
     };
     let exit = stop_run(
         &base,
+        &directory_held(&base.state),
         &mut units,
         &mut counting(),
         || Ok(release),
@@ -6452,6 +6519,10 @@ impl Units for Marking<'_> {
 
     fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
         panic!("a refused start stopped a unit")
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        panic!("a refused start read a unit's launch")
     }
 }
 
@@ -7488,6 +7559,7 @@ fn fill_and_check_refuse_the_end_record_and_stop_releases_where_the_failed_line_
         };
         let exit = stop_run(
             base,
+            &directory_held(&base.state),
             &mut units,
             &mut counting(),
             || Ok(release),
@@ -7766,6 +7838,10 @@ fn a_start_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifec
 
         fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
             panic!("start stopped a unit")
+        }
+
+        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+            panic!("start read a unit's launch")
         }
     }
     let _quiet = super::binding::spawn_quiet();
@@ -8711,6 +8787,10 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
 
         fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
             panic!("the wait stopped {unit}")
+        }
+
+        fn launched_over(&mut self, unit: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+            panic!("the wait read the launch of {unit}")
         }
     }
     for (limit, accepts) in [(9, true), (5, false)] {
@@ -10553,6 +10633,7 @@ fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1(
         };
         let got = stop_run(
             &base,
+            &directory_held(&base.state),
             &mut units,
             &mut counting(),
             || Ok(release),
@@ -10577,6 +10658,7 @@ fn stop_behind_a_tenure_record_of_other_text_ends_the_unit_releases_and_exits_1(
     };
     let got = stop_run(
         &base,
+        &directory_held(&base.state),
         &mut units,
         &mut counting(),
         || Ok(release),
@@ -11325,7 +11407,7 @@ fn the_pid_namespace_skip_stands_ahead_of_the_private_scratch_selection_at_every
             sites.push(name);
         }
     }
-    assert_eq!(sites.len(), 22, "{sites:?}");
+    assert_eq!(sites.len(), 23, "{sites:?}");
     for name in rows_ahead {
         assert!(sites.contains(&name), "{name}");
     }
@@ -11491,6 +11573,7 @@ fn stop_exits_1_beside_a_custody_mark_of_its_boot_and_0_behind_its_removal() {
             };
             let exit = stop_run(
                 &base,
+                &directory_held(&base.state),
                 &mut units,
                 &mut counting(),
                 || Ok(release),
@@ -11869,6 +11952,10 @@ fn stop_goes_on_behind_an_unread_device_directory_and_refuses_a_staging_name_bes
         fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
             self.0.set(self.0.get() + 1);
             Ok(Stopped::Ended)
+        }
+
+        fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+            Ok(())
         }
     }
     let scratch = private_scratch();
@@ -12307,6 +12394,10 @@ impl Units for Recording<'_> {
         self.journal.borrow_mut().push(format!("stop {limit}"));
         self.stopped.push(unit.to_owned());
         Ok(Stopped::Ended)
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -15042,6 +15133,10 @@ impl Units for Shown<'_> {
         }
         Ok(Stopped::Ended)
     }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 struct BesideRow {
@@ -15211,7 +15306,14 @@ fn a_stop_s_read_under_the_lifecycle_lock_refuses_a_start_of_another_kind_on_eve
         let mut units = Shown(start);
         let mut clock = || start.borrow_mut().read();
         let own = || read(Some(start));
-        stop_run(&base, &mut units, &mut clock, own, (Some(BOOT), false))
+        stop_run(
+            &base,
+            &directory_held(&base.state),
+            &mut units,
+            &mut clock,
+            own,
+            (Some(BOOT), false),
+        )
     };
     stopped_beside(&state, &unit, beside_rows(false), &stop);
     for (what, plant, refused) in ebs_stop_rows(&base) {
@@ -15228,6 +15330,7 @@ fn a_stop_s_read_under_the_lifecycle_lock_refuses_a_start_of_another_kind_on_eve
         };
         let exit = stop_run(
             &base,
+            &directory_held(&base.state),
             &mut units,
             &mut stepping(100_000),
             || read(None),
@@ -16118,6 +16221,7 @@ fn a_stop_behind_a_mapping_of_an_earlier_boot_reads_the_node_ahead_of_a_stalled_
         super::owner_tests::put(&root.join("held"), b"").unwrap();
         let exit = stop_run(
             &base,
+            &directory_held(&base.state),
             &mut units,
             &mut clock,
             || Ok(release),
@@ -16964,4 +17068,267 @@ fn fill_and_check_refuse_another_seed_or_key_count_than_the_gated_start_s_record
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
     assert_eq!(exit, 0, "{out}");
     assert_eq!(tagged(&out, "RESULT").unwrap()["ok"], true, "{out}");
+}
+
+struct Homed {
+    placed: super::units_tests::Placed,
+    homes: Vec<(String, std::path::PathBuf)>,
+}
+
+impl Units for Homed {
+    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        self.placed.active(prefix, limit_us)
+    }
+
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+        if let Some((_, home)) = self.homes.iter().find(|(homed, _)| homed == unit) {
+            std::fs::remove_file(super::binding::mappings_path(home)).unwrap();
+        }
+        self.placed.stop(unit, limit_us)
+    }
+
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit_us: u64,
+    ) -> Result<(), String> {
+        self.placed.launched_over(unit, state, limit_us)
+    }
+}
+
+#[test]
+fn a_stop_ends_the_units_of_its_own_state_directory_and_leaves_each_other_unit_running() {
+    use super::binding::mappings_path;
+    use super::units_tests::{Placed, UNSTATED, launched_at};
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let at = |name: &str| scratch.path().join(name);
+    let (held, other, aside) = (at("held"), at("other"), at("aside"));
+    let base = base(&held);
+    let unit = |ordinal: u64| super::units::unit_name(&base, ordinal);
+    let (own, foreign, unstated) = (unit(1), unit(2), unit(3));
+    let record = Record::sample();
+    let record = record.of_another_kind().unwrap_or(record);
+    let rows: [(&str, &[&String], &[&String]); 5] = [
+        ("its own unit", &[&own], &[&own]),
+        ("another directory's unit", &[&foreign], &[]),
+        ("a unit that states no directory", &[&unstated], &[]),
+        ("all three", &[&foreign, &own, &unstated], &[&own]),
+        ("no unit", &[], &[]),
+    ];
+    let run = |units: &mut Homed, identity: bool| {
+        let mut released = 0;
+        let release = |_: &str, _| {
+            released += 1;
+            true
+        };
+        let exit = stop_run(
+            &base,
+            &directory_held(&held),
+            units,
+            &mut counting(),
+            || Ok(release),
+            (Some(BOOT), false),
+        );
+        assert_eq!(
+            released,
+            u32::from(identity),
+            "the release of its own device"
+        );
+        exit
+    };
+    for identity in [true, false] {
+        for (what, listed, ended) in rows {
+            for dir in [&held, &other] {
+                let _ = std::fs::remove_dir_all(dir);
+                super::owner_tests::private(dir);
+            }
+            record.write(&other);
+            let stood = std::fs::read(mappings_path(&other)).ok();
+            if identity {
+                identified(&held);
+            }
+            let launched = |unit: &String| match unit {
+                unit if *unit == own => launched_at(held_id(&held)),
+                unit if *unit == foreign => launched_at(held_id(&other)),
+                _ => UNSTATED.to_owned(),
+            };
+            let live = listed
+                .iter()
+                .map(|unit| ((*unit).clone(), Ok(launched(unit))));
+            let mut units = Homed {
+                placed: Placed::of(live.collect()),
+                homes: vec![(foreign.clone(), other.clone())],
+            };
+            let exit = run(&mut units, identity);
+            let row = format!("{what}, identity {identity}");
+            let ended: Vec<String> = ended.iter().map(|unit| (*unit).clone()).collect();
+            assert_eq!(units.placed.stopped, ended, "{row}");
+            let kept = std::fs::read(mappings_path(&other)).ok();
+            assert_eq!(kept, stood, "{row}: the other directory's record");
+            let exit_of = match (listed.is_empty(), identity) {
+                (false, _) => 1,
+                (true, true) => 0,
+                (true, false) => 2,
+            };
+            assert_eq!(exit, exit_of, "{row}");
+            let read: Vec<&String> = units.placed.read.iter().map(|(unit, _)| unit).collect();
+            assert_eq!(read, listed, "{row}: one read of each listed unit");
+            let held_id = held_id(&held);
+            assert!(units.placed.read.iter().all(|(_, state)| *state == held_id));
+        }
+    }
+
+    let launched = launched_at(held_id(&held));
+    std::fs::rename(&held, &aside).unwrap();
+    super::owner_tests::private(&held);
+    record.write(&aside);
+    let stood = std::fs::read(mappings_path(&aside)).ok();
+    let live = vec![(own.clone(), Ok(launched))];
+    let mut units = Homed {
+        placed: Placed::of(live),
+        homes: vec![(own.clone(), aside.clone())],
+    };
+    assert_eq!(run(&mut units, false), 1, "a directory that took the path");
+    assert_eq!(units.placed.stopped.len(), 0, "the former directory's unit");
+    assert_eq!(std::fs::read(mappings_path(&aside)).ok(), stood);
+
+    let live = [&foreign, &unstated].map(|unit| (unit.clone(), Ok(UNSTATED.to_owned())));
+    let mut units = Placed::of(live.to_vec());
+    let state = held_id(&held);
+    let refusal = stopped(&base, state, &mut units, &mut counting(), |_| true).unwrap_err();
+    for unit in [&foreign, &unstated] {
+        let named = format!("stop left the unit {unit} running: it states no ");
+        assert_eq!(refusal.matches(&named).count(), 1, "{refusal}");
+    }
+}
+
+struct Swapped {
+    state: std::path::PathBuf,
+    aside: std::path::PathBuf,
+    record: Record,
+    unit: String,
+    launched: String,
+    readings: u64,
+    cycle: Option<std::fs::File>,
+    bound: Option<Vec<u8>>,
+    listings: u32,
+    stopped: Vec<String>,
+}
+
+impl Swapped {
+    fn read(&mut self) -> Option<u64> {
+        self.readings += 1;
+        match self.readings {
+            1 => {
+                self.cycle = Some(lifecycle(&self.state).expect("the start's lock"));
+                self.record.write(&self.state);
+                self.bound = std::fs::read(super::binding::mappings_path(&self.state)).ok();
+            }
+            2 => drop(self.cycle.take()),
+            3 => {
+                std::fs::rename(&self.state, &self.aside).unwrap();
+                super::owner_tests::private(&self.state);
+            }
+            _ => {}
+        }
+        Some(self.readings * 20_000_000)
+    }
+}
+
+struct Swapping<'s>(&'s std::cell::RefCell<Swapped>);
+
+impl Units for Swapping<'_> {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        let mut start = self.0.borrow_mut();
+        start.listings += 1;
+        let live = start.bound.is_some() && start.stopped.is_empty();
+        Ok(Vec::from_iter(live.then(|| Live {
+            unit: start.unit.clone(),
+            state: Some("active".to_owned()),
+            named: true,
+        })))
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        let mut start = self.0.borrow_mut();
+        start.stopped.push(unit.to_owned());
+        std::fs::remove_file(super::binding::mappings_path(&start.aside)).unwrap();
+        Ok(Stopped::Ended)
+    }
+
+    fn launched_over(&mut self, _: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+        super::units::stated_over(&self.0.borrow().launched, state)
+    }
+}
+
+#[test]
+fn a_stop_reads_its_kind_in_the_directory_it_locked_where_another_takes_the_path_behind_the_lock() {
+    use super::binding::mappings_path;
+    use super::commands::{ebs_stop, stop_by};
+    use super::inputs::Reader;
+    use super::measure_steps_tests::made_host;
+    let _quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: stop's rows need the host's PID namespace");
+        return;
+    }
+    let mut records = vec![("an ebs record with an ENI", Record::sample().with_eni())];
+    if let Some(other) = Record::sample().of_another_kind() {
+        records.push(("a record of another kind", other));
+    }
+    for (what, record) in records {
+        let scratch = private_scratch();
+        let (state, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
+        super::owner_tests::private(&state);
+        let pair = Record::sample();
+        let (instance, boot) = pair.pair();
+        let rooted = made_host(scratch.path(), instance, boot);
+        let vars = vars(&state);
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let base = Reader(&var).base().unwrap();
+        if let Err(why) = ruled(&base, euid(), (0, &host)) {
+            eprintln!("skipped: stop's rows need a caller the guard admits: {why}");
+            return;
+        }
+        let start = std::cell::RefCell::new(Swapped {
+            state: state.clone(),
+            aside: aside.clone(),
+            record,
+            unit: super::units::unit_name(&base, 1),
+            launched: super::units_tests::launched_at(held_id(&state)),
+            readings: 0,
+            cycle: None,
+            bound: None,
+            listings: 0,
+            stopped: Vec::new(),
+        });
+        let reads = std::cell::Cell::new(0_u32);
+        let factory = |given: super::binding::Binder, _: Option<&str>| {
+            reads.set(reads.get() + 1);
+            let dir = super::measure::Steps::state_dir(&given).to_owned();
+            ebs_stop(&var, super::binding::Binder::new(rooted.clone(), dir))
+        };
+        let caller = (euid(), (0, &host));
+        let mut clock = || start.borrow_mut().read();
+        let exit = stop_by(&base, caller, &factory, &mut Swapping(&start), &mut clock);
+        let start = start.into_inner();
+        assert_eq!(
+            start.readings, 3,
+            "{what}: the path changed behind the lock"
+        );
+        assert_eq!(
+            (exit, reads.get()),
+            (2, 2),
+            "{what}: the read under the lock"
+        );
+        assert_eq!((start.listings, start.stopped.len()), (0, 0), "{what}");
+        let bound = start.bound.expect("the scripted start bound");
+        let kept = std::fs::read(mappings_path(&aside)).ok();
+        assert_eq!(kept, Some(bound), "{what}: the start's record");
+        let taken = std::fs::read_dir(&state).unwrap().count();
+        assert_eq!(taken, 0, "{what}: the directory that took the path");
+    }
 }
