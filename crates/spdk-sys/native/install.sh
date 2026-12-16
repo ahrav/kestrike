@@ -68,12 +68,21 @@
 # `record` rewrites the lineage of the install record the install selects,
 # src/generated/installs/<target>-<core>[-asan], whose target line must equal
 # the install's with the include root normalized and whose `Header digest`
-# must equal the install's headers' (native/header-digest.sh): build.txt's
+# must equal the install's headers' (native/header-digest.sh), taken with the
+# install's prefix replaced by the record's: build.txt's
 # `Source` line and the install's measurement, which must equal the
-# measurement build.txt holds. regenerate.sh rewrites a record without its
-# lineage, so run it before `record` when the headers change; `record` refuses
-# a record whose header digest is other than the install's. An install without
-# build.txt carries no controlled build, and `record` refuses it.
+# measurement build.txt holds. The install's prefix is the `prefix` variable
+# of its libdpdk metadata, and the record's is its include root without the
+# final `/include`; where the install's include root is another path than its
+# prefix and `/include`, or the record's does not end in `/include`, the
+# digest is taken of the raw bytes. The word `digest-prefixes` of the tool
+# `native-install` holds that rule: `record` starts it through
+# scripts/tool.sh behind its checks of the install's flags and target line,
+# and stops at a nonzero exit with that exit code. regenerate.sh rewrites a
+# record without its lineage, so run it before `record` when the headers
+# change; `record` refuses a record whose header digest is other than the
+# install's. An install without build.txt carries no controlled build, and
+# `record` refuses it.
 # `build.txt` must contain the exact line `Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT` with both pins expanded.
 #
 # `measure` writes DIR/native-archives.txt, the `sha256sum` listing of
@@ -94,6 +103,10 @@
 # crates/spdk-sys/native/select.rs uses this normalized form to select a
 # record; `record` and the lanes use it to compare target lines.
 set -euo pipefail
+# A shell that inherits BASHOPTS can start with `nocasematch` on, and each `[[ ]]` match below would then be blind
+# to case where select.rs compares bytes: `normalize` would take the `-include` of a target line for an include
+# root. With the option off, every match of this script reads the bytes it names.
+shopt -u nocasematch
 # For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
 # checkout, and Bash prints the directory it takes there.
 unset CDPATH || { echo "install.sh: CDPATH does not unset, so a relative cd can leave this checkout" >&2; exit 1; }
@@ -255,7 +268,7 @@ normalize_include_root() {
 # `record` and `build` run in subshells, so each one's EXIT trap removes its own scratch tree on every exit.
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots libs sanitizer install line
-  local recorded scratch lineage sources source headers new= text
+  local recorded scratch lineage sources source headers new= text answer configured digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
   # When `held` is nonempty, `record` requires `prefix` to name the directory the build installed into before
   # reading `build` and again before writing `install`.
@@ -298,9 +311,15 @@ record() (
   recorded=$(grep -m1 '^Target: ' "$install")
   [ "$(normalize_include_root "$recorded")" = "$(normalize_include_root "$line")" ] \
     || die "$install records \`$recorded\`, not this install's \`$line\`"
+  # The word `digest-prefixes` of the tool `native-install` holds the prefix rule, as select.rs (prefixes) holds it
+  # for the build. It answers `record` and the record's prefix where the digest is taken with the install's prefix,
+  # which its DPDK metadata names, replaced by the record's, and `raw` where it is taken of the raw bytes.
+  configured=$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --variable=prefix libdpdk)
+  answer=$("${TOOL[@]}" digest-prefixes "$includedir" "$configured" "$recorded") || exit
+  [ "$answer" = raw ] || digest+=(--prefixes "$configured" "${answer#record }")
   # regenerate.sh rewrites a record whose headers changed, and drops its lineage, so the lineage lands on a record
   # whose Header digest is this install's.
-  headers=$("${TOOL[@]}" cleared -- native/header-digest.sh "$includedir" "${cflags[@]}")
+  headers=$("${TOOL[@]}" cleared -- "${digest[@]}" "$includedir" "${cflags[@]}")
   [[ $headers =~ ^[0123456789abcdef]{64}$ ]] \
     || die "native/header-digest.sh answered \`$headers\`, which is no SHA-256 digest"
   recorded=$(sed -n 's/^Header digest: //p' "$install" | head -n 1)
