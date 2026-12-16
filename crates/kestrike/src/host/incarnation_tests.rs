@@ -18,7 +18,7 @@ use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
     EXECUTION, Execution, Namespace, ShardRecord, VolumeRecord, VolumeState,
 };
-use crate::failover::report::{Ended as Label, Phase, Reader, RecoveryStatus};
+use crate::failover::report::{Ended as Label, Phase, Reader, RecoveryKind, RecoveryStatus};
 use crate::failover::restart;
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::serving::{Cause as Withdrawal, Event, State};
@@ -241,6 +241,7 @@ struct Ran {
     recorder: Recorder,
     /// What the caller's stop was handed, `None` where no stop ran.
     custody: Option<Handed>,
+    waits: Option<Role>,
 }
 
 /// The custody a caller's stop was handed.
@@ -497,6 +498,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             parking,
         )
     });
+    let mut waits = None;
     let ending = match incarnated {
         Incarnated::Ended(ending) => Some(Ending {
             exit: ending.exit,
@@ -511,7 +513,10 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             },
             client: ending.client,
         }),
-        Incarnated::Waits { .. } => None,
+        Incarnated::Waits { role, .. } => {
+            waits = Some(role);
+            None
+        }
     };
     let events = events.take();
     if let Some(ending) = &ending {
@@ -530,6 +535,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         status,
         recorder,
         custody: custody.get(),
+        waits,
     }
 }
 
@@ -642,10 +648,13 @@ fn a_fresh_role_runs_to_a_stopped_exit_through_a_fresh_open() {
         commands(&world.registry)[..3],
         ["register", "acquire", "report"]
     );
-    assert!(
-        matches!(ending.open, Opening::Fresh(_, epoch) if epoch.get() == 2),
-        "{:?}",
-        ending.open
+    let Opening::Fresh(generation, epoch) = ending.open else {
+        panic!("the open ended {:?}", ending.open);
+    };
+    assert_eq!(
+        (generation, epoch.get()),
+        (fresh_tests::shard_now(&world.store).generation, 2),
+        "the tenure serves at the record's generation and the epoch of attempt 1"
     );
     assert_eq!(ran.opened, Some(ending.open.clone()));
     assert_eq!((ending.exit, ending.left), (Exit::Stopped, None));
@@ -1108,7 +1117,7 @@ fn a_restart_held_behind_an_unknown_bump_hands_its_held_status_over() {
             ending.exit
         );
         let code = first_word(&ending.open);
-        assert!(code.starts_with("restart::Check::"), "{held}: {code}");
+        assert_eq!(code, "restart::Check::Bump", "{held}");
         assert_eq!(
             (&ran.events[..], ending.stopped, ending.left),
             (&["told", "stop"][..], Stopped::Custody(Ok(())), None),
@@ -1614,7 +1623,16 @@ fn a_refused_restart_is_a_refused_open_whose_first_word_is_the_restart_s_check()
     assert_eq!(ending.open, Opening::Refused(Cause::Restart(check)));
     assert_eq!(first_word(&ending.open), "restart::Check::Unheld");
     assert_eq!(ran.opened, Some(ending.open));
-    assert!(ending.refusal.is_some());
+    let mut recorded = RecoveryStatus::NO_ATTEMPT;
+    recorded.start(RecoveryKind::Restart, 0);
+    recorded.refuse(ending.refusal.expect("the restart's own refusal"));
+    let (class, status) = (recorded.recovery(0), ran.status.recovery(0));
+    assert_eq!(
+        (class.check, class.next, class.store),
+        (status.check, status.next, status.store),
+        "the result's refusal is the class the volume's recovery status recorded"
+    );
+    assert!(status.check.is_some(), "{status:?}");
     assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
     assert_eq!(
         (&ran.events[..], ending.left),
@@ -2116,6 +2134,7 @@ fn an_unnamed_role_publishes_starting_reads_its_role_and_returns_that_it_waits()
     });
     let ran = incarnation(&world, &link, Drive::plain());
     assert!(ran.ending.is_none() && ran.opened.is_none());
+    assert_eq!(ran.waits, Some(Role::Unnamed));
     let requests = ran.recorder.take();
     assert!(
         matches!(
