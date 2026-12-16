@@ -224,7 +224,18 @@ fn a_variable_that_is_present_and_undecodable_is_refused_by_its_name() {
 #[test]
 fn the_reader_admits_a_run_where_the_ledger_s_form_holds_it_and_refuses_every_other() {
     let (longest, past) = ("r".repeat(64), "r".repeat(65));
-    let inside = ["made-run-1", "A.z_0-9", "r", longest.as_str()];
+    let inside = [
+        "made-run-1",
+        "A.z_0-9",
+        "r",
+        longest.as_str(),
+        ".made-run",
+        "_made-run",
+        "-made-run",
+        ".",
+        "_",
+        "-",
+    ];
     let outside = [
         "",
         past.as_str(),
@@ -247,6 +258,27 @@ fn the_reader_admits_a_run_where_the_ledger_s_form_holds_it_and_refuses_every_ot
         let refused = "KESTRIKE_CELL_RUN".to_owned();
         assert_eq!(Reader(&var).run(), read.ok_or(refused), "{run:?}");
     }
+    let mut admitted = Vec::new();
+    for byte in 0..=127_u8 {
+        let word = matches!(byte, b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'.' | b'_' | b'-');
+        let character = char::from(byte);
+        for run in [character.to_string(), format!("made{character}run")] {
+            let named = super::ledger::named(&run);
+            assert_eq!(named, word, "the ledger's form: byte {byte} in {run:?}");
+            let var = |name: &str| (name == "KESTRIKE_CELL_RUN").then(|| OsString::from(&run));
+            let read = named.then(|| run.clone());
+            let refused = "KESTRIKE_CELL_RUN".to_owned();
+            assert_eq!(Reader(&var).run(), read.ok_or(refused), "byte {byte}");
+        }
+        if word {
+            admitted.push(byte);
+        }
+    }
+    assert_eq!(
+        admitted.len(),
+        65,
+        "the ten digits, the two cases of 26 letters and the three marks"
+    );
 }
 
 fn changed(from: &str, to: &str) -> String {
