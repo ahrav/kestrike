@@ -5,7 +5,7 @@
 //! - ONE TERMINAL: an operation holds its buffer exactly until its terminal is written, and the terminal takes the buffer, so a second ending finds no buffer and writes nothing. A terminal is taken at most once.
 //! - DEADLINE FIRST: a turn at or after the deadline ends a pending operation `Expired` before it reads an engine result of that turn, and a cancel of a get or an invalidate comes before any later result; a result the owner decided that the engine holds behind either is dropped and reported to the driver, which counts it. A cancelled put the engine holds ends in the outcome the engine settles.
 //! - OFFERED ONCE: only an operation the engine has not admitted is offered, so the engine begins each put once and sends each INVALIDATE once. A put the engine holds ends in the engine's outcome or `Expired`: the driver adds no `NotStarted` and no `Failed` of its own to it.
-//! - ACKNOWLEDGED UNDER ITS SESSION: an invalidate keeps the request field its own engine call returned and the session generation of that call, and only an INVALIDATED that names that request field with the invalidate's own key and interval acknowledges it. It ends `Failed` in the first turn that finds another generation, behind that turn's acknowledgments: the engine admits an INVALIDATED only under the session that stands at its frame, so one taken in the turn that replaced the session was accepted while the invalidate's own session stood.
+//! - ACKNOWLEDGED UNDER ITS SESSION: an invalidate keeps the request field its own engine call returned and the session generation of that call, and only an INVALIDATED that names that request field with the invalidate's own key and interval acknowledges it. It ends `Failed` in the first turn that finds another generation, behind that turn's acknowledgments: the engine admits an INVALIDATED only under the session that stands at its frame, so one taken in the turn that replaced the session was accepted while the invalidate's own session stood. At the generation's last value sessions no longer differ by it, so an invalidate sent there is acknowledged by none and ends `Failed` at the next activation.
 //! - An ended operation keeps its engine request until the engine retires it, and its entry is released only once the terminal was taken and the request retired.
 
 use crate::net::client::{Client, GetRefused, Invalidated, PutRefused};
@@ -44,7 +44,7 @@ pub(super) fn planted(plant: Plant) -> bool {
     PLANT.get() == Some(plant)
 }
 
-/// How an operation ended, numbered as the hosted contract numbers its outcomes.
+/// How an operation ended. Each number is part of the interface: a caller hands an outcome on as a `u8`, and no number changes or names another ending later. 12 and 13 stay free for the two endings a caller adds around the driver, a stop and a containment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Outcome {
@@ -58,7 +58,7 @@ pub enum Outcome {
     Acknowledged = 4,
     /// A put no send call was offered a frame of.
     NotStarted = 5,
-    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate whose session ended unacknowledged, which may have applied.
+    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate whose session a READY replaced before its INVALIDATED was accepted, which may have applied.
     Failed = 6,
     /// A get the owner refused under pressure.
     Pressure = 7,
@@ -95,7 +95,7 @@ pub struct Submit {
     pub request: Request,
     /// When the caller intended the request to arrive.
     pub intended_us: u64,
-    /// When the caller's own call began.
+    /// When the caller's attempt began, which may stand before the `submit` call: a put whose buffer the caller reserved first carries that reservation's time.
     pub attempted_us: u64,
     /// The first turn at or after this time ends the operation `Expired` if nothing ended it before.
     pub deadline_us: u64,
@@ -136,7 +136,7 @@ impl Limits {
     }
 }
 
-/// Why a submit was refused, numbered as the hosted contract numbers its causes.
+/// Why a submit was refused. Each number is part of the interface, as an [`Outcome`]'s is; 3 and 4 stay free for the two causes a caller adds around the driver, a stop and a containment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Refusal {
@@ -174,9 +174,9 @@ pub struct Object {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Terminal {
     pub outcome: Outcome,
-    /// The status of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it.
+    /// The status of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it; `None` under every other outcome. A `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said the outcome is unknown: the engine's outcome keeps neither.
     pub status: Option<Status>,
-    /// The index of the endpoint whose reply decided the operation; `None` where the deadline, a cancel, an admission refusal, or the engine's own wait or session end decided it.
+    /// The index of the endpoint whose reply decided the operation; `None` where the deadline, a cancel, an admission refusal, or the engine's own wait or session end decided it, and for an `Unknown` put also where the owner's own PUT ERROR said the outcome is unknown, since the engine's outcome names no reply there.
     pub endpoint: Option<u32>,
     /// The object of a `Complete` get; `None` under every other outcome.
     pub object: Option<Object>,
@@ -342,12 +342,15 @@ impl Operation {
         }
     }
 
-    /// Whether `invalidated` acknowledges this pending invalidate: it names the request field the engine's call returned, and the key and the interval that call sent.
+    /// Whether `invalidated` acknowledges this pending invalidate: it names the request field the engine's call returned, and the key and the interval that call sent. An invalidate sent at the session generation's last value is acknowledged by none, since the sessions from there on read one generation.
     pub(super) fn acknowledged_by(&self, invalidated: &Invalidated) -> bool {
-        let Request::Invalidate { low, high } = self.request else {
+        let (Request::Invalidate { low, high }, Engine::Invalidate { generation, .. }) =
+            (self.request, self.engine)
+        else {
             return false;
         };
-        self.invalidation() == Some(invalidated.request)
+        generation != u64::MAX
+            && self.invalidation() == Some(invalidated.request)
             && (self.key, low, high) == (invalidated.key, invalidated.low, invalidated.high)
     }
 
@@ -532,18 +535,18 @@ impl Operation {
                 }
                 None
             }
-            // Only an INVALIDATED, a session's end, the deadline or a cancel ends a sent invalidate.
+            // Only an INVALIDATED, a replaced session, the deadline or a cancel ends a sent invalidate.
             Engine::Invalidate { .. } => None,
         }
     }
 
-    /// Ends `Failed` at `now_us` a pending invalidate sent under another session generation than `generation`, the standing one. The driver calls it behind the turn's acknowledgments, since the engine admits an INVALIDATED only under the session that stands at its frame: one that reached the inbox ahead of the READY that replaced its session still acknowledges.
+    /// Ends `Failed` at `now_us` a pending invalidate sent under another session generation than `generation`, the standing one, or at the generation's last value, which the session that just became active shares with the one it replaced. The driver calls it in the turn that took an activating READY, behind the turn's acknowledgments, since the engine admits an INVALIDATED only under the session that stands at its frame: one that reached the inbox ahead of the READY that replaced its session still acknowledges.
     pub(super) fn outlive(&mut self, now_us: u64, generation: u64) {
         if let Engine::Invalidate {
             generation: sent, ..
         } = self.engine
             && self.pending()
-            && sent != generation
+            && (sent != generation || sent == u64::MAX)
         {
             self.end(Ending::local(Outcome::Failed), now_us);
         }
