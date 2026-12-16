@@ -922,10 +922,19 @@ impl Member<'_> {
                 .is_some_and(|(low, high)| low <= tenure && tenure <= high)
     }
 
+    fn read_before(row: &Row, ended: &Row, publication: &Row) -> bool {
+        let key = publication.key();
+        row.key() == key
+            || (row.kind == ActionKind::Lookup && row.acquired_key() == key)
+            || row.interval().1 < ended.interval().1
+    }
+
     /// Whether `publication` remains within its deadline in every legal
     /// order when `ended`, a visibility end recorded in `tenure`, takes
     /// effect. Returns `false` when one of these rows may precede `ended`:
-    /// a row that samples a second at or past the deadline and whose
+    /// a row that samples a second at or past the deadline, whose sample
+    /// the key search may read before `ended` ([`Member::read_before`]),
+    /// and whose
     /// placement admits `tenure` (an effect with an unrecorded target admits
     /// each segment from its floor through its latest whose clock bounds
     /// hold its sample, [`Member::sampled_in`], and in which it may take
@@ -965,8 +974,10 @@ impl Member<'_> {
         let covering = |row: &Row| self.covering(row, publication, ended, tenure);
         let behind = |end: &&Row| precedes(self.live, ended, end, tenure, self.log);
         !self.live.iter().any(|row| {
-            let sampled =
-                row.samples_clock() && admits(row) && expired(publication.deadline, row.clock);
+            let sampled = row.samples_clock()
+                && admits(row)
+                && Self::read_before(row, ended, publication)
+                && expired(publication.deadline, row.clock);
             let removed = self.removes(row, tenure)
                 && !(row.kind == ActionKind::VisibilityEnded
                     && row.cause == Some(VisibilityCause::Expiry))

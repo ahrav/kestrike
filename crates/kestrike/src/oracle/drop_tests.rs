@@ -5896,3 +5896,60 @@ fn a_sample_of_a_publication_that_its_labels_hit_lands_in_an_earlier_tenure_excu
     let unforced = check(&across(false).0);
     assert!(matches!(unforced, Verdict::Pass(_)), "{unforced:?}");
 }
+
+fn ended_beside_a_lookup_of_another_key(across: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let retry = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(retry, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let ended = s.begin_ended(K, A, VisibilityCause::Expiry);
+    let sampled = s.begin_lookup(J, ClockSample::Seconds(3));
+    if across {
+        s.close(ended, None);
+        s.end_lookup(sampled, MISSING, None);
+    } else {
+        s.end_lookup(sampled, MISSING, None);
+        s.close(ended, None);
+    }
+    (s.finish(), hit)
+}
+
+/// The search of one key samples an expiry end at the latest sample of its tenure that ended before the
+/// end responded, so a lookup of another key that is still open at that response is no evidence for the end.
+#[test]
+fn a_sample_of_another_key_that_is_open_when_the_expiry_end_responds_excuses_no_end() {
+    let beside = |across: bool| {
+        let (served, hit) = ended_beside_a_lookup_of_another_key(across);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's retry");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let sampled = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.key() == Some(J))
+            .expect("the lookup of the other key");
+        assert_eq!((retry.deadline, sampled.sample()), (Some(3), Some(3)));
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!((ended.key(), sampled.acquired_key()), (Some(K), Some(J)));
+        assert_eq!((log.tag(ended), log.tag(sampled)), (T1_SECOND, T1_SECOND));
+        assert!(ended.invoked < sampled.invoked && sampled.invoked < ended.responded);
+        assert_eq!(ended.responded < sampled.responded, across);
+        (served, hit)
+    };
+    let (open, hit) = beside(true);
+    assert!(revived_at(&open, hit), "{:?}", check(&open));
+    let answered = check(&beside(false).0);
+    assert!(matches!(answered, Verdict::Pass(_)), "{answered:?}");
+}
