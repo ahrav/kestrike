@@ -196,6 +196,9 @@ struct Shape {
     cover: bool,
     /// Whether the named standby takes the volume over behind each cut; otherwise the owner's host restarts.
     takeover: bool,
+    /// Whether the displaced owner's host restarts behind the standby's takeover, and the standby restarts behind
+    /// the owner's return.
+    returned: bool,
     /// The seed of the store's fault schedule: about one serving turn in six arms the store's next request with an
     /// unknown reply, a refusal or a held write. `None` leaves every request to pass.
     faults: Option<u64>,
@@ -212,6 +215,7 @@ const PLAIN: Shape = Shape {
     body: 40,
     cover: false,
     takeover: false,
+    returned: false,
     faults: None,
 };
 
@@ -760,6 +764,72 @@ fn taken_over(store: &Shared, media: &Media) -> Opened {
     ran.unwrap_or_else(Opened::Panicked)
 }
 
+/// The commits the store holds, summed over its keys.
+fn commits(store: &Shared) -> usize {
+    let store = store.0.borrow();
+    store.keys().map(|key| store.versions(key).len()).sum()
+}
+
+/// The named standby's takeover and first tenure, then the displaced owner's restart, then the standby's restart,
+/// all over one reservation table. The marks name each breach: the displaced owner reached `Live`, its restart
+/// committed a store write or changed the media, or the standby's second tenure served another set than its first.
+fn returned(store: &Shared, media: &Media) -> (Opened, Vec<String>) {
+    use crate::host::recover_tests::Identity;
+    use crate::host::serve::loop_tests::take_over;
+    let registry = crate::host::recover_tests::own_holds();
+    let volume = || (store.clone(), media.clone());
+    let first = crate::sim::unwind::caught(|| {
+        take_over(&registry, media, store);
+        replaying(|| {
+            staged_restart_as(Identity::standby(), (volume(), registry.clone()), read_keys)
+        })
+    })
+    .unwrap_or_else(Opened::Panicked);
+    let before = (commits(store), media.borrow().clone());
+    let owner = crate::sim::unwind::caught(|| {
+        staged_restart_as(Identity::owner(), (volume(), registry.clone()), read_keys)
+    })
+    .unwrap_or_else(Opened::Panicked);
+    let mut marks = Vec::new();
+    if let Opened::Live { served, .. } = &owner {
+        let shown = served.values().filter(|got| **got != Got::Missing).count();
+        marks.push(format!(
+            "RETURNED: the displaced owner reached Live and answered {shown} GETs with bytes"
+        ));
+    }
+    if commits(store) != before.0 {
+        let committed = commits(store) - before.0;
+        marks.push(format!(
+            "WROTE: the displaced owner's restart committed {committed} store writes"
+        ));
+    }
+    if *media.borrow() != before.1 {
+        marks.push("WROTE: the displaced owner's restart changed the media".to_owned());
+    }
+    let second = crate::sim::unwind::caught(|| {
+        replaying(|| {
+            staged_restart_as(Identity::standby(), (volume(), registry.clone()), read_keys)
+        })
+    })
+    .unwrap_or_else(Opened::Panicked);
+    let served = |opened: &Opened| match opened {
+        Opened::Live { served, .. } => Some(served.clone()),
+        Opened::Short { .. } | Opened::Panicked(_) => None,
+    };
+    if served(&first).is_none() || served(&first) != served(&second) {
+        marks.push(format!(
+            "SECOND: the standby's second tenure ended {second:?}"
+        ));
+    }
+    RETURNS.with(|returns| returns.borrow_mut().push(format!("{owner:?}")));
+    (first, marks)
+}
+
+thread_local! {
+    /// How each displaced owner's restart ended, in the order of the cuts, for the sweeps that return the owner.
+    static RETURNS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
 fn fallen(store: &Shared, media: &Media) -> String {
     let registry = crate::host::recover_tests::own_holds();
     let ran = crate::sim::unwind::caught(|| {
@@ -1054,9 +1124,13 @@ fn sweep(
                 Start::Owner => Start::Owner,
                 Start::Fresh | Start::Table(..) => Start::Table(left.table.0.clone(), left.table.1),
             };
-            let opened = match shape.takeover {
-                true => taken_over(&left.store, &left.media),
-                false => restart_over(&left.store, &left.media, shape.wide(), &again),
+            let (opened, behind) = match (shape.returned, shape.takeover) {
+                (true, _) => returned(&left.store, &left.media),
+                (false, true) => (taken_over(&left.store, &left.media), Vec::new()),
+                (false, false) => {
+                    let opened = restart_over(&left.store, &left.media, shape.wide(), &again);
+                    (opened, Vec::new())
+                }
             };
             match opened {
                 Opened::Live {
@@ -1091,6 +1165,7 @@ fn sweep(
                     marks.push("PANIC: the restart panicked".to_owned());
                 }
             }
+            marks.extend(behind);
             if !marks.is_empty() {
                 marked += 1;
                 line.push_str(&format!(" MARKS {marks:?}"));
@@ -1557,4 +1632,21 @@ fn control_each_planted_defect_behind_a_cut_is_marked() {
         0,
         "the plants are cleared"
     );
+}
+
+#[test]
+fn a_displaced_owner_s_restart_behind_a_takeover_behind_each_cut_ends_deposed_and_writes_nothing() {
+    let shape = Shape {
+        returned: true,
+        ..PLAIN
+    };
+    for (seed, prior) in [(1, 0), (2, 1)] {
+        RETURNS.with(|returns| returns.borrow_mut().clear());
+        let swept = swept(seed, prior, 4, shape, Base::Warm);
+        unmarked("returned", &swept);
+        let ends = RETURNS.with(|returns| returns.take());
+        assert_eq!(ends.len(), swept.rows.len());
+        let deposed = |end: &String| end.contains("the sequence ended Deposed");
+        assert!(ends.iter().all(deposed), "{ends:#?}");
+    }
 }
