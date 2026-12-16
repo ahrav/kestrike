@@ -33,7 +33,8 @@ use super::super::cell::commands::{
 };
 use super::super::cell::device::no_iommu_allowed;
 use super::super::cell::exercise::{
-    Exercise, clean, end_status, in_host_time, last_start, opening as opened, record_name, reserved,
+    Exercise, clean, end_status, in_host_time, last_start, opening as opened, ordinals,
+    record_name, reserved,
 };
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, Ledger, Line};
@@ -477,7 +478,12 @@ impl Interrupted {
             ..base.clone()
         };
         let mut interrupted: Vec<Self> = Vec::new();
-        for ordinal in 2..=last {
+        let unlisted = |error: std::io::Error| format!("the open records: {:?}", error.kind());
+        let mut opens = ordinals(dir, "open").map_err(unlisted)?;
+        opens.retain(|ordinal| (2..last).contains(ordinal));
+        opens.sort_unstable();
+        opens.dedup();
+        for ordinal in opens.into_iter().chain((last >= 2).then_some(last)) {
             let accepted = match ordinal == last {
                 true => Some(opening.clone()),
                 false => (opened(dir, ordinal, &any_launch)?.map(|(opening, _)| opening))
@@ -880,7 +886,11 @@ fn read_start(exercise: &Exercise, start: u64, session: Option<u64>) -> Result<u
         launch: None,
         ..base.clone()
     };
-    for ordinal in (start..=last).rev() {
+    let unlisted = |error: std::io::Error| format!("the open records: {:?}", error.kind());
+    let mut opens = ordinals(dir, "open").map_err(unlisted)?;
+    opens.retain(|ordinal| (start..=last).contains(ordinal));
+    opens.sort_unstable_by(|a, b| b.cmp(a));
+    for ordinal in opens {
         let open = opened(dir, ordinal, &any_launch)?;
         if open.is_some_and(|(opening, _)| opening.session == Some(session)) {
             return Ok(ordinal);
@@ -1062,6 +1072,9 @@ fn void(dir: &Path, start: u64, why: &str) {
         let text = text.ok_or_else(|| format!("{name} is absent"))?;
         let mut report: Value =
             serde_json::from_str(text.trim_end()).map_err(|error| error.to_string())?;
+        if !report.is_object() {
+            return Err(format!("{name} is no object"));
+        }
         (report["result"], report["no_result"]) = (Value::Null, why.into());
         state::publish(dir, &name, format!("{report}\n").as_bytes()).map_err(unread)
     });

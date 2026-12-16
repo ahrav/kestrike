@@ -1144,16 +1144,19 @@ fn a_check_judges_in_the_directory_it_holds_where_another_takes_the_state_path_b
 fn a_check_refused_behind_a_later_start_voids_the_report_of_the_start_it_judged_and_of_no_other() {
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
-    let later = record_name("check", 3);
+    // The later start stands far above the judged one: the check finds the judged start among the open
+    // records the directory lists and walks no ordinal between the two.
+    let far = 1 << 40;
+    let later = record_name("check", far);
     let standing = "{\"result\":{\"ok\":true}}\n";
     let ((exit, out), kept) = behind_a_kill(&cycle, || {
         let checked = check_behind(exercise, || {
-            let start = start_record(base, 3, FIRST_BOOT, (1_000_000, None, None), true);
-            state::publish(dir, &record_name("start", 3), start.as_bytes()).unwrap();
+            let start = start_record(base, far, FIRST_BOOT, (1_000_000, None, None), true);
+            state::publish(dir, &record_name("start", far), start.as_bytes()).unwrap();
             state::publish(dir, &later, standing.as_bytes()).unwrap();
         });
         let kept = state::read(dir, &later).unwrap();
-        for name in [&later, &record_name("start", 3)] {
+        for name in [&later, &record_name("start", far)] {
             std::fs::remove_file(dir.join(name)).unwrap();
         }
         (checked, kept)
@@ -1174,6 +1177,28 @@ fn a_check_refused_behind_a_later_start_voids_the_report_of_the_start_it_judged_
         Some(standing),
         "the report of the later start, which this check never judged, stays as it stood"
     );
+}
+
+#[test]
+fn a_check_whose_report_is_no_object_behind_the_standing_check_exits_1_and_leaves_its_bytes() {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let name = record_name("check", 2);
+    let checks = behind_a_kill(&cycle, || {
+        ["[]\n", "null\n"].map(|planted| {
+            let checked = check_behind(exercise, || {
+                state::publish(dir, &name, planted.as_bytes()).unwrap();
+            });
+            (checked, state::read(dir, &name).unwrap(), planted)
+        })
+    });
+    for ((exit, out), stands, planted) in checks {
+        assert_eq!(
+            (exit, out.as_str(), stands.as_deref()),
+            (1, "", Some(planted)),
+            "a report that is no object is refused and neither judged nor voided"
+        );
+    }
 }
 
 /// `standing_check` runs the cell's standing check with no tap, under that check's own hold.
