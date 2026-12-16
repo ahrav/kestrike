@@ -141,7 +141,7 @@ fn the_record_writes_the_five_facts_on_an_accepted_single_reach_slot_alone() {
 }
 
 #[test]
-fn the_report_writes_its_instance_and_boot_through_escape_default() {
+fn the_report_writes_its_instance_and_boot_as_one_word_each() {
     let record = form(DeviceKind::Ebs, EBS);
     let first = |instance: &str, boot: &str| {
         let text = record.report(Provenance { instance, boot }).to_string();
@@ -154,7 +154,7 @@ fn the_report_writes_its_instance_and_boot_through_escape_default() {
     );
     assert!(
         line.starts_with(
-            "instance=i-01\\r\\u{1b}[2J\\n\\u{e9} boot=6f2a\\u{1b}]0;x\\r\\u{9b} address="
+            "instance=i-01\\u{d}\\u{1b}[2J\\u{a}\\u{e9} boot=6f2a\\u{1b}]0;x\\u{d}\\u{9b} address="
         ),
         "{line:?}"
     );
@@ -169,8 +169,31 @@ fn the_report_writes_its_instance_and_boot_through_escape_default() {
     );
     let quoted = first(r#"i\0'1""#, r#"b\1'2"é"#);
     assert!(
-        quoted.starts_with(r#"instance=i\\0\'1\" boot=b\\1\'2\"\u{e9} address="#),
+        quoted.starts_with(r#"instance=i\u{5c}0'1" boot=b\u{5c}1'2"\u{e9} address="#),
         "{quoted}"
+    );
+    let forged = first("i-1 boot=x", "b verdict=accepted");
+    assert!(
+        forged.starts_with(
+            r"instance=i-1\u{20}boot\u{3d}x boot=b\u{20}verdict\u{3d}accepted address="
+        ),
+        "{forged}"
+    );
+    let words: Vec<&str> = forged.split(' ').collect();
+    assert_eq!(
+        (
+            forged.matches("instance=").count(),
+            forged.matches("boot=").count(),
+            forged.matches("verdict=").count(),
+        ),
+        (1, 1, 0),
+        "a blank or `=` of an ID adds no field to the line: {forged}"
+    );
+    assert!(
+        words[0].starts_with("instance=")
+            && words[1].starts_with("boot=")
+            && words[2].starts_with("address="),
+        "{forged}"
     );
 }
 
@@ -2056,6 +2079,44 @@ fn a_device_line_names_only_a_volume_of_the_bind_s_form_and_a_serial_of_the_iden
         "serial=".len() + 20 * "\\u{7f}".len(),
         "the widest serial word holds six characters for each byte: {line}"
     );
+}
+
+#[test]
+fn a_volume_with_upper_case_digits_is_named_only_on_a_row_whose_serial_is_the_volume_id() {
+    let record = attached(DeviceKind::Ebs, &facts(EBS));
+    let device = mapped(&record);
+    for (kind, pci, upper_case) in [
+        (DeviceKind::Ebs, EBS_PCI, Ok(())),
+        (DeviceKind::Hdd, EBS_PCI, Ok(())),
+        (DeviceKind::Nvme, CD01, Err(r#"Format("nvme.volume")"#)),
+        (DeviceKind::Hdd, CD02, Err(r#"Format("nvme.volume")"#)),
+    ] {
+        let named = |volume: &str| {
+            let mut changed = device.clone();
+            (changed.kind, changed.pci) = (kind, pci);
+            volume.clone_into(&mut changed.volume);
+            Named::of(&changed)
+                .map(|named| named.entry().volume.clone())
+                .map_err(|error| format!("{error:?}"))
+        };
+        for volume in ["vol-0123456789ABCDEF0", "vol-0123456789abcdeF0"] {
+            assert_eq!(
+                named(volume),
+                upper_case
+                    .map(|()| volume.to_owned())
+                    .map_err(str::to_owned),
+                "{kind:?} {pci:x?} {volume}"
+            );
+        }
+        assert_eq!(named(VOLUME), Ok(VOLUME.to_owned()), "{kind:?} {pci:x?}");
+        for volume in ["vol0123456789abcdef0", "vol-0123456789abcdef01", "vol-"] {
+            assert_eq!(
+                named(volume),
+                Err(r#"Format("nvme.volume")"#.to_owned()),
+                "{kind:?} {pci:x?} {volume}"
+            );
+        }
+    }
 }
 
 #[test]

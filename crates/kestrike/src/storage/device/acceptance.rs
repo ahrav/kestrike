@@ -61,9 +61,12 @@ use super::identify::{AttachFacts, BlockWrite, IdentifyFacts, IdentifyMalformed}
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
 use super::{SpdkAttachError, recorded_identity};
 
-use crate::bind::{DeviceKind, MappingsError, NvmeBinding, SERIAL_MAX, format_pci, is_volume_id};
+use crate::bind::{
+    DeviceKind, MappingsError, NvmeBinding, SERIAL_MAX, SerialRule, format_pci, identity_row,
+    is_volume_id,
+};
 use crate::failover::admission::AdmissionError;
-use crate::failover::identity::MAX_VOLUME_LEN;
+use crate::failover::identity::{MAX_VOLUME_LEN, is_volume};
 use crate::failover::records::Reach;
 use crate::storage::recovery::UNIT_BYTES;
 use crate::storage::volume::Coded;
@@ -737,8 +740,8 @@ impl fmt::Display for AcceptanceReport<'_> {
             write!(
                 f,
                 "instance={} boot={} ",
-                provenance.instance.escape_default(),
-                provenance.boot.escape_default()
+                Word(provenance.instance),
+                Word(provenance.boot)
             )?;
         }
         writeln!(
@@ -807,7 +810,14 @@ impl<'r> Named<'r> {
     /// `Named::of` returns `Format("nvme.serial")` when `serial` is empty or exceeds [`SERIAL_MAX`] bytes.
     pub(crate) fn of(device: &'r NvmeBinding) -> Result<Self, MappingsError> {
         let volume = device.volume.as_str();
-        if !(volume.len() <= MAX_VOLUME_LEN && volume.starts_with("vol-") && is_volume_id(volume)) {
+        let stated = identity_row(device.kind, device.pci)
+            .is_some_and(|row| row.serial == SerialRule::Stated);
+        let named = if stated {
+            is_volume(volume)
+        } else {
+            volume.len() <= MAX_VOLUME_LEN && volume.starts_with("vol-") && is_volume_id(volume)
+        };
+        if !named {
             return Err(MappingsError::Format("nvme.volume"));
         }
         if !(1..=SERIAL_MAX).contains(&device.serial.len()) {
