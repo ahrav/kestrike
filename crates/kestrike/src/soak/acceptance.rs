@@ -106,6 +106,15 @@ fn behind(error: String, cleanup: Result<(), String>) -> String {
     }
 }
 
+pub fn limits_as_errors() -> std::io::Result<()> {
+    // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition of `SIGXFSZ`
+    // alone.
+    match unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) } {
+        libc::SIG_ERR => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
+}
+
 pub(super) fn output() -> Result<Threaded<impl Write + Send + 'static>, Unjudged> {
     use std::os::fd::AsFd;
     let descriptor = (std::io::stdout().as_fd().try_clone_to_owned())

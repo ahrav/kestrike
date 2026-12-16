@@ -1472,6 +1472,67 @@ fn the_mode_s_standard_output_returns_each_error_of_descriptor_1() {
     );
 }
 
+fn signals(field: &str) -> u64 {
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .unwrap();
+    u64::from_str_radix(line.trim(), 16).unwrap()
+}
+
+#[test]
+fn a_report_that_meets_the_file_size_limit_ends_with_status_3_behind_the_stop_and_the_teardown() {
+    child(
+        "a_report_that_meets_the_file_size_limit_ends_with_status_3_behind_the_stop_and_the_teardown",
+        || {
+            use std::io::{Seek, SeekFrom};
+            const LIMIT: u64 = 1 << 20;
+            let xfsz = 1_u64 << (libc::SIGXFSZ - 1);
+            assert_eq!(
+                (
+                    signals("SigIgn:") & xfsz,
+                    signals("SigCgt:") & xfsz,
+                    signals("SigBlk:") & xfsz
+                ),
+                (0, 0, 0),
+                "the premise: the case starts with SIGXFSZ at its default and unblocked"
+            );
+            super::acceptance::limits_as_errors().unwrap();
+            assert_eq!(signals("SigIgn:") & xfsz, xfsz);
+            let log = RefCell::new(Vec::new());
+            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-limit", 0o700);
+            let mut at_limit = std::fs::File::create(dir.join("out")).unwrap();
+            at_limit.set_len(LIMIT).unwrap();
+            assert_eq!(at_limit.seek(SeekFrom::End(0)).unwrap(), LIMIT);
+            let setup = recorded_attach(0, Live::Recorded, "0000:5c:1b.0");
+            let limit = libc::rlimit {
+                rlim_cur: LIMIT,
+                rlim_max: LIMIT,
+            };
+            // SAFETY: `limit` is a valid `rlimit`, which the call reads.
+            assert_eq!(
+                unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) },
+                0
+            );
+            let refused = on_standard_output(Some(&at_limit), || mode(&setup, &log, Behind::Kept));
+            let line = "standard output: File too large (os error 27)";
+            assert_eq!(refused, undelivered(line));
+            stopped_and_torn(&log, "limit");
+            assert_eq!(
+                exit_status(refused),
+                (3, Some(format!("kestrike-soak: {line}")))
+            );
+            assert_eq!(
+                std::fs::metadata(dir.join("out")).unwrap().len(),
+                LIMIT,
+                "the report added no byte to the file"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        },
+    );
+}
+
 struct Closed;
 
 impl std::io::Write for Closed {

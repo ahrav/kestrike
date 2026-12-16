@@ -513,6 +513,68 @@ fn entries(dir: &Path) -> Vec<std::ffi::OsString> {
     names
 }
 
+/// A write that would grow a regular file triggers `SIGXFSZ`, whose default action terminates the child.
+fn limited(command: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: Between `fork` and `exec`, the closure calls `signal` and, on success, `setrlimit`, which change the
+    // child's disposition of `SIGXFSZ` and its file size limit.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR
+                || libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
+}
+
+#[test]
+fn the_acceptance_mode_exits_2_where_a_write_of_its_error_line_meets_the_file_size_limit() {
+    use std::os::unix::process::ExitStatusExt;
+    let dir = scratch("acceptance-file-limit");
+    let said = |name: &str| fs::File::create(dir.join(name)).unwrap();
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .args(["-c", "echo line >&2"])
+        .env_clear()
+        .stderr(said("shell"));
+    let premise = limited(&mut shell).output().unwrap();
+    assert_eq!(
+        premise.status.signal(),
+        Some(libc::SIGXFSZ),
+        "the premise: under the limit, a write to a regular file ends a process that keeps the default disposition: {premise:?}"
+    );
+    let absent = dir.join("absent/mappings");
+    for (case, selector, mappings) in [
+        ("selector", "2", None),
+        ("usage", "1", None),
+        ("owner-lock", "1", Some(&absent)),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-soak"));
+        command
+            .env_clear()
+            .env("KESTRIKE_DEVICE_ACCEPTANCE", selector)
+            .stderr(said(case));
+        if let Some(mappings) = mappings {
+            command.env("KESTRIKE_MAPPINGS", mappings);
+        }
+        let output = limited(&mut command).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{case}: {output:?}");
+        assert!(output.stdout.is_empty(), "{case}: {output:?}");
+        assert_eq!(
+            fs::read(dir.join(case)).unwrap(),
+            b"",
+            "{case}: the limit refused the error line"
+        );
+    }
+}
+
 #[test]
 fn the_acceptance_mode_refuses_another_selector_value_and_a_missing_mappings_path_with_its_usage_line()
  {

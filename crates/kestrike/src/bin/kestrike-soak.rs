@@ -32,6 +32,8 @@
 //! record accepts every supply, 1 when the attach or a supply is refused,
 //! 2 for a usage or composition error, and 3 when the write or the flush of
 //! its standard output returns an error or the write outlasts its bound.
+//! The mode ignores `SIGXFSZ`, so a nonempty file write starting at or beyond
+//! the process's file size limit returns `EFBIG`.
 
 use std::env::VarError;
 use std::io::Write;
@@ -42,7 +44,7 @@ use std::time::Duration;
 use kestrike::bind::OwnerLock;
 use kestrike::soak::{
     BoundConfig, SMOKE, SMOKE_BOUND, SoakConfig, allows_no_iommu, device_acceptance, exit_status,
-    names_mappings, open_receipt, soak_bound,
+    limits_as_errors, names_mappings, open_receipt, soak_bound,
 };
 
 const ACCEPTANCE_USAGE: &str = "kestrike-soak: the device acceptance mode runs with KESTRIKE_DEVICE_ACCEPTANCE=1 and KESTRIKE_MAPPINGS naming the state directory's `mappings` file";
@@ -63,8 +65,13 @@ fn complain(line: impl std::fmt::Display) {
     let _ = writeln!(std::io::stderr().lock(), "{line}");
 }
 
-fn acceptance() -> ExitCode {
-    let Some(mappings) = std::env::var_os("KESTRIKE_MAPPINGS")
+fn acceptance(selector: &std::ffi::OsStr) -> ExitCode {
+    if limits_as_errors().is_err() {
+        return ExitCode::from(2);
+    }
+    let Some(mappings) = (selector == "1")
+        .then(|| std::env::var_os("KESTRIKE_MAPPINGS"))
+        .flatten()
         .filter(|mappings| names_mappings(Path::new(mappings)))
     else {
         complain(ACCEPTANCE_USAGE);
@@ -80,11 +87,7 @@ fn acceptance() -> ExitCode {
 fn main() -> ExitCode {
     match std::env::var_os("KESTRIKE_DEVICE_ACCEPTANCE") {
         None => soak(),
-        Some(value) if value == "1" => acceptance(),
-        Some(_) => {
-            complain(ACCEPTANCE_USAGE);
-            ExitCode::from(2)
-        }
+        Some(selector) => acceptance(&selector),
     }
 }
 
