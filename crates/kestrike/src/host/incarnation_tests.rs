@@ -164,6 +164,9 @@ struct Drive<'d> {
     /// The hook of the first serving turn withdraws the authority for a recorded force detach, returns no exit
     /// and sets no stop: the state it leaves the owner in ends the tenure with a request to retire.
     detached: bool,
+    /// The hook withdraws the authority for a recorded force detach in the turn for which this returns true,
+    /// from the state of the duties' open; it returns no exit and sets no stop in any turn.
+    withdrawing: Option<Box<dyn FnMut(Open) -> bool>>,
     /// Holds the hook back until the owner has an entry to report: its turns return no exit and set no stop
     /// before the first serving turn whose owner holds a recorded view.
     entered: bool,
@@ -218,6 +221,7 @@ impl Drive<'_> {
             halted: false,
             hooked: None,
             detached: false,
+            withdrawing: None,
             entered: false,
             start: Start::Starts,
             connecting: Box::new(|| {}),
@@ -307,6 +311,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         halted,
         mut hooked,
         detached,
+        mut withdrawing,
         entered,
         start,
         mut connecting,
@@ -505,6 +510,13 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             }
             if detached {
                 owner.authority_event(Event::Withdraw(Withdrawal::ForceDetach), now);
+                return never;
+            }
+            if let Some(withdraws) = withdrawing.as_mut() {
+                if withdraws(duties.open()) {
+                    owner.authority_event(Event::Withdraw(Withdrawal::ForceDetach), now);
+                    over.set(true);
+                }
                 return never;
             }
             if let Some(hooked) = hooked.as_mut() {
@@ -2480,6 +2492,84 @@ fn a_tenure_its_hook_ends_parks_on_the_status_of_that_turn_behind_the_hook() {
             parked.target,
             Some(read),
             "{row:?}: the record the tenure read"
+        );
+    }
+}
+
+/// A turn the duties ended whose hook then leaves the owner in a state that names another exit ends on that
+/// exit, which outranks the duties', and parks on the status of that state: the ending status is built again
+/// behind the hook and replaces the one the duties built ahead of it. The store log unwinds under a job of the
+/// duties once the owner has an entry to report, which ends that turn [`Rerun::Unwound`] for the duties with a
+/// `Serving` entry and no flip flag; the hook of the same turn withdraws the authority for a recorded force
+/// detach, so the turn's exit is the request to retire and the park's entry is the withdrawn one, with its flip
+/// flag. The cell takes the parked status, or the link side holds the cell from the lane's start and the parked
+/// status returns unpublished with the same entry. The job that unwound withdrew the store client, so the park
+/// ends at its first role read, behind its first publication.
+#[test]
+fn a_hook_that_changes_the_exit_of_a_turn_the_duties_ended_parks_on_the_status_behind_the_hook() {
+    for held in [false, true] {
+        let (world, log) = (World::warm(false), MemLog::default());
+        let link: &'static Link = Box::leak(Box::default());
+        let hold: Rc<RefCell<Option<Hold>>> = Rc::default();
+        let holding = Rc::clone(&hold);
+        let (unwinding, settled) = (log.clone(), log.clone());
+        let ended = Rc::new(Cell::new(false));
+        let fired = Rc::clone(&ended);
+        let withdraws = move |open| {
+            if open != Open::Stopped {
+                unwinding.unwind.set(true);
+                return false;
+            }
+            settled.unwind.set(false);
+            fired.set(true);
+            true
+        };
+        let drive = Drive {
+            log,
+            entered: true,
+            withdrawing: Some(Box::new(withdraws)),
+            started: Box::new(move || {
+                if held {
+                    *holding.borrow_mut() = Some(Box::new(link.status.hold()));
+                }
+            }),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        drop(hold.borrow_mut().take());
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert!(
+            ended.get(),
+            "{held}: the duties ended a turn ahead of its hook"
+        );
+        assert!(
+            matches!(ending.exit, Exit::Retire(_)),
+            "{held}: {:?}",
+            ending.exit
+        );
+        assert_eq!(
+            ending.left,
+            Some(Exit::Rerun(Rerun::Records)),
+            "{held}: the park's first role read fails on the withdrawn client"
+        );
+        let parked = match held {
+            true => *(ending.unpublished).expect("the parked status returns unpublished"),
+            false => {
+                assert!(ending.unpublished.is_none(), "{held}");
+                link.status.take().expect("the cell took the parked status")
+            }
+        };
+        assert_eq!(
+            (parked.phase, parked.ended),
+            (Phase::Parked, Some(Label::from(&ending.exit))),
+            "{held}"
+        );
+        let entry =
+            (parked.entry).expect("the parked status keeps the entry built behind the hook");
+        assert_eq!(
+            (entry.serving, entry.flip),
+            (Some(State::Withdrawn), true),
+            "{held}: the entry of the state the hook left"
         );
     }
 }

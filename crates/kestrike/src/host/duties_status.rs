@@ -166,17 +166,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// ([`serve::ended`](super::super::serve::ended)), or read its stop request set. The status is built whatever
     /// the period, from the owner as
     /// that work left it, and it becomes the tenure's [`Duties::ending_status`]; where the held cell refuses it,
-    /// it waits for [`Duties::take_unpublished`], so both describe that one snapshot. A turn the duties themselves
-    /// ended holds its ending status already: this call then publishes nothing and reads no clock, as it does
-    /// for duties with no link.
+    /// it waits for [`Duties::take_unpublished`], so both describe that one snapshot. Each call builds the status
+    /// again: on a turn the duties themselves ended, the build replaces the status they built ahead of the
+    /// caller's work, as the ending status and as its unpublished copy, so a caller calls it on such a turn only
+    /// where its work changed what ends the turn. Duties with no link publish nothing and read no clock.
     pub fn end_turn<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
         now: u64,
     ) {
-        if self.ending_status().is_none() {
-            self.publish(owner, now, true);
-        }
+        self.publish(owner, now, true);
     }
 
     pub(super) fn inbound<'a, D: Disk, T: Datagrams<'a>>(

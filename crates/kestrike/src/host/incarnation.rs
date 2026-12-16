@@ -786,7 +786,9 @@ pub enum Incarnated<S, L, Z, T> {
 /// between the two the turn's exit is the duties', or else the hook's, behind the exit the owner's state names
 /// and ahead of the stop flag, as [`turn`] orders them. A turn the hook ended, by its exit or by the state it
 /// left the owner in, publishes its ending status behind the hook ([`Duties::end_turn`]), so a park behind it
-/// carries that turn's entry; duties with no status link publish none, and a park behind them carries the
+/// carries that turn's entry; that holds for a turn the duties ended as well, where the state the hook left
+/// names the turn's exit, and the status built behind the hook replaces the one the duties built ahead of it.
+/// Duties with no status link publish none, and a park behind them carries the
 /// exit's label and no entry. A serving turn reads the stop request once, behind the hook: a turn that reads it
 /// set publishes its ending status too and ends the tenure [`Exit::Stopped`], so a status the held cell refused
 /// on that turn comes back unpublished, and a request set behind that read ends the tenure one turn later.
@@ -1058,11 +1060,14 @@ where
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
             let duty = duties.turn(owner, now);
             let hooked = hook(owner, &duties, now);
-            // A turn that the hook ended, by its exit or by the state it left the owner in, publishes its
-            // ending status from the owner as the hook left it, and so does a turn that reads the stop request
-            // set. A turn the duties ended published theirs.
+            // The turn's ending status is built behind the hook, from the owner as the hook left it: on a turn
+            // the hook ended by its exit, on a turn that reads the stop request set, and on every turn the
+            // owner's state names an exit behind the hook. That last one holds for a turn the duties ended too,
+            // whose status they built ahead of the hook: the exit the owner's state names outranks theirs, so
+            // the status of that state replaces the earlier one. A turn the duties ended on which the owner's
+            // state names no exit keeps theirs.
             let stop = stopping.load(Ordering::Acquire);
-            if duty.is_none() && (stop || hooked.is_some() || ended(owner).is_some()) {
+            if ended(owner).is_some() || (duty.is_none() && (stop || hooked.is_some())) {
                 duties.end_turn(owner, now);
             }
             stops.store(stop, Ordering::Release);
