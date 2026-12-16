@@ -178,6 +178,21 @@ fn a_plan_a_tape_and_a_fill_hold_private_fields_alone() {
     }
 }
 
+/// A request's two sizes are private to `tape.rs`, so the two sizes the driver adds are those the
+/// tape's reader took from the plan.
+#[test]
+fn a_request_holds_its_two_sizes_in_private_fields() {
+    let text = fs::read_to_string(directory().join("tape.rs")).expect("the file reads");
+    let opening = "pub(super) struct Request {\n";
+    let (_, behind) = text.split_once(opening).expect("the type is declared");
+    let (fields, _) = behind.split_once("\n}").expect("the declaration ends");
+    let size = |line: &&str| line.contains("metadata: ") || line.contains("body: ");
+    let sizes: Vec<&str> = fields.lines().filter(size).collect();
+    assert_eq!(sizes.len(), 2, "tape.rs declares the two sizes");
+    let visible = |line: &&&str| line.trim_start().starts_with("pub");
+    assert_eq!(sizes.iter().find(visible), None, "tape.rs");
+}
+
 #[test]
 fn the_scan_refuses_each_way_out_of_the_four_roots_and_takes_the_forms_the_driver_uses() {
     for planted in [

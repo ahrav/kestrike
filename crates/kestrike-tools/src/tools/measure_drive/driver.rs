@@ -147,7 +147,11 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// again behind a `busy` answer generates nothing.
     pub(super) fn fill<'t>(&mut self, request: &'t Request) -> Fill<'t> {
         let mut content = mem::take(&mut self.spare);
-        content::fill(&mut content, request.key, request.metadata + request.body);
+        content::fill(
+            &mut content,
+            request.key,
+            request.metadata() + request.body(),
+        );
         Fill { request, content }
     }
 
@@ -165,7 +169,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// The fill as it was offered, where the client answered `busy`: the loop keeps it for the
     /// fill's next offer.
     pub(super) fn put<'t>(&mut self, fill: Fill<'t>) -> Result<u64, Fill<'t>> {
-        let (metadata, body) = fill.content.split_at(fill.request.metadata);
+        let (metadata, body) = fill.content.split_at(fill.request.metadata());
         let admission = self
             .client
             .put(self.tokens, fill.request.key, metadata, body);
@@ -241,12 +245,12 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         let failed = |cause| Stop::Failed { phase, key, cause };
         let (outcome, compared) = match (flight.op, decided.decision) {
             (Op::Get, Decision::Hit { metadata, body }) => {
-                let named = (key, request.metadata + request.body);
+                let named = (key, request.metadata() + request.body());
                 if self.held != Some(named) {
                     content::fill(&mut self.compared, named.0, named.1);
                     self.held = Some(named);
                 }
-                let split = request.metadata;
+                let split = request.metadata();
                 match content::difference(&self.compared, split, &metadata, &body) {
                     None => (Outcome::Hit, Some(self.compared.len() as u64)),
                     Some(offset) => return Err(failed(Cause::Differs(offset))),
@@ -278,7 +282,7 @@ impl<C: Client, W: Write> Run<'_, C, W> {
             end_us,
             op: flight.op,
             key,
-            bytes: request.body as u64,
+            bytes: request.body() as u64,
             outcome,
             compared,
             attempted_us: flight.attempted_us,

@@ -79,7 +79,7 @@ fn words(key: u64) -> usize {
     let tape = span_tests::tape();
     let named = tape.steady().iter().find(|request| request.key == key);
     let request = named.expect("the steady phase reads the key");
-    (request.metadata + request.body).next_multiple_of(8)
+    (request.metadata() + request.body()).next_multiple_of(8)
 }
 
 /// The stand-in behind a client that holds fills back and makes one turn long.
