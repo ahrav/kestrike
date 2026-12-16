@@ -291,8 +291,9 @@ fn geometry(max_transfer: u32, queue_depth: u32) -> DeviceGeometry {
 
 /// The shape holds each class's range length and the commands of the longest: one where the transfer takes the
 /// large object, two at half that transfer, and one for an object of exactly the transfer. FLUSH and the other
-/// refusals name their cause before any command: a flushed plan, a span above the device, a block that does not
-/// divide the unit, a queue below the concurrency's commands, an object of more commands than a row counts, a
+/// refusals name their cause before any command: a flushed plan, a span above the device, a block below 512 bytes
+/// (whose ranges the driver cannot express) or one that does not divide the unit, a queue below the concurrency's
+/// commands, an object of more commands than a row counts, a
 /// transfer below one unit, an object that does not fit the span, and a tape row of no class.
 #[test]
 fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cannot_run() {
@@ -361,14 +362,16 @@ fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cann
         ..plan()
     };
     assert!(refused(&wide, &rows, geometry(256 << 10, 8)).contains("fewer than the plan's 2 GiB"));
-    for block_size in [0, 520, 8192] {
+    for block_size in [0, 256, 520, 8192] {
         let odd = DeviceGeometry {
             block_size,
             ..geometry(256 << 10, 8)
         };
         assert_eq!(
             refused(&read, &rows, odd),
-            format!("the device's block of {block_size} bytes does not divide the unit")
+            format!(
+                "the device's block of {block_size} bytes is below 512 bytes or does not divide the unit"
+            )
         );
     }
     assert_eq!(
@@ -807,6 +810,24 @@ fn the_minute_of_patience_runs_from_the_last_completion() {
         rows,
         [(2000, 59_902_000, false), (3000, 119_803_000, false)]
     );
+}
+
+/// SPAN: a row's end is the clock read behind its last completion, so a row whose span its stamp's `u32` of
+/// microseconds does not hold ends the case and is not written with an earlier end. The clock's fourth read,
+/// behind the pick that returned the read's completion, stands 2^32 microseconds behind the row's start.
+#[test]
+#[should_panic(expected = "a row lasted longer than the microseconds its stamp holds")]
+fn a_row_longer_than_its_stamp_holds_ends_the_case() {
+    let (arena, mut disk) = scripted("long", 256 << 10);
+    let shape = Shape::of(&plan(), &tape(), disk.geometry()).unwrap();
+    let mut rig = Rig::new(&mut disk, &arena, shape, 8).unwrap();
+    let reads = Cell::new(0u64);
+    // The part's begin, the turn and the row's start read 0, 1 and 2 ms.
+    let clock = || match reads.replace(reads.get() + 1) {
+        read @ 0..=2 => read * 1000,
+        _ => 2000 + (1 << 32),
+    };
+    rig.open(4, &[row(0, 0, 0)], &clock);
 }
 
 /// The samples path is refused where it is relative, where its directory is one others can write, at that

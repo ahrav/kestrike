@@ -4,7 +4,7 @@
 use super::text;
 use crate::measure::reader::{Value, parse};
 use crate::tools::measure_raw_pair::raw::Which;
-use crate::tools::measure_raw_pair::raw::tests::{read, samples, taped, workload};
+use crate::tools::measure_raw_pair::raw::tests::{drained, read, samples, taped, workload};
 
 fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
     let Value::Object(members) = value else {
@@ -129,4 +129,13 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
         panic!("ops is no object");
     };
     assert_eq!(ops.len(), 1, "a rate part holds its one operation");
+    let whole = figures(device, 4, "write", "error")[5].clone();
+    let longer = read(Which::Volume, &drained(1, 200_001, 10_271_040)).unwrap();
+    let longer = parse(text(&workload(), &longer, &wire).as_bytes()).unwrap();
+    let rated = figures(member(&longer, "volume"), 4, "write", "error");
+    assert_eq!(
+        (&rated[0], &rated[5]),
+        (&Value::Integer(401), &whole),
+        "a write that ends behind the part's second counts for no rate"
+    );
 }

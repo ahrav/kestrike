@@ -2,6 +2,12 @@
 //! `open` section of GETs at their offsets and a `saturation` section of GETs. A line is taken in
 //! its written form alone, so a tape the reader takes is the text the tape's writer gives for its
 //! rows: a number is its own digits, and a line holds no byte beside its values.
+//!
+//! A key holds one class on the whole tape, as the writer draws a class by the key: a GET of a key
+//! of the load names the class of that key's fill. A key above the load's is the open section's
+//! alone, and each is new: the first is the load's count and each later one is one more. So the
+//! driver compares a hit with the sizes the key was put with, and a GET of the open section misses
+//! exactly where the tape's writer planned a miss.
 
 use super::plan::Plan;
 
@@ -20,24 +26,46 @@ pub(super) struct Request {
 /// A tape read with a plan. `load` holds one fill for each key from 0 in the keys' order and at
 /// least one, `saturation` holds as many rows as `load` and every key of it is a key of `load`,
 /// request `i` of `steady` stands `floor(i * 1,000,000 / rate)` microseconds behind the phase's
-/// begin, and every request holds the sizes `plan` holds for its class.
+/// begin, and every request holds the sizes `plan` holds for its key's one class.
+///
+/// The fields are private, so a `Tape` comes from [`Tape::read`] alone: no sibling file holds one
+/// whose sections break these rules or whose plan is another than the one it was read with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tape {
-    pub(super) plan: Plan,
-    pub(super) kind: String,
-    pub(super) seed: u64,
-    pub(super) workload_sha256: String,
-    pub(super) load: Vec<Request>,
+    plan: Plan,
+    kind: String,
+    seed: u64,
+    workload_sha256: String,
+    load: Vec<Request>,
     /// The first `rate * steady_s` rows of the open section.
-    pub(super) steady: Vec<Request>,
-    pub(super) saturation: Vec<Request>,
+    steady: Vec<Request>,
+    saturation: Vec<Request>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Load,
     Open,
-    Saturation { load_rows: u64 },
+    Saturation,
+}
+
+impl Section {
+    fn name(self) -> &'static str {
+        match self {
+            Section::Load => "load",
+            Section::Open => "open",
+            Section::Saturation => "saturation",
+        }
+    }
+}
+
+/// What the rows read so far fix for the rows behind them: the class of each key of the load, in
+/// the keys' order, and the count of new keys the open section has named.
+#[derive(Default)]
+struct Keys {
+    /// A plan holds at most 64 classes, so a class it holds sizes for fits in a byte.
+    classes: Vec<u8>,
+    fresh: u64,
 }
 
 type Lines<'t> = std::iter::Enumerate<std::str::Split<'t, char>>;
@@ -81,69 +109,105 @@ fn row(line: &str) -> Option<(Option<u64>, bool, u64, u64)> {
         .then_some((offset, fill, key, class))
 }
 
-/// Reads one section's opening line and its rows, and returns the rows with the section's rate, 0
-/// outside the open section.
+/// The count of rows an opening line of `section` holds and its rate. The open section alone
+/// holds a rate, which is above 0; the rate of the other sections reads 0.
+fn opening(line: &str, section: Section) -> Option<(u64, u64)> {
+    let opening = format!("{{\"section\":\"{}\",\"rows\":", section.name());
+    let counts = line.strip_prefix(opening.as_str())?.strip_suffix('}')?;
+    match (counts.split_once(",\"rate\":"), section) {
+        (Some((rows, rate)), Section::Open) => {
+            let rate = number(rate).filter(|&rate| rate > 0)?;
+            Some((number(rows)?, rate))
+        }
+        (None, Section::Load | Section::Saturation) => Some((number(counts)?, 0)),
+        _ => None,
+    }
+}
+
+/// Row `index` of `section` as a request, where `due` is the offset the row's place gives it in
+/// the open section and `None` in the others. A row of the load is the fill of key `index` and
+/// adds its class to `keys`; a GET of a key of the load names that key's class; and a GET of
+/// another key stands in the open section and names the next new key.
+fn request(
+    line: &str,
+    plan: &Plan,
+    section: Section,
+    index: u64,
+    due: Option<u64>,
+    keys: &mut Keys,
+) -> Result<Request, &'static str> {
+    let (offset, fill, key, class) = row(line).ok_or("no row of a tape")?;
+    let loaded = usize::try_from(key).ok();
+    let loaded = loaded.and_then(|at| keys.classes.get(at)).copied();
+    let keyed = match section {
+        Section::Load => key == index,
+        Section::Open => true,
+        Section::Saturation => loaded.is_some(),
+    };
+    if offset != due || fill != (section == Section::Load) || !keyed {
+        return Err("a row outside the form of its section");
+    }
+    let sized = plan.sizes(class).zip(u8::try_from(class).ok());
+    let ((metadata, body), class) = sized.ok_or("a class the plan holds no size for")?;
+    match (section, loaded) {
+        (Section::Load, _) => keys.classes.push(class),
+        (_, Some(loaded)) if loaded == class => {}
+        (_, Some(_)) => return Err("a class other than the class of its key's fill"),
+        (_, None) => {
+            let next = (keys.classes.len() as u64).checked_add(keys.fresh);
+            if next != Some(key) {
+                return Err("a new key that is not the next key above the load's");
+            }
+            keys.fresh += 1;
+        }
+    }
+    Ok(Request {
+        offset_us: due.unwrap_or(0),
+        key,
+        metadata,
+        body,
+    })
+}
+
+/// Reads one section's opening line and every row it counts, and returns the rows it keeps with
+/// the section's rate, 0 outside the open section. The open section keeps its first
+/// `rate * steady_s` rows, the ones the steady phase takes, and holds no room for the rows behind
+/// them; the other sections keep every row.
 fn section(
     lines: &mut Lines<'_>,
     plan: &Plan,
     section: Section,
+    keys: &mut Keys,
 ) -> Result<(Vec<Request>, u64), String> {
-    let (name, open) = match section {
-        Section::Load => ("load", false),
-        Section::Open => ("open", true),
-        Section::Saturation { .. } => ("saturation", false),
-    };
-    let absent = || format!("section {name} is absent");
-    let (at, line) = lines.next().ok_or_else(absent)?;
+    let name = section.name();
+    let (at, line) = lines
+        .next()
+        .ok_or_else(|| format!("section {name} is absent"))?;
     let refused = || format!("line {}: no opening of section {name}", at + 1);
-    let opening = format!("{{\"section\":\"{name}\",\"rows\":");
-    let counts = line.strip_prefix(opening.as_str());
-    let counts = counts.and_then(|counts| counts.strip_suffix('}'));
-    let counts = counts.ok_or_else(refused)?;
-    // The open section alone holds a rate, which is above 0.
-    let (rows, rate) = match counts.split_once(",\"rate\":") {
-        Some((rows, rate)) if open => (number(rows), number(rate).filter(|&rate| rate > 0)),
-        None if !open => (number(counts), Some(0)),
-        _ => (None, None),
-    };
-    let (Some(rows), Some(rate)) = (rows, rate) else {
-        return Err(refused());
-    };
-    if matches!(section, Section::Saturation { load_rows } if rows != load_rows) {
+    let (rows, rate) = opening(line, section).ok_or_else(refused)?;
+    if section == Section::Saturation && rows != keys.classes.len() as u64 {
         return Err(refused());
     }
+    let kept = match section {
+        Section::Open => rate.saturating_mul(plan.steady_s()),
+        Section::Load | Section::Saturation => rows,
+    };
     let mut read = Vec::new();
     for index in 0..rows {
         let short = || format!("section {name} ends ahead of its {rows} rows");
         let (at, line) = lines.next().ok_or_else(short)?;
         let refused = |what: &str| format!("line {}: {what}", at + 1);
-        let due = match open {
-            true => {
+        let due = match section {
+            Section::Open => {
                 let due = u128::from(index) * 1_000_000 / u128::from(rate);
                 Some(u64::try_from(due).map_err(|_| refused("an offset past the clock"))?)
             }
-            false => None,
+            Section::Load | Section::Saturation => None,
         };
-        let (offset, fill, key, class) = row(line).ok_or_else(|| refused("no row of a tape"))?;
-        let keyed = match section {
-            Section::Load => key == index,
-            Section::Open => true,
-            Section::Saturation { load_rows } => key < load_rows,
-        };
-        if offset != due || fill != (section == Section::Load) || !keyed {
-            return Err(refused("a row outside the form of its section"));
+        let one = request(line, plan, section, index, due, keys).map_err(refused)?;
+        if index < kept {
+            read.push(one);
         }
-        let class = usize::try_from(class).unwrap_or(usize::MAX);
-        let sizes = (plan.metadata_bytes.get(class), plan.object_bytes.get(class));
-        let (Some(&metadata), Some(&body)) = sizes else {
-            return Err(refused("a class the plan holds no size for"));
-        };
-        read.push(Request {
-            offset_us: due.unwrap_or(0),
-            key,
-            metadata,
-            body,
-        });
     }
     Ok((read, rate))
 }
@@ -151,27 +215,33 @@ fn section(
 impl Tape {
     /// Reads `text` with the sizes and the steady span of `plan`, which the tape keeps. A refusal
     /// names the first line that is out of the tape's form, a class the plan holds no size for,
-    /// or an open section shorter than `rate * steady_s` rows.
+    /// a key that names two classes, a new key out of its order, or an open section shorter than
+    /// `rate * steady_s` rows.
+    ///
+    /// The reader holds the plan to the tape by its classes and its steady span alone. That the
+    /// plan and the tape come from one workload file is the caller's to see to: the samples file
+    /// names the tape's workload, whatever plan the run took its concurrency and its spans from.
     pub fn read(text: &str, plan: Plan) -> Result<Tape, String> {
         let ended = text.strip_suffix('\n');
         let ended = ended.ok_or("the tape ends with no line feed")?;
         let mut lines = ended.split('\n').enumerate();
         let first = lines.next().and_then(|(_, line)| header(line));
         let (kind, seed, workload_sha256) = first.ok_or("line 1: no header of a tape of form 1")?;
-        let (load, _) = section(&mut lines, &plan, Section::Load)?;
-        let (mut steady, rate) = section(&mut lines, &plan, Section::Open)?;
-        let load_rows = load.len() as u64;
-        let (saturation, _) = section(&mut lines, &plan, Section::Saturation { load_rows })?;
+        let mut keys = Keys::default();
+        let (load, _) = section(&mut lines, &plan, Section::Load, &mut keys)?;
+        let (steady, rate) = section(&mut lines, &plan, Section::Open, &mut keys)?;
+        let (saturation, _) = section(&mut lines, &plan, Section::Saturation, &mut keys)?;
         if let Some((at, _)) = lines.next() {
             return Err(format!("line {}: a line behind the last section", at + 1));
         }
         if load.is_empty() {
             return Err("the load section holds no row".to_owned());
         }
-        let rows = rate.checked_mul(plan.steady_s);
-        let rows = rows.and_then(|rows| usize::try_from(rows).ok());
-        let rows = rows.filter(|&rows| rows <= steady.len());
-        steady.truncate(rows.ok_or("the open section is shorter than its rate times steady_s")?);
+        let taken = rate.checked_mul(plan.steady_s());
+        let taken = taken.and_then(|rows| usize::try_from(rows).ok());
+        if taken != Some(steady.len()) {
+            return Err("the open section is shorter than its rate times steady_s".to_owned());
+        }
         Ok(Tape {
             plan,
             kind,
@@ -181,5 +251,33 @@ impl Tape {
             steady,
             saturation,
         })
+    }
+
+    pub(super) fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    pub(super) fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    pub(super) fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    pub(super) fn workload_sha256(&self) -> &str {
+        &self.workload_sha256
+    }
+
+    pub(super) fn load(&self) -> &[Request] {
+        &self.load
+    }
+
+    pub(super) fn steady(&self) -> &[Request] {
+        &self.steady
+    }
+
+    pub(super) fn saturation(&self) -> &[Request] {
+        &self.saturation
     }
 }

@@ -7,7 +7,8 @@
 //! header's seed; it gives the seven rows of `rows::ROWS`. An object with `workload`, `records`
 //! and `rate` is the file of the open-loop hit gate's client cell, which `gate` reads through the
 //! hit gate judge's own items and holds to the workload file; it gives the four hit-latency rows.
-//! A first line of any other shape is refused. The tool takes no word for the class of a run.
+//! Each row is given as a line or, where the row has no figure, as a note. A first line of any
+//! other shape is refused. The tool takes no word for the class of a run.
 //!
 //! A latency is a sample's end less its intended send, a quantile the nearest rank
 //! `ceil(q * n)` of `measure::bounds` with the two ranks of its 95 percent interval as `low` and
@@ -37,11 +38,15 @@ mod schedule;
 #[cfg(target_os = "linux")]
 mod tape;
 
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use command::entered;
 #[cfg(target_os = "linux")]
 pub use command::run;
 
 /// `run` refuses the run with exit 2 on a host other than Linux, where the hit gate's module is
-/// not built.
+/// not built. It catches and blocks no signal: where standard error is a file at its soft file
+/// size limit, the write of its one line raises SIGXFSZ under the action the process started
+/// with.
 #[cfg(not(target_os = "linux"))]
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
     use std::io::Write;

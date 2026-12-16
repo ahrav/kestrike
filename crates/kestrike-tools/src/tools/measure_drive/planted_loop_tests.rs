@@ -1,8 +1,8 @@
 //! The driver compiled a second time with one planted break in the steady phase. `closed.rs` and
 //! `driver.rs` are loaded by `#[path]` as they stand, beside the siblings they name. The sibling
 //! `steady` is the planted one: it runs the steady requests through the driver's closed loop with
-//! one slot, a send loop that waits for no request in flight and that sets a request's intended
-//! send to the time of the turn that admits it.
+//! one slot, a send loop that sends only while no request is in flight and that sets a request's
+//! intended send to the time of the turn that admits it.
 
 use super::support_tests::Rig;
 use super::{client, content, samples, tape};

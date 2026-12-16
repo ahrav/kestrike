@@ -1,32 +1,17 @@
 //! The nearest-rank property of the latency lines, with its control, and the throughput lines.
 
-use super::super::fixtures::{Desk, driver, errored, gate, member, rows};
+use super::super::fixtures::{Desk, driver, errored, gate, latencies, number, rows};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 
 /// A latency row: its name, its quantile, the quantile's fraction and its ascending samples.
 type Figure<'s> = (&'static str, Quantile, (u64, u64), &'s [u64]);
 
-fn number(line: &str, at: usize) -> u64 {
-    member(line, at).parse().expect("the member is a number")
-}
-
-/// The ascending latencies, end less intended send, of the steady rows of a driver fixture's
-/// `lines` that hold `mark`.
-fn latencies(lines: &[String], mark: &str) -> Vec<u64> {
-    let marked = lines[rows(lines, "steady")].iter();
-    let marked = marked.filter(|line| line.contains(mark));
-    let mut sorted: Vec<u64> = marked
-        .map(|line| number(line, 2) - number(line, 0))
-        .collect();
-    sorted.sort_unstable();
-    sorted
-}
-
 /// The five latency rows of a driver fixture: its steady hits, those of the large object and its
 /// acknowledged steady fills.
 fn samples(lines: &[String]) -> [Vec<u64>; 3] {
-    ["\"hit\"", ",241011,\"hit\"", "\"acked\""].map(|mark| latencies(lines, mark))
+    let steady = &lines[rows(lines, "steady")];
+    ["\"hit\"", ",241011,\"hit\"", "\"acked\""].map(|mark| latencies(steady, 2, mark))
 }
 
 fn latency_rows(samples: &[Vec<u64>; 3]) -> [Figure<'_>; 5] {
@@ -84,14 +69,7 @@ fn each_latency_line_stands_at_the_nearest_rank_between_the_interval_s_ranks() {
     let gate = gate();
     let ended = Desk::new().lines(&gate, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
-    let hits = |mark: &str| {
-        let marked = gate[1..].iter().filter(|line| line.contains(mark));
-        let mut sorted: Vec<u64> = marked
-            .map(|line| number(line, 3) - number(line, 0))
-            .collect();
-        sorted.sort_unstable();
-        sorted
-    };
+    let hits = |mark: &str| latencies(&gate[1..], 3, mark);
     let hits = [hits("\"hit\""), hits(",2,\"hit\""), Vec::new()];
     nearest_rank_held(&ended.out, &latency_rows(&hits)[..4]);
 }

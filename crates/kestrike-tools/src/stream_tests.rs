@@ -613,16 +613,28 @@ fn refused() -> io::Result<()> {
     Err(io::Error::from_raw_os_error(libc::EINVAL))
 }
 
-const ENTRIES: [(&str, Entered, &str); 2] = [
+/// Each tool's name, its entry with [`refused`] as the installation step, its diagnostic, and the
+/// status the entry returns where the diagnostic's write fails: 120 for the two tools that report
+/// a failed write of a stream, and for `measure-pair`, which has no status for one, the 2 it
+/// returns for a SIGXFSZ that cannot be caught.
+const ENTRIES: [(&str, Entered, &str, u8); 3] = [
+    (
+        "measure-pair",
+        |_| crate::tools::measure_pair::entered(&[], refused),
+        "measure-pair: SIGXFSZ cannot be caught: Invalid argument (os error 22)\n",
+        2,
+    ),
     (
         "pre-push-checks",
         |top| crate::tools::pre_push_checks::entered(top, &[], refused),
         "pre-push-checks: the signal handlers: Invalid argument (os error 22)\n",
+        120,
     ),
     (
         "scan-weakened-tests",
         |_| crate::tools::scan_weakened_tests::entered(&[], refused),
         "scan-weakened-tests: the SIGXFSZ handler: Invalid argument (os error 22)\n",
+        120,
     ),
 ];
 
@@ -655,8 +667,9 @@ fn uncaught_by(tool: &str, arm: &str) -> (std::process::ExitStatus, String, Opti
     (output.status, added, result)
 }
 
-/// With its standard error at the soft file size limit, each tool's entry returns 120, adds no byte
-/// and leaves SIGXFSZ pending in its thread. Without the limit it returns 2 and writes its
+/// With its standard error at the soft file size limit, each tool's entry returns the status of
+/// [`ENTRIES`] for a diagnostic that is not written, adds no byte and leaves SIGXFSZ pending in its
+/// thread. Without the limit it returns 2 and writes its
 /// diagnostic. In both arms SIGTERM retains its default action after the entry returns. The control
 /// attempts the same write at the limit with SIGXFSZ unblocked at its default action, and that
 /// write ends the role by SIGXFSZ.
@@ -664,12 +677,12 @@ fn uncaught_by(tool: &str, arm: &str) -> (std::process::ExitStatus, String, Opti
 fn a_tool_without_its_file_size_handler_writes_its_diagnostic_with_the_signal_blocked() {
     use std::os::unix::process::ExitStatusExt;
 
-    for (tool, _, line) in ENTRIES {
+    for (tool, _, line, unwritten) in ENTRIES {
         let (status, added, result) = uncaught_by(tool, "blocked");
         assert!(status.success(), "{tool}: {status}");
         assert_eq!(
-            (added.as_str(), result.as_deref()),
-            ("", Some("120 true false")),
+            (added.as_str(), result),
+            ("", Some(format!("{unwritten} true false"))),
             "{tool}"
         );
         let (status, added, result) = uncaught_by(tool, "unlimited");
@@ -700,9 +713,9 @@ fn role_of_an_uncaught_file_size_signal() {
     };
     let named = std::env::var(ARM).expect("the role is given its tool and arm");
     let (tool, arm) = named.split_once(' ').expect("a tool and an arm");
-    let (_, entered, line) = ENTRIES
+    let (_, entered, line, _) = ENTRIES
         .iter()
-        .find(|(name, _, _)| *name == tool)
+        .find(|(name, _, _, _)| *name == tool)
         .expect("the tool is listed");
     // SAFETY: all-zero bytes are a valid `sigset_t`. `sigemptyset` initializes the set before
     // `sigaddset` and `pthread_sigmask` read it, and a null old set makes `pthread_sigmask` write

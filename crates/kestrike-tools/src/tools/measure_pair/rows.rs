@@ -9,8 +9,9 @@
 //! `fill-throughput` the acknowledged fills of the load phase: the value is their body bytes over
 //! the phase's span, and `low` and `high` are the least and the greatest rate among ten equal
 //! parts of the span, a request counting in the part its end falls in. A row with no counting
-//! sample, or with no rank on one side of the interval, gives a note and no line. The hit gate's
-//! file, whose GETs all stand in one steady phase, gives the four hit-latency rows alone.
+//! sample, with no rank on one side of the interval or over a phase that spans no time gives a
+//! note and no line. The hit gate's file, whose GETs all stand in one steady phase, gives the
+//! four hit-latency rows alone.
 
 use super::run::{Form, Run, Stage};
 use crate::measure::bounds::{self, COUNT_MAX, P50, P90, P99, Quantile};
@@ -62,20 +63,18 @@ pub(super) fn lines(workload: &Workload, run: &Run) -> Result<Verdict, String> {
     let large = steady(Outcome::Hit).filter(|hit| hit.bytes == workload.large_object_bytes());
     let large = sorted(large_p99, large.map(|hit| hit.latency_us))?;
     figures.quantile(large_p99, P99, &large);
-    if matches!(run.form, Form::Gate { .. }) {
-        let kind = workload.kind();
-        return Ok(Verdict::new(kind, &ROWS[..4], figures.lines, figures.notes));
-    }
-    let fills = sorted(fill_p99, steady(Outcome::Acked).map(|fill| fill.latency_us))?;
-    figures.quantile(fill_p99, P99, &fills);
-    figures.throughput(hit_rate, run, Stage::Saturation, Outcome::Hit);
-    figures.throughput(fill_rate, run, Stage::Load, Outcome::Acked);
-    Ok(Verdict::new(
-        workload.kind(),
-        &ROWS,
-        figures.lines,
-        figures.notes,
-    ))
+    let rows: &'static [&'static str] = match run.form {
+        Form::Gate { .. } => &ROWS[..4],
+        Form::Driven => {
+            let fills = sorted(fill_p99, steady(Outcome::Acked).map(|fill| fill.latency_us))?;
+            figures.quantile(fill_p99, P99, &fills);
+            figures.throughput(hit_rate, run, Stage::Saturation, Outcome::Hit);
+            figures.throughput(fill_rate, run, Stage::Load, Outcome::Acked);
+            &ROWS
+        }
+    };
+    let (lines, notes) = (figures.lines, figures.notes);
+    Ok(Verdict::new(workload.kind(), rows, lines, notes))
 }
 
 fn sorted(name: &str, values: impl Iterator<Item = u64>) -> Result<Vec<u64>, String> {

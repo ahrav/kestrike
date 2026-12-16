@@ -1,0 +1,201 @@
+//! The plan's and the tape's readers refuse what the driver's loops cannot run: a plan outside its
+//! bounds or its one text, a tape with no fill, a tape whose sections do not fit each other, a key
+//! that names two classes, and a new key out of its order. The driver takes a concurrency above 0,
+//! a saturation section with a row and one class a key on the reader's word alone.
+
+use std::cell::Cell;
+
+use super::support_tests::tape_text;
+use super::{Plan, Tape};
+
+pub(super) const PLAN: &str = "run case\nobject_bytes 64 123 1883 63\nmetadata_bytes 48 48 48 0\n\
+                               concurrency 3\nsteady_s 2\nsaturation_s 1\n";
+
+/// The keys of the load of the cases' workload, and the steady phase's requests at its rate.
+const LOADED: u64 = 12;
+const STEADY: usize = 60;
+
+fn plan() -> Plan {
+    Plan::read(PLAN).expect("the plan reads")
+}
+
+/// The tape with the first row of `section` that `pick` takes written again with the key and the
+/// class `pick` gives for the row's own.
+pub(super) fn edited(
+    tape: &str,
+    section: &str,
+    pick: impl Fn(u64, u64) -> Option<(u64, u64)>,
+) -> String {
+    let opening = format!("{{\"section\":\"{section}\"");
+    let (mut inside, mut done) = (false, false);
+    let mut out = String::new();
+    for line in tape.lines() {
+        if line.starts_with('{') {
+            inside = line.starts_with(&opening);
+        }
+        let mut values: Vec<String> = line.split(',').map(str::to_owned).collect();
+        let row = inside && !done && line.starts_with('[');
+        let number = |at: usize| -> u64 { values[at].parse().expect("a number of a row") };
+        if let Some((key, class)) = row.then(|| pick(number(2), number(3))).flatten() {
+            (values[2], values[3]) = (key.to_string(), class.to_string());
+            done = true;
+        }
+        out.push_str(&values.join(","));
+        out.push('\n');
+    }
+    assert!(done, "a row of section {section} is written again");
+    out
+}
+
+#[test]
+fn the_plan_s_reader_takes_the_one_text_of_a_plan_inside_its_bounds() {
+    assert_eq!(
+        Plan::read(PLAN).map(|plan| plan.text()),
+        Ok(PLAN.to_owned())
+    );
+    let outside = |name: &str, bounds: &str| format!("{name} holds a value outside {bounds}");
+    let other = "the text is not the six lines of a plan as the tool writes them";
+    for (from, to, refusal) in [
+        (
+            "concurrency 3",
+            "concurrency 0",
+            outside("concurrency", "1 to 1024"),
+        ),
+        (
+            "concurrency 3",
+            "concurrency 1025",
+            outside("concurrency", "1 to 1024"),
+        ),
+        (
+            "steady_s 2",
+            "steady_s 0",
+            outside("steady_s", "1 to 86400"),
+        ),
+        (
+            "saturation_s 1",
+            "saturation_s 0",
+            outside("saturation_s", "1 to 86400"),
+        ),
+        (
+            "64 123",
+            "0 123",
+            outside("object_bytes", "1 to 4294967296"),
+        ),
+        ("concurrency 3", "concurrency 3 4", other.to_owned()),
+        ("concurrency 3", "concurrency 03", other.to_owned()),
+        ("steady_s 2\n", "steady_s 2\r\n", other.to_owned()),
+        (
+            "steady_s 2",
+            "steady_s two",
+            "steady_s holds a value that is no number".to_owned(),
+        ),
+        (
+            "run case",
+            "run Case",
+            "run is not 1 to 64 bytes of lower-case letters, digits and hyphens".to_owned(),
+        ),
+        (
+            "metadata_bytes 48 48 48 0",
+            "metadata_bytes 48 48 48",
+            "object_bytes and metadata_bytes do not hold one size each for 1 to 64 classes"
+                .to_owned(),
+        ),
+        (
+            "concurrency 3\nsteady_s 2\n",
+            "steady_s 2\nconcurrency 3\n",
+            "the line concurrency is absent or out of its place".to_owned(),
+        ),
+    ] {
+        let text = PLAN.replacen(from, to, 1);
+        assert_ne!(text, PLAN, "{from} stands in the plan");
+        assert_eq!(Plan::read(&text), Err(refusal), "{to}");
+    }
+    let unended = PLAN.trim_end();
+    assert_eq!(Plan::read(unended), Err(other.to_owned()));
+}
+
+#[test]
+fn the_tape_s_reader_holds_a_key_to_one_class_and_a_new_key_to_its_order() {
+    let tape = tape_text();
+    let read = Tape::read(&tape, plan()).expect("the writer's tape reads");
+    let rows = (
+        read.load().len(),
+        read.steady().len(),
+        read.saturation().len(),
+    );
+    assert_eq!(rows, (LOADED as usize, STEADY, LOADED as usize));
+    let other_class = |key: u64, class: u64| (key < LOADED).then_some((key, (class + 1) % 4));
+    let two_classes = "a class other than the class of its key's fill";
+    let out_of_order = "a new key that is not the next key above the load's";
+    // A row behind the steady phase's is held to the same rules as a row the phase takes.
+    let seen = Cell::new(0);
+    let behind = |key: u64, class: u64| {
+        seen.set(seen.get() + 1);
+        other_class(key, class).filter(|_| seen.get() > STEADY)
+    };
+    for (what, text, refusal) in [
+        (
+            "a steady GET",
+            edited(&tape, "open", other_class),
+            two_classes,
+        ),
+        ("a later GET", edited(&tape, "open", behind), two_classes),
+        (
+            "a saturation GET",
+            edited(&tape, "saturation", other_class),
+            two_classes,
+        ),
+        (
+            "a skipped new key",
+            edited(&tape, "open", |key, class| {
+                (key >= LOADED).then_some((key + 1, class))
+            }),
+            out_of_order,
+        ),
+        (
+            "a repeated new key",
+            edited(&tape, "open", |key, class| {
+                (key == LOADED + 1).then_some((LOADED, class))
+            }),
+            out_of_order,
+        ),
+    ] {
+        let refused = Tape::read(&text, plan()).expect_err(what);
+        assert!(refused.starts_with("line "), "{what}: {refused}");
+        assert!(refused.ends_with(refusal), "{what}: {refused}");
+    }
+}
+
+#[test]
+fn the_tape_s_reader_refuses_sections_the_driver_s_loops_cannot_run() {
+    let tape = tape_text();
+    let refusal = |text: &str, plan: Plan| Tape::read(text, plan).expect_err("a refused tape");
+    assert_eq!(
+        refusal(tape.trim_end(), plan()),
+        "the tape ends with no line feed"
+    );
+    let fewer = tape.replacen(
+        "\"saturation\",\"rows\":12}",
+        "\"saturation\",\"rows\":11}",
+        1,
+    );
+    assert_ne!(fewer, tape);
+    assert!(
+        refusal(&fewer, plan()).ends_with(": no opening of section saturation"),
+        "a saturation of another count than the load's"
+    );
+    let longer = PLAN.replacen("steady_s 2", "steady_s 4", 1);
+    assert_eq!(
+        refusal(&tape, Plan::read(&longer).expect("the plan reads")),
+        "the open section is shorter than its rate times steady_s"
+    );
+    // A tape with no fill: every open row is a new key, and the saturation holds no row to GET.
+    let header = tape.lines().next().expect("a header");
+    let mut empty = format!("{header}\n{{\"section\":\"load\",\"rows\":0}}\n");
+    empty.push_str("{\"section\":\"open\",\"rows\":60,\"rate\":30}\n");
+    for key in 0..60_u64 {
+        empty.push_str(&format!("[{},\"get\",{key},0,1]\n", key * 1_000_000 / 30));
+    }
+    empty.push_str("{\"section\":\"saturation\",\"rows\":0}\n");
+    assert_eq!(refusal(&empty, plan()), "the load section holds no row");
+}

@@ -1,21 +1,31 @@
 //! [`text`] writes the record of one run: one JSON object on one line, which no `MEASURE` line
 //! reads.
 //!
-//! Its members, in this order: `form` (2, or `"hit-gate"`); `workload_sha256`; `seed`;
-//! `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` in microseconds);
+//! Its members, in this order: `form` (2, or `"hit-gate"`); `workload_sha256`, the digest of
+//! the workload file the command was given, which a driver's header names and the hit gate's
+//! file does not attest: the hit gate's header holds no kind and no digest, so its lines take
+//! their kind, and its large row its size, from that file; `seed`;
+//! `zero_unix_us` (for the hit gate's form its header's `started_unix_ms` times 1,000, written
+//! exactly whatever the header's number: a wall reading of whole milliseconds that the cell
+//! takes as its run starts, just behind the start of its sample clock);
 //! `outcomes`, the count of rows by outcome; `owners`, the count of rows by the owner that
 //! answered, under `null` where none did, and for the hit gate's form under the label of the
 //! run's one routed owner, which every row carries; `sizes`, for each body size of the workload file the
 //! `hits` and the `fills` of the steady phase that count for a measure, each with its `count` and
 //! the nearest-rank `p50_us`, `p90_us`, `p99_us` and `p999_us` of its latencies, `null` where it
 //! holds no sample; `lag_us`, the largest first attempt less intended send among the steady GET
-//! rows; `rates`, the rows a second of each closed-loop phase over its span; `in_flight`, the
-//! largest count of requests in flight in each phase; and, for the hit gate's form, its `slots`
+//! rows; `rates`, for each closed-loop phase its rows of every outcome a second over its span,
+//! a whole number rounded down, so a phase of less than one row a second reads 0 as a phase
+//! of no row does, and `null` for a phase that spans no time; `in_flight`, the
+//! largest count of requests in flight in each phase the file opens, a request counting from
+//! its start to the instant before its end, and 0 for a phase that holds no row; the hit
+//! gate's file opens no phase, and its one member `steady` counts every GET from its
+//! `admitted_us`; and, for the hit gate's form, its `slots`
 //! and under `comparison` the sentence on its byte comparison.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::run::{Form, Request, Run, Stage, in_flight, object};
+use super::run::{Form, Run, Stage, in_flight, object};
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
 use crate::measure::tape::quoted;
@@ -84,10 +94,9 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
         (size.to_string(), object(both))
     });
     let gets = staged(Stage::Steady).filter(|request| !request.fill);
-    let stages = || {
-        Stage::ALL
-            .into_iter()
-            .filter(|stage| staged(*stage).next().is_some())
+    let stages: Vec<Stage> = match run.form {
+        Form::Driven => run.spans.iter().map(|(stage, ..)| *stage).collect(),
+        Form::Gate { .. } => vec![Stage::Steady],
     };
     let flown =
         |stage: Stage| in_flight(staged(stage).map(|request| (request.start_us, request.end_us)));
@@ -118,12 +127,16 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
         ("sizes".to_owned(), object(sizes)),
         (
             "lag_us".to_owned(),
-            number(gets.map(|get: &Request| get.lag_us).max()),
+            number(gets.map(|get| get.lag_us).max()),
         ),
         ("rates".to_owned(), object(rates)),
         (
             "in_flight".to_owned(),
-            object(stages().map(|stage| (stage.word().to_owned(), flown(stage).to_string()))),
+            object(
+                stages
+                    .into_iter()
+                    .map(|stage| (stage.word().to_owned(), flown(stage).to_string())),
+            ),
         ),
     ];
     if let Form::Gate { slots } = run.form {

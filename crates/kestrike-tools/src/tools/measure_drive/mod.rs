@@ -10,8 +10,9 @@
 //! root, `command.rs` and `stand_in.rs` are the tool around the driver.
 //!
 //! Every file of this directory whose name does not end in `_tests.rs` is a sealed input of a
-//! kind's workload. The root therefore declares one test module, `cases_tests.rs`, which declares
-//! the unit test files: a case joins or leaves the directory with no change of a sealed file.
+//! kind's workload once that kind's workload file names it. The root therefore declares one test
+//! module, `cases_tests.rs`, which declares the unit test files: a case joins or leaves the
+//! directory with no change of a sealed file.
 
 pub const NAME: &str = "measure-drive";
 
