@@ -59,7 +59,7 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the five cases of the kernel crate's suite
+   own user namespace, so the seven cases of the kernel crate's suite
    that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
    `not run` path held and pass without their bodies.
    The same holds for seven cases of
@@ -845,9 +845,11 @@ when the step's test selection or the nightly pin changes.
   measures its profile against that figure; for a `pr` harness that is
   three runs of `pr` under the runner's limits, each peak stated. It also runs `bash scripts/rust-lane.sh
   kani-compare HARNESS`, which runs the new harness once with the CBMC
-  argument omitted and once under it, each with `--export-json`, records
-  both commands and has `bash scripts/tool.sh judge-kani compare` compare the two
-  runs. The
+  argument omitted and, where that run exits with a code outside 125, 129,
+  130, 137 and 143, once under it, each with `--export-json`, records the
+  command and exit code of each run it starts and has
+  `bash scripts/tool.sh judge-kani compare` compare the two runs; the judge
+  refuses a comparison whose first run exited nonzero by that run's code. The
   harness meets the comparison when every check reported under the argument
   appears without it with the same function, category, description, place
   and status, the only checks missing under the argument are unwinding
@@ -1988,7 +1990,8 @@ receipt through `judge_profile` of `crates/kestrike-tools/src/hardware_lane/`. `
 manifest's registry rows in its own process, through `registry_rows` of
 `crates/kestrike-tools/src/hardware_lane/registry.rs` and the loaders of
 `crates/kestrike-tools/src/selector/`, at the first judgment that reaches the manifest, and keeps a
-manifest the check admits; behind a
+manifest the check admits. The loaders declare the inventory, so, where a required target names a
+catalog job, the check refuses a catalog that holds a record the catalog's shape rule fails. Behind a
 refusal or a fault of that check the next judgment that reaches the manifest runs the check again.
 The limit of 600 seconds that bounded the check's Python child bounds no step of it; the selector's
 reader bounds each read. A HELD episode verifies only when
@@ -5152,7 +5155,41 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   `contract-change`, a changed one that no `contract-change` row absent from
   the merge base names; the refusal names the record. A record the merge base
   lacks is new and needs no row, and a change made only on the side of REF is
-  none of the pull request's. The pre-push tool names the base, the pushed
+  none of the pull request's. The comparison holds each record to the
+  catalog's shape rule before it reads the record's `id` or `invariant`. A
+  record of the tree that fails the rule is refused under `malformed-record`
+  with the rule's sentence, beside the same refusal of the catalog's own
+  judgment, and its `invariant` is compared with no earlier text. A merge
+  base whose catalog holds such a record ends the command as a crash,
+  `unreadable verification/obligations.json at <commit>: record <name>: <sentence>`,
+  where the name is the record's `id` as Python's `repr` writes it,
+  `'unit-one'` for the text `unit-one`, `None` for a map without one, or its
+  place in the list, counted from 0, for an item that is no map. A
+  `records` map or text holds no record: each of its keys or code points is
+  an item the rule fails. The tree's judgment refuses each one under
+  `malformed-record` by its place, and a merge base with one ends as that
+  crash for `record 0`; an empty map, an empty text and an empty list hold
+  no item. The rule reads the base's records under the base's own fuzz
+  lanes, the qualified lanes without a `target` in
+  `scripts/test-inventory.json` at the merge base, so a change that retires
+  or renames a fuzz lane leaves its base readable. A merge base that holds
+  the catalog and no inventory names no fuzz lane, and one whose inventory
+  cannot be read as strict JSON ends the command as the crash
+  `unreadable scripts/test-inventory.json at <commit>: <reason>`. A merge
+  base that holds no catalog has no record to compare, and its inventory
+  is not read. The
+  base's read takes each of the two files from a regular file of the merge
+  base's tree, as the one blob its path names: a symbolic link or another
+  entry at either path, a path the tree lists twice or under another object
+  than `git rev-parse <commit>:<path>` names, a listed object that is no
+  blob, and a file
+  the tree lists with more than 1,073,741,824 bytes, end the command as
+  `unreadable <file> at <commit>: <reason>` with no read of the file.
+  `admit` reads the tree's own inventory through the selector's bounded
+  reader and the same strict parse,
+  so an inventory that repeats a member ends `admit` as the crash
+  `unreadable <path>: repeats the member <name>`. The
+  pre-push tool names the base, the pushed
   tip's merge base with `origin/main`, as
   [the pre-push checks](#pre-push-checks) state. A call that names no base
   compares no earlier text and says so. The `Obligation catalog admission`

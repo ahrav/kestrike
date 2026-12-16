@@ -326,7 +326,7 @@ fn restart_recovery_under_the_carried_hold(reach: crate::failover::records::Reac
     assert_eq!(ended(stopped), Exit::Rerun(Rerun::Unactivated));
     assert_eq!(shard_now(&store).attempts, 1, "{reach:?}: the fresh bump");
     assert!(
-        local.held.get(),
+        local.stands(),
         "{reach:?}: the fresh recovery's hold stands behind its stop"
     );
     let mut other = client(&store);
@@ -356,7 +356,7 @@ fn restart_recovery_under_the_carried_hold(reach: crate::failover::records::Reac
     );
     assert_eq!(shard_now(&store), named, "{reach:?}: no bump");
     assert_eq!(medium(&control), 0, "{reach:?}");
-    assert!(local.held.get(), "{reach:?}: the hold stands");
+    assert!(local.stands(), "{reach:?}: the hold stands");
 
     local.release_held(&fresh_tests::local_record()).unwrap();
     let (role, recovery, _, connected) = recover_over(&mut local, true);
@@ -2158,7 +2158,7 @@ fn parks_until_its_first_role_read(class: Withdraws) {
         let (store, _log, mut parked, refused, local) =
             reread_that_withdraws(class, Unjudged::Nothing);
         assert!(
-            local.held.get(),
+            local.stands(),
             "{class:?}: no confirming write was acknowledged, so the hold stands"
         );
         let withdrew = matches!(
@@ -2232,12 +2232,22 @@ fn a_role_read_that_still_reads_another_namespace_runs_no_sequence() {
 
 fn restarts_over_the_unjudged_record(raced: Unjudged) {
     use crate::failover::single_reach::tests::{Script, restart_for};
-    use crate::storage::store::Client;
+    use crate::storage::store::{Client, StoreError};
     let holder = fresh_tests::holder();
     {
-        let (store, log, parked, _, local) = reread_that_withdraws(Withdraws::Log, raced);
+        let (store, log, parked, fresh, local) = reread_that_withdraws(Withdraws::Log, raced);
+        assert!(
+            matches!(fresh.check, SingleReachCheck::Reread(StoreError::Log)),
+            "{raced:?}: the fresh run stops at its reread, whose raise the log refused: {:?}",
+            fresh.check
+        );
+        assert_eq!(
+            super::recover::single_exit(&fresh, Role::Fresh).0,
+            Exit::Refused(super::Refusal::SingleReach(fresh.check.clone())),
+            "{raced:?}: the fresh incarnation parks"
+        );
         assert_eq!(local.record, Some(fresh_tests::local_record()));
-        assert!(local.held.get(), "the fresh run's hold stands");
+        assert!(local.stands(), "the fresh run's hold stands");
         drop(parked);
         log.fail.set(false);
         let mut next = Client::open(store.clone(), log.clone()).unwrap();
@@ -2257,7 +2267,7 @@ fn restarts_over_the_unjudged_record(raced: Unjudged) {
             assert!(restarted.warm().is_none(), "a clean record opens cold");
             assert!(script.calls().contains(&"mint"), "{:?}", script.calls());
             assert_eq!(shard_now(&store).attempts, 2, "its own bump");
-            assert!(!local.held.get(), "released behind its own bump");
+            assert!(!local.stands(), "released behind its own bump");
             return;
         }
         let refused = run.map(drop).unwrap_err();
@@ -2271,7 +2281,7 @@ fn restarts_over_the_unjudged_record(raced: Unjudged) {
         );
         assert!(script.calls().is_empty(), "refused before the connect");
         assert_eq!(shard_now(&store).attempts, 1, "no bump");
-        assert!(local.held.get(), "the hold stands");
+        assert!(local.stands(), "the hold stands");
     }
 }
 
