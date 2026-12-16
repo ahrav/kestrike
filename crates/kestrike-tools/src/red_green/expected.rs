@@ -57,7 +57,7 @@ pub const FRAMING: [&str; 10] = [
     r"running \d+ tests?",
     r"FAILED",
     r"test result: .*",
-    r"failures:",
+    r"failures( \(time limit exceeded\))?:",
     r"successes:",
     r"thread '.*' (\(\d+\) )?panicked at .*:\d+:\d+:",
     r"note: (run with .*|Some details .*|panic did not contain expected string|expected panic with string value,)",

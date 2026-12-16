@@ -494,6 +494,28 @@ fn an_outcome_reads_the_same_with_a_reset_that_ends_in_si() {
     }
 }
 
+/// libtest heads its list of the tests that ran past their time limit with
+/// `failures (time limit exceeded):`.
+#[test]
+fn the_heading_of_the_timed_failures_is_framing() {
+    let rows = [
+        framed("failures (time limit exceeded):"),
+        framed(&format!("test {TEST} ... failures (time limit exceeded):")),
+        kept("failures (time limit exceeded)"),
+        kept("failures (time limit exceeded): none"),
+        kept("failures  (time limit exceeded):"),
+        kept("successes (time limit exceeded):"),
+        (
+            block("| failures (time limit exceeded):\n| x\n"),
+            "\0\n\0\nx\n\0\n".to_owned(),
+        ),
+    ];
+    for (output, expected) in rows {
+        let found = unframed(output.as_bytes(), &Text::from(TEST));
+        assert_eq!(found, Text::from(expected), "{output:?}");
+    }
+}
+
 /// A header whose test ID holds [`NAMED`] bytes gives its block the shapes of that ID, and the quoted
 /// lines of a header with one byte more each become a NUL.
 #[test]
