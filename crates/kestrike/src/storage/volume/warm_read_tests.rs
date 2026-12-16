@@ -103,10 +103,10 @@ fn checkpointed_on(
             super::super::super::publication_tests::publish(&storage, &mut dev, &key(n), &[n; 40])
                 .unwrap(),
         );
-        for shard in 0..storage.index().unwrap().geometry.enabled().len() {
+        for enabled in storage.index().unwrap().geometry.enabled() {
             let mut budget = super::super::super::budget::WorkBudget::new(1 << 20);
             storage
-                .service_fills(crate::index::ShardIndex(shard), 8, &mut budget)
+                .service_fills(enabled.shard, 8, &mut budget)
                 .unwrap();
         }
     }
@@ -5545,10 +5545,14 @@ fn a_name_whose_identity_seeded_bytes_match_is_the_authentic_recovery_s_warm_sou
 /// The recovery module's source, whose documentation holds the corruption table.
 const CORRUPTION_TABLE: &str = include_str!("../recovery/mod.rs");
 
-/// The labels of the corruption table's rows that bear on a warm attach, in the table's order: the first backticked
-/// word of each row whose label starts neither `root-` nor `activation-`.
+/// The labels of the corruption table's rows that bear on a warm attach, in the table's order: of the table's lines,
+/// which run from its header line to the first line that is no table line, the first backticked word of each row
+/// whose label starts neither `root-` nor `activation-`.
 fn warm_attach_rows() -> Vec<&'static str> {
-    let rows = CORRUPTION_TABLE.lines().filter_map(|line| {
+    let lines = CORRUPTION_TABLE.lines();
+    let table = lines.skip_while(|line| !line.starts_with("//! | Row |"));
+    let rows = table.take_while(|line| line.starts_with("//! |"));
+    let rows = rows.filter_map(|line| {
         let cell = line.strip_prefix("//! |")?.trim_start();
         let (label, _) = cell.strip_prefix('`')?.split_once('`')?;
         Some(label)
@@ -5582,7 +5586,7 @@ struct Walk {
     apply: fn(&Written, &mut Given),
     /// The attach's outcome; its counts, which are the entries installed, the damage set, the untouched set, and
     /// the untouched entries the attach did not install; and the form of that cost. Under a drop those entries are
-    /// given up, and under a hold they are not lost.
+    /// given up where a clear follows, and under a hold they are not lost.
     shows: (MetadataOutcome, [usize; 4], Form),
     /// Whether the attach shows the row's class.
     class: fn(&Shown) -> bool,
@@ -5601,9 +5605,10 @@ enum Touched {
 enum Form {
     /// The attach opens and installs every untouched entry.
     Installs,
-    /// The attach refuses with a recorded cause of saved state or a limit and nothing unread. The fallback then
-    /// clears the named checkpoint and the next incarnation opens cold, as the obligation record
-    /// `refused-warm-load-reopens-cold` holds, so the untouched entries are given up. The table runs no fallback.
+    /// The attach refuses with a recorded cause of saved state or a limit and nothing unread: droppable by the
+    /// volume's rule. A clear of the named checkpoint and a cold reopen, which the obligation record
+    /// `refused-warm-load-reopens-cold` holds, are conditional on the host's gates and on a store clear that passes;
+    /// the untouched entries are given up where they follow. The table runs no fallback and reads no clear.
     Drop,
     /// The attach refuses and holds: nothing lost, no warm service until a read succeeds.
     Hold,
@@ -5628,7 +5633,8 @@ struct Written {
 }
 
 /// What a case hands the attach beside the medium: the checkpoint and the suffix its shard record names, the layout
-/// with its entry cap, and the read to fault, by its device start.
+/// with its entry cap, and the read to fault, by its device start. The fault is one that completes no unit, [`FAILED`]
+/// or [`SHORT`]: the test's own reader fails the read at that start whatever the fault.
 #[derive(Clone, Copy)]
 struct Given {
     named: NamedCheckpoint,
@@ -5772,15 +5778,15 @@ impl Written {
         }
     }
 
-    /// The entries an attach over the undamaged history installs, from the rows and the records: each row no record
-    /// removes, then each insert.
+    /// The entries an attach over the undamaged history installs, from the rows and the records: each row, then each
+    /// insert, that no record removes.
     fn clean(&self) -> Vec<Identity> {
         let effects = self.records.iter().map(effects);
         let removed: Vec<Identity> = effects.clone().filter_map(|(gone, _)| gone).collect();
         let inserted = effects.filter_map(|(_, entry)| entry.map(identity_of));
         let rows = self.rows.iter().map(identity_of);
-        rows.filter(|row| !removed.contains(row))
-            .chain(inserted)
+        rows.chain(inserted)
+            .filter(|entry| !removed.contains(entry))
             .collect()
     }
 
@@ -5825,9 +5831,10 @@ impl Written {
                     if !volume.readiness().initializing() {
                         break;
                     }
-                    let mut submitted = slot_submitted(control).into_iter();
                     if let Some((at, planted)) = fault
-                        && let Some((token, _)) = submitted.find(|read| read.1 == at)
+                        && let Some((token, _)) = slot_submitted(control)
+                            .into_iter()
+                            .find(|read| read.1 == at)
                     {
                         control.fault(token, planted);
                         fault = None;
@@ -5870,8 +5877,10 @@ impl Given {
 }
 
 /// Holds what an attach showed against its case and the reference the written rows and records give: the untouched
-/// set is each entry of [`Written::clean`] outside the case's damage set. The table counts and judges no cost: a
-/// refusal that gives up every untouched entry passes where the case states it.
+/// set is each entry of [`Written::clean`] outside the case's damage set. It counts an insert behind a damaged block
+/// and leaves out the entry whose tombstone that block held, which is damage; the replay table's untouched set does
+/// the reverse. The table counts and judges no cost: a
+/// refusal that installs no untouched entry passes where the case states it.
 ///
 /// # Errors
 ///
@@ -5986,6 +5995,8 @@ const CASES: [Case; 26] = [
             class: |shown| matches!(header_of(shown, 2), Some(HeaderMismatch::Version { .. })),
         }),
     },
+    // The header's check reads the lengths ahead of the header crc, so one inverted byte of `body_len` in a written
+    // unit gives the class with no reseal.
     Case {
         row: "header-lengths",
         mark: Mark::Damage(Walk {
@@ -6005,8 +6016,8 @@ const CASES: [Case; 26] = [
             class: |shown| matches!(header_of(shown, 1), Some(HeaderMismatch::HeaderCrc { .. })),
         }),
     },
-    // Data unit 2 as the capture before the named one wrote it: no bit damage gives a header whose crc checks and
-    // whose identity differs.
+    // Data unit 2 as the capture before the named one wrote it. An edit with no reseal fails the header crc ahead of
+    // the identity, so the case encodes the header again over the earlier identity.
     Case {
         row: "header-identity",
         mark: Mark::Planted(Walk {
@@ -6023,7 +6034,8 @@ const CASES: [Case; 26] = [
     },
     // The record names a checkpoint of a session of the next generation and each unit of the slot is that
     // checkpoint's, so the identity matches and the reader does not admit the session. Every unit fails: the damage
-    // set is every row, and the untouched set the suffix's three inserts.
+    // set is every row, and the untouched set the suffix's three inserts. The record is of generation 1 and the
+    // named session of the next, a name the store's clear refuses: the three are not installed and no clear follows.
     Case {
         row: "header-session",
         mark: Mark::Planted(Walk {
@@ -6042,6 +6054,8 @@ const CASES: [Case; 26] = [
             },
         }),
     },
+    // Data unit 2 under a header that names a payload offset of 4096, encoded again so that its crc checks: the
+    // position is compared behind the crc and the identity.
     Case {
         row: "header-position",
         mark: Mark::Planted(Walk {
@@ -6082,7 +6096,7 @@ const CASES: [Case; 26] = [
         }),
     },
     // Unit 0 records four units where the record names three. Unit 0 holds no row, so the damage set is empty and
-    // the refusal gives up every entry of the undamaged history.
+    // the refusal installs no entry of the undamaged history.
     Case {
         row: "unit-count",
         mark: Mark::Planted(Walk {
@@ -6256,10 +6270,10 @@ const CASES: [Case; 26] = [
             },
         }),
     },
-    // The row's second clause. The layout caps the entries at the slot's own 50, so the slot passes the cap. The
-    // case's premises: with every read whole the history's final set of 52 refuses `Entries`, a drop, and the
-    // final set of 51 with the last suffix block outside the suffix refuses `Entries` too. With that block inside
-    // the suffix and its read failed the final set is the same 51, and the `Entries` verdict yields to
+    // The row's second clause. The layout caps the entries at the slot's own 50, so the slot's rows stay within the
+    // cap. The case's premises: with every read whole the history's final set of 52 refuses `Entries`, a drop, and
+    // the final set of 51 with the last suffix block outside the suffix refuses `Entries` too. With that block
+    // inside the suffix and its read failed the final set is the same 51, and the `Entries` verdict yields to
     // `Unreadable`. The case states the form of the failed read; under this cap an attach whose reads all succeed
     // refuses `Entries`, the drop of the first premise.
     Case {
@@ -6302,9 +6316,10 @@ const CASES: [Case; 26] = [
     },
     // The suffix's last block, at the certified end, is the sealed encoding's block of the same shard, session and
     // LSN. Of the row's two standing behaviors the case states the drop: the recorded cause is `Limit` with nothing
-    // unread, which the fallback reads as a drop and clears the named checkpoint. The other, the hold of a host
-    // restart that runs no fallback, with the same checkpoint named, is what the corruption table's row states,
-    // and the table does not walk it.
+    // unread, droppable by the volume's rule. A clear of the named checkpoint is conditional on the host's gates and
+    // on a store clear that passes, and the case reads none. The other, the hold of a host restart that runs no
+    // fallback, with the same checkpoint named, is what the corruption table's row states, and the table does not
+    // walk it.
     Case {
         row: "attach-other-encoding",
         mark: Mark::Planted(Walk {
@@ -6401,7 +6416,9 @@ fn each_warm_attach_row_of_the_corruption_table_installs_and_leaves_out_what_its
         let (outcome, _, form) = walk.shows;
         let cost = match form {
             Form::Installs => "left out",
-            Form::Drop => "given up: a drop, cleared and reopened cold by the fallback",
+            Form::Drop => {
+                "not installed: droppable by the volume's rule, given up where the host's gates and the store's clear pass"
+            }
             Form::Hold => "held back: a hold, nothing lost, no warm service until a read succeeds",
         };
         println!(

@@ -1902,7 +1902,12 @@ struct Arm {
     held: Held,
 }
 
-/// What an arm's packed records give under its hole.
+/// The blocks of an arm's chain: the four records every arm holds and the arm's tombstone, a hole position each.
+const BLOCKS: usize = 5;
+
+/// What an arm's packed records give under its hole. The table's untouched set is not the attach table's: here the
+/// entry whose tombstone the hole held is untouched and an insert behind the hole is dropped, where the attach table
+/// counts that entry as damage and such an insert as untouched.
 struct Reference {
     /// The untouched set, in the replay's order: each entry of the checkpoint and each insert before the hole that
     /// no whole record removes. A tombstone behind the hole still removes its entry.
@@ -1920,6 +1925,7 @@ impl Reference {
     fn of(base: &[CaptureEntry], chain: &[Record], hole: Option<usize>) -> Self {
         let mut untouched = base.to_vec();
         let (mut possibly, mut dropped) = (Vec::new(), Vec::new());
+        let mut excluded = Vec::new();
         for (lsn, record) in chain.iter().enumerate() {
             let (removed, inserted) = super::suffix_tests::effects(record);
             let side = hole.map_or(Ordering::Less, |hole| lsn.cmp(&hole));
@@ -1927,13 +1933,14 @@ impl Reference {
                 possibly.extend(removed);
                 continue;
             }
-            untouched.retain(|entry| Some(identity_of(entry)) != removed);
+            excluded.extend(removed);
             match inserted {
                 Some(entry) if side == Ordering::Less => untouched.push(entry.clone()),
                 Some(entry) => dropped.push(identity_of(entry)),
                 None => {}
             }
         }
+        untouched.retain(|entry| !excluded.contains(&identity_of(entry)));
         possibly.retain(|gone| untouched.iter().any(|entry| identity_of(entry) == *gone));
         Self {
             untouched,
@@ -1966,11 +1973,13 @@ impl Arm {
             }
         };
         chain.insert(self.at, tombstone);
+        assert_eq!(chain.len(), BLOCKS, "a block for each hole position");
         chain
     }
 
     /// Replays the arm's chain of one-record blocks, certified to its end, over a checkpoint of three entries: whole
-    /// first, where the tombstone removes its entry, then under the arm's hole. Returns three counts: the entries the
+    /// first, where the replay excludes the identities the chain's two tombstones name and so removes the arm's
+    /// entry, then under the arm's hole. Neither replay reports a tail. Returns three counts: the entries the
     /// replay kept under the hole, the possibly removed entries among them, each with the arm's `held` as its
     /// tombstone's cause, and the inserts it dropped.
     ///
@@ -1991,10 +2000,19 @@ impl Arm {
         let ancestry = [suffix(0, end, end)];
         let whole = medium.replay(&base, 0, &ancestry);
         assert_eq!(whole.entries, Reference::of(&base, &chain, None).untouched);
+        let named = chain
+            .iter()
+            .filter_map(|record| super::suffix_tests::effects(record).0);
+        assert_eq!(
+            whole.report.excluded,
+            named.collect::<Vec<Identity>>(),
+            "whole, the replay excludes the identity each tombstone names"
+        );
         assert!(
             !whole.entries.contains(&base[0]) && whole.installable(),
             "whole, the tombstone removes its entry"
         );
+        assert!(whole.report.tails.is_empty(), "whole, no hole and no tail");
         let (cause, unread) = match self.form {
             Form::Check => {
                 medium.damage(hole);
@@ -2018,6 +2036,10 @@ impl Arm {
             ));
         }
         assert_eq!(load.report.damage, [Hole { lsn: hole, cause }]);
+        assert!(
+            load.report.tails.is_empty(),
+            "a hole below the certified end"
+        );
         assert!(!load.installable(), "a load under a damage hole");
         assert_eq!(load.report.unread, unread);
         assert_eq!(load.report.dropped, reference.dropped);
@@ -2045,7 +2067,7 @@ fn a_hole_at_each_position_of_a_suffix_keeps_the_untouched_set_and_the_entry_its
         Held::Invalidation,
         Held::Replacement,
     ];
-    let counts = [[2, 1, 3], [3, 1, 2], [3, 1, 2], [4, 1, 1], [5, 1, 0]];
+    let counts: [[usize; 3]; BLOCKS] = [[2, 1, 3], [3, 1, 2], [3, 1, 2], [4, 1, 1], [5, 1, 0]];
     for (at, counts) in counts.into_iter().enumerate() {
         for form in [Form::Check, Form::Read] {
             for held in held {

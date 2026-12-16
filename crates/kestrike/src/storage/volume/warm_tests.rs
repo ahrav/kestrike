@@ -242,7 +242,8 @@ fn decoded(
     decoded_from(storage, (&layout, ck, &[]), reader, (&bytes, whole, None))
 }
 
-/// The load a slot reader decodes under `storage`'s hasher and load limits, over [`DESTINATIONS`] destinations, for
+/// The load a slot reader decodes under `storage`'s hasher and the fixture's [`limits`] over it, an entry cap of 1024
+/// and no reserve that are not an attach's own, over [`DESTINATIONS`] destinations, for
 /// the reader session `reader` from `prefix`, the bytes of a metadata prefix under `layout`: the checkpoint `named`
 /// and, from cut 0, the suffixes of `ancestry`, read in windows of `read_len` bytes. The read that starts at the
 /// device byte `unread` fails, and every other read completes whole.
