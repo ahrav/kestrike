@@ -156,6 +156,7 @@ pub use acceptance::{
 #[cfg(test)]
 pub(crate) use acceptance::{Assumed, assume_label, assume_supplies};
 pub use acceptance::{Exclusion, exclusion};
+pub(crate) use acceptance::{Named, OpenReport, Unreported};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
