@@ -4329,6 +4329,18 @@ fn helper_and_constant_reads_resolve_where_rust_places_them() {
             "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { use super::*; only_on_arm! { fn emit(_: &'static str) {} } pub fn run() { emit(\"macro\"); } } }",
             "a conditional or macro-written function can rebind emit",
         ),
+        (
+            "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { use crate::wire::*; pub fn run() { emit(\"decoy\"); } } }\nmod wire { pub fn emit(_: &'static str) {} }",
+            "a glob import can rebind emit",
+        ),
+        (
+            "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { use super::*; use crate::wire::*; pub fn run() { emit(\"decoy\"); } } }\nmod wire { pub fn emit(_: &'static str) {} }",
+            "a glob import can rebind emit",
+        ),
+        (
+            "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { pub fn run() { emit(\"unimported\"); } } }",
+            "emit names no import of its helper's module",
+        ),
     ] {
         assert_ast_refusal(&ast_scan(source), ending);
     }
@@ -4355,8 +4367,12 @@ fn helper_and_constant_reads_resolve_where_rust_places_them() {
             &[][..],
         ),
         (
-            "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { pub fn run() { emit(\"kept\"); } } }",
+            "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { use super::*; pub fn run() { emit(\"kept\"); } } }",
             &["kept"],
+        ),
+        (
+            "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod mid { use super::*; mod child { use super::*; pub fn run() { emit(\"chained\"); } } } }",
+            &["chained"],
         ),
         (
             "struct Checker; impl Checker { fn emit(rule: &'static str) { Failure::Violation(0, rule); } pub fn run() { Self::emit(\"r\"); } }",

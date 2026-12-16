@@ -417,6 +417,58 @@ impl Corpus {
         })
     }
 
+    /// Whether a glob import of module `target` brings module `group`'s
+    /// item `name`. `target == group` proves the binding immediately. In
+    /// any other `target`, a module-scope import named `name` or a
+    /// nonlocal function named `name` blocks the proof. Otherwise, `target`
+    /// needs at least one module-scope glob, and every such glob must prove
+    /// the binding. A cycle of globs proves nothing.
+    fn glob_proves(
+        &self,
+        target: &str,
+        group: &str,
+        name: &str,
+        visited: &mut BTreeSet<String>,
+    ) -> bool {
+        if target == group {
+            return true;
+        }
+        if !visited.insert(target.to_owned()) {
+            return false;
+        }
+        let mut globs = Vec::new();
+        for (other, at, event) in self.events() {
+            if let Event::PathImport {
+                name: imported,
+                source,
+                block: None,
+                ..
+            } = event
+                && self.group(other, &at.inline) == target
+            {
+                if imported == name {
+                    return false;
+                }
+                if imported == "*" {
+                    globs.push(self.qualify(other, at, source));
+                }
+            }
+        }
+        let declares = self.files.iter().enumerate().any(|(file, source)| {
+            source.functions.iter().any(|function| {
+                !function.local
+                    && function.name == name
+                    && self.group(file, &function.site.inline) == target
+            })
+        });
+        !declares
+            && !globs.is_empty()
+            && globs.iter().all(|glob| {
+                glob.as_deref()
+                    .is_some_and(|glob| self.glob_proves(glob, group, name, visited))
+            })
+    }
+
     /// Whether a module group holds a module-scope import of the name or a
     /// glob import, either of which can re-export the name.
     fn reexports(&self, target: &str, name: &str) -> bool {
@@ -1143,6 +1195,39 @@ impl<'a> Solver<'a> {
                             &format!("a conditional or macro-written function can rebind {last}"),
                         );
                         continue;
+                    }
+                    // A bare call in a descendant module reaches an
+                    // ancestor's helper through a glob import of the
+                    // helper's module. A glob with a different or
+                    // unresolved target can rebind the helper's name.
+                    if !method
+                        && in_group
+                        && redeclared.is_none()
+                        && site_group != group
+                        && !function.associated
+                    {
+                        let globs: Vec<_> = self
+                            .corpus
+                            .imports(file, site, "*", true, true)
+                            .map(|(at, path)| self.corpus.qualify(file, at, path))
+                            .collect();
+                        if globs.is_empty() {
+                            self.error(
+                                file,
+                                site,
+                                &format!("{last} names no import of its helper's module"),
+                            );
+                            continue;
+                        }
+                        if !globs.iter().all(|target| {
+                            target.as_deref().is_some_and(|target| {
+                                self.corpus
+                                    .glob_proves(target, &group, last, &mut BTreeSet::new())
+                            })
+                        }) {
+                            self.error(file, site, &format!("a glob import can rebind {last}"));
+                            continue;
+                        }
                     }
                     in_group && redeclared.is_none() && (!function.associated || method)
                 } else {
