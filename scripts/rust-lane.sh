@@ -2320,8 +2320,8 @@ quint() {
           break
         # `--work-tree=.` overrides `core.worktree` and sets `${above:-/}` as Git's work tree. The second listing
         # reads the index against the work tree the repository is configured with.
-        elif ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" --work-tree=. ls-files --full-name -- "${paths[@]}") \
-          || ! configured=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "${paths[@]}"); then
+        elif ! tracked=$("${own[@]}" git -c core.fsmonitor=false --literal-pathspecs -C "${above:-/}" --work-tree=. ls-files --full-name -- "${paths[@]}") \
+          || ! configured=$("${own[@]}" git -c core.fsmonitor=false --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "${paths[@]}"); then
           refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint $kind removes"
         elif [ -n "$tracked$configured" ]; then
           tracked=${tracked:-$configured}

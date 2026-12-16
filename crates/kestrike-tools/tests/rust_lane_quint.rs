@@ -2072,6 +2072,36 @@ fn a_join_lists_tracked_entries_under_each_exported_pathspec_mode() {
     }
 }
 
+/// `git ls-files` starts the program that `core.fsmonitor` names.
+#[test]
+fn the_lane_s_listing_starts_no_program_that_core_fsmonitor_names() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let started = lane.path("started");
+    let monitor = lane.path("monitor");
+    executable(
+        &monitor,
+        &format!("#!/bin/sh\n: > {}\nexit 1\n", shell_word(&started)),
+    );
+    let held = root.join("held");
+    directory(&held.join("shards"), 0o700);
+    written(&held.join("report.json"), "tracked\n");
+    git(&lane, &root, &["add", "held/report.json"]);
+    git(&lane, &root, &["config", "core.fsmonitor", utf8(&monitor)]);
+    for words in [&["quint", "join"][..], &["quint", "1"]] {
+        let mut command = quint(&lane, &root, words);
+        command.env("EVIDENCE", &held);
+        let step = lane.run(command);
+        assert_eq!(step.code, Some(1), "{words:?}: {}", shown(&step));
+        assert!(
+            step.stderr.contains("Git tracks held/report.json under"),
+            "{words:?}: {}",
+            shown(&step)
+        );
+        assert!(absent(&started), "{words:?}: the monitor started");
+    }
+}
+
 /// The join uses the checkout's index to decide whether cleanup would remove a tracked file.
 #[test]
 fn the_lane_reads_its_checkout_under_five_exported_variables_that_name_another_repository() {
