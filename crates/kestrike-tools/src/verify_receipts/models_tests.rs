@@ -200,6 +200,25 @@ fn tla_properties_come_from_the_bounded_read_even_if_the_base_is_replaced() {
     assert!(properties.contains("ClosedIsFinal"), "{properties:?}");
 }
 
+#[test]
+fn a_module_the_tla_runner_refuses_ends_the_judgment_as_a_crash_that_names_the_runner() {
+    let fault = super::models::tla_properties(
+        Path::new("/made/tla/Lifecycle.tla"),
+        " stray\n---- MODULE Lifecycle ----\n====\n",
+        |path, _, _| {
+            panic!(
+                "{}: no base is read behind a refused module",
+                path.display()
+            )
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        fault.to_string(),
+        "Crash: tla-check cannot list the properties of Lifecycle.tla: module text 'stray' precedes its first line at column 0"
+    );
+}
+
 const JOINS: &str = "module coverage_join {\n  val ExclusionCovered = and {\n    Covered,\n    Excluded,\n  }\n  val Covered = true\n  val Excluded = true\n}\n\nmodule other_join {\n  val Unreached = true\n}\n";
 
 fn planted(model: &str, text: &str) -> Scratch {
