@@ -1,10 +1,16 @@
 //! P2 VERIFIED-BYTES in the steady and the saturation phase: one wrong byte, a short body or a long
 //! body of a hit ends the run with the rows that had ended, the failed line that names the phase,
-//! the key and the first differing offset, and no closing line. The control runs the driver
+//! the key and the first differing offset, and no closing line, for a hit of each class of the
+//! plan, the class with no metadata among them. The control runs the driver
 //! compiled beside a comparison that is a constant false and shows the check fire.
 
-use super::support_tests::{Asked, Case, Change, POPULATION, Rig, differences, drive, stops_at};
-use super::{Cause, Stop, planted_compare_tests};
+use std::collections::BTreeSet;
+
+use super::support_tests::{
+    Asked, Case, Change, POPULATION, Rig, differences, differences_with_no_metadata, drive,
+    stops_at,
+};
+use super::{Cause, Phase, Stop, planted_compare_tests};
 
 /// The first steady request of a loaded key that stands behind a miss, so GET rows and fill rows
 /// stand ahead of it: its place among the steady requests, its row among the phase's rows in a
@@ -79,6 +85,42 @@ fn a_wrong_byte_a_short_body_and_a_long_body_end_the_run_in_steady_and_in_satura
             // the turn of the stop, less the row of the hit that differs.
             let ended = &file.lines[..file.lines.len() - 1];
             assert_eq!(ended, &rows[..], "{scenario}, {change:?}");
+        }
+    }
+}
+
+#[test]
+fn a_steady_hit_of_each_class_is_held_to_every_byte_and_to_both_lengths() {
+    let case = Case::new();
+    // The classes of the load: three with metadata, whose bodies end on a word of the content's
+    // stream and off one, the largest past a thousand bytes, and one with no metadata.
+    let sizes = case.load.iter().map(|asked| (asked.metadata, asked.body));
+    let sizes: BTreeSet<(usize, usize)> = sizes.collect();
+    assert_eq!(sizes.len(), 4, "the load holds a key of each class");
+    for (metadata, body) in sizes {
+        // The first steady request of a loaded key of the class.
+        let of_class = |asked: &Asked| {
+            asked.key < POPULATION && (asked.metadata, asked.body) == (metadata, body)
+        };
+        let at = case.steady.iter().position(of_class);
+        let at = at.expect("the steady phase reads a loaded key of each class");
+        let asked = case.steady[at];
+        let differ = match metadata {
+            0 => differences_with_no_metadata(&asked).to_vec(),
+            _ => differences(&asked).to_vec(),
+        };
+        for (change, offset) in differ {
+            let mut rig = Rig::get(asked.key, case.steady_place(at), change.clone());
+            let (file, ended) = case.run(&mut rig, drive);
+            assert_eq!(rig.changed, 1, "{change:?} of {asked:?}");
+            let differs = Cause::Differs(offset as u64);
+            let stopped = matches!(
+                ended,
+                Err(Stop::Failed { phase: Phase::Steady, key, cause })
+                    if key == asked.key && cause == differs
+            );
+            assert!(stopped, "{change:?} of {asked:?}: {ended:?}");
+            stops_at(&file, "steady", asked.key, offset);
         }
     }
 }

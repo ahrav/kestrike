@@ -1,13 +1,15 @@
 //! P3 READ-BACK: every acknowledged steady fill is read back once behind the steady phase and
 //! compared as a hit, and the closing line's `read_back` is their count. A read-back whose bytes
 //! differ, that misses, is refused or fails ends the run with a failed line of the phase
-//! `read_back`. The control runs the driver compiled beside a comparison that is a constant false
+//! `read_back`, and a read-back the client answers `busy` is offered again in its place. The
+//! control runs the driver compiled beside a comparison that is a constant false
 //! and shows the check fire.
 
 use super::support_tests::{
-    Asked, CONCURRENCY, Case, Change, File, POPULATION, Rig, content, differences, drive, stops_at,
+    Asked, CONCURRENCY, Call, Case, Change, File, POPULATION, Rig, content, differences, drive,
+    stops_at,
 };
-use super::{Cause, Decision, Phase, Stop, planted_compare_tests};
+use super::{Cause, Decision, Phase, Stop, TURN_US, planted_compare_tests};
 
 /// The steady requests that miss, in the tape's order: each reads a key above the loaded ones.
 fn misses(case: &Case) -> Vec<Asked> {
@@ -120,6 +122,31 @@ fn a_miss_of_a_loaded_key_is_filled_and_read_back_for_each_fill_and_a_failed_fil
     let [_, _, fills, counted] = file.closed();
     let fill_rows = (case.load.len() + acked.len()) as u64;
     assert_eq!((fills, counted), (fill_rows, acked.len() as u64));
+}
+
+#[test]
+fn a_read_back_the_client_answers_busy_is_offered_again_and_every_fill_is_read_back() {
+    let case = Case::new();
+    let clean = case.closes(&mut Rig::default());
+    let acked: Vec<u64> = misses(&case).iter().map(|asked| asked.key).collect();
+    assert!(acked.len() > CONCURRENCY, "{acked:?}");
+    // The client is busy for the two turns behind the steady phase, with no request in flight.
+    let ends_us = clean.span("steady").end_us.expect("the phase closed");
+    let mut rig = Rig::default();
+    rig.busy_us = ends_us..ends_us + 2 * TURN_US;
+    let file = case.closes(&mut rig);
+    // Each busy turn offers the first read-back once, and nothing behind it.
+    let offers = [0, TURN_US].map(|turn_us| (ends_us + turn_us, Call::Get, acked[0]));
+    assert_eq!(rig.busy, offers);
+    // The read-back the client answered `busy` keeps its place: one read-back for each
+    // acknowledged fill, in the fills' order, from the turn the client has room.
+    assert_eq!(read_backs(&rig, &file), acked);
+    let admitted = rig.gets.iter().find(|(at_us, _)| *at_us >= ends_us);
+    assert_eq!(admitted, Some(&(ends_us + 2 * TURN_US, acked[0])));
+    assert_eq!(file.closed()[3], acked.len() as u64);
+    // The file holds what a run with no fault holds ahead of the saturation phase.
+    let ahead = clean.line_of("saturation", 0) - 1;
+    assert_eq!(file.lines[..ahead], clean.lines[..ahead]);
 }
 
 #[test]
