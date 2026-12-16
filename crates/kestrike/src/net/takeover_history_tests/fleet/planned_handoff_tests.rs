@@ -492,6 +492,52 @@ fn control_the_draining_target_s_sweep_one_short_fails_the_retained_rule_when_th
     );
 }
 
+/// The catalog's record of the draining handoff cites that history as its one test and its two controls, each with
+/// its rule's text, and its `invariant` states its class, its readings, how it fails and its limits, and then names
+/// its assumptions under one clause that reads none as established: END-foreign, NEW-EXCLUSION, DURABLE and the
+/// deployment assumption with its two gates. The catalog's own checks pass a record that cites no test and one
+/// whose `invariant` names no assumption, so both are held here.
+#[test]
+fn the_draining_handoff_s_record_cites_its_history_and_controls_and_names_its_class_and_its_assumptions()
+ {
+    use crate::net::terminal_tests::{OBLIGATIONS, record_controls, record_tests};
+    const RECORD: &str = "planned-handoff-to-a-draining-target-is-admitted-and-the-target-serves-exactly-the-acknowledged-membership";
+    const HISTORY: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::a_planned_handoff_to_a_target_the_directory_lists_draining_is_admitted_and_the_target_serves_exactly_the_acknowledged_membership";
+    const STALE: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::control_a_stale_hit_planted_in_the_draining_handoff_s_report_fails_the_stale_hit_rule";
+    const SHORT: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::control_the_draining_target_s_sweep_one_short_fails_the_retained_rule_when_the_verdicts_are_judged_again";
+    assert_eq!(
+        record_tests(&OBLIGATIONS, RECORD),
+        BTreeSet::from([HISTORY])
+    );
+    assert_eq!(
+        record_controls(&OBLIGATIONS, RECORD),
+        BTreeSet::from([(STALE, hosts::STALE_HIT), (SHORT, oracles::UNSERVED)])
+    );
+    let records = (OBLIGATIONS["records"].as_array()).expect("the catalog's records");
+    let record = (records.iter().find(|record| record["id"] == RECORD)).expect("the record");
+    assert_eq!(record["job"], "workspace");
+    let invariant = record["invariant"]
+        .as_str()
+        .expect("the record's invariant");
+    let (stated, assumed) = invariant
+        .split_once(" ASSUMPTIONS, none read as established: ")
+        .expect("the clause that names the assumptions");
+    let class = "CLASS: a simulation result of one fleet history on its named root, root 1 of the small layout, serial";
+    assert!(stated.starts_with(class), "{stated}");
+    let clauses = [" READS: ", " FAILS: ", " LIMITS: "];
+    let at: Vec<_> = clauses.iter().map(|clause| stated.find(clause)).collect();
+    assert!(at[0].is_some() && at.is_sorted(), "{at:?}: {stated}");
+    for name in [
+        "END-foreign",
+        "NEW-EXCLUSION",
+        "DURABLE",
+        "HOST-GATE",
+        "STANDBY-GATE",
+    ] {
+        assert!(assumed.contains(name), "{name}: {assumed}");
+    }
+}
+
 /// Shard 3's transfer names H5 as owner while H5's attach entry is ended. H5 parks on `Local(Ended)`, the loop
 /// designates H0 for the fresh need because the planner ranks a host with a live attach first, and H0 takes the shard
 /// over warm. The gate halts with `Takeover`. The run replays its tape to an equal report, and the checks count that
