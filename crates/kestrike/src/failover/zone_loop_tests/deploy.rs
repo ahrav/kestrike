@@ -1037,6 +1037,7 @@ fn a_reopened_phase_takes_an_omitted_shard_s_baseline_and_reads_a_removal_at_the
     };
     let owed = Members {
         release: 1,
+        target: NEW,
         colors: vec![(Color(1), vec![member])],
         canary: None,
     };

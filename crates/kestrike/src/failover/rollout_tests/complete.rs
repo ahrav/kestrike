@@ -121,6 +121,7 @@ pub(super) fn membership(color: Color, members: &[(u32, u64, bool)]) -> Members 
     };
     Members {
         release: 1,
+        target: NEW,
         colors: vec![(color, members.iter().map(member).collect())],
         canary: None,
     }

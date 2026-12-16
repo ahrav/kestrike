@@ -2,7 +2,9 @@
 //! record: it watches the restored canary, follows each restored member, and refuses a `Start` whose color list
 //! omits a restored color.
 
-use super::complete::{HELD, TAKEOVER, crowd, owed, read, removal, run, take_over};
+use super::complete::{
+    DONE, HELD, TAKEOVER, crowd, membership, owed, read, removal, run, take_over,
+};
 use super::handover::{canary_on_basic, canary_on_basic_in, successor};
 use super::refused::{color_a_admitting, owing, taken_by};
 use super::rules::{logged, retried};
@@ -11,6 +13,21 @@ use crate::failover::records::{ATTEMPTS_MAX, NamedCheckpoint};
 use crate::failover::rollout::{Canary, MAX_KEPT, Member, Members};
 
 const LOAD_DAMAGE: (State, Option<Reason>) = (State::Halted, Some(Reason::LoadDamage));
+const OTHER: [u8; 32] = [0x33; 32];
+
+fn rollback(color: Color, release: Release) -> Command {
+    let Command::Start {
+        release,
+        authorization,
+    } = start(color, release)
+    else {
+        unreachable!("`start` builds a `Start`");
+    };
+    Command::Rollback {
+        release,
+        authorization,
+    }
+}
 
 /// A checkpoint matching shard 1's current tenure provides full evidence for its restart.
 fn checkpoint_shard_1(world: &mut World) {
@@ -77,6 +94,7 @@ fn a_gate_hands_on_the_canary_it_verified_from_its_log_ahead_of_a_start() {
     };
     let handed = Members {
         release: 1,
+        target: NEW,
         colors: Vec::new(),
         canary: Some(short),
     };
@@ -194,6 +212,7 @@ fn a_rebuild_reads_a_handed_canary_as_the_retry_of_its_logged_parent() {
     let (world, parent, retry) = retried();
     let canary = |action: Action| Members {
         release: 1,
+        target: NEW,
         colors: Vec::new(),
         canary: Some(Canary {
             action,
@@ -226,6 +245,7 @@ fn a_rebuild_holds_a_logged_action_and_a_handed_canary_to_the_attempt_bound() {
     };
     let canary = |action: Action| Members {
         release: 1,
+        target: NEW,
         colors: Vec::new(),
         canary: Some(Canary {
             action,
@@ -255,22 +275,9 @@ fn a_start_of_the_restored_release_is_refused_where_its_colors_omit_a_restored_c
     let mut only = release(1, NEW);
     only.colors = vec![A];
     for rollback in [false, true] {
-        let Command::Start {
-            release,
-            authorization,
-        } = start(A, only.clone())
-        else {
-            unreachable!("`start` builds a `Start`");
-        };
         let command = match rollback {
-            true => Command::Rollback {
-                release,
-                authorization,
-            },
-            false => Command::Start {
-                release,
-                authorization,
-            },
+            true => self::rollback(A, only.clone()),
+            false => start(A, only.clone()),
         };
         world.later(20);
         let refused = tick(&mut gate, &mut world, vec![command]);
@@ -339,6 +346,7 @@ fn a_gate_retains_no_spare_capacity_in_its_restored_members() {
     colors.push((B, Vec::with_capacity(8)));
     let handed = Members {
         release: 1,
+        target: NEW,
         colors,
         canary: None,
     };
@@ -395,4 +403,71 @@ fn the_member_bound_counts_every_color_together() {
         let listed = usize::from(expected == Decision::Accepted) * 2;
         assert_eq!(total, MAX_KEPT - 3 + later + listed);
     }
+}
+
+/// The restored record marks shard 7 complete on host 1 for color A under one target. When release 1 names a
+/// different target, the gate refuses both `Start` and `Rollback` with `Reason::Authorization`. The gate retains
+/// the record, and color A's final read differs from `DONE`. When the targets match, the gate accepts the
+/// `Start` and color A reads `DONE` over the complete member.
+#[test]
+fn a_successor_refuses_the_restored_release_under_another_target_than_its_record_names() {
+    let handed = |target: [u8; 32]| Members {
+        target,
+        ..membership(A, &[(7, 1, true)])
+    };
+    let authorization = Decision::Refused(Reason::Authorization);
+    for (target, command, expected) in [
+        (OTHER, start(A, release(1, NEW)), authorization),
+        (OTHER, rollback(A, release(1, NEW)), authorization),
+        (NEW, start(A, release(1, NEW)), Decision::Accepted),
+    ] {
+        let mut world = solo();
+        world.records.remove(&shard(5));
+        let mut gate = Gate::new(bounds());
+        gate.rebuild([], [], [], Some(handed(target)), world.now_us)
+            .unwrap();
+        world.later(20);
+        let decided = tick(&mut gate, &mut world, vec![command.clone()]);
+        assert_eq!(decided.decisions, [expected], "{command:?}");
+        let (reads, _) = run(&mut gate, &mut world, decided.admitted, 6);
+        let done = reads.last() == Some(&DONE);
+        assert_eq!(done, target == NEW, "{command:?}: {reads:?}");
+        if target == OTHER {
+            assert_eq!(gate.members(), Some(handed(OTHER)));
+        }
+    }
+}
+
+#[test]
+fn a_rebuild_holds_the_rows_of_the_restored_release_to_the_record_s_target() {
+    let world = solo();
+    let row = logged(&world, 7, 1);
+    let record = |target: [u8; 32], canary: Option<Action>| Members {
+        target,
+        canary: canary.map(|action| Canary {
+            action,
+            abandoned: false,
+        }),
+        ..membership(A, &[(7, 1, true)])
+    };
+    let refused = Err(RebuildError::Release(1));
+    for (log, handed, expected) in [
+        (vec![], record(OTHER, Some(row)), refused),
+        (vec![row], record(OTHER, None), refused),
+        (vec![row], record(NEW, None), Ok(())),
+        (vec![], record(NEW, Some(row)), Ok(())),
+    ] {
+        let mut gate = Gate::new(bounds());
+        let rebuilt = gate.rebuild(log, [], [], Some(handed.clone()), world.now_us);
+        assert_eq!(rebuilt, expected, "{handed:?}");
+        assert_eq!(gate.rebuilt(), expected.is_ok());
+    }
+    let mut gate = Gate::new(bounds());
+    let handed = record(OTHER, None);
+    gate.rebuild([], [], [], Some(handed.clone()), world.now_us)
+        .unwrap();
+    assert_eq!(gate.rebuild([row], [], [], None, world.now_us), refused);
+    assert!(!gate.rebuilt());
+    assert_eq!(gate.unreleased().count(), 0);
+    assert_eq!(gate.members(), Some(handed));
 }
