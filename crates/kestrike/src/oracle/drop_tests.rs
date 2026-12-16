@@ -4368,7 +4368,7 @@ fn a_removal_ahead_of_every_restore_is_placed_in_the_order_search() {
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
 
-fn restored_behind_the_capture(supplied: bool, later: u32) -> (History, OpId) {
+fn restored_behind_the_capture(supplied: u32, later: u32) -> (History, OpId) {
     let mut s = Script::new();
     let dated = s.begin_publish(K, A, BODY, Some(1));
     s.close(dated, Some(Outcome::Acknowledged));
@@ -4377,7 +4377,7 @@ fn restored_behind_the_capture(supplied: bool, later: u32) -> (History, OpId) {
     s.activate(RECOVERED, Some(T1), Some(CUT));
     s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
     s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
-    if supplied {
+    for _ in 0..supplied {
         s.restore(K, A, OTHER_CUT);
     }
     let expiry = s.begin_expire(K, A, 1);
@@ -4396,7 +4396,7 @@ fn restored_behind_the_capture(supplied: bool, later: u32) -> (History, OpId) {
 
 #[test]
 fn restores_behind_the_capture_take_no_width_of_the_order_search() {
-    let judged = |supplied: bool, later: u32| {
+    let judged = |supplied: u32, later: u32| {
         let (served, hit) = restored_behind_the_capture(supplied, later);
         let rows: Vec<_> = served.rows().iter().collect();
         let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
@@ -4410,9 +4410,12 @@ fn restores_behind_the_capture_take_no_width_of_the_order_search() {
             .filter(|restore| capture.responded < restore.responded)
             .count();
         assert_eq!(behind, later as usize);
-        assert_eq!(restores.len() - behind, 1 + usize::from(supplied));
+        assert_eq!(restores.len() - behind, 1 + supplied as usize);
         assert!(restores.iter().all(|restore| log.tag(restore) == T1_SECOND));
-        assert_eq!(rows.len() > super::bounds::HISTORY_BOUND, later > 0);
+        assert_eq!(
+            rows.len() > super::bounds::HISTORY_BOUND,
+            later + supplied > 1
+        );
         let retained = super::retention::judge_retention(&rows, &log, &mut Activations::default());
         (retained.map_err(|failed| (failed.rule, failed.op)), hit)
     };
@@ -4420,14 +4423,23 @@ fn restores_behind_the_capture_take_no_width_of_the_order_search() {
     let wide = u128::BITS;
     let mut unexpected = Vec::new();
     for later in [0, wide] {
-        let (held, _) = judged(true, later);
+        let (held, _) = judged(1, later);
         if held != Ok(None) {
             unexpected.push(format!("a supplied removal, {later}: {held:?}"));
         }
-        let (ended, hit) = judged(false, later);
+        let (ended, hit) = judged(0, later);
         if ended != Err((revived, hit)) {
             unexpected.push(format!("a removal of the only restore, {later}: {ended:?}"));
         }
+    }
+    let limit = super::bounds::SEARCH_BOUND;
+    let (narrow, _) = judged(wide - 3, 0);
+    if narrow != Ok(None) {
+        unexpected.push(format!("127 steps and the capture: {narrow:?}"));
+    }
+    let (wider, _) = judged(wide - 2, 0);
+    if wider != Ok(Some(Inconclusive::SearchBound { limit })) {
+        unexpected.push(format!("128 steps and the capture: {wider:?}"));
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
