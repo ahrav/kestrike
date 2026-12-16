@@ -72,6 +72,7 @@ pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std:
 pub(crate) enum Put {
     /// The write renames the record into place, as `state::publish` does.
     Replacing,
+    /// The write links the record at a vacant name, as `state::lodged_first` does.
     First,
 }
 
@@ -1402,9 +1403,9 @@ fn confirmed(
 /// the recovery does, and appends any recovery diagnostics to `notes`. If `state::replaced` or
 /// `state::foreign_staging` matches the `line` error, `published` preserves the other writer's entry at `name` or at
 /// its staging name. After any other `line` error, `published` attempts cleanup at `name` through
-/// `state::remove_read`, then links `spare` at `name` only if `name` is vacant. `Unpublished::spared` is true
-/// exactly when the recovery makes that link, and `Unpublished::foreign` is true when the recovery leaves another
-/// writer's entry at `name` or at the removal's aside name.
+/// `state::remove_read`, then links `spare` at `name` only if `name` is vacant.
+/// `Unpublished::foreign` is true when the recovery leaves another writer's entry at `name` or at the removal's
+/// aside name.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1453,8 +1454,8 @@ pub(crate) fn published(
     })
 }
 
-/// `Unpublished` preserves the original `publish` error. `spared` records whether the recovery linked `spare` at
-/// `name`, and `foreign` whether the recovery left another writer's entry at `name` or at the removal's aside name.
+/// `Unpublished` preserves the original `publish` error. `foreign` records whether the recovery left another
+/// writer's entry at `name` or at the removal's aside name.
 #[derive(Debug)]
 pub(crate) struct Unpublished {
     pub(crate) error: std::io::Error,
