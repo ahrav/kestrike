@@ -942,7 +942,7 @@ pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 18] = [
     ),
 ];
 
-pub const DEFINING: [(&str, &str, bool); 12] = [
+pub const DEFINING: [(&str, &str, bool); 13] = [
     ("inner/.rs", "macro_rules! head_form {}\n", true),
     (
         "inner/aliased.rs",
@@ -974,6 +974,11 @@ pub const DEFINING: [(&str, &str, bool); 12] = [
         "inner/fragment.rs",
         "macro_rules! make {\n    ($name:ident) => {\n        macro_rules! $name {\n            () => {};\n        }\n    };\n}\nmake!(head_form);\n",
         false,
+    ),
+    (
+        "inner/install.rs",
+        "macro_rules! install {\n    () => {\n        use super::other as head_form;\n    };\n}\n",
+        true,
     ),
     (
         "inner/nested.rs",
