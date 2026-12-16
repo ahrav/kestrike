@@ -1084,7 +1084,10 @@ fn a_record_the_shape_rule_fails_moves_no_citation_of_another_record() {
                   crate k, and a cited test belongs to one target";
     let shared = ("nonexistent-test".to_owned(), shared.to_owned());
     let valid = cites("a", &[], &[control("twice::t", "x")]);
-    assert_eq!(placed(std::slice::from_ref(&valid)), [shared.clone()]);
+    assert_eq!(
+        placed(std::slice::from_ref(&valid)),
+        std::slice::from_ref(&shared)
+    );
     let lacking = r#"{"id": "lacking", "job": "other", "tests": ["twice::t"]}"#;
     let found = placed(&[valid, lacking.to_owned()]);
     let fields = "needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', \
