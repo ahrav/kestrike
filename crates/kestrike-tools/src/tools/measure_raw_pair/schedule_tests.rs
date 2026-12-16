@@ -345,7 +345,8 @@ fn shaped(population: u64, rate: u64, (steady_s, restart_span_s): (u64, u64)) ->
 /// few. The two other sections hold a row for each object of the population: a population of exactly that
 /// count is taken and one of an object more is refused. The widest workload the reader admits, 86,400,000,000
 /// rows by its restart span, is refused as well. Each refusal stands ahead of the tape: under a smaller cap
-/// the fixture's tape is printed once where a section holds exactly the cap, and the writer is not called
+/// the fixture's tape is printed once where a section holds exactly the cap, and its schedule holds the digest
+/// of that tape's text; the writer is not called
 /// where the open section or the population holds a row more. The count of the open part's own rows is judged
 /// first.
 #[test]
@@ -395,6 +396,7 @@ fn a_workload_whose_tape_holds_more_rows_in_a_section_than_a_part_is_refused_ahe
     });
     let most = most.expect("a tape whose open section holds exactly the cap is built");
     assert_eq!((most.open().len(), printed), (1000, 1));
+    assert_eq!(most.tape_sha256(), fixture::tape_sha256(&restart, 3));
     let refused = Schedule::built(&restart, 3, 2999, unprinted);
     assert!(matches!(refused, Err(Unbuilt::Open(3000))));
     // A population of 3,001 objects over the fixture's 3,000 open rows.
@@ -406,6 +408,7 @@ fn a_workload_whose_tape_holds_more_rows_in_a_section_than_a_part_is_refused_ahe
     });
     let most = most.expect("a tape whose population holds exactly the cap is built");
     assert_eq!((most.open().len(), printed), (3000, 1));
+    assert_eq!(most.tape_sha256(), fixture::tape_sha256(&peopled, 3));
     let refused = Schedule::built(&peopled, 3, 3000, unprinted);
     assert!(matches!(refused, Err(Unbuilt::Population(3001))));
     let refused = Schedule::built(&peopled, 4, 3000, unprinted);
