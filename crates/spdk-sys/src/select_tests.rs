@@ -169,6 +169,11 @@ fn a_record_states_the_sanitizer_its_target_line_was_formed_with() {
 
 /// The build script, compiled as cargo compiles it.
 fn build_script() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT.get_or_init(compiled_build_script).clone()
+}
+
+fn compiled_build_script() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let script = Path::new(env!("OUT_DIR")).join("bindings-only-build-script");
     let compiled = Command::new(env!("SPDK_SYS_RUSTC"))
@@ -2071,11 +2076,21 @@ fn the_build_configures_a_prefix_of_plain_names_as_spelled_and_every_other_as_re
         ("a-repeated-slash", "link//absent", "target/absent", false),
         ("a-dot", "link/./absent", "target/absent", false),
         ("a-dot-dot", "link/../link/absent", "target/absent", false),
+        (
+            "a-dot-dot-behind-a-link",
+            "deep/../absent",
+            "target/absent",
+            false,
+        ),
         ("a-plain-path-with-a-slash", "target/", "target", false),
     ] {
         let dir = root.join(case);
         std::fs::create_dir_all(dir.join("target")).unwrap();
         symlink("target", dir.join("link")).unwrap();
+        if spelled.starts_with("deep/") {
+            std::fs::create_dir(dir.join("target/sub")).unwrap();
+            symlink("target/sub", dir.join("deep")).unwrap();
+        }
         let (resolved, spelled) = (
             dir.join(resolved),
             std::format!("{}/{spelled}", dir.display()),
@@ -2506,7 +2521,7 @@ const PLANTING_LAUNCHER: &str = "case $2 in\n  \
     prefix) printf '%s\\ndirectory %s\\n' \"$3\" \"$(stat -c '%d %i' -- \"$3\")\" ;;\n  \
     identity) count=$(($(cat \"$REPLIES/calls\" 2>/dev/null || echo 0) + 1))\n    \
     echo \"$count\" > \"$REPLIES/calls\"\n    \
-    [ \"$count\" != 2 ] || . \"$REPLIES/plant\"\n    \
+    [ \"$count\" != \"$(cat \"$REPLIES/at\")\" ] || . \"$REPLIES/plant\"\n    \
     stat -L -c '%d %i' -- \"$3\" ;;\n  \
     cleared) shift 3; exec env -i PATH=\"$PATH\" HOME=\"$HOME\" TMPDIR=\"$TMPDIR\" \"$@\" ;;\n\
     esac\n";
@@ -2526,6 +2541,7 @@ fn the_build_s_copy_replaces_an_entry_made_behind_its_emptiness_check() {
     std::fs::write(&victim, "kept\n").unwrap();
     let plant = "mkdir lib && ln -s \"$REPLIES/victim\" lib/libspdk_stub.a\n";
     std::fs::write(replies.join("plant"), plant).unwrap();
+    std::fs::write(replies.join("at"), "2\n").unwrap();
     let dir = root.join("case");
     let prefix = dir.join("prefix");
     std::fs::create_dir_all(&prefix).unwrap();
@@ -2554,6 +2570,67 @@ fn the_build_s_copy_replaces_an_entry_made_behind_its_emptiness_check() {
     );
     let archive = std::fs::symlink_metadata(prefix.join("lib/libspdk_stub.a")).unwrap();
     assert!(archive.is_file(), "the copy left the planted link in place");
+    let second = root.join("second");
+    let (prefix, aside) = (second.join("prefix"), second.join("aside"));
+    std::fs::create_dir_all(&prefix).unwrap();
+    let swap = "mv \"$3\" \"${3%/*}/aside\" && mkdir \"$3\"\n";
+    std::fs::write(replies.join("plant"), swap).unwrap();
+    std::fs::write(replies.join("at"), "3\n").unwrap();
+    std::fs::remove_file(replies.join("calls")).unwrap();
+    let built = built_as(root, &second, &prefix, None, &start);
+    let line = std::format!(
+        "install.sh: {0} no longer names {0}, the directory the build judged before its clone",
+        prefix.display()
+    );
+    assert!(!built.success, "the build exited 0");
+    assert!(built.stderr.contains(&line), "{}", built.stderr);
+    assert!(
+        aside.join("lib/libspdk_stub.a").is_file() && !aside.join("share").exists(),
+        "the judged directory holds the copy and no file of the build's own: {}",
+        built.stderr
+    );
+    assert!(
+        entries(&prefix).is_empty(),
+        "the build wrote under the new directory"
+    );
+}
+
+#[test]
+fn the_header_digest_starts_its_compiler_without_its_caller_s_cpath() {
+    let tree = Tree::new("header-digest-cpath");
+    let root = &tree.0;
+    let (krate, decoy, include) = (root.join("crate"), root.join("decoy"), root.join("include"));
+    for dir in [&krate.join("native"), &decoy, &include] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let bindings = "#include <own.h>\n#include <stdint.h>\n";
+    std::fs::write(krate.join("native/bindings.h"), bindings).unwrap();
+    std::fs::write(include.join("own.h"), "int own;\n").unwrap();
+    let poisoned = "#error \"CPATH reached the compiler\"\n";
+    std::fs::write(decoy.join("stdint.h"), poisoned).unwrap();
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
+    std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
+    let flag = std::format!("-I{}", include.display());
+    let digest = |cpath: Option<&Path>| {
+        let mut command = Command::new("bash");
+        command
+            .arg("native/header-digest.sh")
+            .arg(&include)
+            .arg(&flag)
+            .current_dir(&krate)
+            .env_remove("CDPATH")
+            .env_remove("CPATH");
+        if let Some(cpath) = cpath {
+            command.env("CPATH", cpath);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{cpath:?}: {stderr}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let plain = digest(None);
+    assert!(one_digest(&plain, 64), "{plain:?}");
+    assert_eq!(digest(Some(&decoy)), plain);
 }
 
 #[test]
