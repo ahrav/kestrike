@@ -17,7 +17,7 @@ use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::measure::marked;
+use super::measure::{CONTROLLERS, MODEL_OR_PAIR, Unlocated, marked};
 use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
@@ -155,6 +155,27 @@ impl Host {
         (self.0.resolve(serial))
             .map(Resolved)
             .map_err(|error| format!("{error:?}"))
+    }
+
+    pub(crate) fn untyped_identity(&self) -> Option<(&'static str, (u16, u16))> {
+        let expected = self.0.controller_identity();
+        Some((expected.model, expected.pci))
+    }
+
+    pub(crate) fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        self.0.resolve(serial).map(Resolved).map_err(|error| {
+            let unread = match &error {
+                IdentityError::NotFound => Some(CONTROLLERS),
+                IdentityError::NotEbs => Some(MODEL_OR_PAIR),
+                IdentityError::Attribute(name) => Some(*name),
+                _ => None,
+            };
+            Unlocated {
+                answer: format!("{error:?}"),
+                absent: matches!(error, IdentityError::Namespaces(0)),
+                unread: unread.map(str::to_owned),
+            }
+        })
     }
 
     fn shown(&self, serial: &str) -> Result<Option<Resolved>, IdentityError> {
@@ -631,11 +652,107 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     recorded_serial(state)
 }
 
-pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {
-    match Mappings::read_regular(&bind::mappings_path(state)) {
-        Ok(mappings) => standing(&mappings, Ok(())).map(drop),
-        Err(_) => Ok(()),
+fn parsed(text: &str) -> Result<Mappings, MappingsError> {
+    use std::io::Write;
+    let mut image = super::tools::anonymous(libc::MFD_CLOEXEC).map_err(MappingsError::Io)?;
+    (image.write_all(text.as_bytes())).map_err(MappingsError::Io)?;
+    Mappings::read(Path::new(&format!("/proc/self/fd/{}", image.as_raw_fd())))
+}
+
+const STATED: [&str; 3] = ["nvme.kind=", "nvme.serial=", "nvme.pci="];
+
+fn stated_whole(kind: &str, serial: &str, pci: &str) -> bool {
+    let hex = |part: &str| {
+        part.len() == 4 && (part.bytes()).all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    let printable = |byte: u8| (b'!'..=b'~').contains(&byte) && byte != b'=';
+    let stated = (1..=20).contains(&serial.len()) && serial.bytes().all(printable);
+    matches!(kind, "ebs" | "nvme" | "hdd")
+        && (stated || serial_of(serial).as_deref() == Some(serial))
+        && (pci.split_once(':')).is_some_and(|(vendor, device)| hex(vendor) && hex(device))
+}
+
+fn format_3_of(text: &str) -> Option<(String, Option<(&str, &str)>)> {
+    let at = |line: &str| line.as_ptr().addr() - text.as_ptr().addr();
+    let format = text.lines().find(|line| *line == "format=4")?;
+    let version = at(format) + "format=".len();
+    let mut stated: [Option<&str>; 3] = [None; 3];
+    let mut volume = false;
+    for line in text.lines() {
+        match STATED.iter().position(|key| line.starts_with(key)) {
+            Some(field) if stated[field].replace(line).is_some() => return None,
+            Some(_) => {}
+            None => volume |= line.starts_with("nvme."),
+        }
     }
+    let value = |field: usize| stated[field].map(|line| &line[STATED[field].len()..]);
+    let fields = match (value(0), value(1), value(2)) {
+        (Some(kind), Some(serial), Some(pci)) if volume && stated_whole(kind, serial, pci) => {
+            Some((kind, serial))
+        }
+        (None, None, None) if !volume => None,
+        _ => return None,
+    };
+    let mut cuts = vec![(version, version + 1, "3")];
+    for line in stated.into_iter().flatten() {
+        let end = at(line) + line.len();
+        let ending = match &text[end..] {
+            rest if rest.starts_with("\r\n") => 2,
+            rest if rest.starts_with('\n') => 1,
+            _ => 0,
+        };
+        cuts.push((at(line), end + ending, ""));
+    }
+    cuts.sort_unstable();
+    let mut restated = String::with_capacity(text.len());
+    let mut from = 0;
+    for (start, end, with) in cuts {
+        restated.push_str(&text[from..start]);
+        restated.push_str(with);
+        from = end;
+    }
+    restated.push_str(&text[from..]);
+    Some((restated, fields))
+}
+
+fn restated(text: &str) -> Result<Option<Mappings>, String> {
+    let Some((restated, stated)) = format_3_of(text) else {
+        return Ok(None);
+    };
+    let Ok(mappings) = parsed(&restated) else {
+        return Ok(None);
+    };
+    let nvme = volume_alone(&mappings)?;
+    if let Some((kind, serial)) = stated {
+        if kind != "ebs" {
+            return Err("the mappings file records a device of another kind".to_owned());
+        }
+        if serial_of(&nvme.volume).as_deref() != Some(serial) {
+            return Err("the mappings file records a serial of another volume ID".to_owned());
+        }
+    }
+    Ok(Some(mappings))
+}
+
+fn read_whole(path: &Path) -> Result<Option<Mappings>, String> {
+    let Ok(bytes) = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true) else {
+        return Ok(None);
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    match parsed(&text) {
+        Err(MappingsError::Version) => restated(&text),
+        read => Ok(read.ok()),
+    }
+}
+
+pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
+    let Some(mappings) = read_whole(&bind::mappings_path(state))? else {
+        return Ok(None);
+    };
+    let (recorded, _) = standing(&mappings, Ok(()))?;
+    Ok(Some(recorded.serial().to_owned()))
 }
 
 pub(crate) fn read_bytes(
@@ -1198,10 +1315,9 @@ impl Record {
         assert!(version.ends_with("=3"), "{version}");
         let version = version.replace("=3", "=4");
         let serial = (self.0.nvme.as_ref()).and_then(|nvme| serial_of(&nvme.volume));
-        let added = format!(
-            "nvme.kind=ebs\nnvme.serial={}\nnvme.pci=1d0f:8061\n",
-            serial.unwrap()
-        );
+        let added = serial.map_or_else(String::new, |serial| {
+            format!("nvme.kind=ebs\nnvme.serial={serial}\nnvme.pci=1d0f:8061\n")
+        });
         let at = fields.find("eni.").unwrap_or(fields.len());
         let (nvme, eni) = fields.split_at(at);
         fs::write(&path, format!("{version}\n{nvme}{added}{eni}")).unwrap();
