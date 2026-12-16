@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 use crate::chaos_replay::opened_at;
 use crate::gameday::{Standing, link_outcome};
 use crate::git::is_object_id;
-use crate::guest_binder::sha256;
 use crate::host_stop::{Disk, Files};
 use crate::measure::sha256::is_hex;
+use crate::python::hexdigest;
 
 pub(super) const LOCK: &str = "start-form.lock";
 pub(super) const LISTING: &str = "closure.txt";
+/// `bytes_of` accepts a file of at most `KEPT_LIMIT` bytes and reads one further byte to detect a longer one.
+pub(super) const KEPT_LIMIT: usize = 1 << 22;
 
 const SEEDED: &str = "seeded ";
 const READ_LIMIT: usize = 4096;
@@ -114,9 +116,13 @@ type Hook = Box<dyn FnMut(&OsStr)>;
 thread_local! {
     /// `READ_OPENS` counts read-open attempts after `regular` verifies the entry's type, including attempts that fail.
     pub(super) static READ_OPENS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    pub(super) static DIGESTS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// `KEPT_READS` counts `bytes_of` attempts, including read errors and size-limit refusals.
+    pub(super) static KEPT_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// When `OPENED` contains a hook, `regular` passes it `name` after reading the file's metadata and before reading any file bytes.
     pub(super) static OPENED: std::cell::RefCell<Option<Hook>> =
+        const { std::cell::RefCell::new(None) };
+    /// When `JUDGED` contains a hook, `read_through` passes it the name of each kept file after the receipt comparison succeeds and before it returns the bytes.
+    pub(super) static JUDGED: std::cell::RefCell<Option<Hook>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -160,46 +166,47 @@ fn regular(
     Ok((file, meta))
 }
 
-fn digest(file: &File, shown: &Path) -> Result<String, String> {
+fn bytes_of(file: &File, shown: &Path) -> Result<Vec<u8>, String> {
     #[cfg(test)]
-    DIGESTS.set(DIGESTS.get() + 1);
-    sha256(file).map_err(|error| unread(shown, &error))
+    KEPT_READS.set(KEPT_READS.get() + 1);
+    let mut bytes = Vec::new();
+    file.take(KEPT_LIMIT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| unread(shown, &error))?;
+    if bytes.len() > KEPT_LIMIT {
+        return Err(format!(
+            "{} holds more than {KEPT_LIMIT} bytes",
+            shown.display()
+        ));
+    }
+    Ok(bytes)
 }
 
 pub(super) fn check(kind: &Path) -> Result<(), String> {
     check_through(Path::new(DESCRIPTORS), kind)
 }
 
-/// `Held` stores the caller's SHA-256 digests for `start-form.lock` and `closure.txt`, in that order.
-pub(super) struct Held([String; 2]);
-
-impl Held {
-    /// `new` requires two digests of 64 lowercase hexadecimal digits.
-    pub(super) fn new(lock: &str, listing: &str) -> Option<Self> {
-        (is_hex(lock) && is_hex(listing)).then(|| Self([lock.to_owned(), listing.to_owned()]))
-    }
+/// `Kept` selects `start-form.lock` or `closure.txt`.
+#[derive(Clone, Copy)]
+pub(super) enum Kept {
+    Lock,
+    Listing,
 }
 
-/// `check_held` applies the checks from `check` and returns an error if either opened file's SHA-256 digest differs from its counterpart in `held`.
-pub(super) fn check_held(kind: &Path, held: &Held) -> Result<(), String> {
-    let read = read_through(Path::new(DESCRIPTORS), kind)?;
-    for ((shown, sum), given) in read.iter().zip(&held.0) {
-        if sum != given {
-            return Err(format!(
-                "{} does not hold the digest given for it",
-                shown.display()
-            ));
-        }
-    }
-    Ok(())
+/// `judged` returns the selected file's bytes only if the receipt's text matches the receipt that `read_through` forms from the receipt's commit and the SHA-256 digests of both returned buffers.
+pub(super) fn judged(kind: &Path, kept: Kept) -> Result<Vec<u8>, String> {
+    let [lock, listing] = read_through(Path::new(DESCRIPTORS), kind)?;
+    Ok(match kept {
+        Kept::Lock => lock,
+        Kept::Listing => listing,
+    })
 }
 
 pub(super) fn check_through(descriptors: &Path, kind: &Path) -> Result<(), String> {
     read_through(descriptors, kind).map(drop)
 }
 
-/// `read_through` pairs `kind.join(LOCK)` and `kind.join(LISTING)` with their file digests, in that order.
-fn read_through(descriptors: &Path, kind: &Path) -> Result<[(PathBuf, String); 2], String> {
+fn read_through(descriptors: &Path, kind: &Path) -> Result<[Vec<u8>; 2], String> {
     let place = Place::of(kind)?;
     let (kind, seed) = (place.kind(), place.receipt());
     let (receipt, meta) = regular(descriptors, &place.parent, &place.receipt, &seed)?;
@@ -235,17 +242,21 @@ fn read_through(descriptors: &Path, kind: &Path) -> Result<[(PathBuf, String); 2
     let Some(commit) = commit else {
         return Err(unreceipted());
     };
-    let mut sums = Vec::new();
-    for ((_, shown), file) in kept.iter().zip(&files) {
-        sums.push(digest(file, shown)?);
-    }
-    let receipted =
-        Receipt::new(commit, &sums[0], &sums[1]).is_some_and(|wanted| wanted.0.as_bytes() == text);
+    let lock = bytes_of(&files[0], &kept[0].1)?;
+    let listing = bytes_of(&files[1], &kept[1].1)?;
+    let receipted = Receipt::new(commit, &hexdigest(&lock), &hexdigest(&listing))
+        .is_some_and(|wanted| wanted.0.as_bytes() == text);
     if !receipted {
         return Err(unreceipted());
     }
-    let mut sums = sums.into_iter();
-    Ok(kept.map(|(_, shown)| (shown, sums.next().expect("one digest a file"))))
+    #[cfg(test)]
+    if let Some(mut hook) = JUDGED.take() {
+        for (name, _) in &kept {
+            hook(OsStr::new(name));
+        }
+        JUDGED.set(Some(hook));
+    }
+    Ok([lock, listing])
 }
 
 pub(super) fn seed(kind: &Path, receipt: &Receipt) -> Result<(), String> {

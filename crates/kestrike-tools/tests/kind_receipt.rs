@@ -1,9 +1,10 @@
 #![cfg(target_os = "linux")]
 
 use std::fs::{self, Permissions};
+use std::io::Read;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::temp_dir::make_temp_dir;
@@ -12,7 +13,7 @@ use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const COMMIT: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4";
-const USAGE: &str = "usage: kind-receipt check KIND [LOCK-SHA256 LISTING-SHA256] | kind-receipt seed KIND COMMIT LOCK-SHA256 LISTING-SHA256\n";
+const USAGE: &str = "usage: kind-receipt check KIND | kind-receipt lock KIND | kind-receipt listing KIND | kind-receipt seed KIND COMMIT LOCK-SHA256 LISTING-SHA256\n";
 
 struct Scratch(PathBuf);
 
@@ -147,14 +148,16 @@ fn arguments_of_another_form_read_the_usage_line_behind_exit_2_and_write_no_entr
     let scratch = Scratch::new();
     let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
     let upper = lock.to_uppercase();
-    let rows: [&[&str]; 13] = [
+    let rows: [&[&str]; 15] = [
         &[],
         &["check"],
         &["check", "kind", "kind"],
         &["check", "kind", &lock],
-        &["check", "kind", &lock, &listing, "more"],
-        &["check", "kind", &upper, &listing],
-        &["check", "kind", &lock, COMMIT],
+        &["check", "kind", &lock, &listing],
+        &["lock"],
+        &["lock", "kind", "kind"],
+        &["listing"],
+        &["listing", "kind", "kind"],
         &["verify", "kind"],
         &["seed", "kind", COMMIT, &lock],
         &["seed", "kind", COMMIT, &lock, &listing, "more"],
@@ -278,25 +281,53 @@ fn each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_word
         .collect();
     starts.sort_unstable();
     starts.dedup();
-    let seeds = |line: &&str| line.contains(" kind-receipt seed ");
-    let (seeding, checks): (Vec<&str>, Vec<&str>) = starts.into_iter().partition(seeds);
+    let word = |word: &'static str| move |line: &&str| line.contains(word);
+    let seeding: Vec<&str> = (starts.iter().copied())
+        .filter(word(" kind-receipt seed "))
+        .collect();
+    let checks: Vec<&str> = (starts.iter().copied())
+        .filter(word(" kind-receipt check "))
+        .collect();
+    let reads: Vec<&str> = (starts.iter().copied())
+        .filter(|line| word(" kind-receipt lock ")(line) || word(" kind-receipt listing ")(line))
+        .collect();
     assert_eq!(seeding.len(), 1, "the recipe's one form of a seeding");
     assert_eq!(
         checks.len(),
-        3,
-        "a seeding's form of a check, the form that names the held files' digests and the reader's: {checks:?}"
+        2,
+        "a seeding's form of a check and the reader's: {checks:?}"
+    );
+    assert_eq!(
+        reads.len(),
+        5,
+        "the copy, the two compares and the two digests: {reads:?}"
+    );
+    assert_eq!(
+        seeding.len() + checks.len() + reads.len(),
+        starts.len(),
+        "each start takes one of the tool's four words: {starts:?}"
     );
     let scratch = Scratch::new();
-    let [lock, listing] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
+    let (kept_lock, kept_listing) = ("adapted-lock\n", "a v1\nb v1\n");
+    let [lock, listing] = scratch.kind(kept_lock, kept_listing);
     fs::create_dir(scratch.0.join("scripts")).unwrap();
     let launcher = "#!/bin/bash\nexec \"$BUILT_TOOLS\" \"$TOP_LEVEL\" \"$@\"\n";
     fs::write(scratch.0.join("scripts/tool.sh"), launcher).unwrap();
     let kind = scratch.0.join("kind");
+    let tree = scratch.0.join("tree");
+    fs::create_dir(&tree).unwrap();
     let started = |line: &str| {
+        let copy = tree.join("Cargo.lock");
+        let _ = fs::remove_file(&copy);
+        if !line.contains("> Cargo.lock") {
+            fs::write(&copy, kept_lock).unwrap();
+        }
         let named = "root=\"$ROOT\" kind=\"$KIND\" held=\"$KIND\" head=\"$HEAD\"\n";
-        let summed = "whole=\"$LOCK  -\" listed=\"$LISTING  -\" locksum=\"$LOCK  -\" listsum=\"$LISTING  -\"\n";
+        let summed = "whole=\"$LOCK  -\" listed=\"$LISTING  -\" compared=\"$TREE\"\n";
+        let told = "printf '%s|%s\\n' \"$locksum\" \"$listsum\"\n";
+        let script = ["set -e -o pipefail\n", named, summed, line, "\n", told].concat();
         let output = Command::new("bash")
-            .args(["-c", &["set -e\n", named, summed, line, "\n"].concat()])
+            .args(["--noprofile", "--norc", "-c", &script])
             .env("BUILT_TOOLS", BINARY)
             .env("TOP_LEVEL", &top)
             .env("ROOT", &scratch.0)
@@ -304,8 +335,10 @@ fn each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_word
             .env("HEAD", COMMIT)
             .env("LOCK", &lock)
             .env("LISTING", &listing)
+            .env("TREE", kept_listing.trim_end())
             .env("CARGO_RESOLVER_LOCKFILE_PATH", "/elsewhere/Cargo.lock")
-            .current_dir(&scratch.0)
+            .env("LC_ALL", "C")
+            .current_dir(&tree)
             .output()
             .expect("bash starts");
         let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the tool writes text");
@@ -313,24 +346,42 @@ fn each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_word
             output.status.code(),
             text(output.stdout),
             text(output.stderr),
+            fs::read_to_string(&copy).ok(),
         )
     };
-    assert_eq!(started(seeding[0]), passed(), "{}", seeding[0]);
+    let kept = Some(kept_lock.to_owned());
+    let quiet = |told: &str| (Some(0), told.to_owned(), String::new(), kept.clone());
+    let seeded = started(seeding[0]);
+    assert_eq!(seeded, quiet("|\n"), "{}", seeding[0]);
     assert_eq!(
         fs::read_to_string(scratch.0.join("kind.seed")).unwrap(),
         format!("seeded {COMMIT}\n{lock}  start-form.lock\n{listing}  closure.txt\n")
     );
-    for check in &checks {
-        assert_eq!(started(check), passed(), "{check}");
+    for line in checks.iter().chain(&reads) {
+        let told = match line.split_once('=') {
+            Some(("locksum", _)) => format!("{lock}  -|\n"),
+            Some(("listsum", _)) => format!("|{listing}  -\n"),
+            _ => "|\n".to_owned(),
+        };
+        assert_eq!(started(line), quiet(&told), "{line}");
     }
     fs::write(kind.join("closure.txt"), "a v1\nc v2\n").unwrap();
     let refusal = format!(
-        "{} is not the receipt of start-form.lock and closure.txt in {}",
+        "kind-receipt: {} is not the receipt of start-form.lock and closure.txt in {}\n",
         scratch.0.join("kind.seed").display(),
         kind.display()
     );
-    for check in &checks {
-        assert_eq!(started(check), refused(&refusal), "{check}");
+    for line in checks.iter().chain(&reads) {
+        let (code, out, err, copy) = started(line);
+        let copied = match line.contains("> Cargo.lock") {
+            true => Some(String::new()),
+            false => kept.clone(),
+        };
+        assert_eq!(
+            (code, out.as_str(), err.contains(&refusal), copy),
+            (Some(1), "", true, copied),
+            "{line}, with the listing replaced: {err}"
+        );
     }
 }
 
@@ -365,48 +416,58 @@ fn lines_between<'a>(block: &'a str, from: &str, to: &str) -> &'a str {
     &block[start..start + end]
 }
 
-const EXCHANGING: &str = concat!(
+const NUMBERED: &str = concat!(
     "#!/bin/bash\n",
-    "if test -e \"$0.ahead\"; then bash \"$0.ahead\" || exit 70; fi\n",
+    "at=$(($(wc -l < \"$0.starts\") + 1))\n",
+    "printf '%s\\n' \"$2\" >> \"$0.starts\"\n",
+    "if test -e \"$0.ahead.$at\"; then bash \"$0.ahead.$at\" || exit; fi\n",
     "\"$BUILT_TOOLS\" \"$TOP_LEVEL\" \"$@\" || exit\n",
-    "if test -e \"$0.behind\"; then bash \"$0.behind\" || exit 70; fi\n",
+    "if test -e \"$0.behind.$at\"; then bash \"$0.behind.$at\" || exit; fi\n",
 );
 const EXCHANGE: &str =
     "mv -T \"$KIND/$NAME\" \"$ASIDE\" && printf '%s' \"$OTHER\" > \"$KIND/$NAME\"\n";
 const TAKEN_BACK: &str = "mv -f -T \"$ASIDE\" \"$KIND/$NAME\"\n";
 const WRITTEN: &str = "printf '%s' \"$OTHER\" > \"$MINE\"\n";
+const FIFO: &str = "mv -T \"$KIND/$NAME\" \"$ASIDE\" && mkfifo \"$KIND/$NAME\"\n";
+const STAND_INS: &str =
+    "overlaid() { :; }\nconfigured() { :; }\nlisting() { printf '%s' \"$LISTING\"; }\n";
+const NAMED: &str = "root=\"$ROOT\" kind=\"$KIND\" head=\"$HEAD\" listed=\"${LISTING%$'\\n'}\"\n";
+const LIMITED: &str = concat!(
+    "if test -n \"$AT\"; then\n",
+    "SOFT=\"$(ulimit -S -n)\"\n",
+    "trap 'case \"$BASH_COMMAND\" in \"$AT\"*) ulimit -S -n 3 ;; *) ulimit -S -n \"$SOFT\" ;; esac' DEBUG\n",
+    "fi\n",
+);
+const KEPT_LOCK: &str = "adapted-lock\n";
+const KEPT_LISTING: &str = "a v1\nb v1\n";
+const OTHER_LOCK: &str = "other-lock\n";
+const OTHER_LISTING: &str = "a v1\nc v2\n";
+const LOCK_NAME: &str = "start-form.lock";
+const LISTING_NAME: &str = "closure.txt";
 
-/// `Exchange` names the kind's file that a test replaces and whether the replacement happens before or after the tool's check.
-#[derive(Clone, Copy)]
-enum Exchange {
-    None,
-    /// The exchange begins after the tool's check and ends after the block's lines finish.
-    BehindCheck(&'static str),
-    /// The exchange begins before the block's lines run and ends before the tool's check starts.
-    AheadOfCheck(&'static str),
-    /// A byte-for-byte copy occupies the name before the block's lines run. The kept file returns to the name before the tool's check starts. After the check, the copy's contents change in place.
-    WrittenBehindCheck(&'static str),
+fn other_of(name: &str) -> &'static str {
+    match name {
+        LOCK_NAME => OTHER_LOCK,
+        _ => OTHER_LISTING,
+    }
 }
 
-#[test]
-fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_publishing_block() {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
-    let recipe = fs::read_to_string(top.join(cell).join("start-commit-recipe.md")).unwrap();
-    let [first, later] = publishing_blocks(&recipe);
-    let (lock, listing) = ("adapted-lock\n", "a v1\nb v1\n");
-    let (other_lock, other_listing) = ("other-lock\n", "a v1\nc v2\n");
-    let other_of = |name: &str| match name {
-        "start-form.lock" => other_lock,
-        _ => other_listing,
-    };
-    let stand_ins =
-        "overlaid() { :; }\nconfigured() { :; }\nlisting() { printf '%s' \"$LISTING\"; }\n";
-    let further = lines_between(
-        first,
-        "if test -e \"$kind/start-form.lock\"; then\n",
-        "else\n",
+struct BlockRead {
+    script: String,
+    copies: bool,
+    starts: usize,
+}
+
+fn reads_of(recipe: &str) -> [BlockRead; 4] {
+    let [first, later] = publishing_blocks(recipe);
+    let set = "(\nset -e -o pipefail\n";
+    assert!(
+        first.starts_with(set) && later.starts_with(set),
+        "each block opens with the options its lines run under"
     );
+    let set = &set[2..];
+    let opening = "if test -e \"$kind/start-form.lock\"; then\n";
+    let further = lines_between(first, opening, "else\n");
     let compared = {
         let from = later.rfind("\ndepends ").expect("the last depends line") + 1;
         let from = from + later[from..].find('\n').expect("that line's end") + 1;
@@ -415,426 +476,686 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
     };
     let second = |block: &str| {
         let both = "\nregular \"$kind/start-form.lock\" \"$kind/closure.txt\"\n";
-        let read = lines_between(
-            block,
-            both,
-            "if regular \"$copy\" \"$kept\" \"$pair\"; then\n",
-        );
-        format!("{read}printf '%s\\n' \"$sums\"\n")
+        let end = "if regular \"$copy\" \"$kept\" \"$pair\"; then\n";
+        format!(
+            "{}printf '%s\\n' \"$sums\"\n",
+            lines_between(block, both, end)
+        )
     };
-    let ran = |block: &str, lines: &str, tree_listing: &str, exchange: Exchange| {
+    let of = |block: &str, lines: String, copies: bool| {
+        let starts = lines.matches("scripts/tool.sh\" kind-receipt ").count();
+        let script = [set, NAMED, &functions(block), STAND_INS, LIMITED, &lines].concat();
+        BlockRead {
+            script,
+            copies,
+            starts,
+        }
+    };
+    [
+        of(first, format!("{opening}{further}fi\n"), true),
+        of(later, compared.to_owned(), false),
+        of(first, second(first), false),
+        of(later, second(later), false),
+    ]
+}
+
+struct Stage {
+    scratch: Scratch,
+    kind: PathBuf,
+    tree: PathBuf,
+    sums: [String; 2],
+}
+
+struct Ran {
+    exit: Option<i32>,
+    out: String,
+    err: String,
+    starts: Vec<String>,
+    copy: Option<String>,
+}
+
+impl Stage {
+    fn new(lock: &str, listing: &str) -> Self {
         let scratch = Scratch::new();
-        let [lock_sum, listing_sum] = scratch.kind(lock, listing);
-        let kind = scratch.0.join("kind");
-        let tree = scratch.0.join("tree");
+        let sums = scratch.kind(lock, listing);
+        let (kind, tree) = (scratch.0.join("kind"), scratch.0.join("tree"));
         fs::create_dir(&tree).unwrap();
         fs::create_dir(scratch.0.join("scripts")).unwrap();
-        let launcher = scratch.0.join("scripts/tool.sh");
-        fs::write(&launcher, EXCHANGING).unwrap();
-        let aside = scratch.0.join("aside");
-        let mine = scratch.0.join("mine");
-        let tool = |args: &[&str]| ran(&scratch.0, "022", args);
-        let seeded = tool(&["seed", "kind", COMMIT, &lock_sum, &listing_sum]);
+        fs::write(scratch.0.join("scripts/tool.sh"), NUMBERED).unwrap();
+        let seeded = ran(
+            &scratch.0,
+            "022",
+            &["seed", "kind", COMMIT, &sums[0], &sums[1]],
+        );
         assert_eq!(seeded, passed(), "the seeding");
-        let copies = lines.contains("> Cargo.lock");
-        if !copies {
-            fs::write(tree.join("Cargo.lock"), lock).unwrap();
+        Self {
+            scratch,
+            kind,
+            tree,
+            sums,
         }
-        let exchanged = match exchange {
-            Exchange::None => None,
-            Exchange::BehindCheck(name) => {
-                fs::write(scratch.0.join("scripts/tool.sh.behind"), EXCHANGE).unwrap();
-                Some(name)
-            }
-            Exchange::AheadOfCheck(name) => {
-                fs::rename(kind.join(name), &aside).unwrap();
-                fs::write(kind.join(name), other_of(name)).unwrap();
-                fs::write(scratch.0.join("scripts/tool.sh.ahead"), TAKEN_BACK).unwrap();
-                Some(name)
-            }
-            Exchange::WrittenBehindCheck(name) => {
-                fs::rename(kind.join(name), &aside).unwrap();
-                fs::copy(&aside, &mine).unwrap();
-                fs::hard_link(&mine, kind.join(name)).unwrap();
-                fs::write(scratch.0.join("scripts/tool.sh.ahead"), TAKEN_BACK).unwrap();
-                fs::write(scratch.0.join("scripts/tool.sh.behind"), WRITTEN).unwrap();
-                Some(name)
-            }
-        };
-        let named = "set -e -o pipefail\nroot=\"$ROOT\" kind=\"$KIND\" head=\"$HEAD\" listed=\"${LISTING%$'\\n'}\"\n";
-        let script = [named, &functions(block), stand_ins, lines].concat();
-        let output = Command::new("bash")
-            .args(["--noprofile", "--norc", "-c", &script])
+    }
+
+    fn hook(&self, when: &str, at: usize, text: &str) {
+        let name = format!("scripts/tool.sh.{when}.{at}");
+        fs::write(self.scratch.0.join(name), text).unwrap();
+    }
+
+    fn aside(&self) -> PathBuf {
+        self.scratch.0.join("aside")
+    }
+
+    fn mine(&self) -> PathBuf {
+        self.scratch.0.join("mine")
+    }
+
+    fn run(&self, read: &BlockRead, tree_listing: &str, name: &str, at: &str) -> Ran {
+        let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        fs::write(self.scratch.0.join("scripts/tool.sh.starts"), "").unwrap();
+        let output = Command::new("timeout")
+            .args(["-k", "5", "60", "bash", "--noprofile", "--norc", "-c"])
+            .arg(&read.script)
             .env("BUILT_TOOLS", BINARY)
             .env("TOP_LEVEL", &top)
-            .env("ROOT", &scratch.0)
-            .env("KIND", &kind)
+            .env("ROOT", &self.scratch.0)
+            .env("KIND", &self.kind)
             .env("HEAD", COMMIT)
             .env("LISTING", tree_listing)
-            .env("NAME", exchanged.unwrap_or(""))
-            .env("OTHER", exchanged.map_or("", other_of))
-            .env("ASIDE", &aside)
-            .env("MINE", &mine)
+            .env("NAME", name)
+            .env("OTHER", other_of(name))
+            .env("ASIDE", self.aside())
+            .env("MINE", self.mine())
+            .env("AT", at)
             .env("LC_ALL", "C")
-            .current_dir(&tree)
+            .current_dir(&self.tree)
             .output()
             .expect("bash starts");
-        let unchecked = match exchange {
-            Exchange::None => false,
-            Exchange::BehindCheck(name) => {
-                assert!(
-                    aside.is_file(),
-                    "the exchange of {name} ran behind the check"
-                );
-                fs::rename(&aside, kind.join(name)).unwrap();
-                false
-            }
-            Exchange::AheadOfCheck(name) => {
-                let standing = aside.exists();
-                if standing {
-                    fs::rename(&aside, kind.join(name)).unwrap();
-                }
-                standing
-            }
-            Exchange::WrittenBehindCheck(name) => {
-                let standing = aside.exists();
-                if standing {
-                    fs::rename(&aside, kind.join(name)).unwrap();
-                } else {
-                    assert_eq!(
-                        fs::read_to_string(&mine).unwrap(),
-                        other_of(name),
-                        "the write in place of the file that stood at {name} ran behind the check"
-                    );
-                }
-                standing
-            }
-        };
-        for hook in ["ahead", "behind"] {
-            let _ = fs::remove_file(scratch.0.join(format!("scripts/tool.sh.{hook}")));
-        }
-        assert_eq!(tool(&["check", "kind"]), passed(), "the kind as seeded");
         let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-        let copied = fs::read_to_string(tree.join("Cargo.lock")).ok();
-        let sums = format!(
-            "{lock_sum}  {}\n{lock_sum}  Cargo.lock\n{listing_sum}  {}\n",
-            kind.join("start-form.lock").display(),
-            kind.join("closure.txt").display()
-        );
-        let refusal = |name: &str| {
-            format!(
-                "kind-receipt: {} does not hold the digest given for it\n",
-                kind.join(name).display()
-            )
-        };
-        let (out, err) = (text(output.stdout), text(output.stderr));
-        let mut read = vec![format!("exit {:?}", output.status.code())];
-        if unchecked {
-            read.push("the lines ended ahead of the check".to_owned());
+        let starts = fs::read_to_string(self.scratch.0.join("scripts/tool.sh.starts")).unwrap();
+        Ran {
+            exit: output.status.code(),
+            out: text(output.stdout),
+            err: text(output.stderr),
+            starts: starts.lines().map(str::to_owned).collect(),
+            copy: fs::read_to_string(self.tree.join("Cargo.lock")).ok(),
         }
-        match copied.as_deref() {
-            Some(copy) if copies && copy == lock => {
-                read.push("the working copy is the seeded lock".to_owned());
-            }
-            Some(copy) if copies => read.push(format!("the working copy is {copy:?}")),
-            _ => {}
-        }
-        if out.contains(" differ: ") {
-            read.push("the compare ends the block".to_owned());
-        } else if out == sums {
-            read.push("the three digests of the seeded files".to_owned());
-        } else if !out.is_empty() {
-            read.push(format!("printed {out:?}"));
-        }
-        for name in ["start-form.lock", "closure.txt"] {
-            if err == refusal(name) {
-                read.push(format!("the tool refuses the digest given for {name}"));
-            }
-        }
-        read.join(", ")
-    };
+    }
 
-    let (kept_lock, kept_listing) = ("start-form.lock", "closure.txt");
-    let copied = "exit Some(0), the working copy is the seeded lock";
-    let ended = "exit Some(1), the working copy is the seeded lock, the compare ends the block";
-    let refused =
-        |name: &str| format!("exit Some(1), the tool refuses the digest given for {name}");
-    let summed = "exit Some(0), the three digests of the seeded files";
-    let behind = Exchange::BehindCheck;
-    let ahead = Exchange::AheadOfCheck;
-    let written = Exchange::WrittenBehindCheck;
+    fn restored(&self, name: &str) {
+        if self.aside().exists() {
+            let _ = fs::remove_file(self.kind.join(name));
+            fs::rename(self.aside(), self.kind.join(name)).unwrap();
+        }
+        let checked = ran(&self.scratch.0, "022", &["check", "kind"]);
+        assert_eq!(checked, passed(), "the kind as seeded");
+    }
+
+    fn told(&self, read: &BlockRead, ran: &Ran) -> String {
+        let mut said = vec![format!("exit {:?}", ran.exit)];
+        said.push(format!("starts {:?}", ran.starts));
+        let kind = self.kind.display();
+        let unreceipted = format!(
+            "kind-receipt: {} is not the receipt of start-form.lock and closure.txt in {kind}\n",
+            self.scratch.0.join("kind.seed").display()
+        );
+        if ran.err.contains(&unreceipted) {
+            said.push("the tool refuses the kind".to_owned());
+        }
+        for name in [LOCK_NAME, LISTING_NAME] {
+            let irregular = format!("kind-receipt: {kind}/{name} is no regular file\n");
+            if ran.err.contains(&irregular) {
+                said.push(format!("the tool refuses {name} as no regular file"));
+            }
+        }
+        if ran
+            .err
+            .contains("cannot make pipe for command substitution")
+        {
+            said.push("bash makes no substitution".to_owned());
+        }
+        if ran.err.contains("no listing of this tree was taken\n") {
+            said.push("the block names no listing".to_owned());
+        }
+        let undigested = format!("no digest was taken of a kept file of {kind} or of Cargo.lock\n");
+        if ran.err.contains(&undigested) {
+            said.push("the block names no digest".to_owned());
+        }
+        let copy = ran.copy.as_deref();
+        if read.copies {
+            said.push(match copy {
+                None => "no working copy".to_owned(),
+                Some("") => "an empty working copy".to_owned(),
+                Some(KEPT_LOCK) => "the working copy is the seeded lock".to_owned(),
+                Some(other) => format!("the working copy is {other:?}"),
+            });
+        }
+        let record = format!(
+            "{}  {kind}/start-form.lock\n{}  Cargo.lock\n{}  {kind}/closure.txt\n",
+            self.sums[0],
+            hexdigest(copy.unwrap_or("").as_bytes()),
+            self.sums[1]
+        );
+        if ran.out.contains(" differ: ") {
+            said.push("the compare ends the block".to_owned());
+        } else if ran.out == record {
+            said.push("the three digests of the seeded files and the tree's lock".to_owned());
+        } else if !ran.out.is_empty() {
+            said.push(format!("printed {:?}", ran.out));
+        }
+        said.join(", ")
+    }
+}
+
+fn said(exit: i32, starts: &[&str], rest: &[&str]) -> String {
+    let mut said = vec![format!("exit Some({exit})"), format!("starts {starts:?}")];
+    said.extend(rest.iter().map(|part| (*part).to_owned()));
+    said.join(", ")
+}
+
+const READS: [(&str, &[&str], &str); 4] = [
+    ("a further tree's first read", &["lock", "listing"], ""),
+    ("a later build's first read", &["listing"], "tracked-lock\n"),
+    (
+        "the first block's second read",
+        &["lock", "lock", "listing"],
+        KEPT_LOCK,
+    ),
+    (
+        "a later block's second read",
+        &["lock", "listing"],
+        "tracked-lock\n",
+    ),
+];
+const REFUSED: &str = "the tool refuses the kind";
+const COPIED: &str = "the working copy is the seeded lock";
+const SUMMED: &str = "the three digests of the seeded files and the tree's lock";
+
+fn staged(at: usize) -> Stage {
+    let stage = Stage::new(KEPT_LOCK, KEPT_LISTING);
+    let tree_lock = READS[at].2;
+    if !tree_lock.is_empty() {
+        fs::write(stage.tree.join("Cargo.lock"), tree_lock).unwrap();
+    }
+    stage
+}
+
+fn passing(at: usize) -> String {
+    let ends: [&[&str]; 4] = [&[COPIED], &[], &[SUMMED], &[SUMMED]];
+    said(0, READS[at].1, ends[at])
+}
+
+#[derive(Clone, Copy)]
+enum Exchange {
+    StandingAt(usize),
+    Between(usize),
+    BehindLast,
+    WrittenBehind(usize),
+}
+
+#[test]
+fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_publishing_block() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let recipe = fs::read_to_string(top.join(cell).join("start-commit-recipe.md")).unwrap();
+    let reads = reads_of(&recipe);
+    let mut found = Vec::new();
+    let mut wanted = Vec::new();
+    for (at, read) in reads.iter().enumerate() {
+        let (title, words, _) = READS[at];
+        assert_eq!(read.starts, words.len(), "{title}: its starts of the tool");
+        let stage = staged(at);
+        let ran = stage.run(read, KEPT_LISTING, "", "");
+        found.push(format!("{title}, no exchange: {}", stage.told(read, &ran)));
+        wanted.push(format!("{title}, no exchange: {}", passing(at)));
+        if at < 2 {
+            let stage = staged(at);
+            let ran = stage.run(read, OTHER_LISTING, "", "");
+            let copied: &[&str] = if read.copies { &[COPIED] } else { &[] };
+            let ended = [copied, &["the compare ends the block"]].concat();
+            found.push(format!(
+                "{title}, another listing: {}",
+                stage.told(read, &ran)
+            ));
+            wanted.push(format!(
+                "{title}, another listing: {}",
+                said(1, words, &ended)
+            ));
+        }
+        let last = words.len();
+        let mut rows = Vec::new();
+        for name in [LOCK_NAME, LISTING_NAME] {
+            rows.extend((1..=last).map(|start| (name, Exchange::StandingAt(start))));
+            rows.extend((1..last).map(|start| (name, Exchange::Between(start))));
+            rows.push((name, Exchange::BehindLast));
+            rows.extend((1..=last).map(|start| (name, Exchange::WrittenBehind(start))));
+        }
+        for (name, exchange) in rows {
+            let stage = staged(at);
+            let refused_at = |start: usize| {
+                let copy = match start {
+                    1 => "an empty working copy",
+                    _ => COPIED,
+                };
+                let copied: &[&str] = if read.copies { &[copy] } else { &[] };
+                said(1, &words[..start], &[&[REFUSED], copied].concat())
+            };
+            let (row, want) = match exchange {
+                Exchange::StandingAt(start) => {
+                    stage.hook("ahead", start, EXCHANGE);
+                    (format!("standing at start {start}"), refused_at(start))
+                }
+                Exchange::Between(start) => {
+                    stage.hook("behind", start, EXCHANGE);
+                    stage.hook("ahead", start + 1, TAKEN_BACK);
+                    let row = format!("made behind start {start} and taken back ahead of the next");
+                    (row, passing(at))
+                }
+                Exchange::BehindLast => {
+                    stage.hook("behind", last, EXCHANGE);
+                    ("made behind the last start".to_owned(), passing(at))
+                }
+                Exchange::WrittenBehind(start) => {
+                    fs::rename(stage.kind.join(name), stage.aside()).unwrap();
+                    fs::copy(stage.aside(), stage.mine()).unwrap();
+                    fs::hard_link(stage.mine(), stage.kind.join(name)).unwrap();
+                    stage.hook("behind", start, WRITTEN);
+                    let row = format!(
+                        "a file of the kept bytes at the name, written in place behind start {start}"
+                    );
+                    let want = match start == last {
+                        true => passing(at),
+                        false => refused_at(start + 1),
+                    };
+                    (row, want)
+                }
+            };
+            let ran = stage.run(read, KEPT_LISTING, name, "");
+            let told = stage.told(read, &ran);
+            if let Exchange::WrittenBehind(_) = exchange {
+                assert_eq!(
+                    fs::read_to_string(stage.mine()).unwrap(),
+                    other_of(name),
+                    "{title}, {name}, {row}: the write in place ran"
+                );
+            }
+            stage.restored(name);
+            found.push(format!("{title}, {name}, {row}: {told}"));
+            wanted.push(format!("{title}, {name}, {row}: {want}"));
+        }
+    }
+    assert_eq!(
+        found, wanted,
+        "each byte of a kept file that a block takes is the tool's output behind its judgment: a \
+         file of other bytes that stands at a kept name at a start ends the block at the tool's \
+         refusal, with no byte of it in the working copy, no compare passed and no digest \
+         printed, and an exchange or a write in place that no start meets reaches no copy, \
+         compare or printed digest"
+    );
+}
+
+#[test]
+fn a_fifo_put_at_a_kept_name_behind_a_block_s_test_of_it_ends_each_read_at_the_tool_s_refusal() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let recipe = fs::read_to_string(top.join(cell).join("start-commit-recipe.md")).unwrap();
+    let mut found = Vec::new();
+    let mut wanted = Vec::new();
+    for (at, read) in reads_of(&recipe).iter().enumerate() {
+        let (title, words, _) = READS[at];
+        for name in [LOCK_NAME, LISTING_NAME] {
+            let stage = staged(at);
+            stage.hook("ahead", 1, FIFO);
+            let ran = stage.run(read, KEPT_LISTING, name, "");
+            let told = stage.told(read, &ran);
+            stage.restored(name);
+            let refusal = format!("the tool refuses {name} as no regular file");
+            let copied: &[&str] = if read.copies {
+                &["an empty working copy"]
+            } else {
+                &[]
+            };
+            let want = said(1, &words[..1], &[&[refusal.as_str()], copied].concat());
+            found.push(format!("{title}, {name}: {told}"));
+            wanted.push(format!("{title}, {name}: {want}"));
+        }
+    }
+    assert_eq!(
+        found, wanted,
+        "the tool opens a kept name without waiting for a writer, so a FIFO put there behind \
+         `regular` ends the block at the tool's line inside the case's 60 seconds"
+    );
+}
+
+#[test]
+fn a_launcher_that_fails_at_a_start_ends_each_read_with_no_digest_printed() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let recipe = fs::read_to_string(top.join(cell).join("start-commit-recipe.md")).unwrap();
+    let silent: [&[i32]; 4] = [&[127, 1], &[1], &[1, 127, 127], &[127, 127]];
+    let mut found = Vec::new();
+    let mut wanted = Vec::new();
+    for (at, read) in reads_of(&recipe).iter().enumerate() {
+        let (title, words, _) = READS[at];
+        for start in 1..=words.len() {
+            let copied = |first: &'static str| -> Vec<&str> {
+                match (read.copies, start) {
+                    (false, _) => Vec::new(),
+                    (true, 1) => vec![first],
+                    (true, _) => vec![COPIED],
+                }
+            };
+            let stage = staged(at);
+            stage.hook("ahead", start, "exit 127\n");
+            let ran = stage.run(read, KEPT_LISTING, "", "");
+            let row = format!("{title}, start {start} exits 127 with no output");
+            let want = said(
+                silent[at][start - 1],
+                &words[..start],
+                &copied("an empty working copy"),
+            );
+            found.push(format!("{row}: {}", stage.told(read, &ran)));
+            wanted.push(format!("{row}: {want}"));
+            let stage = staged(at);
+            stage.hook("behind", start, "exit 1\n");
+            let ran = stage.run(read, KEPT_LISTING, "", "");
+            let row = format!("{title}, start {start} writes the kept bytes and exits 1");
+            let want = said(1, &words[..start], &copied(COPIED));
+            found.push(format!("{row}: {}", stage.told(read, &ran)));
+            wanted.push(format!("{row}: {want}"));
+        }
+    }
+    assert_eq!(
+        found, wanted,
+        "a start that fails ends the block at its line, whether it wrote no byte or every byte: \
+         no later start is made and no digest is printed"
+    );
+}
+
+#[test]
+fn a_substitution_that_bash_cannot_make_ends_a_read_at_the_guard_of_its_name() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
+    let recipe = fs::read_to_string(top.join(cell).join("start-commit-recipe.md")).unwrap();
+    let reads = reads_of(&recipe);
+    let unmade = "bash makes no substitution";
+    let unlisted = "the block names no listing";
+    let undigested = "the block names no digest";
     let mut found = Vec::new();
     let mut wanted = Vec::new();
     let mut row = |name: String, read: String, want: String| {
         found.push(format!("{name}: {read}"));
         wanted.push(format!("{name}: {want}"));
     };
-    for (name, tree, exchange, want) in [
-        (
-            "the kind's listing, no exchange",
-            listing,
-            Exchange::None,
-            copied.to_owned(),
-        ),
-        (
-            "another listing, no exchange",
-            other_listing,
-            Exchange::None,
-            ended.to_owned(),
-        ),
-        (
-            "the lock exchanged behind the check",
-            listing,
-            behind(kept_lock),
-            copied.to_owned(),
-        ),
-        (
-            "another listing, the kind's exchanged for it behind the check",
-            other_listing,
-            behind(kept_listing),
-            ended.to_owned(),
-        ),
-        (
-            "the lock exchanged ahead of the open",
-            listing,
-            ahead(kept_lock),
-            refused(kept_lock),
-        ),
-        (
-            "the listing exchanged ahead of the open",
-            listing,
-            ahead(kept_listing),
-            refused(kept_listing),
-        ),
-        (
-            "a copy of the lock at its name ahead of the open, written in place behind the check",
-            listing,
-            written(kept_lock),
-            copied.to_owned(),
-        ),
-        (
-            "another listing, written behind the check into a copy of the kind's that stood at its name ahead of the open",
-            other_listing,
-            written(kept_listing),
-            ended.to_owned(),
-        ),
-    ] {
-        let read = ran(first, further, tree, exchange);
-        row(format!("a further tree's first read, {name}"), read, want);
-    }
-    for (name, tree, exchange, want) in [
-        (
-            "the kind's listing, no exchange",
-            listing,
-            Exchange::None,
-            "exit Some(0)".to_owned(),
-        ),
-        (
-            "another listing, no exchange",
-            other_listing,
-            Exchange::None,
-            "exit Some(1), the compare ends the block".to_owned(),
-        ),
-        (
-            "another listing, the kind's exchanged for it behind the check",
-            other_listing,
-            behind(kept_listing),
-            "exit Some(1), the compare ends the block".to_owned(),
-        ),
-        (
-            "the lock exchanged ahead of the open",
-            listing,
-            ahead(kept_lock),
-            refused(kept_lock),
-        ),
-        (
-            "the listing exchanged ahead of the open",
-            listing,
-            ahead(kept_listing),
-            refused(kept_listing),
-        ),
-        (
-            "another listing, written behind the check into a copy of the kind's that stood at its name ahead of the open",
-            other_listing,
-            written(kept_listing),
-            "exit Some(1), the compare ends the block".to_owned(),
-        ),
-    ] {
-        let read = ran(later, compared, tree, exchange);
-        row(format!("a later build's first read, {name}"), read, want);
-    }
-    for (at, block) in [(1, first), (2, later)] {
-        let lines = second(block);
-        for (name, exchange, want) in [
-            ("no exchange", Exchange::None, summed.to_owned()),
-            (
-                "the lock exchanged ahead of the digests",
-                ahead(kept_lock),
-                refused(kept_lock),
-            ),
-            (
-                "the listing exchanged ahead of the digests",
-                ahead(kept_listing),
-                refused(kept_listing),
-            ),
-            (
-                "the lock exchanged behind the check",
-                behind(kept_lock),
-                summed.to_owned(),
-            ),
-            (
-                "the listing exchanged behind the check",
-                behind(kept_listing),
-                summed.to_owned(),
-            ),
-            (
-                "a copy of the lock at its name ahead of the digests, written in place behind the check",
-                written(kept_lock),
-                summed.to_owned(),
-            ),
-            (
-                "a copy of the listing at its name ahead of the digests, written in place behind the check",
-                written(kept_listing),
-                summed.to_owned(),
-            ),
-        ] {
-            let read = ran(block, &lines, listing, exchange);
-            row(format!("block {at}'s second read, {name}"), read, want);
+    for (at, taken) in [(0, &["lock"][..]), (1, &[][..])] {
+        let (title, _, _) = READS[at];
+        let read = &reads[at];
+        let copied: &[&str] = if read.copies { &[COPIED] } else { &[] };
+        let ended = [&[unmade, unlisted], copied].concat();
+        let stage = staged(at);
+        let ran = stage.run(read, KEPT_LISTING, "", "compared=");
+        let name = format!("{title}, the tree's listing is not taken");
+        row(name, stage.told(read, &ran), said(1, taken, &ended));
+        let stage = Stage::new(KEPT_LOCK, "\n");
+        fs::write(stage.tree.join("Cargo.lock"), KEPT_LOCK).unwrap();
+        if read.copies {
+            fs::remove_file(stage.tree.join("Cargo.lock")).unwrap();
         }
+        let ran = stage.run(read, "\n", "", "compared=");
+        let name =
+            format!("{title}, the tree's listing is not taken and the kind's is one line end");
+        row(name, stage.told(read, &ran), said(1, taken, &ended));
+    }
+    for at in [2, 3] {
+        let (title, words, _) = READS[at];
+        let read = &reads[at];
+        let digests = &words[words.len() - 2..];
+        let compare = &words[..words.len() - 2];
+        for (statement, made) in [
+            ("locksum=", &digests[1..]),
+            ("listsum=", &digests[..1]),
+            ("treesum=", digests),
+        ] {
+            let stage = staged(at);
+            let ran = stage.run(read, KEPT_LISTING, "", statement);
+            let starts = [compare, made].concat();
+            let name = format!("{title}, {statement} is not made");
+            let want = said(1, &starts, &[unmade, undigested]);
+            row(name, stage.told(read, &ran), want);
+        }
+        let stage = staged(at);
+        let ran = stage.run(read, KEPT_LISTING, "", "sums=");
+        let name = format!("{title}, the limit stands at the statement that composes the record");
+        row(name, stage.told(read, &ran), passing(at));
     }
     assert_eq!(
         found, wanted,
-        "each read behind the check takes the bytes the check read: an exchange made behind the \
-         check reaches no copy, compare or printed digest, a file exchanged ahead of the \
-         block's open and taken back ahead of the check ends the block at the tool's refusal, \
-         and a write in place behind the check to a file that stood at a name ahead of the \
-         open reaches no copy, compare or printed digest"
+        "where bash cannot make the pipe of a command substitution, the name takes no value at \
+         status 0 and starts nothing; the guard behind each such name ends the block, and the \
+         statement that composes the record holds no substitution"
     );
 }
 
-const STARTING: &str = concat!(
-    "#!/bin/bash\n",
-    ": > \"$0.started\"\n",
-    "exec \"$BUILT_TOOLS\" \"$TOP_LEVEL\" \"$@\"\n",
-);
-
 #[test]
-fn receipted_starts_the_check_on_two_unnamed_copies_and_ends_ahead_of_it_where_a_copy_s_file_is_not_the_block_s_alone_or_a_kept_file_is_no_regular_file()
- {
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
-    let recipe = fs::read_to_string(top.join(cell).join("start-commit-recipe.md")).unwrap();
-    let real = std::env::var_os("PATH").expect("a search path");
-    let lines = concat!(
-        "receipted\n",
-        "cmp -- \"$kind/start-form.lock\" /dev/fd/3\n",
-        "cmp -- \"$kind/closure.txt\" /dev/fd/4\n",
-        "test -z \"$(ls -A -- \"$TMPDIR\")\"\n",
-        "echo passed\n",
-    );
-    let rows: [(&str, Option<&str>, bool, bool); 5] = [
-        ("the file that mktemp makes", None, false, true),
-        (
-            "a file that keeps a second name",
-            Some("ln \"$made\" \"$made.kept\""),
-            false,
-            false,
-        ),
-        (
-            "a file of mode 0644",
-            Some("chmod 0644 \"$made\""),
-            false,
-            false,
-        ),
-        (
-            "a file that holds a byte",
-            Some("printf x > \"$made\""),
-            false,
-            false,
-        ),
-        ("the listing's name leads to a device", None, true, false),
-    ];
-    let mut found = Vec::new();
-    let mut wanted = Vec::new();
-    for (at, block) in publishing_blocks(&recipe).into_iter().enumerate() {
-        for (name, step, device, passes) in rows {
-            let scratch = Scratch::new();
-            let [lock_sum, listing_sum] = scratch.kind("adapted-lock\n", "a v1\nb v1\n");
-            let kind = scratch.0.join("kind");
-            let seeded = ran(
-                &scratch.0,
-                "022",
-                &["seed", "kind", COMMIT, &lock_sum, &listing_sum],
-            );
-            assert_eq!(seeded, passed(), "the seeding");
-            for dir in ["scripts", "bin", "tmp"] {
-                fs::create_dir(scratch.0.join(dir)).unwrap();
+fn lock_and_listing_write_the_kept_file_s_bytes_behind_the_check_and_no_byte_behind_a_refusal() {
+    let scratch = Scratch::new();
+    let [lock, listing] = scratch.kind(KEPT_LOCK, KEPT_LISTING);
+    let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
+    assert_eq!(ran(&scratch.0, "022", &seed), passed());
+    let wrote = |bytes: &str| (Some(0), bytes.to_owned(), String::new());
+    let words = [("lock", KEPT_LOCK), ("listing", KEPT_LISTING)];
+    for (word, bytes) in words {
+        assert_eq!(
+            ran(&scratch.0, "022", &[word, "kind"]),
+            wrote(bytes),
+            "{word}"
+        );
+    }
+    let kind = scratch.0.join("kind");
+    let aside = scratch.0.join("aside");
+    let unreceipted = "kind.seed is not the receipt of start-form.lock and closure.txt in kind";
+    for (name, kept) in [(LOCK_NAME, KEPT_LOCK), (LISTING_NAME, KEPT_LISTING)] {
+        let path = kind.join(name);
+        let irregular = format!("kind/{name} is no regular file");
+        let rows: [(&str, &dyn Fn(), &str); 4] = [
+            (
+                "other bytes",
+                &|| fs::write(&path, other_of(name)).unwrap(),
+                unreceipted,
+            ),
+            ("no entry", &|| (), irregular.as_str()),
+            (
+                "a link to the kept bytes",
+                &|| symlink(&aside, &path).unwrap(),
+                irregular.as_str(),
+            ),
+            (
+                "a FIFO",
+                &|| {
+                    let made = Command::new("mkfifo").arg(&path).status().unwrap();
+                    assert!(made.success());
+                },
+                irregular.as_str(),
+            ),
+        ];
+        for (row, placed, refusal) in rows {
+            fs::rename(&path, &aside).unwrap();
+            placed();
+            for (word, _) in words {
+                let read = ran(&scratch.0, "022", &[word, "kind"]);
+                assert_eq!(read, refused(refusal), "{word} with {row} at {name}");
             }
-            let launcher = scratch.0.join("scripts/tool.sh");
-            fs::write(&launcher, STARTING).unwrap();
-            if let Some(step) = step {
-                let stand_in = scratch.0.join("bin/mktemp");
-                let text = format!(
-                    "#!/bin/bash\nmade=\"$(PATH=\"$REAL\" mktemp)\" && {step} && printf '%s\\n' \"$made\"\n"
-                );
-                fs::write(&stand_in, text).unwrap();
-                fs::set_permissions(&stand_in, Permissions::from_mode(0o755)).unwrap();
-            }
-            if device {
-                fs::remove_file(kind.join("closure.txt")).unwrap();
-                symlink("/dev/null", kind.join("closure.txt")).unwrap();
-            }
-            let mut path = scratch.0.join("bin").into_os_string();
-            path.push(":");
-            path.push(&real);
-            let named = "set -e -o pipefail\nroot=\"$ROOT\" kind=\"$KIND\"\n";
-            let script = [named, &functions(block), lines].concat();
-            let output = Command::new("bash")
-                .args(["--noprofile", "--norc", "-c", &script])
-                .env("BUILT_TOOLS", BINARY)
-                .env("TOP_LEVEL", &top)
-                .env("ROOT", &scratch.0)
-                .env("KIND", &kind)
-                .env("TMPDIR", scratch.0.join("tmp"))
-                .env("PATH", path)
-                .env("REAL", &real)
-                .env("LC_ALL", "C")
-                .current_dir(&scratch.0)
-                .output()
-                .expect("bash starts");
-            let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-            let started = scratch.0.join("scripts/tool.sh.started").exists();
-            let read = (
-                output.status.code(),
-                text(output.stdout),
-                text(output.stderr),
-                started,
-            );
-            let refusal = match device {
-                true => "is open as no regular file, or its copy fails",
-                false => "is not an empty file of this block alone",
-            };
-            let lead = match device {
-                true => "a kept file of",
-                false => "a file made for a copy of a kept file of",
-            };
-            let want = match passes {
-                true => (Some(0), "passed\n".to_owned(), String::new(), true),
-                false => (
-                    Some(1),
-                    String::new(),
-                    format!("{lead} {} {refusal}\n", kind.display()),
-                    false,
-                ),
-            };
-            found.push(format!("block {}, {name}: {read:?}", at + 1));
-            wanted.push(format!("block {}, {name}: {want:?}", at + 1));
+            let _ = fs::remove_file(&path);
+            fs::rename(&aside, &path).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), kept);
         }
     }
+    for (word, bytes) in words {
+        assert_eq!(
+            ran(&scratch.0, "022", &[word, "kind"]),
+            wrote(bytes),
+            "{word}"
+        );
+    }
+}
+
+#[test]
+fn a_kept_file_of_4194304_bytes_is_written_whole_and_one_byte_longer_is_refused_by_each_word() {
+    let most = "k".repeat(1 << 22);
+    let longer = "k".repeat((1 << 22) + 1);
+    for (word, name) in [("lock", LOCK_NAME), ("listing", LISTING_NAME)] {
+        let texts = |long: &str| match name {
+            LOCK_NAME => [long.to_owned(), KEPT_LISTING.to_owned()],
+            _ => [KEPT_LOCK.to_owned(), long.to_owned()],
+        };
+        let scratch = Scratch::new();
+        let [lock, listing] = texts(&most);
+        let [lock, listing] = scratch.kind(&lock, &listing);
+        let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
+        assert_eq!(
+            ran(&scratch.0, "022", &seed),
+            passed(),
+            "{name} at the limit"
+        );
+        assert_eq!(
+            ran(&scratch.0, "022", &["check", "kind"]),
+            passed(),
+            "{name}"
+        );
+        let (code, out, err) = ran(&scratch.0, "022", &[word, "kind"]);
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{word} at the limit");
+        assert!(
+            out == most,
+            "{word} writes each of the file's 4194304 bytes"
+        );
+        let scratch = Scratch::new();
+        let [lock, listing] = texts(&longer);
+        let [lock, listing] = scratch.kind(&lock, &listing);
+        let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
+        assert_eq!(
+            ran(&scratch.0, "022", &seed),
+            passed(),
+            "{name}, one byte longer"
+        );
+        let refusal = format!("kind/{name} holds more than 4194304 bytes");
+        for word in ["check", "lock", "listing"] {
+            let read = ran(&scratch.0, "022", &[word, "kind"]);
+            assert_eq!(read, refused(&refusal), "{word}: {name}, one byte longer");
+        }
+    }
+}
+
+fn word_of(scratch: &Scratch, word: &str) -> Command {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(top)
+        .args(["kind-receipt", word, "kind"])
+        .current_dir(&scratch.0);
+    command
+}
+
+#[test]
+fn a_file_written_in_place_while_a_word_s_reader_waits_reaches_no_byte_the_word_writes() {
+    let long = "l".repeat(200 << 10);
+    let scratch = Scratch::new();
+    let [lock, listing] = scratch.kind(&long, KEPT_LISTING);
+    let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
+    assert_eq!(ran(&scratch.0, "022", &seed), passed());
+    let mut child = word_of(&scratch, "lock")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the tool starts");
+    let mut out = child.stdout.take().expect("the tool's standard output");
+    let mut first = [0; 1];
+    out.read_exact(&mut first).expect("the first byte");
+    fs::write(
+        scratch.0.join("kind/start-form.lock"),
+        "o".repeat(200 << 10),
+    )
+    .unwrap();
+    let mut rest = Vec::new();
+    out.read_to_end(&mut rest).expect("the other bytes");
+    let ended = child.wait_with_output().expect("the tool ends");
     assert_eq!(
-        found, wanted,
-        "the check starts on two copies that equal the kept files and hold no name under TMPDIR, \
-         and the block ends ahead of the tool's start where a file made for a copy keeps a name, \
-         has another mode than 600 or holds a byte, and where a kept file's name leads to a device"
+        (ended.status.code(), ended.stderr.as_slice()),
+        (Some(0), &b""[..])
+    );
+    assert!(
+        first[0] == b'l' && rest == long.as_bytes()[1..],
+        "the bytes behind the first are the seeded lock's, with the file rewritten in place \
+         while the tool waited on a pipe that holds 64 KiB"
+    );
+}
+
+#[test]
+fn a_write_to_standard_output_that_fails_is_one_line_behind_exit_1() {
+    let long = "l".repeat(200 << 10);
+    let scratch = Scratch::new();
+    let [lock, listing] = scratch.kind(&long, KEPT_LISTING);
+    let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
+    assert_eq!(ran(&scratch.0, "022", &seed), passed());
+    let line = |kind: &str| format!("kind-receipt: standard output: {kind}\n");
+    let told = |ended: std::process::Output| {
+        let err = String::from_utf8_lossy(&ended.stderr).into_owned();
+        (ended.status.code(), err)
+    };
+    for word in ["lock", "listing"] {
+        let full = fs::OpenOptions::new().write(true).open("/dev/full");
+        let ended = word_of(&scratch, word)
+            .stdout(full.expect("/dev/full opens for writing"))
+            .output()
+            .expect("the tool starts");
+        assert_eq!(
+            told(ended),
+            (Some(1), line("StorageFull")),
+            "{word}: /dev/full"
+        );
+        let read_only = fs::File::open("/dev/null").expect("/dev/null opens for reading");
+        let ended = word_of(&scratch, word)
+            .stdout(read_only)
+            .output()
+            .expect("the tool starts");
+        let (code, err) = told(ended);
+        assert_eq!(code, Some(1), "{word}: a descriptor open for reading alone");
+        assert!(err.starts_with("kind-receipt: standard output: "), "{err}");
+    }
+    let mut child = word_of(&scratch, "lock")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the tool starts");
+    let mut out = child.stdout.take().expect("the tool's standard output");
+    let mut first = [0; 1];
+    out.read_exact(&mut first).expect("the first byte");
+    drop(out);
+    let ended = child.wait_with_output().expect("the tool ends");
+    assert_eq!(
+        told(ended),
+        (Some(1), line("BrokenPipe")),
+        "a reader that ends behind the first byte of a lock of 200 KiB"
+    );
+    let into = fs::File::create(scratch.0.join("copy")).unwrap();
+    let mut command = word_of(&scratch, "lock");
+    command.stdout(into);
+    crate::pre_push_checks::file_size::started(&mut command, libc::SIG_DFL, Some(0));
+    let ended = command.output().expect("the tool starts");
+    assert_eq!(
+        told(ended),
+        (Some(1), line("FileTooLarge")),
+        "a file size limit of no byte"
+    );
+    let closed = Command::new("/bin/sh")
+        .args(["-c", "exec \"$@\" >&-", "sh", BINARY])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(["kind-receipt", "lock", "kind"])
+        .current_dir(&scratch.0)
+        .output()
+        .expect("the tool starts");
+    assert_eq!(
+        told(closed),
+        (Some(0), String::new()),
+        "a start with standard output closed writes to the /dev/null that the Rust runtime \
+         opens there, so it exits 0 and delivers no byte"
     );
 }
