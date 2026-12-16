@@ -352,7 +352,7 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
         ),
         (
             "header.md",
-            "See [the\n| a](the-gate-holds) | b |\n| - | - |\n",
+            "See [the\na](the-gate-holds) | b\n--- | ---\n",
             2,
             CARRIED,
         ),
