@@ -1,6 +1,8 @@
 //! Each target and field together identify a count. `fuzz_completion` checks `fuzz.json` against
-//! the lane's raw logs before reporting completion.
+//! the lane's raw logs before reporting completion. Each rule over a raw log judges the text of
+//! one read through [`Logs`].
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -260,17 +262,42 @@ fn unmet_checkpoints(workers: &[(&str, &Object)]) -> Vec<Text> {
     unmet
 }
 
-/// `log` reads the log `name` as text, with U+FFFD for each byte sequence outside UTF-8. The
-/// file check follows links, but opening a link fails, so a name with no file behind it reads
-/// as the empty text and a link to a file is a fault.
-fn log(evidence: &Path, name: &str) -> Result<String, Fault> {
-    let path = named(evidence, name);
-    if !ownership::is_file(&path)? {
-        return Ok(String::new());
+/// `Logs` reads the raw logs of one fuzz lane for the completion rules.
+pub(super) trait Logs {
+    /// `read` returns the bytes of the log `name` from one read of at most `limit` bytes. The
+    /// caller has found a regular file behind the name.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns a fault for a link, an open error, an opened file of a type other than
+    /// regular, or a file larger than `limit` bytes.
+    fn read(&mut self, name: &str, limit: u64) -> Result<Cow<'_, [u8]>, Fault>;
+}
+
+/// `Files` reads each log by its name in the lane's evidence directory.
+struct Files<'a>(&'a Path);
+
+impl Logs for Files<'_> {
+    fn read(&mut self, name: &str, limit: u64) -> Result<Cow<'_, [u8]>, Fault> {
+        read_once(self.0, name, limit).map(Cow::Owned)
     }
-    let bytes = read_once(evidence, name, FUZZ_LOG_BYTES)?;
-    Ok(String::from_utf8(bytes)
-        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()))
+}
+
+/// `log` returns the log `name` as text, with U+FFFD for each byte sequence outside UTF-8.
+/// `log` returns the empty text when `ownership::is_file`, which follows links, returns
+/// `Ok(false)`. On `Ok(true)`, `log` decodes one read through `logs` of at most
+/// [`FUZZ_LOG_BYTES`] bytes. Opening a symbolic link causes a fault.
+fn log<'a>(evidence: &Path, logs: &'a mut dyn Logs, name: &str) -> Result<Cow<'a, str>, Fault> {
+    if !ownership::is_file(&named(evidence, name))? {
+        return Ok(Cow::Borrowed(""));
+    }
+    Ok(match logs.read(name, FUZZ_LOG_BYTES)? {
+        Cow::Borrowed(bytes) => String::from_utf8_lossy(bytes),
+        Cow::Owned(bytes) => Cow::Owned(
+            String::from_utf8(bytes)
+                .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
+        ),
+    })
 }
 
 fn digits(text: &str) -> Option<(&str, &str)> {
@@ -333,7 +360,11 @@ fn shown(record: Option<Object>) -> String {
 /// worker's seed-pass log must show no failure, every executed input passing and at least the
 /// record's seeds executed. `campaign-control.txt` must hold the planted control's audit ahead
 /// of `deadly signal`.
-fn log_gaps(evidence: &Path, targets: &[(&str, &Object)]) -> Result<Vec<Text>, Fault> {
+fn log_gaps(
+    evidence: &Path,
+    logs: &mut dyn Logs,
+    targets: &[(&str, &Object)],
+) -> Result<Vec<Text>, Fault> {
     let mut gaps = Vec::new();
     for (target, run) in targets {
         let frame = *target == "frame";
@@ -342,7 +373,7 @@ fn log_gaps(evidence: &Path, targets: &[(&str, &Object)]) -> Result<Vec<Text>, F
         } else {
             format!("{target}.txt")
         };
-        let text = log(evidence, &name)?;
+        let text = log(evidence, &mut *logs, &name)?;
         let mut derived = timed(&text);
         let mut stated = Object::new();
         if frame {
@@ -361,7 +392,7 @@ fn log_gaps(evidence: &Path, targets: &[(&str, &Object)]) -> Result<Vec<Text>, F
                 });
             drop(text);
             let seeded_name = format!("{target}-seeded.txt");
-            let seeded = counts(&log(evidence, &seeded_name)?, target);
+            let seeded = counts(&log(evidence, &mut *logs, &seeded_name)?, target);
             let read = |field: &str| seeded.as_ref().map(|seeded| held(seeded, field));
             let passing = read("failure") == Some(0)
                 && read("executed") == read("pass")
@@ -395,7 +426,7 @@ fn log_gaps(evidence: &Path, targets: &[(&str, &Object)]) -> Result<Vec<Text>, F
             ));
         }
     }
-    let control = log(evidence, "campaign-control.txt")?;
+    let control = log(evidence, logs, "campaign-control.txt")?;
     let audit = control.find("fuzz: audited and tore down planted: planted: complete violation");
     if !audit.is_some_and(|audit| Some(audit) < control.find("deadly signal")) {
         gaps.push("campaign-control.txt holds no audit before the planted control's abort".into());
@@ -422,6 +453,23 @@ fn log_gaps(evidence: &Path, targets: &[(&str, &Object)]) -> Result<Vec<Text>, F
 /// cannot be opened.
 pub fn fuzz_completion(
     evidence: &Path,
+    failure: Option<&Text>,
+    exit_code: Option<&Integer>,
+    rows: &Value,
+) -> Result<(Completion, Option<Text>), Fault> {
+    fuzz_completion_through(evidence, &mut Files(evidence), failure, exit_code, rows)
+}
+
+/// `fuzz_completion_through` is [`fuzz_completion`] with each raw log read through `logs`. The
+/// rules consult `logs` only in [`log_gaps`]; a name that resolves to a regular file triggers
+/// one read.
+///
+/// # Errors
+///
+/// `fuzz_completion_through` returns the faults of [`fuzz_completion`] and of `logs`.
+pub(super) fn fuzz_completion_through(
+    evidence: &Path,
+    logs: &mut dyn Logs,
     failure: Option<&Text>,
     exit_code: Option<&Integer>,
     rows: &Value,
@@ -488,7 +536,7 @@ pub fn fuzz_completion(
     if !unmet.is_empty() {
         return failed(joined("unmet fuzz checkpoints: ", &unmet));
     }
-    let gaps = log_gaps(evidence, &targets)?;
+    let gaps = log_gaps(evidence, logs, &targets)?;
     if !gaps.is_empty() {
         return failed(joined("the raw fuzz logs disagree: ", &gaps));
     }

@@ -276,6 +276,23 @@ stopped: starting it over an older copy accepts that regression. `init`
 refuses a directory that holds other entries, since a run over an empty
 watermark accepts a store that has gone back to any version.
 
+The service writes `watermark` in place, and a write in place changes the
+bytes under every hard link of the file. `run` therefore refuses a
+`watermark` with more than one hard link: it exits 4 with
+`state directory: the watermark file has more than one hard link` ahead of
+the store table's open. A second name made between that check and the
+service's reload of the file refuses at the reload, once the table is open,
+with the same exit and line. A `watermark` that
+gains a second name during a run fails the next raise that writes in place:
+the store client withdraws under `Log`, the run exits 3, and the next start
+exits 4 with the line above. The refused file decodes and holds every raise
+the service recorded, so keep it and restore nothing: remove the file's
+other names, and start once `stat -c %h` on the file prints 1.
+`find <mount point> -xdev -samefile <state>/watermark` lists the names on
+the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
+file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a
+second name.
+
 ## Status output
 
 Each tick replaces two files in the state directory, each by a rename,
