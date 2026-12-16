@@ -131,24 +131,29 @@ the cache's own owner.
 
 | Variable | Value |
 | --- | --- |
-| `KESTRIKE_CELL_ARM` | `event`, or unset: the gated `start` and its owner read `KESTRIKE_CELL_INSTANT`. `control`: they read no instant, whatever that word holds. |
-| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Another word exits 2: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming`; at the `check`, which calls the reader of the nine alone, under `event`, with the gated module's text of the two words. |
+| `KESTRIKE_CELL_ARM` | `event`, or unset: the gated `start` and its owner read `KESTRIKE_CELL_INSTANT` for a state of the write path. `control`: they read no such state, whatever that word holds, and the tenure runs unrecorded. The arm is the writes record's alone: the crash exercise's reader knows none, so a crash's instant arms its hold under either arm, and a word of neither list exits 2 under either. |
+| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Of the near pair, `suffix-write` is a state of the write path, read under the event arm alone, and `suffix-write-outstanding` is a crash's instant, read under either arm. Another word exits 2 through one refusal: at the `start` and the owner under either arm, with the crash reader's line, `KESTRIKE_CELL_INSTANT: it admits one of payload-write-outstanding, suffix-write-outstanding, streaming`, and the gated module's text of the two words beside it, which lists the nine; at the `check`, which calls the reader of the nine alone, under `event`, with that text. |
 
 The nine names are `activation-write`, `root-slot-write`, `root-slot-landed`, `segment-write`, `segment-landed`,
 `header-write`, `header-landed`, `suffix-write` and `suffix-landed`. `root-slot-landed` names the completion of a
 cold open's second write into the root area, the point of a kind with no activation record; the network-disk kind
 holds one, and its `start` and owner exit 2 for the word.
 
-The variable has two readers, and a word is routed by the list that holds it. The `start` and the owner call
-the crash exercise's reader first and hand it their words with a word of the nine read as absent, so it names
-no crash; the reader of the nine reads an empty word and a word of the crash's three as no state. The two
-lists share no word, and a case holds each of the twelve to exactly one reader. So a command arms the writes
-record or a crash's hold, never both, and a word of neither list ends the command at that first read, with the
-one line of the table and no second refusal.
+The variable has two readers, and a word is routed by the list that holds it. The `start` and the owner
+observe the variable once and route that one value. They call the crash exercise's reader first and hand it
+the value with a word of the nine read as absent, so it names
+no crash; the reader of the nine reads an empty word and a word of the crash's list as no state. The two
+lists share no word, and a case walks both as they stand and holds each word to exactly one reader. So a
+command arms the writes record or a crash's hold, never both, hands its owner's unit the settings of that one
+reader alone, and ends at that first read for a word of neither list, with the one refusal the table states.
+A command that calls the crash exercise's reader by itself, with no such routing ahead of it, refuses a word
+of the nine with that reader's line.
 
-Under `event` with an instant, `start` hands both words to its owner's unit. Under `control`, and with no
-instant, the unit gets neither word: it unsets both, and the tenure runs unrecorded and leaves no
-`cell-writes`. A refusal of `root-slot-landed` and of a standing `cell-writes` prints the gated module's text
+Under `event` with a state of the write path, `start` hands both words to its owner's unit. Under `control`,
+and with no such state, the unit gets neither word of the writes record, and the tenure runs
+unrecorded and leaves no
+`cell-writes`: the unit unsets the arm's word, and the instant's word too unless it is a crash's, which the
+unit then gets for the crash's reader alone. A refusal of `root-slot-landed` and of a standing `cell-writes` prints the gated module's text
 of the two words ahead of the cell's usage text.
 
 ## The writes record
