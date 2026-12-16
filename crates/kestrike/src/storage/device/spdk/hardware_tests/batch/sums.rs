@@ -1,6 +1,6 @@
 //! The bytes a get returned, kept as a checksum in the slot of the request that asked for them.
 //!
-//! [`Summed`] is a rig that hands every call on to the rig it wraps and, behind each step, folds each read chunk into the running CRC-32C of the chunk's read operation. [`Slotted`] is operations that hand every call on to the operations they wrap, note each request's slot at its start and move what the request moved into that slot at its end, at the start or at a settle. A slot is the request's place among the starts, so its value holds whatever the order in which the requests end, and no get waits for another.
+//! [`Summed`] is a rig that hands every call on to the rig it wraps and, behind each step, folds each read chunk into the running CRC-32C of the chunk's read operation. [`Slotted`] is operations that hand every call on to the operations they wrap, note each request's slot at its start and, at its end, at the start or at a settle, move what the request moved into that slot where the request ended acknowledged or hit with its work in hand. A hit takes the sum of a complete read of its key at its version: every complete read of one key at one version returned the same record. A slot is the request's place among the starts, so its value is the same for every order in which the requests end, and the gets run together up to the batch's concurrency.
 
 use std::cell::RefCell;
 
@@ -8,7 +8,7 @@ use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, key_bytes};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::RunningCrc;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
-use crate::storage::{Crc32c, ReadEvent, ReadOp, ServingAuthority, Storage};
+use crate::storage::{Crc32c, ReadEvent, ReadOp, ReadStatus, ServingAuthority, Storage};
 
 /// What one ended request adds to the work line: its key, the bytes it moved and, for a get, the CRC-32C of the bytes it returned. A fill's bytes are the record length of its class, the metadata and the body that the acknowledged fill staged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,11 +20,12 @@ pub(super) struct Slot {
 
 struct Sum {
     key: [u8; 32],
+    version: u64,
     bytes: u64,
     crc: RunningCrc,
 }
 
-/// The checksums of the reads in flight, by read operation, and of the reads whose `Done` arrived ahead of their request's settle, in the order of their ends.
+/// The checksums of the reads in flight, by read operation, and of the complete reads whose `Done` arrived ahead of their request's settle, in the order of their ends.
 pub(super) struct Sums {
     crc: Crc32c,
     running: Vec<(ReadOp, Sum)>,
@@ -40,24 +41,34 @@ impl Sums {
         }
     }
 
-    /// `fed` folds each chunk of `events` into the sum of its read operation, under the key of the chunk's verified header, and ends a read's sum at its `Done`.
+    /// Makes room for the sums of `reads` reads in flight together.
+    fn reserve(&mut self, reads: usize) {
+        self.running.reserve_exact(reads);
+        self.ended.reserve_exact(reads);
+    }
+
+    /// `fed` folds each chunk of `events` into the sum of its read operation, under the key and the version of the chunk's verified header, and ends a read's sum at its `Done`.
     fn fed(&mut self, events: &[ReadEvent<'_>]) {
         for event in events {
             match event {
                 ReadEvent::Chunk {
                     op, info, chunk, ..
-                } => self.chunk(*op, info.identity().key, chunk.bytes()),
-                ReadEvent::Done { op, .. } => self.done(*op),
+                } => {
+                    let identity = info.identity();
+                    self.chunk(*op, (identity.key, identity.version), chunk.bytes());
+                }
+                ReadEvent::Done { op, status, .. } => self.done(*op, *status),
             }
         }
     }
 
-    /// Folds `bytes` into the running sum of the read `op`, which returns the record of `key`.
-    pub(super) fn chunk(&mut self, op: ReadOp, key: [u8; 32], bytes: &[u8]) {
+    /// Folds `bytes` into the running sum of the read `op`, which returns the record of `key` at `version`.
+    pub(super) fn chunk(&mut self, op: ReadOp, (key, version): ([u8; 32], u64), bytes: &[u8]) {
         let held = self.running.iter().position(|(read, _)| *read == op);
         let at = held.unwrap_or_else(|| {
             let sum = Sum {
                 key,
+                version,
                 bytes: 0,
                 crc: self.crc.start(),
             };
@@ -69,17 +80,19 @@ impl Sums {
         sum.bytes += bytes.len() as u64;
     }
 
-    /// Ends the sum of the read `op`. A read that ends with no chunk leaves no sum: the cell's operations call no such read a hit.
-    pub(super) fn done(&mut self, op: ReadOp) {
+    /// Ends the sum of the read `op`. The sum of a read that ended [`ReadStatus::Complete`] is kept for a hit of its key and version. The sum of every other read is dropped with the chunks it returned: the cell's operations call a hit only a complete read.
+    pub(super) fn done(&mut self, op: ReadOp, status: ReadStatus) {
         let held = self.running.iter().position(|(read, _)| *read == op);
         let read = held.map(|at| self.running.swap_remove(at).1);
-        self.ended.extend(read);
+        self.ended
+            .extend(read.filter(|_| status == ReadStatus::Complete));
     }
 
-    /// The count and the checksum of the first ended read of `key`, whatever the order in which the reads ended. Two reads of one key in flight are told apart by their read operations alone, and each read that hit returned the pattern's bytes of that key, so either read's sum is the request's.
-    pub(super) fn taken(&mut self, key: u64) -> Option<(u64, u32)> {
+    /// The count and the checksum of the first complete read of `key` at `version` that ended, taken once, whatever the order in which the reads ended. Two reads of one key in flight are told apart by their read operations alone, and each complete read of one key at one version returned the same record, so either read's sum is the request's.
+    pub(super) fn taken(&mut self, key: u64, version: u64) -> Option<(u64, u32)> {
         let key = key_bytes(key);
-        let at = self.ended.iter().position(|sum| sum.key == key)?;
+        let held = |sum: &Sum| sum.key == key && sum.version == version;
+        let at = self.ended.iter().position(held)?;
         let sum = self.ended.remove(at);
         Some((sum.bytes, sum.crc.finish()))
     }
@@ -129,7 +142,7 @@ impl<'a, R: Rig<'a>> Rig<'a> for Summed<'_, R> {
     }
 }
 
-/// Operations that hand every call on to `ops`. `slots` holds one place for each start, in the order of the starts: `None` until the request ends acknowledged or hit, and for a request that ended otherwise.
+/// Operations that hand every call on to `ops`. `slots` holds one place for each start, in the order of the starts. A place holds `Some` once its request ended with its work in hand: an acknowledged fill whose class `classes` holds, or a hit with the sum of a complete read of its key at its version. Every other place holds `None`: a request in flight, a request that ended otherwise, and an acknowledged fill or a hit whose work is missing.
 pub(super) struct Slotted<'o, O> {
     ops: O,
     sums: &'o RefCell<Sums>,
@@ -155,11 +168,18 @@ impl<'o, O: Ops> Slotted<'o, O> {
         &self.slots
     }
 
+    /// Makes room for the slots of `starts` requests, of which `flights` are in flight together, and for their reads' sums, so that the requests allocate none of it as they start and end.
+    pub(super) fn reserve(&mut self, starts: usize, flights: usize) {
+        self.slots.reserve_exact(starts);
+        self.flights.reserve_exact(flights);
+        self.sums.borrow_mut().reserve(flights);
+    }
+
     fn moved(&mut self, request: Request, outcome: Outcome) -> Option<Slot> {
         let key = request.key;
         match (request.op, outcome) {
             (Op::Get, Outcome::Hit) => {
-                let (bytes, sum) = self.sums.borrow_mut().taken(key)?;
+                let (bytes, sum) = self.sums.borrow_mut().taken(key, request.version)?;
                 Some(Slot {
                     key,
                     bytes,

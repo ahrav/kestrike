@@ -1,6 +1,6 @@
 //! One batch, its rows and the digest of their work.
 //!
-//! The fills are the keys from 0 up, one each at version 1 in the class the cell's pattern gives the key for the seed. The hits are keys that `SplitMix64` on the seed draws below the count of fills. [`work`] folds what each request moved in the order of the rows, so the digest follows the seed, the row, the counts and the pattern's classes and weights, and no order in which the requests ended.
+//! The fills are the keys from 0 up, one each at version 1 in the class the cell's pattern gives the key for the seed. The hits are keys that `SplitMix64` on the seed draws below the count of fills. [`work`] folds what each request moved in the order of the rows, so the digest is the same for every order in which the requests ended. A hit adds its key, the count of its bytes and their checksum. A fill adds its key and the record length of its class, so a row of fills follows the seed through the class the pattern draws for each key.
 
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::Shape;
@@ -27,6 +27,8 @@ impl Row {
 }
 
 /// One batch: the row, the pattern of the seed over the keys `0..fills`, the two counts, the shape of the tenure and the reading of the monotonic clock at which the run's limit passes.
+///
+/// A batch that a run sends holds `pattern` over `shape.classes`, in their order, and over `fills` keys, and counts one request or more: the pattern gives a request its class and the shape that class's lengths. The run refuses another batch ahead of its first act. Its caller bounds the two counts: the rows of a stretch stand in memory together.
 #[derive(Debug, Clone)]
 pub(super) struct Batch {
     pub(super) row: Row,

@@ -1,13 +1,17 @@
-//! The slots of [`Slotted`] over operations that end their requests in another order than they started them.
+//! The slots of [`Slotted`] over operations that end their requests in another order than they started them, the sums a hit takes by its key and version, and the failed read step that [`Slotted`] and [`Summed`] hand on.
 
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
 
 use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, key_bytes};
-use super::super::cell::timed::{self, Bounds, Ends, Mode};
+use super::super::cell::owner::Cut;
+use super::super::cell::sim::Sim;
+use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
 use super::requests::work;
-use super::sums::{Slot, Slotted, Sums};
-use crate::storage::{Crc32c, ReadOp};
+use super::sums::{Slot, Slotted, Summed, Sums};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+use crate::storage::{Crc32c, ReadEvent, ReadOp, ReadStatus, ServingAuthority, Storage};
 
 /// Operations that take every start in flight and end the requests of one settle from the last started to the first. A fill of a key that is 4 above a multiple of 5 ends in error, and every other fill acknowledged.
 #[derive(Default)]
@@ -106,10 +110,10 @@ fn a_slot_is_its_request_s_place_among_the_starts_whatever_the_order_of_the_ends
     assert_eq!(work(ops.slots()), None, "the fill of key 4 ended in error");
 }
 
-/// Operations that take every start in flight and end the gets of one settle in the order `ends` gives their keys, each a hit but the get of key 9, which ends in error.
+/// Operations that take every start in flight and end the gets of one settle in the order `ends` gives their keys, each with the outcome beside its key.
 struct Ended {
     flights: Vec<(u64, Request)>,
-    ends: Vec<u64>,
+    ends: Vec<(u64, Outcome)>,
 }
 
 impl Ops for Ended {
@@ -119,88 +123,139 @@ impl Ops for Ended {
     }
 
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
-        for key in self.ends.drain(..) {
+        for (key, outcome) in self.ends.drain(..) {
             let at = (self.flights.iter()).position(|(_, request)| request.key == key);
             let (id, _) = self.flights.remove(at.expect("a get in flight"));
-            ended.push((id, [Outcome::Hit, Outcome::Error][usize::from(key == 9)]));
+            ended.push((id, outcome));
         }
     }
 }
 
-/// A get's slot holds the count and the checksum of the bytes of a read of its key, whatever the order in which the reads end and the gets settle. Four reads of three keys run with their chunks interleaved and end from the last started to the first, and the gets settle in another order than the reads ended: each hit's slot holds its key's bytes, and a get that ends in error leaves its place empty and takes no sum, its own key's among them.
-#[test]
-fn a_get_s_slot_holds_the_sum_of_its_own_read_whatever_the_order_of_the_ends() {
-    let crc = Crc32c::detect();
-    let read = |slot| ReadOp {
+fn read(slot: u32) -> ReadOp {
+    ReadOp {
         slot,
         generation: 1,
-    };
-    let sums = RefCell::new(Sums::new());
-    {
-        let mut fed = sums.borrow_mut();
-        fed.chunk(read(0), key_bytes(3), b"three");
-        fed.chunk(read(1), key_bytes(5), b"fi");
-        fed.chunk(read(2), key_bytes(3), b"three");
-        fed.chunk(read(1), key_bytes(5), b"ve");
-        fed.chunk(read(0), key_bytes(3), b" whole");
-        fed.chunk(read(2), key_bytes(3), b" whole");
-        fed.chunk(read(3), key_bytes(9), b"nine");
-        fed.done(read(4));
-        fed.done(read(3));
-        fed.done(read(2));
-        fed.done(read(1));
-        fed.done(read(0));
     }
-    let get = |key| Request {
+}
+
+fn get(key: u64) -> Request {
+    Request {
         op: Op::Get,
         key,
         version: 1,
         class: 0,
-    };
+    }
+}
+
+/// The slot of a hit that returned `bytes`.
+fn hit(key: u64, bytes: &[u8]) -> Option<Slot> {
+    Some(Slot {
+        key,
+        bytes: bytes.len() as u64,
+        sum: Some(Crc32c::detect().checksum(bytes)),
+    })
+}
+
+/// The slots of gets of `keys`, started in that order over `sums` and settled together with the outcome `ends` gives each key.
+fn settled(sums: &RefCell<Sums>, keys: &[u64], ends: &[(u64, Outcome)]) -> Vec<Option<Slot>> {
     let ops = Ended {
         flights: Vec::new(),
-        ends: vec![5, 9, 3, 3],
+        ends: ends.to_vec(),
     };
-    let mut ops = Slotted::over(ops, &sums, &CLASSES);
-    for (id, key) in [3, 5, 9, 3].into_iter().enumerate() {
+    let mut ops = Slotted::over(ops, sums, &CLASSES);
+    for (id, &key) in keys.iter().enumerate() {
         assert_eq!(ops.start(id as u64, get(key)), None);
     }
     ops.settle(&mut Vec::new());
-    let hit = |key, bytes: &[u8]| {
-        Some(Slot {
-            key,
-            bytes: bytes.len() as u64,
-            sum: Some(crc.checksum(bytes)),
-        })
-    };
+    ops.slots().to_vec()
+}
+
+/// A get's slot holds the count and the checksum of the bytes of a complete read of its key, whatever the order in which the reads end and the gets settle. Four reads of three keys run with their chunks interleaved and end from the last started to the first, and the gets settle in another order than the reads ended: each hit's slot holds its key's bytes, and a get that ends in error leaves its place empty and the sum of its key standing.
+#[test]
+fn a_get_s_slot_holds_the_sum_of_its_own_read_whatever_the_order_of_the_ends() {
+    let sums = RefCell::new(Sums::new());
+    {
+        let mut fed = sums.borrow_mut();
+        fed.chunk(read(0), (key_bytes(3), 1), b"three");
+        fed.chunk(read(1), (key_bytes(5), 1), b"fi");
+        fed.chunk(read(2), (key_bytes(3), 1), b"three");
+        fed.chunk(read(1), (key_bytes(5), 1), b"ve");
+        fed.chunk(read(0), (key_bytes(3), 1), b" whole");
+        fed.chunk(read(2), (key_bytes(3), 1), b" whole");
+        fed.chunk(read(3), (key_bytes(9), 1), b"nine");
+        for ended in [4, 3, 2, 1, 0] {
+            fed.done(read(ended), ReadStatus::Complete);
+        }
+    }
+    let (asked, error) = (Outcome::Hit, Outcome::Error);
+    let ends = [(5, asked), (9, error), (3, asked), (3, asked)];
     let slots = [
         hit(3, b"three whole"),
         hit(5, b"five"),
         None,
         hit(3, b"three whole"),
     ];
-    assert_eq!(ops.slots(), slots);
-    let crc_of_nine = crc.checksum(b"nine");
-    assert_eq!(sums.borrow_mut().taken(9), Some((4, crc_of_nine)));
-    assert_eq!(sums.borrow_mut().taken(3), None, "each sum is taken once");
-    assert_eq!(sums.borrow_mut().taken(5), None);
+    assert_eq!(settled(&sums, &[3, 5, 9, 3], &ends), slots);
+    let nine = Crc32c::detect().checksum(b"nine");
+    assert_eq!(sums.borrow_mut().taken(9, 1), Some((4, nine)));
+    assert_eq!(
+        sums.borrow_mut().taken(3, 1),
+        None,
+        "each sum is taken once"
+    );
+    assert_eq!(sums.borrow_mut().taken(5, 1), None);
 }
 
-/// Through the timed loop's closed mode at four requests in flight, operations that end each turn's requests in reverse leave the digest of the rows in their own order.
+/// The sum of a read that ended otherwise than complete is dropped, so a hit of its key takes the sum of a complete read. Two reads of key 3 run: the first returns a prefix of the record and fails at the device, and the second returns the record whole. Whichever of the two gets ends in error, its place is empty, and the hit's slot holds the count and the checksum of the whole record.
 #[test]
-fn the_digest_of_requests_that_end_out_of_order_is_the_digest_of_the_rows_in_order() {
-    let keys = [0u64, 1, 2, 3, 5, 6, 7, 8, 10, 11];
-    let rows: Vec<timed::Row> = keys
-        .iter()
-        .map(|&key| timed::Row {
-            offset_us: None,
-            request: fill(key),
-        })
-        .collect();
+fn a_read_that_fails_behind_a_prefix_leaves_its_sum_to_no_hit_of_its_key() {
+    for ends in [
+        [Outcome::Error, Outcome::Hit],
+        [Outcome::Hit, Outcome::Error],
+    ] {
+        let sums = RefCell::new(Sums::new());
+        {
+            let mut fed = sums.borrow_mut();
+            fed.chunk(read(0), (key_bytes(3), 1), b"thr");
+            fed.chunk(read(1), (key_bytes(3), 1), b"three");
+            fed.done(read(0), ReadStatus::DeviceError);
+            fed.chunk(read(1), (key_bytes(3), 1), b" whole");
+            fed.done(read(1), ReadStatus::Complete);
+        }
+        let whole = hit(3, b"three whole");
+        let slots = ends.map(|outcome| whole.filter(|_| outcome == Outcome::Hit));
+        let ends = ends.map(|outcome| (3, outcome));
+        assert_eq!(settled(&sums, &[3, 3], &ends), slots, "{ends:?}");
+        let left = sums.borrow_mut().taken(3, 1);
+        assert_eq!(left, None, "{ends:?}: the prefix's sum is dropped");
+    }
+}
+
+/// A hit takes the sum of a read at its own version alone. A complete read of key 3 returned the record of version 2: the slot of a get of version 1 that ends hit stays empty, so its batch has no digest, and the sum stands for a get of version 2.
+#[test]
+fn a_hit_takes_the_sum_of_a_read_at_its_own_version_alone() {
     let sums = RefCell::new(Sums::new());
-    let mut ops = Slotted::over(Reversed::default(), &sums, &CLASSES);
+    {
+        let mut fed = sums.borrow_mut();
+        fed.chunk(read(0), (key_bytes(3), 2), b"second");
+        fed.done(read(0), ReadStatus::Complete);
+    }
+    let slots = settled(&sums, &[3], &[(3, Outcome::Hit)]);
+    assert_eq!(slots, [None]);
+    assert_eq!(work(&slots), None);
+    let second = Crc32c::detect().checksum(b"second");
+    assert_eq!(sums.borrow_mut().taken(3, 2), Some((6, second)));
+}
+
+/// Runs `rows` over `ops` in the timed loop's closed mode with `slots` requests in flight, under a clock that ticks at each reading, and hands each ended request's key to `ended`.
+fn looped(
+    ops: &mut impl Ops,
+    rows: &[timed::Row],
+    slots: usize,
+    ended: &mut Vec<u64>,
+) -> Result<u64, Cut> {
     let bounds = Bounds {
-        concurrency: NonZeroUsize::new(4).unwrap(),
+        concurrency: NonZeroUsize::new(slots).unwrap(),
         cut_us: u64::MAX,
         cut: "limit",
         phase: "fill",
@@ -212,15 +267,37 @@ fn the_digest_of_requests_that_end_out_of_order_is_the_digest_of_the_rows_in_ord
         now += 1;
         Some(now)
     };
-    let ran = timed::run(
-        &mut ops,
-        &mut clock,
-        (&rows, &CLASSES),
-        Mode::Closed,
-        bounds,
-        &mut |_| Ok(()),
-    );
+    let mut take = |sample: Sample| {
+        ended.push(sample.key);
+        Ok(())
+    };
+    let rows = (rows, CLASSES.as_slice());
+    timed::run(ops, &mut clock, rows, Mode::Closed, bounds, &mut take)
+}
+
+fn rows_of(keys: &[u64]) -> Vec<timed::Row> {
+    let row = |&key| timed::Row {
+        offset_us: None,
+        request: fill(key),
+    };
+    keys.iter().map(row).collect()
+}
+
+/// Through the timed loop's closed mode, four requests are in flight together and each turn's four end from the last started to the first, and the digest is the digest of the rows in their own order.
+#[test]
+fn the_digest_of_requests_that_end_out_of_order_is_the_digest_of_the_rows_in_order() {
+    let keys = [0u64, 1, 2, 3, 5, 6, 7, 8, 10, 11];
+    let sums = RefCell::new(Sums::new());
+    let mut ops = Slotted::over(Reversed::default(), &sums, &CLASSES);
+    ops.reserve(keys.len(), 4);
+    let mut ended = Vec::new();
+    let ran = looped(&mut ops, &rows_of(&keys), 4, &mut ended);
     assert!(ran.is_ok(), "{ran:?}");
+    assert_eq!(
+        ended,
+        [3, 2, 1, 0, 8, 7, 6, 5, 11, 10],
+        "four in flight, ended in reverse"
+    );
     let in_order: Vec<Option<Slot>> = keys.iter().map(|&key| slot(key)).collect();
     assert_eq!(ops.slots(), in_order);
     assert_eq!(work(ops.slots()), work(&in_order));
@@ -232,4 +309,82 @@ fn the_digest_of_requests_that_end_out_of_order_is_the_digest_of_the_rows_in_ord
         work(&in_order),
         "the digest holds the order of the rows"
     );
+}
+
+/// Operations whose read step failed. A start stays in flight until the next settle, which ends it acknowledged.
+#[derive(Default)]
+struct Unread {
+    flights: Vec<u64>,
+}
+
+impl Ops for Unread {
+    fn start(&mut self, id: u64, _: Request) -> Option<Outcome> {
+        self.flights.push(id);
+        None
+    }
+
+    fn failed(&self) -> Option<String> {
+        Some("the window closed".to_owned())
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        let acked = self.flights.drain(..).map(|id| (id, Outcome::Acked));
+        ended.extend(acked);
+    }
+}
+
+/// [`Slotted`] hands the failure of a read step of its operations on, so the timed loop cuts the stretch with it ahead of the settle that would end the request in flight, whose place stays empty.
+#[test]
+fn a_failed_read_step_of_the_operations_cuts_the_loop_through_the_slots() {
+    let sums = RefCell::new(Sums::new());
+    let mut ops = Slotted::over(Unread::default(), &sums, &CLASSES);
+    let ran = looped(&mut ops, &rows_of(&[0]), 1, &mut Vec::new());
+    assert_eq!(ran, Err(Cut::new("read-step the window closed")));
+    assert_eq!(ops.slots(), [None]);
+}
+
+/// The simulated rig with a read step that failed: every other call goes on to the rig.
+struct Failed<'a>(Sim<'a>);
+
+impl<'a> Rig<'a> for Failed<'a> {
+    type Disk = <Sim<'a> as Rig<'a>>::Disk;
+
+    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.0.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        self.0.step(volume, out);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        Some("the window closed".to_owned())
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
+        self.0.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.0.close(volume);
+    }
+}
+
+/// [`Summed`] hands the failure of a read step of its rig on, which the cell's operations read at each poll.
+#[test]
+fn a_failed_read_step_of_the_rig_reads_through_the_sums() {
+    let shape = super::run_tests::shape(8);
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let sums = RefCell::new(Sums::new());
+    let mut whole = Sim::shaped(&arena, &shape);
+    assert_eq!(Summed::over(&mut whole, &sums).read_failure(), None);
+    let mut failed = Failed(whole);
+    let summed = Summed::over(&mut failed, &sums);
+    assert_eq!(summed.read_failure().as_deref(), Some("the window closed"));
 }
