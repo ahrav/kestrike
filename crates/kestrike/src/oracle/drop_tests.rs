@@ -6392,3 +6392,108 @@ fn a_retry_whose_deadline_has_passed_at_second_0_holds_no_member_at_the_capture(
     let dated = check(&behind(1).0);
     assert!(matches!(dated, Verdict::Pass(_)), "{dated:?}");
 }
+
+/// The same history with its first publication refused, so that the retry is the only publication of the
+/// member's label the key search can land.
+fn retry_alone(served: &History) -> History {
+    edited(served, |rows| {
+        let first = (rows.iter_mut())
+            .find(|row| row.kind == ActionKind::Publish)
+            .expect("the first publication");
+        assert!(first.pending_effect() && first.label == Some(A));
+        first.outcome = Some(REFUSED);
+        first.custody_end = None;
+    })
+}
+
+/// The key search's own verdict on `history`, apart from every other judgment.
+fn key_search(history: &History) -> Result<Result<(), super::verdict::Violation>, Inconclusive> {
+    let all: Vec<_> = history.rows().iter().collect();
+    let log = super::tenure::ActivationLog::of(&all).expect("an activation log");
+    let live: Vec<_> = (all.iter().copied())
+        .filter(|row| !row.evidence.is_recovery())
+        .collect();
+    let mut budget = SearchBudget::per_key();
+    let mut activations = Activations::default();
+    super::candidates::judge_candidates(&live, &log, &mut activations, |_, ops, constrain| {
+        budget.start_key();
+        super::search::linearize(ops, &constrain(ops), &mut budget)
+    })
+}
+
+/// The expiry-end rules stand in for the key model's judgment of the retry: a hit fails as revived exactly
+/// where the key search does not admit the history once the retry is the label's only publication.
+#[test]
+fn the_expiry_end_rules_agree_with_the_key_search_of_the_retry_alone() {
+    let unbound = Place::AtLeast(Tenure::INITIAL);
+    let bound = Place::In(Tenure::INITIAL);
+    let mut histories: Vec<(String, (History, OpId))> = Vec::new();
+    let mut hold = |name: String, served: (History, OpId)| histories.push((name, served));
+    for ended in [
+        Ended::Alone,
+        Ended::BehindAMiss(2),
+        Ended::BehindAMiss(3),
+        Ended::AheadOfAMiss(3),
+        Ended::BehindAnEviction,
+        Ended::BehindAnInvalidation,
+        Ended::InsideAPublication(unbound),
+        Ended::InsideAPublication(bound),
+        Ended::Overlapping(None),
+        Ended::Overlapping(Some(3)),
+        Ended::InSequence,
+        Ended::BesideAnInvalidation(Invalidation::Refused),
+        Ended::BesideAnInvalidation(Invalidation::TimedOut),
+        Ended::BesideAnInvalidation(Invalidation::TimedOutAheadOfTheRetry),
+    ] {
+        hold(format!("{ended:?}"), retried_ahead_of_an_expiry_end(ended));
+    }
+    for (target, later) in [(unbound, Some(2)), (unbound, None), (unbound, Some(3))] {
+        let served = ended_across_an_unbound_sample(target, later);
+        hold(format!("an unbound sample, {later:?}"), served);
+    }
+    for (covered, evicted) in [(true, true), (false, true), (false, false), (true, false)] {
+        let served = retried_beside_a_pending_cover(covered, evicted);
+        hold(format!("a pending cover, {covered} {evicted}"), served);
+    }
+    for current in [
+        Current::UntilBehindTheExpiryEnd,
+        Current::UntilAheadOfTheExpiryEnd,
+        Current::Never,
+    ] {
+        let served = evicted_beside_a_fill_around_an_expiry_end(current);
+        hold(format!("{current:?}"), served);
+    }
+    for served_other in [true, false] {
+        let served = ended_across_a_sample_of_an_earlier_fill(served_other);
+        hold(
+            format!("a sample of an earlier fill, {served_other}"),
+            served,
+        );
+    }
+    for across in [true, false] {
+        let served = ended_beside_a_lookup_of_another_key(across);
+        hold(format!("a lookup of another key, {across}"), served);
+    }
+    let mut unexpected = Vec::new();
+    let mut unplaced = Vec::new();
+    for (name, (served, hit)) in &histories {
+        let judged = check(served);
+        let alone = key_search(&retry_alone(served));
+        let agreed = match (&judged, &alone) {
+            (Verdict::Pass(_), Ok(Ok(()))) => true,
+            (_, Ok(Err(refused))) => {
+                revived_at(served, *hit) && refused.obligation == Obligation::History
+            }
+            (_, Err(Inconclusive::UnplacedSample { .. })) => {
+                unplaced.push(name.as_str());
+                revived_at(served, *hit)
+            }
+            _ => false,
+        };
+        if !agreed {
+            unexpected.push(format!("{name}: {judged:?} beside {alone:?}"));
+        }
+    }
+    assert!(unexpected.is_empty(), "{unexpected:#?}");
+    assert_eq!(unplaced, ["an unbound sample, Some(2)"]);
+}
