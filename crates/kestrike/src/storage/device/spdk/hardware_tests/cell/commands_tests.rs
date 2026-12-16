@@ -2093,6 +2093,47 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
 }
 
 #[test]
+fn a_cleanup_that_cannot_return_another_writer_s_file_reads_the_recovery_as_foreign() {
+    const OTHER: &[u8] = b"another writer's open record\n";
+    const THIRD: &[u8] = b"a third writer's open record\n";
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let name = record_name("open", 1);
+    let line = open_record(&base, 1, &opened(Opened::Warm));
+    let spare = open_record(&base, 1, &super::commands::refusal("publication"));
+    let arrival = |bytes: &'static [u8]| {
+        let (at, side) = (dir.join(&name), dir.join("side"));
+        Box::new(move || {
+            super::owner_tests::put(&side, bytes).unwrap();
+            std::fs::rename(&side, &at).unwrap();
+        }) as Box<dyn FnOnce()>
+    };
+    let mut publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        put(dir, name, bytes, form)?;
+        state::TAKING.set(Some(arrival(OTHER)));
+        state::RETURNING.set(Some(arrival(THIRD)));
+        Err(std::io::Error::other("behind the rename"))
+    };
+    let mut notes = Vec::new();
+    let lines = (line.as_str(), spare.as_str());
+    let published = super::commands::published(dir, &name, lines, &mut publish, &mut notes);
+    let unrun = [
+        state::TAKING.take().is_some(),
+        state::RETURNING.take().is_some(),
+    ];
+    assert_eq!(unrun, [false; 2], "each seam ran inside the cleanup");
+    let failed = published.expect_err("the first publish fails");
+    assert_eq!(failed.error.to_string(), "behind the rename");
+    assert!(!failed.spared, "no spare is linked over the third file");
+    assert!(failed.foreign, "the cleanup left another writer's file");
+    let unconfirmed = format!("{name} holds an entry of no confirmed publication, which stays");
+    assert_eq!(notes, [unconfirmed]);
+    let aside = dir.join(format!("{name}.{}.aside", std::process::id()));
+    assert_eq!(std::fs::read(aside).unwrap(), OTHER, "the aside name");
+    assert_eq!(std::fs::read(dir.join(&name)).unwrap(), THIRD, "the name");
+}
+
+#[test]
 fn the_open_record_s_first_write_keeps_a_staging_file_planted_ahead_of_it_and_returns_its_refusal()
 {
     use std::os::unix::fs::MetadataExt;
