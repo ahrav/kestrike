@@ -10,7 +10,7 @@ use super::super::super::super::record::Crc32c;
 use super::super::super::super::recovery::CaptureEntry;
 use super::super::super::super::recovery::checkpoint::Checkpoint;
 use super::super::super::super::store_tests::shard;
-use super::super::super::super::volume_fixture::fenced;
+use super::super::super::super::volume_fixture::{OneBlock, fenced};
 use super::super::super::super::{IO_UNIT, MetadataOutcome};
 use super::super::WarmSource;
 use super::super::tests::{live, resident, root_probes, served, units, writes};
@@ -35,6 +35,16 @@ fn read_of(named: NamedCheckpoint, layout: Layout, unit: u32) -> (u64, u32) {
 /// recovery results.
 fn slot_reads_over(
     store: &Media,
+    checkpoint: (&[CaptureEntry], NamedCheckpoint, Layout),
+    writer: (u64, u64),
+    image: Vec<u8>,
+) -> Vec<(u64, u32)> {
+    slot_reads_under(BlockWrite::Atomic, store, checkpoint, writer, image)
+}
+
+fn slot_reads_under(
+    write: BlockWrite,
+    store: &Media,
     (entries, named, layout): (&[CaptureEntry], NamedCheckpoint, Layout),
     writer: (u64, u64),
     image: Vec<u8>,
@@ -50,7 +60,7 @@ fn slot_reads_over(
                 .map(|source| source.with_units(image))
         },
         |storage, volume, control| {
-            assert_eq!(volume.metadata.area.block_write(), BlockWrite::Atomic);
+            assert_eq!(volume.metadata.area.block_write(), write);
             load(volume, control);
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             assert_eq!(volume.readiness(), State::Loaded);
@@ -152,6 +162,26 @@ fn an_empty_image_yields_no_window() {
         reads,
         [read_of(named, layout, 0), read_of(named, layout, 1)]
     );
+}
+
+#[test]
+fn on_a_sealed_area_an_image_serves_its_windows_and_a_changed_byte_sends_one_to_the_device() {
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, entries, named, layout, _, writer) = checkpointed(3);
+    let checkpoint = (&entries[..], named, layout);
+    let whole = image_of(&store, named, layout);
+    let reads = slot_reads_under(
+        BlockWrite::Sealed,
+        &store,
+        checkpoint,
+        writer,
+        whole.clone(),
+    );
+    assert_eq!(reads, []);
+    let mut changed = whole;
+    changed[IO_UNIT + 2000] ^= 0x40;
+    let reads = slot_reads_under(BlockWrite::Sealed, &store, checkpoint, writer, changed);
+    assert_eq!(reads, [read_of(named, layout, 1)]);
 }
 
 /// The sourced load recovers unit 1 from the image despite damage to that unit on the medium; the device-only load
