@@ -3211,6 +3211,39 @@ fn one_patch_archive(scratch: &Path, archive: &Path) {
     opened.set_modified(old).unwrap();
 }
 
+/// Copied headers can embed the installation prefix in quoted paths such as `RTE_EAL_PMD_PATH`.
+#[cfg(not(spdk_sys_asan))]
+fn led_by(root: &Path, from: &str, to: &str) {
+    let (from, to) = (std::format!("\"{from}/"), std::format!("\"{to}/"));
+    let mut directories = std::vec![root.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                directories.push(entry.path());
+                continue;
+            }
+            let held = std::fs::read(entry.path()).unwrap();
+            let mut written = Vec::with_capacity(held.len());
+            let mut rest = held.as_slice();
+            let lead = |bytes: &[u8]| {
+                bytes
+                    .windows(from.len())
+                    .position(|at| at == from.as_bytes())
+            };
+            while let Some(at) = lead(rest) {
+                written.extend_from_slice(&rest[..at]);
+                written.extend_from_slice(to.as_bytes());
+                rest = &rest[at + from.len()..];
+            }
+            if rest.len() < held.len() {
+                written.extend_from_slice(rest);
+                std::fs::write(entry.path(), written).unwrap();
+            }
+        }
+    }
+}
+
 #[cfg(not(spdk_sys_asan))]
 impl Warm {
     fn new(case: &str) -> Self {
@@ -3254,6 +3287,8 @@ impl Warm {
             .unwrap();
         assert!(copied.success(), "{}", includedir.display());
         let (from, to) = (prefix.to_str().unwrap(), copy.to_str().unwrap());
+        let headers = copy.join(includedir.file_name().unwrap());
+        led_by(&headers, variable("prefix").to_str().unwrap(), to);
         let modules = root.join("pkgconfig");
         std::fs::create_dir(&modules).unwrap();
         for directory in std::env::split_paths(&pc) {
