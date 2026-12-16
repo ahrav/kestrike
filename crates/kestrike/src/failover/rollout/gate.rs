@@ -133,8 +133,8 @@
 //!   [`Gate::staged`] adds the restored canary as the first row of a first rebuild, ahead of each logged row.
 //!   A logged row with a verified canary's identity and logged time takes the canary's place, unverified.
 //!   A logged row that repeats an abandoned canary leaves the canary abandoned.
-//!   A first rebuild returns [`RebuildError::Conflict`] for a logged row at the first retry identity of a canary
-//!   it takes verified or abandoned, where the row names the canary's host, shard and kind.
+//!   A rebuild returns [`RebuildError::Conflict`] when it adds a row with a verified or abandoned parent's first
+//!   retry identity and matching host, shard and kind.
 //!   A logged row with the canary's identity and another time or field returns [`RebuildError::Conflict`].
 //!   The checks between two logged rows apply between the canary and each logged row.
 //!   A logged action or canary above [`ATTEMPTS_MAX`] attempts returns [`RebuildError::Malformed`].
@@ -1077,8 +1077,8 @@ pub enum RebuildError {
     /// A row or a canary without its admission report, a transfer with its own host as target, or a tenure above
     /// [`ATTEMPTS_MAX`] attempts.
     Malformed(ExitOperation),
-    /// Two rows carry one identity and differ, or the log holds a retry of a handed canary that is verified or
-    /// abandoned ([`Gate::rebuild`]).
+    /// Two rows carry one identity and differ, or the rebuild adds a row with a verified or abandoned parent's
+    /// first retry identity and matching host, shard and kind ([`Gate::rebuild`]).
     Conflict(ExitOperation),
     /// Two rows of one release name different target digests.
     /// A rebuild also returns `Release` if a logged row for the restored release restarts toward a digest other
@@ -1392,9 +1392,10 @@ impl Gate {
     /// colors. [`RebuildError::Members`] names a color that `members` lists twice, or under which it lists a shard
     /// twice, [`RebuildError::Malformed`] its canary where that is no restart of its release or lacks its
     /// admission report, and [`RebuildError::Conflict`] its canary where the log holds another action under the
-    /// canary's identity. [`RebuildError::Conflict`] also names a logged row at the first retry identity of a
-    /// canary the rebuild takes verified or abandoned, where the row names the canary's host, shard and kind:
-    /// a canary in that progress has no retry in flight.
+    /// canary's identity. The rebuild also returns [`RebuildError::Conflict`] when it adds a row with a verified
+    /// or abandoned parent's first retry identity and matching host, shard and kind: a row in that progress has
+    /// no retry in flight.
+    /// Later rebuilds check all verified or abandoned rows in the gate, including the restored canary.
     /// [`RebuildError::Kept`] also names a shard that `kept` lists under an attempt count
     /// above [`ATTEMPTS_MAX`].
     /// [`RebuildError::Malformed`] also names a logged action or a canary whose tenure holds an attempt count
@@ -1630,16 +1631,23 @@ impl Gate {
                     continue;
                 }
                 let retry = retry_identity(parent.action.id, 1);
-                let Some(row) = index.get(&retry.bytes()).map(|&by| &actions[by].action) else {
+                let Some(&by) = index.get(&retry.bytes()) else {
                     continue;
                 };
+                let row = &actions[by].action;
                 if row.retry > 0 && row.volume != parent.action.volume {
                     return Err(RebuildError::Volume(row.id));
                 }
                 let follows = row.host == parent.action.host
                     && row.shard == parent.action.shard
                     && row.kind == parent.action.kind;
-                if follows && handed == Some(at) {
+                // The rebuild treats a matching first retry as a conflict for a verified or abandoned parent only
+                // when the retry is newly added.
+                let settled = matches!(
+                    parent.progress,
+                    Progress::Verified { .. } | Progress::Abandoned { .. }
+                );
+                if follows && settled && by >= self.actions.len() {
                     return Err(RebuildError::Conflict(row.id));
                 }
                 let replaced = follows && row.retry == 1 && parent.progress == Progress::Unverified;

@@ -590,3 +590,44 @@ fn a_logged_row_that_repeats_an_abandoned_handed_canary_leaves_it_abandoned() {
     assert_eq!(rebuilt, Ok(()));
     assert_eq!(gate.unreleased().copied().collect::<Vec<_>>(), [parent]);
 }
+
+/// A gate that has rebuilt holds the handed canary verified short of full evidence, or abandoned. A later
+/// rebuild whose log holds the canary's retry is refused as a first one is, with the canary's own row in the log
+/// or without it, and the gate keeps the canary as it stood. The same holds for a row the gate itself abandoned.
+/// A retry of a row that stands unverified still replaces it.
+#[test]
+fn a_later_rebuild_refuses_a_logged_retry_of_a_row_that_stands_verified_or_abandoned() {
+    let (mut world, parent, retry) = retried();
+    let conflict = Err(RebuildError::Conflict(retry.id));
+    for abandoned in [false, true] {
+        let handed = canary_alone(parent, abandoned);
+        let mut gate = Gate::new(bounds());
+        gate.rebuild([], [], [], Some(handed.clone()), world.now_us)
+            .unwrap();
+        for log in [vec![retry], vec![parent, retry]] {
+            let rows = log.len();
+            let later = gate.rebuild(log, [], [], None, world.now_us);
+            assert_eq!(later, conflict, "abandoned {abandoned}, {rows} rows");
+            assert!(!gate.rebuilt());
+            assert_eq!(gate.unreleased().count(), 0);
+            assert_eq!(gate.members(), Some(handed.clone()));
+        }
+    }
+    let mut unverified = Gate::new(bounds());
+    unverified
+        .rebuild([parent], [], [], None, world.now_us)
+        .unwrap();
+    let mut ended = unverified.clone();
+    assert_eq!(
+        unverified.rebuild([retry], [], [], None, world.now_us),
+        Ok(())
+    );
+    let standing: Vec<ExitOperation> = unverified.unreleased().map(|held| held.id).collect();
+    assert_eq!(standing, [retry.id], "the retry replaces its parent");
+    world.later(1);
+    let id = parent.id;
+    let abandoned = tick(&mut ended, &mut world, vec![Command::Abandon { id }]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    assert_eq!(ended.rebuild([retry], [], [], None, world.now_us), conflict);
+    assert_eq!(ended.unreleased().count(), 0);
+}
