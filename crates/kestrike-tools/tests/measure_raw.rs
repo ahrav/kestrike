@@ -205,8 +205,9 @@ fn shown_within(root: &Path, mark: &str, patience: Duration, any_of: &[Shown]) -
     }
 }
 
-/// `gone_within` holds once the process is reaped. A process of the run that ends while the
-/// command lives is reaped by its parent or, behind that parent's exit, by the command.
+/// `gone_within` holds once the process is reaped. It fits a process that ends while the
+/// command lives: the command is a child subreaper, and behind its steps it reaps each child
+/// it has until it holds none or its bound passes.
 fn gone_within(root: &Path, mark: &str, patience: Duration) -> bool {
     shown_within(root, mark, patience, &[Shown::Gone])
 }
