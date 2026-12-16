@@ -14,6 +14,12 @@
 //! - DURABLE: that prefix is at least as long as the ledger was when the suffix log last read idle.
 //! - BYTES: each served object holds exactly the bytes that the object's FILL wrote.
 //! - OPENS: the restart reaches `Live`, or the fallback drops the checkpoint and the next restart reaches `Live`.
+//!
+//! The limit cases restart the owner over each cut, and over the tenure's clean stop, under a storage that differs
+//! from the tenure's storage in one limit. [`LIMITS`] and [`WIDE_LIMITS`] name each such storage with the ends its
+//! restarts reach: the load takes the saved state, the load refuses with the cause `Limit` and the next restart
+//! opens cold behind the fallback's drop, three restarts in a row end short of `Live`, or the load opens warm and
+//! the GET of each installed object ends in an error.
 
 use std::collections::BTreeMap;
 
@@ -102,6 +108,27 @@ enum Planted {
 
 thread_local! {
     static PLANTED: Cell<Option<Planted>> = const { Cell::new(None) };
+}
+
+/// A function that builds a storage.
+type Make = fn() -> Storage<TestPlatform>;
+
+thread_local! {
+    /// The storage an owner's tenure runs under in place of the tenure's own.
+    static MADE: Cell<Option<Make>> = const { Cell::new(None) };
+}
+
+/// Runs `body` with each owner's tenure under the storage `make` builds.
+fn made<R>(make: Make, body: impl FnOnce() -> R) -> R {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            MADE.set(None);
+        }
+    }
+    let _cleared = Cleared;
+    MADE.set(Some(make));
+    body()
 }
 
 /// Runs `body` with `planted` set and clears the plant when `body` returns or unwinds.
@@ -668,6 +695,10 @@ fn tenure(
             }))
         };
         match (acquire, shape.wide()) {
+            (Start::Owner, _) if MADE.get().is_some() => {
+                let make = MADE.get().expect("a storage to make");
+                staged_over_on(volume, registry, make, served)
+            }
             (Start::Owner, false) => staged_restart_as(identity, (volume, registry), served),
             (Start::Owner, true) => staged_over_on(
                 volume,
@@ -1990,4 +2021,869 @@ fn a_restart_over_an_earlier_tenure_s_image_under_a_later_record_drops_and_opens
         earlier.len(),
         "{earlier:#?}"
     );
+}
+
+/// How the incarnations over one cut ended under a changed limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum End {
+    /// The first restart reached `Live` over the saved state and served a durable prefix of the ledger.
+    Warm,
+    /// The first restart reached `Live` over the saved state, and the GET of each object the load installed ended
+    /// in an error.
+    Unreadable,
+    /// A restart behind the fallback's drop reached `Live` and served nothing.
+    Cold,
+    /// Three restarts in a row ended short of `Live`.
+    Held,
+    /// A restart panicked.
+    Panicked,
+}
+
+/// An end with a part of its trail: the first restart's exit where it left no owner, its metadata outcome and the
+/// fallback's answer with the open's reason.
+type Stated = (End, &'static str);
+
+/// A storage that differs from the tenure's storage in one limit, with the ends its restarts reach.
+struct Limit {
+    name: &'static str,
+    make: Make,
+    ends: &'static [Stated],
+}
+
+/// The changed limit takes the saved state.
+const TAKES: &[Stated] = &[(End::Warm, "")];
+/// The saved state does not fit the changed limit: the load refuses with the cause `Limit`, the fallback drops the
+/// checkpoint and the next restart opens cold.
+const COLD: &[Stated] = &[(End::Cold, "cause=Limit")];
+/// [`COLD`] for the cuts whose saved state does not fit, and [`TAKES`] for the others.
+const COLD_OR_TAKES: &[Stated] = &[(End::Warm, ""), (End::Cold, "cause=Limit")];
+/// The load opens warm and no installed object reads.
+const UNREADABLE: &[Stated] = &[(End::Unreadable, "")];
+
+fn changed(change: fn(&mut crate::storage::StorageConfig)) -> Storage<TestPlatform> {
+    crate::storage::warm_sim::storage_changed(change)
+}
+
+fn wide_changed(change: fn(&mut crate::storage::StorageConfig)) -> Storage<TestPlatform> {
+    crate::storage::warm_sim::wide_storage_changed(change)
+}
+
+/// The bytes of a volume of `payload` payload units behind a metadata prefix of `prefix` units.
+const fn raw(payload: usize, prefix: usize) -> usize {
+    (payload + prefix) * IO_UNIT
+}
+
+/// An allocator work limit above the work bound of every storage here.
+const SEARCH: usize = 1 << 16;
+
+const fn limit(name: &'static str, make: Make, ends: &'static [Stated]) -> Limit {
+    Limit { name, make, ends }
+}
+
+/// The tenure's storage, then one storage for each changed limit, with the ends [`sweep_limit`] reaches under it
+/// for seed 5 behind one earlier tenure. The tenure's storage holds 65 payload units behind a prefix of 40 units,
+/// 64 slots, index shards of 32 keys, a body cap of 200 bytes, a metadata cap of 16 bytes and records of
+/// 8192-byte chunks. A storage whose attach the fixture's arena, command table, clock provider or records layout
+/// refuses ends each restart with that refusal and no owner.
+const LIMITS: &[Limit] = &[
+    limit("same", plain_storage, TAKES),
+    limit(
+        "payload 65 to 33",
+        || changed(|config| config.volume.raw_bytes = raw(33, 40)),
+        TAKES,
+    ),
+    limit(
+        "payload 65 to 9",
+        || changed(|config| config.volume.raw_bytes = raw(9, 40)),
+        COLD_OR_TAKES,
+    ),
+    limit(
+        "payload 65 to 5",
+        || changed(|config| config.volume.raw_bytes = raw(5, 40)),
+        COLD,
+    ),
+    limit(
+        "payload 65 to 129",
+        || {
+            changed(|config| {
+                config.volume.raw_bytes = raw(129, 40);
+                config.volume.alloc_search_words = SEARCH;
+            })
+        },
+        TAKES,
+    ),
+    limit(
+        "slots 64 to 128",
+        || {
+            changed(|config| {
+                config.volume.slot_count = 128;
+                config.volume.alloc_search_words = SEARCH;
+            })
+        },
+        TAKES,
+    ),
+    limit(
+        "slots 64 to 32, index shards 32 to 16",
+        || crate::storage::warm_sim::storage_of(32, [16, 16]),
+        COLD,
+    ),
+    limit(
+        "slots 64 to 8, index shards 32 to 4",
+        || crate::storage::warm_sim::storage_of(8, [4, 4]),
+        COLD,
+    ),
+    limit(
+        "index shards 32 to 8",
+        || crate::storage::warm_sim::storage_of(64, [8, 8]),
+        TAKES,
+    ),
+    limit(
+        "index shards 32 to 4",
+        || crate::storage::warm_sim::storage_of(64, [4, 4]),
+        &[
+            (End::Warm, ""),
+            (End::Held, "fallback Held(Cause) after LoadRefusal::Limits"),
+        ],
+    ),
+    limit(
+        "body cap 200 to 20",
+        || changed(|config| config.body_cap = 20),
+        TAKES,
+    ),
+    limit(
+        "body cap 200 to 4096",
+        || changed(|config| config.body_cap = 4096),
+        TAKES,
+    ),
+    limit(
+        "metadata cap 16 to 3",
+        || changed(|config| config.metadata_cap = Some(3)),
+        TAKES,
+    ),
+    limit(
+        "metadata cap 16 to 64",
+        || changed(|config| config.metadata_cap = Some(64)),
+        TAKES,
+    ),
+    limit(
+        "reserve 1 to 32",
+        || changed(|config| config.volume.reserve_units = 32),
+        TAKES,
+    ),
+    limit(
+        "reserve 1 to 60",
+        || changed(|config| config.volume.reserve_units = 60),
+        COLD_OR_TAKES,
+    ),
+    limit(
+        "reserve 1 to 63",
+        || changed(|config| config.volume.reserve_units = 63),
+        COLD,
+    ),
+    limit(
+        "block roots 0 to 1",
+        || {
+            changed(|config| {
+                config.volume.block_roots = 1;
+                config.volume.alloc_search_words = SEARCH;
+            })
+        },
+        TAKES,
+    ),
+    limit(
+        "chunk 8192 to 4096",
+        || changed(|config| config.volume.record.chunk_len = 4096),
+        UNREADABLE,
+    ),
+    limit(
+        "chunk 8192 to 16384",
+        || changed(|config| config.volume.record.chunk_len = 16384),
+        UNREADABLE,
+    ),
+    limit(
+        "clock scale smeared to stepped",
+        || {
+            changed(|config| {
+                config.volume.clock.scale = crate::storage::portable::ClockScale::UtcStepped;
+            })
+        },
+        &[(End::Held, "volume attach: ClockScale")],
+    ),
+    limit(
+        "clock width 4 ms to 1 ms",
+        || changed(|config| config.volume.clock.max_uncertainty_ns = 1_000_000),
+        &[(
+            End::Held,
+            "cause=Clock reason=Contract sub_reason=WidthExceeded",
+        )],
+    ),
+    limit(
+        "clock width 4 ms to 8 ms",
+        || changed(|config| config.volume.clock.max_uncertainty_ns = 8_000_000),
+        TAKES,
+    ),
+    limit(
+        "clock rate error 0 to 1000 ppb",
+        || changed(|config| config.volume.clock.rate_error_ppb = 1000),
+        TAKES,
+    ),
+    limit(
+        "clock provenance 1 to 2",
+        || changed(|config| config.volume.clock.provenance = 2),
+        TAKES,
+    ),
+    limit(
+        "feed authority",
+        || changed(|config| config.volume.feed.authority = [0xfd; 16]),
+        TAKES,
+    ),
+    limit(
+        "feed contract 1 to 2",
+        || changed(|config| config.volume.feed.contract = 2),
+        TAKES,
+    ),
+    limit(
+        "recovery helpers 2 to 1",
+        || changed(|config| config.volume.recovery.helpers = 1),
+        TAKES,
+    ),
+    limit(
+        "recovery helpers 2 to 4",
+        || changed(|config| config.volume.recovery.helpers = 4),
+        TAKES,
+    ),
+    limit(
+        "recovery jobs to 1",
+        || changed(|config| config.volume.recovery.jobs = 1),
+        &[(End::Held, "volume attach: RecoveryLimits")],
+    ),
+    limit(
+        "recovery adopt to 1",
+        || changed(|config| config.volume.recovery.adopt = 1),
+        TAKES,
+    ),
+    limit(
+        "recovery input 16384 to 4096",
+        || changed(|config| config.volume.recovery.input_bytes = 4096),
+        TAKES,
+    ),
+    limit(
+        "recovery output to a quarter",
+        || changed(|config| config.volume.recovery.output_bytes /= 4),
+        TAKES,
+    ),
+    limit(
+        "recovery share to 4096 bytes a tick",
+        || changed(|config| config.volume.recovery.io.bytes = 4096),
+        &[(End::Held, "volume attach: RecoveryLimits")],
+    ),
+    limit(
+        "metadata commands 1 to 2",
+        || changed(|config| config.volume.metadata_commands = 2),
+        &[(End::Held, "volume attach: MaintenanceShort")],
+    ),
+    limit(
+        "metadata retries 2 to 0",
+        || changed(|config| config.volume.metadata_retries = 0),
+        &[(End::Held, "volume attach: ZeroMetadataField")],
+    ),
+    limit(
+        "read operations 4 to 8",
+        || changed(|config| (config.volume.read_ops, config.volume.read_commands) = (8, 8)),
+        &[(End::Held, "volume attach: ReadCommandsOutOfRange")],
+    ),
+    limit(
+        "read ahead 0 to 1",
+        || changed(|config| config.volume.read_ahead = 1),
+        TAKES,
+    ),
+    limit(
+        "lease limit 16 to 4",
+        || changed(|config| config.lease_limit = 4),
+        TAKES,
+    ),
+    limit(
+        "object rights 8 to 2",
+        || changed(|config| config.object_rights = 2),
+        TAKES,
+    ),
+    limit(
+        "engine budget to a quarter",
+        || changed(|config| config.engine_budget /= 4),
+        TAKES,
+    ),
+    limit(
+        "prefix 40 to 48",
+        || {
+            changed(|config| {
+                config.volume.metadata_units = 48;
+                config.volume.raw_bytes = raw(65, 48);
+            })
+        },
+        &[(End::Held, "volume attach: NamedSlot")],
+    ),
+    limit(
+        "prefix 40 to 36",
+        || {
+            changed(|config| {
+                config.volume.metadata_units = 36;
+                config.volume.raw_bytes = raw(65, 36);
+            })
+        },
+        &[(End::Held, "volume attach: NamedSlot")],
+    ),
+    limit(
+        "maintenance on",
+        || {
+            changed(|config| {
+                config.volume.maintenance = Some(crate::storage::VolumeWatermarks {
+                    low_units: 8,
+                    min_free_slots: 4,
+                    retired_units: 2,
+                });
+            })
+        },
+        TAKES,
+    ),
+];
+
+/// The storage of a tenure of two-unit bodies, then one storage for each changed limit, with the ends
+/// [`sweep_limit`] reaches under it for seed 1 behind two earlier tenures. That storage holds 256 payload units
+/// and a body cap one unit past one extent's payload.
+const WIDE_LIMITS: &[Limit] = &[
+    limit("wide same", crate::storage::warm_sim::wide_storage, TAKES),
+    limit(
+        "wide payload 256 to 65, body cap to 200",
+        plain_storage,
+        COLD_OR_TAKES,
+    ),
+    limit(
+        "wide body cap to 200",
+        || wide_changed(|config| config.body_cap = 200),
+        COLD_OR_TAKES,
+    ),
+    limit(
+        "wide body cap to 4096",
+        || wide_changed(|config| config.body_cap = 4096),
+        TAKES,
+    ),
+    limit(
+        "wide chunk 8192 to 4096",
+        || wide_changed(|config| config.volume.record.chunk_len = 4096),
+        UNREADABLE,
+    ),
+    limit(
+        "wide chunk 8192 to 16384",
+        || wide_changed(|config| config.volume.record.chunk_len = 16384),
+        UNREADABLE,
+    ),
+    limit(
+        "wide block roots 0 to 1",
+        || {
+            wide_changed(|config| {
+                config.volume.block_roots = 1;
+                config.volume.alloc_search_words = SEARCH;
+            })
+        },
+        TAKES,
+    ),
+];
+
+/// The owner's restart over `store` and `media` under the storage `make` builds, and its answers to a GET of every
+/// key.
+fn restart_made(store: &Shared, media: &Media, make: Make) -> Opened {
+    use crate::host::serve::loop_tests::staged_made_on;
+    let registry = crate::host::recover_tests::own_holds();
+    let volume = (store.clone(), media.clone());
+    let ran = crate::sim::unwind::caught(|| {
+        staged_made_on(volume, registry, make, |staged| match staged {
+            Err((exit, outcome)) => Opened::Short {
+                exit: format!("{exit:?}"),
+                outcome: format!("{outcome:?}"),
+            },
+            Ok(stage) => read_keys(stage),
+        })
+    });
+    ran.unwrap_or_else(Opened::Panicked)
+}
+
+/// The fallback's answer behind a bring-up under the storage `make` builds, with the open's reason.
+fn fallen_made(store: &Shared, media: &Media, make: Make) -> String {
+    let registry = crate::host::recover_tests::own_holds();
+    let ran = crate::sim::unwind::caught(|| {
+        let world = (store, &registry, media);
+        crate::host::fallback::tests::incarnation_made(world, make, |brought, _, _| match brought {
+            Ok(_) => "Live".to_owned(),
+            Err(unbrought) => {
+                let reason = match &unbrought.custody {
+                    Custody::Owner(owner) => owner.open_reason().to_string(),
+                    Custody::Driver { .. } | Custody::Volume { .. } => "no owner".to_owned(),
+                };
+                let fallen = fall_back(
+                    &HostGate::qualified(),
+                    unbrought,
+                    &mut crate::storage::store_tests::client(store),
+                    &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
+                );
+                let answer = match fallen {
+                    Fallback::Dropped(_) => "Dropped".to_owned(),
+                    other => format!("{other:?}"),
+                };
+                format!("{answer} after {reason}")
+            }
+        })
+    });
+    ran.unwrap_or_else(|panic| format!("panicked at {panic}"))
+}
+
+/// How the GETs of one restart ended against the objects `state` holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Answers {
+    /// GETs that returned the bytes the state holds for the key.
+    hits: usize,
+    /// GETs that returned other bytes, or bytes for a key the state does not hold.
+    wrong: usize,
+    /// GETs that missed an object the state holds.
+    lost: usize,
+    /// GETs that ended in an error.
+    failed: usize,
+    /// GETs that missed a key the state does not hold.
+    absent: usize,
+}
+
+fn answers(served: &BTreeMap<u8, Got>, state: &Held) -> Answers {
+    let mut answers = Answers::default();
+    for (n, got) in served {
+        match (got, state.get(n)) {
+            (Got::Bytes(bytes), Some(held)) if bytes == held => answers.hits += 1,
+            (Got::Bytes(_), _) => answers.wrong += 1,
+            (Got::Missing, Some(_)) => answers.lost += 1,
+            (Got::Missing, None) => answers.absent += 1,
+            (Got::Other(_), _) => answers.failed += 1,
+        }
+    }
+    answers
+}
+
+/// What [`sweep_limit`] found under one storage.
+struct Limited {
+    swept: Swept,
+    /// For each end and trail, the count of cuts.
+    ends: BTreeMap<(End, String), usize>,
+    /// For each cut that ended [`End::Unreadable`]: the objects the load installed and the GETs' answers against
+    /// the state behind the whole ledger.
+    unreadable: Vec<(usize, Answers)>,
+}
+
+/// Cuts one warm tenure under the tenure's storage at every round, adds the tenure's clean stop, and judges the
+/// owner's restart over each under the storage `make` builds. A restart that ends short of `Live` runs the
+/// fallback under the same storage and restarts again, three incarnations at most. A first restart that reaches
+/// `Live` must serve a durable prefix of the ledger, unless the GET of each object it installed ends in an error;
+/// a `Live` behind a drop must serve nothing.
+fn sweep_limit(seed: u64, prior: usize, shape: Shape, make: Make) -> Result<Limited, String> {
+    let mut choices = Choices::of(seed);
+    let mut held = warm_objects();
+    let mut reached = Reached::default();
+    let mut base = warm_volume_certified(0);
+    for at in 0..prior {
+        (base, _, _) = contained((seed, at), || {
+            cycle(base, &mut held, &mut choices, &mut reached)
+        })?;
+    }
+    let from = |base: &(Shared, Media)| (copied_store(&base.0), copied_media(&base.1));
+    let run = |cut| {
+        let (choices, fills) = (&mut Choices(choices.0), &mut { reached.fills });
+        tenure(
+            from(&base),
+            &held,
+            choices,
+            fills,
+            shape,
+            &Start::Owner,
+            cut,
+        )
+    };
+    let whole = run(None)?;
+    let mut lefts = (0..=whole.rounds - whole.first)
+        .map(|offset| run(Some((offset, offset))))
+        .collect::<Result<Vec<Left>, String>>()?;
+    lefts.push(whole);
+    let (mut lines, mut rows, mut ends) = (Vec::new(), Vec::new(), BTreeMap::new());
+    let (mut marked, mut unreadable) = (0, Vec::new());
+    for (at, left) in lefts.iter().enumerate() {
+        let (store, media) = (copied_store(&left.store), copied_media(&left.media));
+        let mut line = format!(
+            "limit seed {seed} prior {prior} round {at} cut {}: ledger {} durable {}",
+            left.cut,
+            left.acked.len(),
+            left.durable,
+        );
+        let (mut marks, mut served_prefix, mut tries) = (Vec::new(), None, 0);
+        let mut trail = String::new();
+        let end = loop {
+            tries += 1;
+            match restart_made(&store, &media, make) {
+                Opened::Live {
+                    reason,
+                    installed,
+                    served,
+                } => {
+                    let (prefix, judged) = judged(left, &held, &served);
+                    line.push_str(&format!(
+                        " -> Live {reason} installed {installed} prefix {prefix:?}"
+                    ));
+                    served_prefix = prefix;
+                    let state = state_after(&held, &left.acked, left.acked.len());
+                    let read = answers(&served, &state);
+                    let shown = read.hits + read.wrong;
+                    if tries > 1 {
+                        if shown > 0 {
+                            marks.push(format!(
+                                "COLD: the restart behind the drop answers {shown} GETs"
+                            ));
+                        }
+                        break End::Cold;
+                    }
+                    let installed = installed.parse::<usize>().unwrap_or(usize::MAX);
+                    if read.failed > 0 && read.failed == installed && shown == 0 {
+                        line.push_str(&format!(" unreadable {installed} of {installed}"));
+                        unreadable.push((installed, read));
+                        break End::Unreadable;
+                    }
+                    marks.extend(judged);
+                    break End::Warm;
+                }
+                Opened::Short { exit, outcome } => {
+                    let answer = fallen_made(&store, &media, make);
+                    line.push_str(&format!(" -> Short {exit} {outcome}; fallback {answer};"));
+                    if tries == 1 {
+                        trail = match outcome.as_str() {
+                            "None" => format!("{exit} {outcome}; fallback {answer}"),
+                            _ => format!("{outcome}; fallback {answer}"),
+                        };
+                    }
+                    if tries == 3 {
+                        break End::Held;
+                    }
+                }
+                Opened::Panicked(panic) => {
+                    line.push_str(&format!(" -> panicked at {panic}"));
+                    marks.push("PANIC: the restart panicked".to_owned());
+                    break End::Panicked;
+                }
+            }
+        };
+        *ends.entry((end, trail)).or_default() += 1;
+        if !marks.is_empty() {
+            marked += 1;
+            line.push_str(&format!(" MARKS {marks:?}"));
+        }
+        lines.push(line);
+        rows.push(Row {
+            waiting: regions(&left.waiting),
+            landed: String::new(),
+            named: left.record.checkpoint.is_some(),
+            ledger: left.acked.len(),
+            prefix: served_prefix,
+            covered: 0,
+            marks,
+        });
+    }
+    let cuts = lefts.len();
+    let swept = Swept {
+        lines,
+        rows,
+        cuts,
+        marked,
+    };
+    Ok(Limited {
+        swept,
+        ends,
+        unreadable,
+    })
+}
+
+/// What two tenures under two storages left, as [`second`] read it.
+struct Second {
+    /// The objects that stood at the first tenure's stop.
+    first: usize,
+    /// The restart over the first tenure's stop under the second storage, then under the first.
+    over_first: (Answers, Answers),
+    /// The checkpoints the second tenure published.
+    publications: u64,
+    /// The objects that stood at the second tenure's stop, and those of them the second tenure did not write.
+    next: (usize, usize),
+    /// The restart over the second tenure's stop under the second storage, then under the first.
+    over_next: (Answers, Answers),
+}
+
+/// One tenure under the tenure's storage to its clean stop, then a second tenure over what it left under the
+/// storage `make` builds, to its clean stop behind a published checkpoint. A restart under each of the two
+/// storages reads every key over each stop.
+fn second(seed: u64, make: Make) -> Result<Second, String> {
+    let mut choices = Choices::of(seed);
+    let held = warm_objects();
+    let mut fills = 0;
+    let base = warm_volume_certified(0);
+    let first = tenure(
+        (copied_store(&base.0), copied_media(&base.1)),
+        &held,
+        &mut choices,
+        &mut fills,
+        PLAIN,
+        &Start::Owner,
+        None,
+    )?;
+    let after_first = state_after(&held, &first.acked, first.acked.len());
+    let read = |left: &Left, make, state: &Held| match restart_made(&left.store, &left.media, make)
+    {
+        Opened::Live { served, .. } => Ok(answers(&served, state)),
+        other => Err(format!("the restart ended {other:?}")),
+    };
+    let over_first = (
+        read(&first, make, &after_first)?,
+        read(&first, plain_storage, &after_first)?,
+    );
+    let next = made(make, || {
+        tenure(
+            (copied_store(&first.store), copied_media(&first.media)),
+            &after_first,
+            &mut choices,
+            &mut fills,
+            PLAIN,
+            &Start::Owner,
+            None,
+        )
+    })?;
+    let after_next = state_after(&after_first, &next.acked, next.acked.len());
+    let written = |n: &u8| {
+        let names = |mutation: &Mutation| match mutation {
+            Mutation::Fill(of, _) | Mutation::Invalidate(of) => of == n,
+        };
+        next.acked.iter().any(names)
+    };
+    let kept = after_next.keys().filter(|n| !written(n)).count();
+    let over_next = (
+        read(&next, make, &after_next)?,
+        read(&next, plain_storage, &after_next)?,
+    );
+    Ok(Second {
+        first: after_first.len(),
+        over_first,
+        publications: next.publications,
+        next: (after_next.len(), kept),
+        over_next,
+    })
+}
+
+/// Sweeps `limit` and asserts that every cut ended as one of the limit's stated ends, that each stated end was
+/// reached, and that no cut was marked.
+fn stated(limit: &Limit, shape: Shape, (seed, prior): (u64, usize)) -> Limited {
+    let name = limit.name;
+    let limited = sweep_limit(seed, prior, shape, limit.make)
+        .unwrap_or_else(|failure| panic!("{name}: {failure}"));
+    let lines = || limited.swept.lines.join("\n");
+    for ((end, trail), count) in &limited.ends {
+        let listed =
+            (limit.ends.iter()).any(|(stated, part)| stated == end && trail.contains(part));
+        assert!(
+            listed,
+            "{name}: {count} cuts ended {end:?} behind {trail:?}\n{}",
+            lines()
+        );
+    }
+    for (stated, part) in limit.ends {
+        let reached =
+            (limited.ends.keys()).any(|(end, trail)| end == stated && trail.contains(part));
+        assert!(
+            reached,
+            "{name}: no cut ended {stated:?} behind {part:?}\n{}",
+            lines()
+        );
+    }
+    unmarked(name, &limited.swept);
+    limited
+}
+
+#[test]
+fn a_restart_under_each_changed_limit_ends_as_the_limit_s_row_states() {
+    for limit in LIMITS {
+        stated(limit, PLAIN, (5, 1));
+    }
+    let wide = Shape {
+        body: 6000,
+        ..PLAIN
+    };
+    for limit in WIDE_LIMITS {
+        stated(limit, wide, (1, 2));
+    }
+}
+
+#[test]
+fn a_restart_under_another_chunk_length_opens_warm_and_no_installed_object_reads() {
+    let chunked = |limit: &&Limit| limit.name.contains("chunk");
+    let (mut cuts, mut objects) = (0, 0);
+    for limit in LIMITS.iter().filter(chunked) {
+        for seed in 1..=3 {
+            let limited = stated(limit, PLAIN, (seed, 1));
+            assert_eq!(
+                limited.unreadable.len(),
+                limited.swept.cuts,
+                "{}: every cut opens warm with no object that reads",
+                limit.name
+            );
+            for (installed, read) in &limited.unreadable {
+                assert!(
+                    *installed > 0,
+                    "{}: the load installed no object",
+                    limit.name
+                );
+                assert_eq!(
+                    (read.failed, read.hits, read.wrong),
+                    (*installed, 0, 0),
+                    "{}: {read:?}",
+                    limit.name
+                );
+                objects += installed;
+            }
+            cuts += limited.swept.cuts;
+        }
+    }
+    assert!(
+        cuts >= 200 && objects >= 1000,
+        "{cuts} cuts, {objects} objects"
+    );
+}
+
+#[test]
+fn objects_of_two_chunk_lengths_stand_in_one_checkpoint_and_each_restart_reads_those_of_its_own() {
+    let limit = (LIMITS.iter())
+        .find(|limit| limit.name == "chunk 8192 to 4096")
+        .expect("the limit's row");
+    for seed in 1..=3 {
+        let second =
+            second(seed, limit.make).unwrap_or_else(|failure| panic!("seed {seed}: {failure}"));
+        let none = Answers::default();
+        let (changed, same) = second.over_first;
+        let absent = KEYS.count() - second.first;
+        assert_eq!(
+            changed,
+            Answers {
+                failed: second.first,
+                absent,
+                ..none
+            },
+            "seed {seed}: under the other chunk length no object of the first tenure reads"
+        );
+        assert_eq!(
+            same,
+            Answers {
+                hits: second.first,
+                absent,
+                ..none
+            },
+            "seed {seed}: under its own chunk length each object of the first tenure reads"
+        );
+        assert!(
+            second.publications > 0,
+            "seed {seed}: the second tenure published no checkpoint"
+        );
+        let (stood, kept) = second.next;
+        assert!(
+            kept > 0 && kept < stood,
+            "seed {seed}: {kept} of {stood} objects are the first tenure's"
+        );
+        let absent = KEYS.count() - stood;
+        let (changed, same) = second.over_next;
+        assert_eq!(
+            changed,
+            Answers {
+                hits: stood - kept,
+                failed: kept,
+                absent,
+                ..none
+            },
+            "seed {seed}: the second tenure's chunk length reads its own objects and no kept one"
+        );
+        assert_eq!(
+            same,
+            Answers {
+                hits: kept,
+                failed: stood - kept,
+                absent,
+                ..none
+            },
+            "seed {seed}: the first tenure's chunk length reads the kept objects and no later one"
+        );
+    }
+}
+
+#[test]
+fn control_a_fallback_that_reads_the_refusal_variant_reopens_cold_under_a_narrower_clock_width() {
+    use crate::host::fallback::{PLANT, Plant};
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            PLANT.with(|cell| cell.set(None));
+        }
+    }
+    let limit = (LIMITS.iter())
+        .find(|limit| limit.name == "clock width 4 ms to 1 ms")
+        .expect("the limit's row");
+    let held = stated(limit, PLAIN, (5, 1));
+    let _cleared = Cleared;
+    PLANT.with(|cell| cell.set(Some(Plant::ReadsVariant)));
+    let planted = sweep_limit(5, 1, PLAIN, limit.make).expect("the planted sweep");
+    let cold = |end: &(End, String)| end.0 == End::Cold;
+    assert!(
+        planted.ends.keys().all(cold) && planted.swept.cuts == held.swept.cuts,
+        "{:?}",
+        planted.ends
+    );
+}
+
+/// A storage of the tenure's shape whose two index shards hold six keys each, under the fixture's index key pair.
+fn tight() -> Storage<TestPlatform> {
+    crate::storage::warm_sim::storage_of(64, [6, 6])
+}
+
+/// [`tight`] under another index key pair, as a process has that draws its own pair at its start.
+fn tight_rekeyed() -> Storage<TestPlatform> {
+    let mut storage = tight();
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(
+        0x9e37_79b9_7f4a_7c03,
+        0x0000_1600_0000_2563,
+    ));
+    storage
+}
+
+#[test]
+fn a_restart_under_the_same_limits_and_another_index_key_pair_holds_where_a_shard_overfills() {
+    let same = made(tight, || sweep_limit(6, 0, PLAIN, tight)).expect("the sweep under one pair");
+    let warm = (End::Warm, String::new());
+    assert_eq!(
+        same.ends.get(&warm),
+        Some(&same.swept.cuts),
+        "under the tenure's own pair every cut opens warm: {:?}",
+        same.ends
+    );
+    unmarked("one pair", &same.swept);
+    let rekeyed = made(tight, || sweep_limit(6, 0, PLAIN, tight_rekeyed))
+        .expect("the sweep under another pair");
+    let held = |(end, trail): &(End, String)| {
+        *end == End::Held && trail.contains("fallback Held(Cause) after LoadRefusal::Limits")
+    };
+    let holds: usize = (rekeyed.ends.iter())
+        .filter(|(end, _)| held(end))
+        .map(|(_, count)| count)
+        .sum();
+    let warms = rekeyed.ends.get(&warm).copied().unwrap_or(0);
+    assert!(
+        holds > 0 && warms > 0 && holds + warms == rekeyed.swept.cuts,
+        "{holds} cuts held and {warms} opened warm of {}: {:?}",
+        rekeyed.swept.cuts,
+        rekeyed.ends
+    );
+    assert_eq!(rekeyed.swept.cuts, same.swept.cuts);
+    unmarked("another pair", &rekeyed.swept);
 }

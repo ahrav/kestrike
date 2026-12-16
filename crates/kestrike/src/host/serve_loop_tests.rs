@@ -372,6 +372,16 @@ pub(crate) fn staged_reading_on<R>(
     )
 }
 
+/// [`staged_reading_on`] on the storage `make` builds, under the `TRUSTED` reading.
+pub(crate) fn staged_made_on<R>(
+    volume: (Shared, Media),
+    registry: Control,
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    staged_as(Role::Restart, registry, volume, (make, 0, TRUSTED), body)
+}
+
 fn live<'w, R>(staged: Result<Stage<'w>, Short>, body: impl FnOnce(Stage<'w>) -> R) -> R {
     match staged {
         Ok(stage) => body(stage),
