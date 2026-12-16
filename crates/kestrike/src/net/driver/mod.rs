@@ -293,6 +293,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         &self.client
     }
 
+    /// The engine client, for a test that spends its session's send sequence.
+    #[cfg(test)]
+    pub(super) fn client_mut(&mut self) -> &mut Client<'m, D> {
+        &mut self.client
+    }
+
     fn operations(&self) -> impl Iterator<Item = &Operation> {
         self.entries
             .iter()

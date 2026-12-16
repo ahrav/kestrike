@@ -758,6 +758,33 @@ fn an_unrouted_refusal_backs_off_one_opening_time_and_a_get_the_route_ends_opens
     });
 }
 
+/// A session that a spent send sequence ended shows as `NoSession` at the next admission, and the driver opens in that turn. The session's send sequence stands at its end when an invalidate is offered: the engine's call finds no sequence, ends the session and leaves the invalidate waiting. The next turn's offer is refused `NoSession`, which ends the invalidate `OwnerUnavailable` with no admission and opens a session, and a later invalidate is acknowledged under the next generation.
+#[test]
+fn a_session_a_spent_send_sequence_ended_opens_at_the_next_admissions_refusal() {
+    scene_built(0x5E9, slot_zero, &[], 0, |mut scene| {
+        scene.open(1);
+        let owner = crate::net::datagram::PeerId(0);
+        (scene.driver.client_mut().sessions_mut()).set_send(owner, u64::MAX);
+        let asked = Request::Invalidate { low: 0, high: 1 };
+        let spent = scene.submit(key(1), asked, &[], 40_000);
+        scene.round();
+        let up = Standing::Up { silence_us: None };
+        assert_eq!(scene.driver.record().standing, up, "no refusal yet");
+        let ended = scene.end(spent, 1);
+        assert_eq!(
+            (ended.outcome, ended.admitted_us),
+            (Outcome::OwnerUnavailable, None)
+        );
+        let opening = Standing::Opening {
+            began_us: ended.decided_us,
+        };
+        assert_eq!(scene.driver.record().standing, opening);
+        scene.open(2);
+        let again = scene.submit(key(1), asked, &[], 40_000);
+        assert_eq!(scene.end(again, 100).outcome, Outcome::Acknowledged);
+    });
+}
+
 /// An owner drops every frame of a session it does not hold. An owner relaunched in place receives a get's and a put's frames under the session its predecessor held: its session table refuses each, no handler sees one, and it sends nothing. Both requests end inside the silence floor, so no HELLO has left when the owner's counts are read.
 #[test]
 fn an_owner_drops_every_frame_of_a_session_it_does_not_hold() {
