@@ -35,7 +35,7 @@ use super::owner::{Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use super::reading::{
     Driven, Failed, Found, Judged, Medium, Observed, Open, Owed, Prebind, READING, Report, Road,
-    Settled, Start, UNREAD, UNSTORED, Wait, compared, direct, launched, observed, refusal,
+    Settled, Start, UNREAD, UNSTORED, Wait, compared, direct, launched, observed, refusal, replay,
     replayed, standing, taken, timed,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -107,6 +107,96 @@ fn stated_as(write: u64, start: u64, bytes: &[u8]) -> Settled {
         len: bytes.len() as u32,
         sha256: sha256_of(bytes),
     }
+}
+
+/// A `profile` line states one attach's persistence profile. The replay takes it by the form the wrapper
+/// writes and judges nothing by it: a record settles the same pieces with the lines and without. It hands the
+/// stated values on in their order, null for an attach with no profile, and a reading's report repeats them
+/// as they stand. A line of another form refuses the replay, and a report that states another form is no
+/// report's line.
+#[test]
+fn the_replay_takes_each_attach_s_profile_as_stated_and_judges_nothing_by_it() {
+    let facts = json!({
+        "sector": 512, "unit": 8, "granularity": 1, "boundary": null,
+        "vendor_boundary": { "offset": 0, "period": 256 }, "stripe": 128,
+    });
+    let attaches = [json!({ "profile": facts }), json!({ "profile": null })];
+    let writes = [
+        write(0, 0, &piece(7)),
+        completed(0, true),
+        write(1, UNIT, &piece(8)),
+    ];
+    let lines = [&attaches[..1], &writes[..2], &attaches[1..], &writes[2..]].concat();
+    let stated = replay(&record(&lines)).unwrap();
+    assert_eq!(stated.profiles, [facts.clone(), Value::Null]);
+    let plain = replay(&record(&writes)).unwrap();
+    assert!(plain.profiles.is_empty(), "a record with no attach line");
+    assert_eq!(
+        (stated.judged, stated.unjudged),
+        (plain.judged, plain.unjudged),
+        "nothing is judged by a profile"
+    );
+    let scratch = Scratch::new();
+    tenured(scratch.path(), 1);
+    started(scratch.path(), 2);
+    std::fs::write(scratch.path().join(WRITES), record(&lines)).unwrap();
+    let read = |judged: &[Judged]| observed(&mut Stored::of(&piece(7)), judged);
+    let report = taken(scratch.path(), &start(2), Road::Kernel, read).unwrap();
+    assert_eq!(report.profiles, [facts.clone(), Value::Null]);
+    assert_eq!(standing(scratch.path()), Ok(Some(report.clone())));
+    let line: Value = serde_json::from_str(report.line().trim_end()).unwrap();
+    assert_eq!(line["profiles"], json!([facts, null]), "as they stand");
+    assert_eq!(report.fact(&start(2), Some((1, 1))), None);
+    let altered = |member: &str, value: Value| {
+        let mut facts = facts.clone();
+        facts[member] = value;
+        json!({ "profile": facts })
+    };
+    let mut fewer = facts.clone();
+    fewer.as_object_mut().unwrap().remove("stripe");
+    let plants = [
+        ("a profile that is no object", json!({ "profile": 7 })),
+        ("a sector of nothing", altered("sector", json!(0))),
+        ("a unit of nothing", altered("unit", json!(0))),
+        (
+            "a granularity that is no count",
+            altered("granularity", json!("1")),
+        ),
+        (
+            "a boundary of no period",
+            altered("boundary", json!({ "offset": 0, "period": 0 })),
+        ),
+        (
+            "a boundary with a member more",
+            altered(
+                "vendor_boundary",
+                json!({ "offset": 0, "period": 8, "kept": 1 }),
+            ),
+        ),
+        (
+            "a stripe past its field",
+            altered("stripe", json!(u64::MAX)),
+        ),
+        ("a member more", altered("kept", json!(true))),
+        ("a member fewer", json!({ "profile": fewer })),
+        (
+            "a line with a member more",
+            json!({ "profile": null, "kept": 1 }),
+        ),
+    ];
+    for (what, line) in plants {
+        let refused = replayed(&record(&[line])).unwrap_err();
+        assert!(refused.contains("line 2 of"), "{what}: {refused}");
+    }
+    let other = Report {
+        profiles: vec![json!(7)],
+        ..report
+    };
+    assert_eq!(
+        Report::parse(&other.line()),
+        None,
+        "a report of another form"
+    );
 }
 
 /// A piece that the completed write numbered `write` settles with `bytes`, under no later write.
@@ -553,6 +643,7 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
         unjudged: 0,
         whole: Vec::new(),
         by_piece: Vec::new(),
+        profiles: Vec::new(),
         observed: Observed {
             read,
             neither: 0,
@@ -643,8 +734,8 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
         "record": "cell-reading", "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2,
         "started": launch(2),
         "authority": "gated", "coverage": "store", "road": "kernel", "writer": 1, "writes": record,
-        "settled": 9, "unjudged": 0, "whole": [], "by_piece": [], "read": 9, "neither": 0,
-        "failed": null, "unread": null,
+        "settled": 9, "unjudged": 0, "whole": [], "by_piece": [], "profiles": [], "read": 9,
+        "neither": 0, "failed": null, "unread": null,
     });
     assert_eq!(stated, members, "the report's members");
     let lost: Value = serde_json::from_str(failing_reports()[0].1.line().trim_end()).unwrap();
@@ -2099,7 +2190,7 @@ fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>
 fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
     let count = settled.len() as u64;
     let record = std::fs::read(dir.join(WRITES)).unwrap();
-    let (_, _, unjudged) = replayed(&record).unwrap();
+    let stated = replay(&record).unwrap();
     let (whole, by_piece) = compared(settled);
     Report {
         by: start(2),
@@ -2108,9 +2199,10 @@ fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
         writer: Some(1),
         writes: Some(sha256_of(&record)),
         settled: count,
-        unjudged,
+        unjudged: stated.unjudged,
         whole,
         by_piece,
+        profiles: stated.profiles,
         observed: Observed {
             read: count,
             neither: 0,
@@ -2140,6 +2232,14 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     assert_eq!(bound(&setup, &scratch, &host, Some(node)), unread);
     let report = standing(&setup.state).unwrap().expect("the start's report");
     assert_eq!(report, whole_of(&setup.state, &settled, Road::Kernel));
+    // The report repeats what the recorded tenure's attach lines state of the profile: the simulated disk's.
+    let simulated = json!({
+        "sector": 512, "unit": 8, "granularity": 1, "boundary": null, "vendor_boundary": null,
+        "stripe": 0,
+    });
+    let attaches = report.profiles.len();
+    assert!(attaches > 0, "a line behind each attach");
+    assert_eq!(report.profiles, vec![simulated; attaches]);
     let source = include_str!("commands.rs");
     let bind = &source[source.find("\n    fn bind(\n").unwrap()..];
     let bind = &bind[..bind.find("\n    }\n").unwrap()];

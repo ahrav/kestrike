@@ -182,16 +182,50 @@ pub(crate) fn refusal(name: &str) -> Option<RefusalReason> {
     Some(reason)
 }
 
-/// `lined` takes one whole line of the record behind its header into `writes`: `None` for a line that is no
+/// `bounded` holds a boundary a profile's line states to its form: null, or an offset and a period above 0.
+fn bounded(boundary: &Value) -> Option<()> {
+    if boundary.is_null() {
+        return Some(());
+    }
+    let stated = boundary.as_object()?;
+    let (offset, period) = (stated.get("offset")?, stated.get("period")?);
+    (stated.len() == 2 && offset.is_u64() && period.as_u64()? > 0).then_some(())
+}
+
+/// `profiled` holds what a line states of an attach's persistence profile to the form the wrapper writes:
+/// null for an attach with no profile, or the sector's bytes, the unit and the granularity, each above 0, the
+/// two boundaries and the stripe. It returns the stated value; a reading repeats it and judges nothing by it.
+fn profiled(profile: &Value) -> Option<Value> {
+    if profile.is_null() {
+        return Some(Value::Null);
+    }
+    let stated = profile.as_object()?;
+    let positive = |name: &str| stated.get(name)?.as_u64().filter(|count| *count > 0);
+    u32::try_from(positive("sector")?).ok()?;
+    (positive("unit")?, positive("granularity")?);
+    bounded(stated.get("boundary")?)?;
+    bounded(stated.get("vendor_boundary")?)?;
+    u32::try_from(stated.get("stripe")?.as_u64()?).ok()?;
+    (stated.len() == 6).then(|| profile.clone())
+}
+
+/// `lined` takes one whole line of the record behind its header into `writes`, and an attach's line into
+/// `profiles`: `None` for a line that is no
 /// object of the record's table, for a write out of the tenure's numbering or of a range the device cannot
 /// take, for a refusal by no name of the driver's, for a `completed` line whose status is none of the
 /// device's or whose `ok` is not what that status
-/// states for its write's length, and for a `completed` or `refused` line [`fated`] refuses.
-fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
+/// states for its write's length, for a `completed` or `refused` line [`fated`] refuses, and for a `profile`
+/// line [`profiled`] refuses.
+fn lined(line: &Value, writes: &mut Vec<Stated>, profiles: &mut Vec<Value>) -> Option<()> {
     let object = line.as_object()?;
     let keyed = |names: &[&str]| {
         object.len() == names.len() && names.iter().all(|name| object.contains_key(*name))
     };
+    if keyed(&["profile"]) {
+        // The wrapper states, behind each driver's attach, the profile the cache derives for it.
+        profiles.push(profiled(&line["profile"])?);
+        return Some(());
+    }
     if keyed(&["write", "start", "len", "sha256", "qualified"]) {
         let (start, len) = (line["start"].as_u64()?, line["len"].as_u64()?);
         let qualified = line["qualified"].as_bool()?;
@@ -369,20 +403,32 @@ fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64)> {
 
 /// `replayed` reads the bytes of a writes record by the rules of the gated guide and returns its header with the
 /// pieces a reading reads back, in the device's order, and the count of the pieces under a write of the record
-/// that it leaves unjudged. A last line without its line feed reads as absent.
+/// that it leaves unjudged: the three of [`replay`] that a reading judges by.
+///
+/// # Errors
+///
+/// As [`replay`].
+pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Judged>, u64), String> {
+    replay(record).map(|replay| (replay.header, replay.judged, replay.unjudged))
+}
+
+/// `replay` reads the bytes of a writes record by the rules of the gated guide: its header, the pieces a
+/// reading reads back, in the device's order, the count of the pieces under a write of the record that it
+/// leaves unjudged, the profile each attach's line states, in the record's order, and the digest of the
+/// bytes. A last line without its line feed reads as absent.
 ///
 /// # Errors
 ///
 /// The reason, for a first line that is no header of the record, for a whole line [`lined`] refuses, and for a
 /// shorter piece over a settled one, which [`settled`] refuses.
-pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Judged>, u64), String> {
+pub(crate) fn replay(record: &[u8]) -> Result<Replay, String> {
     let mut lines = record.split_inclusive(|byte| *byte == b'\n');
     let header = (lines.next())
         .filter(|line| line.len() <= LINE_LIMIT)
         .and_then(|line| std::str::from_utf8(line).ok())
         .and_then(Header::parse)
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))?;
-    let mut writes = Vec::new();
+    let (mut writes, mut profiles) = (Vec::new(), Vec::new());
     for (at, line) in lines.enumerate() {
         let Some(line) = line.strip_suffix(b"\n") else {
             break;
@@ -395,14 +441,23 @@ pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Judged>, u64), Stri
         // one that states a member twice among them, is none of its lines.
         let stated = (serde_json::from_slice::<Value>(line).ok())
             .filter(|stated| stated.to_string().as_bytes() == line);
-        if stated.and_then(|line| lined(&line, &mut writes)).is_none() {
+        if stated
+            .and_then(|line| lined(&line, &mut writes, &mut profiles))
+            .is_none()
+        {
             let line = at + 2;
             return Err(format!("line {line} of {WRITES} is no line of the record"));
         }
     }
-    let (settled, unjudged) = settled(&writes)
+    let (judged, unjudged) = settled(&writes)
         .ok_or_else(|| format!("{WRITES} states a shorter piece over a settled one"))?;
-    Ok((header, settled, unjudged))
+    Ok(Replay {
+        header,
+        judged,
+        unjudged,
+        profiles,
+        sha256: sha256_of(record),
+    })
 }
 
 /// One source of the device's bytes for a reading: the kernel's block node, the driver a start's owner
@@ -561,8 +616,9 @@ pub(crate) struct Start {
 /// hold neither image under a write the profile does not qualify, which `neither` counts by themselves), the
 /// unresolved writes those pieces are compared with, by the rule that
 /// judges each (`whole`: as one unit, by the profile of the attach that passed the write on; `by_piece`: at
-/// each piece alone), and what the road read of the first count. `writer` and `writes` are `None` where the
-/// record did not replay; `observed.unread` then holds the reason.
+/// each piece alone), what the record's attach lines state of each attach's profile (`profiles`, repeated as
+/// they stand and judged by nothing), and what the road read of the first count. `writer` and `writes` are
+/// `None` where the record did not replay; `observed.unread` then holds the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Report {
     pub(crate) by: Start,
@@ -574,6 +630,7 @@ pub(crate) struct Report {
     pub(crate) unjudged: u64,
     pub(crate) whole: Vec<u64>,
     pub(crate) by_piece: Vec<u64>,
+    pub(crate) profiles: Vec<Value>,
     pub(crate) observed: Observed,
 }
 
@@ -604,6 +661,7 @@ impl Report {
             "unjudged": self.unjudged,
             "whole": self.whole,
             "by_piece": self.by_piece,
+            "profiles": self.profiles,
             "read": self.observed.read,
             "neither": self.observed.neither,
             "failed": failed,
@@ -658,6 +716,9 @@ impl Report {
             unjudged: whole(&value["unjudged"])?,
             whole: numbers(&value["whole"])?,
             by_piece: numbers(&value["by_piece"])?,
+            profiles: (value["profiles"].as_array()?.iter())
+                .map(profiled)
+                .collect::<Option<_>>()?,
             observed: Observed {
                 read: whole(&value["read"])?,
                 neither: whole(&value["neither"])?,
@@ -742,6 +803,9 @@ pub(crate) struct Replay {
     pub(crate) judged: Vec<Judged>,
     /// The count of the pieces under a write of the record that no reading judges.
     pub(crate) unjudged: u64,
+    /// What each attach's line states of the persistence profile the cache derived for that attach, in the
+    /// record's order; null for an attach with none. A reading repeats them and judges nothing by them.
+    pub(crate) profiles: Vec<Value>,
     /// The SHA-256 of the record's bytes as they were read.
     pub(crate) sha256: String,
 }
@@ -761,7 +825,8 @@ pub(crate) fn record(dir: &Path, by: &Start) -> Result<Replay, String> {
     if bytes.len() > RECORD_LIMIT {
         return Err(format!("{WRITES} passes {RECORD_LIMIT} bytes"));
     }
-    let (header, judged, unjudged) = replayed(&bytes)?;
+    let replay = replay(&bytes)?;
+    let header = &replay.header;
     if (header.run.as_str(), header.cycle) != (by.run.as_str(), by.cycle) {
         let (run, cycle) = (&header.run, header.cycle);
         return Err(format!("{WRITES} is of run {run} and cycle {cycle}"));
@@ -785,12 +850,7 @@ pub(crate) fn record(dir: &Path, by: &Start) -> Result<Replay, String> {
             ));
         }
     }
-    Ok(Replay {
-        header,
-        judged,
-        unjudged,
-        sha256: sha256_of(&bytes),
-    })
+    Ok(replay)
 }
 
 /// `launched` is the SHA-256 of the start record of the start `ordinal` in `dir`. That record states the
@@ -818,7 +878,7 @@ pub(crate) fn taken(
     road: Road,
     read: impl FnOnce(&[Judged]) -> Observed,
 ) -> io::Result<Report> {
-    let (stated, settled, unjudged, (whole, by_piece), observed) = match record(dir, by) {
+    let (stated, settled, unjudged, (whole, by_piece), profiles, observed) = match record(dir, by) {
         Ok(replay) => {
             let observed = match replay.judged.is_empty() {
                 true => Observed::default(),
@@ -828,9 +888,23 @@ pub(crate) fn taken(
             let count = replay.judged.len() as u64;
             let ruled = compared(&replay.judged);
             let unjudged = replay.unjudged + observed.neither;
-            (Some(stated), count, unjudged, ruled, observed)
+            (
+                Some(stated),
+                count,
+                unjudged,
+                ruled,
+                replay.profiles,
+                observed,
+            )
         }
-        Err(why) => (None, 0, 0, Default::default(), Observed::unread(why)),
+        Err(why) => (
+            None,
+            0,
+            0,
+            Default::default(),
+            Vec::new(),
+            Observed::unread(why),
+        ),
     };
     let (writer, writes) = stated.unzip();
     let report = Report {
@@ -843,6 +917,7 @@ pub(crate) fn taken(
         unjudged,
         whole,
         by_piece,
+        profiles,
         observed,
     };
     if let Err(error) = state::publish(dir, READING, report.line().as_bytes()) {

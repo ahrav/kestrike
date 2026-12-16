@@ -338,7 +338,20 @@ fn the_wrapper_changes_no_geometry_refusal_status_or_order() {
             "write": 2, "start": 11 * UNIT, "len": 2 * UNIT, "sha256": [digest(3), digest(103)],
             "qualified": qualified(11, 2),
         });
+        // Behind the attach, ahead of every other line, the record states the profile's facts as `derive`
+        // gave them: here a unit of eight blocks of 512 bytes, with no boundary and no stripe.
+        let derived = (
+            (profile.sector_size(), profile.unit(), profile.granularity()),
+            (profile.standard_boundary(), profile.vendor_boundary()),
+            profile.limits().boundary,
+        );
+        assert_eq!(derived, ((512, 8, 1), (None, None), 0), "{member}");
+        let attach = json!({ "profile": {
+            "sector": 512, "unit": 8, "granularity": 1, "boundary": null, "vendor_boundary": null,
+            "stripe": 0,
+        } });
         let expected = vec![
+            attach,
             write(0, 9),
             write(1, 10),
             two,
@@ -544,6 +557,8 @@ fn a_read_whose_own_line_fails_passes_on_and_latches() {
             kept,
             writes,
         } = wrapped(config_for(43));
+        let attach = kept.durable.get();
+        assert!(attach > 0, "the attach's line is durable");
         let arena = arena();
         let read = arena.acquire(PoolKind::ReadResponse).unwrap();
         let write = arena.acquire(PoolKind::ReceiveWrite).unwrap();
@@ -565,7 +580,7 @@ fn a_read_whose_own_line_fails_passes_on_and_latches() {
         assert_eq!(refused, Err(GONE), "torn {torn}");
         assert_eq!(control.accepted(Operation::Write), 0, "torn {torn}");
         let stands = (kept.bytes.borrow().len(), kept.durable.get());
-        assert_eq!(stands, (appended, 0), "nothing behind the failed line");
+        assert_eq!(stands, (appended, attach), "nothing behind the failed line");
     }
 }
 
@@ -620,6 +635,8 @@ fn a_write_whose_line_tears_never_reaches_the_device() {
         kept,
         writes,
     } = wrapped(config_for(19));
+    let attach = kept.durable.get();
+    assert_eq!(kept.bytes.borrow().len(), attach, "the attach's line alone");
     let arena = arena();
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
     kept.torn.set(Some(5));
@@ -629,7 +646,30 @@ fn a_write_whose_line_tears_never_reaches_the_device() {
     assert_eq!(refused, Err(GONE));
     assert_eq!(control.accepted(Operation::Write), 0);
     assert!(writes.borrow().latched());
-    assert_eq!((kept.bytes.borrow().len(), kept.durable.get()), (5, 0));
+    let stands = (kept.bytes.borrow().len(), kept.durable.get());
+    assert_eq!(stands, (attach + 5, attach));
+}
+
+/// LATCH at the attach: an attach whose line does not sync latches the record, the wrapper reports the device
+/// lost, and no write of that driver reaches the device behind an attach the record does not state.
+#[test]
+fn an_attach_whose_line_does_not_sync_latches_ahead_of_every_write() {
+    let (disk, control) = attached(config_for(29));
+    let kept = Rc::new(Kept::default());
+    kept.unsynced.set(true);
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
+    let writes = Rc::new(RefCell::new(writes));
+    let mut held = HoldAt::new(disk, Rc::clone(&writes));
+    assert!(writes.borrow().latched() && held.lost());
+    kept.unsynced.set(false);
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls; a refusal ends the obligation at once.
+    let refused = unsafe { held.submit_write(token(1), units(9, 1), memory) };
+    assert_eq!(refused, Err(GONE));
+    assert_eq!(control.accepted(Operation::Write), 0);
+    assert_eq!(kept.durable.get(), 0, "no line is durable");
 }
 
 /// LATCH behind a refusal's line that does not sync: the device's own refusal passes on unchanged, and the
@@ -909,6 +949,9 @@ fn a_pick_that_unwinds_behind_its_pushes_hands_them_on_ahead_of_the_unwind() {
     let kept = Rc::new(Kept::default());
     let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
     let mut held = HoldAt::new(inner, Rc::new(RefCell::new(writes)));
+    // A driver that states no attach facts has no profile: its attach's line states null, and no write of
+    // its is qualified.
+    assert_eq!(kept.durable(), [json!({ "profile": null })]);
     let lined = || {
         let durable = kept.durable();
         assert_eq!(stated(&durable, "completed"), [&json!(0)], "{durable:?}");
@@ -1169,10 +1212,12 @@ fn the_adapter_wraps_inside_the_cap_and_gives_the_rig_its_capped_driver_back() {
         refused.map_err(|refusal| refusal.reason),
         Err(RefusalReason::InvalidRange)
     );
+    let lines = kept.durable();
     assert!(
-        kept.bytes.borrow().is_empty(),
-        "the cap refuses ahead of the record"
+        lines.len() == 1 && lines[0].get("profile").is_some(),
+        "the cap refuses ahead of the record, which holds the attach's line alone: {lines:?}"
     );
+    assert_eq!(kept.bytes.borrow().len(), kept.durable.get());
     assert_eq!(control.accepted(Operation::Write), 0);
     let back = <Recording<Doubled> as Inside<'_, Simulated<'_>>>::unwrap(&mut recording, handed);
     assert_eq!(back.geometry().capacity, cap);

@@ -7,7 +7,9 @@
 //! - RECORD-AHEAD: A write reaches the inner driver only behind the synced line that states it, and a write's
 //!   completion reaches the caller's sink only behind the synced line that states it. A write's line states
 //!   what the persistence profile of the driver's attach gives for the write's range, which a reading that
-//!   holds no attach judges by. A read that starts in the root area has its line appended ahead of it, and a
+//!   holds no attach judges by. Behind each driver's attach, ahead of every line of that driver's, one line
+//!   states the facts of that profile, which a reading repeats in its report and judges nothing by. A read
+//!   that starts in the root area has its line appended ahead of it, and a
 //!   write the inner driver refused has one behind the refusal.
 //! - LATCH: Behind a line that could not be appended and synced, the wrapper refuses every later submit ahead of
 //!   the inner driver, hands on no write's completion and answers the loss query as lost, so the cache sees no
@@ -46,10 +48,10 @@ use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
 use crate::failover::records::ROOT_UNITS;
 use crate::storage::{
-    AttachFacts, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry,
-    DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT, LossWord, PersistenceProfile,
-    QuiesceStatus, RefusalReason, ReportError, ReservationCommand, ReservationLimits, SingleReach,
-    SubmitRefusal,
+    AttachFacts, Boundary, Classification, CommandToken, Completion, CompletionSink,
+    DeviceGeometry, DeviceRange, DeviceStatus, Disk, DmaRange, Fenced, IO_UNIT, LossWord,
+    PersistenceProfile, QuiesceStatus, RefusalReason, ReportError, ReservationCommand,
+    ReservationLimits, SingleReach, SubmitRefusal,
 };
 
 /// The name of the writes record in the state directory.
@@ -314,11 +316,38 @@ pub(crate) struct HoldAt<D> {
     fresh: Vec<Completion>,
 }
 
+/// The line a wrapper states behind its driver's attach: the facts of the persistence profile the cache derives
+/// for that attach, as [`PersistenceProfile::derive`] gave them, or null where the driver states no attach
+/// facts or its facts support no profile. The unit, the granularity, the two boundaries and the stripe are in
+/// logical blocks of `sector` bytes; a boundary is null where its source reports none, and the stripe, the
+/// boundary the driver splits its commands at, is 0 for none. A reader of a cycle's report holds the writes
+/// the reading compared whole against these facts and the device's own report.
+fn attached(profile: Option<&PersistenceProfile>) -> Value {
+    let bounded = |boundary: Option<Boundary>| {
+        boundary.map(|boundary| json!({ "offset": boundary.offset, "period": boundary.period }))
+    };
+    let profile = profile.map(|profile| {
+        json!({
+            "sector": profile.sector_size(),
+            "unit": profile.unit(),
+            "granularity": profile.granularity(),
+            "boundary": bounded(profile.standard_boundary()),
+            "vendor_boundary": bounded(profile.vendor_boundary()),
+            "stripe": profile.limits().boundary,
+        })
+    });
+    json!({ "profile": profile })
+}
+
 impl<D: Disk> HoldAt<D> {
+    /// `new` wraps `disk` behind its attach and states the profile of that attach in the record's next line. A
+    /// line that does not sync latches the record, as any line does, so no write of the driver passes on
+    /// behind an attach the record does not state.
     pub(crate) fn new(disk: D, writes: Rc<RefCell<Writes>>) -> Self {
         let depth = disk.geometry().queue_depth as usize;
         let profile =
             (disk.attach_facts()).and_then(|facts| PersistenceProfile::derive(facts).ok());
+        let _latched_where_unsynced = writes.borrow_mut().line(&attached(profile.as_ref()));
         Self {
             disk,
             profile,

@@ -172,6 +172,7 @@ Each line is one JSON object, appended and synced at the point its row states:
 | Line | Members | Appended and synced |
 | --- | --- | --- |
 | header | `record` (`cell-writes`), `form`, `run`, `cycle`, `ordinal`, `authority` (`gated`), `coverage` (`store`), `instant`, `piece` (4096) | at the record's creation; its line feed follows the sync of the file and of the directory |
+| a driver's attach | `profile`: null where the driver states no attach facts or its facts support no persistence profile, else the facts of the profile the cache derives for the attach, as `PersistenceProfile::derive` gave them: `sector` (the logical block's bytes), `unit` and `granularity` (blocks), `boundary` and `vendor_boundary` (each null, or `offset` and `period` in blocks) and `stripe` (the boundary in blocks at which the driver splits its commands; 0 for none) | behind the attach, where the wrapper takes the driver, ahead of every line of that driver's |
 | a write passed on | `write` (the write's number in the tenure, from 0), `start` and `len` (bytes on the device), `sha256` (one digest for each piece of 4096 bytes; a last shorter piece has its own), `qualified` (whether the persistence profile of the driver's attach qualifies the write's start and length, so that the write lands whole or not at all; false where the attach gives no profile) | ahead of the write's submission to the device |
 | a refused write | `refused` (the write's number), `reason` (the driver's own name for the refusal, as `QueueFull`; a reader refuses a record that states another) | behind a submission the device refused |
 | a write's completion handed to the cache | `completed` (the write's number), `status` (the device's status as it gave it: `{"nvme": n}` or `{"kernel": n}`), `ok` (whether that status is a whole transfer of the write's `len`) | ahead of the completion's hand-over |
@@ -179,6 +180,11 @@ Each line is one JSON object, appended and synced at the point its row states:
 
 A reader takes the record by these rules.
 
+- A `profile` line states what the cache derived for one attach, and a reader judges nothing by it: the
+  rule's answer for each write is that write's `qualified`. The reading repeats the lines in its report, in
+  their order, so that a reader of a cycle's report can hold the writes the reading compared whole against the
+  profile's facts and against the device's own report, which the exercise's `prepare` reads on the cell. A
+  `profile` line of another form than the table's refuses the record, as any line does.
 - The record states the tenure of its header's ordinal and no other: a reader judges that tenure's writes by it,
   and a record with no `write` line states that the tenure passed no write to the device.
 - A last line without its line feed is an append the cut tore, and reads as absent: the write's submission or the
@@ -349,6 +355,7 @@ removal fails as well, and `check` then judges it.
 | `unjudged` | the count of the pieces that the reading does not judge: the pieces a failed write opened, the pieces under unresolved writes that no completed write stands under, outside a judged unit, and the pieces `neither` counts |
 | `whole` | the numbers of the unresolved writes that the reading compared as one unit, each qualified by the profile of its attach; their count is the count of trials of a write unit |
 | `by_piece` | the numbers of the unresolved writes that the reading compared at each settled piece alone: a write the profile does not qualify, and one that shares a piece with another unresolved write. Such a range is the application's verdict on its bytes and no trial of a write unit |
+| `profiles` | what the record's `profile` lines state, one for each attach of the recorded tenure, in their order, as they stand: null, or the profile's facts. The reading judges nothing by them |
 | `read` | the count of those pieces the road gave a read of |
 | `neither` | the count of the pieces read whole as neither what they stood as nor an unresolved write's, under a write with no recorded terminal that the profile does not qualify. They fail nothing and are among `unjudged` |
 | `failed` | null, or the first piece that read short or as no image the record admits: `write` (the number of the completed write over the piece, or of the later write where none stands under it), `start` and `len` (bytes on the device) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes). For a unit that read as a mix it is the first piece that read as other than it stood |
