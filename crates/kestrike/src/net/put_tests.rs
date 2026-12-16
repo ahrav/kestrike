@@ -295,7 +295,9 @@ pub(super) fn spare_nonce(drawn: [u8; 16]) -> [u8; 16] {
 }
 
 /// [`scene_built`] that also builds each successor's [`Fresh`](super::restart::Fresh)
-/// resources in the scene's scope, after the scene's own links.
+/// resources in the scene's scope, after the scene's own links. At its end
+/// it drops the pending commands of the scene's device, ahead of the arenas
+/// they name.
 fn scene_incarnations(
     storage: Storage<TestPlatform>,
     (config, formatted): (OwnerConfig, bool),
@@ -336,6 +338,7 @@ fn scene_incarnations(
     let arenas = Arenas::new(&storage, &config, [sources, second_sources]);
     let pools = Pools::over(&arenas, first);
     let scene = built(&storage, &pools, (config, formatted), put, drawn.as_ref());
+    let _controls = Controls(vec![scene.control.clone()]);
     let clean = [Faults::default(); 2];
     let mut links: Vec<_> = scene.nets.iter().map(Rc::clone).collect();
     let fresh = (0..later)
@@ -383,7 +386,8 @@ fn scene_incarnations(
 /// first scene is taken, each arena with a maintenance buffer of the
 /// thread's device unit, and a scene's device reads that unit when the
 /// scene is taken: the unit must stay as it is from this call until the
-/// last scene is taken.
+/// last scene is taken. At its end the call drops the pending commands of
+/// every scene's device, ahead of the arenas they name.
 ///
 /// # Panics
 ///
@@ -405,9 +409,11 @@ pub(super) fn scenes_drawn(
         .map(|arenas| Pools::over(arenas, client_config(0)))
         .collect();
     let mut links = Vec::new();
+    let mut controls = Controls(Vec::new());
     let mut scenes = cells.iter().zip(&pools).map(|((storage, drawn), pools)| {
         let scene = built(storage, pools, (config, true), put, Some(drawn));
         links.extend(scene.nets.iter().map(Rc::clone));
+        controls.0.push(scene.control.clone());
         scene
     });
     body(&mut scenes);
@@ -423,6 +429,17 @@ fn recorded(links: &[Rc<RefCell<Net<'_>>>]) {
             None,
             "every link draw was a recorded choice"
         );
+    }
+}
+
+/// The device controls of the scenes a builder made. A builder declares it behind its arenas, so it is dropped ahead of them on return and on unwind, and it drops each device's pending commands. Those name memory of the arenas, which the builder then unmaps, so a control kept past the builder has none to run. A device a body makes for itself, as a relaunch's successor, is not among them.
+struct Controls(Vec<SimControl>);
+
+impl Drop for Controls {
+    fn drop(&mut self) {
+        for control in &self.0 {
+            control.drop_pending();
+        }
     }
 }
 
@@ -12428,4 +12445,65 @@ fn a_scene_builds_for_a_client_0_with_no_source_slot() {
         assert!(scene.spare.as_ref().unwrap().sources().is_empty());
         assert_eq!(scene.fetch(1), payload(1000, 1));
     });
+}
+
+/// Leaves `scene` with both writes of an upload accepted by its device and
+/// held there, and returns the device's control.
+fn pending_at_the_scenes_end(scene: &mut Scene<'_, '_>) -> SimControl {
+    let object = payload(2 * FRAGMENT_LEN as usize, 47);
+    let (at, serial) = ready_upload(scene, &object);
+    for token in send_all(scene, at, serial, &object, 0..2) {
+        scene.control.hold(token);
+    }
+    assert!(
+        scene.control.pending() > 0,
+        "the scene ends with a command pending at its device"
+    );
+    scene.control.clone()
+}
+
+/// A device control kept past its scene's builder holds no pending command.
+/// A pending command names memory of the scene's arenas, which the builder
+/// unmaps as it returns, so the builder drops the device's pending commands
+/// first and the kept control has none to run.
+#[test]
+fn a_control_kept_past_its_scene_holds_no_pending_command() {
+    let mut kept = None;
+    scene(&PRINCIPALS, |mut scene| {
+        kept = Some(pending_at_the_scenes_end(&mut scene));
+    });
+    assert_eq!(kept.unwrap().pending(), 0);
+}
+
+/// The controls of two scenes of one [`scenes_drawn`] call, kept past the
+/// call, hold no pending command either: the call drops the pending
+/// commands of every scene's device before it unmaps the scenes' arenas.
+#[test]
+fn controls_kept_past_scenes_drawn_hold_no_pending_command() {
+    let links = [[5, 6], [7, 8]];
+    let sites: Vec<_> = links
+        .iter()
+        .flatten()
+        .flat_map(|&link| super::link::sites(link))
+        .collect();
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &sites)));
+    let cells = links
+        .iter()
+        .zip([16, 32])
+        .map(|(&links, cell)| {
+            let drawn = Drawn {
+                nonces: [1, 2, 3].map(|actor| [cell + actor; 16]),
+                draws: &draws,
+                links,
+            };
+            (storage(8), drawn)
+        })
+        .collect();
+    let mut kept = Vec::new();
+    scenes_drawn(cells, OWNER, &PRINCIPALS, |scenes| {
+        let mut scenes: Vec<_> = scenes.collect();
+        kept.extend(scenes.iter_mut().map(pending_at_the_scenes_end));
+    });
+    let pending: Vec<_> = kept.iter().map(SimControl::pending).collect();
+    assert_eq!(pending, [0, 0]);
 }
