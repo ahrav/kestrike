@@ -144,7 +144,11 @@
 //!   succeeded. Admission and delivery require a successful rebuild. During the rebuild wait, the gate refuses
 //!   each install with [`Reason::Rebuilding`].
 //!   A seeded gate can latch a halt reason before the rebuild completes.
-//!   During the rebuild wait, a seeded gate preserves each shard's first recorded tenure.
+//!   A fitting tick of a seeded gate's rebuild wait reads each recorded owner as a fitting tick of a rebuilt gate
+//!   does (KEPT): it compares the owner with the listed record, latches [`Reason::Takeover`] on a change outside
+//!   the gate's transfers, and records the listed owner. A refused tick of the wait leaves that comparison to
+//!   the next fitting tick. After a successful rebuild, the gate checks unreleased actions for a second resume
+//!   or an age past the progress bound without a resume ([`Gate::action_halt`]).
 //! - REMOVED: a [`Command::Removed`] ends the record of a shard that left the zone for good. It names the shard
 //!   and the directory revision its author read. The gate accepts it when the tick's view carries that revision
 //!   and omits the shard, no action of the gate stands unreleased on the shard, every zone host holds a fresh
@@ -1860,15 +1864,10 @@ impl Gate {
 
     fn remember(&mut self, observation: &Observation<'_>) {
         self.mark(observation);
-        // During the rebuild wait, a seeded gate preserves each shard's first recorded tenure.
-        let waiting = self.seeded && !self.rebuilt;
         for fact in &observation.shards {
             if let Some(record) = fact.record.filter(|_| !self.kept.contains(&fact.shard)) {
                 let tenure = (record.owner, record.generation, record.attempts);
-                let held = self.owners.entry(fact.shard).or_insert(tenure);
-                if !waiting {
-                    *held = tenure;
-                }
+                self.owners.insert(fact.shard, tenure);
             }
         }
     }
@@ -2157,19 +2156,13 @@ impl Gate {
 
     /// Latches the tick's first halt reason while the gate holds an unfinished wave or an unreleased action. With
     /// every wave finished and every action released, the scan compares only the shards in `kept`
-    /// ([`Gate::returned`]). Within the consumed prefix, `latch` removes shards from `kept` only when they have
+    /// ([`Gate::returned`]). A seeded gate latches by this rule in its rebuild wait too (WAIT). Within the
+    /// consumed prefix, `latch` removes shards from `kept` only when they have
     /// a record, and writes the record's `(owner, generation, attempts)` into `owners`. When
     /// `reason == Some(Reason::Takeover)` and `compared > 0`, the consumed prefix has `compared - 1` entries.
     /// `latch` returns the shard at that index if present.
     fn latch(&mut self, observation: &Observation<'_>) -> Option<Shard> {
-        if self.halt.is_some() {
-            return None;
-        }
-        if !self.rebuilt {
-            // A seeded gate can latch a halt reason before the rebuild completes.
-            if self.seeded {
-                self.halt = self.passing(observation);
-            }
+        if self.halt.is_some() || !self.seeded {
             return None;
         }
         let (compared, reason) = match self.engaged() {
@@ -2275,8 +2268,9 @@ impl Gate {
         })
     }
 
-    /// The first halt reason a watched action shows: an unhealthy grade, or for an unreleased action a second resume
-    /// or an age past the progress bound without a resume.
+    /// The first halt reason a watched action shows: an unhealthy grade, or on a rebuilt gate, for an unreleased
+    /// action, a second resume or an age past the progress bound without a resume. During its rebuild wait (WAIT)
+    /// the gate reads the grades alone.
     fn action_halt(&self, observation: &Observation<'_>) -> Option<Reason> {
         for admitted in self.watched(observation) {
             let action = &admitted.action;
@@ -2290,7 +2284,7 @@ impl Gate {
                 }
                 return Some(reason);
             }
-            if admitted.progress != Progress::Unverified {
+            if admitted.progress != Progress::Unverified || !self.rebuilt {
                 continue;
             }
             match admitted.resumed_us {

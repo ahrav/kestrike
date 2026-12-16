@@ -483,7 +483,7 @@ fn a_rebuild_holds_the_rows_of_the_restored_release_to_the_record_s_target() {
 
 const RESTART_REFUSED: (State, Option<Reason>) = (State::Halted, Some(Reason::RestartRefused));
 
-fn canary_alone(action: Action, abandoned: bool) -> Members {
+pub(super) fn canary_alone(action: Action, abandoned: bool) -> Members {
     Members {
         release: 1,
         target: NEW,
