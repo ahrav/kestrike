@@ -5,10 +5,12 @@
 //! request's `start_us` is read ahead of the call the client answers `admitted`, and its `end_us`
 //! behind the `poll` call that handed its decision over. In the steady phase `attempted_us` is
 //! read ahead of a request's first call; in the closed loops it is the request's `start_us`. The
-//! content of a fill is generated ahead of the stamps of its call, so no stamp of a request holds
-//! the driver's own work. The rows of a phase are written when it closes, in the tape's order, and
-//! a phase's begin and end are read around its turns alone: no span holds a write of the samples
-//! file.
+//! content of a fill is generated once, ahead of the stamps of its first call, and kept in a
+//! buffer of its own until the client admits the fill, so a call offered again generates nothing
+//! and no stamp of a request holds the driver's own work. A hit is compared in the run's one
+//! comparison buffer, which holds no fill's content. The rows of a phase are written when it
+//! closes, in the tape's order, and a phase's begin and end are read around its turns alone: no
+//! span holds a write of the samples file.
 //!
 //! At a hit whose bytes differ from its key's content, and at a read-back that is no hit, the
 //! driver stops. It takes the other decisions of that turn, whose requests ended with it, writes
@@ -91,17 +93,20 @@ pub(super) struct Flight<'t> {
 pub(super) type Flights<'t> = BTreeMap<u64, Flight<'t>>;
 
 /// What the phases of one run share: the client, the samples file, the sample clock's zero, the
-/// next token, the buffer of a turn's decisions and the buffer of a key's content.
+/// next token, the buffer of a turn's decisions and the buffers of content.
 pub(super) struct Run<'a, C, W> {
     client: &'a mut C,
     samples: Samples<W>,
     zero_us: u64,
     tokens: u64,
     decided: Vec<Decided>,
-    content: Vec<u8>,
-    /// The key and the length whose content the buffer holds: an offer and a comparison that
-    /// name them generate nothing, as a PUT offered again behind a `busy` answer does.
+    /// The content the last hit was compared with, and its key and length: a comparison that
+    /// names them generates nothing. No fill's content stands here, so a hit the driver takes
+    /// leaves the content of every fill that waits for admission as it is.
+    compared: Vec<u8>,
     held: Option<(u64, usize)>,
+    /// The buffers of the fills the client has admitted, for the content of the fills to come.
+    spare: Vec<Vec<u8>>,
 }
 
 impl<C: Client, W: Write> Run<'_, C, W> {
@@ -109,31 +114,41 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         self.client.now_us().saturating_sub(self.zero_us)
     }
 
-    /// Holds the content of `request` in the buffer, the metadata's bytes ahead of the body's. A
-    /// loop holds a fill's content ahead of the stamps of its call.
-    pub(super) fn hold(&mut self, request: &Request) {
-        let named = (request.key, request.metadata + request.body);
-        if self.held != Some(named) {
-            content::fill(&mut self.content, named.0, named.1);
-            self.held = Some(named);
-        }
+    /// The content of `request`, the metadata's bytes ahead of the body's, in a buffer of its
+    /// own. A loop generates it once, ahead of the stamps of the fill's first call, and keeps it
+    /// until the client admits the fill, so a PUT offered again behind a `busy` answer generates
+    /// nothing.
+    pub(super) fn content(&mut self, request: &Request) -> Vec<u8> {
+        let mut content = self.spare.pop().unwrap_or_default();
+        content::fill(&mut content, request.key, request.metadata + request.body);
+        content
     }
 
-    /// Offers `request` once and returns its token where the client admits it. A token is spent
-    /// by the call that is answered `admitted`, so no two admitted requests of a run share one.
-    pub(super) fn offer(&mut self, request: &Request, op: Op) -> Option<u64> {
-        let token = self.tokens;
-        let admission = match op {
-            Op::Get => self.client.get(token, request.key),
-            Op::Fill => {
-                self.hold(request);
-                let (metadata, body) = self.content.split_at(request.metadata);
-                self.client.put(token, request.key, metadata, body)
-            }
-        };
+    /// Takes back the buffer of a fill the client admitted.
+    pub(super) fn spare(&mut self, content: Vec<u8>) {
+        self.spare.push(content);
+    }
+
+    /// Offers the GET of `request` once and returns its token where the client admits it.
+    pub(super) fn get(&mut self, request: &Request) -> Option<u64> {
+        let admission = self.client.get(self.tokens, request.key);
+        self.spent(admission)
+    }
+
+    /// Offers the PUT of `request` with `content` once and returns its token where the client
+    /// admits it.
+    pub(super) fn put(&mut self, request: &Request, content: &[u8]) -> Option<u64> {
+        let (metadata, body) = content.split_at(request.metadata);
+        let admission = self.client.put(self.tokens, request.key, metadata, body);
+        self.spent(admission)
+    }
+
+    /// The token of the call the client answered `admission`. A token is spent by the call that
+    /// is answered `admitted`, so no two admitted requests of a run share one.
+    fn spent(&mut self, admission: Admission) -> Option<u64> {
         (admission == Admission::Admitted).then(|| {
             self.tokens += 1;
-            token
+            self.tokens - 1
         })
     }
 
@@ -191,10 +206,14 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         let failed = |cause| Stop::Failed { phase, key, cause };
         let (outcome, compared) = match (flight.op, decided.decision) {
             (Op::Get, Decision::Hit { metadata, body }) => {
-                self.hold(request);
+                let named = (key, request.metadata + request.body);
+                if self.held != Some(named) {
+                    content::fill(&mut self.compared, named.0, named.1);
+                    self.held = Some(named);
+                }
                 let split = request.metadata;
-                match content::difference(&self.content, split, &metadata, &body) {
-                    None => (Outcome::Hit, Some(self.content.len() as u64)),
+                match content::difference(&self.compared, split, &metadata, &body) {
+                    None => (Outcome::Hit, Some(self.compared.len() as u64)),
                     Some(offset) => return Err(failed(Cause::Differs(offset))),
                 }
             }
@@ -323,8 +342,9 @@ pub fn drive<C: Client, W: Write>(client: &mut C, tape: &Tape, out: W) -> Result
         zero_us,
         tokens: 0,
         decided: Vec::new(),
-        content: Vec::new(),
+        compared: Vec::new(),
         held: None,
+        spare: Vec::new(),
     };
     run.samples.header(
         tape.kind(),

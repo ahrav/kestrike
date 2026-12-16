@@ -2,9 +2,10 @@
 //! root declares this one module, so a case joins or leaves the directory here.
 
 use super::{Admission, Client, Decided, Decision, Phase, Plan, StandIn, Stop, Tape};
-use super::{command, drive, samples};
+use super::{client, command, content, drive, samples, tape};
 
 mod command_tests;
+mod generation_tests;
 mod readers_tests;
 mod samples_tests;
 mod seal_tests;
