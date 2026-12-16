@@ -2749,19 +2749,33 @@ fn a_wait_whose_go_reads_ready_and_holds_no_byte_turns_to_its_limit_and_does_not
     assert_eq!(readied.load(Relaxed), 3);
 }
 
-/// When the `go` readiness check fails, `released` reports `step` before the next turn.
+/// The failed readiness check leaves `steady\n` pending on `go`. The second wait's `Ok(())` confirms that the same `Step` can still serve a wait.
 #[test]
-fn a_wait_whose_go_s_readiness_check_fails_ends_with_step() {
-    let (go, _release) = std::io::pipe().unwrap();
+fn a_wait_whose_go_s_readiness_check_fails_ends_with_step_and_its_worker_serves_the_next_wait() {
+    let (go, mut release) = std::io::pipe().unwrap();
     let (_word, ready) = std::io::pipe().unwrap();
-    let unread = |_: &PipeReader| Err(std::io::Error::other("readiness"));
-    let mut step = Step::polled(stepped(go, ready), Box::new(unread)).unwrap();
-    let waited = within(move || counted(&mut step, ticks(1), secs(40)));
-    let waited = waited.expect("the wait's end within the bound");
+    release.write_all(b"steady\n").unwrap();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let polled = polls.clone();
+    let unread_once = move |pipe: &PipeReader| match polled.fetch_add(1, Relaxed) {
+        0 => Err(std::io::Error::other("readiness")),
+        _ => readable(pipe),
+    };
+    let mut step = Step::polled(stepped(go, ready), Box::new(unread_once)).unwrap();
+    let waited = within(move || {
+        let first = counted(&mut step, ticks(1), secs(40));
+        (first, counted(&mut step, ticks(1), secs(40)))
+    });
+    let (first, second) = waited.expect("both waits' ends within the bound");
     assert!(
-        waited.cut() == Some("step") && waited.ended_at_a_look(),
-        "{waited:?}"
+        first.cut() == Some("step") && first.ended_at_a_look(),
+        "{first:?}"
     );
+    assert!(
+        second.waited == Ok(()) && second.ended_at_a_look(),
+        "{second:?}"
+    );
+    assert_eq!(polls.load(Relaxed), 2);
 }
 
 const HELD: Duration = Duration::from_secs(20);
