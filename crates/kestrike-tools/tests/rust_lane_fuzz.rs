@@ -111,7 +111,12 @@ case " $* " in
     echo "units=[${{CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}}]" >> "$STUB_BUILD_ENV"
     echo '{{"reason": "compiler-artifact", "target": {{"name": "sim_worker"}}, "executable": {path}}}'; exit {} ;;
   *" fuzz run "*" frame "*) [ -z "${{STUB_FRAME_ARGS:-}}" ] || printf '%s\n' "$@" > "$STUB_FRAME_ARGS"; cat "$STUB_RUN"; exit {} ;;
-  *" --doc "*) [ -z "${{STUB_DOCTESTS:-}}" ] || printf '%s\n' "$@" > "$STUB_DOCTESTS"; exit {} ;;
+  *" --doc "*)
+    if [ -n "${{STUB_DOCTESTS:-}}" ]; then
+      printf '%s\n' "$@" > "$STUB_DOCTESTS"
+      printf '%s\n' "${{CARGO_TARGET_DIR-}}" > "$STUB_DOCTESTS.target"
+    fi
+    exit {} ;;
   *) cat "$STUB_RUN"; exit 0 ;;
 esac
 "#,
@@ -207,9 +212,11 @@ fn a_worker_target_credits_only_with_a_generated_pass() {
 /// The pinned nightly's rustdoc fails a `compile_fail` block whose stated error code the compiler
 /// does not give, and the pinned stable's checks only that the block fails. Each fuzz lane
 /// therefore hands the doctests of the crates that hold such blocks to the Cargo of its
-/// `NIGHTLY` pin, one argument a word, under the step's 6-minute deadline, and a failing run ends
-/// the lane ahead of the frame run, behind the pins' record and the seeds-only `fuzz.json`. A pull
-/// request runs `fuzz-smoke` and the schedule runs `fuzz`, so the case holds the step in both.
+/// `NIGHTLY` pin, one argument a word, under the step's 6-minute deadline and in the fuzz lanes'
+/// target directory, whose name ends in `-fuzz`: the directory the lane holds ahead of
+/// `target_dir fuzz` carries no suffix. A failing run ends the lane ahead of the frame run, behind
+/// the pins' record and the seeds-only `fuzz.json`. A pull request runs `fuzz-smoke` and the
+/// schedule runs `fuzz`, so the case holds the step in both.
 #[test]
 fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run() {
     for smoke in [false, true] {
@@ -243,6 +250,11 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
             newlines(lane.read("doctests-call.txt")),
             "+nightly-2026-07-27\ntest\n--locked\n--doc\n-p\nkestrike\n-p\ncampaign-supervisor\n-p\nkestrike-reconciler\n",
             "smoke={smoke}"
+        );
+        let target = newlines(lane.read("doctests-call.txt.target"));
+        assert!(
+            target.trim_end().ends_with("-fuzz"),
+            "smoke={smoke}: the doctests ran outside the fuzz lanes' target directory: {target:?}"
         );
         assert_eq!(
             newlines(lane.read("evidence/failure.txt")),

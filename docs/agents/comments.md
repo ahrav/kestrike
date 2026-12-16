@@ -164,11 +164,11 @@ also fails a block whose stated code the compiler does not give. The lanes
 `fuzz-smoke` and `fuzz` run, under that nightly, the step `doctests` of
 `scripts/rust-lane.sh`, which names the crates that hold such blocks. Where a
 crate gains its first block or loses its last, change the step's `-p` words
-and the words the case of `rust_lane_fuzz` expects, run the step's own Cargo
-command under the pinned nightly, and run
+and the words the case of `rust_lane_fuzz` expects, and run on that host the
+step's own Cargo command under the pinned nightly and
 `cargo test -p kestrike-tools --test tools -- rust_lane_text:: rust_lane_fuzz::`
 before the push: a case of `rust_lane_text` holds the step's `-p` words to
-those crates.
+the crates with a `compile_fail` fence in a file under `src/`.
 
 ## Self-check
 
