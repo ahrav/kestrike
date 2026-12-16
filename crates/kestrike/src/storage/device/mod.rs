@@ -112,6 +112,7 @@ mod report_over_bound_tests;
 mod reservation;
 #[cfg(test)]
 mod reserved_completion_tests;
+mod shape;
 #[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
@@ -201,6 +202,7 @@ pub use reservation::{
     ReservationLimits, ReservationLimitsError, SelfPreempt, check_own_record,
     parse_extended_report, report_exhid,
 };
+pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;
