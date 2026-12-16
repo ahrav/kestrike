@@ -39,12 +39,15 @@
 //! its reservation's; the free units, as the allocator's free set through the unit map and its total;
 //! the free and owned counts of the raw ledger; the insert clock; the cursor while a pass is in flight and not
 //! abandoned, and that no pass stands where the model's phase is not `capture`; `t0`, which the pass itself
-//! gives while it is in flight and for which the replay's reading of the insert clock at the start, zero ahead
-//! of the first, stands where no pass is in flight, since an abandoned or finished pass has no reader of it;
-//! the entries emitted so far; the side list's length while a pass is in flight and not abandoned, and its
-//! entries at `complete`; the abandonment; and the checkpoint. An abandoned pass has no reader of its cursor or
-//! of its side list: at the one abandoned state, state 10 of `overflow`, the abandonment is compared and the
-//! model's cursor and its two side entries stand against nothing. The storage holds no checkpoint:
+//! gives while it is in flight and not abandoned and for which the replay's reading of the insert clock at the
+//! start, zero ahead of the first, stands at every other such state, since `batch(1)` gives no `t0` when the
+//! pass is abandoned or no pass is in flight; the entries emitted so far; the side list's length while a pass
+//! is in flight and not abandoned, and its entries at `complete`; the abandonment; and the checkpoint. An
+//! abandoned pass refuses the replay's reads of its cursor and side list. Its finish returns the entries it
+//! still holds, but no committed trace finishes an abandoned pass: at the one abandoned state, state 10 of
+//! `overflow`, the model's cursor value, side-list length and two side entries are not compared. The slots,
+//! free units, ledger counts, insert clock, abandonment, emitted entries and checkpoint are compared there,
+//! and `t0` is compared with the start's reading. The storage holds no checkpoint:
 //! the model's stands against the entries the scans emitted joined by the replay with the side list `complete`
 //! took, both compared in the same state, and the host's own join of a cut lies outside the replay. At the
 //! three `crash` and three `load` steps no storage stands: the checkpoint is the decoded entries, and at
@@ -767,8 +770,10 @@ fn a_driver_that_drops_a_scan_or_a_release_fails_at_that_state() {
 }
 
 /// Each of thirty-two recorded values, changed alone, fails its trace at the state it changes, on the component
-/// the value belongs to: among them an entry's insertion step in each set that holds one, a slot that two of
-/// the live, bound and retiring sets name, and a slot, a free unit and a key outside the model's.
+/// the value belongs to: among them an entry moved from the bound set to the live set and from the live set to
+/// the bound set, a side entry at `complete` replaced by the state's live entry, an entry's insertion step in
+/// each set that holds one, a slot that two of the live, bound and retiring sets name, and a slot, a free unit
+/// and a key outside the model's.
 #[test]
 fn an_altered_capture_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
@@ -884,8 +889,9 @@ fn an_altered_capture_trace_fails_at_the_state_it_changes() {
     }
 }
 
-/// A trace of another model text, a trace whose state count differs from its steps and a trace off its
-/// declared recipe are refused before or at the step; a recipe entry that names a slot or a unit outside the
+/// A trace of another model text, a trace whose recorded step count is not its recipe's length or whose state
+/// count is not one more than that length, and a trace off its declared recipe are refused before or at the
+/// step; a recipe entry that names a slot or a unit outside the
 /// model's names no step. Two recipe entries of `reuse` that name their recorded action with another slot or unit
 /// of the model's reach the driver, which refuses each by the reading it fails: `release(1)` at entry 4 by the
 /// release's returned-slot check, and `bind(1,1)` at entry 5 by the unit map's guard at `bind`.

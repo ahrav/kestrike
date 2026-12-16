@@ -2228,9 +2228,13 @@ unit to the extent its reservation took, the free and owned counts of the raw
 ledger, the insert clock, `t0`, the cursor and the side list's length while a
 pass is in flight and not abandoned, the entries emitted so far, at `complete`
 the side list's entries, the abandonment and the checkpoint. An abandoned pass
-has no reader of its cursor or of its side list: at the one abandoned state,
-state 10 of `overflow`, the abandonment is compared and the model's cursor and
-its two side entries stand against nothing. The storage holds no checkpoint:
+refuses the replay's reads of its cursor and side list. Its finish returns the
+entries it still holds, but no committed trace finishes an abandoned pass: at
+the one abandoned state, state 10 of `overflow`, the model's cursor value,
+side-list length and two side entries are not compared. The slots, free units,
+ledger counts, insert clock, abandonment, emitted entries and checkpoint are
+compared there, and `t0` is compared with the start's reading. The storage
+holds no checkpoint:
 the model's stands against the
 entries the scans emitted joined by the replay with the side list `complete`
 took, and the host's own join of a cut lies outside the replay. At the three
@@ -2247,9 +2251,10 @@ those entries also names, a free unit that is none of the four, a key that
 does not fit the storage key's byte, and a recipe entry that names a slot or
 a unit outside them. A reservation or a completion the storage refuses at a
 `bind` is that state's mismatch. The
-pass itself gives `t0` while it is in flight; where no pass is in flight the
-replay's reading of the insert clock at the `start` stands for it, since an
-abandoned or finished pass has no reader of it. The model's `phase` is read
+pass itself gives `t0` while it is in flight and not abandoned; at every other
+state while the storage stands the replay uses its reading of the insert clock
+at the `start`, or zero before the first `start`, since `batch(1)` gives no
+`t0` when the pass is abandoned or no pass is in flight. The model's `phase` is read
 through the cursor alone, which no pass gives outside `capture`, its `alarm`
 at `load` alone, and its `snapshot`, `loaded`, `loadTurn` and `turn` nowhere.
 Two mappings stand between the model's sets and a slot's words: a completed
@@ -2279,7 +2284,9 @@ outside the model and the replay.
 
 A driver that drops a `scan` or a `release` fails at that state, each of
 thirty-two recorded values changed alone fails its trace at the state it
-changes (among them an insertion step changed in a retiring, an emitted, a
+changes (among them an entry moved from the bound set to the live set and from
+the live set to the bound set, a side entry at `complete` replaced by the
+state's live entry, an insertion step changed in a retiring, an emitted, a
 saved, a checkpoint and an admitted entry, a slot that the live and the
 retiring set both name, and a slot, a free unit and a key outside the
 model's),
@@ -2289,8 +2296,9 @@ at entry 4 by the release's returned-slot check and `bind(1,1)` at entry 5 by
 the unit map's guard at `bind`), a recipe entry that names a slot or a unit
 outside the model's is refused as `recipe`, a trace of another model text is
 refused as
-`fixture model digest`, and a trace whose state count differs from its steps
-as `fixture steps`. Which of the two readings of `t0` the comparison takes
+`fixture model digest`, and a trace whose recorded step count is not its
+recipe's length, or whose state count is not one more than that length, as
+`fixture steps`. Which of the two readings of `t0` the comparison takes
 while a pass is in flight has no committed control: the two are equal on
 every committed trace, and one mutant run, committed nowhere, failed by
 `reuse: state 3: t0`. Two more readings rest on a mutant run each, committed
