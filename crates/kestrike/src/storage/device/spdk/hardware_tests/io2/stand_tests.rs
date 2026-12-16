@@ -103,6 +103,22 @@ fn a_directory_that_takes_the_path_behind_the_stand_s_admission_keeps_its_entrie
     }
 }
 
+/// The owner lock of the state directory `state`, asked again for up to ten seconds while it reads as held by another. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
+fn acquired(state: &Path) -> std::io::Result<OwnerLock> {
+    let asked = std::time::Instant::now();
+    loop {
+        match OwnerLock::acquire(state) {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock
+                    && asked.elapsed() < std::time::Duration::from_secs(10) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            taken => return taken,
+        }
+    }
+}
+
 /// The steps of a kind whose `bound` takes the owner lock of the state directory it is handed by its name, as the cell's bind does, with an environment that no finish ends; a tenure asks its steps for nothing else.
 struct Locking;
 
@@ -140,7 +156,7 @@ impl Steps for Locking {
         _: &str,
         _: Option<Cpus>,
     ) -> Result<(OwnerLock, crate::native::Environment), Untenured> {
-        let lock = OwnerLock::acquire(state);
+        let lock = acquired(state);
         let lock = lock.map_err(|error| Untenured::refused(format!("lock {:?}", error.kind())))?;
         let env = Environment::detached();
         env.registered();
