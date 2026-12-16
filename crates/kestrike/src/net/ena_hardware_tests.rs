@@ -365,6 +365,10 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), C::Error> {
         self.0.detach(undone)
     }
+
+    fn completed(&mut self, stage: crate::native::Stage) {
+        self.0.completed(stage);
+    }
 }
 
 /// One host's dataplane through the one bring-up, with `caller` as the

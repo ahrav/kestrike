@@ -3,24 +3,29 @@
 //! `--state <dir>` addresses the client:
 //!
 //! ```text
-//! kestrike-client serve --state <dir> --mappings <state dir>/mappings \
+//! kestrike-client serve --state <dir> --mappings <bind dir>/mappings \
 //!     --peer <owner IPv4>:<port> <size words>
 //! kestrike-client stop --state <dir> -- systemctl stop <unit>
 //! kestrike-client check --state <dir>
-//! kestrike-client start-fail --state <dir> --mappings <state dir>/mappings \
+//! kestrike-client start-fail --state <dir> --mappings <bind dir>/mappings \
 //!     --peer <IPv4 with no recorded next hop>:<port> <size words>
 //! ```
 //!
-//! `<dir>` is an existing directory and, like the mappings file, an
-//! absolute path: a unit runs in another working directory than the steps
-//! beside it. The mappings file is the `mappings` entry of the state
-//! directory `kestrike-bind` wrote for the client's ENI, whose lock the
-//! start holds. One `<dir>` serves the starts of one mappings directory:
-//! that lock is what keeps a second start from the records of a unit that
-//! is up.
+//! `<dir>`, the state directory, is an existing directory of this client's
+//! own and, like the mappings file, an absolute path: a unit runs in
+//! another working directory than the steps beside it. A start removes and
+//! replaces the entries `ready` and `end` there and their staging names
+//! `ready.tmp` and `end.tmp`, and keeps the lock file `bind.lock`; keep no
+//! other file under those names. `<bind dir>` is the directory
+//! `kestrike-bind` wrote for the client's ENI, and the mappings file is its
+//! `mappings` entry. Only root and the process's user may own or be able to
+//! write `<dir>`, `<bind dir>` and every directory above them: each step
+//! refuses a directory another user could change. A start holds the lock of
+//! `<bind dir>` and the lock of `<dir>`, so a second start that names
+//! either leaves the records of a unit that is up as they are.
 //!
 //! The size words, each required, give every field of the dataplane's
-//! configuration:
+//! configuration and the limit of its heap state:
 //!
 //! ```text
 //! --pool <kind>:<count>x<bytes>   once for each pool of the arena: packet-receive,
@@ -30,9 +35,13 @@
 //! --node <n>                      the NUMA node the arena binds to
 //! --reserve <buffers>             receive buffers kept from data use
 //! --descriptors <count>           descriptors of the payload pool
-//! --batch <datagrams>             datagrams one transport call carries at most
+//! --batch <datagrams>             datagrams one transport call carries at most,
+//!                                 up to 65535
 //! --port <UDP port>               this host's base UDP port
 //! --hugepage-dir <dir>            the hugepage mount of the environment
+//! --engine-bytes <bytes>          the heap bytes the start's stages may charge
+//!                                 for the state the transport retains; a stage
+//!                                 whose charge passes it refuses the start
 //! --recovery-ms <n>               the deadline of an in-place recovery of the port
 //! --teardown-ms <n>               the deadline of the release's watched steps
 //! --no-iommu allowed|refused      whether this host may run without an IOMMU
@@ -40,7 +49,7 @@
 //!
 //! The receive ring's bound is the count of the `packet-receive` pool.
 //!
-//! `serve` takes the lock, removes the state directory's `ready` and `end`
+//! `serve` takes the locks, removes the state directory's `end` and `ready`
 //! records, reads
 //! the free hugepages of each page size, brings the dataplane up, reads
 //! them again, publishes the `ready` record with each stage's time, prints
@@ -49,27 +58,40 @@
 //! SIGTERM, releases the dataplane in order, reads the free hugepages a
 //! third time, publishes the `end` record and prints its `END` line. It
 //! exits 0 only where it reported ready, the release ran to its end, the
-//! third count equals the first and the second is lower.
+//! third count equals the first and the second is lower. A notify socket
+//! that is no absolute path and no `@` name, or that takes no datagram
+//! within two seconds, leaves ready unreported: the start releases and
+//! exits 1.
 //!
 //! `stop` runs the words behind `--` as the service manager's stop of the
-//! unit, and only where a served start is up: its `ready` record stands and
-//! no `end` record does. It exits 0 only where the words ended at 0 and the
-//! `end` record they left reads a `serve` that ended as above.
+//! unit, whatever the records read, so a unit that is still coming up gets
+//! its stop. It exits 0 only where the words ended at 0, no `end` record
+//! stood ahead of them, and the `end` record they left reads a `serve`
+//! that ended as above, of the same `run` as the `ready` record that stood
+//! ahead of the words where one stood.
 //!
 //! `start-fail` is a start whose peer has no recorded next hop. It exits 0
 //! only where the start failed at the stations stage, behind the started
 //! port, the release ran to its end, the count read where the release began
 //! is lower than the first and the third equals the first.
 //!
-//! `check` reads the host's free hugepages and the `end` record and prints
-//! one line, `RESULT {"ok": <bool>, "open": null, "reason_code": <text or
+//! `check` reads the `end` record and then the host's free hugepages, and
+//! prints one line, `RESULT {"ok": <bool>, "open": null, "reason_code": <text or
 //! null>, "format_version": null, "first_hit_ms": null, "refill_s": null}`.
-//! `ok` is true only where it read both, the host's count equals the
-//! recorded first count, the record reads a release that ran to its end,
-//! and the start it records met its own rule with the host's count in the
-//! third's place. `reason_code` names the first that fails: `check:count`,
-//! `check:record`, `check:first`, `check:unequal`, `check:release`,
-//! `check:start`. It exits 0 once the line is printed.
+//! `ok` is true only where the state directory was admitted, it read both,
+//! the host's count equals the recorded first count, the record reads a
+//! release that ran to its end, and the start it records met its own rule
+//! with the host's count in the third's place. The host's count stands in
+//! the third's place because the environment gives its own hugepages back
+//! when the process exits, behind the third count the start read: `check`
+//! can read `ok` true for a start whose own status, record and `stop` read
+//! a third count that fell short. `reason_code` names the first that fails:
+//! `check:state` (the state directory is refused), `check:count` (the
+//! host's count is unreadable), `check:record` (no whole `end` record),
+//! `check:first` (the record holds no first count), `check:unequal` (the
+//! host's count differs from the first), `check:release` (the release
+//! held), `check:start` (the start did not meet its own rule). It exits 0
+//! once the line is printed.
 //!
 //! Every step exits 2 for words it refuses, with the usage line, before any
 //! effect. A start, a stop and a check exit 1 where the step could not run
@@ -82,12 +104,21 @@
 //! `READY` or `END` on a line. A count reads `<size>kB:<pages>` for each
 //! page size, joined by commas, `unread` where the host showed none, and,
 //! for a second count, `unasked` where the start was refused ahead of its
-//! first device. The `ready` record holds `format`, `word`, `first`,
-//! `second`, `start_us` and `us.<Stage>` for each stage, in microseconds.
-//! The `end` record holds `format`, `word`, `ready` (whether ready was
-//! reported), `failed` (the stage that refused, `none`, or `unstarted`),
-//! `held` (the release stage that held, or `none`), `first`, `second`,
-//! `third`, `ok` and the stages' times again.
+//! first device. The `ready` record holds `format`, `word`, `run` (the
+//! start's identity, which no other start has), `first`, `second`,
+//! `start_us` and `us.<Stage>` for each stage, in microseconds. `start_us`
+//! spans the bring-up alone, from behind the first count to the last
+//! stage's end, and each `us.<Stage>` the time since the stage before it:
+//! neither covers the locks and the removal ahead of the first count, nor
+//! the `ready` record's publication and the notify behind the last stage,
+//! so neither is the time from the process's start to `READY=1`.
+//! The `end` record holds `format`, `word`, `run`, `ready` (whether ready
+//! was reported), `failed` (the stage that refused, `none`, or
+//! `unstarted`), `held` (the release stage that held, or `none`), `first`,
+//! `second`, `third`, `ok` and the stages' times again. A step that reads
+//! a record takes only one the program can have written: each key once,
+//! each count spelled as above, and an `ok` that agrees with the record's
+//! other pairs.
 //!
 //! Asked to contain, by the port behind a stop the device does not prove or
 //! by a watchdog whose deadline passed, the program parks with its memory
@@ -96,8 +127,15 @@
 //! unit, parks until it is killed.
 //!
 //! The process runs as root on a host with the hugepages its words size
-//! reserved, and `serve` as a unit with unlimited locked memory and a stop
-//! timeout above `--teardown-ms`.
+//! reserved, and `serve` as a unit with unlimited locked memory. The unit's
+//! stop timeout covers the whole stop: the port's stop and the pools'
+//! release, which run under no deadline of the program, the
+//! `--teardown-ms` deadline, which is armed only behind those, the arena's
+//! release and the `end` record, with a margin. The counts are the host's free hugepages,
+//! not pages this process owns: they show this start's release only while
+//! no other user of hugepages takes, returns or reserves a page between the
+//! first read and the `check`, and on a host whose pools allow no surplus
+//! page (`nr_overcommit_hugepages` of 0).
 
 use std::process::ExitCode;
 
