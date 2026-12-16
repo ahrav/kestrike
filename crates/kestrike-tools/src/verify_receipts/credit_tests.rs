@@ -10,6 +10,7 @@ use std::path::Path;
 use super::credit::{CheckerAnswers, Lane, Workspace, blocked_lines, credit, credited_modules};
 use super::fault::Fault;
 use crate::json::{self, Integer, Object, Text, Value};
+use crate::measurement_frame::test_support::Opens;
 use crate::paths::tests::Scratch;
 use crate::python;
 
@@ -271,6 +272,28 @@ fn campaigns(world: &World, edits: Edits<'_>) -> Refusals {
 }
 
 #[test]
+fn a_committed_input_behind_a_linked_directory_is_refused() {
+    let world = World::new("credit-linked-parent");
+    let outside = Scratch::new("credit-linked-outside");
+    assert_eq!(campaigns(&world, &[]), []);
+    let held = world.top.0.join("verification");
+    fs::rename(&held, outside.0.join("verification")).unwrap();
+    symlink(outside.0.join("verification"), &held).unwrap();
+    // The catalog's bytes stand at the committed name by path, through the link.
+    assert_eq!(
+        fs::read(world.top.0.join(COMMITTED)).unwrap(),
+        CATALOG.as_bytes()
+    );
+    assert_eq!(
+        campaigns(&world, &[]),
+        one(
+            "unbound-input",
+            &format!("{COMMITTED} changed since the receipt or is missing")
+        )
+    );
+}
+
+#[test]
 fn a_receipt_off_its_revision_lane_inputs_completion_or_selection_is_refused() {
     let world = World::new("credit-bound");
     assert_eq!(campaigns(&world, &[]), []);
@@ -429,10 +452,92 @@ fn a_receipt_off_its_revision_lane_inputs_completion_or_selection_is_refused() {
                 &format!("the receipt binds no digest for {name}"),
             )
         })
+        .chain(one("missing-provenance", UNBOUND_PINS))
         .collect();
     assert_eq!(campaigns(&world, &[("inputs", "0")]), unbound);
     // The module of a receipt binds a keyed lane alone.
     assert_eq!(campaigns(&world, &[("module", r#""other""#)]), []);
+}
+
+const UNBOUND_PINS: &str = "the receipt binds no digest of the lane's pins.txt";
+
+fn changed(name: &str) -> Refusals {
+    one(
+        "unbound-input",
+        &format!("{name} changed since the receipt or is missing"),
+    )
+}
+
+#[test]
+fn the_guest_console_is_judged_from_the_one_read_that_checks_its_digest() {
+    let world = World::new("credit-console");
+    let evidence = world.evidence();
+    let console = "cargo\nguest-binder: ready kernel=k\n";
+    fs::write(evidence.join("run.txt"), console).unwrap();
+    let digest = format!(r#""{}""#, python::hexdigest(console.as_bytes()));
+    let qemu = |edits: Edits<'_>| {
+        let receipt = planted(honest("qemu", "null", r#""qemu""#), edits);
+        let judged = judge(&world, ("qemu", None), &receipt, None, &Cell::new(0));
+        judged.expect("credit judges the receipt").1
+    };
+    let consoles = |refusals: &Refusals| -> Vec<String> {
+        let said = |(_, _, reason): &(String, String, String)| {
+            reason.strip_prefix("guest console: ").map(str::to_owned)
+        };
+        refusals.iter().filter_map(said).collect()
+    };
+    let handshake = |ready: &str| {
+        format!("the console's handshake {ready} differs from the guest record's ready facts")
+    };
+    let mut opens = Opens::own(&evidence);
+    let refusals = qemu(&[("inputs:run.txt", &digest)]);
+    let opens = opens.counted();
+    assert_eq!(opens.get("run.txt"), Some(&1), "{opens:?}");
+    assert!(consoles(&refusals).contains(&handshake("'kernel=k'")));
+    let codes: Vec<&str> = refusals.iter().map(|(code, _, _)| code.as_str()).collect();
+    assert_eq!(codes, ["unqualified"; 6], "{refusals:?}");
+
+    let refusals = qemu(&[("inputs:run.txt", r#""00""#)]);
+    assert_eq!(refusals[0], changed("run.txt")[0]);
+    assert_eq!(
+        consoles(&refusals),
+        ["run.txt is missing or differs from the digest the receipt binds"]
+    );
+    assert!(consoles(&qemu(&[])).contains(&handshake("None")));
+}
+
+#[test]
+fn the_provenance_is_judged_from_the_one_read_of_the_pins_that_checks_their_digest() {
+    let world = World::new("credit-pins");
+    let evidence = world.evidence();
+    let mut opens = Opens::own(&evidence);
+    assert_eq!(campaigns(&world, &[]), []);
+    let opens = opens.counted();
+    assert_eq!(opens.get("pins.txt"), Some(&1), "{opens:?}");
+
+    let pins = evidence.join("pins.txt");
+    let other = ("tool.provenance", r#"["- other"]"#);
+    for stale in [Some("- other\n"), None] {
+        fs::remove_file(&pins).unwrap();
+        if let Some(stale) = stale {
+            fs::write(&pins, stale).unwrap();
+        }
+        assert_eq!(campaigns(&world, &[]), changed("pins.txt"), "{stale:?}");
+        assert_eq!(
+            campaigns(&world, &[other]),
+            changed("pins.txt"),
+            "{stale:?}"
+        );
+    }
+    let unnamed = one("unbound-input", "the receipt binds no digest for pins.txt");
+    assert_eq!(campaigns(&world, &[("inputs:pins.txt", "")]), unnamed);
+    fs::write(&pins, PINS).unwrap();
+    let stands: Refusals = unnamed
+        .into_iter()
+        .chain(one("missing-provenance", UNBOUND_PINS))
+        .collect();
+    assert_eq!(campaigns(&world, &[("inputs:pins.txt", "")]), stands);
+    assert_eq!(campaigns(&world, &[]), []);
 }
 
 #[test]
@@ -587,10 +692,11 @@ fn a_quint_lane_leaves_out_the_records_an_external_gate_withholds() {
         ("inputs:quint-shards.json", &bound),
         ("inputs:pins.txt", ""),
     ];
-    assert_eq!(
-        quint(join).1,
-        one("unbound-input", "the receipt binds no digest for pins.txt")
-    );
+    let unnamed: Refusals = one("unbound-input", "the receipt binds no digest for pins.txt")
+        .into_iter()
+        .chain(one("missing-provenance", UNBOUND_PINS))
+        .collect();
+    assert_eq!(quint(join).1, unnamed);
     assert_eq!(quint(&[("inputs:quint-shards.json", &bound)]).1, []);
 
     let Value::Object(withheld) = parsed(r#"{"b": {"y": "g2", "x": "g1"}, "a": {"z": "g3"}}"#)

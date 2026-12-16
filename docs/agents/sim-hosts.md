@@ -1449,44 +1449,19 @@ Prepare the host once, as root unless a step says otherwise:
    install -d -o fuzz -g fuzz -m 0700 /data/fuzz /data/fuzz-src
    ```
 
-2. Build and install the pinned native SPDK under `/usr/local` with the
-   controlled build, `crates/spdk-sys/native/install.sh build`; the
-   worker links it. The build runs as `fuzz` from the checkout of step 3
-   and starts the tool `native-install` through `scripts/tool.sh` with
-   the pinned stable toolchain, so install the toolchains and check out
-   the revision, the first two acts of step 3, ahead of it. `build`
-   takes only a prefix that is absent or an empty directory its user can
-   search and write, as
-   [The tool native-install](tools.md#the-tool-native-install) states,
-   and `/usr/local` holds the machine image's entries. As root, set
-   those entries aside and leave `/usr/local` an empty directory that
-   `fuzz` owns; once the build has ended, give the tree back to root and
-   put back each entry the install did not make.
-
-   ```sh
-   # as fuzz, in /data/fuzz-src
-   bash crates/spdk-sys/native/install.sh build /usr/local
-   ```
-
-   The build clones SPDK at the pinned commits, applies the patches
-   under `crates/spdk-sys/native/patches/` and keeps its inputs and its
-   receipt under the install, as `share/spdk-sys/build-inputs.txt` and
-   `share/spdk-sys/build.txt`. It ends by writing the lineage into the
-   checkout's record
-   `crates/spdk-sys/src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2`.
-   Where that record already names the pinned commits and the digest of
-   the checkout's patch set, the build leaves the record as it
-   stands, and the checkout stays clean. The archive build accepts only
-   an install whose header digest equals the one in that record, which
-   was taken from an install configured with `--prefix=/usr/local`. The
-   installed `rte_build_config.h` holds the prefix, so an install under
-   another prefix has another digest, and step 3's archive build then
-   fails and names that digest and the record. An install built by hand
-   from the SPDK tree, with the commands under "Prerequisite install" in
-   `crates/spdk-sys/src/lib.rs`, holds no `share/spdk-sys/build.txt`:
-   step 3's archive build and `scripts/rust-lane.sh preflight` accept
-   it, and `native/install.sh record` refuses it, so no record's
-   lineage is written from it. Step 3 sets no
+2. Build and install the pinned native SPDK under `/usr/local`; the
+   worker links it. The archive build accepts only an install whose
+   header digest equals the one in
+   `crates/spdk-sys/src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2`,
+   which was taken from an install configured with
+   `--prefix=/usr/local`. The installed `rte_build_config.h` holds the
+   prefix, so an install under another prefix has another digest, and
+   step 3's archive build then fails and names that digest and the
+   record. `native/install.sh build` takes only a prefix that is absent
+   or empty, which `/usr/local` is not, so build from the SPDK tree with
+   the `configure`, `make` and `make install` commands under
+   "Prerequisite install" in `crates/spdk-sys/src/lib.rs`, at the SPDK
+   and DPDK commits that section names. Step 3 sets no
    `SPDK_PKG_CONFIG_PATH`, and with the variable unset the archive build
    reads `/usr/local/lib/pkgconfig`.
 3. As `fuzz`, install the pinned stable and nightly Rust toolchains,
@@ -1508,7 +1483,7 @@ Prepare the host once, as root unless a step says otherwise:
      .github/workflows/agent-checks.yml)
    NIGHTLY=$(sed -n 's/^ *NIGHTLY: "\(.*\)"$/\1/p' \
      .github/workflows/agent-checks.yml)
-   RUSTUP_TOOLCHAIN="${STABLE:?}" cargo build --release -p campaign-supervisor
+   RUSTUP_TOOLCHAIN="${STABLE:?}" cargo build --locked --release -p campaign-supervisor
    FLAGS="-Zsanitizer=address -Cpasses=sancov-module"
    FLAGS="$FLAGS -Cllvm-args=-sanitizer-coverage-level=4"
    FLAGS="$FLAGS -Cllvm-args=-sanitizer-coverage-inline-8bit-counters"

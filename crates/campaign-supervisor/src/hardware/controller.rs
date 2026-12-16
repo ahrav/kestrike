@@ -12,6 +12,35 @@ use crate::sys;
 
 const SCAN_REASON_BOUND: usize = 512;
 
+const POLL: Duration = Duration::from_millis(10);
+
+/// Each reap attempt gets at least five seconds: one after stdin closes
+/// and, if the first times out, one after the SIGKILL attempt.
+const UNRELEASED_FLOOR: Duration = Duration::from_secs(5);
+
+/// Reaps a gate whose go byte was withheld and whose standard input is
+/// closed. The gate has `bound` to end, then a SIGKILL attempt, whose
+/// result is not kept, and `bound` again. `None` is a gate still
+/// unreaped then, which the run records as held.
+pub(super) fn unreleased(
+    mut gate: std::process::Child,
+    bound: Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let reaped = match sys::reap_within(&mut gate, bound, POLL) {
+        Ok(None) => {
+            let _ = gate.kill();
+            sys::reap_within(&mut gate, bound, POLL)
+        }
+        reaped => reaped,
+    };
+    match &reaped {
+        Ok(Some(_)) => {}
+        Err(error) if sys::no_child(error) => {}
+        Ok(None) | Err(_) => sys::retain(gate),
+    }
+    reaped
+}
+
 fn finish_reason(
     record: &Hardware,
     marker: &str,
@@ -231,39 +260,36 @@ pub(super) fn run(store: &Store, target: Target) -> Result<Hardware, Error> {
     }
     command.env("KESTRIKE_HARDWARE_PLATFORM", record.platform.as_str());
     let working_directory = crate::store::absolute_host(std::path::Path::new("."))?;
-    let mut child = sys::spawn_hardware(command, &working_directory)?;
+    let mut child =
+        sys::spawn_hardware(command, &working_directory).map_err(sys::Unstarted::retained)?;
     record.phase = HardwarePhase::Started;
     runs::write(store, &dir, "started", &record)?;
     let mut go = child.stdin.take().expect("gate stdin is piped");
     let interrupted = signals.take()?.is_some();
     let released = !interrupted && go.write_all(b"G").is_ok();
     drop(go);
-    if !released {
+    let status = if released {
+        let began = Instant::now();
+        let mut stopped_at = None;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                break Some(status);
+            }
+            let interrupted = signals.take()?.is_some();
+            if stopped_at.is_none() && (interrupted || began.elapsed() >= target.wall) {
+                stopped_at = Some(Instant::now());
+                record.stopped = sys::terminate_child(&mut child)?;
+            }
+            if stopped_at.is_some_and(|at: Instant| at.elapsed() >= target.grace) {
+                break child.try_wait()?;
+            }
+            std::thread::sleep(POLL);
+        }
+    } else {
         record.stopped = interrupted;
-        child.wait()?;
-    }
-    let began = Instant::now();
-    let mut stopped_at = (!released).then(Instant::now);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            record.exit = status.code().map(|code| code as u64);
-            record.signal = status.signal().map(|signal| signal as u64);
-            break;
-        }
-        let interrupted = signals.take()?.is_some();
-        if stopped_at.is_none() && (interrupted || began.elapsed() >= target.wall) {
-            stopped_at = Some(Instant::now());
-            record.stopped = sys::terminate_child(&mut child)?;
-        }
-        if stopped_at.is_some_and(|at| at.elapsed() >= target.grace) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    if record.exit.is_none()
-        && record.signal.is_none()
-        && let Some(status) = child.try_wait()?
-    {
+        unreleased(child, target.grace.max(UNRELEASED_FLOOR))?
+    };
+    if let Some(status) = status {
         record.exit = status.code().map(|code| code as u64);
         record.signal = status.signal().map(|signal| signal as u64);
     }
