@@ -1018,11 +1018,15 @@ fn an_interrupt_behind_the_last_verdict_publishes_no_result_file() {
             ..made_facts(&available, &env)
         };
         let encoded = at == Some("encoded");
+        let behind = at == Some("PASS last ");
         if encoded {
             let recorded = std::sync::Arc::clone(&interrupt);
             ENCODED.with(|slot| {
                 *slot.borrow_mut() = Some(Box::new(move || recorded.record(libc::SIGINT)));
             });
+        }
+        if behind {
+            ENCODED.with(|slot| *slot.borrow_mut() = Some(Box::new(|| ())));
         }
         let mut out = Interrupting {
             written: Vec::new(),
@@ -1032,7 +1036,10 @@ fn an_interrupt_behind_the_last_verdict_publishes_no_result_file() {
         let mut err = Vec::new();
         let exit = command(&scratch.0, &args, &facts, &mut out, &mut err);
         let pending = ENCODED.with(|slot| slot.borrow_mut().take()).is_some();
-        assert!(!pending, "{at:?}: the summary's encode reached the hook");
+        assert_eq!(
+            pending, behind,
+            "{at:?}: an interrupt behind the last verdict stops the run ahead of the encode"
+        );
         for case in ["first", "later", "last"] {
             assert!(
                 output.join(case).join("tlc.log").is_file(),
@@ -1594,6 +1601,41 @@ fn a_manifest_that_is_not_utf8_names_the_manifest() {
         )
     );
     assert_eq!(error.class(), "UnicodeDecodeError");
+}
+
+#[test]
+fn a_failed_draw_of_a_temporary_name_ends_the_search_and_a_refused_parent_passes_to_the_next() {
+    let parents = || ["/first", "/second"].map(PathBuf::from);
+    let mut asked = Vec::new();
+    let made = temporary(parents(), |parent| {
+        asked.push(parent.to_owned());
+        match asked.len() {
+            1 => Err(temp_dir::TempDirError::Exhausted),
+            _ => Ok(parent.join("made")),
+        }
+    });
+    assert_eq!(made.unwrap(), Path::new("/second/made"));
+    assert_eq!(asked, parents());
+    asked.clear();
+    let drawn = temporary(parents(), |parent| {
+        asked.push(parent.to_owned());
+        let refused = io::Error::from_raw_os_error(libc::EIO);
+        Err(temp_dir::TempDirError::Random(refused))
+    })
+    .unwrap_err();
+    assert_eq!(asked, [Path::new("/first")]);
+    assert_eq!(
+        (drawn.class(), drawn.to_string().as_str()),
+        (
+            "OSError",
+            "the draw of a temporary name: Input/output error (os error 5)"
+        )
+    );
+    let none = temporary(parents(), |_| Err(temp_dir::TempDirError::Exhausted)).unwrap_err();
+    assert_eq!(
+        (none.class(), none.to_string().as_str()),
+        ("OSError", "temporary output: no usable temporary directory")
+    );
 }
 
 thread_local! {

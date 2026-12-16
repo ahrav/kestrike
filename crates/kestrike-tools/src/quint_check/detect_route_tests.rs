@@ -413,7 +413,12 @@ fn a_source_spelled_with_dot_components_past_the_path_limit_gives_the_same_texts
     let witnessed = case(WITNESS_REPLAY);
     let short = DISPATCH.inputs(&witnessed, &source()).unwrap();
     assert_eq!(DISPATCH.inputs(&witnessed, spelled).unwrap(), short);
-    for name in ["binder-replay", "connect-replay", "simulation"] {
+    for name in [
+        "binder-replay",
+        "connect-replay",
+        "simulation",
+        "join-capture-suffix-safety",
+    ] {
         let other = case(name);
         let plain = DISPATCH.inputs(&other, &source()).unwrap();
         assert_eq!(DISPATCH.inputs(&other, spelled).unwrap(), plain, "{name}");
