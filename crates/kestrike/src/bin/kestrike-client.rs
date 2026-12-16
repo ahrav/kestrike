@@ -58,10 +58,15 @@
 //! SIGTERM, releases the dataplane in order, reads the free hugepages a
 //! third time, publishes the `end` record and prints its `END` line. It
 //! exits 0 only where it reported ready, the release ran to its end, the
-//! third count equals the first and the second is lower. A notify socket
+//! third count is at or above the level and the second count is lower than the level. A notify socket
 //! that is no absolute path and no `@` name, or that takes no datagram
 //! within two seconds, leaves ready unreported: the start releases and
 //! exits 1.
+//!
+//! The level equals the first count minus the environment's share.
+//! A start reads the free hugepages once after its arena is mapped and once after the storage environment starts; the drop between those two reads is the environment's share.
+//! The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
+//! For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count; a count above its bound is a failed read and ends the start at 1.
 //!
 //! `stop` runs the words behind `--` as the service manager's stop of the
 //! unit, whatever the records read, so a unit that is still coming up gets
@@ -70,10 +75,8 @@
 //! that ended as above, of the same `run` as the `ready` record that stood
 //! ahead of the words where one stood.
 //!
-//! `start-fail` is a start whose peer has no recorded next hop. It exits 0
-//! only where the start failed at the stations stage, behind the started
-//! port, the release ran to its end, the count read where the release began
-//! is lower than the first and the third equals the first.
+//! `start-fail` is a start whose peer has no recorded next hop, and its second count is read where the release begins.
+//! `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the second count is below the level, and the third count is at or above the level.
 //!
 //! `check` reads the `end` record and then the host's free hugepages, and
 //! prints one line, `RESULT {"ok": <bool>, "open": null, "reason_code": <text or
@@ -115,10 +118,11 @@
 //! The `end` record holds `format`, `word`, `run`, `ready` (whether ready
 //! was reported), `failed` (the stage that refused, `none`, or
 //! `unstarted`), `held` (the release stage that held, or `none`), `first`,
-//! `second`, `third`, `ok` and the stages' times again. A step that reads
+//! `arena`, `environment`, `share`, `second`, `third`, `stayed`, `ok` and the stages' times again. A step that reads
 //! a record takes only one the program can have written: each key once,
 //! each count spelled as above, and an `ok` that agrees with the record's
 //! other pairs.
+//! The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
 //!
 //! Asked to contain, by the port behind a stop the device does not prove or
 //! by a watchdog whose deadline passed, the program parks with its memory

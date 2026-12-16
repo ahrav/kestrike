@@ -110,16 +110,44 @@ fn host_count() -> Option<String> {
     Some(pairs.collect::<Vec<_>>().join(","))
 }
 
+fn less(count: &str, taken: &str) -> String {
+    let pages = |count: &str| {
+        let pair = |pair: &str| {
+            let (size, pages) = pair.split_once("kB:")?;
+            Some((size.to_owned(), pages.parse::<u64>().ok()?))
+        };
+        let pairs = count.split(',').filter(|pair| !pair.is_empty());
+        pairs.map(pair).collect::<Option<Vec<_>>>()
+    };
+    let rest = || {
+        let (count, taken) = (pages(count)?, pages(taken)?);
+        if count.len() != taken.len() {
+            return None;
+        }
+        let rest = count
+            .iter()
+            .zip(&taken)
+            .map(|((size, pages), (other, taken))| {
+                let rest = pages.checked_sub(*taken).filter(|_| size == other)?;
+                Some(format!("{size}kB:{rest}"))
+            });
+        Some(rest.collect::<Option<Vec<_>>>()?.join(","))
+    };
+    rest().unwrap_or_else(|| "unread".to_owned())
+}
+
 /// Writes at `path` an end record of the start `run` of `word` with the
 /// three counts `counts`, in order, `held` as the release's outcome and
 /// `ok` as its verdict, which a reader takes only where the record's other
 /// pairs give the same.
+/// `share` records zero pages for each parsed entry in `first`, or `unread` if any nonempty entry fails to parse.
 fn end_record(path: &Path, (word, run): (&str, &str), counts: [&str; 3], held: &str, ok: bool) {
     let [first, second, third] = counts;
     let ready = word == "serve";
     let failed = if ready { "none" } else { "Stations" };
+    let (share, stayed) = (less(first, first), less(first, third));
     let text = format!(
-        "format=1\nword={word}\nrun={run}\nready={ready}\nfailed={failed}\nheld={held}\nfirst={first}\nsecond={second}\nthird={third}\nok={ok}\n"
+        "format=1\nword={word}\nrun={run}\nready={ready}\nfailed={failed}\nheld={held}\nfirst={first}\narena={first}\nenvironment={first}\nshare={share}\nsecond={second}\nthird={third}\nstayed={stayed}\nok={ok}\n"
     );
     fs::write(path, text).unwrap();
 }

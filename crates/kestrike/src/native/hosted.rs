@@ -26,10 +26,14 @@
 //!   check, and only on a host whose pools allow no surplus page
 //!   (`nr_overcommit_hugepages` of 0), since a surplus page leaves the free
 //!   count where it was.
-//! - STATUS: `serve` ends at 0 only where it reported ready, the release
-//!   ran to its end, the third count equals the first and the second is
-//!   lower. `start-fail` ends at 0 only where the start failed at the
-//!   stations stage with the same three facts of its release and counts.
+//!   The arena maps its hugepages first, so the arena count (free pages after `Stage::Arena`) minus the environment count (free pages after `Stage::Environment`) measures the environment's share.
+//!   The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
+//!   The level equals the first count minus the environment's share.
+//!   After process exit, `check` compares the host's count with the first count.
+//!   The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
+//! - STATUS: `serve` ends at 0 only where it reported ready, the release ran to its end, the third count is at or above the level and the second count is lower than the level.
+//!   For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count; a count above its bound is a failed read and ends the start at 1.
+//!   `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the second count is below the level, and the third count is at or above the level.
 //!   `stop` runs its words for every command line it takes and ends at 0
 //!   only where they ended at 0, no end record stood ahead of them, and
 //!   the end record behind them reads a `serve` that ended so, of the run
@@ -428,11 +432,24 @@ pub(crate) fn free_hugepages(root: &Path) -> Option<Free> {
     Some(free)
 }
 
+fn above(count: &Free, bound: &Free) -> bool {
+    let more = |(size, pages): (&u64, &u64)| bound.get(size).is_some_and(|bound| pages > bound);
+    count.iter().any(more)
+}
+
 /// Whether `second` is lower than `first`: the same page sizes, none with
 /// more free pages and one with fewer.
 fn lower(second: &Free, first: &Free) -> bool {
-    let no_higher = |(size, count): (&u64, &u64)| first.get(size).is_some_and(|was| count <= was);
-    second.len() == first.len() && second.iter().all(no_higher) && second != first
+    second.keys().eq(first.keys()) && !above(second, first) && second != first
+}
+
+fn less(count: &Free, taken: &Free) -> Option<Free> {
+    if !count.keys().eq(taken.keys()) {
+        return None;
+    }
+    let pages = count.iter().zip(taken.values());
+    let rest = pages.map(|((size, pages), taken)| Some((*size, pages.checked_sub(*taken)?)));
+    rest.collect()
 }
 
 /// A count as one record value: `<size>kB:<pages>` for each page size,
@@ -460,6 +477,13 @@ fn count_of(value: &str) -> Option<Option<Free>> {
     let pairs = value.split(',').filter(|pair| !pair.is_empty());
     let free: Free = pairs.map(size).collect::<Option<_>>()?;
     (counted(Some(&free)) == value).then_some(Some(free))
+}
+
+fn remainder(count: Option<&Free>, taken: Option<&Free>) -> String {
+    let remainder = count
+        .zip(taken)
+        .and_then(|(count, taken)| less(count, taken));
+    counted(remainder.as_ref())
 }
 
 /// One state record: `key=value` pairs whose values hold no space, so the
@@ -531,6 +555,10 @@ pub(crate) struct End {
     /// The release stage that held, `none` for a release that ran to its end.
     held: String,
     first: Option<Free>,
+    /// `None` marks a start that ended before the arena count was read; `Some(None)` marks an unreadable arena count.
+    arena: Option<Option<Free>>,
+    /// `None` marks a start that ended before the environment count was read; `Some(None)` marks an unreadable environment count.
+    environment: Option<Option<Free>>,
     /// `None` for a start that asked for no second count; `Some(None)` for
     /// one whose second count was unreadable.
     second: Option<Option<Free>>,
@@ -541,8 +569,11 @@ impl End {
     /// STATUS for the start's own word: the first fact of the rule that
     /// fails, and `None` for a start that met it. A served start reported
     /// ready with no stage refused, a failed start failed at its stations;
-    /// then the release ran to its end, the third count equals the first
-    /// and the second is lower.
+    /// `unmet` reports a held release before checking the counts.
+    /// The level equals the first count minus the environment's share.
+    /// The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
+    /// The third count must be at or above the level and the second count lower than the level.
+    /// After process exit, `check` compares the host's count with the first count.
     fn unmet(&self) -> Option<&'static str> {
         let came_up = self.failed == "none";
         let at_stations = self.failed == format!("{:?}", Stage::Stations);
@@ -557,24 +588,64 @@ impl End {
         if self.held != "none" {
             return Some("the release held");
         }
-        let (Some(first), Some(Some(second)), Some(third)) =
-            (&self.first, &self.second, &self.third)
+        let (
+            Some(first),
+            Some(Some(arena)),
+            Some(Some(environment)),
+            Some(Some(second)),
+            Some(third),
+        ) = (
+            &self.first,
+            &self.arena,
+            &self.environment,
+            &self.second,
+            &self.third,
+        )
         else {
             return Some("a count is unread");
         };
-        if third != first {
-            return Some("the third count differs from the first");
+        let sizes = |count: &Free| count.keys().eq(first.keys());
+        if ![arena, environment, second, third].into_iter().all(sizes) {
+            return Some("the counts name other page sizes");
         }
-        (!lower(second, first)).then_some("the second count is not lower than the first")
+        // The first count bounds both the arena count and the third count; the arena count bounds the environment count.
+        if above(arena, first) {
+            return Some("the count behind the arena's stage is above the first");
+        }
+        // When `share` is `Some`, its value is at most `arena`, and `arena` is at most `first`, so `less(first, &share)` returns `Some`.
+        let share = less(arena, environment);
+        let Some(level) = share.and_then(|share| less(first, &share)) else {
+            return Some("the count behind the environment's stage is above the count ahead of it");
+        };
+        if above(third, first) {
+            return Some("the third count is above the first");
+        }
+        if above(&level, third) {
+            return Some("the third count is lower than the first less the environment's share");
+        }
+        (!lower(second, &level))
+            .then_some("the second count is not lower than the first less the environment's share")
     }
 
     fn ok(&self) -> bool {
         self.unmet().is_none()
     }
 
+    fn share(&self) -> String {
+        let Some(environment) = &self.environment else {
+            return "unasked".to_owned();
+        };
+        let arena = self.arena.as_ref().and_then(Option::as_ref);
+        remainder(arena, environment.as_ref())
+    }
+
+    fn stayed(&self) -> String {
+        remainder(self.first.as_ref(), self.third.as_ref())
+    }
+
     fn record(&self, times: &[(Stage, Duration)]) -> Record {
-        let second = match &self.second {
-            Some(second) => counted(second.as_ref()),
+        let asked = |count: &Option<Option<Free>>| match count {
+            Some(count) => counted(count.as_ref()),
             None => "unasked".to_owned(),
         };
         Record::default()
@@ -585,8 +656,12 @@ impl End {
             .with("failed", &self.failed)
             .with("held", &self.held)
             .with("first", counted(self.first.as_ref()))
-            .with("second", second)
+            .with("arena", asked(&self.arena))
+            .with("environment", asked(&self.environment))
+            .with("share", self.share())
+            .with("second", asked(&self.second))
             .with("third", counted(self.third.as_ref()))
+            .with("stayed", self.stayed())
             .with("ok", self.ok())
             .timed(times)
     }
@@ -598,6 +673,10 @@ impl End {
     fn read(state: &HeldDirectory) -> Option<Self> {
         let pairs = Record::read(state, END)?;
         let text = |key: &str| pairs.get(key).map(String::as_str);
+        let asked = |key: &str| match text(key)? {
+            "unasked" => Some(None),
+            count => count_of(count).map(Some),
+        };
         let end = Self {
             kind: Kind::of(text("word")?)?,
             run: text("run")?.to_owned(),
@@ -605,14 +684,14 @@ impl End {
             failed: text("failed")?.to_owned(),
             held: text("held")?.to_owned(),
             first: count_of(text("first")?)?,
-            second: match text("second")? {
-                "unasked" => None,
-                second => Some(count_of(second)?),
-            },
+            arena: asked("arena")?,
+            environment: asked("environment")?,
+            second: asked("second")?,
             third: count_of(text("third")?)?,
         };
         let ok: bool = text("ok")?.parse().ok()?;
-        (ok == end.ok()).then_some(end)
+        let derived = text("share")? == end.share() && text("stayed")? == end.stayed();
+        (derived && ok == end.ok()).then_some(end)
     }
 }
 
@@ -623,6 +702,10 @@ struct Probe<'c> {
     clock: Instant,
     times: Vec<(Stage, Duration)>,
     counts: &'c mut dyn FnMut() -> Option<Free>,
+    /// `Some(None)` marks an unreadable arena count.
+    arena: Option<Option<Free>>,
+    /// `Some(None)` marks an unreadable environment count.
+    environment: Option<Option<Free>>,
     /// The second count once asked for; an unreadable count reads `Some(None)`.
     second: Option<Option<Free>>,
 }
@@ -658,10 +741,19 @@ impl<P: Platform> CallerStage<P> for Probe<'_> {
         Ok(())
     }
 
+    /// The arena maps its hugepages first, so the drop in free pages from `Stage::Arena` to `Stage::Environment` measures the environment's share.
     fn completed(&mut self, stage: Stage) {
         let now = Instant::now();
         self.times.push((stage, now - self.clock));
         self.clock = now;
+        let count = match stage {
+            Stage::Arena => &mut self.arena,
+            Stage::Environment => &mut self.environment,
+            _ => return,
+        };
+        *count = Some((self.counts)());
+        // The next stage's timing starts after the count read.
+        self.clock = Instant::now();
     }
 }
 
@@ -749,6 +841,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         clock: began,
         times: Vec::new(),
         counts,
+        arena: None,
+        environment: None,
         second: None,
     };
     let (config, mut budget) = (words.config(), EngineBudget::new(words.budget));
@@ -793,6 +887,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         failed: body.as_ref().err().map_or("none".to_owned(), unstarted),
         held: release.as_ref().err().map_or("none".to_owned(), held),
         first,
+        arena: probe.arena,
+        environment: probe.environment,
         second: probe.second,
         third,
     };
@@ -1031,6 +1127,8 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// so a start whose own third count fell short of them can read `ok` true
 /// here while its own status and record read otherwise. `reason_code`
 /// names the first of these that fails.
+/// The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
+/// After process exit, `check` compares the host's count with the first count.
 pub(crate) fn check(
     state: Option<&HeldDirectory>,
     counts: &mut dyn FnMut() -> Option<Free>,
