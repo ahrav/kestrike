@@ -25,6 +25,8 @@ const SPAN: &str = "the saturation phase spans less than the workload file's sat
 const COUNTS: &str = "the closing line holds other counts than the rows give";
 const SPARE: &str = "the workload file's restart_span_s is above its steady_s, so its tape would \
                      hold open rows that no steady phase reads";
+const LATE: &str = "is started at or behind the phase's begin_us plus the workload file's \
+                    saturation_s";
 
 /// The last load row of `lines`, at `last`, again, started behind the end of every other load
 /// row, so the phase holds no more requests in flight with it.
@@ -87,7 +89,8 @@ fn closed(mut lines: Vec<String>, changes: &[(&str, i64)]) -> Vec<String> {
 /// miss; a miss
 /// with no fill row behind it, ahead of another GET and as the phase's last row; the order of
 /// the saturation rows in the section's second pass; a row's bytes in each phase, in a steady
-/// miss and in a steady fill; the requests in flight in each closed loop; the saturation phase's span; a hit's
+/// miss and in a steady fill; the requests in flight in each closed loop; the saturation phase's span
+/// and a saturation row started at the phase's begin plus `saturation_s`; a hit's
 /// compared bytes in `steady` and in `saturation`; each count of the closing line, and a hit's
 /// compared bytes whose sum with the others passes a `u64`, under the closing count that a
 /// wrapped sum would give; and the
@@ -245,6 +248,10 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             whole(SPAN),
         ),
         (
+            instant(&base, saturation.end - 1, spanned - 12_500 + 1_000_000),
+            row(saturation.end - 1, LATE),
+        ),
+        (
             closed(raised(&base, hit, 7, 1), &[("compared_bytes", 1)]),
             row(hit, uncompared),
         ),
@@ -309,7 +316,8 @@ fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
 /// second above `steady_s` is refused the same way.
 ///
 /// Against the fixture's own workload file, whose tape's text holds more than 64 KiB, the
-/// fixture with one steady GET over, a saturation phase a microsecond short, one more hit in
+/// fixture with one steady GET over, a saturation phase a microsecond short, a saturation row
+/// started at the phase's begin plus `saturation_s`, one more hit in
 /// its closing line, a steady fill left out, a fill of another key, or a fifth request in
 /// flight in the load phase is refused for less than 4 KiB, and with a fifth request in
 /// flight in the saturation phase for less than 32 KiB, the two edges a row of the two sweeps.
@@ -348,6 +356,8 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         &[("hits", 1), ("compared_bytes", compared)],
     );
     let ended = saturation.end;
+    let closes: u64 = member(&base[saturation.start], 1).parse().expect("a start");
+    let closes = closes + 1_000_000;
     let brief = edited(&base, |lines| {
         lines[ended] = counted(&base[ended], "end_us", |end| end - 1)
     });
@@ -369,6 +379,12 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         (near.as_str(), base.clone(), SPARE.to_owned(), 1 << 12),
         (WORKLOAD, over, row(steady.end, OVER), 1 << 12),
         (WORKLOAD, brief, SPAN.to_owned(), 1 << 12),
+        (
+            WORKLOAD,
+            instant(&base, ended - 1, closes),
+            row(ended - 1, LATE),
+            1 << 12,
+        ),
         (
             WORKLOAD,
             closed(base.clone(), &[("hits", 1)]),
@@ -444,7 +460,8 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
 /// refused where the fixture's missed, with no fill behind it; a miss whose fill ended in an
 /// error; a saturation GET that missed, which gets no fill; and a load row intended ahead of
 /// its start, whose time from its intended send would hold a fifth request in flight and
-/// whose time from its start holds four.
+/// whose time from its start holds four; and a saturation GET started a microsecond ahead of
+/// the phase's begin plus `saturation_s` and ended behind it, in a phase that closes later.
 #[test]
 fn the_schedule_takes_each_file_the_form_allows() {
     let base = driver();
@@ -466,6 +483,24 @@ fn the_schedule_takes_each_file_the_form_allows() {
     let early = load.start + 7;
     assert_eq!(member(&base[early], 1), "70", "the row starts at 70");
     let early = edited(&base, |lines| lines[early] = with(&base[early], 0, 40));
+    let (last, closing) = (saturation.end - 1, saturation.end);
+    let closes: u64 = member(&base[saturation.start], 1).parse().expect("a start");
+    let closes = closes + 1_000_000;
+    let stamps = [
+        (0, closes - 1),
+        (1, closes - 1),
+        (8, closes - 1),
+        (2, closes + 5_000),
+    ];
+    let lasting = stamps
+        .into_iter()
+        .fold(base[last].clone(), |row, (place, stamp)| {
+            with(&row, place, stamp)
+        });
+    let lasting = edited(&base, |lines| {
+        lines[last] = lasting;
+        lines[closing] = counted(&base[closing], "end_us", |end| end + 10_000);
+    });
     let desk = Desk::new();
     for (lines, what) in [
         (driver_of(2), "the second seed's file"),
@@ -476,6 +511,10 @@ fn the_schedule_takes_each_file_the_form_allows() {
             "a saturation miss with no fill",
         ),
         (early, "a load row intended ahead of its start"),
+        (
+            lasting,
+            "a saturation GET started ahead of the deadline and ended behind it",
+        ),
     ] {
         let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{what}: {:?}", ended.err);

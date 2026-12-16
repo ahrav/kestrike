@@ -12,7 +12,7 @@
 //! `bytes` is the body size of its key's class, and every hit's `compared` the metadata and body
 //! size of that class. The stamps and the order of the rows of neither closed-loop phase force
 //! more than `concurrency` requests in flight, the saturation phase spans `saturation_s` seconds
-//! or more, and the closing line holds
+//! or more and starts each of its rows ahead of its `begin_us` plus `saturation_s`, and the closing line holds
 //! the counts the rows give: the hit rows, the sum of their `compared`, the acknowledged fill
 //! rows and, as `read_back`, the acknowledged fills of the steady phase.
 
@@ -49,10 +49,17 @@ const OVER: &str = "is a GET behind the last open row the tape gives the steady 
 const SPARE: &str = "the workload file's restart_span_s is above its steady_s, so its tape \
                      would hold open rows that no steady phase reads";
 
+/// The refusal of a saturation row started at or behind the phase's `begin_us` plus the
+/// workload file's `saturation_s`. The closed loop of the saturation phase starts its requests
+/// for `saturation_s` seconds and lets those in flight end behind them, so a row may end past
+/// that instant and none starts at it.
+const LATE: &str = "is started at or behind the phase's begin_us plus the workload file's \
+                    saturation_s";
+
 /// Every point that reads no tape row is held ahead of the tape's build, the points that ask
 /// the allocator for nothing first: the header's kind, digest and seed; the workload file's
 /// `restart_span_s` against its `steady_s`; the count of the load rows; the count of the steady
-/// GET rows; the saturation phase's span; the closing line's counts; each steady fill against
+/// GET rows; the saturation phase's span and the start of each of its rows; the closing line's counts; each steady fill against
 /// the miss directly ahead of it and each steady miss against the row directly behind it; and
 /// the requests in flight of the two closed loops. The workload file and the file's own rows fix
 /// each of them, so a file that differs in one is refused with no tape row made. The rows are
@@ -63,7 +70,8 @@ const SPARE: &str = "the workload file's restart_span_s is above its steady_s, s
 ///
 /// The first point in which `driven` differs from the schedule, in this order: the header; the
 /// workload file's `restart_span_s`; the count of the load rows; a steady phase short of its GET
-/// rows, then the first GET past them; the saturation phase's span; the closing line's counts;
+/// rows, then the first GET past them; the saturation phase's span, then its first row started
+/// at or behind its begin plus `saturation_s`; the closing line's counts;
 /// the steady rows in the file's order, a fill that answers no miss or a miss with no fill; the
 /// requests in flight of the load phase, then of the saturation phase; each phase's rows in
 /// the file's order, a row's place on the tape ahead of its sizes. A row's point holds the
@@ -103,10 +111,16 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
     }
 
     let spanned = u128::from(saturation.end_us - saturation.begin_us);
-    if spanned < u128::from(workload.saturation_s()) * 1_000_000 {
+    let asked = u128::from(workload.saturation_s()) * 1_000_000;
+    if spanned < asked {
         return Err(
             "the saturation phase spans less than the workload file's saturation_s".to_owned(),
         );
+    }
+    let closes = u128::from(saturation.begin_us) + asked;
+    let late = |row: &Entry| u128::from(row.start_us) >= closes;
+    if let Some(at) = saturation.entries.iter().position(late) {
+        return Err(refuse(saturation, at, LATE));
     }
 
     let rows = || driven.spans.iter().flat_map(|span| &span.entries);

@@ -32,7 +32,8 @@ of the four hit-latency rows. A row with no counting sample, with no rank on one
 interval or, for a driver's load phase, over a span of no time gives a note and no line.
 A driver's file is refused where its header, its rows or its counts differ from the tape of the
 workload file and the header's seed, where a closed loop holds more requests in flight than the
-workload file's concurrency, where the saturation phase spans less than its saturation_s, where
+workload file's concurrency, where the saturation phase spans less than its saturation_s or a
+row of it starts at or behind its begin plus saturation_s, where
 it holds no closing line, and where it ends in a failed line, which the refusal names. Beside a
 driver's file a workload file whose restart_span_s is above its steady_s is refused. The hit
 gate's file is refused where its header differs
