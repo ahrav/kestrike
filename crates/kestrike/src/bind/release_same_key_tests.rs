@@ -797,11 +797,13 @@ fn a_recorded_type_of_service_holds_its_key_beside_every_route_of_its_destinatio
 
 /// A route with a tunnel encapsulation holds every key of its destination
 /// and is no route of the ENI, whatever the words behind its `encap` word
-/// read as: the block prints ahead of the route's own attributes, and one
-/// of its words can be a device's name. Here the tunnel's lower device is
-/// named `metric`, so the block's last word and the route's own `dev` word
-/// read as a metric, and the route, which has none, would hold no recorded
-/// key by its metric. The recorded routes are appended behind it.
+/// read as: the block prints in the route's own line, ahead of the route's
+/// gateway and device, and some of its words read as the route's. Here a
+/// tunnel's lower device is named `metric`, a name the reader takes behind
+/// `link_dev`, so the route lists no metric of its own, and a tunnel's
+/// `tos` reads as the route's type of service. Each route holds the
+/// recorded key by its destination alone, whatever metric and device it
+/// lists, and the recorded routes are appended behind it.
 #[test]
 fn a_route_with_an_encapsulation_holds_every_key_of_its_destination_and_is_not_the_eni_s() {
     for (other, recorded) in [

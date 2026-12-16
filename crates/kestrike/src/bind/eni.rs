@@ -1889,9 +1889,10 @@ struct RouteWords<'r> {
     scope: Option<&'r str>,
     /// The listed table, where `None` is the main table.
     table: Option<&'r str>,
-    /// `ip` prints `encap` options before the route's own attributes, so a
-    /// read can mistake an encapsulation `tos` or a `seg6local` `table` for
-    /// a route attribute.
+    /// `ip` prints a route's `encap` block behind its destination, ahead of
+    /// the route's own type of service, gateway, device and what follows,
+    /// so a read can mistake an encapsulation `tos` or a `seg6local` `table`
+    /// for a route attribute.
     encap: bool,
     /// Whether an `encap` block names a program, behind `in`, `out` or
     /// `xmit`. `ip` prints a program's annotation as it stands, and one
@@ -2233,13 +2234,16 @@ impl<'r> RouteWords<'r> {
     /// where a miss would let a replace write over this route, because the
     /// record's words and this listing's come from two `ip` processes a
     /// bind apart. A route with an `encap` block, listed or recorded,
-    /// matches under any metric as well: a device's name inside the block
-    /// can read as the route's metric. A recorded type of service matches
+    /// matches under any metric as well: the reader takes the names it
+    /// knows a block to hold, of a device, a table or a program, and a
+    /// program's annotation, or a word of a block the reader does not know,
+    /// can still read as the route's metric. A recorded type of service matches
     /// every listed one and none: `ip` lists a value by the name the host's
     /// table gives it, reads a name ahead of a number, and lists no word
     /// for zero, so the table at the release decides what a recorded word
     /// writes. A recorded route with no type of service writes zero, and
-    /// matches only a listed route with none.
+    /// matches only a listed route with none, or one with an `encap` block,
+    /// whose listed type of service may be the block's.
     fn holds_key_of(&self, recorded: &Self) -> bool {
         let same_tos = recorded.tos.is_some() || self.tos.is_none();
         self.destination == recorded.destination
@@ -2754,8 +2758,9 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// - A name two link lines can spell. `ip` prints a device with a lower
 ///   device as its name, `@` and the lower device's name, and a device
 ///   whose own name holds `@` in the same form ([`link_name`]), and the
-///   tool's runner puts one character in the place of each run of bytes
-///   that is no UTF-8, so two names can read as one. The ENI's name is its
+///   tool's runner puts the replacement character in the place of each
+///   byte sequence that is no UTF-8, so two names that differ only in such
+///   bytes can read as one. The ENI's name is its
 ///   link line's whole word, and only where no other link line's word can
 ///   spell that name, as its whole word or as the part ahead of one of its
 ///   `@`; the routes under a name another line can spell, the ENI's own
@@ -2769,10 +2774,13 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   device's, the ENI's own among them, and a recorded route under one of
 ///   their keys is appended, which writes over nothing, or gets no
 ///   command.
-/// - A route with an `encap` block. A route's own block prints ahead of its
-///   attributes, and a next hop's inside that hop; either can hold a
-///   device's name, which the reader cannot
-///   tell from an attribute's word, so such a route holds every key of its
+/// - A route with an `encap` block. A route's own block prints behind its
+///   destination, ahead of its type of service, gateway, device and what
+///   follows, and a next hop's inside that hop. The reader takes the names
+///   it knows a block to hold, of a device, a table or a program. A
+///   block's `tos` and `table`, the `src` of a route's own block, a
+///   program's annotation and a word of a block the reader does not know
+///   still read as the route's own, so such a route holds every key of its
 ///   destination and is no route of the ENI, whatever device it names.
 /// - A recorded type of service. `ip` lists a value by the name the host's
 ///   table gives it and otherwise as `0x` and its hexadecimal digits, reads
@@ -2990,14 +2998,15 @@ impl<'o> HostRoutes<'o> {
             section = Section::Complete;
             let route = RouteWords::read(&listed, false)
                 .ok_or_else(|| unreadable("a line of the complete listing", line))?;
-            // A route of a device-less type is no device's, whatever device its line names, and the words
-            // behind an `encap` word name no device the reader can trust. A next hop that names no
+            // A route of a device-less type is no device's, whatever device its line names, and a route
+            // with an `encap` block lists the block's words beside its own, some of which read as the
+            // route's. A next hop that names no
             // device may leave through any. A name is the ENI's where it is its link line's whole word and
             // no other link line's word can spell it. `ip` prints a device with a lower device as its name,
             // `@` and the lower device's name, and a device whose own name holds `@` in the same form, so
             // the part of the ENI's word ahead of an `@` may be the name of another device, whose link line
             // a listing the kernel interrupted leaves out: a route under that part is no route of the ENI.
-            // The tool's runner reads two names with bytes that are no UTF-8 as one.
+            // The tool's runner reads two names that differ only in bytes that are no UTF-8 as one.
             let name = *name.get_or_insert_with(|| {
                 link.filter(|name| !links.iter().any(|other| spells(other, name)))
             });
