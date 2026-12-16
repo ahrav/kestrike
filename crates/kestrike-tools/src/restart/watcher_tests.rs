@@ -1298,6 +1298,13 @@ const WAITING: [[libc::c_long; 2]; 3] = [
     [libc::SYS_sendto, libc::SYS_sendmsg],
 ];
 
+fn sealed(descriptor: RawFd) {
+    let number = u32::try_from(descriptor).expect("a descriptor's number");
+    for written in WAITING.into_iter().chain([[libc::SYS_pwritev2; 2]]) {
+        filtered(written, Some(number), ENDED).expect("the role's filter is set");
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Taking {
     EachCall,
@@ -1878,6 +1885,7 @@ fn the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_el
         device
     });
     assert!(told(null.as_raw_fd(), UNHANDED), "the null device");
+    sealed(zero.as_raw_fd());
     assert!(
         !told(zero.as_raw_fd(), UNHANDED),
         "a memory device other than the null device"
@@ -1889,6 +1897,7 @@ fn the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_el
     );
     let number = u32::try_from(end.as_raw_fd()).expect("a descriptor's number");
     filtered([libc::SYS_ioctl; 2], Some(number), REFUSED).expect("the role's filter is set");
+    sealed(end.as_raw_fd());
     assert!(!told(end.as_raw_fd(), UNHANDED), "a terminal");
     assert_eq!(events(&controller), 0, "the terminal holds no line");
     let bench = Scratch::new("watcher-line");
@@ -1933,11 +1942,13 @@ fn the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_el
         "an event counter takes a plain write of eight bytes"
     );
     assert_eq!(rustix::io::read(&counter, &mut count[..]), Ok(count.len()));
+    sealed(counter.as_raw_fd());
     assert!(
         !told(counter.as_raw_fd(), &count),
         "an event counter, whose type selects no write"
     );
     assert_eq!(events(&counter), 0, "the event counter holds no count");
+    sealed(RawFd::MAX);
     assert!(!told(RawFd::MAX, UNHANDED), "a closed descriptor");
 }
 
