@@ -367,18 +367,24 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
 ///
 /// `body` hands the port back, running or stopped through [`Port::stop`],
 /// with the stop's proof still the port's: a body that took the proof holds
-/// the release at the port's stop. `served` then stops the port itself, so
-/// that its checks stand between the proven stop and the pools' release,
-/// where the release has no place for them: every buffer the device held
-/// came back through the pools' ops, and the packet kinds hold only what
-/// the application still leases. The role's stage therefore gives its stop
-/// proof with the port's DMA already off, and no case hands the release a
-/// transport or a running port.
+/// the release at the port's stop. `served` then stops a port that came
+/// back running and leaves a stopped port as it is, since a repeated stop
+/// writes the function's command register again and a failed write would
+/// lose the proven stop. Either way its checks stand between the proven
+/// stop and the pools' release, where the release has no place for them:
+/// every buffer the device held came back through the pools' ops, and the
+/// packet kinds hold only what the application still leases. The role's
+/// stage therefore gives its stop proof with the port's DMA already off,
+/// and no case hands the release a transport or a running port.
 ///
 /// The release then runs to its end: the role's stop proof, the port's
 /// proof, the receive, header and payload pools, the registration's undo,
 /// the port's close, the role's detach, the environment's finish, the
-/// view's drop and the arena's release, in that order.
+/// view's drop and the arena's release, in that order. One teardown
+/// watchdog of 60 seconds covers the undo, the port's close, the role's
+/// detach and the environment's finish together: a stage of those four
+/// does not run once it expired, the release then holds, and the case
+/// fails.
 ///
 /// # Panics
 ///
@@ -409,7 +415,7 @@ pub(super) fn served<C>(
             check_report(&dataplane.startup);
             let (pools, arena) = (dataplane.pools, dataplane.arena);
             let mut port = body(dataplane, &mut *stage.0);
-            port.stop().expect("the port's DMA stop is proven");
+            port.stop_once().expect("the port's DMA stop is proven");
             for pool in pools {
                 let report = pool.report();
                 assert_eq!((report.stray, report.refused), (0, 0), "{report:?}");
