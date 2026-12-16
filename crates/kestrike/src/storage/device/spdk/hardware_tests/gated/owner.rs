@@ -1448,6 +1448,13 @@ where
                 kept(&rig, volume, &what)
             }
             Held::Owner(owner) => kept(&rig, owner, "shutdown"),
+            // An end that parks with no disk hands over its transport alone. The gated transport is the
+            // in-memory link, which holds no device. Where the connect left a driver's start with its stop
+            // unproven, that verdict stands for this stop too, so no park and no parked status follow it.
+            Held::Transport(_) => match barred.borrow().as_ref().map(|barred| &barred.stopped) {
+                Some(Stopped::Unproven(what)) => Err(Cut::unproven(what.clone())),
+                _ => Ok(()),
+            },
         };
         match serving.and_then(|serving| serving.closed(closed)) {
             Some(cut) => Err(Cut::new(cut).behind(released)),
