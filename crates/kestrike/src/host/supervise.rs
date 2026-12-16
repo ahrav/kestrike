@@ -75,13 +75,14 @@
 //!   published. A status of the ended incarnation that the agent receives after the end starts its count again
 //!   at that receipt, which shortens the silence the agent reads from then on and leaves the bound's interval
 //!   as it was. The run-behind bound is stated for the ends whose silence the agent counts, those whose last
-//!   kept status reads `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`: an end whose last status
-//!   reads `Parked` or `Closing`, and a held end, are outside it. The sum holds for one restart: a successor
-//!   that the caller starts and that reaches its first status, behind an end the caller read as the child
-//!   ended, a hand-over it closed inside the backoff and a tick at the wake. The core starts at the first tick
-//!   at or past the backoff's end and behind the hand-over's close, while [`Incarnation::next`] assigns an
-//!   incarnation, so an end read late, a hand-over that outlasts the backoff and a late tick add their time,
-//!   which the caller bounds, and each start that reaches no status adds its own run and one more backoff.
+//!   kept status reads `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`: an end whose last kept
+//!   status reads `Parked` or `Closing`, and a held end, are outside it. The sum holds for one restart: a
+//!   successor that the caller starts and that reaches its first status, behind an end the caller read as the
+//!   child ended, a hand-over it closed inside the backoff and a tick at the wake. The core starts at the first
+//!   tick at or past the backoff's end and behind the hand-over's close, while [`Incarnation::next`] assigns
+//!   an incarnation, so an end read late, a hand-over that outlasts the backoff and a late tick add their
+//!   time, which the caller bounds, and each start that reaches no status adds its own run and one more
+//!   backoff.
 
 use super::agent::RESTART_GRACE_US;
 use super::link::{Incarnation, Status};
@@ -104,8 +105,8 @@ pub struct Terms {
     /// The longest time from the host agent's last receipt, at or before an incarnation's end, of a status of
     /// that incarnation that the agent kept, to that end, over the ends whose last kept status reads `Starting`,
     /// `Recovering`, `Standby`, `Serving` or `Withdrawn`. A status that was replaced untaken in the cell, or that
-    /// the agent dropped, is no such receipt, and an end whose last status reads `Parked` or `Closing`, and a
-    /// held end, are outside the bound (GRACE-SUM).
+    /// the agent dropped, is no such receipt, and an end whose last kept status reads `Parked` or `Closing`, and
+    /// a held end, are outside the bound (GRACE-SUM).
     pub run_behind_us: u64,
     /// The longest time from the reading of the tick that an [`Output::Start`] answers to the host agent's
     /// receipt of that incarnation's first status, the caller's launch of the child included.
@@ -355,8 +356,8 @@ pub enum Output {
     /// each with that time; a backoff whose end passes `u64::MAX` has none. The time counts from the reading
     /// the child's end carried, or from the tick that started the child where that reading is earlier. The
     /// tick is due at once where `at_us` is not ahead of the caller's clock: behind an end the caller gave at
-    /// least the backoff later than the reading it carries, and behind a hand-over that closed at or past the
-    /// backoff's end.
+    /// least the backoff later than the reading or the tick that time counts from, and behind a hand-over that
+    /// closed at or past the backoff's end.
     Wake { at_us: u64 },
     /// Forward the stop request to the running child.
     Forward,

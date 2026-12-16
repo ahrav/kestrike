@@ -33,9 +33,9 @@ pub(super) const LABELS: [Option<Ended>; ENDINGS.len() + 1] = {
 pub(super) const ONE_AT_A_TIME: &str = "one incarnation of a volume at a time";
 /// Rule 2: a start's incarnation is `Incarnation::next` of the last start's and the tick's time.
 pub(super) const INCREASE: &str = "incarnations increase";
-/// Rule 3: every start but the first answers a tick at least the first backoff past the last end, and each wake
-/// between an end of the running child and the start that follows it lies from the first backoff to the cap
-/// past that end. An end that reads earlier than the tick that started its child counts at that tick.
+/// Rule 3: every start but the first answers a tick at least the first backoff past the last end of the running
+/// child, and each wake between that end and the start that follows it lies from the first backoff to the cap
+/// past it. An end that reads earlier than the tick that started its child counts at that tick.
 pub(super) const BACKOFF: &str = "a backoff above zero precedes each start";
 /// Rule 4: no start while a publish try is unanswered, and a publish try answers only a refused try or the end of
 /// the running child that names an unpublished status of that incarnation, names that incarnation, and follows
@@ -48,7 +48,8 @@ pub(super) const TRIES: &str = "publish tries are bounded";
 pub(super) const EACH_TRY: &str = "a hand-over makes each of its tries";
 /// Rule 5: no start after a stop request.
 pub(super) const STOP: &str = "no start after a stop request";
-/// Rule 6: the end of the running child, and the close of its hand-over, is answered with a publish try or a wake.
+/// Rule 6: the end of the running child, and the close of its hand-over, is answered with a publish try or a wake,
+/// unless a stop was requested or the wake's time may pass `u64::MAX`.
 pub(super) const RESTART: &str = "every end of a child starts a backoff";
 /// Rule 6: no exit without a stop request.
 pub(super) const ONLY_STOP: &str = "only a stop request ends the core";
@@ -64,11 +65,12 @@ pub(super) struct Judge {
     running: bool,
     /// The time of the tick the last start answered.
     started_us: u64,
-    /// The time of the last end, and no earlier than its child's start, until the start that follows it.
+    /// The time of the last end of the running child, and no earlier than that child's start, until the start that
+    /// follows it.
     ended_us: Option<u64>,
     /// The incarnation of the status whose publish try is unanswered.
     pending: Option<Incarnation>,
-    /// The publish tries since the last end.
+    /// The publish tries since the last end of the running child.
     tried: u32,
     /// Whether a stop was requested.
     asked: bool,

@@ -7,7 +7,8 @@
 //! publish try only in answer to a refused try or to the running child's end that names an unpublished status
 //! of that incarnation, and none behind a stop request,
 //! each start numbered `Incarnation::next` of the last one and its tick, each start but the first at least the
-//! first backoff past the last end, or past the tick that started the ended child where the end reads earlier,
+//! first backoff past the last end of the running child, or past the tick that started that child where the
+//! end reads earlier,
 //! at most the policy's tries a hand-over and each of them before it is abandoned, and no start behind a stop
 //! request.
 //! The judge reads rule 6 in the same run, as far as six events show it: an end of the running child and the
