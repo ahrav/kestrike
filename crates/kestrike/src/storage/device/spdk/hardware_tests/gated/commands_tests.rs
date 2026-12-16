@@ -2151,6 +2151,7 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         "the sizing refuses the default key count ahead of every custody step: {:?}",
         unsized_log.borrow()
     );
+    unclaimed(&cycle.state, 3, "behind the sizing's refusal");
     cycle.vars.insert(keys, "8".to_owned());
     for (name, value) in [
         ("EVENT", "successor"),
@@ -2170,9 +2171,17 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         "the gated owner refuses a successor's exercise ahead of every custody step: {:?}",
         successor_log.borrow()
     );
-    for kind in ["open", "end", "took"] {
-        let name = super::super::cell::exercise::record_name(kind, 3);
-        assert!(!cycle.state.join(&name).exists(), "{name}");
+    unclaimed(&cycle.state, 3, "behind the successor's refusal");
+}
+
+fn unclaimed(state: &std::path::Path, ordinal: u64, row: &str) {
+    for kind in ["tenure", "open", "ready", "took", "end"] {
+        let name = super::super::cell::exercise::record_name(kind, ordinal);
+        let entry = std::fs::symlink_metadata(state.join(&name));
+        assert!(
+            matches!(&entry, Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+            "{row}: {name}: {entry:?}"
+        );
     }
 }
 
