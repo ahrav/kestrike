@@ -1894,6 +1894,15 @@ fn a_step_refused_for_its_tenure_stops_the_steps_and_the_passes() {
     assert_eq!((left.steps, left.starts), (0, 0));
 }
 
+#[test]
+fn a_step_refused_for_its_layout_stops_the_steps_and_the_passes() {
+    let left = planted_step_refusal(WriteRefused::Layout, Some(policy_every(1_000)));
+    assert_eq!(left.open, Open::Stopped);
+    assert_eq!(left.refusal, Some(WriteRefused::Layout));
+    assert_eq!(left.read, Some(left.before), "the read is kept");
+    assert_eq!((left.steps, left.starts), (0, 0));
+}
+
 /// A step refused before any request for its chain keeps the duties' read, so the next step goes out over it with no
 /// view between, and a later step clears the refusal.
 #[test]
