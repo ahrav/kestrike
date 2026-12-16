@@ -3805,9 +3805,22 @@ fn a_clock_that_fails_at_the_reading_the_duties_are_built_at_starts_no_lane_and_
     );
 
     let (refused, open, stopped, raised) = tenured(Some(built_at));
+    let taken = reads.get();
+    // A lane that fails to start behind the reading its closure took: the clock fails at the next reading.
+    super::owner::LANE_REFUSED.with(|refused| refused.set(true));
+    let (unstarted, ..) = tenured(Some(built_at + 1));
     super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
     super::owner::DOMAIN.with(|hook| drop(hook.borrow_mut().take()));
-    assert!(reads.get() >= built_at, "the failing reading was taken");
+    assert_eq!(
+        (unstarted.open, unstarted.code.as_str(), lanes.get()),
+        (Opened::Refused, "clock", 0),
+        "the teardown's first reading went through the clock that latches a failure: {unstarted:?}"
+    );
+    assert!(
+        (unstarted.reason.as_deref()).is_some_and(|reason| reason.contains("lane")),
+        "the lane's failed start is the tenure's fault: {unstarted:?}"
+    );
+    assert!(taken >= built_at, "the failing reading was taken");
     assert_eq!(
         (refused.open, refused.code.as_str(), &refused.stopped),
         (Opened::Refused, "clock", &Stopped::Clean),

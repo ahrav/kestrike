@@ -118,6 +118,8 @@ type Domain = Box<dyn FnMut(Option<DomainReport>)>;
 thread_local! {
     pub(super) static WRITER_REFUSED: Cell<bool> = const { Cell::new(false) };
     pub(super) static WIRE_REFUSED: Cell<bool> = const { Cell::new(false) };
+    /// Makes the next store lane's start fail, behind the reading its closure took.
+    pub(super) static LANE_REFUSED: Cell<bool> = const { Cell::new(false) };
     pub(super) static LANE_ENDS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(super) static DOMAIN: RefCell<Option<Domain>> = const { RefCell::new(None) };
     pub(super) static SERVICING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
@@ -1545,8 +1547,17 @@ where
                 drained: false,
                 cut: None,
             }));
-            sampled.set(Some(read));
-            CpuSet::current().and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus))
+            // The incarnation takes this reading for the duties' build behind a lane that started. A lane that
+            // fails to start leaves the next reading, the teardown's first, to the clock that latches a failure.
+            let started = match LANE_REFUSED.with(|refused| refused.replace(false)) {
+                true => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+                false => CpuSet::current()
+                    .and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus)),
+            };
+            if started.is_ok() {
+                sampled.set(Some(read));
+            }
+            started
         };
         let gates = (&gate, StandbyGate::qualified());
         let starts = (lane, opened);
