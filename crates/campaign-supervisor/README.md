@@ -267,7 +267,11 @@ it, `other` included, so a reader can match each line to its count. A sweep that
 runs those seeds again and lists their suspects again; `confirm` admits a
 suspect listed twice as one job. A suspect line that a kill cut short has
 no newline: `confirm` does not read it, and the next sweep of the root
-removes it before it lists anything. A run in progress at the kill whose
+removes it before it lists anything. A sweep appends a line under the
+list's exclusive lock, which it holds until the line is synced or cut
+away again, and `confirm` reads the list under its shared lock, so
+`confirm` counts only lines that outlasted their append. Each waits up
+to five seconds for the other's lock and then ends held. A run in progress at the kill whose
 number the last write holds is not run again and is counted nowhere.
 
 `confirm` admits each listed suspect it has not read yet as a supervised
@@ -1231,7 +1235,8 @@ ROOT/fuzz.json        next run, the last run started and its build, control
 ROOT/findings.jsonl   one line per key
 ROOT/corpus/          libFuzzer's output directory
 ROOT/corpus.intake/   corpus files intake took out for a comparison, and the
-                      copies of a failing input until the workers end
+                      copies of a failing input until the workers end, each
+                      under its own name in a directory of its own
 ROOT/corpus.swap      from a merge's swap, a restore of corpus.old/, a
                       start's removals until they settle, or a start
                       that ended with exit 4 behind its reads: the
@@ -1243,16 +1248,31 @@ ROOT/runs/N/          seeds/, wK/, wK.stderr, merge/, merge.stderr, merge.txt,
                       run.json
 ```
 
-A run holds the root's directory open from its claim. Failure intake
-opens `failures/`, `corpus/`, `corpus.new/`, a run's directory and a
-worker's directory each by its name in the directory that holds it, and
-reads, lists, writes and removes their entries through the directories it
-opened. A symlink at one of those names ends the run with exit 4 at the
-intake that opens it, with the worker's files kept and nothing read or
-removed through the link. A start passes over an entry at a killed run's
-worker name that is no directory. The workers, the merge and a rerun take
-paths, and `run.json`, the corpus counts and the pruning of run
+A run holds the root's directory open from its claim, which opens the
+root with no symlink followed in any component of its path. Failure intake
+opens `failures/`, `corpus/`, `corpus.new/`, `corpus.intake/`, a run's
+directory and a worker's directory each by its name in the directory that
+holds it, and reads, lists, writes, moves and removes their entries
+through the directories it opened. A symlink at one of those names ends
+the run with exit 4 at the intake that opens it, with the worker's files
+kept and nothing read or removed through the link. A symlink at
+`fuzz.json` ends a start with exit 4. A start passes over an entry at a
+killed run's worker name that is no directory. The control, a worker, the
+merge and a rerun take paths as their arguments. The run creates each
+one's output file by its name in a directory it holds, which is
+`control/`, the run's directory or a finding's staged directory, starts
+the process in that directory through the handle, and reads the file's
+length, its counts line and its first line through the descriptor it
+created. An output file whose last link is removed counts as past the
+output bound. `run.json`, the corpus counts and the pruning of run
 directories go by the root's path.
+
+`findings.jsonl` is a regular file with one link. A FIFO, a symlink or a
+second hard link at its name ends the run with exit 4 and leaves the
+entry as it is, and so does a last record without its newline that
+passes 16 MiB. A publication trims and appends through one open of the
+list, and ends the run with exit 4 where the name gives another file
+behind its append.
 
 A run goes through these steps:
 
@@ -1443,7 +1463,13 @@ A run goes through these steps:
 3. It runs the planted control: the `planted` target on the `upload` seed,
    filed under `control/`. The run goes on only when that failure is
    stored there and its rerun reproduces it. A control that is missed
-   sets `alarm`, and `control/` then stays as that run stored it.
+   sets `alarm`, and `control/` then stays as that run stored it. Once
+   the control's worker has ended, and again before it counts the
+   control, the run reads that the root's `control` entry is the
+   directory it made: another entry, or none, ends the run with exit 4
+   with the counts and `alarm` unchanged. Before it stores a missed
+   control it syncs the file system, and a failed sync ends the run with
+   exit 4 with the counts and `alarm` unchanged.
 4. It starts the workers. Each runs
    `--fuzz campaign --artifacts runs/N/wK` with `-max_total_time`,
    `-max_len=65536`, `-timeout=60` and `-rss_limit_mb` on `corpus/`
@@ -1501,17 +1527,25 @@ stop before or during the rerun, or a failure of another build's run).
 `revision`, `toolchain`, `cargo`, `environment`, `dirty` and `untracked`,
 and both argument lists; the record of a failure that another build's
 run left omits those six build fields. A repeat of a key raises its count in
-`fuzz.json` and adds no line. A corpus file with the failing input's
+`fuzz.json` and adds no line. The stored input and claim are the bytes
+intake read when it keyed the failure, and the stored bundle is one read
+of the worker's bundle. Once a rerun's process has ended, the run syncs
+the file system before it stores the record, names the directory and
+appends the line. A corpus file with the failing input's
 bytes would end every worker that loads it, so intake takes it out of
-the corpus. It moves each corpus file of the input's length into
-`corpus.intake/` under a name of its own, compares it there, and moves a
+the corpus. It moves each corpus file of the input's length into a
+directory of its own under `corpus.intake/`, where the file keeps its
+name, compares it there, and moves a
 file with other bytes back. A running worker can still hold a copy of the
 input open and write to it, so the copies stay in `corpus.intake/` until
 the run's workers have ended. The run then compares each again, removes
 one that still holds the failing input's bytes and moves one with other
-bytes back into the corpus. A file that a killed run left in
-`corpus.intake/` goes back into the corpus at the next intake that
-removes a failing input. Triage a finding as
+bytes back into the corpus, under the generated name of its directory
+where a newer file holds its name. A file that a killed run left in
+`corpus.intake/` goes back into the corpus under its own name at the
+next intake that removes a failing input. Where the corpus holds a file
+of that name, that intake ends the run with exit 4 and both files stay.
+Triage a finding as
 [the simulation guide](../../docs/agents/simulation.md#triage-a-fuzz-finding)
 says.
 
@@ -1530,7 +1564,7 @@ it holds every finding and the missed control's `control/`.
 | 1 | the planted control was missed: its worker passed, failed another way, was killed at its 600-second or 64 MiB bound, or its rerun did not reproduce it. `alarm` is set in `fuzz.json` and stays set, and no fuzz worker started. The checks let a known failure through, so a run that found nothing proves nothing until this is explained. Every later run of the root exits 4 before it takes a run number, so `control/` keeps what the missed control left |
 | 2 | refused arguments, a root or archive path with a byte outside `A-Za-z0-9/._=,-`, a root inside the archive, a root that [the host requirements](#host-requirements) refuse, a cgroup root path that is relative, holds a `..` component or holds a non-printable byte, an archive inside the root, an archive that verification rejects, an archived worker that refuses the merge probe, workers whose summed limits reach a limit of the cgroup root or of an ancestor, or a control worker that printed no `inline 8-bit counters` line: the archive's worker has no coverage counters |
 | 3 | another command holds the root or the cgroup root |
-| 4 | a held record: a swap record or corpus directories that step 1 refuses, a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory or that left its name during its intake, a symlink at `failures/`, `corpus/`, `corpus.new/` or a run's directory where intake opens it, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
+| 4 | a held record: a swap record or corpus directories that step 1 refuses, a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory or that left its name during its intake, a symlink at `failures/`, `corpus/`, `corpus.new/`, `corpus.intake/` or a run's directory where intake opens it, a `findings.jsonl` that is no regular file of one link, a `control/` that another entry replaced during the control, a file an earlier run left in `corpus.intake/` whose name the corpus holds, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
 
 ## Run a supervised campaign
 
