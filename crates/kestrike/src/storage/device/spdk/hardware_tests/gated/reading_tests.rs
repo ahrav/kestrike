@@ -184,6 +184,7 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
         ),
         ("a start off a piece", vec![altered("start", json!(512))]),
         ("a length of nothing", vec![altered("len", json!(0))]),
+        ("a length off a sector", vec![altered("len", json!(100))]),
         ("a digest too few", vec![altered("len", json!(2 * PIECE))]),
         (
             "a digest of another form",

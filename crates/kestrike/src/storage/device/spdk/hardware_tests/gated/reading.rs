@@ -157,10 +157,11 @@ fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
         let (start, len) = (line["start"].as_u64()?, line["len"].as_u64()?);
         let digests: Option<Vec<String>> = line["sha256"].as_array()?.iter().map(digest).collect();
         let digests = digests?;
+        // The wrapper states a write from the range it was handed, so the driver's own rule on a range holds
+        // every line of one: a start on a unit, a length of whole sectors that is not nothing, an end that fits.
+        let ranged = u32::try_from(len).is_ok_and(|len| DeviceRange::new(start, len).is_ok());
         let formed = line["write"].as_u64() == Some(writes.len() as u64)
-            && start.is_multiple_of(PIECE as u64)
-            && (1..=u64::from(u32::MAX)).contains(&len)
-            && start.checked_add(len).is_some()
+            && ranged
             && digests.len() as u64 == len.div_ceil(PIECE as u64);
         if !formed {
             return None;
