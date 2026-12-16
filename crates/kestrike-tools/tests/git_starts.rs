@@ -106,6 +106,10 @@ const MAKERS: &[(&str, &str)] = &[
     ),
     (
         "src/restart/mod.rs",
+        "red_green_keeps_the_line_an_uncaptured_child_prints_behind_the_opening_of_its_result_line",
+    ),
+    (
+        "src/restart/mod.rs",
         "sigchld_set_changes_the_action_only_behind_a_claim_of_started_alone",
     ),
     ("src/tools/measure_judge.rs", "collected"),
