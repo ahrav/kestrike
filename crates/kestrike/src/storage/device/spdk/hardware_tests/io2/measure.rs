@@ -9,11 +9,11 @@ use serde_json::Value;
 use super::super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
 use super::super::cell::inputs::{Inputs, USAGE, Workload};
 use super::super::cell::measure::{
-    Admitted, Checked, Concluded, Device, IDENTITY_UNSYNCED, MARK_PAUSE, Standing, Steps, Tenures,
+    Admitted, Checked, Concluded, Device, IDENTITY_UNSYNCED, MARK_PAUSE, Standing, Steps,
     Untenured, admit, approved, bind, checked, clock_us, collides, concluded, device,
-    finished_held, generator, guarded, handed_back, handed_serial, held_to, inside, load_of,
-    mark_written, parted, queued, regular, release, retired, runnable, sealing_inputs, settled,
-    shed, staged, timely,
+    finished_held, generator, handed_back, handed_serial, held_to, inside, load_of, mark_written,
+    parted, queued, regular, release, retired, runnable, sealing_inputs, settled, shed, staged,
+    timely,
 };
 use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::phases::{Ran, gated};
@@ -27,6 +27,7 @@ use super::super::cell::tools::{
     Clock, Pinned, Printed, Tools, children_awaited, judged, limits_as_errors, sha256_of, taped,
 };
 use super::admission::{Io2, admitted};
+use super::cell_form::{guarded, tenures};
 use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies, renamed};
 use super::stand::{Volume, tenured};
 use super::tenure::{Captured, Counted, captured, identity, thread_cpu_us};
@@ -593,9 +594,6 @@ pub(super) fn saturated(
     })
 }
 
-/// The refusal of the arm "none"'s judge run where its samples file was not published, in the cell's words for that.
-const UNPUBLISHED: &str = "the samples file was not published";
-
 /// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the run's limit, the workload's open-loop rate, the arm "none"'s saturation span and the seal of an arm's targets copy.
 pub(super) struct End<'e> {
     pub(super) inputs: &'e Inputs,
@@ -645,7 +643,6 @@ impl End<'_> {
                 judging = Some(of);
                 Ok(lines)
             };
-            let kept = kept.then_some(()).ok_or_else(|| UNPUBLISHED.to_owned());
             guarded(kept, judge, &mut after, limit_us)
         };
         let ended = ended((inputs, self.kind), ran, released, judge, provenance);
@@ -873,17 +870,16 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
             let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;
-                let of = Tenures {
-                    state: &inputs.state,
-                    // Where the numbers cannot be read, `tenured` refuses the tenure by its own argument, and no step reads the zeros that stand here.
-                    admitted: admitted.identity().unwrap_or_default(),
-                    binding: &binding,
-                    shape: &plan.shape,
-                    scope: (&inputs.run, inputs.cycle),
-                    limit_us: plan.limit_us,
-                    boot: &device.boot,
-                    binder: &binder,
-                };
+                // Where the admitted directory's numbers cannot be read, `tenured` refuses the tenure by its own argument, ahead of every step that takes these values.
+                let of = tenures(
+                    (&inputs.state, admitted.identity()),
+                    &binding,
+                    &plan.shape,
+                    (&inputs.run, inputs.cycle),
+                    plan.limit_us,
+                    &device.boot,
+                    &binder,
+                );
                 let generated = &mut provenance.generator;
                 let run = |volume: &mut Volume<'_, '_>| {
                     let capture = captured(volume, &inputs.state, &plan, tape, clock_us);

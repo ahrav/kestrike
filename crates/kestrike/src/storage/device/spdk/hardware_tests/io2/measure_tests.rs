@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock};
 use super::super::cell::inputs::{CLASSES, Inputs, Workload};
-use super::super::cell::measure::{Device, Kind, Standing, Steps, approved, clock_us, published};
+use super::super::cell::measure::{Device, Kind, Standing, Steps, approved, clock_us};
 use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::owner::{Opened, cpus_of};
 use super::super::cell::phases::{Plan, Ran, five_phases};
@@ -18,6 +18,7 @@ use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
 use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
+use super::cell_form::published;
 use super::measure::{
     AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, Judging, Metered,
     TARGETS_BYTES, class_admitted, colliding_input, gate, published_as, published_capture, relayed,
@@ -172,9 +173,8 @@ impl Run {
             None => played(&plan(), &device),
         };
         let none = five(&device);
-        let sealing =
-            OwnerLock::acquire(state.path()).expect("the owner lock of the state directory");
-        let stored = published(&sealing, none.samples.text());
+        let (sealing, stored) = published(state.path(), none.samples.text());
+        let sealing = sealing.expect("the owner lock of the state directory");
         let captured = published_capture(Some(&sealing), capture.samples.text());
         Self {
             state,
@@ -1544,6 +1544,26 @@ fn a_run_with_no_verdict_prints_neither_arm_and_keeps_the_capture_record() {
     let alone = run.ended(&inputs, Ok(&run.none), false);
     assert_eq!((alone.exit, &alone.measures), (0, &membered(&NONE_LINES)));
     assert_eq!(alone.record.get("capture"), None);
+}
+
+/// A run whose arm "none"'s samples file was not published starts no judge and prints no line, and `RECORD` states the refusal in the cell's words for it. The words are the same over this tree's cell, which takes them from its caller, and over the start commit's cell, which states them itself.
+#[test]
+fn a_run_whose_samples_file_was_not_published_is_refused_by_the_cell_s_words() {
+    let mut run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    run.digests.0 = None;
+    let unpublished = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((unpublished.exit, unpublished.measures.len()), (1, 0));
+    assert_eq!(
+        unpublished.record["judge"],
+        "the samples file was not published"
+    );
+    assert_eq!(unpublished.record["samples_sha256"], Value::Null);
+    assert!(
+        run.words().is_empty(),
+        "no judge run on an unpublished file"
+    );
 }
 
 /// Stands in for the cell's `kind_gate` on a tree whose cell holds none: the module's own gate.
