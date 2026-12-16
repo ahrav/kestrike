@@ -17,7 +17,10 @@
 //! an exclusive-access reservation ends them for a command issued after the preempt, NEW-EXCLUSION. A command that
 //! executed before the preempt keeps its bytes, and each test asserts that a tenure it keeps stepping holds no waiting
 //! command when a takeover preempts it, so no history relies on the reservation ending a command queued before the
-//! preempt, END. The device's Reservation Report is answered from a table of the tenure's own, which shows the tenure
+//! preempt, END. The held-write histories (`held_write`) kill an owner with a write waiting on its device and never
+//! step it again: that write ends with the drop of the owner's device, the reservation script plays no part in it,
+//! and their record names END-foreign as an external assumption that the histories do not model. The device's
+//! Reservation Report is answered from a table of the tenure's own, which shows the tenure
 //! holding until the tenure is deposed and from then on takes the shared reservation's registrants at each owner turn.
 //! Each tenure's serving clock reads the tenure's own true-time cell through the world's strategy. The cell advances
 //! `ROUND_US` for each round the tenure steps or pauses, and a nested tenure's rounds leave it unchanged, so the outer
@@ -1671,9 +1674,11 @@ impl<'w> Serving<'w> {
         assert_eq!(self.control.pending(), 0, "a command waits on the device");
     }
 
-    /// Holds the first write the tenure's device has accepted and not executed whose first device unit lies in
-    /// `units`, with the simulated device's `hold`: no tick moves its bytes or posts its completion until a release.
-    /// Returns the command and its first device unit, or `None` when no such write waits unheld.
+    /// Holds the first write in the device's execute-ready set whose first device unit lies in `units`, with the
+    /// simulated device's `hold`: no tick moves its bytes or posts its completion until a release. The ready set
+    /// leaves out a write that is delayed or already held and every write of a halted device. Returns the command
+    /// and its first device unit, or `None` when no such write is ready; a caller that waits for one steps the
+    /// tenure between its calls.
     fn hold_write(&self, units: std::ops::Range<u32>) -> Option<(CommandToken, u32)> {
         let ready = self.control.ready(Stage::Execute);
         let candidates = self.control.candidates(Stage::Execute);
@@ -1702,14 +1707,14 @@ impl<'w> Serving<'w> {
             .expect("premise: the pass finishes");
     }
 
-    /// Serves 400 rounds, by which every device command the tenure issued has ended, and asserts that none is
-    /// pending.
-    fn quiesce(&mut self) {
+    /// Serves 400 rounds, by which every device command the tenure issued has ended, and asserts that its device
+    /// holds no command and no completion it has not delivered. It runs no close and no quiesce of the volume.
+    fn run_until_quiet(&mut self) {
         for _ in 0..400 {
             self.step();
         }
         assert_eq!(
-            self.control.pending(),
+            self.control.outstanding(),
             0,
             "premise: the tenure's device is quiet"
         );
