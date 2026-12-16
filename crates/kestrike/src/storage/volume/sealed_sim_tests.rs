@@ -11,7 +11,7 @@ use super::super::record::Crc32c;
 use super::super::recovery::delta::{Block, BlockHole, open};
 use super::super::recovery::sealed_tests::{slot_images, unit_read};
 use super::super::recovery::{
-    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Probed, Root, Slot, TileRefusal,
+    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Root, Slot, TileRefusal,
     Undecodable, encode_in, probe, session_at,
 };
 use super::super::store_tests::shard;
@@ -1765,15 +1765,14 @@ fn the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_
         slot: Slot::B,
         version: 0x8003,
     };
-    let unreadable = MetadataOutcome::SlotUnreadable { slot: Slot::B };
     let older = Undecodable::Foreign { version: 0x8003 };
     let other_role = Undecodable::Unsupported { version: 0x8003 };
     let probe = |valid: bool| {
-        if valid {
+        Some(if valid {
             valid_probe()
         } else {
             invalid_probe()
-        }
+        })
     };
     for (name, a, b) in [
         ("two valid roots", true, true),
@@ -1781,45 +1780,44 @@ fn the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_
         ("two invalid slots", false, false),
     ] {
         let own = a || b;
-        let step = |candidate: Probed| scan_step(&(probe(a), probe(b)), candidate);
+        let step = |candidate| scan_step(&(probe(a), probe(b)), candidate);
         assert_eq!(step(invalid_probe()), None, "{name}: an invalid candidate");
-        assert_eq!(step(None), Some(unreadable), "{name}: an unread candidate");
         assert_eq!(
             step(valid_probe()),
             Some(MetadataOutcome::FormatMismatch),
             "{name}: a root that decodes at a candidate"
         );
         assert_eq!(
-            step(Some(Err(Undecodable::ForeignLayout))),
+            step(Err(Undecodable::ForeignLayout)),
             Some(MetadataOutcome::FormatMismatch),
             "{name}: a whole root of this version"
         );
         assert_eq!(
-            step(Some(Err(older))),
+            step(Err(older)),
             Some(if own { unsupported_at_b } else { foreign_at_b }),
             "{name}: a whole root of another version"
         );
         assert_eq!(
-            step(Some(Err(other_role))),
+            step(Err(other_role)),
             Some(unsupported_at_b),
             "{name}: a whole block of another version and another role"
         );
     }
 }
 
-fn valid_probe() -> Probed {
-    Some(Ok((
+fn valid_probe() -> Result<(FormatId, Root), Undecodable> {
+    Ok((
         FORMAT,
         Root::reset(
             3,
             crate::storage::TEST_CLOCK.encode(),
             crate::storage::TEST_FEED.encode(),
         ),
-    )))
+    ))
 }
 
-fn invalid_probe() -> Probed {
-    Some(Err(Undecodable::Invalid))
+fn invalid_probe() -> Result<(FormatId, Root), Undecodable> {
+    Err(Undecodable::Invalid)
 }
 
 #[test]

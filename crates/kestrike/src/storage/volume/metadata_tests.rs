@@ -157,7 +157,7 @@ fn rechecks_its_own_reading<D: Disk>(
     ];
     // Each reading is the first one tried for two of the six command kinds.
     readings.rotate_left(match expect {
-        Target::Probe(_) | Target::Delta(_) => 0,
+        Target::Probe { .. } | Target::Delta(_) => 0,
         Target::Root | Target::UnitWrite { .. } => 1,
         Target::Slot | Target::UnitRead { .. } => 2,
     });
@@ -247,7 +247,10 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
         matches!(volume.metadata.phase, Phase::ProbeA)
     });
     if stage == Stage::ProbeA {
-        let expect = Target::Probe(super::super::recovery::Slot::A);
+        let expect = Target::Probe {
+            slot: super::super::recovery::Slot::A,
+            charged: false,
+        };
         return rechecks_its_own_reading(
             volume,
             &control,
@@ -260,7 +263,10 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
         matches!(volume.metadata.phase, Phase::ProbeB(_))
     });
     if stage == Stage::ProbeB {
-        let expect = Target::Probe(super::super::recovery::Slot::B);
+        let expect = Target::Probe {
+            slot: super::super::recovery::Slot::B,
+            charged: false,
+        };
         return rechecks_its_own_reading(
             volume,
             &control,
