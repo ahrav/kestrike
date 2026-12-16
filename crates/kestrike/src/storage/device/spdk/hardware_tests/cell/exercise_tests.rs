@@ -1340,6 +1340,8 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "A reload of the service manager during that stop can end the owner at its unit's own stop timeout, which is a killed owner.",
         "Over a state directory of another identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's end failed, and 2 where it ended none and no custody mark holds it at 1",
         "While another command holds the state directory's lifecycle lock, stop ends no unit and retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing.",
+        "stop makes that read when it begins, where a refusal takes no lock, and again under the lifecycle lock.",
+        "A command that keeps the lock holds each stop at exit 1 with its unit running until that command returns or is ended.",
         "Under that lock, which a start holds from ahead of its bind through its wait for its owner's open, stop reads its kind's standing record ahead of its first unit's stop.",
         "stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of a release ahead of its unit's launch: a line that standard output has not taken at that limit is a failed write, and the command exits 1.",
         "appends each acknowledged refill to the ledger and reads those keys again",

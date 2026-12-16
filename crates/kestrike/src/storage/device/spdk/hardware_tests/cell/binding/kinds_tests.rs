@@ -963,6 +963,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         commands,
         "\npub(crate) fn stop_by(",
         &[
+            "if let Err(reason) = kind(binder(base), None) {\n        return usage(&reason);\n    }",
             "let own = || {",
             "let binder = kind(binder(base), None)?;",
             "stop_run(base, units, &mut waited, own, custody)",
@@ -1397,18 +1398,6 @@ impl Cycle {
         )
     }
 
-    /// After a refused stop, the state directory holds `LIFECYCLE` beside every name of `before`, and the mappings record keeps the bytes of `before`.
-    fn refused_from(
-        (mut names, record): (Vec<std::ffi::OsString>, Option<Vec<u8>>),
-    ) -> (Vec<std::ffi::OsString>, Option<Vec<u8>>) {
-        let lock = std::ffi::OsString::from(super::super::super::commands::LIFECYCLE);
-        if !names.contains(&lock) {
-            names.push(lock);
-            names.sort();
-        }
-        (names, record)
-    }
-
     fn binder(&self) -> Binder {
         Binder::new(self.host.clone(), self.state.clone())
     }
@@ -1593,9 +1582,16 @@ impl Cycle {
 
     /// `stop_by` over the cycle's one live unit, with no workload and a limit of one second on a clock that steps 100 ms a reading: its exit, the units it stopped and the cycle's unit. `None` on a cycle outside the commands' guard.
     fn stop_run(&self) -> Option<(i32, Vec<String>, String)> {
+        let (exit, stopped, unit, _) = self.stop_without(&[])?;
+        Some((exit, stopped, unit))
+    }
+
+    /// Only the `kind` lookup treats the variables in `without` as unset. The fourth tuple element counts clock reads.
+    fn stop_without(&self, without: &[&str]) -> Option<(i32, Vec<String>, String, u64)> {
         if !self.guarded {
             return None;
         }
+        let unset: Vec<String> = without.iter().map(|short| Reader::name(short)).collect();
         let (workload, limit) = (Reader::name("WORKLOAD"), Reader::name("LIMIT_S"));
         let var = |name: &str| match name {
             name if name == limit => Some(std::ffi::OsString::from("1")),
@@ -1603,6 +1599,7 @@ impl Cycle {
                 .filter(|_| name != workload)
                 .map(std::ffi::OsString::from),
         };
+        let stated = |name: &str| var(name).filter(|_| !unset.iter().any(|unset| unset == name));
         let base = Reader(&var).base().unwrap();
         let unit = super::super::super::units::unit_name(&base, 1);
         let mut units = Running {
@@ -1613,11 +1610,15 @@ impl Cycle {
         let kind = |made: Binder, word: Option<&str>| {
             assert_eq!(word, None, "stop is given no kind word");
             assert_eq!(made.state_dir(), self.state);
-            stopping(&var, self.binder())
+            stopping(&stated, self.binder())
         };
-        let mut stepped = (1..).map(|reading: u64| Some(reading * 100_000));
-        let exit = stop_by(&base, caller, &kind, &mut units, &mut || stepped.next()?);
-        Some((exit, units.stopped, unit))
+        let mut readings = 0_u64;
+        let mut clock = || {
+            readings += 1;
+            Some(readings * 100_000)
+        };
+        let exit = stop_by(&base, caller, &kind, &mut units, &mut clock);
+        Some((exit, units.stopped, unit, readings))
     }
 }
 
@@ -1686,12 +1687,38 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
         match refusal {
             Some(_) => {
                 assert_eq!((exit, stopped.len()), (2, 0), "row {at}");
-                assert_eq!(cycle.stood(), Cycle::refused_from(before), "row {at}");
+                assert_eq!(cycle.stood(), before, "row {at}");
+                let held = super::super::super::commands::lifecycle(&cycle.state).unwrap();
+                let (exit, stopped, _, readings) = cycle.stop_without(&[]).unwrap();
+                let beside = (exit, stopped.len(), readings);
+                assert_eq!(beside, (2, 0, 0), "row {at}: beside a held lock");
+                drop(held);
             }
             None => assert_eq!((exit, stopped), (1, vec![unit]), "row {at}"),
         }
     }
     let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
+    let unstated = [
+        ("hdd", &hdd_pairs[..], "VOLUME"),
+        ("nvme", &nvme_pairs[..], "VOLUME"),
+        ("nvme", &nvme_pairs[..], "SERIAL"),
+    ];
+    for (word, pairs, unset) in unstated {
+        let cycle = Cycle::of(word, pairs, VOLUME_SERIAL);
+        let what = format!("{word} with no {unset}");
+        assert!(cycle.unstopped(&["WORKLOAD", unset]).is_some(), "{what}");
+        let before = cycle.stood();
+        let Some((exit, stopped, _, readings)) = cycle.stop_without(&[unset]) else {
+            continue;
+        };
+        assert_eq!((exit, stopped.len(), readings), (2, 0, 0), "{what}");
+        assert_eq!(cycle.stood(), before, "{what}: no lock file");
+        let held = super::super::super::commands::lifecycle(&cycle.state).unwrap();
+        let (exit, stopped, _, readings) = cycle.stop_without(&[unset]).unwrap();
+        let beside = (exit, stopped.len(), readings);
+        assert_eq!(beside, (2, 0, 0), "{what}: beside a held lock");
+        drop(held);
+    }
     let stated = |cycle: &Cycle| {
         let var = |name: &str| cycle.vars.get(name).map(std::ffi::OsString::from);
         stopping(&var, cycle.binder()).err()
@@ -5529,7 +5556,7 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
             match current {
                 false => {
                     assert_eq!((exit, stopped.len()), (2, 0), "{what}");
-                    assert_eq!(cycle.stood(), Cycle::refused_from(before), "{what}");
+                    assert_eq!(cycle.stood(), before, "{what}");
                 }
                 true => {
                     assert_eq!((exit, stopped), (1, vec![unit]), "{what}");

@@ -3273,73 +3273,92 @@ fn stop_behind_a_refused_identity_record_ends_the_cycle_s_units_and_releases_not
         (Some(BOOT), false),
     );
     assert_eq!(exit, 1, "a custody mark holds the exit at 1");
-    let scratch = Scratch::new();
-    let dir = scratch.path();
-    let base = super::exercise_tests::base(dir);
-    let mut units = Starting {
-        held: std::rc::Rc::new(std::cell::RefCell::new(Some(lifecycle(dir).unwrap()))),
-        live: true,
-        census: 0,
-        stopped: Vec::new(),
-    };
-    let mut released = false;
-    let release = |_: &str, _| {
-        released = true;
-        true
-    };
-    let exit = stop_run(
-        &base,
-        &mut units,
-        &mut stepping(10_000_000),
-        || Ok(release),
-        (Some(BOOT), false),
-    );
-    let ended = (exit, units.census, units.stopped.len(), released);
-    assert_eq!(ended, (1, 0, 0, false), "a lock that stays held");
 }
 
 /// If a start holds the lifecycle lock through the wait window, `stop_run` returns 1 and leaves the units and
-/// custody unchanged.
+/// custody unchanged. After the start frees the lock, the next `stop_run` stops the live unit.
 #[test]
 fn stop_beside_a_start_that_keeps_its_lock_ends_no_unit_and_releases_nothing() {
-    for live in [false, true] {
+    for (live, identity) in [(false, true), (true, true), (true, false)] {
         let scratch = Scratch::new();
         let (dir, base) = (scratch.path(), base(scratch.path()));
-        identified(dir);
-        let _start = lifecycle(dir).unwrap();
-        let mut units = Fake {
-            live: Vec::from_iter(live.then(|| UNIT.to_owned())),
-            stopped: Vec::new(),
-            lingering: 0,
-        };
+        if identity {
+            identified(dir);
+        }
+        let mut units = Starting::beside(dir, true);
+        units.live = live;
+        let mut read = 0_u32;
         let mut released = false;
         let release = |_: &str, _| {
             released = true;
             true
         };
+        let own = || {
+            read += 1;
+            Ok(release)
+        };
         let exit = stop_run(
             &base,
             &mut units,
             &mut stepping(10_000_000),
-            || Ok(release),
+            own,
             (Some(BOOT), false),
         );
-        assert_eq!(exit, 1, "live {live}");
-        assert_eq!(units.stopped.len(), 0, "live {live}");
-        assert!(!released, "live {live}");
+        let row = format!("live {live}, identity {identity}");
+        let ended = (exit, read, units.census, units.stopped.len(), released);
+        assert_eq!(ended, (1, 0, 0, 0, false), "{row}");
+        units.held.borrow_mut().take();
+        let read = units.read.clone();
+        let own = || {
+            read.set(true);
+            Ok(|_: &str, _: u64| true)
+        };
+        stop_run(
+            &base,
+            &mut units,
+            &mut stepping(1),
+            own,
+            (Some(BOOT), false),
+        );
+        let ended = units.stopped.len();
+        assert_eq!(ended, usize::from(live), "{row}: the holder has ended");
     }
 }
 
-/// `held` represents the start's ownership of the lifecycle lock.
+/// `held` represents the start's ownership of the lifecycle lock of `dir`. `active` and `stop` require the kind's
+/// read to have run and `stop_run` to hold the lifecycle lock.
 struct Starting {
     held: std::rc::Rc<std::cell::RefCell<Option<std::fs::File>>>,
+    dir: std::path::PathBuf,
+    read: std::rc::Rc<std::cell::Cell<bool>>,
     live: bool,
     census: u32,
     stopped: Vec<String>,
 }
 
+impl Starting {
+    fn beside(dir: &Path, starting: bool) -> Self {
+        let held = starting.then(|| lifecycle(dir).unwrap());
+        Self {
+            held: std::rc::Rc::new(std::cell::RefCell::new(held)),
+            dir: dir.to_owned(),
+            read: std::rc::Rc::default(),
+            live: starting,
+            census: 0,
+            stopped: Vec::new(),
+        }
+    }
+
+    fn locked_by_stop(&self) -> bool {
+        let second = lifecycle(&self.dir).map(drop).map_err(|error| error.kind());
+        self.held.borrow().is_none() && second == Err(std::io::ErrorKind::WouldBlock)
+    }
+}
+
 impl Units for Starting {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        assert!(self.read.get(), "the kind's read precedes a listing");
+        assert!(self.locked_by_stop(), "stop lists the units under its lock");
         self.census += 1;
         let live = Live {
             unit: UNIT.to_owned(),
@@ -3351,7 +3370,8 @@ impl Units for Starting {
     }
 
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
-        assert!(self.held.borrow().is_none(), "the start holds its lock");
+        assert!(self.read.get(), "the kind's read precedes a unit's stop");
+        assert!(self.locked_by_stop(), "stop ends a unit under its lock");
         self.stopped.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
@@ -3372,14 +3392,7 @@ fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
             let end = end_record(&base, 1, Ended::Clean);
             state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
         }
-        let mut units = Starting {
-            held: std::rc::Rc::new(std::cell::RefCell::new(
-                starting.then(|| lifecycle(dir).unwrap()),
-            )),
-            live: starting,
-            census: 0,
-            stopped: Vec::new(),
-        };
+        let mut units = Starting::beside(dir, starting);
         let mut released = Vec::new();
         let release = |serial: &str, _| {
             let second = lifecycle(dir).map(drop).map_err(|error| error.kind());
@@ -3396,15 +3409,18 @@ fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
             }
             Some(readings)
         };
-        let got = stop_run(
-            &base,
-            &mut units,
-            &mut clock,
-            || Ok(release),
-            (Some(BOOT), false),
-        );
+        let (start, read) = (units.held.clone(), units.read.clone());
+        let own = || {
+            let second = lifecycle(dir).map(drop).map_err(|error| error.kind());
+            let locked = start.borrow().is_none() && second == Err(std::io::ErrorKind::WouldBlock);
+            assert!(locked, "{row}: the kind's read runs under stop's lock");
+            read.set(true);
+            Ok(release)
+        };
+        let got = stop_run(&base, &mut units, &mut clock, own, (Some(BOOT), false));
         assert_eq!(got, exit, "{row}");
         assert_eq!(units.stopped.len(), usize::from(starting), "{row}");
+        assert!(units.census > 0, "{row}: stop lists the units");
         let held = ("vol-held".to_owned(), Err(std::io::ErrorKind::WouldBlock));
         assert_eq!(released, [held], "{row}: one release under the lock");
         assert!(lifecycle(dir).is_ok(), "{row}: stop frees the lock");
@@ -3694,58 +3710,67 @@ fn stop_takes_no_lifecycle_lock_that_comes_free_at_or_past_its_window_s_end() {
     let scratch = Scratch::new();
     let (dir, base) = (scratch.path(), base(scratch.path()));
     identified(dir);
-    let held = std::cell::Cell::new(Some(lifecycle(dir).unwrap()));
-    let mut calls = 0_u64;
-    let mut clock = || {
-        calls += 1;
-        if calls == 5 {
-            drop(held.take());
-        }
-        Some(if calls <= 5 { calls } else { 100_000_000 })
+    let end = 1 + base.limit_s * 1_000_000;
+    let unread = || -> Result<fn(&str, u64) -> bool, String> {
+        panic!("stop read its kind behind a reading at or past its window's end")
     };
-    let mut units = Fake {
-        live: Vec::new(),
-        stopped: Vec::new(),
-        lingering: 0,
-    };
-    let mut released = false;
-    let release = |_: &str, _| {
-        released = true;
-        true
-    };
-    let exit = stop_run(
-        &base,
-        &mut units,
-        &mut clock,
-        || Ok(release),
-        (Some(BOOT), false),
-    );
-    assert!(lifecycle(dir).is_ok(), "the start freed its lock");
-    assert_eq!((exit, released), (1, false));
+    for (what, late) in [("at the end", end), ("past the end", end + 1)] {
+        let held = std::cell::Cell::new(Some(lifecycle(dir).unwrap()));
+        let mut calls = 0_u64;
+        let mut clock = || {
+            calls += 1;
+            if calls == 4 {
+                drop(held.take());
+            }
+            Some(if calls < 4 { calls } else { late })
+        };
+        let mut units = Counted(0);
+        let exit = stop_run(&base, &mut units, &mut clock, unread, (Some(BOOT), false));
+        assert_eq!(
+            (exit, units.0, calls),
+            (1, 0, 4),
+            "{what}: a lock freed at the reading ahead of a try"
+        );
+        assert!(lifecycle(dir).is_ok(), "{what}: the start freed its lock");
 
-    let mut calls = 0_u64;
-    let mut clock = || {
-        calls += 1;
-        Some(if calls <= 2 { calls } else { u64::MAX / 2 })
-    };
-    let mut released = false;
-    let release = |_: &str, _| {
-        released = true;
-        true
-    };
-    let exit = stop_run(
-        &base,
-        &mut units,
-        &mut clock,
-        || Ok(release),
-        (Some(BOOT), false),
-    );
-    assert_eq!(
-        (exit, released, calls),
-        (1, false, 3),
-        "a lock taken behind the window's last reading"
-    );
-    assert!(lifecycle(dir).is_ok(), "stop freed the lock it took late");
+        let mut calls = 0_u64;
+        let mut clock = || {
+            calls += 1;
+            Some(if calls <= 2 { calls } else { late })
+        };
+        let exit = stop_run(&base, &mut units, &mut clock, unread, (Some(BOOT), false));
+        assert_eq!(
+            (exit, units.0, calls),
+            (1, 0, 3),
+            "{what}: a lock taken behind the window's last reading"
+        );
+        let free = lifecycle(dir).is_ok();
+        assert!(free, "{what}: stop freed the lock it took late");
+    }
+}
+
+#[test]
+fn a_kind_s_refusal_under_the_lifecycle_lock_exits_2_beside_a_custody_mark_and_lists_no_unit() {
+    let _quiet = super::binding::spawn_quiet();
+    for marked in [false, true] {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        identified(dir);
+        if marked {
+            super::measure::mark(dir, BOOT).unwrap();
+        }
+        assert_eq!(custody_held(dir, BOOT), marked, "premise: the mark");
+        let mut units = Counted(0);
+        let mut read = 0_u32;
+        let own = || -> Result<fn(&str, u64) -> bool, String> {
+            read += 1;
+            Err("a refused kind".to_owned())
+        };
+        let exit = stop_run(&base, &mut units, &mut counting(), own, (Some(BOOT), false));
+        assert_eq!((exit, read, units.0), (2, 1, 0), "marked {marked}");
+        let free = lifecycle(dir).is_ok();
+        assert!(free, "marked {marked}: stop frees the lock");
+    }
 }
 
 #[test]
@@ -11297,7 +11322,7 @@ fn the_pid_namespace_skip_stands_ahead_of_the_private_scratch_selection_at_every
             sites.push(name);
         }
     }
-    assert_eq!(sites.len(), 20, "{sites:?}");
+    assert_eq!(sites.len(), 22, "{sites:?}");
     for name in rows_ahead {
         assert!(sites.contains(&name), "{name}");
     }
@@ -11786,6 +11811,12 @@ fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() 
         &mut stepping(100_000),
     );
     assert_eq!((exit, made.get(), units.0), (2, 0, 0));
+    let listed = || -> Vec<_> {
+        (std::fs::read_dir(&state).unwrap())
+            .map(|entry| entry.unwrap().file_name())
+            .collect()
+    };
+    assert!(listed().is_empty(), "a refused caller writes no file");
     let refusing = |_: Binder, word: Option<&str>| -> Result<Box<dyn Owner>, String> {
         made.set(made.get() + 1);
         words.borrow_mut().push(word.map(str::to_owned));
@@ -11796,21 +11827,24 @@ fn stop_refuses_a_refused_caller_ahead_of_its_kind_s_factory_and_any_unit_act() 
         eprintln!("skipped: the factory's refusal needs a caller the guard admits: {why}");
         return;
     }
-    let exit = stop_by(
-        &base,
-        (euid(), (0, &host)),
-        &refusing,
-        &mut units,
-        &mut stepping(100_000),
-    );
-    assert_eq!((exit, made.get(), units.0), (2, 1, 0));
-    let left: Vec<_> = (std::fs::read_dir(&state).unwrap())
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(left, [LIFECYCLE]);
+    let readings = std::cell::Cell::new(0_u64);
+    let mut clock = || {
+        readings.set(readings.get() + 1);
+        Some(readings.get() * 100_000)
+    };
+    let caller = (euid(), (0, &host));
+    let exit = stop_by(&base, caller, &refusing, &mut units, &mut clock);
+    let refused = (exit, made.get(), units.0, readings.get());
+    assert_eq!(refused, (2, 1, 0, 0), "a kind refused at stop's first read");
+    assert!(listed().is_empty(), "a refused kind takes no lock");
+    let held = lifecycle(&state).unwrap();
+    let exit = stop_by(&base, caller, &refusing, &mut units, &mut clock);
+    let refused = (exit, made.get(), units.0, readings.get());
+    assert_eq!(refused, (2, 2, 0, 0), "a refused kind beside a held lock");
+    drop(held);
     assert_eq!(
         *words.borrow(),
-        [None],
+        [None, None],
         "stop passes its factory no kind word"
     );
 }
@@ -11892,7 +11926,7 @@ fn stop_goes_on_behind_an_unread_device_directory_and_refuses_a_staging_name_bes
     };
     assert_eq!(
         stop(&apart),
-        (1, 1, 1, true),
+        (1, 2, 1, true),
         "an unread device directory: the stop ends its units, and no node returns inside the settle's window"
     );
     assert_eq!(
@@ -11942,7 +11976,8 @@ fn stop_settles_its_release_through_the_value_its_kind_s_factory_returns() {
         &mut units,
         &mut stepping(100_000),
     );
-    assert_eq!(*words.borrow(), [None], "one binder, with no kind word");
+    let twice = [None, None];
+    assert_eq!(*words.borrow(), twice, "a binder a read, with no kind word");
     assert!(units.0 > 0, "an accepted kind reaches the units");
     let read: &[&str] = match host.instance_and_boot() {
         Some(_) => &["state_dir", "held"],
@@ -14753,6 +14788,10 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
     use super::measure_steps_tests::made_host;
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: stop's rows need the host's PID namespace");
+        return;
+    }
     let scratch = private_scratch();
     let state = scratch.path().join("state");
     super::owner_tests::private(&state);
@@ -14769,7 +14808,57 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
     let other = Record::sample().of_another_kind();
     assert_eq!(other.is_some(), head, "the head form's record holds a kind");
-    type Plant = Box<dyn Fn(&Path)>;
+    for (what, plant, refused) in ebs_stop_rows(&base) {
+        for name in std::fs::read_dir(&state).unwrap() {
+            std::fs::remove_file(name.unwrap().path()).unwrap();
+        }
+        plant(&state);
+        let stood = held_tree(&state);
+        let unit = super::units::unit_name(&base, 1);
+        let mut units = Fake {
+            live: vec![unit.clone()],
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let caller = (euid(), (0, &host));
+        let kind = |given: super::binding::Binder, word: Option<&str>| {
+            assert_eq!(word, None, "stop is given no kind word");
+            let own = super::measure::Reads::host(&given).sys() == host.sys();
+            assert!(own, "{what}: stop hands its factory the host's binder");
+            let binder = super::binding::Binder::new(rooted.clone(), state.clone());
+            let owner = ebs_stop(&var, binder)?;
+            let polled = owner.host().sys().starts_with(scratch.path());
+            assert!(polled, "{what}: the stop polls the scratch host");
+            Ok(owner)
+        };
+        let exit = stop_by(&base, caller, &kind, &mut units, &mut stepping(100_000));
+        match refused {
+            true => {
+                assert_eq!((exit, units.stopped.len()), (2, 0), "{what}");
+                assert_eq!(stood.after(), stood.before, "{what}");
+            }
+            false => assert_eq!((exit, &units.stopped), (1, &vec![unit]), "{what}"),
+        }
+    }
+    let source = include_str!("commands.rs");
+    let stop = &source[source.find("\nfn stop_command(").unwrap()..];
+    let stop = crate::oracle::guard_tests::tokens(&stop[..stop.find("\n}\n").unwrap()]).concat();
+    assert!(
+        stop.ends_with("{stop_of(var,&|binder,_|ebs_stop(var,binder))"),
+        "{stop}"
+    );
+    let reread = &source[source.find("\npub(crate) fn ebs_stop(").unwrap()..];
+    let reread =
+        crate::oracle::guard_tests::tokens(&reread[..reread.find("\n}\n").unwrap()]).concat();
+    assert!(
+        reread.contains("letbase=Reader(var).stop_base()?;"),
+        "the ebs stop reads its base as stop_as does, over an unread device directory: {reread}"
+    );
+}
+
+type Plant = Box<dyn Fn(&Path)>;
+
+fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)> {
     let wrote = |record: Record| -> Plant { Box::new(move |state| record.write(state)) };
     let identified = |serial: &'static str| -> Plant {
         let base = base.clone();
@@ -14807,93 +14896,59 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
             true,
         ),
     ];
-    if let Some(other) = other {
+    if let Some(other) = Record::sample().of_another_kind() {
         rows.push(("another kind with an ENI", wrote(other.with_eni()), true));
         let driven = other.restored_to("vfio-pci");
         rows.push(("another kind of another driver", wrote(driven), true));
         rows.push(("a record of another kind", wrote(other), true));
     }
-    for (what, plant, refused) in rows {
-        for name in std::fs::read_dir(&state).unwrap() {
-            std::fs::remove_file(name.unwrap().path()).unwrap();
-        }
-        plant(&state);
-        let stood = held_tree(&state);
-        let unit = super::units::unit_name(&base, 1);
-        let mut units = Fake {
-            live: vec![unit.clone()],
-            stopped: Vec::new(),
-            lingering: 0,
-        };
-        let caller = (euid(), (0, &host));
-        let kind = |given: super::binding::Binder, word: Option<&str>| {
-            assert_eq!(word, None, "stop is given no kind word");
-            let own = super::measure::Reads::host(&given).sys() == host.sys();
-            assert!(own, "{what}: stop hands its factory the host's binder");
-            let binder = super::binding::Binder::new(rooted.clone(), state.clone());
-            let owner = ebs_stop(&var, binder)?;
-            let polled = owner.host().sys().starts_with(scratch.path());
-            assert!(polled, "{what}: the stop polls the scratch host");
-            Ok(owner)
-        };
-        let exit = stop_by(&base, caller, &kind, &mut units, &mut stepping(100_000));
-        match refused {
-            true => {
-                assert_eq!((exit, units.stopped.len()), (2, 0), "{what}");
-                let mut locked = stood.before.clone();
-                locked.push((state.join(LIFECYCLE), 0o100600, None, Vec::new()));
-                locked.sort();
-                let mut after = stood.after();
-                after.sort();
-                assert_eq!(after, locked, "{what}");
-            }
-            false => assert_eq!((exit, &units.stopped), (1, &vec![unit]), "{what}"),
-        }
-    }
-    let source = include_str!("commands.rs");
-    let stop = &source[source.find("\nfn stop_command(").unwrap()..];
-    let stop = crate::oracle::guard_tests::tokens(&stop[..stop.find("\n}\n").unwrap()]).concat();
-    assert!(
-        stop.ends_with("{stop_of(var,&|binder,_|ebs_stop(var,binder))"),
-        "{stop}"
-    );
-    let reread = &source[source.find("\npub(crate) fn ebs_stop(").unwrap()..];
-    let reread =
-        crate::oracle::guard_tests::tokens(&reread[..reread.find("\n}\n").unwrap()]).concat();
-    assert!(
-        reread.contains("letbase=Reader(var).stop_base()?;"),
-        "the ebs stop reads its base as stop_as does, over an unread device directory: {reread}"
-    );
+    rows
 }
 
 struct Beside {
     state: std::path::PathBuf,
     record: Record,
     unit: String,
-    at: u64,
     frees: u64,
+    leaves: bool,
     readings: u64,
     cycle: Option<std::fs::File>,
     bound: Option<Vec<u8>>,
+    read: bool,
     stopped: Vec<String>,
 }
 
 impl Beside {
     const STEP_US: u64 = 20_000_000;
 
-    fn read(&mut self) -> Option<u64> {
-        self.readings += 1;
-        if self.readings == self.at
-            && let Ok(cycle) = lifecycle(&self.state)
-        {
+    fn begin(&mut self) {
+        if let Ok(cycle) = lifecycle(&self.state) {
             self.record.write(&self.state);
             self.bound = std::fs::read(super::binding::mappings_path(&self.state)).ok();
             self.cycle = Some(cycle);
         }
-        if self.readings >= self.frees {
-            self.cycle = None;
+    }
+
+    fn read(&mut self) -> Option<u64> {
+        self.readings += 1;
+        if self.readings == 1 && self.bound.is_none() {
+            self.begin();
+        }
+        if self.readings >= self.frees && self.cycle.take().is_some() && self.leaves {
+            std::fs::remove_file(super::binding::mappings_path(&self.state)).unwrap();
         }
         Some(self.readings * Self::STEP_US)
+    }
+
+    fn locked_by_stop(&self) -> bool {
+        let second = lifecycle(&self.state)
+            .map(drop)
+            .map_err(|error| error.kind());
+        self.cycle.is_none() && second == Err(std::io::ErrorKind::WouldBlock)
+    }
+
+    fn admit(&mut self) {
+        self.read |= self.locked_by_stop();
     }
 }
 
@@ -14902,6 +14957,14 @@ struct Shown<'b>(&'b std::cell::RefCell<Beside>);
 impl Units for Shown<'_> {
     fn active(&mut self, prefix: &str, _: u64) -> Result<Vec<Live>, String> {
         let start = self.0.borrow();
+        assert!(
+            start.read,
+            "the kind's read under the lock precedes a listing"
+        );
+        assert!(
+            start.locked_by_stop(),
+            "stop lists the units under its lock"
+        );
         let live = start.bound.is_some() && start.stopped.is_empty();
         assert!(start.unit.starts_with(prefix), "{prefix}");
         Ok(Vec::from_iter(live.then(|| Live {
@@ -14913,10 +14976,107 @@ impl Units for Shown<'_> {
 
     fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
         let mut start = self.0.borrow_mut();
+        assert!(start.read, "the kind's read under the lock precedes a stop");
+        assert!(start.locked_by_stop(), "stop ends a unit under its lock");
         start.stopped.push(unit.to_owned());
-        std::fs::remove_file(super::binding::mappings_path(&start.state)).unwrap();
-        start.cycle = None;
+        if !start.leaves {
+            std::fs::remove_file(super::binding::mappings_path(&start.state)).unwrap();
+        }
         Ok(Stopped::Ended)
+    }
+}
+
+struct BesideRow {
+    kind: &'static str,
+    record: Record,
+    timing: &'static str,
+    frees: u64,
+    ahead: bool,
+    exit: i32,
+    ended: bool,
+}
+
+fn beside_rows(first_read: bool) -> Vec<BesideRow> {
+    let other = Record::sample().of_another_kind();
+    let kept = u64::MAX;
+    let timings = [
+        ("returned", 1),
+        ("waits and returns", 6),
+        ("keeps its lock", kept),
+    ];
+    let row = |kind, record: &Record, (timing, frees, ahead), (exit, ended)| BesideRow {
+        kind,
+        record: record.clone(),
+        timing,
+        frees,
+        ahead,
+        exit,
+        ended,
+    };
+    let mut rows = Vec::new();
+    for (timing, frees) in timings {
+        let script = (timing, frees, false);
+        if let Some(other) = &other {
+            let exit = if frees == kept { 1 } else { 2 };
+            rows.push(row("another kind", other, script, (exit, false)));
+        }
+        let own = Record::sample();
+        rows.push(row("its own kind", &own, script, (1, frees != kept)));
+    }
+    if first_read {
+        let script = ("stands ahead, and whose owner hands back", 6, true);
+        if let Some(other) = &other {
+            rows.push(row("another kind", other, script, (2, false)));
+        }
+        rows.push(row("its own kind", &Record::sample(), script, (1, true)));
+    }
+    rows
+}
+
+fn stopped_beside(
+    state: &Path,
+    unit: &str,
+    rows: Vec<BesideRow>,
+    stop: &dyn Fn(&std::cell::RefCell<Beside>) -> i32,
+) {
+    for scripted in rows {
+        let (ahead, exit, ended) = (scripted.ahead, scripted.exit, scripted.ended);
+        let row = format!("a start of {} that {}", scripted.kind, scripted.timing);
+        for name in std::fs::read_dir(state).unwrap() {
+            std::fs::remove_file(name.unwrap().path()).unwrap();
+        }
+        let start = std::cell::RefCell::new(Beside {
+            state: state.to_owned(),
+            record: scripted.record,
+            unit: unit.to_owned(),
+            frees: scripted.frees,
+            leaves: ahead,
+            readings: 0,
+            cycle: None,
+            bound: None,
+            read: false,
+            stopped: Vec::new(),
+        });
+        if ahead {
+            start.borrow_mut().begin();
+        }
+        let got = stop(&start);
+        let start = start.into_inner();
+        let bound = start.bound.expect("the scripted start took the lock");
+        let standing = std::fs::read(super::binding::mappings_path(state)).ok();
+        match ended {
+            true => {
+                let one = vec![unit.to_owned()];
+                assert_eq!((got, &start.stopped), (exit, &one), "{row}");
+                assert_eq!(standing, None, "{row}: the ended owner handed back");
+            }
+            false => {
+                assert_eq!((got, start.stopped.len()), (exit, 0), "{row}");
+                assert_eq!(standing, Some(bound), "{row}: the start's record");
+                let waited = start.readings > 0;
+                assert_eq!(waited, !ahead, "{row}: the stop's wait");
+            }
+        }
     }
 }
 
@@ -14928,6 +15088,10 @@ fn a_stop_beside_a_start_of_another_kind_of_its_cycle_ends_no_unit_and_leaves_th
     use super::measure_steps_tests::made_host;
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: stop's rows need the host's PID namespace");
+        return;
+    }
     let scratch = private_scratch();
     let state = scratch.path().join("state");
     super::owner_tests::private(&state);
@@ -14945,60 +15109,76 @@ fn a_stop_beside_a_start_of_another_kind_of_its_cycle_ends_no_unit_and_leaves_th
     let other = Record::sample().of_another_kind();
     assert_eq!(other.is_some(), head, "the head form's record holds a kind");
     let unit = super::units::unit_name(&base, 1);
-    let kept = u64::MAX;
-    let timings = [
-        ("returned", 1),
-        ("waits and returns", 6),
-        ("keeps its lock", kept),
-    ];
-    let mut rows = Vec::new();
-    for (timing, frees) in timings {
-        if let Some(other) = &other {
-            let exit = if frees == kept { 1 } else { 2 };
-            rows.push(("another kind", other.clone(), timing, frees, exit, false));
-        }
-        let ended = frees != kept;
-        rows.push(("its own kind", Record::sample(), timing, frees, 1, ended));
-    }
-    for (kind, record, timing, frees, exit, ended) in rows {
-        let row = format!("a start of {kind} that {timing}");
-        for name in std::fs::read_dir(&state).unwrap() {
-            std::fs::remove_file(name.unwrap().path()).unwrap();
-        }
-        let start = std::cell::RefCell::new(Beside {
-            state: state.clone(),
-            record,
-            unit: unit.clone(),
-            at: 1,
-            frees,
-            readings: 0,
-            cycle: None,
-            bound: None,
-            stopped: Vec::new(),
-        });
+    let stop = |start: &std::cell::RefCell<Beside>| {
         let factory = |_: super::binding::Binder, word: Option<&str>| {
             assert_eq!(word, None, "stop is given no kind word");
             let binder = super::binding::Binder::new(rooted.clone(), state.clone());
-            ebs_stop(&var, binder)
+            let owner = ebs_stop(&var, binder)?;
+            start.borrow_mut().admit();
+            Ok(owner)
         };
         let caller = (euid(), (0, &host));
-        let mut units = Shown(&start);
+        let mut units = Shown(start);
         let mut clock = || start.borrow_mut().read();
-        let got = stop_by(&base, caller, &factory, &mut units, &mut clock);
-        let start = start.into_inner();
-        let bound = start.bound.expect("the scripted start took the lock");
-        let standing = std::fs::read(super::binding::mappings_path(&state)).ok();
-        match ended {
-            true => {
-                let one = vec![unit.clone()];
-                assert_eq!((got, &start.stopped), (exit, &one), "{row}");
-                assert_eq!(standing, None, "{row}: the ended owner handed back");
-            }
-            false => {
-                assert_eq!((got, start.stopped.len()), (exit, 0), "{row}");
-                assert_eq!(standing, Some(bound), "{row}: the start's record");
-            }
+        stop_by(&base, caller, &factory, &mut units, &mut clock)
+    };
+    stopped_beside(&state, &unit, beside_rows(true), &stop);
+}
+
+#[test]
+fn a_stop_s_read_under_the_lifecycle_lock_refuses_a_start_of_another_kind_on_every_host() {
+    use super::commands::ebs_stop;
+    use super::inputs::Reader;
+    use super::measure_steps_tests::made_host;
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    super::owner_tests::private(&state);
+    let pair = Record::sample();
+    let (instance, boot) = pair.pair();
+    let rooted = made_host(scratch.path(), instance, boot);
+    let vars = vars(&state);
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let base = Reader(&var).base().unwrap();
+    let unit = super::units::unit_name(&base, 1);
+    let read = |start: Option<&std::cell::RefCell<Beside>>| {
+        let binder = super::binding::Binder::new(rooted.clone(), state.clone());
+        ebs_stop(&var, binder)?;
+        if let Some(start) = start {
+            start.borrow_mut().admit();
         }
+        Ok(|_: &str, _: u64| false)
+    };
+    let stop = |start: &std::cell::RefCell<Beside>| {
+        let mut units = Shown(start);
+        let mut clock = || start.borrow_mut().read();
+        let own = || read(Some(start));
+        stop_run(&base, &mut units, &mut clock, own, (Some(BOOT), false))
+    };
+    stopped_beside(&state, &unit, beside_rows(false), &stop);
+    for (what, plant, refused) in ebs_stop_rows(&base) {
+        for name in std::fs::read_dir(&state).unwrap() {
+            std::fs::remove_file(name.unwrap().path()).unwrap();
+        }
+        plant(&state);
+        let record = || std::fs::read(super::binding::mappings_path(&state)).ok();
+        let before = record();
+        let mut units = Fake {
+            live: vec![unit.clone()],
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let exit = stop_run(
+            &base,
+            &mut units,
+            &mut stepping(100_000),
+            || read(None),
+            (Some(BOOT), false),
+        );
+        let stopped = usize::from(!refused);
+        let exit_of = if refused { 2 } else { 1 };
+        assert_eq!((exit, units.stopped.len()), (exit_of, stopped), "{what}");
+        assert_eq!(record(), before, "{what}: the record's bytes");
     }
 }
 
