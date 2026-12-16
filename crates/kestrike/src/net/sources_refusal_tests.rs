@@ -6,12 +6,13 @@
 //!
 //! The scenario's arena holds eight read-response buffers. The first test holds one of them and asks
 //! `sources` for eight: the call finds seven free buffers for eight slots and refuses `Exhausted` before
-//! it takes one, so the pool's high-water mark of buffers off its free stack stays at the one held. The
-//! caller's budget, which already carries an earlier charge, reads as it did before the
-//! call, and the pool's free count is still seven. A budget one byte short of the slots refuses
-//! `Budget` in the same state, with that budget unchanged and no buffer taken. The second test runs the
-//! same steps and then releases the held buffer: the call returns eight slots, the budget grew by eight
-//! slots' bytes and nothing else, and the slots hold every buffer of the pool until they drop.
+//! it takes one or allocates. The caller's budget, which already carries an earlier charge, reads as it
+//! did before the call, and the pool's free count is still seven. A budget one byte short of the slots
+//! refuses `Budget` in the same state, with that budget unchanged and no buffer taken: behind both
+//! refusals the pool's high-water mark of buffers off its free stack still reads the one held. The
+//! second test runs the same steps and then releases the held buffer: the call returns eight slots,
+//! the budget grew by eight slots' bytes and nothing else, and the slots hold every buffer of the pool
+//! until they drop.
 //!
 //! Each test gathers what it saw while the arena lives, lets the buffers and the arena go, and asserts
 //! on the gathered values.
@@ -54,11 +55,13 @@ struct Seen {
     before: (usize, u32),
     /// The call for every buffer of the pool while one is held.
     exhausted: Call,
-    /// The most buffers off the pool's free stack at once, read behind that call.
-    off_stack: u32,
+    /// The thread's allocation calls across that call.
+    allocated: usize,
     /// The call under a budget one byte short of the slots, in the same state; its `used` is that
     /// short budget's.
     short: Call,
+    /// The most buffers off the pool's free stack at once, read behind both refused calls.
+    off_stack: u32,
     /// The call after the held buffer was released, when the run releases it.
     released: Option<Call>,
     /// The pool's free count once every slot and buffer of the run was dropped.
@@ -88,10 +91,12 @@ fn run(release: bool) -> Seen {
             free: free(),
         }
     };
+    let quiet = crate::instrument::allocations();
     let exhausted = call(&mut budget);
-    let off_stack = shared.report(PoolKind::ReadResponse).held_high_water;
+    let allocated = crate::instrument::allocations() - quiet;
     let mut short = EngineBudget::new(slots_bytes() - 1);
     let short = call(&mut short);
+    let off_stack = shared.report(PoolKind::ReadResponse).held_high_water;
     let released = if release {
         drop(held.take());
         Some(call(&mut budget))
@@ -105,16 +110,18 @@ fn run(release: bool) -> Seen {
         pool,
         before,
         exhausted,
-        off_stack,
+        allocated,
         short,
+        off_stack,
         released,
         after,
     }
 }
 
 /// A call that finds the pool one buffer short refuses `Exhausted` from the pool's count, before a
-/// buffer leaves the free stack, and leaves the caller's budget as it was. A budget too small for the
-/// slots refuses `Budget`, unchanged, with no buffer taken.
+/// buffer leaves the free stack and before it allocates, and leaves the caller's budget as it was. A
+/// budget too small for the slots refuses `Budget`, unchanged, with no buffer taken at any moment of
+/// the call.
 #[test]
 fn a_refused_sources_call_leaves_the_budget_and_takes_no_buffer() {
     let seen = run(false);
@@ -134,8 +141,10 @@ fn a_refused_sources_call_leaves_the_budget_and_takes_no_buffer() {
          they were before the call: {seen:?}"
     );
     assert_eq!(
-        seen.off_stack, 1,
-        "the refusal takes no buffer: only the held one ever left the stack: {seen:?}"
+        (seen.off_stack, seen.allocated),
+        (1, 0),
+        "neither refusal takes a buffer, so only the held one ever left the stack, and the \
+         short pool's refusal allocates nothing: {seen:?}"
     );
     assert!(
         matches!(seen.short.outcome, Err(SourcesError::Budget(_))),
