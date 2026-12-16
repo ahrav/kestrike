@@ -112,7 +112,7 @@ use crate::storage::owner_fixture::{
 };
 use crate::storage::{
     BufferArena, BufferConfig, Disk, EngineBudget, HugepageSize, NodeMask, PoolKind, QuiesceStatus,
-    Released, TickConfig, Volume, WorkBudget,
+    Released, TickConfig, Volume, WorkBudget, WritableFill,
 };
 
 /// The body and metadata lengths of the served records, keyed `key(n)` for
@@ -284,30 +284,18 @@ fn the_owner_serves_the_volume() {
     for (n, &(body, metadata)) in RECORDS.iter().enumerate() {
         let bytes = record(n);
         let mut fill = reserve(&storage, &key(n as u8 + 1), metadata, body).expect("a fill");
-        let mut taken = 0;
-        while !owner.fill_progress(&fill).is_ready() {
-            assert!(
-                !owner.fill_progress(&fill).failed,
-                "every write of record {n} succeeds"
-            );
-            if taken < bytes.len()
-                && let Ok(count) = owner.receive_fill(
-                    &mut fill,
-                    &bytes[taken..],
-                    &mut crate::storage::WorkBudget::with_io(0, usize::MAX, usize::MAX),
-                )
-            {
-                taken += count;
-            }
+        let retried = fill_record(&mut owner, &mut fill, n, &bytes, |owner| {
             owner.poll(now_us(start));
-            assert!(start.elapsed() < PATIENCE, "record {n}'s writes finished");
-        }
+            start.elapsed() < PATIENCE
+        });
         drop(
             owner
                 .publish_fill(fill, u64::MAX, 4, &mut WorkBudget::new(1 << 16))
                 .unwrap(),
         );
-        eprintln!("record {n}: metadata {metadata} body {body}");
+        eprintln!(
+            "record {n}: metadata {metadata} body {body}, a write staged past the last byte: {retried}"
+        );
     }
     let mut serving = Serving::start(Duration::from_secs(seconds));
     let mut quiet = QuietDrains::default();
@@ -410,6 +398,51 @@ fn the_owner_serves_the_volume() {
         arena.release().map_err(|_| "held"),
         Ok(Released::Complete)
     ));
+}
+
+/// Streams record `n`'s `bytes` into `fill` through `owner` until the fill is
+/// ready, every unit of the record written, and returns whether a pass found
+/// every byte taken with a unit still unsubmitted. `turn` runs once a pass,
+/// after the receive: it polls the owner, behind whatever its device needs to
+/// end commands, and returns whether the fill's deadline still holds.
+///
+/// A submit the volume refuses for want of a write slot leaves its segment
+/// staged, and the receive that takes the record's last byte returns `Ok` all
+/// the same. Only a later receive submits a staged segment: `fill_progress`
+/// observes, and `poll` applies the terminals of submitted commands and
+/// submits nothing for a fill its caller holds. So a pass receives while a
+/// byte is untaken or a unit is unsubmitted, with an empty slice once every
+/// byte is taken.
+///
+/// # Panics
+///
+/// When a write of the record failed, or `turn` returns `false` before the
+/// fill is ready.
+fn fill_record<'s, 'a, 'm, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'s, 'a, 'm, TestPlatform, D, T>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    n: usize,
+    bytes: &[u8],
+    mut turn: impl FnMut(&mut Owner<'s, 'a, 'm, TestPlatform, D, T>) -> bool,
+) -> bool {
+    let (mut taken, mut retried) = (0, false);
+    while !owner.fill_progress(fill).is_ready() {
+        let progress = owner.fill_progress(fill);
+        assert!(!progress.failed, "every write of record {n} succeeds");
+        let staged = taken == bytes.len() && progress.submitted_units < progress.len_units;
+        retried |= staged;
+        if (taken < bytes.len() || staged)
+            && let Ok(count) = owner.receive_fill(
+                fill,
+                &bytes[taken..],
+                &mut WorkBudget::with_io(0, usize::MAX, usize::MAX),
+            )
+        {
+            taken += count;
+        }
+        assert!(turn(owner), "record {n}'s writes finished");
+    }
+    retried
 }
 
 /// This host's station at base port `local` and its `peers`', which every
@@ -1422,6 +1455,46 @@ impl<'m> Pump<'m, LinkEnd<'m>> for Simulated<'_, '_, '_, '_, '_> {
             self.owner_turn(Actor::Harness(0), || net.borrow_mut().clear(CLIENT_SIDE));
         }
     }
+}
+
+/// The fill of [`the_owner_serves_the_volume`] over the simulated owner, whose
+/// device ends one command a turn. The large record takes more write commands
+/// than the volume has write slots, so the receive that takes its last byte
+/// returns with a submit refused and a segment staged. The fill finishes all
+/// the same: [`fill_record`] goes on receiving with no input until the staged
+/// segments are submitted. A loop that receives only while bytes remain
+/// leaves the fill short of those writes, with no write failed, until its
+/// deadline.
+#[test]
+fn the_record_fill_submits_a_write_refused_at_its_last_byte() {
+    // The 241,011-byte record, the one of the corpus that takes more than one write command.
+    let n = 2;
+    let (body, metadata) = RECORDS[n];
+    let storage = heap_storage_on(SIM_PAYLOAD, BODY_CAP);
+    let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
+    let receive = pool();
+    let (_client_end, owner_end, _net) = network(64, 8384, SESSION, [Faults::default(); 2]);
+    let (mut owner, control) = start(&storage, &buffers, &receive, &[], vec![owner_end]);
+    let bytes = record(n);
+    let mut fill = reserve(&storage, &key(n as u8 + 1), metadata, body).expect("a fill");
+    let mut turn = 0;
+    let retried = fill_record(&mut owner, &mut fill, n, &bytes, |owner| {
+        round(&mut [
+            Act::new(Actor::Disk(0), &mut || control.tick(1)),
+            Act::new(Actor::Owner(0), &mut || owner.poll(turn * TURN_US)),
+        ]);
+        turn += 1;
+        turn * TURN_US < SIM_WAIT_US
+    });
+    assert!(
+        retried,
+        "the receive that took the record's last byte left a write staged"
+    );
+    drop(
+        owner
+            .publish_fill(fill, u64::MAX, 4, &mut WorkBudget::new(1 << 16))
+            .expect("the filled record publishes"),
+    );
 }
 
 #[test]
