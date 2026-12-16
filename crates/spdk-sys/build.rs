@@ -80,7 +80,14 @@ fn main() {
     }
     let pc_path =
         env::var("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|_| DEFAULT_PKG_CONFIG_PATH.into());
-    for directory in env::split_paths(&pc_path).filter(|entry| !entry.as_os_str().is_empty()) {
+    for directory in env::split_paths(&pc_path) {
+        if !directory.is_absolute() {
+            fail(&format!(
+                "SPDK_PKG_CONFIG_PATH is `{pc_path}`, whose entry `{}` is no absolute path; name \
+                 each metadata directory by its absolute path",
+                directory.display()
+            ));
+        }
         println!("cargo::rerun-if-changed={}", directory.display());
     }
     let pc = PkgConfig { path: pc_path };

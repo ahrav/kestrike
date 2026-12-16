@@ -2111,6 +2111,50 @@ fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
 
 #[cfg(not(spdk_sys_asan))]
 #[test]
+fn the_build_refuses_a_metadata_path_with_an_entry_that_is_no_absolute_path() {
+    let mut warm = Warm::new("relative-metadata");
+    let absolute = PathBuf::from(&warm.modules);
+    let krate = std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let shared = krate
+        .components()
+        .zip(absolute.components())
+        .take_while(|(here, there)| here == there)
+        .count();
+    let relative: PathBuf = krate
+        .components()
+        .skip(shared)
+        .map(|_| std::path::Component::ParentDir)
+        .chain(absolute.components().skip(shared))
+        .collect();
+    assert!(relative.is_relative(), "{}", relative.display());
+    assert_eq!(
+        std::fs::canonicalize(krate.join(&relative)).unwrap(),
+        absolute,
+        "{} names the metadata from the crate's directory",
+        relative.display()
+    );
+    let (absolute, relative) = (absolute.to_str().unwrap(), relative.to_str().unwrap());
+    for (value, entry) in [
+        (relative.to_string(), relative),
+        (std::format!("{absolute}:{relative}"), relative),
+        (std::format!("{absolute}:"), ""),
+    ] {
+        warm.modules = value.clone().into();
+        let refused = warm.cargo(&["build"], "measured", None);
+        assert!(!refused.passed, "{value}: {}", refused.stderr);
+        let reason = std::format!(
+            "SPDK_PKG_CONFIG_PATH is `{value}`, whose entry `{entry}` is no absolute path"
+        );
+        assert!(
+            refused.stderr.contains(&reason),
+            "{value}: {}",
+            refused.stderr
+        );
+    }
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
 fn a_refused_rerun_leaves_the_copies_and_the_plan_of_the_last_run_that_passed() {
     let warm = Warm::new("refused-rerun");
     let script = warm.built();

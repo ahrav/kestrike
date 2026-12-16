@@ -642,6 +642,33 @@ fn preflight_ends_at_a_count_of_the_record_s_nul_bytes_that_fails() {
 }
 
 #[test]
+fn preflight_refuses_a_metadata_path_with_an_entry_that_is_no_absolute_path() {
+    let set = measured_install(&ARCHIVES);
+    let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
+    let absolute = lane.path("pkgconfig");
+    let absolute = absolute.to_str().expect("the scratch path is UTF-8");
+    for value in [
+        "pkgconfig".to_owned(),
+        format!("{absolute}:pkgconfig"),
+        format!("{absolute}:"),
+        String::new(),
+    ] {
+        let metadata = [("SPDK_PKG_CONFIG_PATH", value.as_str())];
+        let (step, _, evidence) = preflight_under(lane, machine, lineage, None, &metadata);
+        assert_eq!(step.code, Some(1), "{value:?}: {}", step.stderr);
+        let failure = kept(&evidence.join("failure.txt"), &step, &value);
+        let reason = format!(
+            "SPDK_PKG_CONFIG_PATH is `{value}`; each of its entries must be an absolute path"
+        );
+        assert!(failure.contains(&reason), "{value:?}: {failure}");
+        assert!(
+            absent(&evidence.join("pkg-config.txt")),
+            "{value:?}: the lane started pkg-config"
+        );
+    }
+}
+
+#[test]
 fn preflight_ends_at_a_read_of_the_record_s_lineage_that_fails() {
     let set = measured_install(&ARCHIVES);
     let failing = concat!(
