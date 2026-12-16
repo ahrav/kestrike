@@ -2381,6 +2381,7 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         let unnumbered = answered(&|answer| answer.ask = Some(0));
         let fewer = answered(&|answer| (answer.acked, answer.owed) = (sent - 1, sent - 1));
         let other = answered(&|answer| answer.acked = sent + 1);
+        let under = answered(&|answer| answer.acked = sent - 1);
         let named = record_name("instant", 1);
         state::publish(dir, &named, line(&answer).as_bytes()).unwrap();
         let refused = |change: &dyn Fn(&mut Lost)| {
@@ -2400,7 +2401,7 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         std::fs::remove_file(dir.join(record_name("armed", 1))).unwrap();
         let unarmed = (check(exercise), report());
         let cut = [
-            unnumbered, fewer, other, foreign, worded, unpaired, unread, absent, unarmed,
+            unnumbered, fewer, other, under, foreign, worded, unpaired, unread, absent, unarmed,
         ];
         (whole, changed, failing, passing, asked, cut)
     });
@@ -2454,6 +2455,7 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         "a loss record that states no count leaves the rule the count of the owner's last answer"
     );
     let whys = [
+        "states a count of owed acts",
         "states a count of owed acts",
         "states a count of owed acts",
         "states a count of owed acts",
@@ -2719,12 +2721,16 @@ fn a_check_holds_the_rows_of_a_session_armed_with_loss_to_its_owed_acts_where_it
     });
     assert_eq!((filled, &first.stopped), (0, &Stopped::Clean), "{first:?}");
     cycle.ended(1);
-    // Start 2 is armed with loss and loses its device with no act acknowledged: its session holds no row.
+    // Start 2 is armed with loss and loses its device with no act acknowledged: its session holds no row. The
+    // commands wait for the owner's loss record: with no request sent, the socket's name tells no turn served.
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     let lost = |lose: &AtomicBool| {
         lose.store(true, Ordering::Release);
-        served_out(dir);
+        let begun = Reading::now();
+        while Lost::read(dir, base, 2).ok().flatten().is_none() && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     };
     let rigs = (&mut rig, &mut doubled);
     let (second, (), _) = tenure_to(&cycle, rigs, (2, &armed), End::Loss, lost);

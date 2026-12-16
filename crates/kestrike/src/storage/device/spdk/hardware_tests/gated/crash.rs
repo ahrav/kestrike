@@ -1016,18 +1016,21 @@ fn read_start(exercise: &Exercise, start: u64, session: Option<u64>) -> Result<u
 /// it, for `read`, the start that check judged, with `missed`, the keys whose first read by that check missed.
 ///
 /// It first holds the cycle's loss records to its armed records and its end records, as [`witnessed`] does, also
-/// for a start whose tenure ended in a clean stop. It returns `None` where the cycle's last start stands behind
-/// no interruption (no earlier accepted open, or one whose tenure ended in a clean stop) and was given no
-/// instant. Else it reads the records of every interrupted start of the cycle, the reuse record, the ledger and
-/// the standing check's report, rewrites the report `cell-check.<ordinal>` as [`ruled`] returns it, and returns
-/// the `RESULT` object and the `CLOCK` text to print.
+/// for a start whose tenure ended in a clean stop. It returns `None` where [`Interrupted::all`] names no
+/// interrupted start of the cycle (no earlier accepted open, or a history that reads clean up to the last start)
+/// and the last start was given no instant. Else it reads the records of every interrupted start of the cycle,
+/// the reuse record, the ledger and the standing check's report, rewrites the report `cell-check.<ordinal>` as
+/// [`ruled`] returns it, and returns the `RESULT` object and the `CLOCK` text to print. It judges behind the
+/// cycle's latest interruption. A last start that was given `loss` is held to stand behind that start itself;
+/// one that was given another instant, or none, is not, so behind a start that stopped cleanly it can be judged
+/// by an older interruption of the cycle.
 ///
 /// # Errors
 ///
 /// `judged` returns the reason a cycle is no result: [`ruled`]'s reason, behind the rewritten report;
-/// [`witnessed`]'s; that the last start was given an instant and stands behind no interrupted start; that it was
-/// given `loss` and the start it stands behind was not armed with it; that the cycle's last start is another
-/// than `read`; or the refusal of a record, the ledger or the report's publication.
+/// [`witnessed`]'s; that the last start was given an instant and the cycle holds no interrupted start; that it
+/// was given `loss` and the start it stands behind was not armed with it or stopped cleanly; that the cycle's
+/// last start is another than `read`; or the refusal of a record, the ledger or the report's publication.
 fn judged(
     exercise: &Exercise,
     read: u64,
