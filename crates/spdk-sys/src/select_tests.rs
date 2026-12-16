@@ -2977,6 +2977,15 @@ impl Warm {
             .env("SPDK_SYS_ARCHIVES", digest)
             .env_remove("SPDK_SYS_BINDINGS_ONLY")
             .env_remove("CARGO_BUILD_BUILD_DIR");
+        for (name, _) in std::env::vars_os() {
+            let bytes = name.as_encoded_bytes();
+            let runner = bytes
+                .strip_prefix(b"CARGO_TARGET_")
+                .and_then(|rest| rest.strip_suffix(b"_RUNNER"));
+            if runner.is_some_and(|triple| !triple.is_empty()) || bytes.starts_with(b"PEAK_RSS_") {
+                command.env_remove(&name);
+            }
+        }
         if let Some(searched) = searched {
             let inherited = match std::env::var("CARGO_ENCODED_RUSTFLAGS") {
                 Ok(encoded) => encoded.split('\x1f').map(String::from).collect(),
