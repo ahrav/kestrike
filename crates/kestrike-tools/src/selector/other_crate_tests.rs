@@ -299,6 +299,10 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
     assert_eq!(loaded(&gated, &[], &only), Err(bare("tools")));
     let beside = [record("beside", &["words::holds", "k::cited"], &[])];
     assert!(loaded(&gated, &[], &beside).is_ok());
+    let apart = inventory(KERNEL, UNIT, &tools_unbuilt("simd"));
+    let declared = loaded(&apart, &[], &only).unwrap();
+    assert_eq!(tests(&declared, "kernel", "kernel"), ["k::control"]);
+    assert_eq!(tests(&declared, "tools", "cases"), ["words::holds"]);
     let holder =
         |modules: &str| KERNEL.replace(r#""catalog""#, &(unbuilt(modules) + r#""catalog""#));
     let ignoring = [("kernel", "words::holds")];
