@@ -205,7 +205,11 @@ pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
     crate::exact_child::run(id, Duration::from_secs(60), body);
 }
 
-/// Returns the lines that case `id` reported from a one-case child started with `env` added to its command. The child must report its entry into `id` and pass that case inside 60 seconds.
+/// Runs only case `id` in a child with `env` and returns the lines the case reports.
+///
+/// # Panics
+///
+/// Panics unless the child reports its entry into `id` and its one case passes.
 pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) -> Vec<String> {
     this_process_reaps();
     let child = crate::exact_child::ExactChild::spawn(id, env).unwrap();
