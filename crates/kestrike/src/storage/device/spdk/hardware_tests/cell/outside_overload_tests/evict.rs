@@ -49,6 +49,7 @@ struct Scene {
 enum Admitted {
     EbsClasses,
     SmallClass,
+    EbsAndTwoExtents,
 }
 
 impl Scene {
@@ -63,6 +64,14 @@ impl Scene {
         let classes = match self.admitted {
             Admitted::EbsClasses => ebs_classes(),
             Admitted::SmallClass => vec![ebs_classes()[0]],
+            Admitted::EbsAndTwoExtents => {
+                let mut classes = ebs_classes();
+                classes.push(Class {
+                    metadata: 48,
+                    body: 300_000,
+                });
+                classes
+            }
         };
         let held: u64 = (0..self.residents)
             .map(|key| charged(&classes[self.class_of(key)]))
@@ -373,6 +382,14 @@ fn scenes() -> Vec<Scene> {
         Scene {
             admitted: Admitted::SmallClass,
             ..scene("long-small-h300-cap-small", small, 1024, third, 60_000)
+        },
+        Scene {
+            admitted: Admitted::EbsAndTwoExtents,
+            ..scene("two-extents-small-h0", small, 1024, none, 2000)
+        },
+        Scene {
+            admitted: Admitted::EbsAndTwoExtents,
+            ..scene("two-extents-small-h300", small, 1024, third, 2000)
         },
         scene("skew-small", small, 1024, Hit::Skewed(80_000), 60_000),
         Scene {
