@@ -434,6 +434,20 @@ fn pat_names(pat: &Pat, out: &mut Vec<String>) {
     Names(out).visit_pat(pat);
 }
 
+/// `nested_items` returns the first nested `Item` on each syntax path
+/// through `item`.
+fn nested_items(item: &Item) -> Vec<&Item> {
+    struct Items<'a>(Vec<&'a Item>);
+    impl<'ast> Visit<'ast> for Items<'ast> {
+        fn visit_item(&mut self, item: &'ast Item) {
+            self.0.push(item);
+        }
+    }
+    let mut items = Items(Vec::new());
+    visit::visit_item(&mut items, item);
+    items.0
+}
+
 fn macro_glob(tokens: &TokenStream) -> bool {
     let mut in_use = false;
     for token in tokens.clone() {
@@ -1066,13 +1080,20 @@ impl Index {
     }
 
     /// Records each external module that a known-false item declares,
-    /// through its nested inline modules, as a route the build never takes.
+    /// including declarations in nested inline modules and body-local
+    /// items, as an inactive build route.
     fn inactive_item(&mut self, item: &Item) {
         if !self.macro_names.is_empty() {
             return self.disabled_input(|declared| declared.visit_item(item));
         }
-        let Item::Mod(item) = item else {
-            return;
+        let item = match item {
+            Item::Mod(item) => item,
+            item => {
+                for nested in nested_items(item) {
+                    self.inactive_item(nested);
+                }
+                return;
+            }
         };
         let Ok(path) = Attributes::read(&item.attrs).and_then(Attributes::module_path) else {
             return;

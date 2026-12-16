@@ -5023,3 +5023,28 @@ fn an_uninitialized_conditional_let_leaves_the_call_undetermined() {
     assert!(report.rules.is_empty(), "{report:?}");
     assert!(!report.failures.is_empty(), "{report:?}");
 }
+
+#[test]
+fn a_disabled_function_drops_the_module_files_it_declares() {
+    let dead = (
+        "dead.rs",
+        "pub fn run() { Failure::Violation(0, \"dead rule\"); }",
+    );
+    for root in [
+        "#[cfg(any())] fn unused() { #[path = \"dead.rs\"] mod dead; }",
+        "#[cfg(any())] fn unused() { if true { #[path = \"dead.rs\"] mod dead; } }",
+        "struct S;\n#[cfg(any())] impl S { fn unused() { #[path = \"dead.rs\"] mod dead; } }",
+    ] {
+        assert_ast_rules(ast_fixture(&[("lib.rs", root), dead], false).scan(), &[]);
+    }
+    for live in [
+        "fn used() { #[path = \"dead.rs\"] mod dead; }",
+        "fn used() { if true { #[path = \"dead.rs\"] mod dead; } }",
+        "struct S;\nimpl S { fn used() { #[path = \"dead.rs\"] mod dead; } }",
+    ] {
+        assert_ast_rules(
+            ast_fixture(&[("lib.rs", live), dead], false).scan(),
+            &["dead rule"],
+        );
+    }
+}
