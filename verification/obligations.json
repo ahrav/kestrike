@@ -961,7 +961,7 @@
       "controls": [
         {"test": "storage::volume::lifecycle_tests::negative_control_a_command_released_ahead_of_the_deadline_step_leaves_nothing_held", "violation": "at the deadline"}
       ],
-      "reference": "the test's own custody reading at each sample: the volume's quarantine and timeout counts, the command table's abandoned count, the read-response pool's quarantined and free counts and whether a read's record is live; the record miri-cancelled-command-keeps-custody runs the same test under the interpreter"
+      "reference": "the test's own custody reading at each sample: the volume's quarantine and timeout counts, the command table's abandoned count, the read-response pool's quarantined and free counts and whether a read's record is live; for the read cancelled before its deadline the test reads the same custody at its Done and after its command's release and four rounds, with the volume's quarantine count at two; the record miri-cancelled-command-keeps-custody runs the same test under the interpreter"
     },
     {
       "id": "miri-abandoned-fill-held-until-terminal",
@@ -977,14 +977,18 @@
     {
       "id": "abandoned-fill-held-until-terminal-native",
       "property": "EBS4-E-08",
-      "transition": "a fill of three write commands on the simulated device whose header write is held while its two payload writes complete, abandoned with that write held, once with the abort taking the pool gate and once parked behind it; then a service pass, reservations until the first refusal, the header's release, the volume's settling and a second service pass",
+      "transition": "a fill of three write commands on the simulated device whose header write is held while its two payload writes complete, abandoned with that write held, once with the abort taking the pool gate and once parked behind it; then a service pass, reservations until the first refusal, the header's release, the volume's settling and a second service pass; in a second test, a fill of three write commands abandoned, by the abort that takes the pool gate, with its second payload write and its header write held: that payload write's release and terminal, a service pass, the header's release, the volume's settling and a second service pass",
       "invariant": "In both abort paths the slot counts one right after the payload completions and after service with the header write held, every reservation that the storage granted in the loop is disjoint from the saved extent, and after the header is released and the volume settles the right and set counts are zero and service frees the slot; the check does not date the right's release or track the units between grants.",
       "job": "workspace",
-      "tests": ["storage::writable_tests::an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal"],
-      "controls": [
-        {"test": "storage::writable_tests::negative_control_a_header_released_ahead_of_the_count_reads_no_held_right", "violation": "held to the last terminal"}
+      "tests": [
+        "storage::writable_tests::an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal",
+        "storage::writable_tests::an_abandoned_fill_keeps_its_right_and_set_past_a_terminal_that_is_not_its_last"
       ],
-      "reference": "the slot's count read through the live pool, the volume's count of write sets and the locator the reservation held, saved before the fill's first receive; the test reads the count of one right behind the first submit and ahead of any terminal as well; the loop takes reservations of one unit of body and ends at the storage's first refusal, whose kind the test does not read; the test requires that the loop grants a reservation; the record miri-abandoned-fill-held-until-terminal runs the same test under the interpreter"
+      "controls": [
+        {"test": "storage::writable_tests::negative_control_a_header_released_ahead_of_the_count_reads_no_held_right", "violation": "held to the last terminal"},
+        {"test": "storage::writable_tests::negative_control_both_held_writes_released_ahead_of_the_count_read_no_held_right", "violation": "held past a terminal that is not the last"}
+      ],
+      "reference": "the slot's count read through the live pool, the volume's count of write sets and the locator the reservation held, saved before the fill's first receive; the test reads the count of one right behind the first submit and ahead of any terminal as well; the loop takes reservations of one unit of body and ends at the storage's first refusal, whose kind the test does not read; the test requires that the loop grants a reservation; the second test reads, behind the terminal of its second payload write with the header write held, the slot's count at one, one write set and a service pass that returns no slot and holds one, and behind the header's release the count and the set at zero and the slot freed by service; its control ends both holds ahead of that count's reading; the second test takes no reservation beside the extent; the record miri-abandoned-fill-held-until-terminal runs the first test under the interpreter"
     },
     {
       "id": "miri-publication-unwind-fixed-custody",
