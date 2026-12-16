@@ -4157,6 +4157,199 @@ fn labeled_reads(
     )
 }
 
+type ChargedReads = Vec<((u64, u32), u64)>;
+
+/// Every poll reads the clock at 0, so the recovery I/O share's one window holds every charge. Starting with the first
+/// gate probe, each accepted read's peak gives the cumulative bytes charged through submission. When `refuse` is
+/// `Some(start)`, the device permanently rejects the next submission after the first root read at `start`.
+fn charged_root_reads(
+    store: &Media,
+    label: super::super::super::recovery::Labeled,
+    (named, layout): (NamedCheckpoint, Layout),
+    refuse: Option<u64>,
+) -> (MetadataOutcome, ChargedReads, u64) {
+    use super::super::super::device::{RefusalReason, SubmitRefusal};
+    relaunched_under(
+        sourced(),
+        (store, 1, false),
+        label,
+        naming(named, layout, Vec::new()),
+        |storage, volume, control| {
+            let mut armed = refuse.is_none();
+            let mut charged = Vec::new();
+            for _ in 0..512 {
+                if !volume.readiness().initializing() {
+                    break;
+                }
+                if !armed
+                    && refuse
+                        .is_some_and(|after| root_reads(control).iter().any(|&(at, _)| at == after))
+                {
+                    control.refuse_next(SubmitRefusal {
+                        reason: RefusalReason::InvalidRange,
+                        code: None,
+                    });
+                    armed = true;
+                }
+                super::tests::tick(volume, control);
+                let reads = device_reads(control);
+                assert!(
+                    reads.len() <= charged.len() + 1,
+                    "{label:?}: one poll submits at most one read"
+                );
+                if let Some(&read) = reads.get(charged.len()) {
+                    charged.push((read, volume.recovery_report().io_peak_bytes));
+                }
+            }
+            assert!(armed, "{label:?}: the planted refusal met its read");
+            assert!(
+                charged.iter().all(|&((start, _), _)| start < root_area()),
+                "{label:?}: every read starts in the root area"
+            );
+            assert_eq!(resident(storage), 0, "{label:?}: nothing restored");
+            assert_eq!(writes(control), 0, "{label:?}: no write");
+            let peak = volume.recovery_report().io_peak_bytes;
+            (volume.metadata_outcome(), charged, peak)
+        },
+    )
+}
+
+/// Under `Labeled::Committed`, `Labeled::Pending` or `Labeled::Unlabeled`, a sealed warm attach charges 4096 bytes to
+/// the recovery I/O share for each root read after the gate's two nominal probes: slot A's continuation in
+/// `Phase::Widen`, the slot B read at the offset a verified longer slot A specifies, and each piece of a slot B
+/// candidate. A permanent submission refusal refunds the read's 4096-byte charge.
+#[test]
+fn a_sealed_warm_attach_under_a_label_charges_each_root_read_past_the_gates_two_probes_to_the_recovery_io_share()
+ {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::recovery::{Labeled, Slot};
+    use super::super::super::volume_fixture::OneBlock;
+    use super::super::sealed_sim_tests::{refusals, wide_root};
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            load(volume, control);
+            volume.format_id().expect("the medium's format")
+        },
+    );
+    let blank = || {
+        let blank = media(super::super::super::volume_fixture::MEDIA);
+        blank.borrow_mut().copy_from_slice(&store.borrow());
+        blank.borrow_mut()[..root_area() as usize].fill(0);
+        blank
+    };
+    let zeroed = blank();
+    let at_a = blank();
+    at_a.borrow_mut()[..8192].copy_from_slice(&wide_root(8192, false, Slot::A));
+    let at_b = blank();
+    at_b.borrow_mut()[8192..16_384].copy_from_slice(&wide_root(8192, false, Slot::B));
+    let unread = |slot| Some(MetadataOutcome::SlotUnreadable { slot });
+    type Row<'a> = (
+        &'a str,
+        &'a Media,
+        Option<u64>,
+        Option<MetadataOutcome>,
+        &'a [(u64, u64)],
+        u64,
+    );
+    let rows: [Row<'_>; 5] = [
+        (
+            "a whole 8192-byte root at slot A",
+            &at_a,
+            None,
+            Some(refusals(false, Slot::A)),
+            &[(0, 0), (4096, 0), (4096, 4096), (8192, 8192)],
+            8192,
+        ),
+        (
+            "a whole 8192-byte root at a slot B candidate",
+            &at_b,
+            None,
+            Some(refusals(false, Slot::B)),
+            &[(0, 0), (4096, 0), (8192, 4096), (12_288, 8192)],
+            8192,
+        ),
+        (
+            "a blank root area",
+            &zeroed,
+            None,
+            None,
+            &[
+                (0, 0),
+                (4096, 0),
+                (8192, 4096),
+                (12_288, 8192),
+                (16_384, 12_288),
+            ],
+            12_288,
+        ),
+        (
+            "slot A's continuation refused for good at its submit",
+            &at_a,
+            Some(4096),
+            unread(Slot::A),
+            &[(0, 0), (4096, 0)],
+            0,
+        ),
+        (
+            "a slot B candidate refused for good at its submit",
+            &zeroed,
+            Some(8192),
+            unread(Slot::B),
+            &[(0, 0), (4096, 0), (8192, 4096)],
+            4096,
+        ),
+    ];
+    for label in [
+        Labeled::Committed(own),
+        Labeled::Pending(own),
+        Labeled::Unlabeled,
+    ] {
+        let blank_end = match label {
+            Labeled::Committed(_) => MetadataOutcome::BlankDevice,
+            _ => MetadataOutcome::OtherDevice,
+        };
+        for (case, medium, refuse, ended, charged, peak) in rows {
+            let charged: ChargedReads = (charged.iter())
+                .map(|&(start, peak)| ((start, 4096), peak))
+                .collect();
+            assert_eq!(
+                charged_root_reads(medium, label, (named, layout), refuse),
+                (ended.unwrap_or(blank_end), charged, peak),
+                "{label:?}: {case}"
+            );
+        }
+    }
+}
+
+/// On an atomic area at a 12,288-byte unit under `Labeled::Committed`, a warm attach over a blank root area charges the
+/// recovery I/O share for its one root read after the two slot probes, its whole 12,288 bytes.
+#[test]
+fn an_atomic_warm_scan_at_a_12288_byte_unit_charges_its_whole_later_root_read_to_the_recovery_io_share()
+ {
+    use super::super::super::recovery::Labeled;
+    const UNIT: u32 = 12_288;
+    let (store, named, layout, own) = imaged(UNIT);
+    let _unit = super::super::super::volume_fixture::Unit::hold(UNIT);
+    store.borrow_mut()[..root_area() as usize].fill(0);
+    assert_eq!(
+        charged_root_reads(&store, Labeled::Committed(own), (named, layout), None),
+        (
+            MetadataOutcome::BlankDevice,
+            vec![
+                ((0, UNIT), 0),
+                ((12_288, UNIT), 0),
+                ((24_576, UNIT), 12_288)
+            ],
+            12_288
+        )
+    );
+}
+
 /// On an atomic area, a warm attach under a committed label classifies the root pair using a 4096-byte read at each of
 /// offsets 0 and 4096: the medium's own roots open; a zeroed root area ends `BlankDevice` after reading its eight blocks; both slots with a damaged
 /// version field end `Unsupported` at slot A; a whole `0x8003` root in slot A beside a zeroed slot B ends
