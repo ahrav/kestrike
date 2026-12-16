@@ -53,7 +53,11 @@
 //!   refused configuration and a refused arena leave the process's one
 //!   environment unspent; a start whose environment stage refuses its
 //!   configuration gives it back behind its arena's release, so no other
-//!   start is admitted while that arena is mapped.
+//!   start is admitted while that arena is mapped. A start that unwinds
+//!   ahead of the environment's stage, as out of the caller's `completed`
+//!   behind the arena's stage, keeps its reservation for the same reason:
+//!   the arena that unwind leaks stays mapped, and the process stays
+//!   latched.
 //! - The inventory is checked ahead of everything: a start whose mappings
 //!   are another instance's or another boot's, or on a host whose identity
 //!   is unreadable, returns [`StartError::Inventory`] with nothing reserved
@@ -826,7 +830,9 @@ impl<P: Platform> Stages<P> for Native {
 /// its stop nor its detach. The pools, the registration and the arena stay
 /// as a held release leaves them, and an environment that had started
 /// stays started, so a later start in the process then returns
-/// [`StartError::Second`]. A caller's
+/// [`StartError::Second`]. An unwind ahead of the environment's stage
+/// keeps the start's reservation, so a later start returns that error
+/// behind it as well. A caller's
 /// stop or detach that unwinds ends the release there: the stages ahead of
 /// it ran, and no later stage runs. A caller that outlives an unwind keeps
 /// the lock, which it owns outside the frames the unwind drops, for the
@@ -897,7 +903,7 @@ where
     let Some(reservation) = stages.reserve() else {
         return unstarted(StartError::Second);
     };
-    let mut reservation = Some(reservation);
+    let mut reservation = Slot(Some(reservation));
     let Some(core) = stages.core() else {
         return unstarted(StartError::Core);
     };
@@ -906,10 +912,7 @@ where
         Err(error) => return unstarted(StartError::Config(error)),
     };
     let arena = match stages.arena(&validated, platform, budget) {
-        Ok(arena) => {
-            caller.completed(Stage::Arena);
-            arena
-        }
+        Ok(arena) => arena,
         Err(failure) => {
             // A rollback whose unmap the kernel refused keeps its mapping, which nothing retries.
             let release = match failure.retained {
@@ -926,6 +929,8 @@ where
     };
     // The arena's value leaves this frame through its release alone. A held release and an unwind leak it with its platform, so no platform's drop unmaps memory a device may still reach.
     let arena = ManuallyDrop::new(arena);
+    // The hook stands behind the arena's custody: an unwind out of it leaves the arena mapped and the reservation kept.
+    caller.completed(Stage::Arena);
     let allowed = allowed_devices(mappings);
     let environment = EnvConfig {
         core,
@@ -940,7 +945,7 @@ where
         ran: Vec::new(),
         platform: PhantomData,
     };
-    let (body, ended) = match start.stages.environment(&environment, &mut reservation) {
+    let (body, ended) = match start.stages.environment(&environment, &mut reservation.0) {
         Err(error) => (Err(StartError::Environment(error)), Ok(())),
         Ok(env) => {
             caller.completed(Stage::Environment);
@@ -966,6 +971,22 @@ where
 
 /// A release stage that refused, and why.
 type Refused<E> = (ReleaseStage, Cause<E>);
+
+/// The start's reservation of the process's one environment, in the slot
+/// the environment's stage takes it out of. Dropped by a return, a
+/// reservation still in the slot clears the process's latch. Dropped by an
+/// unwind, it is kept: the unwind leaks the start's arena mapped, and no
+/// later start is admitted beside that mapping.
+struct Slot(Option<Reservation<'static>>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            // A forgotten reservation never clears the latch.
+            std::mem::forget(self.0.take());
+        }
+    }
+}
 
 /// Holds the release at `stage` once the teardown watchdog expired: its
 /// worker decided the deadline passed and asked the supervisor to contain,

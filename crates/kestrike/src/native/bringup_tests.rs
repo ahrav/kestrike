@@ -149,6 +149,8 @@ pub(super) enum Plant {
     KeptAttach,
     /// The environment stage refuses its configuration, which leaves the start's reservation unspent.
     Unconfigured,
+    /// The caller's hook behind the arena's stage unwinds.
+    HookUnwinds,
 }
 
 /// The calling thread's core under the script.
@@ -273,6 +275,15 @@ fn pool(mock: &MockPool, lease: &DeviceLease) -> PacketMempool<'static> {
         );
     }
     PacketMempool::mocked(mock.mp, state, lease.device())
+}
+
+/// Asserts that every buffer of `kind` is free: no handle of one is out, so
+/// no reference into the kind's bytes is live while a mock writes its
+/// mbufs, whoever calls the stage and in whatever order.
+fn all_free(arena: &BufferArena<TestPlatform>, kind: PoolKind) {
+    let free = arena.pools().pool(kind).free_count();
+    let count = arena.config().pool(kind).count;
+    assert_eq!(free, count, "every buffer of the kind is free");
 }
 
 /// The pair gives the refused dequeue count and the outstanding object count for the pool refused at `stage`, in that order.
@@ -448,7 +459,8 @@ impl Stages<TestPlatform> for Scripted {
             return Err(PacketPoolError::Reserve);
         }
         assert_eq!(reserve, config().reserve);
-        // SAFETY: this stage is the first of a start to use the receive kind, so no reference into its buffers is live while the mock writes their mbufs. The mock's ops run through the pool the receive stage returns and the burst over it, which borrow the arena and so end ahead of its release and of its drop; a mock that no receive stage took is dropped unused when the start's call ends, and so is the state a late release kept. Behind a release the arena refused, the script only ends the kind's served claim, which is the arena's own state: a refused release hands the arena back alive and mapped.
+        all_free(arena, PoolKind::PacketReceive);
+        // SAFETY: the assertion above shows every buffer of the receive kind free, so no handle of one is out and no reference into its bytes is live while the mock writes their mbufs. The mock's ops run through the pool the receive stage returns and the burst over it, which borrow the arena and so end ahead of its release and of its drop; a mock that no receive stage took is dropped unused when the start's call ends, and so is the state a late release kept. Behind a release the arena refused, the script only ends the kind's served claim, which is the arena's own state: a refused release hands the arena back alive and mapped.
         let mock =
             unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketReceive, Role::Receive) };
         mock.arm();
@@ -469,7 +481,8 @@ impl Stages<TestPlatform> for Scripted {
         budget
             .charge(POOL_CHARGES[0])
             .map_err(MempoolError::Budget)?;
-        // SAFETY: as for the receive pool's mock: this stage is the header kind's first user, and the returned pool borrows the arena.
+        all_free(arena, PoolKind::PacketHeader);
+        // SAFETY: as for the receive pool's mock: the assertion above shows every buffer of the header kind free, and the returned pool borrows the arena.
         let mock = unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketHeader, Role::Header) };
         mock.arm();
         if self.script.plants(Plant::ForeignPool) {
@@ -799,6 +812,9 @@ impl CallerStage<TestPlatform> for Caller {
         // The hook stands right behind its own stage: the last acquisition step recorded is the one it names, so a hook that runs late, early or with others fails every start through it.
         let last = ups(&self.script.log.borrow()).last().copied();
         assert_eq!(last, Some(stage), "the hook behind its own stage");
+        if stage == Stage::Arena && self.script.plants(Plant::HookUnwinds) {
+            panic!("the hook behind the arena's stage unwinds");
+        }
         self.script.reached.borrow_mut().push(stage);
     }
 }
@@ -1771,6 +1787,33 @@ fn a_body_that_unwinds_runs_no_release_stage() {
         0,
         "the dropped port cleared bus mastering"
     );
+}
+
+/// A caller's hook that unwinds behind the arena's stage leaves the arena
+/// mapped, as a body's unwind does, and keeps the start's reservation: the
+/// process stays latched, so its next start returns `Second`, reaches no
+/// stage and maps no arena beside the one the unwind leaked.
+#[test]
+fn a_hook_that_unwinds_behind_the_arena_keeps_the_arena_mapped_and_the_process_latched() {
+    let mut process = Process::new();
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        process.served(None, Some(Plant::HookUnwinds))
+    }));
+    let Err(panic) = unwound else {
+        panic!("the hook's panic leaves the call");
+    };
+    let text = panic.downcast_ref::<&str>().copied();
+    assert_eq!(text, Some("the hook behind the arena's stage unwinds"));
+    let log = process.script.log.take();
+    assert_eq!(ups(&log), [Stage::Arena]);
+    assert_eq!(downs(&log), []);
+    assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.mapped(), 1, "the unwind leaves the arena mapped");
+    assert!(process.latched(), "the unwound start keeps its reservation");
+    let (ended, log) = process.served(None, None);
+    assert_eq!(ended.body.err(), Some(StartError::Second));
+    assert_eq!(ended.release.map(|report| report.stages), Ok(Vec::new()));
+    assert!(log.is_empty(), "the next start reaches no stage: {log:?}");
 }
 
 /// The port's stop is callable apart from the release: a body that takes
