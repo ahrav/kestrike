@@ -104,7 +104,8 @@ fn a_whole_run_reads_ok_with_its_restart_open_and_its_two_figures() {
         .map(String::as_str)
         .collect();
     let mut six = MEMBERS.to_vec();
-    (members.sort_unstable(), six.sort_unstable());
+    members.sort_unstable();
+    six.sort_unstable();
     assert_eq!(members, six);
 }
 

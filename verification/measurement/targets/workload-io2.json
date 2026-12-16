@@ -1,0 +1,152 @@
+{
+ "kind": "io2",
+ "inputs": [
+  {
+   "path": "crates/kestrike-tools/src/measure/bounds.rs",
+   "sha256": "9c285790637152438bc740963c70def37a2b0b4ec37614bd2bc53cf9e4e4ec94"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/fio.rs",
+   "sha256": "20a676a96077212c856e32acdbf5d9f81093179ea410fe5b0a9fe105a636fcee"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/input.rs",
+   "sha256": "752c2a16445bafc623633be0ca82417b100096ff88b93a64a7bc8a45fcf92002"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/judge.rs",
+   "sha256": "72bf3618266856430c2410e5abc0d1f7737a9eed62ba77a340a1f7c01bbbb13a"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/mod.rs",
+   "sha256": "692896ec20a927ae51f13ab4f67ad2b521178bbe7928d94d0d90da110dfcdf6d"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/reader.rs",
+   "sha256": "0c5cb68f27e1b985fbe4bd8b574c8a59ea2c2012d63ee154edd326126251b639"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/samples.rs",
+   "sha256": "64e77075a19a491b39441f72b5df316e9047eee101c6ce9d5b96d72e46b64fc7"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/sha256.rs",
+   "sha256": "dec344178100c6adf78c7ac11e5942f038aa16d87c6c95830ccf2747b31b56a1"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/tape.rs",
+   "sha256": "b8f9e4db4d2b3d239ed5e4fb42de4b0d2341c2d0da8acaaca7693a6f8a4ce6e2"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/targets.rs",
+   "sha256": "6a9db43a7ce6121eb29dc56290f44b39c3379c20ed730485ff96f5bb71d55917"
+  },
+  {
+   "path": "crates/kestrike-tools/src/measure/workload.rs",
+   "sha256": "5d5953be949b08335bac494008ffbc58000359e4017f09e7a8235c3ea333dfad"
+  },
+  {
+   "path": "crates/kestrike-tools/src/tools/measure_judge.rs",
+   "sha256": "6efb823fd33b0c0ae96298d509a778048d8c6931431bfaa0a0b1b2057db96ed7"
+  },
+  {
+   "path": "crates/kestrike-tools/src/tools/measure_tape.rs",
+   "sha256": "99d53b4905db04a203bcbce5f48608ef2d12954120ad352e479f4cebfc6f994b"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md",
+   "sha256": "032927ef90937a083e9cd0bb44f090fc97da76fb9896aab83d14584b074e7850"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/admission.rs",
+   "sha256": "c29977ceb16f8254727bfe68f56a80779350aaf8627a20e9d43323c7d5b00efe"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",
+   "sha256": "7e532e9a9536376f7ecd80e1ff2655d368da78cdd33a877589cde0befed827cc"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.start.rs",
+   "sha256": "5b90d3b2204dd822e3a4d9aac979204f05b589c726f3bcb74f2ae8b7b2153e88"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/characterize.rs",
+   "sha256": "c482fd60eef8b4a2b4c3d5f39ec910957c821e27052a4b4a165971b3aafb93d5"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/judged.rs",
+   "sha256": "162a358a73f9f86f8b29b0ef2160b30bd3443b4a5ded2b767b80e0a9e9fd2ea4"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/measure.rs",
+   "sha256": "ac7a9acde7e026278550add162b449947a88cdba60c5e2f0d46066975e1811c0"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/mod.rs",
+   "sha256": "9d36e073316e5cf4b47c3a5cde39b8fb58143c2624aa30c2071be6750d185af7"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/pass.rs",
+   "sha256": "3ee8812c1bdae863da431b97df952e308d0f6e512ad9dd0a439dcb1702f0568d"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/relay.rs",
+   "sha256": "8ac6626dfd4d9d9ef653dc7891aa9bb23f494668c8341c643985c37d5c0f2840"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/stand.rs",
+   "sha256": "55a02fb4118afa7527618c3c571383e50325131f236573507d33b1267ecc2505"
+  },
+  {
+   "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/tenure.rs",
+   "sha256": "6a3b2ecc15fa5e943f5abaf2c5b2b65050f951291e21f61d7f20c0bd4fe487b4"
+  },
+  {
+   "path": "verification/measurement/targets/value-rules-io2.md",
+   "sha256": "781145e81b9b8a5ff6f17bc174a4c1e57fbc486b80b291f2b1253d2848554d9a"
+  }
+ ],
+ "sizes": {
+  "object_bytes": [
+   8192,
+   15743,
+   241011,
+   8076
+  ],
+  "metadata_bytes": [
+   48,
+   48,
+   48,
+   0
+  ],
+  "weights": [
+   1,
+   1,
+   1,
+   1
+  ],
+  "large_object_bytes": 241011,
+  "volume_gib": 64,
+  "population_objects": 600000,
+  "keys": "uniform"
+ },
+ "rates": {
+  "concurrency": 8,
+  "requests_per_second": 1200,
+  "miss_share": 0.05,
+  "raw_flush": false
+ },
+ "durations": {
+  "steady_s": 300,
+  "saturation_s": 60,
+  "restart_span_s": 60,
+  "refill_cap_s": 1800
+ },
+ "seeds": [
+  1,
+  2,
+  3,
+  4,
+  5
+ ]
+}
