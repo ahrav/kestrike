@@ -235,11 +235,16 @@ fn fio_job_prints_the_golden_job_file_of_the_made_workload() {
 
 #[test]
 fn fio_job_prints_the_golden_job_file_of_the_ebs_workload() {
-    let workload = package().join("../../verification/measurement/targets/workload-ebs.json");
-    let workload = workload.to_str().expect("UTF-8");
+    let sealed = package().join("../../verification/measurement/targets/workload-ebs.json");
+    let workload = sealed.to_str().expect("UTF-8");
     let run = tool(&["fio-job", "--workload", workload]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
-    assert_eq!(run.stdout, read(&golden("job-ebs.fio")));
+    let held = String::from_utf8(read(&golden("job-ebs.fio"))).expect("UTF-8");
+    let stamp = "description=workload_sha256=";
+    let named = held.lines().find_map(|line| line.strip_prefix(stamp));
+    let named = named.expect("a job of the golden file names a digest");
+    let expected = held.replace(named, &hexdigest(&read(&sealed)));
+    assert_eq!(String::from_utf8(run.stdout).expect("UTF-8"), expected);
 }
 
 #[test]
