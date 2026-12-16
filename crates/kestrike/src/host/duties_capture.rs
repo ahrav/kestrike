@@ -277,6 +277,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         self.quarantine
     }
 
+    /// At turn-clock time `now` (microseconds), `capture_due` returns `Some(true)` when capture is idle and either
+    /// the byte trigger or the time ceiling is due. For configured capture, it returns `Some(false)` otherwise.
+    #[cfg(test)]
+    pub(crate) fn capture_due(&self, now: u64) -> Option<bool> {
+        let capture = self.capture.as_ref()?;
+        Some(capture.policy.due(nanos(now), false, false))
+    }
+
     #[inline(never)]
     pub(super) fn capture<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,

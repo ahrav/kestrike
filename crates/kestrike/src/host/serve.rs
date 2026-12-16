@@ -337,6 +337,31 @@ where
         Ok(Some(exit)) => exit,
         Err(_) => Exit::Rerun(Rerun::Unwound),
     };
+    Err(ended_short(owner, exit, held, at))
+}
+
+/// `ended_short` prepares a rise that stopped short of `Live` for its one cold fallback
+/// ([`fall_back`](super::fallback::fall_back)). It takes the fallback's verdict from the owner first
+/// (DECIDE-BEFORE-HAND-OVER). For a held load it then builds the final status, dated at `at`, the rise's last
+/// reading of its turn clock. Under a verdict of [`Verdict::Drop`] it retains that status for the fallback;
+/// otherwise it calls [`hand_over`] on `held.status` and stores any status that [`hand_over`] returns in
+/// [`Unbrought::unpublished`] (HELD-LOAD). If the verdict unwinds, `ended_short` returns
+/// `Exit::Rerun(Rerun::Unwound)` in [`Unbrought::exit`] before building the final status.
+///
+/// [`bring_up`] calls `ended_short` after its loop. A caller that drives [`turn_up`] directly calls `ended_short`
+/// once per short rise: after the [`turn_up`] that returned [`Rising::Short`], with that exit, or after a turn
+/// that unwound, with [`Rerun::Unwound`]. The caller calls `ended_short` before any further poll of `owner`.
+pub(crate) fn ended_short<'s, 'a, 'm, P, D, T>(
+    owner: Owner<'s, 'a, 'm, P, D, T>,
+    exit: Exit,
+    held: Handover<'_>,
+    at: u64,
+) -> Box<Unbrought<'s, 'a, 'm, P, D, T>>
+where
+    P: Platform,
+    D: Disk,
+    T: Datagrams<'a>,
+{
     let mut unbrought = Unbrought {
         exit,
         custody: Custody::Owner(Box::new(owner)),
@@ -351,7 +376,7 @@ where
             Ok(decided) => unbrought.verdict = decided,
             Err(_) => {
                 unbrought.exit = Exit::Rerun(Rerun::Unwound);
-                return Err(Box::new(unbrought));
+                return Box::new(unbrought);
             }
         }
     }
@@ -378,7 +403,7 @@ where
         unbrought.unpublished =
             last.and_then(|status| hand_over(held.status, status, held.tries).err());
     }
-    Err(Box::new(unbrought))
+    Box::new(unbrought)
 }
 
 /// Where one [`turn_up`] left a bring-up.

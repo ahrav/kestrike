@@ -362,6 +362,10 @@ pub struct Ended<'a, D: Disk> {
     /// ready step refused behind an attach error that names no driver condition, and a fresh path whose host-ID
     /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for.
     pub cause: Option<Cause>,
+    /// Whether a fresh first acquisition's refusal shows its bump acknowledged: the flip target the refusal
+    /// carries is past `E = 0`. A bump of unknown reply and every refusal ahead of the bump read false, as does
+    /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart.
+    pub bumped: bool,
 }
 
 /// What [`recover`] returns.
@@ -442,6 +446,7 @@ where
         Role::Fresh => recovery.start(RecoveryKind::Fresh, now_us),
         Role::Retired | Role::Standby { .. } | Role::Unnamed => {}
     }
+    let mut bumped = false;
     let sequence = match (role, reached.single()) {
         (Role::Restart, Some(single)) => contain(|| {
             inputs::single_restart(inputs, peers, single)
@@ -470,7 +475,10 @@ where
                         named: None,
                     }
                 })
-                .map_err(|refused| single_cause(&refused, role))
+                .map_err(|refused| {
+                    bumped = refused.recovery.is_some_and(|flip| flip.attempts > 0);
+                    single_cause(&refused, role)
+                })
         }),
         (Role::Restart, None) => contain(|| {
             inputs::restart(inputs, peers)
@@ -497,6 +505,7 @@ where
                     }
                 })
                 .map_err(|refused| {
+                    bumped = refused.flip.is_some_and(|flip| flip.attempts > 0);
                     let class = RecoveryRefusal::from(&refused);
                     let cause = Cause::Fresh(refused.check.clone());
                     let exit = fresh_exit(&refused, inputs.holder().volume);
@@ -518,7 +527,7 @@ where
     let acquired = sequence.unwrap_or(Err((Exit::Rerun(Rerun::Unwound), None)));
     match finish(acquired, fencer, recovery) {
         Ok(tenure) => Recovery::Tenure(tenure),
-        Err(ended) => Recovery::Ended(ended),
+        Err(ended) => Recovery::Ended(Box::new(Ended { bumped, ..*ended })),
     }
 }
 
@@ -598,6 +607,7 @@ where
         device,
         refusal,
         cause,
+        bumped: false,
     }))
 }
 
@@ -620,6 +630,7 @@ where
         device: fencer.release(),
         refusal: None,
         cause: None,
+        bumped: false,
     }))
 }
 

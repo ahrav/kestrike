@@ -9,7 +9,9 @@
 //!   refuses on that turn stays with the duties for [`Duties::take_unpublished`]. A turn ends the tenure when the
 //!   duties return an exit, or when the owner's state at the publication names one through
 //!   [`serve::ended`](super::super::serve::ended), the reading the serving loop takes after the duties: a lost
-//!   device, a poisoned owner, or an authority that withdrew or closed with an exit.
+//!   device, a poisoned owner, or an authority that withdrew or closed with an exit. A turn that the caller's
+//!   work behind the duties ended builds its status through [`Duties::end_turn`], from the owner as that work
+//!   left it.
 
 use super::super::link::{Inbound, Link, Request, Run, Status};
 use super::Duties;
@@ -143,8 +145,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// The status of the turn that ended the tenure, when the link side held the cell at that turn's publication:
-    /// the turn on which the duties returned an exit, or on which the owner's state named one
-    /// ([`serve::ended`](super::super::serve::ended)) when the duties published. That turn has no successor to
+    /// the turn on which the duties returned an exit, on which the owner's state named one
+    /// ([`serve::ended`](super::super::serve::ended)) when the duties published, or which
+    /// [`Duties::end_turn`] published. That turn has no successor to
     /// publish it, so the caller takes it after the serving loop and publishes it there, where a retry delays no
     /// owner turn.
     pub fn take_unpublished(&mut self) -> Option<Status> {
@@ -156,6 +159,23 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// and its flip flag. `None` for duties with no link and before a turn ended the tenure.
     pub fn ending_status(&self) -> Option<Status> {
         self.linking.as_ref()?.ending
+    }
+
+    /// Publishes the ending status of a turn that ended the tenure behind the duties' own turn: the caller's work
+    /// behind [`Duties::turn`] returned an exit, or left the owner in a state that names one
+    /// ([`serve::ended`](super::super::serve::ended)). The status is built whatever the period, from the owner as
+    /// that work left it, and it becomes the tenure's [`Duties::ending_status`]; where the held cell refuses it,
+    /// it waits for [`Duties::take_unpublished`], so both describe that one snapshot. A turn the duties themselves
+    /// ended holds its ending status already: this call then publishes nothing and reads no clock, as it does
+    /// for duties with no link.
+    pub fn end_turn<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &Owner<'_, 'a, '_, P, D, T>,
+        now: u64,
+    ) {
+        if self.ending_status().is_none() {
+            self.publish(owner, now, true);
+        }
     }
 
     pub(super) fn inbound<'a, D: Disk, T: Datagrams<'a>>(
@@ -246,6 +266,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         };
         if last {
             linking.ending = Some(status);
+            // The ending status and its unpublished copy describe one snapshot: a status the cell took leaves no
+            // older refused copy behind it.
+            linking.unpublished = (!published).then_some(status);
         }
         if published {
             linking.phase = Some(phase);
@@ -254,8 +277,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 period => period.min(STATUS_US),
             };
             linking.status_at = now.saturating_add(period);
-        } else if last {
-            linking.unpublished = Some(status);
         }
     }
 }
