@@ -330,7 +330,11 @@ fn record_in(dir: &std::path::Path, name: &str) -> serde_json::Value {
 }
 
 fn no_store(setup: &Setup) -> bool {
-    absent(&setup.state.join(crate::soak::STORE_DIR))
+    no_store_in(&setup.state)
+}
+
+fn no_store_in(state: &std::path::Path) -> bool {
+    absent(&state.join(crate::soak::STORE_DIR))
 }
 
 fn absent(path: &std::path::Path) -> bool {
@@ -1189,10 +1193,7 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
         (Opened::Refused, "binding", &Stopped::Clean)
     );
-    assert!(
-        store_records(&setup).is_empty() && untouched(&rig),
-        "{tenured:?}"
-    );
+    assert!(no_store(&setup) && untouched(&rig), "{tenured:?}");
     assert_eq!(record(&setup, "cell-open.1")["reason_code"], "binding");
 
     let local = FreshRecords {
@@ -1200,7 +1201,7 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         ..owner_records(&setup)
     };
     assert_eq!(direct().binds(&rig, &local), Ok(()));
-    let mappings = other.0.state_dir().join("mappings");
+    let mappings = other.0.directory().anchored().join("mappings");
     let mut elsewhere = crate::bind::mappings_tests::sample(None);
     (elsewhere.nvme.as_mut().unwrap()).volume = "vol-0fedcba9876543210".to_owned();
     std::fs::remove_file(&mappings).unwrap();
@@ -1214,7 +1215,7 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         (tenured.open, tenured.code.as_str()),
         (Opened::Refused, "binding")
     );
-    assert!(store_in(other.0.state_dir()).is_empty() && untouched(&rig));
+    assert!(no_store_in(other.0.state_dir()) && untouched(&rig));
     let landed = state::read(other.0.state_dir(), "cell-open.1")
         .unwrap()
         .expect("the refused open record in the lock's directory");
@@ -1273,7 +1274,7 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
             (Opened::Refused, "pair"),
             "{pair:?}"
         );
-        assert!(store_in(held.0.state_dir()).is_empty() && untouched(&rig));
+        assert!(no_store_in(held.0.state_dir()) && untouched(&rig));
         let name = format!("cell-open.{ordinal}");
         assert!(held.0.state_dir().join(&name).is_file() && absent(&setup.state.join(&name)));
     }
@@ -1290,7 +1291,7 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
         (Opened::Refused, "bounds", &Stopped::Clean)
     );
-    assert!(store_in(held.0.state_dir()).is_empty() && untouched(&rig));
+    assert!(no_store_in(held.0.state_dir()) && untouched(&rig));
 
     assert!(!direct().unproven(&rig));
     rig.unstopped = true;
@@ -1413,7 +1414,12 @@ fn a_store_the_retirement_marker_names_is_refused_store_with_its_records_unchang
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH);
     let marker = format!("{} {}\n", store.ino(), born.unwrap().as_nanos());
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     let tenured = refused_with_no_driver(&setup, Run::of(2), "store");
     assert_eq!(tenured.reason.as_deref(), Some(MARKED), "{tenured:?}");
 
@@ -1439,7 +1445,12 @@ fn a_store_the_retirement_marker_names_is_refused_store_with_its_records_unchang
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH);
     let marker = format!("{} {}\n", store.ino(), born.unwrap().as_nanos());
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     let tenured = refused_with_no_driver(&setup, Run::of(1), "store");
     assert_eq!(tenured.reason.as_deref(), Some(MARKED), "{tenured:?}");
     assert!(
@@ -1458,7 +1469,12 @@ fn a_store_made_beside_a_marker_that_names_no_directory_opens_again_though_it_re
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let marker = "7 11\n";
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     let repeating = Repeating::of(marker);
     let first = tenure_of(&mut rig, &mut doubled, &setup, 1);
     let second = tenure_of(&mut rig, &mut doubled, &setup, 2);
@@ -1469,7 +1485,12 @@ fn a_store_made_beside_a_marker_that_names_no_directory_opens_again_though_it_re
     );
     assert!(absent(&setup.state.join("soak-store.retiring")));
 
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     let named = refused_with_no_driver(&setup, Run::of(3), "store");
     assert_eq!(
         named.reason.as_deref(),
@@ -1493,7 +1514,12 @@ fn a_tenure_removes_a_marker_that_names_no_directory_ahead_of_the_store_or_ends_
     let retiring = setup.state.join("soak-store.retiring");
     let live = setup.state.join(crate::soak::STORE_DIR);
     let marker = "7 11\n";
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     assert!(no_store(&setup), "premise: the marker names no directory");
 
     let unlink = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
