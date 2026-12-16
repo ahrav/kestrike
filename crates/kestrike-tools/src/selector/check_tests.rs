@@ -3465,6 +3465,10 @@ fn a_net_root_s_unit_test_that_hands_its_tests_elsewhere_or_stands_behind_a_test
             format!("#[cfg_attr(test, test)]\nfn early() {{}}\n{whole}"),
             " stands behind a test of its module",
         ),
+        (
+            format!("emits_a_test!();\n{whole}"),
+            " stands behind a test of its module",
+        ),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (to, words) in rows {
@@ -5353,4 +5357,67 @@ fn a_file_that_cannot_keep_is_passed_over_before_a_link_of_its_chain_is_read() {
     fs::create_dir(net.join("fetch")).expect("the directory is made");
     fs::write(net.join("fetch/plain.rs"), "fn plain() {}\n").expect("the file is written");
     assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+}
+
+#[test]
+fn a_macro_call_ahead_of_a_unit_test_is_a_test_ahead_and_no_module() {
+    const ITEM: &str = "macro_rules! unit_test { () => {}; }";
+    let rows = [
+        ("emits_a_test!();\n", (false, true)),
+        ("mod early;\n", (true, false)),
+        ("mod early {}\n", (true, false)),
+        ("#[test]\nfn early() {}\n", (false, true)),
+        ("mod early;\nemits_a_test!();\n", (true, true)),
+        ("fn helper() {}\n", (false, false)),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (above, places) in rows {
+        let items = super::unit_tests(Path::new("a.rs"), &format!("{above}{ITEM}"))
+            .expect("the text reads");
+        let read: Vec<(bool, bool)> = items
+            .iter()
+            .map(|item| (item.after_module, item.after_test))
+            .collect();
+        found.push((above, read));
+        expected.push((above, vec![places]));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn an_inner_attribute_that_is_no_gate_leaves_a_keeper_a_holder_and_the_root_as_they_are() {
+    const ITEM: &str = "macro_rules! unit_test { () => {}; }";
+    let rows = [
+        "#![allow(dead_code)]\n",
+        "#![doc = \"A line.\"]\n",
+        "#![expect(unused, reason = \"a reason\")]\n#![rustfmt::skip]\n",
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for inner in rows {
+        let whole = Ok(super::Build::Ordinary);
+        found.push((
+            inner,
+            "a.rs",
+            (shown_forms(&format!("{inner}{ITEM}")), Vec::new()),
+        ));
+        expected.push((inner, "a.rs", (vec![whole], Vec::new())));
+        for file in ["client.rs", "fetch.rs", "mod.rs"] {
+            let scratch = Top::new();
+            let net = with_net(&scratch);
+            let path = net.join(file);
+            let source = fs::read_to_string(&path).expect("the source reads");
+            fs::write(&path, format!("{inner}{source}")).expect("the source is written");
+            let (cited, plants) = net_rules(&scratch.loaded());
+            found.push((inner, file, (Vec::new(), [cited, plants].concat())));
+            expected.push((inner, file, (Vec::new(), Vec::new())));
+        }
+    }
+    assert_eq!(found, expected);
+}
+
+fn shown_forms(text: &str) -> Vec<Form> {
+    selected(text)
+        .into_iter()
+        .map(|(_, form, _)| form)
+        .collect()
 }

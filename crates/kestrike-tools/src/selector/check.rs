@@ -1568,14 +1568,6 @@ fn item_start(text: &str, entries: &[(usize, &Entry)], place: usize) -> usize {
     }
 }
 
-/// `declared` returns the top-level `mod` items of the source `text`.
-fn declared(path: &Path, text: &str) -> Result<Vec<Line>, Error> {
-    let tokens = tokens_of(path, text)?;
-    let lines = lines(&tokens, text, None);
-    plain_names(path, text, &lines)?;
-    Ok(lines)
-}
-
 fn lines(tokens: &Tokens, text: &str, scope: Option<usize>) -> Vec<Line> {
     let entries = siblings(tokens, scope);
     let is = |place: usize, expected: &str| {
@@ -1645,15 +1637,16 @@ fn lint_level(tokens: &Tokens, text: &str, group: usize) -> bool {
 /// compiler compares identifiers in Normalization Form C and this check compares their text, so it
 /// reads a scope whose module names are ASCII and stops at any other.
 fn plain_names(path: &Path, text: &str, lines: &[Line]) -> Result<(), Error> {
-    let mut first: Option<&Line> = None;
-    let mut pending: Vec<&Line> = lines.iter().collect();
-    while let Some(line) = pending.pop() {
-        if !line.name.is_ascii() && first.is_none_or(|found| line.start < found.start) {
-            first = Some(line);
-        }
-        pending.extend(&line.inner);
+    fn first(lines: &[Line]) -> Option<&Line> {
+        lines.iter().find_map(|line| {
+            if line.name.is_ascii() {
+                first(&line.inner)
+            } else {
+                Some(line)
+            }
+        })
     }
-    match first {
+    match first(lines) {
         None => Ok(()),
         Some(line) => Err(outside_ascii(path, text, line.start, &line.name)),
     }
@@ -2930,7 +2923,9 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
         }
     }
     let mut kept = BTreeSet::new();
-    let (above, below): (Vec<Line>, Vec<Line>) = declared(&root, &text)?
+    let root_lines = lines(&tokens, &text, None);
+    plain_names(&root, &text, &root_lines)?;
+    let (above, below): (Vec<Line>, Vec<Line>) = root_lines
         .into_iter()
         .partition(|line| line.start < definition.start);
     for line in &above {
