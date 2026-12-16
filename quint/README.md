@@ -2646,10 +2646,12 @@ control of the deposed-commands history, described below, clears it for the
 one write its deposed tenure holds. A
 command already executed keeps its bytes, and each test asserts that a tenure
 it keeps stepping holds no waiting command when a takeover preempts it, so no
-test establishes or relies on END. The deposed-commands history is the one
-exception: its deposed tenure holds one write, submitted ahead of the preempt
-and not yet executed, and the script ends it, which supplies END-foreign
-there and establishes nothing. The
+test with a takeover preempt establishes or relies on END. The
+deposed-commands history is the one exception: its deposed tenure holds one
+write, submitted ahead of the preempt and not yet executed, and the script
+ends it, which supplies END-foreign there and establishes nothing. The same
+script ends a waiting read after hand removal in the fenced arm of
+`fleet::host_tests::window_step`. The
 device's Reservation Report is answered from a table of the tenure's own,
 which takes the shared reservation's registrants once the tenure is deposed.
 Each tenure's serving clock reads the elapsed time of the tenure's own rounds
@@ -2737,7 +2739,8 @@ Reservation Conflict script completes a command the
 device has not executed once the preempt removed the tenure's registration.
 The harness documents that script for a command issued after the preempt, and
 this history is the one exception to the rule that a stepped tenure holds no
-waiting command at a preempt. The simulated device draws no line between a
+waiting command at a takeover's preempt. The simulated device draws no line
+between a
 write submitted ahead of the preempt and not yet executed and a write issued
 behind it, so the ownership monitor records the held write as accepted after
 the fence: the device counts the write accepted at its submit, and the

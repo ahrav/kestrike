@@ -17,13 +17,14 @@
 //! alone clear that script), so a deposed tenure's medium commands end as an exclusive-access reservation ends them
 //! for a command issued after the preempt, NEW-EXCLUSION. A command that executed before the preempt keeps its bytes,
 //! and each test asserts that a tenure it keeps stepping holds no waiting command when a takeover preempts it, so no
-//! history relies on the reservation ending a command queued before the preempt, END. The one exception is the
-//! history of `deposed_commands`: its deposed tenure submits one write ahead of its successor's preempt, the device
-//! has not executed it when the fence lands, and the script ends it as it ends a command issued behind the preempt,
-//! since the simulated device draws no line between the two. That history names the premise the script stands for
-//! there, END-foreign, and establishes it no more than any other history does. The device's Reservation Report is
-//! answered from a table of the tenure's own, which shows the tenure holding until the tenure is deposed and from
-//! then on takes the shared reservation's registrants at each owner turn.
+//! history with a takeover preempt relies on the reservation ending a command queued before the preempt, END. The
+//! one exception is the history of `deposed_commands`: its deposed tenure submits one write ahead of its successor's
+//! preempt, the device has not executed it when the fence lands, and the script ends it as it ends a command issued
+//! behind the preempt, since the simulated device draws no line between the two. That history names the premise the
+//! script stands for there, END-foreign, and establishes it no more than any other history does. The same script
+//! ends a waiting read after hand removal in the fenced arm of `fleet::host_tests::window_step`. The device's
+//! Reservation Report is answered from a table of the tenure's own, which shows the tenure holding until the tenure
+//! is deposed and from then on takes the shared reservation's registrants at each owner turn.
 //! Each tenure's serving clock reads the tenure's own true-time cell through the world's strategy. The cell advances
 //! `ROUND_US` for each round the tenure steps or pauses, and a nested tenure's rounds leave it unchanged, so the outer
 //! tenure's clock stands still until its next round. The strategy is `Frozen` under the fixture bounds by default: a

@@ -54,9 +54,9 @@
 //! ([`device_round`]), which completes a command the device has not executed with Reservation Conflict once the
 //! takeover's preempt removed the tenure's registration. The parent module documents the script for a command
 //! issued after the preempt, and this history is the one exception to its sentence that a stepped tenure holds no
-//! waiting command at a preempt. The simulated device draws no line between a write submitted ahead of the preempt
-//! and not yet executed and a write issued behind it: the device counts the write accepted at its submit, and C takes
-//! no turn between the submit and the fence, so its next
+//! waiting command at a takeover's preempt. The simulated device draws no line between a write submitted ahead of
+//! the preempt and not yet executed and a write issued behind it: the device counts the write accepted at its
+//! submit, and C takes no turn between the submit and the fence, so its next
 //! `Commands` step follows D's `Fenced` step and the ownership monitor records the held write as accepted after the
 //! fence. The script's terminal is the Reservation Conflict status, so the history reads C's withdrawal on a conflict
 //! and not on the status of a command that a Preempt-and-Abort aborted. The control clears the script for that write.
