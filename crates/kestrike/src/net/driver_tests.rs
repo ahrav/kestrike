@@ -1481,22 +1481,27 @@ fn an_invalidate_whose_session_ends_with_no_successor_ends_expired_at_its_deadli
     });
 }
 
-/// An outcome the engine decides inside the turn's offers is written in that turn. A get, a put and an invalidate are submitted together over a session whose send sequence is spent. The turn's offers admit the get and the put, which send nothing yet, and then the invalidate, whose send finds the sequence spent: the engine deletes the session and ends the get `Failed` and the put, of which no frame was offered, `NotStarted`. Both terminals stand behind that same turn, stamped with its time, ahead of any cancel or deadline of a later turn; the invalidate, which no session carries, ends `OwnerUnavailable` in the next.
-#[test]
-fn an_outcome_the_engine_decides_inside_the_offers_is_written_in_that_turn() {
-    let sent = payload(20_000, 4);
+/// An outcome the engine decides inside the turn's offers is written in that turn: an invalidate's send that finds the session's send sequence spent ends the session inside the engine, behind the turn's step, and with it the session's gets and puts. The owner is silent, so no reply gives a poll a frame to send. Where `sent`, a get and a put are admitted two turns before and their GET and BEGIN have left; else they are admitted in the offers of the exhausting turn itself, ahead of the invalidate, and no frame of the put was offered. Their deadline is the time of the turn behind the exhausting one, where a driver that had left the engine's outcomes unread would end both `Expired`. Behind the exhausting turn both terminals stand, stamped with its time: the get `Failed` with the engine's status, the put `Unknown` where its BEGIN left and `NotStarted` where none did. The invalidate, which no session carries, ends `OwnerUnavailable` in the next turn.
+fn an_outcome_decided_inside_the_offers_is_written_in_that_turn(sent: bool) {
+    let body = payload(20_000, 4);
     scene(0x0FF, |mut scene| {
         scene.open(1);
-        let sessions = scene.driver.client_mut().sessions_mut();
-        sessions.set_send(PeerId(0), u64::MAX);
+        scene.silent = true;
         let put = Request::Put {
             version: CacheVersion(1),
             metadata_len: 0,
-            body_len: sent.len() as u32,
+            body_len: body.len() as u32,
             ttl_ms: 60_000,
         };
-        let get = scene.submit(key(1), Request::Get, &[], 40_000);
-        let put = scene.submit(key(2), put, &sent, 40_000);
+        let ahead = if sent { 2 } else { 0 };
+        let wait_us = (ahead + 1) * ROUND_US;
+        let get = scene.submit(key(1), Request::Get, &[], wait_us);
+        let put = scene.submit(key(2), put, &body, wait_us);
+        for _ in 0..ahead {
+            scene.round();
+        }
+        let sessions = scene.driver.client_mut().sessions_mut();
+        sessions.set_send(PeerId(0), u64::MAX);
         let invalidate = scene.submit(key(1), Request::Invalidate { low: 0, high: 9 }, &[], 40_000);
         let now = scene.now();
         scene.round();
@@ -1510,14 +1515,28 @@ fn an_outcome_the_engine_decides_inside_the_offers_is_written_in_that_turn() {
             (get.outcome, get.status, get.endpoint, get.decided_us),
             (Outcome::Failed, Some(Status::SessionMismatch), None, now)
         );
+        let settled = if sent {
+            Outcome::Unknown
+        } else {
+            Outcome::NotStarted
+        };
         assert_eq!(
             (put.outcome, put.endpoint, put.decided_us),
-            (Outcome::NotStarted, None, now)
+            (settled, None, now),
+            "a put whose BEGIN left: {sent}"
         );
         assert_eq!(scene.end(invalidate, 1).outcome, Outcome::OwnerUnavailable);
-        assert!(scene.begins.is_empty(), "no BEGIN left for the put");
+        assert_eq!(scene.begins.len(), usize::from(sent), "the put's one BEGIN");
+        scene.silent = false;
         scene.drain();
     });
+}
+
+/// [`an_outcome_decided_inside_the_offers_is_written_in_that_turn`] for a get and a put admitted in the exhausting turn's own offers, and for a get and a put whose frames left two turns before.
+#[test]
+fn an_outcome_the_engine_decides_inside_the_offers_is_written_in_that_turn() {
+    an_outcome_decided_inside_the_offers_is_written_in_that_turn(false);
+    an_outcome_decided_inside_the_offers_is_written_in_that_turn(true);
 }
 
 /// A complete get of an object with no byte carries zero bytes, both lengths zero and no allocation: it has no fragment, so the driver took no lease and did not observe the manifest. Beside it, a complete get of one fragment carries its bytes, its lengths and the manifest's allocation.

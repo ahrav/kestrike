@@ -546,9 +546,17 @@ impl Operation {
         }
     }
 
-    /// Reads the engine's outcome of a pending operation once more at `now_us`, behind the turn's step, and ends the operation with it. The driver calls it where an offer of this turn may have ended the session inside the engine, so an outcome the engine decided there is written in the turn that produced it, ahead of a later turn's deadline or cancel.
+    /// Ends a pending operation at `now_us` with an outcome the engine has decided for its get or its put, and retires that request; an operation the engine has not decided is left as it stands, with no fragment copied or supplied. The driver calls it behind the turn's step, where an offer of this turn may have ended the session inside the engine, so an outcome the engine decided there is written in the turn that produced it, ahead of a later turn's deadline or cancel.
     pub(super) fn settle<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>, now_us: u64) {
-        if let Some(ending) = self.progress(client) {
+        let decided = match self.engine {
+            Engine::Get { id, .. } => client.terminal(id).is_some(),
+            Engine::Put { id, .. } => client.put_outcome(id).is_some(),
+            Engine::Idle | Engine::Invalidate { .. } => false,
+        };
+        if self.pending()
+            && decided
+            && let Some(ending) = self.progress(client)
+        {
             self.end(ending, now_us);
             self.retire(client);
         }
