@@ -170,12 +170,15 @@ A reader takes the record by these rules.
 - The record states the tenure of its header's ordinal and no other: a reader judges that tenure's writes by it,
   and a record with no `write` line states that the tenure passed no write to the device.
 - A last line without its line feed is an append the cut tore, and reads as absent: the write's submission or the
-  completion's hand-over it would state did not happen. A torn `refused` line leaves its write reading as in
-  flight, and a torn `read` line says nothing of its read.
+  completion's hand-over it would state did not happen. A torn `refused` line leaves its write reading as one
+  with no recorded terminal, and a torn `read` line says nothing of its read.
 - The submission or hand-over of the last whole line may not have happened. One pick states a completion and
   hands it over for each completion in turn, ahead of the cache's reading of any, so the cache may have acted on
   none of the `completed` lines that end the record in a run.
-- A `write` with neither a `completed` nor a `refused` line was in flight.
+- A `write` with neither a `completed` nor a `refused` line has no recorded terminal or refusal. Its line
+  states an intention: the wrapper syncs it ahead of the call that passes the write on and records no return
+  of that call. So the record does not state that the device took the write, nor that the wrapper submitted
+  it: the device may hold the write's bytes or not.
 - A `completed` line whose `ok` is false states a write the device failed or cut short. It says nothing of
   which of the write's bytes the device holds.
 - A `read` line states a submission, not that the device took the read. The read of the first unit that each
@@ -199,16 +202,25 @@ with an unproven stop.
 The cycle's second `start`, the one that finds the cycle's `cell-writes` under the same two words, reads the
 device before its owner writes to it. It replays `cell-writes` by the reader's rules above over pieces of 4096
 bytes. A write with a `completed` line whose `ok` is true settles the pieces it covers, with its digests. A
-write with a `completed` line whose `ok` is false opens them, since the record says nothing of which of its
-bytes the device holds, and an open piece is not read. A write the device refused changes no piece. A write
-with no seen terminal, neither a `completed` nor a `refused` line, leaves a settled piece under it settled,
-since the device may not have taken the write, and adds its own digest to what the piece may read as, since
-the device may have. The reading then reads each piece from the device and holds its SHA-256 to the digests
-the record admits for it. A short read counts as a piece the device does not hold.
+write the device refused changes no piece. A write with no recorded terminal, neither a `completed` nor a
+`refused` line, leaves a settled piece under it settled, since the device may not have taken the write, and
+adds its own digest to what the piece may read as, since the device may have. A write of at most 16,384 bytes
+with a `completed` line whose `ok` is false is judged the same way, against both images: its failure states
+no whole transfer, and the piece under it holds the bytes that stood or that write's. These two are the
+unresolved writes. A longer write with a `completed` line whose `ok` is false opens its pieces, and so does
+the shorter last piece of a failed write over a longer settled piece, since the record says nothing of which
+of those bytes the device holds; an open piece is not read. The reading then reads each piece from the device
+and holds its SHA-256 to the digests the record admits for it. A short read counts as a piece the device does
+not hold.
+
+A piece under a write of the record that the reading does not judge is counted as unjudged, and the report
+states the count: an open piece, and a piece under unresolved writes that no completed write stands under,
+outside a judged unit. An unjudged piece changes no verdict; the count says how much of what the tenure
+wrote the reading left without a judgment.
 
 A settled piece under no later write must read as its completed write's bytes. A write that completes over a
-piece replaces what the writes ahead of it left there, one with no seen terminal among them: the reading takes
-the record's order as the device's for two writes over one piece. A write with no seen terminal
+piece replaces what the writes ahead of it left there, an unresolved one among them: the reading takes
+the record's order as the device's for two writes over one piece. An unresolved write
 that covers a settled piece is judged as one unit where it is one command of at most 16,384 bytes: all of its
 pieces read as that write's, or all read as they stood under it. A third image fails, and so does a mix of
 pieces that each read as one of the two writes'. The unit's pieces that no completed write stands under are
@@ -217,14 +229,22 @@ settled pieces that read as they stood, where the read gave the piece whole: the
 content for them, so the reading cannot
 tell that write's bytes there from bytes an earlier cycle left. The bound is the
 exercise's judged unit, taken from the gated shape's buffer, the most bytes of one payload write; it states
-nothing of the device's own atomic write size. A longer write with no seen terminal, and two such writes over
-one piece, are judged at each settled piece alone: the piece reads as its completed write's bytes or as a
-later write's. A write with no seen terminal that covers no settled piece settles nothing and is not read.
+nothing of the device's own atomic write size. A longer write with no recorded terminal, and two unresolved
+writes over one piece, are judged at each settled piece alone: the piece reads as its completed write's bytes
+or as one of those writes'. An unresolved write that covers no settled piece settles nothing and is not read;
+its pieces are unjudged.
+
+The record states the order in which the wrapper stated its writes, and no order in which the device took two
+writes that were both unresolved. A range under two unresolved writes is therefore no trial of a write unit:
+the reading judges no unit there, states no order of the two, and passes each settled piece of the range with
+any one of the admitted images, so two whole landings in either order and a mix of the two writes' pieces
+read alike. The report does not count such a range apart from the other pieces it read.
 
 A record replays for a reading only where the device can hold no later tenure's writes: its header states an
 earlier start than the reading's, at most 64 starts back, and no start between the two entered a tenure. A
 tenure record of such a start that is not the run's and cycle's refuses the replay as well. A record in which
-the shorter last piece of a write that the device took, or may have taken, lands on a longer settled piece
+the shorter last piece of a write that the device took, or may have taken with no failure stated, lands on a
+longer settled piece
 does not replay either, since no digest would hold that piece's remaining bytes.
 
 The reading takes one of two roads to the device, and its report states which:
@@ -278,6 +298,7 @@ removal fails as well, and `check` then judges it.
 | `writer` | the start whose tenure `cell-writes` states; null where the record did not replay |
 | `writes` | the SHA-256 of the bytes of `cell-writes` as the reading read them, a torn last line among them; null where the record did not replay |
 | `settled` | the count of the pieces the reading must read: the settled pieces, and the pieces of a judged unit that no completed write stands under |
+| `unjudged` | the count of the pieces under a write of the record that the reading does not judge: the pieces a failed write opened, and the pieces under unresolved writes that no completed write stands under, outside a judged unit |
 | `read` | the count of those pieces the road gave a read of |
 | `failed` | null, or the first piece that read short or as no image the record admits: `write` (the number of the completed write over the piece, or of the later write where none stands under it), `start` and `len` (bytes on the device) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes). For a unit that read as a mix it is the first piece that read as other than it stood |
 | `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table; a shorter piece lands on a settled one; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read |

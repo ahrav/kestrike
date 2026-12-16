@@ -113,10 +113,10 @@ fn read(var: Var<'_>, instant: Instant) -> Read {
     };
     let declared = reading::record(&dir, &by)
         .ok()
-        .filter(|(header, _, sha256)| {
-            header.instant == instant && report.writes.as_ref() == Some(sha256)
+        .filter(|replay| {
+            replay.header.instant == instant && report.writes.as_ref() == Some(&replay.sha256)
         })
-        .map(|(header, settled, _)| (header.ordinal, settled.len() as u64));
+        .map(|replay| (replay.header.ordinal, replay.judged.len() as u64));
     Read::Stands {
         line: report.line(),
         fact: report.fact(&by, declared),
