@@ -20,7 +20,7 @@ pub(crate) use count::{
     CEILING_US, Counts, Keeping, Late, Micros, TIMEOUT, Timed, Timeout, timeout,
 };
 pub(crate) use delay::{Delayed, instant_us};
-pub(crate) use form::{Form, Settled, unreached, unstated};
+pub(crate) use form::{Form, Settled, digest, unreached, unstated};
 pub(crate) use rig::{Kept, Rig, boot_micros, kept};
 pub(crate) use waits::{SETTLE_RESERVE, Waiting, quieting, settling, wall_us};
 

@@ -23,9 +23,17 @@
 //!   a cycle is no result. Then a failing judgment that reads the record prints its failing `RESULT`. Then the
 //!   rules of the event cut ([`late::unreached`]'s precondition of the form and [`unfilled`]), and such a cycle
 //!   is no result. Any other cycle passes. So `ok` true shows a cycle that reached its event, and a failing
-//!   `RESULT` shows a failure the cycle read, whether it reached its event or not. The order runs behind a
-//!   standing check that read every key: one that ends at a bare error in answer to a read prints no `RESULT`,
-//!   also where it read a hit with other bytes ahead of that error.
+//!   `RESULT` shows a failure the cycle read, whether it reached its event or not. A hit with other bytes is one
+//!   that the standing check read or that a `reuse` of any start of the cycle recorded. A standing check that ends
+//!   above 0, as at a bare error in answer to a read, judges nothing; where a hit with other bytes was read ahead
+//!   of that end, [`unfinished`] prints a failing `RESULT` of the gated check's own and a report that says the
+//!   scan did not finish.
+//! - LATE-MARKS: a late cycle has three marks on its interrupted start: an armed record that names `late`, the
+//!   counts of `late` in the owner's record, and a settle record. A cycle in which the armed record or the
+//!   counts stand without the other two is no result and is never graded by the rules of another instant or of
+//!   none; that holds as well for a last start that stands behind no interrupted start while a start of the
+//!   cycle holds one of those two marks. A settle record is read only behind an armed record of `late`:
+//!   `settle` refuses every other start, so a settle record beside no such armed record changes no reading.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,7 +48,7 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{Binder, Host};
 use super::super::cell::channel::{Call, Replied, Reply};
 use super::super::cell::commands::{
-    self, Seen, Var, last_open, outside_state, own_euid, stated_as, told,
+    self, Seen, Var, last_open, outside_state, own_euid, pinned, state_held, stated_as, told,
 };
 use super::super::cell::device::no_iommu_allowed;
 use super::super::cell::exercise::{
@@ -416,14 +424,16 @@ pub(crate) fn filling<C: Call>(
 
 /// The start that a cycle's last start stands behind, the interrupted one: its session, what it was armed with,
 /// the record its owner left, and, for `check` behind a start that was armed with `late`, the record of the
-/// `settle` that ran behind it. `reuse` reads no settle record, and behind any other start `check` reads none,
-/// so an exercise with no `settle` step rests on none.
+/// `settle` that ran behind it and the keys whose hit held other bytes in a `reuse` of a start below the last.
+/// `reuse` reads no settle record, and behind any other start `check` reads none, so an exercise with no
+/// `settle` step rests on none.
 pub(super) struct Interrupted {
     pub(super) ordinal: u64,
     pub(super) session: Option<u64>,
     pub(super) armed: Option<Armed>,
     pub(super) record: Option<Record>,
     pub(super) settled: Option<Settled>,
+    pub(super) changed: Vec<u64>,
 }
 
 impl Interrupted {
@@ -439,19 +449,31 @@ impl Interrupted {
             armed: Armed::read(dir, base, ordinal)?,
             record: Record::read(dir, base, ordinal)?,
             settled: None,
+            changed: Vec::new(),
         }))
     }
 
-    /// `with_settle` reads the record of the `settle` that ran behind the start, where it was armed with `late`.
+    /// `with_settle` reads for `check`, behind a start that was armed with `late`, the record of the `settle`
+    /// that ran behind it, and the reuse record of each start below `last`, of which it takes the keys whose hit
+    /// held other bytes. Behind every other start it reads neither, so a settle record there is never read. It
+    /// returns beside the start the refusal of a reuse record below `last` that it could not read.
     ///
     /// # Errors
     ///
     /// `with_settle` returns the refusal of the settle record.
-    fn with_settle(mut self, dir: &Path, base: &Base) -> Result<Self, String> {
-        if self.instant() == Some(Instant::Late) {
-            self.settled = Settled::read(dir, base, self.ordinal)?;
+    fn with_settle(
+        mut self,
+        dir: &Path,
+        base: &Base,
+        last: u64,
+    ) -> Result<(Self, Option<String>), String> {
+        if self.instant() != Some(Instant::Late) {
+            return Ok((self, None));
         }
-        Ok(self)
+        self.settled = Settled::read(dir, base, self.ordinal)?;
+        let (keys, unread) = changed(dir, base, 1..last);
+        self.changed = keys;
+        Ok((self, unread))
     }
 
     fn instant(&self) -> Option<Instant> {
@@ -490,6 +512,21 @@ pub(crate) struct Reused {
     pub(crate) unacked: Vec<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) acked: Option<u64>,
+}
+
+/// `changed` reads the reuse record of each start in `starts` and returns the keys whose hit held other bytes
+/// than the pattern's, a read that the owner refused at its integrity check among them, with the refusal of
+/// the first reuse record it could not read. A record that is refused names no key, and it hides none that
+/// another record names.
+fn changed(dir: &Path, base: &Base, starts: std::ops::Range<u64>) -> (Vec<u64>, Option<String>) {
+    let (mut keys, mut unread) = (Vec::new(), None);
+    for start in starts {
+        match recorded::<Reused>(dir, "reuse", start, base) {
+            Ok(round) => keys.extend(round.into_iter().flat_map(|round| round.other)),
+            Err(why) => unread = unread.or(Some(why)),
+        }
+    }
+    (keys, unread)
 }
 
 /// `tried` reads each of `keys` once in order, leaves a key that misses as it is and refills a key whose hit holds
@@ -565,6 +602,11 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 
 /// `reusing` runs `reuse` behind the cycle's last start and publishes `cell-reuse.<ordinal>`.
 ///
+/// It takes the state directory once: it opens the directory the cycle's state path names, as the standing
+/// check does, and reads its records, connects to its owner and publishes its tally through that one
+/// directory, whatever the path names later. It exits 2 where the path names no directory of mode 0700 that the
+/// command's user owns.
+///
 /// It asks the owner for the covered ranges only where the interrupted start's record names a range and that
 /// start was armed with a held instant; else it tries each key once. Behind a last start that was armed with
 /// `late` it goes on past a read that the owner answers with an error and past a refill that it answers with no
@@ -573,6 +615,26 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 /// other bytes, a range stays uncovered behind the pass, the owner refuses or the channel, the ledger or the
 /// record's publication fails.
 pub(crate) fn reusing<C: Call>(
+    exercise: &Exercise,
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> i32 {
+    let input = [("WORKLOAD", exercise.workload.as_path())];
+    let held = outside_state(&exercise.base.state, &input)
+        .and_then(|()| state_held(&exercise.base.state, own_euid()));
+    let held = match held {
+        Ok(held) => held,
+        Err(why) => return usage(&why),
+    };
+    let mut within = exercise.clone();
+    within.base.state = pinned(&held);
+    let exit = reusing_within(&within, connect, clock);
+    drop(held);
+    exit
+}
+
+/// `reusing_within` is [`reusing`] over an exercise whose state path names the directory that `reusing` holds.
+fn reusing_within<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     clock: &mut dyn FnMut() -> Option<u64>,
@@ -652,27 +714,88 @@ pub(crate) fn reusing<C: Call>(
     }
 }
 
-/// The keys the standing check read, and those of them whose first answer was a miss.
+/// The keys the standing check read, those of them whose first answer was a miss, those whose hit the owner's
+/// integrity check refused or whose bytes are the pattern's at no version the pattern fills the key with, and
+/// the key of the first read that ended with an error, a refusal or no reply, at which a standing scan ends.
 #[derive(Default)]
 struct Reads {
     read: BTreeSet<u64>,
     missed: BTreeSet<u64>,
+    other: BTreeSet<u64>,
+    ended_at: Option<u64>,
 }
 
 /// `Tap` is the `Call` the standing check reads through. It hands each request to its connection and returns
-/// the reply unchanged, and notes the key of each read whose first answer is a miss.
+/// the reply unchanged, and notes the key of each read whose first answer is a miss, of each hit with other
+/// bytes that came under `session`, the open record's, and of the first read that ended with no answer.
+/// `fills` holds, for each key, the versions the pattern fills it with: the ledger's rows name no other.
 struct Tap<'n, C> {
     call: C,
     reads: &'n RefCell<Reads>,
+    pattern: Pattern,
+    session: Option<u64>,
+    fills: BTreeMap<u64, Vec<u64>>,
+}
+
+impl<'n, C> Tap<'n, C> {
+    fn over(call: C, reads: &'n RefCell<Reads>, (pattern, opening): (&Pattern, &Opening)) -> Self {
+        let mut fills: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+        for act in pattern.steps().filter(|act| act.op == Op::Fill) {
+            fills.entry(act.key).or_default().push(act.version);
+        }
+        Self {
+            call,
+            reads,
+            pattern: pattern.clone(),
+            session: opening.session,
+            fills,
+        }
+    }
+
+    /// Whether the hit of `key` holds other bytes: the owner judged it an error, or its bytes are the pattern's
+    /// at neither the version the reply states nor, for a reply that states version 0, one the pattern fills.
+    fn other(&self, key: u64, replied: &Replied) -> bool {
+        let Replied::Hit {
+            version,
+            bytes,
+            judged_error,
+            ..
+        } = replied
+        else {
+            return false;
+        };
+        let intact = |version: &u64| self.pattern.intact(key, *version, bytes);
+        let exact = match version {
+            0 => (self.fills.get(&key)).is_some_and(|fills| fills.iter().any(intact)),
+            stated => intact(stated),
+        };
+        *judged_error || !exact
+    }
 }
 
 impl<C: Call> Call for Tap<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
-        let reply = self.call.call(request)?;
+        let read = request.op == Op::Get;
+        let reply = match self.call.call(request) {
+            Ok(reply) => reply,
+            Err(why) => {
+                if read {
+                    self.reads.borrow_mut().ended_at.get_or_insert(request.key);
+                }
+                return Err(why);
+            }
+        };
         let mut reads = self.reads.borrow_mut();
-        let first = request.op == Op::Get && reads.read.insert(request.key);
+        let first = read && reads.read.insert(request.key);
         if first && reply.replied == Replied::Miss {
             reads.missed.insert(request.key);
+        }
+        let own = Some(reply.session) == self.session;
+        if read && own && self.other(request.key, &reply.replied) {
+            reads.other.insert(request.key);
+        }
+        if read && matches!(reply.replied, Replied::Error | Replied::Refused) {
+            reads.ended_at.get_or_insert(request.key);
         }
         Ok(reply)
     }
@@ -835,20 +958,115 @@ pub(super) fn misses(
     (failing, passing)
 }
 
+/// `late_marked` names the first mark of `late` that a start of the cycle at or below `last` holds: an armed
+/// record that names `late`, or an owner's record that keeps the counts of `late`. [`judged`] asks it for a
+/// last start that stands behind no interrupted start and was given no instant: such a cycle is graded by no
+/// rule of the late completion, so a mark of `late` in it is evidence that does not agree, and the cycle is no
+/// result. It reads no settle record: `settle` refuses a start that was not armed with `late`, and behind such
+/// a start no command reads one.
+///
+/// # Errors
+///
+/// `late_marked` returns the refusal of a record it reads.
+fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<String>, String> {
+    for start in 1..=last {
+        let armed = Armed::read(dir, base, start)?;
+        let record = Record::read(dir, base, start)?;
+        let mark = if armed.is_some_and(|armed| armed.instant == Instant::Late) {
+            "was armed with late"
+        } else if record.is_some_and(|record| record.late.is_some()) {
+            "has an owner's record that keeps the counts of late"
+        } else {
+            continue;
+        };
+        return Ok(Some(format!(
+            "start {start} {mark}, and start {last} stands behind no interrupted start"
+        )));
+    }
+    Ok(None)
+}
+
+/// `unfinished` judges a cycle behind `late` whose standing check ended above 0, so that it printed no `RESULT`
+/// and wrote no report: a hit with other bytes that was read ahead of that end fails the cycle, as the first
+/// point of [`ruled`]'s order has it. `tapped` holds the keys of such hits that the standing check read through
+/// its [`Tap`] and the key of the read its scan ended at, and the reuse record of each start of the cycle names
+/// the hits a `reuse` read.
+///
+/// Where either names a key, `unfinished` publishes a report `cell-check.<ordinal>` of its own, whose `scan`
+/// reads `unfinished`, which names the keys and, in `scan_ended_at`, the key of the read that got no answer,
+/// and returns the `RESULT` object, which reads `ok` false and
+/// `check:1`, with the `CLOCK` text, which names no source since no hit was timed. It returns `None` for a
+/// cycle with no such hit and for one whose interrupted start was not armed with `late`: such a check ends as
+/// the standing check ended, with no result.
+///
+/// # Errors
+///
+/// `unfinished` returns the refusal of a record it reads and of the report's publication.
+fn unfinished(
+    exercise: &Exercise,
+    tapped: &Reads,
+    seen: &Seen,
+) -> Result<Option<(Value, String)>, String> {
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let workload = exercise.snapshot()?;
+    let (last, opening) = last_open(exercise, &workload)?;
+    let late = Interrupted::read(dir, base, last)?
+        .is_some_and(|interrupted| interrupted.instant() == Some(Instant::Late));
+    if !late || clean(dir, last, &opening, base)? {
+        return Ok(None);
+    }
+    let mut other = tapped.other.clone();
+    let (named, unread) = changed(dir, base, 1..last.saturating_add(1));
+    other.extend(named);
+    if let Some(why) = unread {
+        told(format_args!("{why}"));
+    }
+    if other.is_empty() {
+        return Ok(None);
+    }
+    let result = json!({
+        "ok": false,
+        "open": opening.open.word(),
+        "reason_code": "check:1",
+        "format_version": opening.format_version,
+        "first_hit_ms": null,
+        "refill_s": null,
+    });
+    let name = record_name("check", last);
+    let text = commands::check_report(exercise, last, &result, 0);
+    let mut report: Value =
+        serde_json::from_str(text.trim_end()).map_err(|error| format!("{name}: {error}"))?;
+    report["missed_fills"] = Value::Null;
+    report["scan"] = "unfinished".into();
+    report["scan_ended_at"] = json!(tapped.ended_at);
+    report["instant"] = Instant::Late.word().into();
+    report["other"] = json!(other);
+    report["no_result"] = Value::Null;
+    state::publish(dir, &name, format!("{report}\n").as_bytes())
+        .map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let clock = json!({"source": "none", "boot_id": seen.boot, "start_boot_id": null});
+    Ok(Some((result, clock.to_string())))
+}
+
 /// `judged` judges the cycle behind the standing check's verdict, which `printed` holds as that check printed
 /// it, with `missed`, the keys whose first read by that check missed.
 ///
 /// It returns `None` where the cycle's last start stands behind no interrupted start (no earlier accepted open,
-/// or one whose tenure ended in a clean stop) and was given no instant. Else it reads the interrupted start's
-/// records, the reuse record, the ledger and the standing check's report, rewrites the report
-/// `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT` object and the `CLOCK` text to print.
+/// or one whose tenure ended in a clean stop), was given no instant and stands in a cycle whose starts hold no
+/// mark of `late`. Else it reads the interrupted start's records, the last start's reuse record and, behind
+/// `late`, the reuse record of each start below it, the ledger and the standing check's report, rewrites the
+/// report `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT` object and the `CLOCK` text
+/// to print.
 ///
 /// # Errors
 ///
 /// `judged` returns the reason a cycle is no result: [`ruled`]'s reason, behind the rewritten report; that the
-/// last start was given an instant and stands behind no interrupted start; or the refusal of a record, the
-/// ledger or the report's publication.
-fn judged(
+/// last start was given an instant and stands behind no interrupted start, or holds no instant while a start of
+/// the cycle holds a mark of `late` ([`late_marked`]); the refusal of a reuse record of a start below the last,
+/// unless the cycle fails on a hit with other bytes; or the refusal of a record, the ledger, the standing
+/// report ([`reported`], and a report that states another result than the standing check printed) or the
+/// report's publication.
+pub(super) fn judged(
     exercise: &Exercise,
     missed: &BTreeSet<u64>,
     printed: &str,
@@ -857,18 +1075,18 @@ fn judged(
     let workload = exercise.snapshot()?;
     let (pattern, _) = exercise.shaped(&workload)?;
     let (last, opening) = last_open(exercise, &workload)?;
-    let interrupted = match Interrupted::read(dir, base, last)? {
+    let (interrupted, unread) = match Interrupted::read(dir, base, last)? {
         Some(interrupted) if !clean(dir, last, &opening, base)? => {
-            interrupted.with_settle(dir, base)?
+            interrupted.with_settle(dir, base, last)?
         }
         _ => {
-            return match Armed::read(dir, base, last)? {
-                None => Ok(None),
-                Some(armed) => Err(format!(
+            if let Some(armed) = Armed::read(dir, base, last)? {
+                return Err(format!(
                     "start {last} was given {} and stands behind no interrupted start",
                     armed.instant.word()
-                )),
-            };
+                ));
+            }
+            return late_marked(dir, base, last)?.map_or(Ok(None), Err);
         }
     };
     let line_of = |tag: &str| {
@@ -881,15 +1099,30 @@ fn judged(
     let parsed = |text: &str| {
         serde_json::from_str::<Value>(text.trim_end()).map_err(|error| format!("{name}: {error}"))
     };
-    let report = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
-    let report = parsed(&report.ok_or_else(|| format!("{name} is absent"))?)?;
+    let report = reported(dir, base, last)?;
+    let result = parsed(&result)?;
+    if report["result"] != result {
+        return Err(format!(
+            "{name} states another result than the one the standing check printed"
+        ));
+    }
     let reused: Option<Reused> = recorded(dir, "reuse", last, base)?;
     let ledger = Book::open(dir, &exercise.header())?.map(|(ledger, _)| ledger);
     let ledger = ledger.ok_or("the cycle holds no ledger")?;
     let stream = (pattern.steps().count() as u64, instants::refilled(&pattern));
-    let standing = (parsed(&result)?, report);
+    let standing = (result, report);
     let read = (&ledger, stream);
-    let (report, verdict) = ruled(&interrupted, reused.as_ref(), read, missed, standing);
+    let (mut report, verdict) = ruled(&interrupted, reused.as_ref(), read, missed, standing);
+    // A reuse record of a start below the last that cannot be read is a refused record of the cycle: it cuts
+    // as the rules on the owner's record do, behind a hit with other bytes that another record or the standing
+    // check names, and ahead of every other judgment.
+    let verdict = match (unread, verdict) {
+        (Some(why), Ok(result)) if result["reason_code"] != "check:1" => {
+            (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
+            Err(why)
+        }
+        (_, verdict) => verdict,
+    };
     state::publish(dir, &name, format!("{report}\n").as_bytes())
         .map_err(|error| format!("{name}: {:?}", error.kind()))?;
     verdict.map(|result| Some((result, clock)))
@@ -899,7 +1132,8 @@ fn judged(
 /// the crash's members beside the verdict: the `RESULT` object, or the reason the cycle is no result.
 ///
 /// Behind `late` the rules stand in one order. First, a hit with other bytes fails the cycle, whatever the
-/// owner's record says: the reuse record names one, or the standing verdict fails its rule on a hit's bytes
+/// owner's record says: the last start's reuse record or that of a start below it names one
+/// (`interrupted.changed`), or the standing verdict fails its rule on a hit's bytes
 /// (`check:1`). Second, the rules on the owner's record cut, and the cycle is no result: [`unrecorded`] names a
 /// reason, or the count of filled keys among `missed` is another than the report's `missed_fills` (the two are
 /// one count taken twice, so a difference is a fault of the harness's own account). Third, a failing judgment
@@ -911,7 +1145,8 @@ fn judged(
 /// is the late completion's: the rules of the other instants are the outstanding-writes exercise's, and this
 /// function leaves them as that exercise has them.
 ///
-/// The result reads `check:1` where the reuse record names a hit with other bytes,
+/// The result reads `check:1` where the reuse record names a hit with other bytes, or behind `late` that of a
+/// start below the last, whose keys the report then names in `reuse_other_earlier`,
 /// whatever the standing verdict reads; where the standing verdict holds and [`misses`] counts a miss that
 /// fails, it reads `check:missed-fill`. Behind `late`, where the owner's record holds its counts and is the one
 /// that `settle` took, the report
@@ -934,9 +1169,10 @@ pub(super) fn ruled(
     let owed = (interrupted.record.as_ref()).map_or(0, |record| record.owed);
     let (failing, passing) = misses(ledger, interrupted.session, owed, missed);
     let (noted, counted) = (failing + passing, report["missed_fills"].as_u64());
-    let other = reused.is_some_and(|reused| !reused.other.is_empty());
-    let holds = result["ok"].as_bool() == Some(true);
     let late = interrupted.instant() == Some(Instant::Late);
+    let earlier = late && !interrupted.changed.is_empty();
+    let other = earlier || reused.is_some_and(|reused| !reused.other.is_empty());
+    let holds = result["ok"].as_bool() == Some(true);
     let changed = other || (!holds && result["reason_code"] == "check:1");
     let fails = changed || !holds || failing > 0;
     let miscounted = || {
@@ -983,6 +1219,9 @@ pub(super) fn ruled(
     for (member, value) in members.as_object().into_iter().flatten() {
         report[member.as_str()] = value.clone();
     }
+    if late {
+        report["reuse_other_earlier"] = json!(interrupted.changed);
+    }
     let stands = late && unrecorded(interrupted).is_none();
     let record = interrupted.record.as_ref().filter(|_| stands);
     if let Some((record, kept)) = record.and_then(|record| Some((record, record.late?))) {
@@ -1003,17 +1242,46 @@ pub(super) fn ruled(
     (report, cut.map_or(Ok(result), Err))
 }
 
+/// `reported` reads the standing check's report `cell-check.<last>` as what that check publishes: one JSON
+/// object that states its form, this run, this cycle, the start `last`, its arm and its count of missed fills.
+///
+/// # Errors
+///
+/// `reported` returns an error that names the report for an entry it cannot read or that is absent, for text
+/// that is no JSON, and for a value that is no such object: an array, a scalar, a null, or an object that lacks
+/// one of those members or states another run, cycle or start.
+fn reported(dir: &Path, base: &Base, last: u64) -> Result<Value, String> {
+    let name = record_name("check", last);
+    let text = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let text = text.ok_or_else(|| format!("{name} is absent"))?;
+    let report: Value =
+        serde_json::from_str(text.trim_end()).map_err(|error| format!("{name}: {error}"))?;
+    let own = report.is_object()
+        && report["form"].is_u64()
+        && report["run"].as_str() == Some(&base.run)
+        && report["cycle"].as_u64() == Some(base.cycle)
+        && report["ordinal"].as_u64() == Some(last)
+        && report["arm"].is_string()
+        && report["missed_fills"].is_u64();
+    match own {
+        true => Ok(report),
+        false => Err(format!(
+            "{name} is no report of the standing check: no object that states its form, this run, this \
+             cycle, start {last}, its arm and its count of missed fills"
+        )),
+    }
+}
+
 /// `void` rewrites the standing check's report of a cycle that [`judged`] refused ahead of [`ruled`]: its `result`
 /// reads null and its `no_result` names `why`. Behind `ruled` the report holds both already, and `void` writes
-/// them again. A report it cannot rewrite is told and stays.
-fn void(dir: &Path, why: &str) {
+/// them again. A report it cannot rewrite is told and stays: one it cannot read, and one that [`reported`]
+/// refuses, through which nothing is written.
+pub(super) fn void(base: &Base, why: &str) {
+    let dir = base.state.as_path();
     let unread = |error: std::io::Error| format!("{:?}", error.kind());
     let voided = last_start(dir).map_err(unread).and_then(|last| {
         let name = record_name("check", last);
-        let text = state::read(dir, &name).map_err(unread)?;
-        let text = text.ok_or_else(|| format!("{name} is absent"))?;
-        let mut report: Value =
-            serde_json::from_str(text.trim_end()).map_err(|error| error.to_string())?;
+        let mut report = reported(dir, base, last)?;
         (report["result"], report["no_result"]) = (Value::Null, why.into());
         state::publish(dir, &name, format!("{report}\n").as_bytes()).map_err(unread)
     });
@@ -1039,8 +1307,9 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 
 /// `checking` runs the standing check with its connection inside a [`Tap`] and its lines held back, and then
 /// judges the cycle as [`judged`] does. It exits as the standing check where that exits above 0, and passes that
-/// check's lines through. It exits 1 and prints no `RESULT` for a cycle that is no result, and else exits 0
-/// behind `RESULT` and `CLOCK`.
+/// check's lines through, unless [`unfinished`] judges the cycle: then it prints that `RESULT` and `CLOCK` and
+/// exits 0, as a check does behind a rule that fails. It exits 1 and prints no `RESULT` for a cycle that is no
+/// result, and else exits 0 behind `RESULT` and `CLOCK`.
 pub(crate) fn checking<C: Call>(
     exercise: Exercise,
     owner: u32,
@@ -1054,19 +1323,23 @@ pub(crate) fn checking<C: Call>(
 ) -> i32 {
     let reads = RefCell::new(Reads::default());
     let tapped = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
-        connect(exercise, pattern, opening).map(|call| Tap {
-            call,
-            reads: &reads,
-        })
+        connect(exercise, pattern, opening).map(|call| Tap::over(call, &reads, (pattern, opening)))
     };
     let mut printed = Vec::new();
     let seams = (listening, tapped);
     let standing =
         commands::checked_held(exercise.clone(), owner, seen, seams, clock, &mut printed);
     let printed = String::from_utf8_lossy(&printed);
-    let verdict = match standing {
-        0 => judged(&exercise, &reads.borrow().missed, &printed),
-        _ => Ok(None),
+    let (verdict, exit) = match standing {
+        0 => (judged(&exercise, &reads.borrow().missed, &printed), 0),
+        _ => match unfinished(&exercise, &reads.borrow(), seen) {
+            Ok(Some(own)) => (Ok(Some(own)), 0),
+            Ok(None) => (Ok(None), standing),
+            Err(why) => {
+                told(format_args!("{why}"));
+                (Ok(None), standing)
+            }
+        },
     };
     let lines = match verdict {
         Ok(None) => out.write_all(printed.as_bytes()).and_then(|()| out.flush()),
@@ -1074,12 +1347,12 @@ pub(crate) fn checking<C: Call>(
             tagged(out, "RESULT", &result.to_string()).and_then(|()| tagged(out, "CLOCK", &clock))
         }
         Err(why) => {
-            void(&exercise.base.state, &why);
+            void(&exercise.base, &why);
             return failed(&why);
         }
     };
     match lines {
-        Ok(()) => standing,
+        Ok(()) => exit,
         Err(error) => failed(&format!("standard output: {:?}", error.kind())),
     }
 }

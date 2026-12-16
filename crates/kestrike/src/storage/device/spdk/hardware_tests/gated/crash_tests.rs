@@ -856,6 +856,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
             armed: (!word.is_empty()).then(|| armed(word, (word == "streaming").then_some(2))),
             record,
             settled: None,
+            changed: Vec::new(),
         };
         let why = unreached(
             &interrupted,
@@ -903,6 +904,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
         armed: Some(armed("streaming", Some(2))),
         record: Some(asked.clone()),
         settled: None,
+        changed: Vec::new(),
     };
     let mut mixed = stream[..15].to_vec();
     mixed.push((Op::Fill, 0, 1, SESSION + 1));
@@ -923,6 +925,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         armed: None,
         record: Some(held_record("asked", (0, 0), &[])),
         settled: None,
+        changed: Vec::new(),
     };
     let (ledger, missed) = (rows_of(&[(Op::Fill, 0, 1, SESSION)]), BTreeSet::from([0]));
     let rule = |standing: &str, counted: u64, reused: Option<&Reused>| {
@@ -967,6 +970,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         armed: Some(armed(payload, None)),
         record: Some(held_record(payload, (1, 0), &range)),
         settled: None,
+        changed: Vec::new(),
     };
     let mut ended = reuse_record(1, 0);
     ended.other = vec![3];

@@ -16,7 +16,7 @@ use serde_json::json;
 
 use super::super::super::cell::binding::Host;
 use super::super::super::cell::commands::{Var, own_euid, stated_as};
-use super::super::super::cell::exercise::{Exercise, last_start, record_name, reserved};
+use super::super::super::cell::exercise::{Exercise, last_start, opening, record_name, reserved};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::measure::{clock_us, tagged};
 use super::super::super::cell::owner::FORM;
@@ -24,9 +24,9 @@ use super::super::super::cell::state;
 use super::super::super::cell::tools::Printed;
 use super::super::commands::usage;
 use super::super::crash::{ASK_AGAIN, At, answer, failed, inside, window};
-use super::super::instants::{self, Armed, Instant};
+use super::super::instants::{self, Armed, Instant, Record};
 use super::delay::Delayed;
-use super::form::{Form, Settled};
+use super::form::{Form, Settled, digest};
 
 /// The longest pause of a command that waits for a reading of the wall clock.
 const WATCH: Duration = Duration::from_millis(10);
@@ -92,8 +92,41 @@ pub(crate) fn settle_command(var: Var<'_>) -> i32 {
     }
 }
 
+/// The reason `settle` takes no record of start `last`'s owner, where the record is at odds with the start's
+/// open record or with itself: it states another session than the one the open record names, or it counts more
+/// acts owed than acknowledged. `check` refuses such a record as well, so `settle` states no form over one. A
+/// start whose open record names no session is held to the second alone.
+///
+/// # Errors
+///
+/// `disagreeing` returns the refusal of the open record.
+fn disagreeing(
+    dir: &std::path::Path,
+    base: &Base,
+    last: u64,
+    record: &Record,
+) -> Result<Option<String>, String> {
+    let any_launch = Base {
+        launch: None,
+        ..base.clone()
+    };
+    let opened = opening(dir, last, &any_launch)?.and_then(|(opening, _)| opening.session);
+    Ok(match opened {
+        Some(session) if session != record.session => Some(format!(
+            "the record of start {last} states session {}, and its open record states {session}",
+            record.session
+        )),
+        _ if record.owed > record.acked => Some(format!(
+            "the record of start {last} counts {} acts owed of {} acknowledged",
+            record.owed, record.acked
+        )),
+        _ => None,
+    })
+}
+
 /// `settling` runs `settle` behind the cycle's last start, which was armed with `late`, and publishes
-/// `cell-settle.<ordinal>` with the form and the number of the ask it took.
+/// `cell-settle.<ordinal>` with the form, the number of the ask it took and the digest of the record that
+/// answered it.
 ///
 /// In the form `settled` it reads the delay's record, waits until the wall clock reads at or past the delay's
 /// end, and then asks for the owner's record, again at most every [`ASK_AGAIN`], until one names no command
@@ -106,7 +139,9 @@ pub(crate) fn settle_command(var: Var<'_>) -> i32 {
 /// where the delay's record is refused. It exits 1 where the
 /// cell's clock or the wall clock is unreadable, where the delay's end lies behind the command's limit, where
 /// the ask cannot be placed or the owner states no record that can be read, where a command stays outstanding
-/// at that limit and where the settle record or the line cannot be written. It exits 0 behind the printed line.
+/// at that limit, where the record it took is at odds with the start's open record or with itself
+/// ([`disagreeing`]), and where the settle record or the line cannot be written. It exits 0 behind the printed
+/// line.
 pub(crate) fn settling(
     base: &Base,
     form: Form,
@@ -158,6 +193,10 @@ pub(crate) fn settling(
         Ok(record) => record,
         Err(why) => return failed(&why),
     };
+    match disagreeing(dir, base, last, &record) {
+        Ok(None) => {}
+        Ok(Some(why)) | Err(why) => return failed(&why),
+    }
     let settled = Settled {
         form: FORM,
         run: base.run.clone(),
@@ -165,6 +204,7 @@ pub(crate) fn settling(
         ordinal: last,
         settle: form,
         ask: record.ask.unwrap_or(0),
+        record_sha256: digest(&record),
     };
     let name = record_name("settle", last);
     if let Err(error) = state::publish(dir, &name, instants::line(&settled).as_bytes()) {

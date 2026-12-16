@@ -402,6 +402,49 @@ fn the_thread_s_watch_tells_a_tenure_that_was_given_late_and_no_other() {
 }
 
 #[test]
+fn a_guard_dropped_inside_a_turn_leaves_the_late_watch_installed_and_the_tenure_given_late() {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    // The case runs on a thread of its own, and the watch that the refused drop leaves installed ends with it.
+    let case = std::thread::spawn(move || {
+        let late = Some(Instant::Late);
+        let watch = Watch::of(&dir, &base, (1, KEYS), late, Box::new(|| ())).unwrap();
+        let guard = Cell::new(Some(watching(watch)));
+        let inside = Cell::new(None);
+        // The turn's closure runs while the turn borrows the watch, and it ends in an unwind of its own, so
+        // that it builds no turn.
+        let turn = catch_unwind(AssertUnwindSafe(|| {
+            super::instants::turned(|| {
+                let dropped = catch_unwind(AssertUnwindSafe(|| drop(guard.take())));
+                inside.set(Some((dropped.is_err(), given_late())));
+                resume_unwind(Box::new("the case builds no turn"))
+            });
+        }));
+        let installed = Cell::new(false);
+        let again = catch_unwind(AssertUnwindSafe(|| {
+            super::instants::turned(|| {
+                installed.set(true);
+                resume_unwind(Box::new("the case builds no turn"))
+            });
+        }));
+        let ended = (turn.is_err(), again.is_err());
+        (ended, inside.get(), installed.get(), given_late())
+    });
+    let (ended, inside, installed, late) = case.join().unwrap();
+    assert_eq!(ended, (true, true));
+    assert_eq!(
+        inside,
+        Some((true, true)),
+        "the drop inside the turn panics at its take of the watch, ahead of the flag"
+    );
+    assert!(
+        installed && late,
+        "behind the caught panic the late watch is installed and the tenure reads as given late"
+    );
+}
+
+#[test]
 fn an_act_is_owed_once_every_block_below_its_journal_end_is_written() {
     use super::instants::{end, owed};
     use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};

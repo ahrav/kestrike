@@ -521,18 +521,20 @@ thread_local! {
     /// The watch of the tenure that runs on this thread. It holds nothing unless [`watching`] installed one.
     static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
     /// Whether the thread's watch is that of a tenure that was given `late`. [`watching`] sets it with the watch
-    /// and the drop of [`Watching`] clears it, so a reader takes no borrow of the watch and may run inside a turn.
+    /// and the drop of [`Watching`] clears it behind the watch it took, so a reader takes no borrow of the watch
+    /// and may run inside a turn, and a drop that unwinds with the watch still installed leaves it standing.
     static LATE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// `Watching` removes its thread's watch at its drop, on return and on unwind.
+/// `Watching` removes its thread's watch at its drop, on return and on unwind. A drop inside a turn, which
+/// borrows the watch, panics ahead of every change: the watch stays installed and [`given_late`] reads as before.
 #[must_use = "the thread's watch is removed when this guard drops"]
 pub(crate) struct Watching(std::marker::PhantomData<*const ()>);
 
 impl Drop for Watching {
     fn drop(&mut self) {
-        LATE.set(false);
         WATCH.take();
+        LATE.set(false);
     }
 }
 
