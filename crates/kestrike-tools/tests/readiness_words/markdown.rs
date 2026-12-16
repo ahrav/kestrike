@@ -210,7 +210,7 @@ enum Begins {
 /// paragraph runs on from a quote or a list item without their marks, so it ends none here.
 fn begins(line: &str) -> Option<Begins> {
     let rest = line.trim_start_matches(' ');
-    if line.len() - rest.len() > 3 {
+    if line.len() - rest.len() > 3 || rest.starts_with('\t') {
         return None;
     }
     let bytes = rest.as_bytes();
