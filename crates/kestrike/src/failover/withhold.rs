@@ -111,6 +111,17 @@ pub(crate) fn exceeds(
         (Some(refreshed), Some(anchor), Some(peer)) => {
             now.saturating_sub(refreshed) > W_US && peer > anchor.saturating_add(M_US)
         }
+        #[cfg(test)]
+        (Some(refreshed), Some(_), None) if LONE_WITHHOLDS.get() => {
+            now.saturating_sub(refreshed) > W_US
+        }
         _ => false,
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// On the calling thread, setting `LONE_WITHHOLDS` lets `exceeds` return `true` when `anchor` is present,
+    /// `peer` is absent and `refreshed` is older than [`W_US`].
+    pub(crate) static LONE_WITHHOLDS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }

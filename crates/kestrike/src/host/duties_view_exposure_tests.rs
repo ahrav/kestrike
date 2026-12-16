@@ -18,7 +18,7 @@ use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::tests::{host, own, shard_now, volume_id};
 use crate::failover::serving::{Cause, Event, State};
 use crate::failover::takeover::tests::{c_host, c_pair, holder_of, stored_c, takeover_of};
-use crate::failover::withhold::{M_US, W_US};
+use crate::failover::withhold::{LONE_WITHHOLDS, M_US, W_US};
 use crate::host::duties::Open;
 use crate::host::duties::tests::{Filling, TEST_VIEW_US, fill_step};
 use crate::host::fencer_tests::fencer_of;
@@ -166,18 +166,19 @@ fn send(rounds: &Rounds<'_>, now: u64, pending: &RefCell<Pending>, stopping: boo
 }
 
 fn displaced(phase: u64, reads: Reads, peers: Peers, jump: (u64, u64), horizon: u64) -> Row {
-    displaced_under(None, phase, reads, peers, jump, horizon)
+    displaced_under((false, None), phase, reads, peers, jump, horizon)
 }
 
 /// `fill` sets the minimum delay from the flip's commit before the tenure starts a local FILL of object 9.
 fn displaced_under(
-    fill: Option<u64>,
+    (lone, fill): (bool, Option<u64>),
     phase: u64,
     reads: Reads,
     peers: Peers,
     jump: (u64, u64),
     horizon: u64,
 ) -> Row {
+    LONE_WITHHOLDS.set(lone);
     let row = RefCell::new(Row::default());
     staged(|mut stage| {
         let listing = Listing::new(&Events::default());
@@ -261,6 +262,7 @@ fn displaced_under(
         }
         assert_eq!(shard_now(&stage.store).generation.get(), before + 1);
     });
+    LONE_WITHHOLDS.set(false);
     row.into_inner()
 }
 
@@ -470,13 +472,44 @@ fn a_displaced_tenure_whose_views_fail_returns_bytes_until_a_peer_read_withholds
 }
 
 #[test]
+fn the_lone_withhold_stops_a_tenure_that_hears_no_peer_and_keeps_one_whose_peers_fail() {
+    let under = |peers| {
+        let row = displaced_under((true, None), 0, Reads::Unavailable, peers, JUMP, 3 * W_US);
+        println!("ROW flip lone-withholds unavailable {peers:?} phase=0 {row:?}");
+        row
+    };
+    let present = |peers| displaced(0, Reads::Unavailable, peers, JUMP, 3 * W_US);
+    assert_eq!(under(Peers::Silent), present(Peers::Reading));
+    assert_eq!(under(Peers::Reading), present(Peers::Reading));
+    assert_eq!(under(Peers::Failing), present(Peers::Failing));
+    let horizon = 20 * TEST_VIEW_US;
+    let answered = displaced_under(
+        (true, None),
+        0,
+        Reads::Answered,
+        Peers::Silent,
+        (0, 0),
+        horizon,
+    );
+    let unarmed = displaced(0, Reads::Answered, Peers::Silent, (0, 0), horizon);
+    assert_eq!(answered, unarmed);
+}
+
+#[test]
 fn a_displaced_tenure_publishes_a_fill_behind_the_flip_and_under_the_withhold() {
     let horizon = 20 * TEST_VIEW_US;
-    let behind = displaced_under(Some(0), 0, Reads::Answered, Peers::Silent, (0, 0), horizon);
+    let behind = displaced_under(
+        (false, Some(0)),
+        0,
+        Reads::Answered,
+        Peers::Silent,
+        (0, 0),
+        horizon,
+    );
     println!("ROW flip fill answered {behind:?}");
     assert_eq!(behind.filled, Some((ROUND_US, true)));
     let under = displaced_under(
-        Some(W_US + M_US),
+        (false, Some(W_US + M_US)),
         0,
         Reads::Unavailable,
         Peers::Reading,
