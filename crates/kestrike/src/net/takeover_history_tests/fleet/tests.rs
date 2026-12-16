@@ -1243,9 +1243,20 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
         shard.unserved.push((recorded.tenure, 2));
     };
     let unbacked_exit = |shard: u32| (unbacked(shard).0, exited.clone());
+    let resized_behind = |report: &mut Report, sweep: (u32, u32)| {
+        report.shards[hosts::FAULTED].recoveries[1].sweep = Some(sweep);
+        report.evidence.retention[hosts::FAULTED].sweeps[1] = Some(sweep);
+    };
+    let warm_above_a_drop: Edit<'_> = &|report| {
+        resized_behind(report, (1, 1));
+        report.shards[hosts::FAULTED]
+            .unserved
+            .push((behind.tenure, 2));
+    };
+    let served_cold: Edit<'_> = &|report| resized_behind(report, (0, 1));
 
     type Arm<'e> = (&'e str, &'e Report, Edit<'e>, (Verdict, Verdict));
-    let arms: [Arm<'_>; 19] = [
+    let arms: [Arm<'_>; 21] = [
         (
             "a planned run's short boot sweep beside a copy of the next shard's passing row under its shard's id",
             &planned,
@@ -1353,6 +1364,18 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
             &cleared,
             at_a_drop,
             unbacked_exit(4),
+        ),
+        (
+            "a sweep above a recorded drop that asked and served one object, with an unserved object listed under its tenure",
+            &cleared,
+            warm_above_a_drop,
+            unbacked_exit(4),
+        ),
+        (
+            "a sweep above a recorded drop that asked no object and served one",
+            &cleared,
+            served_cold,
+            (Verdict::Pass, exited.clone()),
         ),
         (
             "a planned run's rows in the other order",
