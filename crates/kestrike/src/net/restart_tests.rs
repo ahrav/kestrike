@@ -7,7 +7,7 @@ use crate::oracle::{
 };
 use crate::storage::device::sim::QuiesceMode;
 use crate::storage::owner_fixture::{MEDIA, SimControl, TestPlatform, reserve};
-use crate::storage::{BufferArena, CacheVersion, Crc32c, WritableFill};
+use crate::storage::{CacheVersion, Crc32c, WritableFill};
 
 use super::adapters::{Attempt, FRAGMENT, LEN, bound, drive, tenures};
 use super::client::Client;
@@ -17,7 +17,7 @@ use super::frame::{Kind, Status, parse};
 use super::link::{LinkEnd, TxRelease};
 use super::observe::{Cuts, Failure};
 use super::owner_tests::{key, payload};
-use super::put_tests::Scene;
+use super::put_tests::{Scene, Scoped, dropped_unrun, pending_at_the_scenes_end};
 use super::requests::RequestId;
 use super::restart::{
     Disposition, Fresh, INCOMPLETE, Lifecycle, MANIFEST, Manifest, Refused, Run, restart_scene,
@@ -90,7 +90,7 @@ fn device_held<'m>(client: &Client<'m, LinkEnd<'m>>) -> usize {
         .count()
 }
 
-fn charged(buffers: &BufferArena<TestPlatform>) -> u32 {
+fn charged(buffers: Scoped<'_>) -> u32 {
     buffers.pools().held().iter().map(|(_, held)| held).sum()
 }
 
@@ -1226,4 +1226,62 @@ fn each_relaunched_incarnation_writes_a_higher_session() {
             assert!(scene.owner.record_session() > first);
         },
     );
+}
+
+/// The scene of incarnation 1 of `run`, relaunched cold once incarnation 0
+/// died idle and its dead queue drained.
+fn relaunched<'s, 'm>(run: Run<'s, 'm>) -> Scene<'s, 'm> {
+    let Run {
+        scene,
+        mut life,
+        mut fresh,
+        ..
+    } = run;
+    kill(&mut life, scene);
+    life.dead_mut(0).dispose(QuiesceMode::AllReturned).unwrap();
+    relaunch(&mut life, fresh.remove(0))
+}
+
+/// The control of incarnation 0's device, kept past [`restart_scene`],
+/// holds no pending command. The builder attaches the device over an arena
+/// of the run, which registers its control, and drops the device's pending
+/// commands, running none, before it unmaps the run's arenas.
+#[test]
+fn a_control_kept_past_a_restart_scene_holds_no_pending_command() {
+    let mut kept = None;
+    restart_scene(MANIFEST, |mut run| {
+        kept = Some(pending_at_the_scenes_end(&mut run.scene));
+    });
+    dropped_unrun(&kept.unwrap());
+}
+
+/// The control of a relaunched incarnation's device, kept past
+/// [`restart_scene`], holds no pending command either. The relaunch
+/// attaches the device over an arena of the run, which registers its
+/// control with the run's builder as incarnation 0's is.
+#[test]
+fn a_relaunched_incarnations_control_kept_past_a_restart_scene_holds_no_pending_command() {
+    let mut kept = None;
+    restart_scene(MANIFEST, |run| {
+        let mut scene = relaunched(run);
+        kept = Some(pending_at_the_scenes_end(&mut scene));
+    });
+    dropped_unrun(&kept.unwrap());
+}
+
+/// A control kept past a [`restart_scene`] whose body unwound holds no
+/// pending command either: the builder drops the device's pending commands
+/// as its frame unwinds, ahead of the run's arenas.
+#[test]
+fn a_control_kept_past_an_unwound_restart_scene_holds_no_pending_command() {
+    let mut kept = None;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        restart_scene(MANIFEST, |run| {
+            let mut scene = relaunched(run);
+            kept = Some(pending_at_the_scenes_end(&mut scene));
+            panic!("a body that unwinds with a command pending at its device");
+        });
+    }));
+    assert!(unwound.is_err(), "the body unwound through its builder");
+    dropped_unrun(&kept.unwrap());
 }

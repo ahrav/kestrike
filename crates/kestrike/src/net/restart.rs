@@ -4,7 +4,10 @@
 //! bytes stay as they stand. The device queue, custody set, device control,
 //! transport, clients and links move to a [`Dead`] bundle. The arenas and
 //! storages the bundle borrows outlive it, so its control drains or drops
-//! before them.
+//! before them. Every incarnation's device is made over an arena its
+//! builder scopes ([`Scoped`]), so the builder's [`Controls`] hold its
+//! control and drop its pending commands ahead of the arenas, whoever keeps
+//! the control.
 //!
 //! A dead bundle keeps its custody until it is released, which needs a
 //! freeing disposition. The disposition is recorded once from what the
@@ -34,7 +37,7 @@ use std::rc::Rc;
 use crate::storage::QuiesceProgress;
 use crate::storage::device::sim::{Media, QuiesceMode};
 use crate::storage::owner_fixture::{Device, SimControl, SimDisk, TestPlatform};
-use crate::storage::{BufferArena, EngineBudget, Storage};
+use crate::storage::{EngineBudget, Storage};
 
 use super::client::Client;
 use super::link::{LinkEnd, Net};
@@ -42,7 +45,7 @@ use super::observe::{Failure, FirstFailure};
 use super::owner::{Extracted, OwnerConfig};
 use super::owner_tests::{Mux, OWNER, PRINCIPALS, TestOwner, sourced_client};
 use super::packet::PacketPool;
-use super::put_tests::{Scene, assemble, start_on};
+use super::put_tests::{Controls, Scene, Scoped, assemble, start_on};
 use super::witness::{View, Witness};
 
 /// The bounds of a run's incarnations. The slot bound refuses a relaunch
@@ -112,7 +115,7 @@ pub(crate) struct Dead<'s, 'm> {
     /// session `1 + incarnation`.
     incarnation: u32,
     /// The buffer arena the incarnation's volume attached with.
-    buffers: &'m BufferArena<TestPlatform>,
+    buffers: Scoped<'m>,
     pub(crate) clients: [Client<'m, LinkEnd<'m>>; 2],
     pub(crate) nets: [Rc<RefCell<Net<'m>>>; 2],
     pub(crate) owner: Extracted<'s, 'm, 'm, TestPlatform, SimDisk, Mux<'m>>,
@@ -126,7 +129,7 @@ impl<'m> Dead<'_, 'm> {
         self.incarnation
     }
 
-    pub(crate) fn buffers(&self) -> &'m BufferArena<TestPlatform> {
+    pub(crate) fn buffers(&self) -> Scoped<'m> {
         self.buffers
     }
 
@@ -191,12 +194,15 @@ impl<'m> Dead<'_, 'm> {
 }
 
 /// What a relaunch needs, built in the run's outer scope: the new storage,
-/// its arenas and pools, the links and the clients' memory.
+/// its arenas and pools, the links and the clients' memory. The arenas are
+/// scoped by their builder: the incarnation's device is made through
+/// [`buffers`](Self::buffers), which registers its control with the
+/// builder's [`Controls`].
 pub(crate) struct Fresh<'s, 'm> {
     pub(crate) storage: &'s Storage<TestPlatform>,
-    pub(crate) buffers: &'m BufferArena<TestPlatform>,
+    pub(crate) buffers: Scoped<'m>,
     pub(crate) receive: &'m PacketPool<'m>,
-    pub(crate) sourcing: &'m BufferArena<TestPlatform>,
+    pub(crate) sourcing: Scoped<'m>,
     pub(crate) links: Links<'m>,
     /// The boot nonces of the owner and both clients, in that order.
     pub(crate) nonces: [[u8; 16]; 3],
@@ -230,6 +236,8 @@ pub(crate) type Incarnation<'s, 'm> = (
 /// `device` under `config`, serving both peers, and the two clients over
 /// `fresh`'s links, client 0 holding `sources` source slots, every one
 /// under `fresh`'s boot nonces. The links' networks come back beside them.
+/// The caller makes `device` through `fresh`'s buffer arena, which
+/// registers the control that comes back with the owner.
 ///
 /// # Panics
 ///
@@ -259,7 +267,7 @@ pub(crate) fn incarnate<'s, 'm>(
         panic!("an incarnation's owner starts");
     };
     let budget = &mut EngineBudget::new(1 << 20);
-    let sources = super::memory::sources(fresh.sourcing, sources, budget).unwrap();
+    let sources = fresh.sourcing.sources(sources, budget).unwrap();
     let clients = [
         sourced_client(0, &pools[0], &releases[0], end0, sources, fixed(first)),
         sourced_client(
@@ -291,7 +299,7 @@ pub(crate) struct Lifecycle<'s, 'm> {
     /// The incarnation the living owner belongs to, or the last to die,
     /// which is also how many relaunches ran.
     incarnation: u32,
-    living: Option<&'m BufferArena<TestPlatform>>,
+    living: Option<Scoped<'m>>,
     first: FirstFailure,
     /// What clients observed, kept beside every incarnation.
     witness: Witness,
@@ -303,7 +311,7 @@ impl<'s, 'm> Lifecycle<'s, 'm> {
     pub(crate) fn new(
         manifest: Manifest,
         media: Media,
-        buffers: &'m BufferArena<TestPlatform>,
+        buffers: Scoped<'m>,
         first: FirstFailure,
     ) -> Self {
         Self {
@@ -342,7 +350,7 @@ impl<'s, 'm> Lifecycle<'s, 'm> {
         self.incarnation
     }
 
-    pub(crate) fn living(&self) -> Option<&'m BufferArena<TestPlatform>> {
+    pub(crate) fn living(&self) -> Option<Scoped<'m>> {
         self.living
     }
 
@@ -470,14 +478,15 @@ impl<'s, 'm> Lifecycle<'s, 'm> {
         turn: u64,
     ) -> Result<Scene<'s, 'm>, (Refused, Box<Fresh<'s, 'm>>)> {
         self.relaunch_over(fresh, |media, fresh| {
-            let device = Device::over(fresh.storage, fresh.buffers, Rc::clone(media));
+            let device = fresh.buffers.device_over(fresh.storage, Rc::clone(media));
             launch(device, fresh, turn)
         })
     }
 
     /// [`relaunch`](Self::relaunch) whose next incarnation `start` builds,
     /// attaching its device itself over the run's one shared media, cold or
-    /// warm, so `start` decides what the successor's frontier holds.
+    /// warm, through `fresh`'s buffer arena, so `start` decides what the
+    /// successor's frontier holds.
     ///
     /// # Errors
     ///
@@ -519,7 +528,11 @@ const INCARNATIONS: usize = 3;
 /// Runs `body` over incarnation 0, a scene whose owner publishes key 1
 /// over fresh shared media, with the run's lifecycle and the outer-scope
 /// resources of incarnations 1 and 2. Every boot nonce is fixed by the
-/// incarnation and actor.
+/// incarnation and actor. The call's [`Controls`] hold the control of every
+/// incarnation's device, and of any device `body` makes over an arena of
+/// the run. As the call ends, on return and on unwind, they drop those
+/// devices' pending commands, running none, ahead of the arenas they name:
+/// a control `body` keeps past the call then holds no pending command.
 pub(crate) fn restart_scene(manifest: Manifest, body: impl FnOnce(Run<'_, '_>)) {
     restart_scene_with(manifest, INCARNATIONS, body);
 }
@@ -570,6 +583,8 @@ pub(crate) fn restart_scene_keyed(
     let releases: Vec<[Releases; 2]> = (0..incarnations)
         .map(|_| [0; 2].map(|_| Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap()))
         .collect();
+    // Declared behind every arena of the run, so it drops the devices' pending commands ahead of them.
+    let controls = Controls::default();
     let mut fresh: Vec<Fresh<'_, '_>> = (0..incarnations)
         .map(|n| {
             let clean = [Faults::default(); 2];
@@ -581,9 +596,9 @@ pub(crate) fn restart_scene_keyed(
             let nonce = |actor: usize| [(n * 3 + actor + 1) as u8; 16];
             Fresh {
                 storage: &storages[n],
-                buffers: &buffers[n],
+                buffers: controls.scope(&buffers[n]),
                 receive: &receive[n],
-                sourcing: &sourcing[n],
+                sourcing: controls.scope(&sourcing[n]),
                 links: Links {
                     clients: [first.0, second.0],
                     owners: [first.1, second.1],
@@ -596,13 +611,14 @@ pub(crate) fn restart_scene_keyed(
         })
         .collect();
     let zero = fresh.remove(0);
-    let mut device = Device::over(zero.storage, zero.buffers, Rc::clone(&media));
+    let living = zero.buffers;
+    let mut device = living.device_over(zero.storage, Rc::clone(&media));
     publish(zero.storage, &mut device, &key(1), 0, &payload(1000, 1));
     let scene = launch(device, zero, 0);
     let first = FirstFailure::default();
     body(Run {
         scene,
-        life: Lifecycle::new(manifest, media, &buffers[0], first.clone()),
+        life: Lifecycle::new(manifest, media, living, first.clone()),
         fresh,
         first,
     });

@@ -17,7 +17,6 @@
 
 use crate::storage::QuiesceProgress;
 
-use super::super::super::owner_tests::read_custody;
 use super::super::super::put_tests::Scene;
 use super::*;
 
@@ -77,9 +76,10 @@ fn accounts(world: &Mixed<'_, '_, '_>) -> Accounts {
         .buffers
         .expect("the scripted owner's buffer arena");
     let receive = arena.report(crate::storage::PoolKind::ReceiveWrite);
+    let read = arena.report(crate::storage::PoolKind::ReadResponse);
     Accounts {
         live: world.scene.owner.census().live(),
-        buffers: read_custody(arena),
+        buffers: read.count - read.free - read.retired,
         writes: receive.count - receive.free - receive.retired,
         reads: (
             volume.reads_submitted,

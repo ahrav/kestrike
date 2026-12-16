@@ -373,15 +373,18 @@ impl Mixed<'_, '_, '_> {
             let device = match warm {
                 Some((named, clock, coverage)) => {
                     set_clock(fresh.storage, &[Some(tick)]);
-                    let attach =
-                        || warm_device(fresh.storage, fresh.buffers, media, named, clock, coverage);
+                    let attach = || {
+                        fresh
+                            .buffers
+                            .device_warm(fresh.storage, media, named, clock, coverage)
+                    };
                     let device = match SUCCESSOR_PLANT.take() {
                         Some(plant) => planted(plant, attach),
                         None => attach(),
                     };
                     device.expect("a warm relaunch's record names a checkpoint its attach admits")
                 }
-                None => Device::over(fresh.storage, fresh.buffers, Rc::clone(media)),
+                None => fresh.buffers.device_over(fresh.storage, Rc::clone(media)),
             };
             started(device, fresh, config, now, tick)
         }) else {
