@@ -1461,7 +1461,11 @@ where
             Held::Driver { disk, .. } => stop(disk),
             Held::Table { table, .. } => kept(&rig, table, "fencer-table"),
             Held::Volume { kept: volume, .. } => {
-                let what = format!("close {:?}", volume.1);
+                // A drain that unwound ahead of its first close has no progress to name.
+                let what = match volume.1 {
+                    Some(progress) => format!("close {progress:?}"),
+                    None => "close unwound".to_owned(),
+                };
                 kept(&rig, volume, &what)
             }
             Held::Owner(owner) => kept(&rig, owner, "shutdown"),
@@ -1607,7 +1611,7 @@ where
                 hooked
             },
             release,
-            || {},
+            |_| true,
         );
         drop(submit);
         let mut write = write.into_inner();
