@@ -123,7 +123,17 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         seed: u64,
         classes: &'t [Class],
     ) -> Option<Self> {
-        let storage = tenure.volume.storage();
+        Self::over(rig, &mut tenure.volume, seed, classes)
+    }
+
+    /// The operations over `volume`, the volume of an open tenure, as [`Journaled::new`] gives them for the tenure: for a caller that holds the tenure's set beside its volume.
+    pub(crate) fn over(
+        rig: &'t mut R,
+        volume: &'t mut RigVolume<'s, 'a, R::Disk>,
+        seed: u64,
+        classes: &'t [Class],
+    ) -> Option<Self> {
+        let storage = volume.storage();
         let fits = |class: &Class| {
             let decision = storage.decide_admission(Some(class.metadata), Some(class.body));
             class.staged() > 0 && !matches!(decision, Decision::Ineligible(_))
@@ -133,7 +143,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         Some(Self {
             rig,
             storage,
-            volume: &mut tenure.volume,
+            volume,
             reader,
             seed,
             classes,

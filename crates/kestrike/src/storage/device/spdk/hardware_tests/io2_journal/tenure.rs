@@ -53,18 +53,24 @@ pub(crate) fn logged(storage: &Storage<TestPlatform>) -> Option<Logged> {
 
 /// One open tenure of the module over a rig's volume: live behind a cold open, with its suffix log open once [`Tenure::log`] returned `Ok`.
 ///
-/// The tenure's store is a simulated store that holds the tenure's shard record alone, seeded at the volume's session. It lives for the log's opening: the tenure keeps the record the store committed last.
+/// The tenure's store is a simulated store that holds the tenure's shard record alone, seeded at the volume's session. The tenure keeps it, with the one possibly-named set its Publish settled, until its shut.
 pub(crate) struct Tenure<'s, 'a, D: Disk> {
     pub(super) volume: RigVolume<'s, 'a, D>,
     layout: Layout,
-    record: Option<ShardRecord>,
+    store: Option<Store>,
     dir: PathBuf,
 }
 
 impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
     /// The shard record the tenure's store committed last, `None` until the log's opening seeded the store. Behind an opening that returned `Ok` it names the first checkpoint and the tenure's suffix.
     pub(crate) fn record(&self) -> Option<&ShardRecord> {
-        self.record.as_ref()
+        self.store.as_ref().map(|store| store.read.value())
+    }
+
+    /// The tenure's volume beside its one possibly-named set, `None` until the log's opening seeded the store. The set is the one the first Publish settled, with that checkpoint's slot named: a capture pass of the tenure stages its units through it, so the pass reserves no slot the store's record names.
+    pub(crate) fn parts(&mut self) -> Option<(&mut RigVolume<'s, 'a, D>, &mut PossiblyNamed)> {
+        let store = self.store.as_mut()?;
+        Some((&mut self.volume, &mut store.possible))
     }
 
     /// The tenure's state directory in the form its open admitted: under an owner lock the held form, which leads to the directory that lock holds while the lock lives, and else the name the open was given. A read or a write of the tenure's state goes by this path.
@@ -269,7 +275,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
         Ok(Tenure {
             volume,
             layout: plan.layout,
-            record: None,
+            store: None,
             dir,
         })
     })();
@@ -310,7 +316,7 @@ fn commanded<'s, 'a, R: CellRig<'a>>(
     ended.unwrap_or_else(|| Err("unfinished".to_owned()))
 }
 
-/// The tenure's store while its log opens: the client of a simulated store that holds the tenure's shard record alone, the slots that record may name, the read the store committed last, and the record's generation, owner and attempts.
+/// The tenure's store: the client of a simulated store that holds the tenure's shard record alone, the tenure's one set of the slots that record may name, the read the store committed last, and the record's generation, owner and attempts.
 struct Store {
     client: Client<Shared, MemLog>,
     possible: PossiblyNamed,
@@ -438,12 +444,11 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
         bounds: SuffixBounds,
         admit: &mut dyn FnMut() -> Result<(), Cut>,
     ) -> Result<(), Cut> {
-        if self.record.is_some() {
+        if self.store.is_some() {
             return Err(Cut::new("suffix: opened before"));
         }
         let storage = self.volume.storage();
-        let mut store = Store::seeded(self.volume.tenure(), self.layout)?;
-        self.record = Some(*store.read.value());
+        let store = (self.store).insert(Store::seeded(self.volume.tenure(), self.layout)?);
         admit()?;
         let mut policy = first_pass(storage, self.layout)?;
         let free = store.possible.free_slot().is_some();
@@ -452,15 +457,14 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
             Ok(None) => return Err(Cut::new("capture-start: no pass is due")),
             Err(error) => return Err(Cut::new(format!("capture-start {error:?}"))),
         };
-        let checkpointed = published(rig, &mut self.volume, &mut store, counter, admit);
-        self.record = Some(*store.read.value());
+        let checkpointed = published(rig, &mut self.volume, store, counter, admit);
         let finished = storage.finish_capture(&mut policy, counter);
         checkpointed?;
         finished.map_err(|error| Cut::new(format!("capture-finish {error:?}")))?;
-        let (set, held) = (&mut store.possible, (store.read, store.own));
+        let (set, held) = (&mut store.possible, (store.read.clone(), store.own));
         let opened = open_suffix(&mut store.client, set, held, (storage, &[]), bounds);
         let (read, opened) = opened.map_err(|refused| Cut::new(format!("suffix {refused:?}")))?;
-        self.record = Some(*read.value());
+        store.read = read;
         match opened {
             true => Ok(()),
             false => Err(Cut::new("suffix: the log reads not open")),
