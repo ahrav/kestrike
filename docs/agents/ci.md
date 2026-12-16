@@ -59,7 +59,7 @@ Pull requests and pushes to `main` run, in dependency order:
    outside `EVIDENCE` stay the suite's to write, among them the scripts
    the lane runs after it and the tools' binary and sources, the tool
    `select-tests` among them. A held process cannot mount, even in its
-   own user namespace, so the five cases of the kernel crate's suite
+   own user namespace, so the seven cases of the kernel crate's suite
    that mount, `MOUNT_CASE` in `scripts/rust-lane.sh`, each take their
    `not run` path held and pass without their bodies.
    The same holds for seven cases of
@@ -1030,12 +1030,18 @@ when the step's test selection or the nightly pin changes.
   Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
-  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`.
-  The command runs as a user who has `rustup` with the pinned stable toolchain, into a directory
-  that user can write. Root makes the empty directory for that user first
-  (`install -d -o <user> -m 0755 /opt/spdk-v25.05.1-asan`), since `build` refuses an absent PREFIX
-  under a parent its user cannot write, as
-  [The tool native-install](tools.md#the-tool-native-install) states. The install's
+  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`
+  under the trust model of
+  [Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): the build runs as
+  one user, into a PREFIX that user owns; under `/opt`, a directory of root, root's one act is
+  `mkdir -m 0755 -- /opt/spdk-v25.05.1-asan` and then
+  `chown -h -- <user> /opt/spdk-v25.05.1-asan`, which makes the empty directory and gives it to
+  that user, and fails on a name that stands; each process of that user is inside the trust boundary; and an install that the
+  account of the runner's jobs must not write is made read-only for that account by the
+  operator's own means once `build` has exited 0, an act of the operator outside `install.sh`.
+  `build` configures under the prefix as spelled, and the record's header digest was
+  taken from an install configured with that prefix, so the command names
+  `/opt/spdk-v25.05.1-asan` whether or not `/opt` or that name is a link on the runner. The install's
   flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
   under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
   the record of a native sanitized install,
@@ -2798,7 +2804,50 @@ source under the measurement cell's test directory
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
 process start there that their read of the source's syntax credits neither to
 a live spawn guard of its function nor to the cache crate's spawner written by
-its whole path. The credit is a read of syntax. The spawner takes the spawn
+its whole path. The credit is a read of syntax. A source whose one item is a
+call of a macro whose path ends in `head_form`, with no outer attribute on the
+call, reads as a source of the items that the call's tokens parse to. The
+reading matches the call by its path's last segment alone: a call that the
+build resolves to another macro of that name, through a plain or glob import, a
+macro outside the directory or a binding file's re-export of another macro
+under that name, reads as items too. Where such a call writes a name between
+its `!` and its tokens and those tokens parse as a file, the scan fails on the
+call, as `head_form! with a name`. Where an unnamed one's tokens parse to a
+file that opens with an inner attribute, as a `//!` line, a `/*! .. */` block
+or `#![...]`, the scan fails on the call, as
+`head_form! with an inner attribute`. It reads the tokens of either call as
+any macro's. Rust refuses a
+name on an item-position call of any macro but `macro_rules!` and an inner
+attribute at the head of an item-position expansion, so the head form's macro
+cannot expand either call. A macro that places its tokens in a module can
+expand the second, and a macro that takes the first among its own call's
+tokens can expand it to any items; the token reading fails, as the reading of
+parsed items does, on the name that follows `fn` inside the braces of an
+`extern` block (a brace group behind `extern`, or behind `extern` and one
+literal), and it lacks the rules that read parsed items alone, as the one that
+fails on a `use` item that imports the name `libc` (`use other::libc;`).
+The head form's `head_form!`, in the
+directory's `binding.rs`, expands to its tokens, and the start form's, in
+`binding_start.rs`, to nothing. The case
+`the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_none`
+holds each of those two files to one match of the token sequences
+`macro_rules ! head_form` and `as head_form` among its tokens at any depth,
+the head form's definition to that one arm and the start form's to its empty
+one. The case
+`the_cell_defines_a_head_form_macro_in_its_two_binding_files_alone_at_any_depth`
+finds those sequences, a macro call's tokens included, in those two files
+alone among the directory's sources. Both cases read tokens: neither reads
+which macro a call resolves to or what a macro expands its tokens to. A cast
+written `as head_form` counts as a match, and so does either sequence that a
+macro's body or a call's tokens write, as `make!(as head_form)`; a call that
+passes the bare name to a macro whose expansion defines a macro of that name,
+as `make!(head_form)`, writes neither sequence and counts as none. The
+scan and both cases refuse a source whose text, after one optional byte-order
+mark, opens with `#!` and not with `#![`, since rustc can drop such a first
+line as a shebang. A `head_form!` call
+in any other place, under an outer attribute or with
+tokens that fail to parse as a file's items, reads as any macro's tokens. The
+spawner takes the spawn
 guard in its own body and waits on a guard its caller holds, so its caller
 holds none: the scan credits a call expression written
 `crate::exact_child::ExactChild::spawn`,
@@ -2869,7 +2918,18 @@ later in the loop's body, or one in a compound assignment's target, reads by
 its place in the text. The
 cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
-beside the cell's sources. They are cases of the `tools` test executable:
+beside the cell's sources, and those two are the scan's scope. Cases of other
+modules of the library's test process start children with no spawn guard. A
+child that such a case forks outside the guard while a cell case holds a
+ledger open inherits a reference to the ledger's open file description. The
+lock belongs to that description, so the reference keeps the ledger locked
+behind the cell case's close of its descriptor, whether the case took the lock
+ahead of the fork or behind it. The child drops its reference where it
+executes (the descriptor is close-on-exec), closes the descriptor or exits,
+and the lock ends with the last reference. So a cell case that closes a ledger
+and opens it again
+meanwhile reads `the ledger has another writer`. The scan's cases are cases of
+the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
 them, and the `workspace` job runs them with every case of the crate once its
 workflow is enabled. The pre-push hook has no row for them: before pushing a
@@ -5514,9 +5574,20 @@ jobs needs the portable SPDK install at
 `/opt/spdk-v25.05.1-x86-64-v2`, built as `crates/spdk-sys/src/lib.rs`
 describes; the AArch64
 barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Where
-`crates/spdk-sys/native/install.sh build` makes the install, root first makes the empty directory
-for the build's user, and that user, who has `rustup` with the pinned stable toolchain, runs `build`
-into it. Build native
+`crates/spdk-sys/native/install.sh build` makes an install under `/opt`, it holds to
+[Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): one user runs the
+build into a PREFIX that user owns, at the path the record's install was configured with; root's
+one act is to make that empty directory and give it to the user
+(`mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`, which fails on a name that
+stands); and each process of that user is inside the trust
+boundary. The lanes link whatever stands at that path, and the committed records hold no archive
+digest. Where an account that runs jobs must not write an install, the operator makes it
+read-only for that account by the operator's own means before a registration takes jobs,
+whether `build` made the install or the commands of `crates/spdk-sys/src/lib.rs` by hand; that
+act is the operator's and stands outside `install.sh`. The install under
+`/usr/local` is outside a controlled build: `build` refuses `/usr/local`, which holds other entries, as
+occupied, and that install is made from the SPDK tree as `crates/spdk-sys/src/lib.rs` describes.
+Build native
 dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
 of an install record's lineage, and the `spdk-sys` build script, the native
 lanes, and the envelope and receipt scripts verify it. Provision the install

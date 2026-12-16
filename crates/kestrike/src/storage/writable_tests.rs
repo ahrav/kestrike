@@ -1421,6 +1421,11 @@ fn reserve_receive_and_abort_allocate_nothing() {
 /// receive-write buffers of body, over a 128-unit volume, with `fills` fill
 /// records and `object_rights` rights per object.
 pub(super) fn wide(fills: usize, object_rights: usize) -> Storage<TestPlatform> {
+    wide_over(fills, object_rights, 128)
+}
+
+/// [`wide`] over a volume of `units` payload units.
+pub(super) fn wide_over(fills: usize, object_rights: usize, units: usize) -> Storage<TestPlatform> {
     let fill_records = [fills];
     let index = IndexConfig {
         fills: &fill_records,
@@ -1430,7 +1435,7 @@ pub(super) fn wide(fills: usize, object_rights: usize) -> Storage<TestPlatform> 
         body_cap: 3 * BUFFER as usize,
         metadata_cap: Some(64),
         object_rights,
-        volume: crate::storage::test_volume(128 * IO_UNIT, 8),
+        volume: crate::storage::test_volume(units * IO_UNIT, 8),
         ..storage_config(8)
     };
     let storage = storage_from(&config, &index, TestPlatform::heap(PAGE));
