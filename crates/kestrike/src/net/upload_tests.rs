@@ -221,7 +221,7 @@ fn puts_beyond_the_request_slots_are_refused() {
 }
 
 #[test]
-fn a_source_refusal_returns_every_acquired_buffer() {
+fn each_sources_refusal_names_its_reason_and_holds_no_buffer() {
     let shared = arena(8);
     let taken = shared.acquire(PoolKind::ReadResponse).unwrap();
     let mut budget = EngineBudget::new(1 << 20);
@@ -235,20 +235,30 @@ fn a_source_refusal_returns_every_acquired_buffer() {
     let kept = sources(&shared, 8, &mut budget).unwrap();
     assert_eq!(kept.len(), 8);
     drop(kept);
+    let before = budget;
     assert_eq!(
         sources(&shared, 9, &mut budget).err(),
         Some(SourcesError::Count)
     );
+    assert_eq!(budget, before);
     let small = arena_sized(2, 4096);
     assert_eq!(
         sources(&small, 2, &mut budget).err(),
         Some(SourcesError::Capacity)
     );
+    assert_eq!(
+        small.report(PoolKind::ReadResponse).free,
+        2,
+        "the Capacity refusal holds neither buffer of its own arena"
+    );
+    assert_eq!(budget, before);
     let mut short = EngineBudget::new(1);
+    let unspent = short;
     assert!(matches!(
         sources(&shared, 8, &mut short),
         Err(SourcesError::Budget(_))
     ));
+    assert_eq!(short, unspent);
     assert_eq!(sources(&shared, 8, &mut budget).unwrap().len(), 8);
 }
 
