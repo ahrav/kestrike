@@ -248,6 +248,8 @@ mod lock_directory_tests;
 #[cfg(test)]
 mod lock_link_tests;
 #[cfg(test)]
+mod lock_name_tests;
+#[cfg(test)]
 mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
