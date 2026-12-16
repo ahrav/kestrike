@@ -5818,3 +5818,81 @@ fn an_eviction_that_a_current_fill_orders_behind_the_expiry_end_excuses_no_end()
         assert!(matches!(legal, Verdict::Pass(_)), "{excused:?}: {legal:?}");
     }
 }
+
+fn ended_across_a_sample_of_an_earlier_fill(served_other: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    let mut other = s.begin_publish(K, B, BODY, None);
+    other.set_clock(ClockSample::Seconds(3));
+    other.set_target(Place::AtLeast(Tenure::INITIAL));
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let retry = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(retry, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    if served_other {
+        let open = s.begin_lookup(K, ClockSample::Seconds(2));
+        let used = s.end_lookup(open, HIT, Some(B));
+        s.deliver(used, K, B, BODY, Outcome::Complete, bytes(K, B, BODY));
+    }
+    s.ended(K, A, VisibilityCause::Expiry);
+    s.close_custody(other, timed_out);
+    (s.finish(), hit)
+}
+
+/// A hit needs a publication of its label to take hold, and a cancelled or timed-out publication lands only
+/// in its fill's segment, so the only publication of a served label samples the clock of its fill's tenure.
+#[test]
+fn a_sample_of_a_publication_that_its_labels_hit_lands_in_an_earlier_tenure_excuses_no_expiry_end()
+{
+    let across = |served_other: bool| {
+        let (served, hit) = ended_across_a_sample_of_an_earlier_fill(served_other);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish && row.label == Some(A))
+            .expect("the cold tenure's retry");
+        let other = (rows.iter())
+            .find(|row| row.kind == ActionKind::Publish && row.label == Some(B))
+            .expect("the publication of the other label");
+        let filled = (rows.iter())
+            .find(|row| row.kind == ActionKind::Fill && row.op == other.op)
+            .expect("the other label's fill");
+        let ended = (rows.iter())
+            .find(|row| row.kind == ActionKind::VisibilityEnded)
+            .expect("the visibility end");
+        let used = (rows.iter()).find(|row| {
+            row.kind == ActionKind::Lookup && row.outcome == Some(HIT) && row.label == Some(B)
+        });
+        assert_eq!((retry.deadline, other.sample()), (Some(3), Some(3)));
+        assert_eq!(
+            (log.tag(retry), log.tag(filled)),
+            (T1_SECOND, Tenure::INITIAL)
+        );
+        assert!(other.pending_effect());
+        assert_eq!(log.place(other), Place::AtLeast(Tenure::INITIAL));
+        assert_eq!(
+            (log.latest(other), log.clock_domain(other)),
+            (T1_SECOND, None)
+        );
+        assert_eq!(ended.cause, Some(VisibilityCause::Expiry));
+        assert_eq!(log.tag(ended), T1_SECOND);
+        assert!(other.invoked < ended.responded && ended.responded < other.custody_end);
+        assert_eq!(used.is_some(), served_other);
+        if let Some(used) = used {
+            assert_eq!((log.tag(used), used.sample()), (T1_SECOND, Some(2)));
+            assert!(other.invoked < used.invoked && used.responded < ended.responded);
+        }
+        (served, hit)
+    };
+    let (elsewhere, hit) = across(true);
+    assert!(revived_at(&elsewhere, hit), "{:?}", check(&elsewhere));
+    let unforced = check(&across(false).0);
+    assert!(matches!(unforced, Verdict::Pass(_)), "{unforced:?}");
+}

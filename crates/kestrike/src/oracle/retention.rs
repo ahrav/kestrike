@@ -895,13 +895,41 @@ impl Member<'_> {
             })
     }
 
+    /// Whether `row`, a cancelled or timed-out publication with an
+    /// unrecorded target, may take its sample in `tenure`. A hit, an
+    /// expired lookup, a restore, an expiry, an eviction or a visibility
+    /// end of a label needs a publication of that label to take hold. When
+    /// such a use matches `row`'s key and label and `row` is the key's only
+    /// publication of that label that may take hold, `row` lands in its
+    /// fill's segment ([`segments`]) and samples that segment's clock.
+    fn may_sample_in(&self, row: &Row, tenure: Tenure) -> bool {
+        let (key, label) = (row.key(), row.label);
+        let used = self.live.iter().any(|used| {
+            let ended = used.kind == ActionKind::VisibilityEnded
+                && used.records_event()
+                && used.key() == key;
+            (selects_published(used, key) || ended) && used.label == label
+        });
+        let alone = !self.live.iter().any(|other| {
+            matches!(other.kind, ActionKind::Publish | ActionKind::Replace)
+                && !std::ptr::eq(*other, row)
+                && other.key() == key
+                && other.label == label
+                && segments(self.live, other, self.log).is_some()
+        });
+        !(used && alone)
+            || segments(self.live, row, self.log)
+                .is_some_and(|(low, high)| low <= tenure && tenure <= high)
+    }
+
     /// Whether `publication` remains within its deadline in every legal
     /// order when `ended`, a visibility end recorded in `tenure`, takes
     /// effect. Returns `false` when one of these rows may precede `ended`:
     /// a row that samples a second at or past the deadline and whose
     /// placement admits `tenure` (an effect with an unrecorded target admits
     /// each segment from its floor through its latest whose clock bounds
-    /// hold its sample, [`Member::sampled_in`]); an eviction or an
+    /// hold its sample, [`Member::sampled_in`], and in which it may take
+    /// that sample, [`Member::may_sample_in`]); an eviction or an
     /// expiry of the member recorded in `tenure`; a visibility end of the
     /// member recorded in `tenure` and
     /// caused by eviction, collision collateral or grace end; or an
@@ -928,7 +956,10 @@ impl Member<'_> {
         let admits = |row: &Row| match self.log.place(row) {
             Place::In(placed) => placed == tenure,
             Place::AtLeast(floor) => {
-                floor <= tenure && tenure <= self.log.latest(row) && self.sampled_in(row, tenure)
+                floor <= tenure
+                    && tenure <= self.log.latest(row)
+                    && self.sampled_in(row, tenure)
+                    && self.may_sample_in(row, tenure)
             }
         };
         let covering = |row: &Row| self.covering(row, publication, ended, tenure);
