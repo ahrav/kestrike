@@ -94,7 +94,8 @@ fn a_workload_file_unread_or_refused_exits_1_with_no_output() {
 }
 
 /// `lines` with a samples file that is absent, or that is no raw samples file of the workload, exits 1 with one
-/// sentence that names the file, standard output empty and no record created.
+/// sentence that names the file, standard output empty and no record created: the scratch directory holds no
+/// entry behind the two runs, and is removed as an empty directory.
 #[test]
 fn a_samples_file_unread_or_refused_exits_1_with_no_output_and_no_record() {
     let path = workload();
@@ -123,7 +124,7 @@ fn a_samples_file_unread_or_refused_exits_1_with_no_output_and_no_record() {
         assert!(err.starts_with(&named) && err.lines().count() == 1, "{err}");
         assert!(!record.exists(), "no record for a refused input");
     }
-    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
+    fs::remove_dir(&scratch).expect("the scratch directory holds no entry and is removed");
 }
 
 /// A standard output that takes no write exits 3 with a sentence, and the file it was opened on keeps its

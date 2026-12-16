@@ -4,7 +4,9 @@
 //! Line 1 is `{"raw":WHICH,"kind":K,"seed":S,"workload_sha256":H,"built_from":C,"facts":{...}}`. Five parts follow
 //! in the order of [`Which::parts`], each opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed by
 //! `{"part":NAME,"end_us":N}` around its rows `[intended_us,start_us,end_us,op,class,outcome]`. Every line holds
-//! at most [`LINE_MAX_BYTES`] bytes ahead of its line feed, and a part at most `bounds::COUNT_MAX` rows.
+//! at most [`LINE_MAX_BYTES`] bytes ahead of its line feed, and a part at most `bounds::COUNT_MAX` rows. A line
+//! is one JSON value with no white space around it, and an object's members stand in the order above, as the
+//! raw cases write them.
 //!
 //! What an accepted file holds:
 //!
@@ -12,30 +14,72 @@
 //!   digits, and its `facts` follow the ceiling run's derivation: the volume's block is a power of two from 512
 //!   to 4,096 bytes, its largest transfer a multiple of 4,096 bytes up to 256 KiB, and its `large_commands` the
 //!   commands of the longest object at that block and transfer; the wire's `data_datagrams` are each class's
-//!   `ceil((body + metadata) / 8192)`.
+//!   `ceil((body + metadata) / 8192)`. No volume's file is one of a workload whose `raw_flush` is true: the raw
+//!   volume case refuses its plan. The `facts` end with `"plan_sha256"` and `"tape_sha256"`, each 64 lowercase
+//!   hexadecimal digits: a raw case writes there the SHA-256 of the bytes of the plan file it ran by and of the
+//!   tape file it read. The reader holds the first to the SHA-256 of the plan `plan::text` prints for the
+//!   workload, so a file that was run by another plan is refused, and [`Opened::read`] holds the second to the
+//!   SHA-256 of the tape its schedule was built from, so a file that was run by a tape of other keys is refused:
+//!   on the volume a key sets the device offset of its read, and no row carries the key. No file is one of a
+//!   workload with an object longer than its raw case takes: more than
+//!   [`STRIPE_DATAGRAMS`] DATA datagrams on the wire, or more than [`COMMANDS_MAX`] commands at the volume's
+//!   stated block and transfer.
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
-//!   part's begin plus the tape's offset, and carries the tape row's operation and class.
+//!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
+//!   gives it: a read or a hit for a key of the population, a write or a fill for a key above it.
 //! - The rate parts have the depths 1 and `concurrency`, run for `saturation_s` or longer, and hold their one
 //!   operation over the classes of their tape section in order, from its first row again behind its last; each
-//!   row is intended at its start.
-//! - Parts follow each other in time, and each row satisfies
+//!   row is intended at its start, and at most the part's depth of rows are in flight at a row's start, a row
+//!   from its start up to its end.
+//! - Parts follow each other in time, the rows of a part stand in the order they started, and each row satisfies
 //!   `begin_us <= intended_us <= start_us <= end_us <= part.end_us`.
+//! - A row of the volume ends at most [`SPAN_MAX_US`] behind its start, the longest row the raw volume case
+//!   writes. A row of the wire is `ok` where it ends less than [`LOST_US`] behind its start and `lost` where it
+//!   ends that long or longer behind it, the wire case's rule of a lost exchange.
+//!
+//! A row's latency runs from its intended send to its end, so it holds the wait ahead of a late start. A part
+//! keeps the longest such wait of its rows, a row's start less its intended send, which the record states for an
+//! open part. An accepted file keeps 24 bytes a row: 768 MiB for a part of `bounds::COUNT_MAX` rows.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::fmt;
 use std::io::{BufRead, Read};
 
+use super::plan;
 use super::schedule::Schedule;
 use crate::measure::bounds::COUNT_MAX;
 use crate::measure::reader::{self, Value};
+use crate::measure::sha256;
 use crate::measure::workload::Workload;
 
 pub const LINE_MAX_BYTES: usize = 4096;
 
-/// The payload of a DATA datagram and the unit a command starts at, in bytes.
+/// The longest payload of a DATA datagram, in bytes.
 const DATA_BYTES: u64 = 8192;
+/// The unit a command of the volume starts at, in bytes.
 const UNIT_BYTES: u64 = 4096;
 /// The driver's largest command, in bytes.
 const COMMAND_MAX_BYTES: u64 = 256 << 10;
+/// The most DATA datagrams an object of the wire takes: one stripe of the transport, the raw wire case's
+/// `STRIPE`. The case refuses a plan with a longer object.
+pub const STRIPE_DATAGRAMS: u64 = 64;
+/// The most commands an object of the volume takes: the raw volume case counts a row's outstanding commands in
+/// a `u8` and refuses a plan with an object of more.
+pub const COMMANDS_MAX: u64 = 255;
+// An object of an accepted file has the length a raw case holds. The volume's, rounded, is at most
+// `COMMANDS_MAX` commands of `COMMAND_MAX_BYTES`: it fits the case's `u32` and the span of one GiB, the least a
+// workload names. The wire's is at most `STRIPE_DATAGRAMS` payloads and fits the case's `u32`. A workload's
+// object holds a byte or more, so neither is empty.
+const _: () = assert!(COMMANDS_MAX * COMMAND_MAX_BYTES <= u32::MAX as u64);
+const _: () = assert!(COMMANDS_MAX * COMMAND_MAX_BYTES <= 1 << 30);
+const _: () = assert!(STRIPE_DATAGRAMS * DATA_BYTES <= u32::MAX as u64);
+/// How long behind its send an exchange of the wire that is not complete is a row `lost`, in microseconds: the
+/// raw wire case's `LOST_US`.
+pub const LOST_US: u64 = 1_000_000;
+/// The longest a row of the volume lasts from its start, in microseconds: what the `u32` of the raw volume
+/// case's stamp holds. The case ends where a row lasts longer.
+pub const SPAN_MAX_US: u64 = u32::MAX as u64;
 
 /// Which half of the ceiling run a file holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,34 +135,107 @@ impl fmt::Display for Refused {
     }
 }
 
-/// One row: its end, its latency from its intended send, its class, whether its key stands above the population
-/// and whether its outcome is `ok`.
+/// One row: its end, its latency from its intended send, its class, its operation and whether its outcome is
+/// `ok`. `above` names the operation: `false` for a read or a hit, `true` for a write or a fill. In the open
+/// part that is the side of the row's tape key against the population; a rate part holds one operation, over
+/// keys of the population.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sample {
-    pub end_us: u64,
-    pub latency_us: u32,
-    pub class: u8,
-    pub above: bool,
-    pub ok: bool,
+    end_us: u64,
+    latency_us: u64,
+    class: u8,
+    above: bool,
+    ok: bool,
 }
 
+impl Sample {
+    pub fn end_us(&self) -> u64 {
+        self.end_us
+    }
+
+    /// `end_us - intended_us`.
+    pub fn latency_us(&self) -> u64 {
+        self.latency_us
+    }
+
+    pub fn class(&self) -> u8 {
+        self.class
+    }
+
+    pub fn above(&self) -> bool {
+        self.above
+    }
+
+    pub fn ok(&self) -> bool {
+        self.ok
+    }
+}
+
+/// One part of an accepted file: its name, its depth, its span, its rows in the file's order and the longest
+/// wait of a row for its start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
-    pub depth: u64,
-    pub begin_us: u64,
-    pub end_us: u64,
-    pub samples: Vec<Sample>,
+    name: &'static str,
+    depth: u64,
+    begin_us: u64,
+    end_us: u64,
+    samples: Vec<Sample>,
+    lag_us: u64,
 }
 
-/// An accepted file: its header as written and its five parts in the file's order.
+impl Part {
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub fn depth(&self) -> u64 {
+        self.depth
+    }
+
+    pub fn begin_us(&self) -> u64 {
+        self.begin_us
+    }
+
+    pub fn end_us(&self) -> u64 {
+        self.end_us
+    }
+
+    pub fn samples(&self) -> &[Sample] {
+        &self.samples
+    }
+
+    /// The largest start of a row behind its intended send, `start_us - intended_us`, over the part's rows of
+    /// either outcome, and 0 where the part holds no row. A rate part's rows are intended at their starts, so
+    /// there it is 0.
+    pub fn start_lag_us(&self) -> u64 {
+        self.lag_us
+    }
+}
+
+/// An accepted file: its header as written and its five parts in the file's order, the order of
+/// [`Which::parts`]. [`Opened::read`] alone builds one, so each part is the one its place names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Raw {
-    pub which: Which,
-    pub header: String,
-    pub parts: Vec<Part>,
+    which: Which,
+    header: String,
+    parts: [Part; 5],
 }
 
 impl Raw {
+    pub fn which(&self) -> Which {
+        self.which
+    }
+
+    /// The header line as the file holds it.
+    pub fn header(&self) -> &str {
+        &self.header
+    }
+
+    /// The five parts in the file's order.
+    pub fn parts(&self) -> &[Part; 5] {
+        &self.parts
+    }
+
     /// The part that follows the tape's open section.
     pub fn open(&self) -> &Part {
         &self.parts[0]
@@ -151,15 +268,15 @@ impl<R: BufRead> Lines<R> {
         }
     }
 
-    /// The next line without its line feed, or `None` at the file's end.
-    fn next(&mut self) -> Result<Option<&str>, Refused> {
+    /// Reads the next line into `line`, without its line feed, and returns whether the file held one.
+    fn advance(&mut self) -> Result<bool, Refused> {
         self.line.clear();
         let mut bounded = Read::take(&mut self.source, LINE_MAX_BYTES as u64 + 1);
         let read = bounded.read_until(b'\n', &mut self.line);
         self.at += 1;
         match read {
             Err(error) => return Err(self.refused(format!("is not read: {error}"))),
-            Ok(0) => return Ok(None),
+            Ok(0) => return Ok(false),
             Ok(_) => {}
         }
         if self.line.pop() != Some(b'\n') {
@@ -169,42 +286,33 @@ impl<R: BufRead> Lines<R> {
             };
             return Err(self.refused(reason));
         }
-        match std::str::from_utf8(&self.line) {
-            Ok(line) => Ok(Some(line)),
-            Err(_) => Err(Refused {
-                line: self.at,
-                reason: "is not UTF-8".to_owned(),
-            }),
+        match self.line.trim_ascii() == self.line {
+            true => Ok(true),
+            false => Err(self.refused("holds white space around its value")),
         }
     }
 
-    /// The next line as one JSON value, or `None` at the file's end.
+    /// The next line as one JSON value, or `None` at the file's end. The value is read from the line's bytes,
+    /// so a line that is no UTF-8 is no JSON value.
     fn value(&mut self) -> Result<Option<Value>, Refused> {
-        let Some(line) = self.next()? else {
+        if !self.advance()? {
             return Ok(None);
-        };
-        let parsed = reader::parse(line.as_bytes());
-        parsed.map(Some).map_err(|fault| Refused {
-            line: self.at,
-            reason: format!("is no JSON value: {fault}"),
-        })
+        }
+        let parsed = reader::parse(&self.line);
+        let parsed = parsed.map_err(|fault| self.refused(format!("is no JSON value: {fault}")));
+        parsed.map(Some)
     }
 }
 
-/// The members of `value` under `keys`, where `value` is an object of exactly those members.
+/// The members of `value` in the order of `keys`, where `value` is an object of exactly those members in that
+/// order.
 fn members<'v, const N: usize>(value: &'v Value, keys: [&str; N]) -> Option<[&'v Value; N]> {
     let Value::Object(held) = value else {
         return None;
     };
-    let found = |key: &str| {
-        held.iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, value)| value)
-    };
-    let values: Vec<&Value> = keys.iter().filter_map(|key| found(key)).collect();
-    (held.len() == N)
-        .then_some(values)
-        .and_then(|values| values.try_into().ok())
+    let held: &[(String, Value); N] = held.as_slice().try_into().ok()?;
+    let named = held.iter().zip(keys).all(|((name, _), key)| name == key);
+    named.then(|| held.each_ref().map(|(_, value)| value))
 }
 
 fn integer(value: &Value) -> Option<u64> {
@@ -232,16 +340,31 @@ fn totals(workload: &Workload) -> Option<Vec<u64>> {
         .collect()
 }
 
-/// Checks a header's `facts` against the ceiling run's derivation for `workload`.
-fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String> {
+/// Checks a header's `facts` against the ceiling run's derivation for `workload`, and the digest of the plan the
+/// case ran by against the plan the tool prints for `workload`. Returns their last member, the digest of the
+/// tape the case read.
+fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<String, String> {
     let unrounded = "belongs to a workload with an object too long to round";
     let totals = totals(workload).ok_or(unrounded)?;
-    match which {
+    let (planned, taped) = match which {
         Which::Volume => {
-            let keys = ["sector_bytes", "transfer_bytes", "large_commands"];
-            let held = members(facts, keys).map(|values| values.map(integer));
-            let Some([Some(sector), Some(transfer), Some(commands)]) = held else {
-                return Err("holds other facts than the volume's three".to_owned());
+            if workload.raw_flush() {
+                let flushed = "belongs to a workload that asks for a flush, which the raw volume case refuses";
+                return Err(flushed.to_owned());
+            }
+            let other = "holds other facts than the volume's three and the digests of its plan and its tape";
+            let keys = [
+                "sector_bytes",
+                "transfer_bytes",
+                "large_commands",
+                "plan_sha256",
+                "tape_sha256",
+            ];
+            let [sector, transfer, commands, planned, taped] = members(facts, keys).ok_or(other)?;
+            let [Some(sector), Some(transfer), Some(commands)] =
+                [sector, transfer, commands].map(integer)
+            else {
+                return Err(other.to_owned());
             };
             if !sector.is_power_of_two() || !(512..=UNIT_BYTES).contains(&sector) {
                 return Err(format!("states a block of {sector} bytes"));
@@ -250,42 +373,68 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String>
             if !whole || !(UNIT_BYTES..=COMMAND_MAX_BYTES).contains(&transfer) {
                 return Err(format!("states a largest transfer of {transfer} bytes"));
             }
-            let rounded = totals
-                .iter()
-                .map(|total| total.checked_next_multiple_of(sector));
-            let rounded = rounded.collect::<Option<Vec<u64>>>().ok_or(unrounded)?;
-            let derived = rounded.into_iter().max().unwrap_or(0).div_ceil(transfer);
-            match commands == derived {
-                true => Ok(()),
-                false => Err(format!(
-                    "states {commands} commands for the longest object, and the derivation gives {derived}"
-                )),
+            let longest = totals.iter().copied().max().unwrap_or(0);
+            let rounded = longest.checked_next_multiple_of(sector).ok_or(unrounded)?;
+            let derived = rounded.div_ceil(transfer);
+            if derived > COMMANDS_MAX {
+                return Err(format!(
+                    "gives the longest object {derived} commands, more than the {COMMANDS_MAX} a row of the raw volume case counts"
+                ));
             }
+            if commands != derived {
+                return Err(format!(
+                    "states {commands} commands for the longest object, and the derivation gives {derived}"
+                ));
+            }
+            (planned, taped)
         }
         Which::Wire => {
-            let stated = match members(facts, ["data_datagrams"]) {
-                Some([Value::Array(counts)]) => counts.iter().map(integer).collect(),
+            let other = "holds other facts than the wire's datagram counts and the digests of its plan and its tape";
+            let keys = ["data_datagrams", "plan_sha256", "tape_sha256"];
+            let [counts, planned, taped] = members(facts, keys).ok_or(other)?;
+            let stated = match counts {
+                Value::Array(counts) => counts.iter().map(integer).collect(),
                 _ => None,
             };
-            let Some(stated): Option<Vec<u64>> = stated else {
-                return Err("holds other facts than the wire's datagram counts".to_owned());
-            };
+            let stated: Vec<u64> = stated.ok_or(other)?;
             let derived: Vec<u64> = totals
                 .iter()
                 .map(|total| total.div_ceil(DATA_BYTES))
                 .collect();
-            match stated == derived {
-                true => Ok(()),
-                false => Err(format!(
-                    "states the DATA datagrams {stated:?}, and the derivation gives {derived:?}"
-                )),
+            let longest = derived.iter().copied().max().unwrap_or(0);
+            if longest > STRIPE_DATAGRAMS {
+                return Err(format!(
+                    "belongs to a workload with an object of {longest} DATA datagrams, more than the {STRIPE_DATAGRAMS} of a stripe of the raw wire case"
+                ));
             }
+            if stated != derived {
+                return Err(format!(
+                    "states the DATA datagrams {stated:?}, and the derivation gives {derived:?}"
+                ));
+            }
+            (planned, taped)
         }
+    };
+    let printed = sha256::hex(plan::text(workload).as_bytes());
+    match word(planned) {
+        Some(stated) if stated == printed => {}
+        Some(stated) if sha256::is_hex(stated) => {
+            return Err("was run by another plan than the workload's".to_owned());
+        }
+        _ => return Err("names no plan digest of 64 lowercase hexadecimal digits".to_owned()),
     }
+    let taped = word(taped).filter(|stated| sha256::is_hex(stated));
+    let taped = taped.ok_or("names no tape digest of 64 lowercase hexadecimal digits")?;
+    Ok(taped.to_owned())
 }
 
-/// Checks a header line against `workload` and returns its seed and its commit.
-fn head(which: Which, header: &Value, workload: &Workload) -> Result<(u64, String), String> {
+/// Checks a header line against `workload` and returns its seed, its commit and the digest of the tape its case
+/// read.
+fn head(
+    which: Which,
+    header: &Value,
+    workload: &Workload,
+) -> Result<(u64, String, String), String> {
     let keys = [
         "raw",
         "kind",
@@ -311,16 +460,22 @@ fn head(which: Which, header: &Value, workload: &Workload) -> Result<(u64, Strin
     let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
     let commit = word(built).filter(|text| text.len() == 40 && text.bytes().all(digit));
     let commit = commit.ok_or("names no commit of 40 lowercase hexadecimal digits")?;
-    facts(which, stated, workload).map(|()| (seed, commit.to_owned()))
+    facts(which, stated, workload).map(|taped| (seed, commit.to_owned(), taped))
 }
 
-/// A file whose header is read and accepted.
+/// A file whose header is read and accepted, with what the header and its workload hold the parts to: the
+/// workload's digest and the header's seed, which name the tape, the digest of the tape the case read, and the
+/// workload's `concurrency` and `saturation_s`.
 pub struct Opened<R> {
     which: Which,
     lines: Lines<R>,
     header: String,
+    workload_sha256: String,
     seed: u64,
     commit: String,
+    tape_sha256: String,
+    concurrency: u64,
+    saturation_us: u64,
 }
 
 impl<R: BufRead> Opened<R> {
@@ -333,20 +488,23 @@ impl<R: BufRead> Opened<R> {
             at: 0,
             line: Vec::new(),
         };
-        let header = match lines.next()? {
-            Some(line) => line.to_owned(),
-            None => return Err(lines.refused("the file is empty")),
+        let Some(value) = lines.value()? else {
+            return Err(lines.refused("the file is empty"));
         };
-        let parsed = reader::parse(header.as_bytes());
-        let value = parsed.map_err(|fault| lines.refused(format!("is no JSON value: {fault}")))?;
-        let (seed, commit) =
+        let (seed, commit, tape_sha256) =
             head(which, &value, workload).map_err(|reason| lines.refused(reason))?;
+        // The value was read from the line's bytes as UTF-8, so the text is the line as the file holds it.
+        let header = String::from_utf8_lossy(&lines.line).into_owned();
         Ok(Self {
             which,
             lines,
             header,
+            workload_sha256: workload.sha256().to_owned(),
             seed,
             commit,
+            tape_sha256,
+            concurrency: workload.concurrency(),
+            saturation_us: saturation_us(workload),
         })
     }
 
@@ -359,58 +517,47 @@ impl<R: BufRead> Opened<R> {
         &self.commit
     }
 
-    /// Reads the five parts against `schedule`, the tape of the header's seed.
+    /// Reads the five parts against `schedule`, which is [`Schedule::of`] the workload the file was opened for
+    /// and the header's seed. Two files of one workload and seed share one schedule.
     ///
     /// # Errors
     ///
-    /// The first line that breaks the file's form or differs from the schedule, as the module's text states.
-    pub fn read(self, workload: &Workload, schedule: &Schedule) -> Result<Raw, Refused> {
-        self.read_within(workload, schedule, COUNT_MAX)
+    /// A schedule of another workload or seed than the header names, and a header whose `tape_sha256` is not the
+    /// digest of the schedule's tape, each at line 1 and ahead of every part; and the first line that breaks the
+    /// file's form or differs from the schedule, as the module's text states.
+    pub fn read(self, schedule: &Schedule) -> Result<Raw, Refused> {
+        self.read_within(schedule, COUNT_MAX)
     }
 
     /// [`read`](Self::read) with `cap` as the most rows a part holds.
-    fn read_within(
-        mut self,
-        workload: &Workload,
-        schedule: &Schedule,
-        cap: u64,
-    ) -> Result<Raw, Refused> {
-        let depth = workload.concurrency();
-        let followed = [
-            (Follows::Open, 0),
-            (Follows::Saturation, 1),
-            (Follows::Saturation, depth),
-            (Follows::Load, 1),
-            (Follows::Load, depth),
-        ];
-        let mut parts: Vec<Part> = Vec::with_capacity(followed.len());
-        for (name, (follows, depth)) in self.which.parts().into_iter().zip(followed) {
-            let after = parts.last().map_or(0, |part| part.end_us);
-            let begin_us = self.opening(name, depth, after)?;
-            let (samples, end_us) = self.rows(name, begin_us, (follows, schedule), cap)?;
-            let fault = match follows {
-                Follows::Open if samples.len() != schedule.open.len() => {
-                    Some("holds another count of rows than the open section's steady span")
-                }
-                Follows::Open => None,
-                _ if end_us - begin_us < saturation_us(workload) => {
-                    Some("spans less than saturation_s")
-                }
-                _ => None,
-            };
-            if let Some(fault) = fault {
-                return Err(self.lines.refused(format!("the part {name} {fault}")));
-            }
-            parts.push(Part {
-                depth,
-                begin_us,
-                end_us,
-                samples,
-            });
+    fn read_within(mut self, schedule: &Schedule, cap: u64) -> Result<Raw, Refused> {
+        if schedule.workload_sha256() != self.workload_sha256 || schedule.seed() != self.seed {
+            let fault =
+                "is read against the tape of another workload or seed than its header names";
+            return Err(self.lines.refused(fault));
         }
-        match self.lines.next()? {
-            Some(_) => Err(self.lines.refused("stands behind the last part")),
-            None => Ok(Raw {
+        if schedule.tape_sha256() != self.tape_sha256 {
+            let fault = "was run by another tape than the one of its workload and seed";
+            return Err(self.lines.refused(fault));
+        }
+        let [open, single_below, below, single_above, above] = self.which.parts();
+        let depth = self.concurrency;
+        let mut after_us = 0;
+        let mut part = |name: &'static str, follows: Follows, depth: u64| {
+            let part = self.part(name, (follows, depth), after_us, (schedule, cap))?;
+            after_us = part.end_us;
+            Ok(part)
+        };
+        let parts = [
+            part(open, Follows::Open, 0)?,
+            part(single_below, Follows::Saturation, 1)?,
+            part(below, Follows::Saturation, depth)?,
+            part(single_above, Follows::Load, 1)?,
+            part(above, Follows::Load, depth)?,
+        ];
+        match self.lines.advance()? {
+            true => Err(self.lines.refused("stands behind the last part")),
+            false => Ok(Raw {
                 which: self.which,
                 header: self.header,
                 parts,
@@ -418,41 +565,85 @@ impl<R: BufRead> Opened<R> {
         }
     }
 
-    /// Reads the rows of the part `name`, which begins at `begin_us`, up to its closing line, and returns them
-    /// with the part's end. Each row is held to what `schedule` gives it, and a part holds at most `cap` rows.
+    /// Reads the part `name`, which follows `follows` at the depth `depth` and begins at or behind `after_us`:
+    /// its opening line, its rows and its closing line. The open part holds the schedule's count of rows, and
+    /// a rate part spans the workload's `saturation_s` or longer.
+    fn part(
+        &mut self,
+        name: &'static str,
+        (follows, depth): (Follows, u64),
+        after_us: u64,
+        (schedule, cap): (&Schedule, u64),
+    ) -> Result<Part, Refused> {
+        let begin_us = self.opening(name, depth, after_us)?;
+        let held = (follows, schedule);
+        let (samples, end_us, lag_us) = self.rows(name, (begin_us, depth), held, cap)?;
+        let fault = match follows {
+            Follows::Open if samples.len() != schedule.open().len() => {
+                Some("holds another count of rows than the open section's steady span")
+            }
+            Follows::Open => None,
+            _ if end_us - begin_us < self.saturation_us => Some("spans less than saturation_s"),
+            _ => None,
+        };
+        match fault {
+            Some(fault) => Err(self.lines.refused(format!("the part {name} {fault}"))),
+            None => Ok(Part {
+                name,
+                depth,
+                begin_us,
+                end_us,
+                samples,
+                lag_us,
+            }),
+        }
+    }
+
+    /// Reads the rows of the part `name`, which begins at `begin_us` and has the depth `depth`, up to its
+    /// closing line, and returns them with the part's end and the largest start of a row behind its intended
+    /// send. Each row is held to what `schedule` gives it and
+    /// starts at or behind the row before it, a rate part holds at most `depth` rows in flight, and a part holds
+    /// at most `cap` rows.
     fn rows(
         &mut self,
         name: &str,
-        begin_us: u64,
+        (begin_us, depth): (u64, u64),
         (follows, schedule): (Follows, &Schedule),
         cap: u64,
-    ) -> Result<(Vec<Sample>, u64), Refused> {
-        let (mut samples, mut last_us) = (Vec::new(), begin_us);
+    ) -> Result<(Vec<Sample>, u64, u64), Refused> {
+        let (mut samples, mut last_us, mut started_us) = (Vec::new(), begin_us, begin_us);
+        let mut lag_us = 0;
+        let mut flight = Flight {
+            depth,
+            ends: BinaryHeap::new(),
+        };
         loop {
             let value = self.lines.value()?;
             let value = value
                 .ok_or_else(|| self.lines.refused(format!("the part {name} is not closed")))?;
             let Value::Array(row) = &value else {
-                let closed = members(&value, ["part", "end_us"]);
-                let fault = match closed.map(|[part, end]| (word(part), integer(end))) {
-                    Some((Some(part), Some(end_us))) if part == name && end_us >= last_us => {
-                        return Ok((samples, end_us));
-                    }
-                    Some((Some(part), Some(_))) if part == name => {
-                        format!("the part {name} closes ahead of a row's end")
-                    }
-                    _ => format!("is no row and no closing line of the part {name}"),
-                };
-                return Err(self.lines.refused(fault));
+                let closed = closing(&value, name, (begin_us, last_us));
+                let closed = closed.map_err(|reason| self.lines.refused(reason))?;
+                return Ok((samples, closed, lag_us));
             };
             let expected = expected(schedule, follows, samples.len());
-            let sample = sample(self.which, row, begin_us, expected);
-            let sample = sample.map_err(|reason| self.lines.refused(reason))?;
+            let read = sample(self.which, row, begin_us, expected);
+            let (sample, start_us) = read.map_err(|reason| self.lines.refused(reason))?;
             if samples.len() as u64 == cap {
                 let fault = format!("the part {name} holds more than {cap} rows");
                 return Err(self.lines.refused(fault));
             }
+            if start_us < started_us {
+                return Err(self.lines.refused("starts ahead of the row before it"));
+            }
+            if !flight.takes(start_us, sample.end_us) {
+                let fault = format!("starts with the {depth} rows of the part {name} in flight");
+                return Err(self.lines.refused(fault));
+            }
+            started_us = start_us;
             last_us = last_us.max(sample.end_us);
+            // A row's intended send is its end less its latency, at or ahead of its start.
+            lag_us = lag_us.max(start_us - (sample.end_us - sample.latency_us));
             samples.push(sample);
         }
     }
@@ -468,21 +659,63 @@ impl<R: BufRead> Opened<R> {
         let opened = members(&value, ["part", "depth", "begin_us"]);
         let opened =
             opened.map(|[part, depth, begin]| (word(part), integer(depth), integer(begin)));
-        let fault = match opened {
-            Some((Some(part), Some(found), Some(begin_us))) if part == name => {
-                if found != depth {
-                    format!(
-                        "gives the part {name} the depth {found}, and the workload gives {depth}"
-                    )
-                } else if begin_us < after_us {
-                    format!("begins the part {name} ahead of the end of the part before it")
-                } else {
-                    return Ok(begin_us);
-                }
+        let begun = match opened {
+            Some((Some(part), Some(found), Some(_))) if part == name && found != depth => Err(
+                format!("gives the part {name} the depth {found}, and the workload gives {depth}"),
+            ),
+            Some((Some(part), Some(_), Some(begin_us))) if part == name && begin_us < after_us => {
+                Err(format!(
+                    "begins the part {name} ahead of the end of the part before it"
+                ))
             }
-            _ => format!("does not open the part {name}"),
+            Some((Some(part), Some(_), Some(begin_us))) if part == name => Ok(begin_us),
+            _ => Err(format!("does not open the part {name}")),
         };
-        Err(self.lines.refused(fault))
+        begun.map_err(|reason| self.lines.refused(reason))
+    }
+}
+
+/// Reads `value` as the closing line of the part `name`, which began at `begin_us` and whose last row ended at
+/// `last_us`, or at `begin_us` where it holds no row, and returns the part's end.
+fn closing(value: &Value, name: &str, (begin_us, last_us): (u64, u64)) -> Result<u64, String> {
+    let closed = members(value, ["part", "end_us"]);
+    match closed.map(|[part, end]| (word(part), integer(end))) {
+        Some((Some(part), Some(end_us))) if part == name && end_us < begin_us => {
+            Err(format!("the part {name} closes ahead of its begin"))
+        }
+        Some((Some(part), Some(end_us))) if part == name && end_us < last_us => {
+            Err(format!("the part {name} closes ahead of a row's end"))
+        }
+        Some((Some(part), Some(end_us))) if part == name => Ok(end_us),
+        _ => Err(format!("is no row and no closing line of the part {name}")),
+    }
+}
+
+/// The rows of a part that are in flight, by their ends: a row is in flight from its start up to its end.
+struct Flight {
+    depth: u64,
+    ends: BinaryHeap<Reverse<u64>>,
+}
+
+impl Flight {
+    /// Takes a row that starts at `start_us`, at or behind the start of each row taken before it, and ends at
+    /// `end_us`, and returns whether fewer than `depth` rows were in flight at its start. A row that ended at or
+    /// ahead of `start_us` is in flight no longer: a case reads the clock for an end ahead of the clock for the
+    /// start that takes its place. The open part, at depth 0, holds its rows to no count.
+    fn takes(&mut self, start_us: u64, end_us: u64) -> bool {
+        if self.depth == 0 {
+            return true;
+        }
+        while self
+            .ends
+            .peek()
+            .is_some_and(|Reverse(ended_us)| *ended_us <= start_us)
+        {
+            self.ends.pop();
+        }
+        let room = (self.ends.len() as u64) < self.depth;
+        self.ends.push(Reverse(end_us));
+        room
     }
 }
 
@@ -496,7 +729,8 @@ enum Follows {
 }
 
 /// What the schedule gives one row: its offset from the part's begin in the open part and `None` in a rate part,
-/// whose rows are intended at their start; whether its key stands above the population; and its class.
+/// whose rows are intended at their start; its operation, a write or a fill where `above` is set and a read or
+/// a hit where it is not; and its class.
 struct Expected {
     offset_us: Option<u64>,
     above: bool,
@@ -511,23 +745,24 @@ fn expected(schedule: &Schedule, follows: Follows, at: usize) -> Option<Expected
         class: section[at % section.len()],
     };
     match follows {
-        Follows::Open => schedule.open.get(at).map(|entry| Expected {
+        Follows::Open => schedule.open().get(at).map(|entry| Expected {
             offset_us: Some(entry.offset_us),
             above: entry.above,
             class: entry.class,
         }),
-        Follows::Saturation => Some(cycled(&schedule.saturation, false)),
-        Follows::Load => Some(cycled(&schedule.load, true)),
+        Follows::Saturation => Some(cycled(schedule.saturation(), false)),
+        Follows::Load => Some(cycled(schedule.load(), true)),
     }
 }
 
-/// Reads one row of a part that begins at `begin_us` and holds it to what the schedule expects of it.
+/// Reads one row of a part that begins at `begin_us`, holds it to what the schedule expects of it and returns it
+/// with its start.
 fn sample(
     which: Which,
     row: &[Value],
     begin_us: u64,
     expected: Option<Expected>,
-) -> Result<Sample, String> {
+) -> Result<(Sample, u64), String> {
     let [intended, start, end, op, class, outcome] = row else {
         return Err("is no row of six members".to_owned());
     };
@@ -545,7 +780,12 @@ fn sample(
         return Err("holds stamps out of their order".to_owned());
     }
     let (due, source) = match expected.offset_us {
-        Some(offset) => (begin_us.saturating_add(offset), "the tape"),
+        Some(offset) => {
+            let due = begin_us.checked_add(offset);
+            let due =
+                due.ok_or("is intended by the tape behind the last microsecond a stamp holds")?;
+            (due, "the tape")
+        }
         None => (start, "its start"),
     };
     if intended != due {
@@ -570,14 +810,29 @@ fn sample(
         failed if failed == which.failed() => false,
         _ => return Err(format!("holds the outcome {outcome:?}")),
     };
-    let latency = u32::try_from(end - intended);
-    Ok(Sample {
+    let span_us = end - start;
+    match which {
+        Which::Volume if span_us > SPAN_MAX_US => {
+            return Err(format!(
+                "ends {span_us} microseconds behind its start, and the volume's row lasts {SPAN_MAX_US} at most"
+            ));
+        }
+        Which::Wire if ok != (span_us < LOST_US) => {
+            let ruled = if ok { which.failed() } else { "ok" };
+            return Err(format!(
+                "holds the outcome {outcome:?} {span_us} microseconds behind its start, where the wire's row is {ruled:?}"
+            ));
+        }
+        _ => {}
+    }
+    let sample = Sample {
         end_us: end,
-        latency_us: latency.map_err(|_| "lasts longer than u32 microseconds")?,
+        latency_us: end - intended,
         class: expected.class,
         above: expected.above,
         ok,
-    })
+    };
+    Ok((sample, start))
 }
 
 #[cfg(test)]
