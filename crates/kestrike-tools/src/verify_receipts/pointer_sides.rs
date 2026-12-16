@@ -60,22 +60,22 @@ fn confined(top: &Path, environ: &Environ) -> Result<Environ, Fault> {
 const LISTING: [&str; 5] = ["--literal-pathspecs", "ls-tree", "-z", "-l", "--full-tree"];
 /// The words ahead of each Git command of the frozen comparison: each path is read as it is
 /// written, in the checkout's own work tree whatever the environment or the configuration names
-/// as one, and Git is asked to take no lock it can do without. The comparison asks that of Git
-/// and does not rest on it: a command may still refresh the index's record of a file's size and
-/// times, and it writes no file of the tree.
-const IN_TREE: [&str; 3] = [
+/// as one, with no file-system monitor to vouch for a file, and with no lock Git can do without.
+/// The comparison asks that of Git and does not rest on it: a command may still refresh the
+/// index's record of a file's size and times, and it writes no file of the tree.
+const IN_TREE: [&str; 5] = [
     "--no-optional-locks",
     "--literal-pathspecs",
     "--work-tree=.",
+    "-c",
+    "core.fsmonitor=false",
 ];
 /// The words that name the tracked files a commit and the working tree hold otherwise.
 const COMPARING: [&str; 4] = ["diff", "--name-only", "--no-renames", "-z"];
-/// The words that name the files of the working tree Git does not track, ignored ones among
-/// them.
+/// The words that name the working tree's files Git does not track, ignored ones among them.
 const UNTRACKED: [&str; 3] = ["ls-files", "-z", "--others"];
 /// The words that list the tracked files with the index's mark ahead of each: `H` for a file
-/// whose bytes a comparison reads, another letter for one the index holds as unchanged,
-/// skipped or unmerged.
+/// whose bytes a comparison reads, and another letter for one it does not read.
 const MARKED: [&str; 3] = ["ls-files", "-z", "-v"];
 
 #[derive(Clone, Copy)]
@@ -182,8 +182,8 @@ impl Side<'_> {
     /// differs or that one of the two lacks, by Git's comparison of the commit with the working
     /// tree; a file of the working tree that Git does not track, an ignored one among them; and
     /// a tracked file that the index marks as unchanged, skipped or unmerged, whose bytes that
-    /// comparison does not read. The working tree's own side names none. A difference that a
-    /// conversion of the checkout hides from Git's comparison is none it names.
+    /// comparison does not read, by the repository's own index. The working tree's own side names
+    /// none. A difference that a conversion of the checkout hides from Git is none it names.
     ///
     /// # Errors
     ///
@@ -192,11 +192,13 @@ impl Side<'_> {
         let Some(commit) = self.commit else {
             return Ok(None);
         };
+        let mut own = self.own()?;
+        crate::environ::remove(&mut own, "GIT_INDEX_FILE");
         let asked = |command: &[&str]| -> Result<Vec<u8>, Fault> {
             let words = [&IN_TREE[..], command, &["--"], paths].concat();
-            let word = command.first().copied().unwrap_or_default();
-            let unread = format!("git {word} cannot compare with {commit}");
-            let printed = self.git(&words)?;
+            let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+            let unread = format!("git {} cannot compare with {commit}", command[0]);
+            let printed = git_read(self.top, &own, &words)?;
             Ok(printed.ok_or_else(|| Crash::new(Text::from(unread)))?)
         };
         let named = |entry: &[u8]| String::from_utf8_lossy(entry).into_owned();

@@ -222,8 +222,8 @@ pub(super) struct Rise {
 
 /// `risen` reads the [`Rise`] of `ledger` against its base's document `then`, and refuses a
 /// ledger in which an entry of the base comes to stand under a credit beside another edit: a
-/// change that raises a status changes a row's `status` alone, or a held property's `status`,
-/// `bounds` and `check`.
+/// change that raises a status changes a row's `status` alone, or the `status`, `bounds` and
+/// `check` of properties that link a record, held or not.
 fn risen(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) -> Rise {
     let (kind, member) = (ledger.kind, ledger.kind.member());
     let rises = |(id, new): &(&str, &Object)| {

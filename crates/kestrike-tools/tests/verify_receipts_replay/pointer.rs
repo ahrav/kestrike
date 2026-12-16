@@ -300,10 +300,13 @@ struct Case {
     tip: &'static [&'static [Edit]],
     /// Whether the repository names its objects by SHA-256, where 40 digits are a part of an id.
     long: bool,
-    /// Tracked files that the index is told to take as unchanged, ahead of the head's edits.
-    assumed: &'static [&'static str],
+    /// Git commands run behind the last commit and ahead of the head's edits, each as its words:
+    /// a mark of the index on a tracked file, or a file-system monitor for the repository.
+    index: &'static [&'static [&'static str]],
     /// Left in the working tree.
     head: &'static [&'static [Edit]],
+    /// Paths of the head's edits that the index takes behind them, as `git add` stages a change.
+    staged: &'static [&'static str],
     /// The arguments behind `admit`.
     args: &'static [&'static str],
     /// Each refusal of the report in its order: the code, the record and a part of the reason,
@@ -381,8 +384,8 @@ fn ran(case: &Case) -> Ran {
         apply(&top, case.tip, &commits);
         commits.push(("{tip}", committed("the tip")));
     }
-    for path in case.assumed {
-        run(&["update-index", "--assume-unchanged", path]);
+    for words in case.index {
+        run(words);
     }
     // A reader leaves the checkout as it found it. A sparse file past the read limit is not
     // read here either: it is written behind the first snapshot and taken away ahead of the
@@ -391,6 +394,9 @@ fn ran(case: &Case) -> Ran {
     let edits = case.head.iter().copied().flatten().copied();
     let (large, rest): (Vec<Edit>, Vec<Edit>) = edits.partition(sparse);
     apply(&top, &[&rest], &commits);
+    for path in case.staged {
+        run(&["add", "--", path]);
+    }
     let before = snapshot(&top);
     apply(&top, &[&large], &commits);
     let word = |word: &str| match word {
@@ -515,6 +521,17 @@ const CHECK_JOB: &str = r#""workspace:binder-unlink-only-after-restores-model@{r
 const CHECK_AHEAD: &str = r#""quint:binder-unlink-only-after-restores-model@{ahead}""#;
 const CHECK_TIP: &str = r#""quint:binder-unlink-only-after-restores-model@{tip}""#;
 const RECORD_TIP: &str = r#"{"status": "held-bounded", "bounds": "two binders", "check": "quint:binder-unlink-only-after-restores-model@{tip}"}"#;
+/// A file-system monitor that tells Git of no changed file, whatever the working tree holds: its
+/// command prints a token and no path, and the index takes each tracked file as it stands.
+const MONITOR: &[&[&str]] = &[
+    &["config", "core.fsmonitor", "printf 'token\\0' #"],
+    &["update-index", "--fsmonitor"],
+    &["status", "--short"],
+];
+/// A project file whose list holds a second frozen path behind a comment line that opens with
+/// U+001F, which one of the list's two readers takes as white space and the other does not.
+const PROJECT_UNIT: &str = "frozen_paths:\n  - verification/e/statements/\n\u{1f}# a comment\n  - verification/e/others/\n";
+const RECORD_TIP_THREE: &str = r#"{"status": "held-bounded", "bounds": "three binders", "check": "quint:binder-unlink-only-after-restores-model@{tip}"}"#;
 const CHECK_SHORT: &str = r#""quint:binder-unlink-only-after-restores-model@{short}""#;
 const RECORD_SHORT: &str = r#"{"status": "held-bounded", "bounds": "two binders", "check": "quint:binder-unlink-only-after-restores-model@{short}"}"#;
 const CHECK_SIDE: &str = r#""quint:binder-unlink-only-after-restores-model@{side}""#;
@@ -617,7 +634,7 @@ const MODEL_REFUSED: &[(&str, &str, &str)] = &[
 /// or behind the base: each row of the table starts from one of them.
 #[rustfmt::skip]
 const GOOD: Case = Case {
-    name: "", falsifier: "", side: &[], base: &[], ahead: &[], tip: &[], long: false, assumed: &[], head: &[], args: &[], refused: &[], read: &[], notice: "",
+    name: "", falsifier: "", side: &[], base: &[], ahead: &[], tip: &[], long: false, index: &[], head: &[], staged: &[], args: &[], refused: &[], read: &[], notice: "",
 };
 const ON_E: Case = Case {
     args: &["--ledger", E],
@@ -1175,8 +1192,56 @@ const CASES: &[Case] = &[
         refused: &[("ledger-change", E, "\"verification/e/statements/two.md\", under the base's frozen_paths, is a file Git does not track")], ..BASE_E },
     Case { name: "a frozen file changes behind a mark of the index that hides it from Git's comparison",
         falsifier: "PT4: a frozen file changes under a mark of the index and the row stays credited",
-        base: &[ROW_CREDITED], assumed: &[E_FROZEN], head: &[FROZEN_EDIT],
+        base: &[ROW_CREDITED], index: &[&["update-index", "--assume-unchanged", E_FROZEN]], head: &[FROZEN_EDIT],
         refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, stands in the index as unchanged")], ..BASE_E },
+    Case { name: "a frozen file changes behind a file-system monitor that reports no change",
+        falsifier: "PT4: a frozen file changes where a monitor vouches for it and the row stays credited",
+        base: &[ROW_CREDITED], index: MONITOR, head: &[FROZEN_EDIT],
+        refused: &[("ledger-change", E, FROZEN)], ..BASE_E },
+    Case { name: "a frozen file changes behind a skip-worktree mark of the index",
+        falsifier: "PT4: a frozen file changes under a mark of the index and the row stays credited",
+        base: &[ROW_CREDITED], index: &[&["update-index", "--skip-worktree", E_FROZEN]], head: &[FROZEN_EDIT],
+        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, stands in the index as unchanged")], ..BASE_E },
+    Case { name: "a file Git ignores stands in a frozen directory",
+        falsifier: "PT4: a row reads credited where a frozen directory gains a file an ignore rule hides",
+        base: &[ROW_CREDITED, &[Write(".gitignore", "*.tmp\n")]], head: &[&[Write("verification/e/statements/two.tmp", "new\n")]],
+        refused: &[("ledger-change", E, "\"verification/e/statements/two.tmp\", under the base's frozen_paths, is a file Git does not track")], ..BASE_E },
+    Case { name: "a frozen file's change stands in the index, staged",
+        falsifier: "PT4: a frozen change that the index holds is compared with the index and passes",
+        base: &[ROW_CREDITED], head: &[FROZEN_EDIT], staged: &[E_FROZEN],
+        refused: &[("ledger-change", E, FROZEN)], ..BASE_E },
+    Case { name: "a file under a second frozen path changes, behind a line that opens with U+001F",
+        falsifier: "PT4: a comment line that one reader takes as white space ends the list for the other, and a frozen file behind it changes beside a credited row",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, PROJECT_UNIT), Write("verification/e/others/one.md", "one\n")]],
+        head: &[&[Append("verification/e/others/one.md", "changed\n")]],
+        refused: &[("ledger-project", E, "opens with white space other than a space"),
+            ("ledger-change", E, "gives no frozen_paths to compare")], ..BASE_E },
+    Case { name: "a linked property that never read held-bounded leaves the ledger",
+        falsifier: "the rule's stated limit: a property under no credit is held to nothing when it leaves",
+        base: &[&[Set(F, STATUS, r#""undecided""#)]], head: &[&[Set(F, "properties", "[]")]], ..BASE_F },
+    Case { name: "a ledger changes kind over a linked property that never read held-bounded",
+        falsifier: "the rule's stated limit: a ledger changes kind where no entry of the base stands under a credit, and is refused for that change",
+        base: &[&[Set(F, STATUS, r#""undecided""#)]], head: &[&[Write(F, r#"{"rows": []}"#)]],
+        refused: &[("ledger-project", F, "the tree holds no such file")], ..BASE_F },
+    Case { name: "a check of the base's commit that names another record, beside a changed item",
+        falsifier: "PT4: a check string of another record at the base's commit releases the comparison",
+        base: &[CREDIT], head: &[MODEL_EDIT, &[Set(F, NOTED, CHECK_RECORD)]],
+        refused: &[("ledger-held", P, "its check is not"),
+            ("ledger-change", P, "the file quint/binder.qnt differs from the base's")], ..BASE_F },
+    Case { name: "a property's status rises beside a change of another property's check",
+        falsifier: "PT4: the check of a property the rule leaves changes beside a rise",
+        base: &[&[Set(F, "properties/1", THIRD)]], head: &[CREDIT, &[Set(F, "properties/1/check", r#""a note of the owner""#)]],
+        refused: &[("ledger-change", F, "the status of the property e-unlink-only-after-restores rises beside another edit")],
+        notice: "the formal validator: e-third", ..BASE_F },
+    Case { name: "a fresh check at another commit, with bounds that are not the target's",
+        falsifier: "PT2: a fresh credit against a base carries bounds of its own",
+        base: &[CREDIT], tip: &[MODEL_EDIT],
+        head: &[&[Set(F, BOUNDS, r#""three binders""#), Set(F, NOTED, CHECK_TIP), Write(FILED, RECORD_TIP_THREE)]],
+        refused: &[("ledger-held", P, "its bounds are not its target's bounds text")], ..BASE_F },
+    Case { name: "two ledgers whose rows come to read credited, and nothing else of either changes",
+        falsifier: "PT4: a rise in one ledger refuses a rise in another",
+        head: &[ROW_CREDITED, &[Set(B, "rows/0/status", CREDITED)]],
+        args: &["--base", "origin/main", "--ledger", E, "--ledger", B], read: &[E, B], ..GOOD },
     Case { name: "a base's entry for a file stands in the head's list as a directory of that name",
         falsifier: "PT4: a written entry of the base's list gives way to another form of its name beside a credited row",
         base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/statements/one.md\n")]],
@@ -1963,4 +2028,45 @@ fn a_question_git_cannot_answer_ends_the_run_with_a_crash() {
     let crash = json::line(member(&report, "crash"));
     let held = code == 2 && crash.contains("git merge-base cannot answer: fatal: a failed read");
     assert!(held, "exit {code}, report {stdout}");
+}
+
+/// The frozen comparison reads the repository's own index, whatever index the environment names.
+/// An index of the environment that marks a changed frozen file as unchanged does not stand in
+/// for the repository's: the file is refused as one that differs from the base, which is the
+/// comparison's own answer, and not by the mark of an index the comparison does not read.
+#[test]
+fn the_frozen_comparison_reads_no_index_that_the_environment_names() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    fixture(&top);
+    let run = |words: &[&str]| {
+        git(&top, words).expect("git runs in the checkout");
+    };
+    run(&[
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--object-format=sha1",
+        "--template=",
+    ]);
+    apply(&top, &[ROW_CREDITED], &[]);
+    run(&["add", "-A"]);
+    run(&["commit", "-q", "-m", "the base"]);
+    run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    let named = scratch.join("index");
+    run(&["update-index", "--assume-unchanged", E_FROZEN]);
+    fs::copy(top.join(".git/index"), &named).expect("the marked index is copied");
+    run(&["update-index", "--no-assume-unchanged", E_FROZEN]);
+    apply(&top, &[FROZEN_EDIT], &[]);
+    let args = ["admit", "--base", "origin/main", "--ledger", E].map(OsString::from);
+    let environ = [
+        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("GIT_INDEX_FILE".into(), named.into_os_string()),
+    ];
+    let (code, stdout, _) = CommandLine.run(&top, &args, &environ);
+    let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
+    let compared = stdout.contains("under the base's frozen_paths, differs from the base");
+    assert!(code == 1 && compared, "exit {code}, report {stdout}");
 }
