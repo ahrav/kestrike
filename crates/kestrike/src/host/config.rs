@@ -71,11 +71,13 @@ pub enum FileError {
 /// [`user`]'s, closed to group and others, of at most [`FILE_BYTES`] bytes, opened without following a final
 /// link, in a directory that passes [`private_state_dir`], so no other user can give the file's name, or a name
 /// above it, to another file. The loader names the file with an open that opens nothing of it, judges its kind
-/// there and reads through that descriptor, so neither a refusal nor a load opens a device node or another
-/// special file, whatever the path names by then. That the read is of the named file and of no special file
-/// holds where `/proc` is the kernel's process file system, through which the loader reaches the descriptor it
-/// holds and reads its user. The open that reads waits for no holder of a lease: a file under a lease that
-/// open would break is refused as `Open`. The read of a regular file's bytes has no bound in time.
+/// and the file rules there and reads through that descriptor, so neither a refusal nor a load opens a device
+/// node or another special file, whatever the path names by then, and a file the rules refuse is refused by its
+/// rule with no open of it, which leaves a lease on it with its holder. That the read is of the named file and
+/// of no special file holds where `/proc` is the kernel's process file system, through which the loader reaches
+/// the descriptor it holds and reads its user. The open that reads waits for no holder of a lease: a file the
+/// rules admit, under a lease that open would break, is refused as `Open`. The read of a regular file's bytes
+/// has no bound in time.
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
@@ -91,13 +93,17 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
         .open(path)
         .map_err(|_| FileError::Open)?;
-    let kind = named.metadata().map_err(|_| FileError::Open)?.file_type();
+    let look = named.metadata().map_err(|_| FileError::Open)?;
+    let kind = look.file_type();
     if kind.is_symlink() {
         return Err(FileError::Link);
     }
     if !kind.is_file() {
         return Err(FileError::Kind);
     }
+    // The file rules run on the look, ahead of the open that reads, which asks them again of the file it
+    // opened: a file they refuse is never opened, so its refusal is its rule's and no lease on it is broken.
+    admit(look.uid(), look.mode(), look.len(), user)?;
     // The held descriptor's entry under the calling thread's `/proc/thread-self/fd` opens the regular file the
     // look judged and no other: `/proc/self/fd` reads the thread-group leader's table, which is another table
     // for a thread that does not share its descriptors.

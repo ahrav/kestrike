@@ -980,6 +980,12 @@ fn leased(file: &fs::File) -> bool {
     true
 }
 
+/// The lease `file` holds: `F_WRLCK` for a write lease that no open has asked its holder for.
+fn lease_on(file: &fs::File) -> libc::c_int {
+    // SAFETY: `file` keeps the descriptor open, and `F_GETLEASE` takes no argument.
+    unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLEASE) }
+}
+
 /// The open that reads a file waits for no holder of a lease on it: under a write lease the file is refused as
 /// `Open`, with the lease asked to break and still its holder's to give up, and the same file is read once
 /// the holder has given the lease up. A blocking open returns the file's bytes when the kernel has waited the
@@ -1006,6 +1012,47 @@ fn a_file_under_a_lease_is_refused_with_no_wait_for_its_holder() {
         assert_ne!(lease(libc::F_GETLEASE, 0), libc::F_WRLCK);
         assert_eq!(lease(libc::F_SETLEASE, libc::F_UNLCK), 0);
         assert_eq!(read(&valid).as_deref(), Ok(VALID.as_bytes()));
+    });
+}
+
+/// The file rules run on the look at the named file, ahead of the open that reads: a file they refuse is
+/// refused by its rule and is never opened, so a write lease on it stays its holder's, unasked. An open of
+/// such a file would ask the holder for the lease, and the file would be refused as `Open`. A file of another
+/// user takes a caller that can give one away, which no caller without a capability over a second user can.
+#[test]
+fn a_file_the_rules_refuse_is_refused_by_its_rule_and_keeps_its_lease() {
+    const ID: &str =
+        "host::config::tests::a_file_the_rules_refuse_is_refused_by_its_rule_and_keeps_its_lease";
+    within_the_deadline(ID, || {
+        let scratch = Scratch::new("owner-config");
+        let mut large = VALID.as_bytes().to_vec();
+        large.resize(usize::try_from(FILE_BYTES).unwrap() + 1, b'\n');
+        let refused: [(&str, u32, &[u8], FileError); 2] = [
+            ("group.conf", 0o640, VALID.as_bytes(), FileError::Mode),
+            ("large.conf", 0o600, &large, FileError::Size),
+        ];
+        for (name, mode, bytes, rule) in refused {
+            let path = scratch.file(name, bytes, mode);
+            let holder = fs::File::open(&path).unwrap();
+            if !leased(&holder) {
+                eprintln!("the lease is passed over: the file system grants no write lease");
+                return;
+            }
+            assert_eq!(read(&path), Err(rule), "{name}");
+            assert_eq!(lease_on(&holder), libc::F_WRLCK, "{name}");
+        }
+        let given = scratch.file("given.conf", VALID.as_bytes(), 0o600);
+        let holder = fs::File::open(&given).unwrap();
+        assert!(leased(&holder));
+        let stranger = user().unwrap() + 1;
+        if std::os::unix::fs::chown(&given, Some(stranger), None).is_err() {
+            eprintln!(
+                "the owner's rule is passed over: this caller can give no file to another user"
+            );
+            return;
+        }
+        assert_eq!(read(&given), Err(FileError::Owner));
+        assert_eq!(lease_on(&holder), libc::F_WRLCK);
     });
 }
 
