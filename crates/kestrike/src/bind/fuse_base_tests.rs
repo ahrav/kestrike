@@ -25,6 +25,7 @@ const REFUSED_ELSEWHERE: i32 = 21;
 const SERVER_CHANGED: i32 = 22;
 const LOCAL_TWIN_REFUSED: i32 = 23;
 const SERVED_AS_FOREIGN: i32 = 24;
+const ROOT_READ: i32 = 25;
 const NO_NAMESPACE: i32 = 30;
 const NO_FUSE: i32 = 31;
 const NO_TMPFS: i32 = 32;
@@ -117,7 +118,7 @@ fn statfs_out() -> Vec<u8> {
     out
 }
 
-fn answer(opcode: u32, node: u64, body: &[u8]) -> Option<Result<Vec<u8>, i32>> {
+fn answer(opcode: u32, node: u64, body: &[u8], unread_root: bool) -> Option<Result<Vec<u8>, i32>> {
     match opcode {
         INIT => Some(Ok(init_out())),
         LOOKUP => {
@@ -128,6 +129,7 @@ fn answer(opcode: u32, node: u64, body: &[u8]) -> Option<Result<Vec<u8>, i32>> {
                 .filter(|_| node == 1);
             Some(child.map(|at| entry_out(at as u64 + 2)).ok_or(libc::ENOENT))
         }
+        GETATTR if unread_root && node == 1 => Some(Err(libc::EIO)),
         GETATTR => Some(Ok(attr_out(node))),
         STATFS => Some(Ok(statfs_out())),
         FORGET | BATCH_FORGET | INTERRUPT => None,
@@ -136,7 +138,7 @@ fn answer(opcode: u32, node: u64, body: &[u8]) -> Option<Result<Vec<u8>, i32>> {
     }
 }
 
-fn serve(mut device: File, seen: &Mutex<Vec<u32>>) {
+fn serve(mut device: File, seen: &Mutex<Vec<u32>>, unread_root: bool) {
     let mut buffer = vec![0; 1 << 17];
     loop {
         let read = match device.read(&mut buffer) {
@@ -149,7 +151,12 @@ fn serve(mut device: File, seen: &Mutex<Vec<u32>>) {
         let request = &buffer[..read];
         let opcode = word(request, 4);
         seen.lock().unwrap().push(opcode);
-        let Some(answer) = answer(opcode, long(request, 16), &request[IN_HEADER..]) else {
+        let Some(answer) = answer(
+            opcode,
+            long(request, 16),
+            &request[IN_HEADER..],
+            unread_root,
+        ) else {
             continue;
         };
         let (error, payload) = match answer {
@@ -169,6 +176,7 @@ fn serve(mut device: File, seen: &Mutex<Vec<u32>>) {
 enum Case {
     Base,
     Fallback,
+    UnreadMount,
     StateDir,
 }
 
@@ -222,7 +230,8 @@ fn under_fuse(root: &Path, case: Case) -> i32 {
     }
     let seen = Arc::new(Mutex::new(Vec::new()));
     let served = Arc::clone(&seen);
-    std::thread::spawn(move || serve(device, &served));
+    let unread_root = matches!(case, Case::UnreadMount);
+    std::thread::spawn(move || serve(device, &served, unread_root));
     let mut path = root.as_os_str().as_bytes().to_vec();
     path.push(0);
     // SAFETY: `path` is NUL-terminated and outlives the call.
@@ -260,13 +269,16 @@ fn judged_in_root(case: Case) -> i32 {
             Err(at) if at == fuse => REFUSED_AS_EXPECTED,
             Err(_) => REFUSED_ELSEWHERE,
         },
-        Case::Fallback => {
-            match select(
-                Path::new("/open"),
-                Some(Path::new("/fuse/home")),
-                0,
-                prepare_state_dir,
-            ) {
+        Case::Fallback => match select(Path::new("/open"), Some(Path::new("/fuse/home")), 0) {
+            Ok(_) => ACCEPTED,
+            Err(refusal) if refusal.ends_with(" refused at /fuse") => REFUSED_AS_EXPECTED,
+            Err(_) => REFUSED_ELSEWHERE,
+        },
+        Case::UnreadMount => {
+            if fs::symlink_metadata(fuse).is_ok() {
+                return ROOT_READ;
+            }
+            match select(Path::new("/open"), Some(fuse), 0) {
                 Ok(_) => ACCEPTED,
                 Err(refusal) if refusal.ends_with(" refused at /fuse") => REFUSED_AS_EXPECTED,
                 Err(_) => REFUSED_ELSEWHERE,
@@ -307,6 +319,7 @@ fn expect_refused(case: Case) {
         NO_FUSE => not_run("this host mounts no FUSE file system in a user namespace"),
         NO_CHROOT => not_run("this host refuses chroot in a user namespace"),
         SERVED_AS_FOREIGN => panic!("premise: the served directory reads as root's, mode 0o700"),
+        ROOT_READ => panic!("premise: the server answers its root's read with an error"),
         LOCAL_TWIN_REFUSED => panic!("premise: a private directory on the tmpfs root passes"),
         ACCEPTED => panic!("a directory under the FUSE mount was accepted"),
         REFUSED_ELSEWHERE => panic!("the refusal names another level than the FUSE mount's"),
@@ -330,6 +343,15 @@ fn a_home_fallback_under_a_fuse_mount_is_refused_before_anything_is_made_in_it()
         "bind::fuse_base_tests::a_home_fallback_under_a_fuse_mount_is_refused_before_anything_is_made_in_it",
         CHILD_DEADLINE,
         || expect_refused(Case::Fallback),
+    );
+}
+
+#[test]
+fn a_home_fallback_at_a_fuse_mount_whose_root_read_fails_is_refused_at_the_mount() {
+    run_body(
+        "bind::fuse_base_tests::a_home_fallback_at_a_fuse_mount_whose_root_read_fails_is_refused_at_the_mount",
+        CHILD_DEADLINE,
+        || expect_refused(Case::UnreadMount),
     );
 }
 

@@ -15,7 +15,7 @@ fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };
     scratch::own_dir(
-        &scratch::temp_base(owner, kestrike::bind::prepare_state_dir),
+        &scratch::temp_base(owner),
         &format!("bind-cli-{name}"),
         0o700,
     )

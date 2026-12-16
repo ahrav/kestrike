@@ -7,7 +7,7 @@ use std::os::fd::BorrowedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::euid;
+use super::{euid, not_run};
 use crate::bind::local_fs::{Magic, type_of};
 use crate::bind::prepare_state_dir;
 use crate::scratch::{
@@ -28,10 +28,6 @@ fn dir_at(parent: &Path, name: &str, mode: u32) -> PathBuf {
     fs::create_dir(&dir).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
     dir
-}
-
-fn unreached_prepare(dir: &Path, _: u32) -> std::io::Result<()> {
-    panic!("select prepared {} for an owner it refuses", dir.display())
 }
 
 fn listed(dir: &Path) -> Vec<std::ffi::OsString> {
@@ -64,7 +60,7 @@ fn a_scratch_base_another_account_can_write_falls_back_before_anything_is_made_i
         "a private base passes"
     );
     assert_eq!(
-        select(own, None, euid(), prepare_state_dir),
+        select(own, None, euid()),
         Ok(own.clone()),
         "a private base is taken without a fallback"
     );
@@ -114,7 +110,7 @@ fn a_scratch_base_another_account_can_write_falls_back_before_anything_is_made_i
     );
     fs::remove_dir(&deeper).unwrap();
     assert_eq!(
-        select(&open, Some(&fallback), euid(), prepare_state_dir),
+        select(&open, Some(&fallback), euid()),
         Ok(made.clone()),
         "an open base gives the checked home fallback"
     );
@@ -122,7 +118,7 @@ fn a_scratch_base_another_account_can_write_falls_back_before_anything_is_made_i
     assert_eq!(
         (meta.uid(), meta.mode() & 0o7777),
         (euid(), 0o700),
-        "prepare_state_dir made the fallback private"
+        "the walk made the fallback private"
     );
     assert!(
         listed(&open).is_empty(),
@@ -142,7 +138,7 @@ fn a_scratch_base_another_account_can_write_falls_back_before_anything_is_made_i
 
     let open_home = dir_at(own, "open-home", 0o777);
     for home in [Some(open_home.as_path()), None, Some(Path::new("relative"))] {
-        let refusal = select(&open, home, euid(), prepare_state_dir)
+        let refusal = select(&open, home, euid())
             .expect_err("an open base with no private fallback is refused");
         assert!(
             !refusal.contains('\n') && refusal.contains(&*open.to_string_lossy()),
@@ -203,7 +199,7 @@ fn a_scratch_owner_that_the_overflow_id_aliases_is_refused_before_any_base_is_re
         0o700,
     ));
     let stand_in = dir_at(&own.0, "home", 0o700);
-    let refusal = select(&own.0, Some(&stand_in), overflow, unreached_prepare)
+    let refusal = select(&own.0, Some(&stand_in), overflow)
         .expect_err("an owner that the overflow ID aliases is refused");
     assert!(refusal.contains(OVERFLOW_UID), "{refusal}");
     assert!(listed(&stand_in).is_empty(), "the refusal prepared nothing");
@@ -373,10 +369,9 @@ fn a_home_fallback_on_a_fuse_type_is_refused() {
         &open,
         Some(&stand_in),
         euid(),
-        unreached_prepare,
         &reports_at(&stand_in, libc::FUSE_SUPER_MAGIC),
     )
-    .expect_err("a fallback on a FUSE type is refused before it is prepared");
+    .expect_err("a fallback on a FUSE type is refused before anything is made in it");
     assert!(
         !refusal.contains('\n') && refusal.contains(&*stand_in.to_string_lossy()),
         "one line names the refused level: {refusal}"
@@ -393,14 +388,8 @@ fn a_home_fallback_on_a_fuse_type_is_refused() {
             type_of(file)
         }
     };
-    let refusal = select_on(
-        &open,
-        Some(&stand_in),
-        euid(),
-        prepare_state_dir,
-        &fuse_once_made,
-    )
-    .expect_err("a FUSE type at the prepared fallback is refused");
+    let refusal = select_on(&open, Some(&stand_in), euid(), &fuse_once_made)
+        .expect_err("a FUSE type at the prepared fallback is refused");
     assert!(
         !refusal.contains('\n') && refusal.ends_with(&*made.to_string_lossy()),
         "one line names the prepared fallback: {refusal}"
@@ -408,6 +397,99 @@ fn a_home_fallback_on_a_fuse_type_is_refused() {
     assert!(
         listed(&open).is_empty(),
         "nothing is made in the refused base"
+    );
+}
+
+/// Path resolution must traverse `missing` before `..` can leave it. The
+/// walk refuses the fallback at `start/missing`.
+#[test]
+fn a_fallback_with_a_missing_level_before_a_parent_step_is_refused_before_anything_is_made() {
+    let own = Own(own_dir(&private_home_base(), "scratch-detour", 0o700));
+    let own = &own.0;
+    let open = dir_at(own, "open", 0o777);
+    let start = dir_at(own, "start", 0o700);
+    let served = dir_at(own, "served", 0o700);
+    let home = start.join("missing/../../served");
+    let refusal = select_on(
+        &open,
+        Some(&home),
+        euid(),
+        &reports_at(&served, libc::FUSE_SUPER_MAGIC),
+    )
+    .expect_err("a fallback through a missing level and `..` is refused");
+    let missing = start.join("missing");
+    assert!(
+        !refusal.contains('\n') && refusal.ends_with(&format!(" refused at {}", missing.display())),
+        "one line names the missing level: {refusal}"
+    );
+    assert!(
+        listed(&start).is_empty() && listed(&served).is_empty() && listed(&open).is_empty(),
+        "the refusal makes nothing at the missing level, under the served directory or in the base"
+    );
+}
+
+/// The first target remains the fallback location after the link changes
+/// during the walk.
+#[test]
+fn a_fallback_link_retargeted_during_the_walk_leaves_the_new_target_untouched() {
+    let own = Own(own_dir(&private_home_base(), "scratch-retarget", 0o700));
+    let own = &own.0;
+    let open = dir_at(own, "open", 0o777);
+    let first = dir_at(own, "first", 0o700);
+    let second = dir_at(own, "second", 0o700);
+    let link = own.join("home");
+    symlink(&first, &link).unwrap();
+    let (first_at, second_at) = (identity_of(&first), identity_of(&second));
+    let retargets = |file: BorrowedFd<'_>| {
+        let seen = identity(file);
+        if seen == first_at && fs::read_link(&link).is_ok_and(|target| target == first) {
+            fs::remove_file(&link).unwrap();
+            symlink(&second, &link).unwrap();
+        }
+        if seen == second_at {
+            Ok(libc::FUSE_SUPER_MAGIC)
+        } else {
+            type_of(file)
+        }
+    };
+    assert_eq!(
+        select_on(&open, Some(&link), euid(), &retargets),
+        Ok(first.join(HOME_BASE)),
+        "the walk makes the fallback in the target it read"
+    );
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        second,
+        "premise: the link was retargeted during the walk"
+    );
+    assert!(
+        listed(&second).is_empty() && listed(&open).is_empty(),
+        "nothing is made in the link's new target or in the base"
+    );
+}
+
+/// For a non-root caller, mode `0o600` on `shut` prevents lookup of
+/// `shut/home`, so the refusal names `shut/home`.
+#[test]
+fn a_fallback_level_whose_open_fails_is_refused_at_that_level() {
+    if euid() == 0 {
+        return not_run("root searches a directory whatever its mode");
+    }
+    let own = Own(own_dir(&private_home_base(), "scratch-shut", 0o700));
+    let own = &own.0;
+    let open = dir_at(own, "open", 0o777);
+    let shut = dir_at(own, "shut", 0o600);
+    let home = shut.join("home");
+    let refusal = select(&open, Some(&home), euid())
+        .expect_err("a fallback below an unsearchable level is refused");
+    fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        !refusal.contains('\n') && refusal.ends_with(&format!(" refused at {}", home.display())),
+        "one line names the level whose open failed: {refusal}"
+    );
+    assert!(
+        listed(&shut).is_empty() && listed(&open).is_empty(),
+        "the refusal makes nothing below the unsearchable level or in the base"
     );
 }
 
