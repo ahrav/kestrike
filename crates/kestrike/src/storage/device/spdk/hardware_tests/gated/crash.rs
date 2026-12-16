@@ -959,11 +959,7 @@ fn judged(
     let parsed = |text: &str| {
         serde_json::from_str::<Value>(text.trim_end()).map_err(|error| format!("{name}: {error}"))
     };
-    let report = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
-    let report = parsed(&report.ok_or_else(|| format!("{name} is absent"))?)?;
-    if !report.is_object() {
-        return Err(format!("{name} is no object"));
-    }
+    let report = reported(exercise, last)?;
     let reused: Option<Reused> = recorded(dir, "reuse", last, base)?;
     let ledger = Book::open(dir, &exercise.header())?.map(|(ledger, _)| ledger);
     let ledger = ledger.ok_or("the cycle holds no ledger")?;
@@ -1068,22 +1064,44 @@ pub(super) fn ruled(
     (report, cut.map_or(Ok(result), Err))
 }
 
+/// `reported` returns `cell-check.<ordinal>` when the report is a JSON object whose `form`, `run`, `cycle` and
+/// `ordinal` match the values [`commands::check_report`] produces for `exercise` and `ordinal`.
+///
+/// # Errors
+///
+/// `reported` names the report in errors for missing or unreadable entries, invalid JSON, non-object JSON
+/// values, and a report of another form, run, cycle or ordinal.
+fn reported(exercise: &Exercise, ordinal: u64) -> Result<Value, String> {
+    let (name, dir) = (record_name("check", ordinal), exercise.base.state.as_path());
+    let parsed = |text: &str| {
+        serde_json::from_str::<Value>(text.trim_end()).map_err(|error| format!("{name}: {error}"))
+    };
+    let text = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let report = parsed(&text.ok_or_else(|| format!("{name} is absent"))?)?;
+    if !report.is_object() {
+        return Err(format!("{name} is no object"));
+    }
+    let own = parsed(&commands::check_report(exercise, ordinal, &Value::Null, 0))?;
+    let same = |member: &&str| report.get(*member) == own.get(*member);
+    match ["form", "run", "cycle", "ordinal"].iter().all(same) {
+        true => Ok(report),
+        false => Err(format!("{name} is of another form, run, cycle or ordinal")),
+    }
+}
+
 /// `void` rewrites the standing check's report of start `start` for a cycle that [`judged`] refused ahead of
 /// [`ruled`]: its `result` reads null and its `no_result` names `why`. A report it cannot rewrite is told and
 /// stays.
-fn void(dir: &Path, start: u64, why: &str) {
-    let unread = |error: std::io::Error| format!("{:?}", error.kind());
-    let voided: Result<(), String> = Ok(start).and_then(|last| {
-        let name = record_name("check", last);
-        let text = state::read(dir, &name).map_err(unread)?;
-        let text = text.ok_or_else(|| format!("{name} is absent"))?;
-        let mut report: Value =
-            serde_json::from_str(text.trim_end()).map_err(|error| error.to_string())?;
-        if !report.is_object() {
-            return Err(format!("{name} is no object"));
-        }
+fn void(exercise: &Exercise, start: u64, why: &str) {
+    let voided = reported(exercise, start).and_then(|mut report| {
+        let name = record_name("check", start);
         (report["result"], report["no_result"]) = (Value::Null, why.into());
-        state::publish(dir, &name, format!("{report}\n").as_bytes()).map_err(unread)
+        state::publish(
+            &exercise.base.state,
+            &name,
+            format!("{report}\n").as_bytes(),
+        )
+        .map_err(|error| format!("{name}: {:?}", error.kind()))
     });
     if let Err(unwritten) = voided {
         told(format_args!("the check report: {unwritten}"));
@@ -1172,7 +1190,7 @@ pub(crate) fn checking<C: Call>(
         Ok(Some(Err(why))) => return failed(&why),
         Err((read, why)) => {
             if let Some(read) = read {
-                void(exercise.base.state.as_path(), read, &why);
+                void(&exercise, read, &why);
             }
             return failed(&why);
         }

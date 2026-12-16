@@ -1820,6 +1820,38 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
 }
 
 #[test]
+fn a_check_whose_report_names_another_ordinal_cycle_or_run_behind_the_standing_check_exits_1_and_leaves_its_bytes()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let name = record_name("check", 2);
+    let result = json!({"ok": true, "reason_code": "opened warm"});
+    let (mut cycled, mut run) = (exercise.clone(), exercise.clone());
+    cycled.base.cycle += 1;
+    run.base.run.push('x');
+    let others = [
+        ("ordinal", commands::check_report(exercise, 3, &result, 0)),
+        ("cycle", commands::check_report(&cycled, 2, &result, 0)),
+        ("run", commands::check_report(&run, 2, &result, 0)),
+    ];
+    let checks = behind_a_kill(&cycle, || {
+        others.map(|(member, planted)| {
+            let checked = check_behind(exercise, || {
+                state::publish(dir, &name, planted.as_bytes()).unwrap();
+            });
+            (checked, state::read(dir, &name).unwrap(), planted, member)
+        })
+    });
+    for ((exit, out), stands, planted, member) in checks {
+        assert_eq!(
+            (exit, out.as_str(), stands.as_deref()),
+            (1, "", Some(planted.as_str())),
+            "a report of another {member} than the judged start's is refused and neither judged nor voided"
+        );
+    }
+}
+
+#[test]
 fn a_fill_with_no_instant_fails_at_its_limit_where_no_record_answers_its_ask() {
     let cycle = Cycle::new();
     let mut record = held_record(super::instants::ASKED, (0, 0), &[]);
