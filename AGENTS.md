@@ -70,8 +70,9 @@ block device.
 - Before pushing a change to a verification ledger or the formal ledger, to
   the list of ledgers `verification/ledgers.txt`, to the record file of a
   formal property (`records/properties/<id>.json` beside its ledger), or to
-  an obligation record, a model or a runner file that a ledger's entry names,
-  run `bash scripts/tool.sh verify-receipts admit --base origin/main`. With no
+  an obligation record a ledger's entry names, a file at a path of a formal
+  target or the Quint lane's `verification/quint/expected.json`, run
+  `bash scripts/tool.sh verify-receipts admit --base origin/main`. With no
   `--ledger` it reads each ledger the list names, one path a line, and none
   while the list is empty; `--ledger <path>`, once for each, names the
   ledgers it reads in the list's place, as for a ledger the list lacks yet.
@@ -82,8 +83,9 @@ block device.
   `bash scripts/tool.sh verify-receipts -h` states what the two kinds of
   ledger hold. The pointer rule refuses, by name, an entry whose link to a
   record of `verification/obligations.json` does not resolve, a held status
-  of a lane-backed formal property without its bounds, its record file and
-  its check at a commit the head reaches, a ledger the base holds and the
+  of a lane-backed formal property without its bounds, its record file, its
+  check at a commit the head reaches and, among its record's tests, a `tlc`
+  case that passes with no mutation, a ledger the base holds and the
   head lacks, and a line the base's list holds and the head's lacks. The
   hosted admission step runs `admit` with a base and no `--ledger` on every
   pull request of this repository and every push to `main`, so it reads the
