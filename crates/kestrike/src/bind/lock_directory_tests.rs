@@ -9,7 +9,7 @@ use super::fixture::{BDF, Live};
 use super::lock::{DeviceLock, overflow_uid_at};
 
 fn scratch(prefix: &str) -> PathBuf {
-    let base = std::path::absolute(std::env::temp_dir()).unwrap();
+    let base = super::fixture::temp_base();
     let dir = crate::scratch::own_dir(&base, prefix, 0o700);
     set_mode(&dir, 0o700);
     dir

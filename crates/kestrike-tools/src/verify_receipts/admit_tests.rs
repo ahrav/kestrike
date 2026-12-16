@@ -1,9 +1,12 @@
 //! Each case reads a scratch top that holds the registry of the checkout this crate stands in,
 //! whose root is two directories above `CARGO_MANIFEST_DIR`, beside that checkout's inventory and
 //! catalog with the case's edits.
+//! A sparse catalog keeps the scratch directory small at both `READ_LIMIT` and `READ_LIMIT + 1`.
 
-use std::fs::{self, OpenOptions};
+use std::ffi::CString;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,12 +16,13 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::{CWD, FileType, Mode, mknodat};
 
-use super::Checkout;
+use super::{Checkout, limited, read_strict};
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 use crate::selector::{READ_BYTES, load_inventory, read_committed};
 use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::records::{keyed, malformed};
+use crate::verify_receipts::shared::READ_LIMIT;
 
 const INVENTORY: &str = "scripts/test-inventory.json";
 const REGISTRY: &str = "scripts/test-registry.json";
@@ -334,4 +338,62 @@ fn a_records_map_or_text_gives_the_declaration_no_record_and_stays_for_the_admis
             .collect();
         assert_eq!(places, ["0", "1"], "{records}");
     }
+}
+
+#[test]
+fn a_catalog_over_the_read_limit_is_a_crash_and_one_at_the_limit_is_read() {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let path = scratch.0.join(CATALOG);
+    fs::create_dir_all(path.parent().expect("the catalog stands in a directory"))
+        .expect("the directory is made");
+    let file = File::create_new(&path).expect("the catalog is new");
+    let longest = usize::try_from(READ_LIMIT + 1).expect("the limit is a length");
+    crate::fixtures::fits(longest).expect("RLIMIT_FSIZE admits a file one byte over the limit");
+    let sentence = || {
+        read_strict(&scratch.0, CATALOG, limited)
+            .expect_err("a catalog of NUL bytes is no JSON")
+            .to_string()
+    };
+    let shown = path.display();
+    file.set_len(READ_LIMIT).expect("the catalog grows");
+    assert_eq!(
+        sentence(),
+        format!("Crash: unreadable {shown}: expected a value at byte 0")
+    );
+    file.set_len(READ_LIMIT + 1).expect("the catalog grows");
+    assert_eq!(
+        sentence(),
+        format!("Crash: unreadable {shown}: {shown}: it holds more than {READ_LIMIT} bytes")
+    );
+}
+
+#[test]
+fn a_fifo_at_the_catalog_s_path_is_refused_with_no_wait_for_a_writer() {
+    let scratch = Scratch::new("verify-receipts-admit-fifo");
+    let path = scratch.0.join(CATALOG);
+    fs::create_dir_all(path.parent().expect("the catalog stands in a directory"))
+        .expect("the directory is made");
+    let name = CString::new(path.as_os_str().as_bytes()).expect("the path holds no NUL");
+    // SAFETY: `name` is a NUL-terminated path that lives for the call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (answer, answered) = mpsc::channel();
+    let top = scratch.0.clone();
+    thread::spawn(move || {
+        let read = read_strict(&top, CATALOG, limited)
+            .map(|catalog| json::line(&catalog))
+            .map_err(|fault| fault.to_string());
+        answer.send(read).ok();
+    });
+    let read = answered.recv_timeout(Duration::from_secs(20));
+    if read.is_err() {
+        // A writer's open ends the wait of a reader that blocks in its own open.
+        File::options().write(true).open(&path).ok();
+    }
+    let shown = path.display();
+    assert_eq!(
+        read.expect("the read waits for no writer"),
+        Err(format!(
+            "Crash: unreadable {shown}: {shown}: it is no regular file"
+        ))
+    );
 }
