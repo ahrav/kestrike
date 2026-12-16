@@ -2328,7 +2328,9 @@ pub(crate) fn stop_as<U: Units>(
     stop_by(&base, caller, kind, &mut units, clock)
 }
 
-/// Recovery uses the cycle's unit names and reads the state path directly.
+/// Recovery uses the cycle's unit names and reads the state path directly. If the first `kind` call returns `Err`,
+/// `stop_by` returns 2 before acquiring the lifecycle lock or reading the clock. `stop_run` calls `kind` again under
+/// the lock.
 pub(crate) fn stop_by(
     base: &Base,
     (owner, caller): (u32, (u32, &Host)),
@@ -2346,6 +2348,9 @@ pub(crate) fn stop_by(
     let clock = std::cell::RefCell::new(clock);
     let mut read = || (*clock.borrow_mut())();
     let mut waited = || (*clock.borrow_mut())();
+    if let Err(reason) = kind(binder(base), None) {
+        return usage(&reason);
+    }
     let own = || {
         let binder = kind(binder(base), None)?;
         Ok(move |serial: &str, limit: u64| {
@@ -2357,8 +2362,8 @@ pub(crate) fn stop_by(
 
 /// `stop_run` takes the lifecycle lock of `base.state` through [`alone`] and calls `own` under it, ahead of its first
 /// listing of the units. `own` reads the standing record of the command's kind and returns that kind's release. A
-/// start that holds the lifecycle lock completes its record write and unit submission before `stop_run` can call
-/// `own`.
+/// start over the same state directory holds that lock from ahead of its bind through its unit's launch, its wait
+/// for the open record and its unwind, so `own` runs either before that start takes the lock or after it frees it.
 ///
 /// `stop_run` returns 1 where [`alone`] fails. Where `own` returns `Err`, it returns 2 ahead of its first listing of
 /// the units.
@@ -2409,8 +2414,9 @@ fn unidentified(
 ///
 /// # Errors
 ///
-/// `alone` returns an error where the lock stays held through one window of `base.limit_s`, where the clock gives
-/// no reading, or where `lifecycle` returns an error other than `WouldBlock`.
+/// `alone` returns an error where `window` returns `None`, where a clock reading ahead of a try or the reading
+/// behind a successful take is `None` or stands at or past that window's end, or where `lifecycle` returns an error
+/// other than `WouldBlock`.
 pub(crate) fn alone(
     base: &Base,
     clock: &mut dyn FnMut() -> Option<u64>,
@@ -2432,7 +2438,7 @@ pub(crate) fn alone(
 
 /// `stopped` propagates errors from `ended` and `stop_exit`. On success, it returns `stop_exit`'s status if `release`
 /// freed the device, or `1` otherwise. `stopped` calls `release(limit)` exactly when the second `window` call returns
-/// `Some(limit)`.
+/// `Some(limit)`, even if `ended` is `Err`.
 pub(crate) fn stopped(
     base: &Base,
     units: &mut dyn Units,
