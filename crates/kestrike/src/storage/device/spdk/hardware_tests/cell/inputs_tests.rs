@@ -1526,6 +1526,35 @@ fn a_path_below_a_kept_name_that_no_entry_stands_at_collides_by_its_spelling() {
     let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
     assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
     assert!(!state.exists());
-    let spelled = "The check compares each path's spelling with the state directory's resolved path; an input given through another mount of the state directory is the operator's to keep out of a run.";
+    let spelled = "The check compares each path's spelling with the state directory's resolved path; an input that reaches an entry at or below such a name through another mount of the state directory, of a directory above it or of an entry under it, or through a hard link to a file under it, is the operator's to keep out of a run.";
     assert_eq!(usage_words().matches(spelled).count(), 1);
+}
+
+#[test]
+fn a_hard_link_outside_the_state_directory_to_a_kept_file_passes_the_collision_check() {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let whole = admitted(&scratch);
+    let absent = scratch.path().join("absent");
+    let absent = absent.to_str().unwrap();
+    let root = std::fs::canonicalize(scratch.path()).unwrap();
+    let state = root.join("state");
+    std::fs::create_dir(&state).unwrap();
+    let kept = state.join("cell-tape");
+    std::fs::write(&kept, b"x").unwrap();
+    let link = root.join("link");
+    std::fs::hard_link(&kept, &link).unwrap();
+    let identity = |path: &Path| {
+        let meta = std::fs::symlink_metadata(path).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    assert_eq!(identity(&link), identity(&kept));
+    assert!(super::measure::collides(&state, &kept).unwrap());
+    assert!(!super::measure::collides(&state, &link).unwrap());
+    let named = Some("KESTRIKE_CELL_SHAPE".to_owned());
+    let shape = ("SHAPE", kept.to_str().unwrap());
+    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), named);
+    let read = Some("KESTRIKE_CELL_WORKLOAD".to_owned());
+    let shape = ("SHAPE", link.to_str().unwrap());
+    assert_eq!(refusal(&whole, &[shape, ("WORKLOAD", absent)]), read);
 }
