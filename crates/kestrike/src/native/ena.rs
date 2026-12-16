@@ -1085,6 +1085,21 @@ impl EnaPort<'_> {
     pub(crate) fn stall_before_proof(&self, stall: impl FnOnce() + Send + 'static) {
         self.pci.stall_before_readback(stall);
     }
+
+    /// [`Port::stop`] for a port that may already be stopped. A stopped
+    /// port returns `Ok` with no access to its function: a repeated stop
+    /// writes the command register again, and a failed write or read-back
+    /// would lose the proven stop. The proof stays with the port.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Port::stop`].
+    pub(crate) fn stop_once(&mut self) -> Result<(), Unproven> {
+        if self.state == State::Stopped {
+            return Ok(());
+        }
+        Port::stop(self)
+    }
 }
 
 impl Drop for EnaPort<'_> {

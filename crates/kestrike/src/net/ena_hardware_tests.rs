@@ -145,11 +145,37 @@ fn object(n: usize) -> Vec<u8> {
 }
 
 /// The mappings of the state directory whose `mappings` file
-/// `KESTRIKE_MAPPINGS` names, with that directory's lock.
+/// `KESTRIKE_MAPPINGS` names, with that directory's lock. Only root or the
+/// running user may write the state directory and each of its ancestors,
+/// the rule the binder holds the directory to before it writes the record,
+/// so no other user can replace the record or the lock's entry. The check
+/// rules out other writers; it proves nothing of the record's contents.
 pub(super) fn mappings() -> (Mappings, &'static mut OwnerLock) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
-    locked(Path::new(&path), || {})
+    let path = Path::new(&path);
+    private_parent(path).unwrap_or_else(|directory| {
+        panic!("{directory:?} on the mappings path is writable by another user")
+    });
+    locked(path, || {})
+}
+
+/// Checks that only root or the running user can write `path`'s directory,
+/// the working directory for a bare name, and each of its ancestors, as
+/// [`crate::bind::private_state_dir`] defines it, so no other user can
+/// replace an entry on the path between this check and the file's use.
+///
+/// # Errors
+///
+/// The first directory on the path that fails the check.
+pub(super) fn private_parent(path: &Path) -> Result<(), std::path::PathBuf> {
+    let parent = match path.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
+        Some(parent) => parent,
+        None => path,
+    };
+    // SAFETY: reads the effective user ID.
+    crate::bind::private_state_dir(parent, unsafe { libc::geteuid() })
 }
 
 /// The lock of the directory that holds `path`, and the mappings read
@@ -218,6 +244,37 @@ fn the_fixture_reads_the_locked_directorys_mappings_and_keeps_the_lock() {
     }
 }
 
+/// The hardware cases' state directory is one that only root or the running
+/// user can write: a directory with a write bit for others is refused at
+/// that directory, and a bare `mappings` is checked as the working
+/// directory's entry.
+#[test]
+fn the_fixture_refuses_a_state_directory_another_user_can_write() {
+    use crate::bind::fixture::in_own_working_directory;
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
+    let shared = scratch.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let named = private_parent(&shared.join("mappings"));
+    let mut bare = None;
+    in_own_working_directory(|| {
+        std::env::set_current_dir(&shared).unwrap();
+        bare = Some(private_parent(Path::new("mappings")));
+    });
+    std::fs::remove_dir_all(&scratch).unwrap();
+    assert_eq!(
+        named,
+        Err(shared),
+        "a directory others can write is refused at that directory"
+    );
+    assert_eq!(
+        bare,
+        Some(Err(std::path::PathBuf::from("."))),
+        "a bare name is checked as the working directory's entry"
+    );
+}
+
 #[test]
 fn the_fixture_leaves_the_lock_with_no_holder_behind_a_failed_read() {
     let empty = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
@@ -237,13 +294,19 @@ fn the_fixture_leaves_the_lock_with_no_holder_behind_a_failed_read() {
     );
 }
 
-/// Distinct valid `mappings` records distinguish a read through the state
-/// path from a read through the locked directory.
+/// Three distinct valid `mappings` records tell the fixture's read apart.
+/// The state directory holds the first ahead of the lock; behind the lock
+/// the state path names a stand-in that holds the second, and the locked
+/// directory's entry is replaced with the third. The fixture returns the
+/// third: a read ahead of the lock gives the first, and a read through the
+/// state path behind it the second. The lock the fixture keeps is that
+/// directory's too: a second acquisition of it would block, and the
+/// stand-in has no holder.
 #[test]
 fn the_fixture_reads_the_locked_directorys_mappings_behind_a_re_pointed_state_path() {
     use crate::bind::mappings_tests::sample;
     use std::os::unix::fs::{DirBuilderExt, symlink};
-    let (record, other) = (sample(None), sample(Some("another-driver")));
+    let [ahead, other, behind] = [None, Some("another-driver"), Some("a-later-driver")].map(sample);
     for (row, link) in [
         ("a link to a stand-in", true),
         ("a stand-in directory", false),
@@ -251,7 +314,7 @@ fn the_fixture_reads_the_locked_directorys_mappings_behind_a_re_pointed_state_pa
         let scratch = crate::scratch::own_dir(&std::env::temp_dir(), "ena-fixture", 0o700);
         let [state, aside, stand_in] =
             ["state", "aside", "stand-in"].map(|name| scratch.join(name));
-        for (directory, held) in [(&state, &record), (&stand_in, &other)] {
+        for (directory, held) in [(&state, &ahead), (&stand_in, &other)] {
             std::fs::DirBuilder::new()
                 .mode(0o700)
                 .create(directory)
@@ -266,15 +329,30 @@ fn the_fixture_reads_the_locked_directorys_mappings_behind_a_re_pointed_state_pa
             } else {
                 std::fs::rename(&stand_in, &state).unwrap();
             }
+            behind.write(&aside.join("mappings")).unwrap();
             named = Some(Mappings::read(&state.join("mappings")));
         });
+        let kept = OwnerLock::acquire(&aside).map(drop);
+        let replacement = if link { &stand_in } else { &state };
+        let free = OwnerLock::acquire(replacement).map(drop);
         std::fs::remove_dir_all(&scratch).unwrap();
         assert_eq!(
             named.unwrap().unwrap(),
             other,
             "{row}: the premise: the path names the stand-in's record"
         );
-        assert_eq!(read, record, "{row}");
+        assert_ne!(ahead, behind, "{row}: the premise: the entry changed");
+        assert_eq!(read, behind, "{row}");
+        assert_eq!(
+            kept.map_err(|error| error.kind()),
+            Err(std::io::ErrorKind::WouldBlock),
+            "{row}: the fixture keeps the lock of the directory it read"
+        );
+        assert_eq!(
+            free.map_err(|error| error.kind()),
+            Ok(()),
+            "{row}: the stand-in's lock has no holder"
+        );
     }
 }
 
@@ -371,18 +449,24 @@ impl<C: CallerStage<TestPlatform>> CallerStage<TestPlatform> for Edges<'_, C> {
 ///
 /// `body` hands the port back, running or stopped through [`Port::stop`],
 /// with the stop's proof still the port's: a body that took the proof holds
-/// the release at the port's stop. `served` then stops the port itself, so
-/// that its checks stand between the proven stop and the pools' release,
-/// where the release has no place for them: every buffer the device held
-/// came back through the pools' ops, and the packet kinds hold only what
-/// the application still leases. The role's stage therefore gives its stop
-/// proof with the port's DMA already off, and no case hands the release a
-/// transport or a running port.
+/// the release at the port's stop. `served` then stops a port that came
+/// back running and leaves a stopped port as it is, since a repeated stop
+/// writes the function's command register again and a failed write would
+/// lose the proven stop. Either way its checks stand between the proven
+/// stop and the pools' release, where the release has no place for them:
+/// every buffer the device held came back through the pools' ops, and the
+/// packet kinds hold only what the application still leases. The role's
+/// stage therefore gives its stop proof with the port's DMA already off,
+/// and no case hands the release a transport or a running port.
 ///
 /// The release then runs to its end: the role's stop proof, the port's
 /// proof, the receive, header and payload pools, the registration's undo,
 /// the port's close, the role's detach, the environment's finish, the
-/// view's drop and the arena's release, in that order.
+/// view's drop and the arena's release, in that order. One teardown
+/// watchdog of 60 seconds covers the undo, the port's close, the role's
+/// detach and the environment's finish together: a stage of those four
+/// does not run once it expired, the release then holds, and the case
+/// fails.
 ///
 /// # Panics
 ///
@@ -413,7 +497,7 @@ pub(super) fn served<C>(
             check_report(&dataplane.startup);
             let (pools, arena) = (dataplane.pools, dataplane.arena);
             let mut port = body(dataplane, &mut *stage.0);
-            port.stop().expect("the port's DMA stop is proven");
+            port.stop_once().expect("the port's DMA stop is proven");
             for pool in pools {
                 let report = pool.report();
                 assert_eq!((report.stray, report.refused), (0, 0), "{report:?}");
@@ -471,7 +555,10 @@ pub(super) fn reservations() -> crate::storage::ReservationLimits {
 /// Device-facing addresses at a backing page's edges: the registration
 /// translates a range ending at a page's last byte to that page's address
 /// plus the offset, translates the next page from its page-aligned start,
-/// and refuses a range crossing between them.
+/// and refuses a range crossing between them. The edge is the end of the
+/// page that holds a read-response buffer. That pool is carved first and
+/// the cases' pools span several pages, so the edge lies inside the arena
+/// and its far side has a translation.
 fn check_page_edges(registration: &ArenaRegistration<'_>, arena: &BufferArena<TestPlatform>) {
     let page = registration.report().page_size;
     let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
@@ -491,9 +578,10 @@ fn check_page_edges(registration: &ArenaRegistration<'_>, arena: &BufferArena<Te
         Some(start + page as u64 - 16),
         "a range ending at the page edge translates within its page"
     );
-    if let Some(next) = registration.iova(edge, 16) {
-        assert_eq!(next % page as u64, 0, "the next page starts page-aligned");
-    }
+    let next = registration
+        .iova(edge, 16)
+        .expect("the next page's start translates");
+    assert_eq!(next % page as u64, 0, "the next page starts page-aligned");
     assert!(
         registration.iova(edge - 8, 16).is_none(),
         "a range crossing the page edge refuses"
