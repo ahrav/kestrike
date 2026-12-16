@@ -178,6 +178,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         logged(self.storage)
     }
 
+    #[cfg(test)]
+    pub(super) fn write_prepared(&mut self, request: Request, body: Option<Vec<u8>>) {
+        self.prepared = Some(Prepared {
+            request,
+            ready: true,
+            body,
+        });
+    }
+
     /// With `keep_hits`, `get` panics if another get is reading or draining: `verified` holds one get's bytes from its read's `Done` until the `settle` that reports it.
     fn get(&mut self, id: u64, key: u64, class: Class) -> Option<Outcome> {
         assert!(

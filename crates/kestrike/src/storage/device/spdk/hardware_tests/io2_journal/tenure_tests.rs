@@ -13,11 +13,12 @@ use super::super::cell::state;
 use super::layout::{Planned, blocks};
 use super::tenure::{Logged, logged, open, shut, tenured};
 use crate::failover::records::{ShardRecord, VolumeId};
+use crate::storage::device::sim::QuiesceMode;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::record;
-use crate::storage::{CaptureError, ServingAuthority, Session};
+use crate::storage::{CaptureError, Operation, ServingAuthority, Session};
 
 /// The fill records the cases' plan holds journal blocks for.
 pub(super) const RECORDS: u64 = 64;
@@ -210,6 +211,31 @@ fn the_open_retires_the_owner_file_ahead_of_its_attach() {
     shut(&mut rig, tenure.unwrap().volume).unwrap();
 }
 
+/// A halted device keeps the volume in `Bootstrapping` after the session draw. Close quiescence determines whether the rig can stop the driver or must contain the volume with its driver attached.
+#[test]
+fn an_open_refused_behind_its_attach_stops_the_driver_or_reads_unproven() {
+    let dir = Dir::new();
+    let plan = plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let draining = "Bootstrapping; stop close Draining { outstanding: 1 }";
+    for (mode, what, unproven) in [
+        (QuiesceMode::Reset, "Bootstrapping", false),
+        (QuiesceMode::Unproven, draining, true),
+    ] {
+        let mut rig = Sim::new(&arena, plan.shape.bytes);
+        (rig.halted, rig.quiesce) = (true, Some(mode));
+        let ended = tenured(&mut rig, None, dir.path(), &plan, &mut admitted, |_, _| {
+            Ok(())
+        });
+        assert_eq!((ended.exit(), ended.ran), (1, None));
+        assert!(ended.session.is_some(), "the open drew a session");
+        let what = what.to_owned();
+        assert_eq!(ended.cut, Some(Cut { what, unproven }));
+        let left = (rig.attached(), rig.contained, rig.stops);
+        assert_eq!(left, (unproven, u32::from(unproven), u32::from(!unproven)));
+    }
+}
+
 /// Under the owner lock of its state directory the open acts in the directory that lock holds. Another private directory takes the state directory's path inside the open's reading of its gate, between the admission and the owner file's retirement: that directory keeps its owner file byte for byte, the owner file retired is the held directory's, and the tenure's directory leads to the held one. A directory the lock does not hold is refused by the cell's words with no session drawn. The case does not run where the cell's binding file stands in its start form, in which every act goes by name.
 #[test]
 fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_file() {
@@ -284,23 +310,34 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     };
     let relative = Path::new("io2-journal-state-of-a-relative-path");
     let undrawn = |what: &str| (None, Some(what.to_owned()));
+    let mut readings = 0;
+    let mut counted = || {
+        readings += 1;
+        Ok(())
+    };
     assert_eq!(
-        refused(&mut rig, relative, &mut admitted),
+        refused(&mut rig, relative, &mut counted),
+        undrawn("state-directory")
+    );
+    let inside = rig.device_path.join("state");
+    assert_eq!(
+        refused(&mut rig, &inside, &mut counted),
         undrawn("state-directory")
     );
 
     rig.cap = Some(plan.shape.bytes - 4096);
     let capacity = format!("shape capacity {}", plan.shape.bytes - 4096);
     assert_eq!(
-        refused(&mut rig, dir.path(), &mut admitted),
+        refused(&mut rig, dir.path(), &mut counted),
         undrawn(&capacity)
     );
 
     rig.cap = None;
     let wider = Planned::new(&plan.shape, 40).unwrap();
-    let (session, opened) = open(&mut rig, None, dir.path(), &wider, &storage, &mut admitted);
+    let (session, opened) = open(&mut rig, None, dir.path(), &wider, &storage, &mut counted);
     let units = format!("shape metadata units {}", { plan.layout.units });
     assert_eq!((session, opened.err().map(|cut| cut.what)), undrawn(&units));
+    assert_eq!(readings, 0, "the gate is read behind the four checks");
     let mut gate = || Err(Cut::new("limit"));
     assert_eq!(refused(&mut rig, dir.path(), &mut gate), undrawn("limit"));
 
@@ -342,8 +379,12 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
         let storage = plan.storage().unwrap();
         let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut gate);
         let mut tenure = tenure.unwrap();
+        let control = rig.control().expect("the tenure's driver").clone();
+        let written = control.accepted(Operation::Write);
         let cut = tenure.log(&mut rig, plan.bounds, &mut gate);
         assert_eq!(cut, Err(Cut::new("limit")));
+        let behind = control.accepted(Operation::Write);
+        assert_eq!(behind, written, "no unit written behind the refusal");
         let counter = storage.pool().capture_lock().unwrap().counter();
         assert_eq!(counter, u32::from(refusing == 3), "passes started");
         assert_eq!(storage.capture_side_len(counter), Err(CaptureError::Idle));

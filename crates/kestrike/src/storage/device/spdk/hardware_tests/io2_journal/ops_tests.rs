@@ -3,8 +3,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::super::cell::ops::{Class, Local, Op, Ops, Outcome, Request, Verified, content};
-use super::super::cell::owner::{Cut, Opened, Shape, Storages, open as cell_open, stop};
+use super::super::cell::ops::{
+    Class, Local, Op, Ops, Outcome, Request, Verified, content, key_bytes,
+};
+use super::super::cell::owner::{
+    BUFFER_BYTES, Cut, Opened, Shape, Storages, open as cell_open, stop,
+};
 use super::super::cell::sim::Sim;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
@@ -12,8 +16,9 @@ use super::tenure::{Logged, Tenure, logged, open, shut, tenured};
 use super::tenure_tests::{Dir, RECORDS, plan, shape};
 use crate::storage::device::sim::{Capture, Fault, SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::recovery::delta;
 use crate::storage::warm_cycle::Rig;
-use crate::storage::{DeviceStatus, EXTENT_PAYLOAD, IO_UNIT};
+use crate::storage::{Crc32c, DeviceStatus, EXTENT_PAYLOAD, IO_UNIT};
 
 pub(super) const SEED: u64 = 6;
 
@@ -35,10 +40,11 @@ pub(super) fn get(key: u64) -> Request {
     request(Op::Get, key, 1)
 }
 
-/// Starts `requests` together and steps `ops` until each has ended, each under its own id and once. Returns the outcomes in the requests' order and the steps taken.
+/// `stepped` prepares and starts the full batch before stepping `ops`. It returns outcomes in request order and the batch's step count.
 fn stepped(ops: &mut impl Ops, requests: &[Request]) -> (Vec<Outcome>, usize) {
     let mut ended: Vec<(u64, Outcome)> = Vec::new();
     for (id, &request) in (0..).zip(requests) {
+        ops.prepare(request);
         ended.extend(ops.start(id, request).map(|outcome| (id, outcome)));
     }
     let mut steps = 0;
@@ -56,6 +62,19 @@ fn stepped(ops: &mut impl Ops, requests: &[Request]) -> (Vec<Outcome>, usize) {
 
 pub(super) fn sent(ops: &mut impl Ops, requests: &[Request]) -> Vec<Outcome> {
     stepped(ops, requests).0
+}
+
+/// `awaited` returns all outcomes from the first `ops.step` that reports any, or an empty vector if all 4096 steps produce none.
+fn awaited(ops: &mut impl Ops, mut ahead: impl FnMut()) -> Vec<(u64, Outcome)> {
+    let mut ended = Vec::new();
+    for _ in 0..4096 {
+        if !ended.is_empty() {
+            break;
+        }
+        ahead();
+        ops.step(&mut ended);
+    }
+    ended
 }
 
 /// The log's reading with `records` appended, `sealed` blocks sealed and `written` of them written.
@@ -137,59 +156,93 @@ fn sequence() -> Vec<Vec<Request>> {
     batches
 }
 
-/// With no log open, one sequence of gets and fills ends with the same outcomes through the cell's cold open and operations and through the module's, each batch in the same count of steps, and the two devices accept the same commands and deliver the same completions in the same order, from the attach to the driver's stop. The plan of the cell's thirty-two delta units is the cell's layout.
+fn shapes() -> [Shape; 2] {
+    let text = r#"{"read_ops":2,"read_commands":3,"read_ahead":2,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
+    let record = super::super::cell::shape::Record::parse(text.as_bytes()).unwrap();
+    let tuned = Shape {
+        record: Some(record),
+        ..shape()
+    };
+    [shape(), tuned]
+}
+
+/// The first result vector collects completions during the eight-step read-ahead hold; the second collects completions on the first step after release.
+fn drained(ops: &mut impl Ops, control: &SimControl) -> [Vec<(u64, Outcome)>; 2] {
+    assert_eq!(ops.start(0, get(1)), None);
+    let commands = control.ready(Stage::Execute);
+    control.fault(commands[0], Fault::CorruptSuccess);
+    control.hold(commands[1]);
+    let mut ended = [Vec::new(), Vec::new()];
+    (0..8).for_each(|_| ops.step(&mut ended[0]));
+    control.release(commands[1]);
+    ops.step(&mut ended[1]);
+    ended
+}
+
+/// With no log open, `Journaled` matches `Local` behind a cold open under both shapes: the outcomes of each batch, its step count, and the ordered device trace from the attach through the driver's stop. Under the record's read-ahead of 2, both keep the corrupt get in flight through the eight-step hold, report `Error` on the first step after the release, and count that get once as drained. The plan of the cell's thirty-two delta units is the cell's layout.
 #[test]
 fn with_no_log_open_the_operations_give_the_cells_outcomes_and_device_acts() {
-    let shape = shape();
-    let classes = shape.classes.clone();
-    let sequence = sequence();
+    for shape in shapes() {
+        let ahead = shape.record.is_some();
+        let classes = shape.classes.clone();
+        let sequence = sequence();
 
-    let dir = Dir::new();
-    let arena = shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape.bytes);
-    let kept = watched(&mut rig);
-    let storages = Storages::default();
-    let (record, tenure) = cell_open(&mut rig, dir.path(), &shape, &storages, &mut || Ok(()));
-    assert_eq!(record.open, Opened::Cold, "{record:?}");
-    let mut tenure = tenure.expect("the cell's tenure opened");
-    let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
-    let cell: Vec<_> = (sequence.iter())
-        .map(|batch| stepped(&mut ops, batch))
-        .collect();
-    let cell_drained = ops.drained();
-    drop(ops);
-    stop(&mut rig, tenure).unwrap();
-    let cell_acts = captured(&kept);
+        let dir = Dir::new();
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &shape);
+        let kept = watched(&mut rig);
+        let storages = Storages::default();
+        let (record, tenure) = cell_open(&mut rig, dir.path(), &shape, &storages, &mut || Ok(()));
+        assert_eq!(record.open, Opened::Cold, "{record:?}");
+        let mut tenure = tenure.expect("the cell's tenure opened");
+        let control = rig.control().expect("the cell's driver").clone();
+        let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+        let cell: Vec<_> = (sequence.iter())
+            .map(|batch| stepped(&mut ops, batch))
+            .collect();
+        let cell_held = ahead.then(|| drained(&mut ops, &control));
+        let cell_drained = ops.drained();
+        drop(ops);
+        stop(&mut rig, tenure).unwrap();
+        let cell_acts = captured(&kept);
 
-    let dir = Dir::new();
-    let plan = Planned::new(&shape, 32).unwrap();
-    assert_eq!(plan.layout, shape.layout().unwrap());
-    let arena = shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::new(&arena, shape.bytes);
-    let kept = watched(&mut rig);
-    let storage = plan.storage().unwrap();
-    let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut || Ok(()));
-    let mut tenure = tenure.unwrap();
-    let mut ops = Journaled::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
-    let own: Vec<_> = (sequence.iter())
-        .map(|batch| stepped(&mut ops, batch))
-        .collect();
-    assert_eq!((ops.logged(), ops.drained()), (None, cell_drained));
-    drop(ops);
-    shut(&mut rig, tenure.volume).unwrap();
-    let own_acts = captured(&kept);
+        let dir = Dir::new();
+        let plan = Planned::new(&shape, 32).unwrap();
+        assert_eq!(plan.layout, shape.layout().unwrap());
+        let arena = shape.arena(TestPlatform::heap(4096));
+        let mut rig = Sim::shaped(&arena, &shape);
+        let kept = watched(&mut rig);
+        let storage = plan.storage().unwrap();
+        let (_, tenure) = open(&mut rig, None, dir.path(), &plan, &storage, &mut || Ok(()));
+        let mut tenure = tenure.unwrap();
+        let control = rig.control().expect("the tenure's driver").clone();
+        let mut ops = Journaled::new(&mut rig, &mut tenure, SEED, &classes).unwrap();
+        let own: Vec<_> = (sequence.iter())
+            .map(|batch| stepped(&mut ops, batch))
+            .collect();
+        let own_held = ahead.then(|| drained(&mut ops, &control));
+        assert_eq!((ops.logged(), ops.drained()), (None, cell_drained));
+        drop(ops);
+        shut(&mut rig, tenure.volume).unwrap();
+        let own_acts = captured(&kept);
 
-    use Outcome::{Acked, Error, Hit, Miss, Refused};
-    let mut expected = vec![vec![Acked; 2]; 3];
-    expected.extend(vec![vec![Hit]; 6]);
-    expected.extend([vec![Miss], vec![Acked; 2], vec![Hit, Hit, Acked]]);
-    expected.extend([vec![Acked, Acked, Refused], vec![Error; 2]]);
-    let outcomes: Vec<_> = cell.iter().map(|(outcomes, _)| outcomes.clone()).collect();
-    assert_eq!(outcomes, expected);
-    assert_eq!(own, cell, "the outcomes and the steps of each batch");
-    let reached = cell_acts.events.len() > 64;
-    assert!(reached, "the sequence reached the device");
-    assert!(own_acts == cell_acts, "the two devices' captures differ");
+        use Outcome::{Acked, Error, Hit, Miss, Refused};
+        let mut expected = vec![vec![Acked; 2]; 3];
+        expected.extend(vec![vec![Hit]; 6]);
+        expected.extend([vec![Miss], vec![Acked; 2], vec![Hit, Hit, Acked]]);
+        expected.extend([vec![Acked, Acked, Refused], vec![Error; 2]]);
+        let outcomes: Vec<_> = cell.iter().map(|(outcomes, _)| outcomes.clone()).collect();
+        assert_eq!(outcomes, expected);
+        assert_eq!(own, cell, "the outcomes and the steps of each batch");
+        let held = [vec![], vec![(0, Error)]];
+        assert_eq!(cell_held, ahead.then_some(held), "the get drains");
+        assert_eq!(own_held, cell_held, "the get held behind its read-ahead");
+        let counted = cell_drained.hit + cell_drained.other;
+        assert_eq!(counted, u64::from(ahead), "gets reported from draining");
+        let reached = cell_acts.events.len() > 64;
+        assert!(reached, "the sequence reached the device");
+        assert!(own_acts == cell_acts, "the two devices' captures differ");
+    }
 }
 
 /// With the log open, each acknowledged fill appended one record, a replacement like a fill of a new key, while the record's block is neither sealed nor written. A get and an invalidation append nothing.
@@ -217,7 +270,7 @@ fn each_acknowledged_fill_appends_one_record_ahead_of_its_blocks_write() {
     });
 }
 
-/// With the log open a fill is acknowledged while the journal cell holds the write of an earlier block: the settle that published the fill waits for no block.
+/// With the log open and the write of an earlier block held at the device, `Journaled` first reports an outcome for a fill in the step that appends the fill's record: a single `Acked`.
 #[test]
 fn a_fill_is_acknowledged_while_an_earlier_blocks_write_is_outstanding() {
     let plan = plan(RECORDS);
@@ -232,7 +285,19 @@ fn a_fill_is_acknowledged_while_an_earlier_blocks_write_is_outstanding() {
             control.ready(Stage::Execute).first().copied()
         });
         control.hold(write.expect("the block's write reaches the device"));
-        assert_eq!(sent(&mut ops, &[fill(2, 1)]), [Outcome::Acked]);
+        let id = 7;
+        assert_eq!(ops.start(id, fill(2, 1)), None);
+        let mut acked = None;
+        for _ in 0..4096 {
+            let mut ended = Vec::new();
+            ops.step(&mut ended);
+            if ops.logged().expect("the log is open").records == 2 {
+                acked = Some(ended);
+                break;
+            }
+            assert!(ended.is_empty(), "{ended:?}");
+        }
+        assert_eq!(acked, Some(vec![(id, Outcome::Acked)]));
         assert_eq!(ops.logged(), Some(read(2, 1, 0)));
         control.release(write.unwrap());
         assert_eq!(until(&mut ops, |log| log.written == 1).written, 1);
@@ -268,7 +333,24 @@ fn a_block_write_that_fails_past_its_retries_cuts_the_run_that_returned() {
     assert_eq!((ended.exit(), ended.cut, ended.ran), (1, Some(cut), None));
 }
 
-/// With the log open, a hit hands back the bytes of the pattern of the version last filled, in both classes, and a get whose bytes are another seed's pattern reads `Error`.
+#[test]
+fn a_fill_whose_payload_write_fails_reads_error_and_appends_no_record() {
+    let plan = plan(RECORDS);
+    over(&plan, |rig, tenure| {
+        let control = rig.control().expect("the tenure's driver").clone();
+        let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+        assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
+        let before = ops.logged();
+        assert_eq!(ops.start(7, fill(2, 1)), None);
+        let fail = |write| control.fault(write, Fault::Status(DeviceStatus::Kernel(-5)));
+        let failing = || control.ready(Stage::Execute).into_iter().for_each(fail);
+        assert_eq!(awaited(&mut ops, failing), [(7, Outcome::Error)]);
+        assert_eq!((ops.logged(), before), (before, Some(read(1, 0, 0))));
+        assert_eq!(sent(&mut ops, &[get(2)]), [Outcome::Miss]);
+    });
+}
+
+/// With `SEED + 1`, `get(0)` reports `Outcome::Error` for a pattern mismatch, but `verified` retains the version 1 bytes written with `SEED`.
 #[test]
 fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
     let plan = plan(RECORDS);
@@ -287,7 +369,38 @@ fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
         }
         drop(ops);
         let mut other = Journaled::new(rig, tenure, SEED + 1, classes).unwrap();
+        other.keep_hits = true;
         assert_eq!(sent(&mut other, &[get(0)]), [Outcome::Error]);
+        let bytes = content(SEED, 0, 1, classes[0].staged());
+        assert!(other.verified.take() == Some(Verified { version: 1, bytes }));
+    });
+}
+
+/// Storage computes valid checksums over the flipped bytes, so `Outcome::Error` isolates a pattern mismatch at either end of a multi-chunk record read with the log open.
+#[test]
+fn a_get_whose_first_or_last_byte_alone_differs_reads_error() {
+    let plan = plan(RECORDS);
+    let Class { metadata, body } = plan.shape.classes[1];
+    assert!(
+        metadata + body > 2 * BUFFER_BYTES as usize,
+        "several chunks"
+    );
+    over(&plan, |rig, tenure| {
+        let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+        let last = metadata + body - 1;
+        for (key, flipped) in [(1, Some(0)), (3, None), (5, Some(last))] {
+            let request = fill(key, 1);
+            let mut bytes = content(SEED, key, 1, metadata + body);
+            if let Some(at) = flipped {
+                bytes[at] ^= 0xFF;
+            }
+            ops.write_prepared(request, Some(bytes));
+            assert_eq!(ops.start(key, request), None);
+            assert_eq!(awaited(&mut ops, || {}), [(key, Outcome::Acked)]);
+        }
+        for (key, outcome) in [(1, Outcome::Error), (3, Outcome::Hit), (5, Outcome::Error)] {
+            assert_eq!(sent(&mut ops, &[get(key)]), [outcome], "key {key}");
+        }
     });
 }
 
@@ -316,7 +429,7 @@ fn a_class_above_one_extent_is_filled_where_the_cells_layout_counts_no_arena() {
     });
 }
 
-/// A tenure planned for a count of fill records acknowledges that many fills of new keys, and the volume's own writer writes each block the log seals to the block's unit of the layout's journal region. The log's open block is not written, and a shut writes nothing more.
+/// The tenure acknowledges the planned number of fills of new keys. Each sealed journal unit decodes at its expected LSN under the tenure's shard and session. In LSN order, the decoded inserts form a nonempty prefix of the fill keys. The open block's unit remains zero-filled.
 #[test]
 fn the_volumes_writer_writes_each_block_the_log_seals() {
     const FILLS: u64 = 120;
@@ -347,9 +460,38 @@ fn the_volumes_writer_writes_each_block_the_log_seals() {
     let settled = read(FILLS, sealed, sealed);
     assert_eq!(until(&mut ops, |log| log.written == sealed), settled);
     drop(ops);
+    let (shard, session) = storage.with_suffix(|log| log.tenure()).unwrap().unwrap();
+    let write = storage.block_write().expect("the attached encoding");
+    let (mut assembler, mut inserted) = (delta::Assembler::default(), Vec::new());
     for lsn in 0..sealed {
-        assert!(unit(lsn).iter().any(|&byte| byte != 0), "block {lsn}");
+        let (block, mut bytes) = (start + lsn, unit(lsn));
+        let expected = delta::Block {
+            shard,
+            session,
+            lsn: block,
+        };
+        let parts = delta::open(
+            Crc32c::detect(),
+            write,
+            expected,
+            session,
+            &mut bytes,
+            Vec::new(),
+        );
+        let parts = parts.unwrap_or_else(|hole| panic!("block {lsn} at its unit: {hole:?}"));
+        assembler.admit(&parts).unwrap();
+        for part in parts {
+            let Some(body) = assembler.feed(part).unwrap() else {
+                continue;
+            };
+            match delta::Record::decode(part.0.kind, &body) {
+                Some(delta::Record::Insert(entry)) => inserted.push(entry.key),
+                other => panic!("block {lsn} holds {other:?}"),
+            }
+        }
     }
+    let keys: Vec<_> = (0..FILLS).map(|nth| key_bytes(2 * nth)).collect();
+    assert!(!inserted.is_empty() && keys.starts_with(&inserted));
     assert!(unit(sealed).iter().all(|&byte| byte == 0), "the open block");
     shut(&mut rig, tenure.volume).unwrap();
     assert_eq!(logged(&storage), Some(settled));
@@ -384,11 +526,12 @@ fn a_fill_the_log_refuses_reads_refused_and_changes_no_membership() {
     });
 }
 
-/// On the tenure's clock the log's open block seals when it is full or at a capture pass's start, and at no age. A replacement's record holds the slot it replaced until the record's block is written, so replacements past the pool's spare slots are refused while their records wait in the open block, through 256 polls of the volume, and are acknowledged again once the block is sealed, as a pass's start seals it, and the volume wrote it.
+/// The log seals the open block when it fills or a capture pass starts. Each replacement record holds the slot it replaced until the volume finishes writing the record's block. Beyond the pool's spare slots, a replacement reads `Refused` while the block is open or its write is pending at the device, then `Acked` when the write completes.
 #[test]
 fn a_replaced_slot_waits_for_the_write_of_its_records_block() {
     let plan = plan(RECORDS);
     over(&plan, |rig, tenure| {
+        let control = rig.control().expect("the tenure's driver").clone();
         let storage = tenure.volume.storage();
         let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
         for nth in 0..12 {
@@ -407,6 +550,15 @@ fn a_replaced_slot_waits_for_the_write_of_its_records_block() {
         assert_eq!(ops.logged(), Some(waiting));
 
         storage.with_suffix(|log| log.seal_cut()).unwrap();
+        let write = (0..64).find_map(|_| {
+            ops.step(&mut Vec::new());
+            control.ready(Stage::Execute).first().copied()
+        });
+        let write = write.expect("the block's write reaches the device");
+        control.hold(write);
+        assert_eq!(sent(&mut ops, &[held]), [Outcome::Refused]);
+        assert_eq!(ops.logged(), Some(read(waiting.records, 1, 0)));
+        control.release(write);
         let written = until(&mut ops, |log| log.written == 1);
         assert_eq!((written.sealed, written.written), (1, 1));
         assert_eq!(until(&mut ops, |_| false), written);
