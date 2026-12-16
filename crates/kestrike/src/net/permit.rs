@@ -14,7 +14,7 @@ use super::frame::Status;
 
 /// Which peers may PUT, one flag per peer in [`PeerId`] order.
 #[derive(Debug)]
-pub(super) struct PutPermits {
+pub(crate) struct PutPermits {
     granted: Box<[bool]>,
 }
 
@@ -29,7 +29,7 @@ impl PutPermits {
     /// # Errors
     ///
     /// `Budget`, then for the first offending principal in `granted` order `Unknown` when it is no peer of `ring` or `Duplicate` when it is listed twice; each leaves `budget` unchanged.
-    pub(super) fn load(
+    pub(crate) fn load(
         ring: &KeyRing,
         granted: &[u32],
         budget: &mut EngineBudget,
