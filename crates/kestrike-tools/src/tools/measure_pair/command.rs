@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::run::object;
@@ -248,20 +249,39 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
 }
 
 /// Creates the record at `path`, which holds no entry, and hands the new file to `write`.
-/// Where `write` fails, the entry this call created is removed, so a record that is not
-/// written whole leaves no entry and the same words can run again.
+/// Where `write` fails, the entry at `path` is removed only where it is still the file this
+/// call created: the open file's device and inode are those of the entry, read with no link
+/// followed. A record that is not written whole then leaves no entry and the same words can
+/// run again. An entry that is another file by then, put there since the creation, stays as
+/// it is, and the error says so. The comparison and the removal are two calls on the path: an
+/// entry put there between the two is removed in the created file's place, and that window
+/// stays.
 ///
 /// # Errors
 ///
 /// The path with the cause: an entry that stands or another failed creation, or a failed
-/// `write`, with the cause of a failed removal behind it.
+/// `write`, with what became of the entry behind it where it stays.
 fn created(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<(), String> {
     let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
     let created = OpenOptions::new().write(true).create_new(true).open(path);
     let mut file = created.map_err(unwritten)?;
-    write(&mut file).map_err(|error| match fs::remove_file(path) {
-        Ok(()) => unwritten(error),
-        Err(kept) => format!("{}, and its entry stays: {kept}", unwritten(error)),
+    write(&mut file).map_err(|error| {
+        let identity = |entry: fs::Metadata| (entry.dev(), entry.ino());
+        let made = file.metadata().map(identity);
+        let stands = fs::symlink_metadata(path).map(identity);
+        let kept = match (made, stands) {
+            (Ok(made), Ok(stands)) if made == stands => fs::remove_file(path).err(),
+            (Ok(_), Ok(_)) => {
+                let other = "and the entry at its path is another file, which stays";
+                return format!("{}, {other}", unwritten(error));
+            }
+            (_, Err(gone)) if gone.kind() == io::ErrorKind::NotFound => None,
+            (Err(unread), _) | (_, Err(unread)) => Some(unread),
+        };
+        match kept {
+            None => unwritten(error),
+            Some(kept) => format!("{}, and its entry stays: {kept}", unwritten(error)),
+        }
     })
 }
 

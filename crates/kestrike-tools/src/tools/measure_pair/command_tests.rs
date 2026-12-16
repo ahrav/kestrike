@@ -717,6 +717,29 @@ fn a_record_that_is_not_written_whole_leaves_no_entry() {
     );
 }
 
+/// A failed write removes the file the call created and no other. Where the created entry was
+/// taken away and another file put at the record's path ahead of the write's failure, that
+/// file stays as it is, and the refusal says that the entry is another file.
+#[test]
+fn a_failed_record_write_leaves_another_file_that_stands_at_its_path() {
+    let desk = Desk::new();
+    let path = desk.path("record.json");
+    let failed = created(&path, |file| {
+        file.write_all(b"{\"form\"")?;
+        fs::remove_file(&path)?;
+        fs::write(&path, "another")?;
+        Err(io::Error::other("no room"))
+    });
+    let reason = failed.expect_err("the write failed");
+    let other = "the record is not written: no room, and the entry at its path is another file, \
+                 which stays";
+    assert!(reason.ends_with(other), "{reason}");
+    assert_eq!(
+        fs::read_to_string(&path).expect("the other file stands"),
+        "another"
+    );
+}
+
 /// A command line outside the usage exits 2 with the usage and prints no line.
 #[test]
 fn a_command_line_outside_the_usage_exits_2() {
