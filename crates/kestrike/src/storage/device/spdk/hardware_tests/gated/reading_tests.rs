@@ -160,7 +160,8 @@ fn the_replay_settles_a_piece_by_the_last_write_that_completed_whole_over_it() {
 }
 
 /// A whole line that is no line of the record's table refuses the replay, and so does a line that states a
-/// write out of the tenure's numbering or a second fate of one write. A first line that is no header does too.
+/// write out of the tenure's numbering or a second fate of one write, and a completion whose `ok` is not what
+/// its status states for its write's length. A first line that is no header does too.
 #[test]
 fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
     let stated = write(0, 0, &piece(7));
@@ -202,6 +203,41 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
             vec![
                 stated.clone(),
                 json!({ "completed": 0, "status": {}, "ok": true }),
+            ],
+        ),
+        (
+            "a whole transfer stated as failed",
+            vec![
+                stated.clone(),
+                json!({ "completed": 0, "status": { "nvme": 0 }, "ok": false }),
+            ],
+        ),
+        (
+            "a failed transfer stated as whole",
+            vec![
+                stated.clone(),
+                json!({ "completed": 0, "status": { "nvme": 2 }, "ok": true }),
+            ],
+        ),
+        (
+            "a kernel result of the write's length stated as failed",
+            vec![
+                stated.clone(),
+                json!({ "completed": 0, "status": { "kernel": PIECE }, "ok": false }),
+            ],
+        ),
+        (
+            "a short kernel result stated as whole",
+            vec![
+                stated.clone(),
+                json!({ "completed": 0, "status": { "kernel": 512 }, "ok": true }),
+            ],
+        ),
+        (
+            "a status past the device's field",
+            vec![
+                stated.clone(),
+                json!({ "completed": 0, "status": { "nvme": 65536 }, "ok": true }),
             ],
         ),
         (

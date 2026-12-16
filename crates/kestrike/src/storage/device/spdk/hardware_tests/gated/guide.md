@@ -180,7 +180,10 @@ A reader takes the record by these rules.
   which of the write's bytes the device holds.
 - A `read` line states a submission, not that the device took the read. The read of the first unit that each
   attach of the driver makes ahead of the cache has no line.
-- A whole line that is no object of the table refuses the record.
+- A whole line that is no object of the table refuses the record. So does a `completed` line whose `status`
+  is none of the two forms, or whose `ok` is not what that status states for its write's `len`: the wrapper
+  writes no such line, and a reader that took one by its `ok` would open or settle pieces against the
+  device's own word.
 
 A line that cannot be appended and synced latches the record, which may then end in that line, whole or in part.
 So does a line due on a record whose name no longer holds its file, alone and at the length its lines left: the

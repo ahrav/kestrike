@@ -51,8 +51,8 @@ use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
-    BufferArena, Classification, CommandToken, CompletionSink, DeviceRange, Disk, PoolKind,
-    ReservationLimits,
+    BufferArena, Classification, CommandToken, CompletionSink, DeviceRange, DeviceStatus, Disk,
+    PoolKind, ReservationLimits,
 };
 
 /// The name of the reading's report in the state directory.
@@ -143,7 +143,8 @@ fn fated(writes: &mut [Stated], number: &Value, fate: Fate) -> Option<()> {
 
 /// `lined` takes one whole line of the record behind its header into `writes`: `None` for a line that is no
 /// object of the record's table, for a write out of the tenure's numbering or of a range the device cannot
-/// take, and for a `completed` or `refused` line [`fated`] refuses.
+/// take, for a `completed` line whose status is none of the device's or whose `ok` is not what that status
+/// states for its write's length, and for a `completed` or `refused` line [`fated`] refuses.
 fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
     let object = line.as_object()?;
     let keyed = |names: &[&str]| {
@@ -176,15 +177,19 @@ fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
     }
     if keyed(&["completed", "status", "ok"]) {
         let status = line["status"].as_object()?;
-        let device = status.get("nvme").or_else(|| status.get("kernel"))?;
-        if status.len() != 1 || !device.is_i64() {
+        let device = match (status.get("nvme"), status.get("kernel"), status.len()) {
+            (Some(raw), None, 1) => DeviceStatus::Nvme(u16::try_from(raw.as_u64()?).ok()?),
+            (None, Some(result), 1) => DeviceStatus::Kernel(i32::try_from(result.as_i64()?).ok()?),
+            _ => return None,
+        };
+        // The wrapper states `ok` from the status and the write's length, so a line that states another is none
+        // of its lines: taken by its `ok` alone, it would open or settle pieces against the device's own word.
+        let write = writes.get(usize::try_from(line["completed"].as_u64()?).ok()?)?;
+        let whole = device.classify(u32::try_from(write.len).ok()?) == Classification::Success;
+        if line["ok"].as_bool()? != whole {
             return None;
         }
-        return fated(
-            writes,
-            &line["completed"],
-            Fate::Completed(line["ok"].as_bool()?),
-        );
+        return fated(writes, &line["completed"], Fate::Completed(whole));
     }
     if keyed(&["read"]) {
         let read = line["read"].as_object()?;
