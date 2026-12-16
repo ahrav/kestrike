@@ -38,10 +38,12 @@
 //! the root proceed, since a fuzz root accepts any build. The command
 //! replaces each record as a whole, so a reader sees a complete old or
 //! new version. Outside its delegated cgroup root, a run writes only
-//! under its fuzz root.
+//! under its fuzz root. The run's claim holds the root's directory open,
+//! and [`intake`] and the writes of `fuzz.json` reach their entries
+//! beneath that handle.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
@@ -61,7 +63,7 @@ use crate::store::{open_host, present_host, regular_files, remove_tree};
 
 mod intake;
 
-use intake::{Failure, Filed, Origin, RERUN};
+use intake::{Base, Failure, Filed, Origin, RERUN};
 
 /// The ending of a run whose planted control was missed, for which the
 /// command exits 1.
@@ -330,6 +332,9 @@ struct Merged {
 struct Session<'a> {
     plan: &'a Plan,
     worker: &'a Worker,
+    /// The root's directory as the run's claim holds it open. [`intake`]
+    /// and the writes of `fuzz.json` resolve their entries beneath it.
+    root: &'a crate::store::HeldDir,
     number: u64,
     directory: PathBuf,
     /// The record lock over `fuzz.json` and the keys being staged.
@@ -511,7 +516,7 @@ impl Swap {
 }
 
 fn entry(text: &str) -> crate::store::Name {
-    crate::store::Name::new(text).expect("a corpus entry's name is a store name")
+    crate::store::Name::new(text).expect("an entry's name under the root is a store name")
 }
 
 fn foreign(name: &str) -> io::Error {
@@ -1004,15 +1009,19 @@ fn read(root: &Path) -> Result<Option<Record>, Error> {
         .map_err(|error| Error::Held(format!("fuzz.json: {error}")))
 }
 
-fn store(root: &Path, record: &Record) -> io::Result<()> {
+fn store(root: &crate::store::HeldDir, record: &Record) -> io::Result<()> {
     let bytes = serde_json::to_vec(record).expect("the record encodes");
-    crate::store::replace_host(&root.join("fuzz.json"), &bytes)
+    root.replace(&entry("fuzz.json"), &bytes)
 }
 
 /// The last [`TAIL`] bytes of the file `log`; `None` for one that cannot
 /// be read.
 fn tail(log: &Path) -> Option<Vec<u8>> {
-    let opened = open_host(log).ok()?;
+    tail_of(&open_host(log).ok()?)
+}
+
+/// The last [`TAIL`] bytes of `opened`; `None` for a failed read.
+fn tail_of(opened: &crate::store::Opened) -> Option<Vec<u8>> {
     let start = opened.len().saturating_sub(TAIL);
     let mut bytes = vec![0; usize::try_from(opened.len() - start).ok()?];
     opened.read_exact_at(&mut bytes, start).ok()?;
@@ -1161,9 +1170,10 @@ fn merging(worker: &Worker, root: &Path, memory: u64) -> Result<(), Error> {
         })
 }
 
-/// Opens the run `plan` names on a root the caller holds, before it
+/// Opens the run `plan` names on the root `claimed` holds, before it
 /// takes its number: recovers a cut swap, checks the corpus bound, and
-/// makes the records agree with the failure directories.
+/// makes the records agree with the failure directories. The session
+/// keeps the directory `claimed` holds for its intake and its record.
 ///
 /// # Errors
 ///
@@ -1172,7 +1182,13 @@ fn merging(worker: &Worker, root: &Path, memory: u64) -> Result<(), Error> {
 /// every failure file and run directory.
 /// When `record.alarm` is set, `opened` returns [`Error::Held`] to
 /// preserve the missed control's evidence in `control/`.
-fn opened<'a>(plan: &'a Plan, worker: &'a Worker, limits: Limits) -> Result<Session<'a>, Error> {
+fn opened<'a>(
+    plan: &'a Plan,
+    worker: &'a Worker,
+    limits: Limits,
+    claimed: &'a crate::store::PrivateDir,
+) -> Result<Session<'a>, Error> {
+    let root = claimed.dir();
     recovered(&plan.root).map_err(held)?;
     let before = regular_files(&plan.root.join("corpus")).map_err(held)?;
     let bound = crate::scan_bound() as u64;
@@ -1183,8 +1199,8 @@ fn opened<'a>(plan: &'a Plan, worker: &'a Worker, limits: Limits) -> Result<Sess
         )));
     }
     let mut record = read(&plan.root)?.unwrap_or_default();
-    intake::repaired(&plan.root, &mut record.keys)?;
-    store(&plan.root, &record).map_err(held)?;
+    intake::repaired(root, &mut record.keys)?;
+    store(root, &record).map_err(held)?;
     if record.alarm {
         return Err(Error::Held(
             "the root's planted control was missed; keep the root as the record, with the \
@@ -1192,7 +1208,7 @@ fn opened<'a>(plan: &'a Plan, worker: &'a Worker, limits: Limits) -> Result<Sess
                 .into(),
         ));
     }
-    if intake::known(&plan.root, super::OTHER)? {
+    if intake::known(root, super::OTHER)? {
         return Err(Error::Held(format!(
             "the root holds a failure past its {} keys; keep it as the record and start a \
              new root with its corpus",
@@ -1202,6 +1218,7 @@ fn opened<'a>(plan: &'a Plan, worker: &'a Worker, limits: Limits) -> Result<Sess
     Ok(Session {
         plan,
         worker,
+        root,
         number: record.next,
         directory: plan.root.join("runs").join(record.next.to_string()),
         filing: Mutex::new(Filing {
@@ -1249,7 +1266,7 @@ impl Session<'_> {
             run: self.number,
             build: self.worker.build.clone(),
         });
-        store(&self.plan.root, record).map_err(held)?;
+        store(self.root, record).map_err(held)?;
         let runs = self.plan.root.join("runs");
         let seeds = self.directory.join("seeds");
         let run = crate::store::create_dirs(&runs)
@@ -1522,9 +1539,12 @@ impl Session<'_> {
         }
         let base = self.plan.root.join("control");
         let artifacts = base.join("w");
-        remove_tree(&base)
-            .and_then(|()| crate::store::create_dirs(&artifacts))
+        let control = self
+            .root
+            .remove_tree(&entry("control"))
+            .and_then(|()| self.root.make_dir(&entry("control")))
             .map_err(held)?;
+        control.make_dir(&entry("w")).map_err(held)?;
         let seed = self.directory.join("seeds/upload.input");
         let job = Job {
             arguments: form("planted", &artifacts, [seed.into()]),
@@ -1541,14 +1561,18 @@ impl Session<'_> {
             if !ended.failed() {
                 return Ok(Worked::Passed);
             }
-            let failure = Failure::of("planted", &artifacts, &job, &ended);
+            let failure = Failure::of("planted", &control, OsStr::new("w"), &job, &ended)?;
+            let base = Base {
+                dir: &control,
+                path: &base,
+            };
             let filed = self.intake(&base, &self.origin(), &failure, Some((pen, slot)))?;
             Ok(Worked::Failed(filed, ended.killed.is_some()))
         })?;
         match worked.into_iter().next() {
-            Some(Worked::Passed) => self.judged(&base, None),
+            Some(Worked::Passed) => self.judged(&control, None),
             Some(Worked::Failed(filed, killed)) if !filed.cut => {
-                self.judged(&base, (!killed).then_some(&filed))
+                self.judged(&control, (!killed).then_some(&filed))
             }
             Some(Worked::Stopped | Worked::Failed(..)) | None => Ok(Control::Interrupted),
         }
@@ -1566,7 +1590,11 @@ impl Session<'_> {
     /// With the counts and the alarm unchanged, each error of
     /// [`intake::caught`]. [`Error::Held`] for a failed write of
     /// `fuzz.json`.
-    fn judged(&self, base: &Path, filed: Option<&Filed>) -> Result<Control, Error> {
+    fn judged(
+        &self,
+        base: &crate::store::HeldDir,
+        filed: Option<&Filed>,
+    ) -> Result<Control, Error> {
         let caught = match filed {
             Some(filed) => intake::caught(base, filed)?,
             None => false,
@@ -1580,7 +1608,7 @@ impl Session<'_> {
             control.missed = control.missed.saturating_add(1);
             record.alarm = true;
         }
-        store(&self.plan.root, record).map_err(held)?;
+        store(self.root, record).map_err(held)?;
         Ok(if caught {
             Control::Caught
         } else {
@@ -1632,8 +1660,9 @@ impl Session<'_> {
             if seconds == 0 || spent || self.stop.get().is_some() {
                 break;
             }
-            let artifacts = self.directory.join(format!("w{number}"));
-            self.made(&format!("w{number}"))?;
+            let name = format!("w{number}");
+            let artifacts = self.directory.join(&name);
+            self.made(&name)?;
             let libfuzzer = [
                 format!("-max_total_time={seconds}").into(),
                 self.plan.root.join("corpus").into(),
@@ -1650,9 +1679,10 @@ impl Session<'_> {
             let failed = one.failed();
             if failed {
                 let count = self.failed.fetch_add(1, Ordering::Relaxed) + 1;
-                let failure = Failure::of("campaign", &artifacts, &job, &one);
+                let run = self.held_run()?;
+                let failure = Failure::of("campaign", &run, OsStr::new(&name), &job, &one)?;
                 let filed =
-                    self.intake(&self.plan.root, &self.origin(), &failure, Some((pen, slot)))?;
+                    self.intake(&self.base(), &self.origin(), &failure, Some((pen, slot)))?;
                 one.filed = Some(filed);
                 if count >= FAILED {
                     let _ = self.stop.set("failed workers");
@@ -1729,7 +1759,8 @@ impl Session<'_> {
             let Some(mut ended) = self.waited(pen, &job, slot)? else {
                 return Ok(None);
             };
-            let failure = Failure::of("campaign", &artifacts, &job, &ended);
+            let run = self.held_run()?;
+            let failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended)?;
             ended.filed = self.drained(&self.origin(), &failure, Some((pen, slot)))?;
             Ok(Some(ended))
         })?;
@@ -1806,7 +1837,7 @@ impl Session<'_> {
         });
         let bytes = serde_json::to_vec(&value).expect("the run's record encodes");
         crate::store::replace_host(&self.directory.join("run.json"), &bytes)
-            .and_then(|()| store(&self.plan.root, &record))
+            .and_then(|()| store(self.root, &record))
             .map_err(held)?;
         finished.map_err(Error::Held)?;
         Ok(value)
@@ -1850,7 +1881,7 @@ pub(in crate::campaign) fn fuzz(plan: &Plan) -> Result<Value, Error> {
     outside_archive(&plan.root, &plan.archive)?;
     crate::custody::Custody::check_root(&plan.cgroup)?;
     crate::sys::block_interruptions().map_err(held)?;
-    let _claimed = claim(&plan.root)?;
+    let claimed = claim(&plan.root)?;
     let cgroup = pen::claim(&plan.cgroup)
         .map_err(held)?
         .ok_or(Error::Store(crate::store::Error::Busy))?;
@@ -1885,7 +1916,7 @@ pub(in crate::campaign) fn fuzz(plan: &Plan) -> Result<Value, Error> {
         provenance,
     };
     merging(&worker, &plan.root, plan.memory)?;
-    let session = opened(plan, &worker, limits)?;
+    let session = opened(plan, &worker, limits, &claimed)?;
     let ran = session
         .watched(&cgroup, 1, |_, pen, slot| {
             session.advance(Some((pen, slot)))

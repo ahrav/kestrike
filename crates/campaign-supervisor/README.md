@@ -1234,6 +1234,17 @@ ROOT/runs/N/          seeds/, wK/, wK.stderr, merge/, merge.stderr, merge.txt,
                       run.json
 ```
 
+A run holds the root's directory open from its claim. Failure intake
+opens `failures/`, `corpus/`, `corpus.new/`, a run's directory and a
+worker's directory each by its name in the directory that holds it, and
+reads, lists, writes and removes their entries through the directories it
+opened. A symlink at one of those names ends the run with exit 4 at the
+intake that opens it, with the worker's files kept and nothing read or
+removed through the link. A start passes over an entry at a killed run's
+worker name that is no directory. The workers, the merge and a rerun take
+paths, and `run.json`, the corpus counts and the pruning of run
+directories go by the root's path.
+
 A run goes through these steps:
 
 1. It claims the root and the cgroup root, verifies the archive and
@@ -1502,7 +1513,7 @@ it holds every finding and the missed control's `control/`.
 | 1 | the planted control was missed: its worker passed, failed another way, was killed at its 600-second or 64 MiB bound, or its rerun did not reproduce it. `alarm` is set in `fuzz.json` and stays set, and no fuzz worker started. The checks let a known failure through, so a run that found nothing proves nothing until this is explained. Every later run of the root exits 4 before it takes a run number, so `control/` keeps what the missed control left |
 | 2 | refused arguments, a root or archive path with a byte outside `A-Za-z0-9/._=,-`, a root inside the archive, a root that [the host requirements](#host-requirements) refuse, a cgroup root path that is relative, holds a `..` component or holds a non-printable byte, an archive inside the root, an archive that verification rejects, an archived worker that refuses the merge probe, workers whose summed limits reach a limit of the cgroup root or of an ancestor, or a control worker that printed no `inline 8-bit counters` line: the archive's worker has no coverage counters |
 | 3 | another command holds the root or the cgroup root |
-| 4 | a held record: a swap record or corpus directories that step 1 refuses, a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
+| 4 | a held record: a swap record or corpus directories that step 1 refuses, a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory or that left its name during its intake, a symlink at `failures/`, `corpus/`, `corpus.new/` or a run's directory where intake opens it, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
 
 ## Run a supervised campaign
 
