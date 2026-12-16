@@ -159,6 +159,45 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
     assert!(words.contains("line 2: a carriage return"), "{words}");
 }
 
+/// The listing reader takes `tests/<target>.rs` for a target's root only where the crate's
+/// manifest builds the target at that file. A file of the target's name that no `[[test]]`
+/// table names, in a crate with automatic discovery off, and a flat file beside a table that
+/// roots the target at another path are refused with the manifest's words, and the reader
+/// follows no other path. A target with no flat file keeps the fault of the file's read.
+#[test]
+fn a_libtest_target_the_manifest_does_not_build_under_tests_is_refused() {
+    let scratch = Scratch::new("witness-built");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            (
+                "crates/kit/Cargo.toml",
+                b"[package]\nname = \"kit\"\nautotests = false\n\n[[test]]\nname = \"cases\"\n\n\
+                  [[test]]\nname = \"nested\"\npath = \"tests/nested/main.rs\"\n",
+            ),
+            ("crates/kit/tests/cases.rs", b"#[test]\nfn runs() {}\n"),
+            ("crates/kit/tests/launcher.rs", b"#[test]\nfn runs() {}\n"),
+            ("crates/kit/tests/nested.rs", b"#[test]\nfn decoy() {}\n"),
+            (
+                "crates/kit/tests/nested/main.rs",
+                b"#[test]\nfn runs() {}\n",
+            ),
+        ],
+    );
+    let root = libtest_root(top, "kit", "cases").unwrap();
+    assert_eq!(root.text(), "#[test]\nfn runs() {}\n");
+    let fault = libtest_root(top, "kit", "launcher").err().unwrap();
+    let unbuilt = "the manifest of kit builds no test target launcher at tests/launcher.rs";
+    assert_eq!(told(&fault), ("ValueError", unbuilt));
+    let fault = libtest_root(top, "kit", "nested").err().unwrap();
+    let elsewhere = "the manifest of kit roots nested at tests/nested/main.rs, and a target's \
+                     listing is read from tests/nested.rs alone";
+    assert_eq!(told(&fault), ("ValueError", elsewhere));
+    let fault = libtest_root(top, "kit", "ghost").err().unwrap();
+    assert_eq!(fault.class(), "FileNotFoundError");
+}
+
 #[test]
 fn a_required_witness_that_names_no_source_test_is_a_problem() {
     let scratch = Scratch::new("witness-sources");

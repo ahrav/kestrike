@@ -201,6 +201,26 @@ pub enum Rooting {
 /// literal string, with any spaces around the key and the `=` and with a comment behind the
 /// value, `Some(None)` for a value of another form, and `None` for a line that does not assign
 /// the key.
+impl Rooting {
+    /// Why a reader that takes `tests/<target>.rs` for the root of `target` of the crate `krate`
+    /// reads no test there: the words for a target the manifest roots at another file, with
+    /// `read` for what the reader takes from the flat file, and for a target the manifest does
+    /// not build. `None` for every other rooting. The admission and the listing reader refuse
+    /// by these words, so neither takes a flat file for a target declared elsewhere.
+    pub fn refusal(&self, krate: &str, target: &str, read: &str) -> Option<String> {
+        match self {
+            Self::Elsewhere(path) => Some(format!(
+                "the manifest of {krate} roots {target} at {path}, and {read} is read from \
+                 tests/{target}.rs alone"
+            )),
+            Self::Unbuilt => Some(format!(
+                "the manifest of {krate} builds no test target {target} at tests/{target}.rs"
+            )),
+            Self::First | Self::Binary | Self::Tests => None,
+        }
+    }
+}
+
 fn assigned<'l>(line: &'l str, key: &str) -> Option<Option<&'l str>> {
     let value = line.trim_start().strip_prefix(key)?;
     let value = value.trim_start().strip_prefix('=')?.trim();
@@ -276,7 +296,9 @@ pub fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, Fault> 
 /// The library target, the crate's name with `_` for each `-`, and a target of [`tree_targets`]
 /// root in the crate's first root, `lib.rs` ahead of `main.rs`, with each sibling `include!`
 /// spliced, and resolve their modules under `crates/<crate>/src`. Any other target is
-/// `crates/<crate>/tests/<target>.rs` and resolves its modules under `crates/<crate>/tests`.
+/// `crates/<crate>/tests/<target>.rs` and resolves its modules under `crates/<crate>/tests`,
+/// where the crate's manifest builds the target at that file by [`rooting`]: a file of the
+/// target's name that the manifest does not build, or builds from another path, is no root.
 /// Each root is read as Rust source: one that holds a carriage return with no line feed behind
 /// it is refused, since Rust reads on through it inside a line comment.
 /// The root `tests/tools.rs` of a tools package holds the case declarations of [`spliced`] in
@@ -287,7 +309,10 @@ pub fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, Fault> 
 ///
 /// `libtest_root` propagates manifest and source read faults. It returns `IndexError` if a
 /// library or tree target lacks a crate root file, and `ValueError` if `krate` or `target` is
-/// empty, equals `.` or `..`, or contains `/` or NUL. For the root `tests/tools.rs` of a tools
+/// empty, equals `.` or `..`, or contains `/` or NUL, or with the words of
+/// [`Rooting::refusal`] if the file `tests/<target>.rs` stands and the manifest does not build
+/// the target there. A target with no such file keeps the fault of the file's read. For the
+/// root `tests/tools.rs` of a tools
 /// package it returns the faults of [`spliced`], each with the path it implicates: the listed
 /// directory for a listing that fails, the entry for one the build script refuses or whose
 /// status lookup fails, and the root itself where an outer attribute stands on its include.
@@ -309,8 +334,12 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
         let directory = package.join("tests");
         let source = directory.join(format!("{target}.rs"));
         let listed = format!("tests/{target}.rs");
-        let text = spliced(root_text(&source)?, &source)?;
-        (text, directory, source, listed)
+        let text = root_text(&source)?;
+        let built = rooting(top, krate, target)?;
+        if let Some(words) = built.refusal(krate, target, "a target's listing") {
+            return Err(Fault::new("ValueError", words));
+        }
+        (spliced(text, &source)?, directory, source, listed)
     };
     Ok(LibtestRoot {
         text,
