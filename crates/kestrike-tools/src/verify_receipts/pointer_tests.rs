@@ -1,10 +1,12 @@
-//! The pointer rule's readers of the forms by which an entry names its record and of a path
-//! below the checkout's top, and the option reader's abbreviations with the option `--ledger` in
-//! its table.
+//! The pointer rule's readers of the forms by which an entry names its record, of a path below
+//! the checkout's top and of a project file's frozen paths, its comparison of two lists of
+//! items, and the option reader's abbreviations with the option `--ledger` in its table.
 
 use std::ffi::{OsStr, OsString};
 
 use super::arguments::parse;
+use super::pointer_frozen::frozen_paths;
+use super::pointer_items::differing;
 use super::pointer_links::{check, judge, linked};
 use super::pointer_sides::plain;
 use crate::args::Parsed;
@@ -154,5 +156,85 @@ fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
             panic!("{line:?} is refused");
         };
         assert!(text.contains(part), "{text}");
+    }
+}
+
+/// Two lists of items differ at the first place that holds another item or that one of them
+/// lacks, or past the shorter list's end.
+#[test]
+fn two_lists_of_items_differ_at_the_first_place_that_holds_another_item() {
+    let item = |name: &str, bytes: &[u8]| (name.to_owned(), Some(bytes.to_vec()));
+    let (one, other) = (item("one", b"1"), item("other", b"2"));
+    let both = vec![one.clone(), other.clone()];
+    assert_eq!(differing(&both, &both), None);
+    assert_eq!(
+        differing(&both, &vec![one.clone(), item("other", b"3")]),
+        Some("other")
+    );
+    assert_eq!(
+        differing(
+            &vec![item("one", b"0"), other.clone()],
+            &vec![one.clone(), item("other", b"3")]
+        ),
+        Some("one")
+    );
+    assert_eq!(
+        differing(&both, &vec![one.clone(), ("other".to_owned(), None)]),
+        Some("other")
+    );
+    assert_eq!(differing(&vec![one.clone()], &both), Some("other"));
+    assert_eq!(differing(&both, &vec![one]), Some("other"));
+}
+
+/// The list is read where both of its readers give the same paths, each without the `/` behind
+/// a directory, and is refused in each form they read differently, where Git would read an item
+/// as a pattern, where it reads empty and past its bounds.
+#[test]
+fn the_frozen_paths_are_read_only_in_a_form_both_list_readers_give_alike() {
+    let project =
+        "scope:\n  - x\nfrozen_paths:\n  - a/b.rs\n  - c/d/\n\n  # kept\ntools:\n  - t 1\n";
+    assert_eq!(
+        frozen_paths(project),
+        Ok(vec!["a/b.rs".to_owned(), "c/d".to_owned()])
+    );
+    let long = format!("frozen_paths:\n  - {}\n", "a".repeat(1025));
+    let many = format!("frozen_paths:\n{}", "  - a\n".repeat(513));
+    for (text, part) in [
+        (
+            "frozen_paths: # the list\n  - a\n",
+            "holds text behind the key",
+        ),
+        ("frozen_paths: [a]\n", "holds text behind the key"),
+        ("frozen_paths:\n  - \"a\"\n", "takes a form"),
+        ("frozen_paths:\n  - 'a'\n", "takes a form"),
+        ("frozen_paths:\n  - a # the file\n", "takes a form"),
+        ("frozen_paths:\n  - ../a\n", "takes a form"),
+        ("frozen_paths:\n  - /a\n", "takes a form"),
+        ("frozen_paths:\n  - a/*.md\n", "takes a form"),
+        ("frozen_paths:\n  - :/a\n", "takes a form"),
+        ("frozen_paths:\n  - :(exclude)a\n", "takes a form"),
+        (long.as_str(), "takes a form"),
+        (many.as_str(), "holds more than 512 items"),
+        ("frozen_paths:\n", "reads empty"),
+        ("frozen_paths:\ntools:\n  - a\n", "reads empty"),
+        ("tools:\n  - a\n", "on 0 lines"),
+        ("frozen_paths:\n  - a\nfrozen_paths:\n  - b\n", "on 2 lines"),
+        (
+            "frozen_paths:\n  - a\n\"frozen_paths\":\n  - b\n",
+            "on 2 lines",
+        ),
+        ("frozen_paths :\n  - a\n", "spells it otherwise"),
+        (
+            "frozen_paths:\n  - a\n\t# c\n  - b\n",
+            "white space other than a space",
+        ),
+        (
+            "frozen_paths:\n  - a\n\tkey: v\n  - b\n",
+            "white space other than a space",
+        ),
+        ("frozen_paths:\n  - a\n    b\n", "a line that is no item"),
+    ] {
+        let refused = frozen_paths(text).unwrap_err();
+        assert!(refused.contains(part), "{text:?}: {refused}");
     }
 }

@@ -13,7 +13,7 @@ use std::path::Path;
 use super::json::{self, Value};
 use super::runner::{Seam, document, git, plant};
 use super::{ADMIT, CommandLine};
-use Edit::{Bytes, Link, Remove, Set, Write};
+use Edit::{Append, Aside, Bytes, Link, Remove, Set, Write};
 
 /// The checkout the fixture copies the Quint models, the binder's runner and the binder's record
 /// from.
@@ -23,8 +23,11 @@ const RECORD: &str = "binder-unlink-only-after-restores-model";
 const E: &str = "verification/e/ledger.json";
 const B: &str = "verification/b/ledger.json";
 const F: &str = "formal/ledger.json";
+const E_PROJECT: &str = "verification/e/project.yaml";
+const E_FROZEN: &str = "verification/e/statements/one.md";
 const FILED: &str = "formal/records/properties/e-unlink-only-after-restores.json";
 const LIST: &str = "verification/ledgers.txt";
+const MODEL: &str = "quint/binder.qnt";
 const RUNNER: &str = "crates/kestrike-tools/src/quint_check/binder.rs";
 const EXPECTED: &str = "verification/quint/expected.json";
 const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
@@ -104,8 +107,19 @@ fn fixture(top: &Path) {
         E,
         &format!(r#"{{"schema": 1, "rows": [{}]}}"#, rows.join(", ")),
     );
+    write(
+        top,
+        E_PROJECT,
+        "frozen_paths:\n  - verification/e/statements/\n",
+    );
+    write(top, E_FROZEN, "the statement\n");
     let other = row(B, "e-unit-one-holds", "workspace", "unit-one");
     write(top, B, &format!(r#"{{"schema": 1, "rows": [{other}]}}"#));
+    write(
+        top,
+        "verification/b/project.yaml",
+        "frozen_paths:\n  - quint/binder.qnt\n",
+    );
     write(top, F, FORMAL);
 }
 
@@ -158,7 +172,7 @@ fn set(value: &mut Value, path: &str, new: Value) {
 /// commit; `{apart}`, a commit on a branch off the root that `HEAD` does not reach; `{tag}`, the
 /// id of an annotated tag of the root commit; `{ahead}`, the commit `origin/main` names where
 /// the case holds edits for it, one past the merge base; and `{tip}`, the commit `HEAD` names
-/// where the case holds edits for it, one past the merge base on the head's line.
+/// where the case holds edits for it, behind the merge base and the merge of the side.
 #[derive(Clone, Copy)]
 enum Edit {
     /// Sets the member at a path of [`set`] in a JSON file to a JSON text.
@@ -166,9 +180,12 @@ enum Edit {
     Write(&'static str, &'static str),
     /// Writes bytes that are no text.
     Bytes(&'static str, &'static [u8]),
+    Append(&'static str, &'static str),
     Remove(&'static str),
     /// Puts a symbolic link to the second path at the first, in the place of a file there.
     Link(&'static str, &'static str),
+    /// Moves the file to the name `aside` beside it and puts a link to that name in its place.
+    Aside(&'static str),
 }
 
 fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
@@ -187,10 +204,16 @@ fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
             }
             Write(path, text) => write(top, path, &placed(text)),
             Bytes(path, bytes) => fs::write(top.join(path), bytes).expect("the bytes are written"),
+            Append(path, text) => write(top, path, &(read(path) + text)),
             Remove(path) => fs::remove_file(top.join(path)).expect("the removed file stood"),
             Link(path, target) => {
                 let _ = fs::remove_file(top.join(path));
                 std::os::unix::fs::symlink(target, top.join(path)).expect("the link is made");
+            }
+            Aside(path) => {
+                let aside = top.join(path).with_file_name("aside");
+                fs::rename(top.join(path), aside).expect("the file is moved aside");
+                std::os::unix::fs::symlink("aside", top.join(path)).expect("the link is made");
             }
         }
     }
@@ -202,12 +225,14 @@ struct Case {
     name: &'static str,
     /// What the admission would pass without the rule.
     falsifier: &'static str,
+    /// Committed on a branch cut at the root, which is merged behind the base.
+    side: &'static [&'static [Edit]],
     /// Committed behind the root: the merge base of `origin/main` and `HEAD`.
     base: &'static [&'static [Edit]],
     /// Committed behind the base as `origin/main`, on a line that `HEAD` does not reach. With no
     /// such edit `origin/main` names the base, as at a landing.
     ahead: &'static [&'static [Edit]],
-    /// Committed behind the base on the head's own line, as `HEAD`.
+    /// Committed behind the base and the merge of the side on the head's own line, as `HEAD`.
     tip: &'static [&'static [Edit]],
     /// Left in the working tree.
     head: &'static [&'static [Edit]],
@@ -259,6 +284,12 @@ fn ran(case: &Case) -> Ran {
     run(&["tag", "-a", "-m", "the tag", "tagged", &root]);
     let tag = run(&["rev-parse", "tagged"]);
     let mut commits = vec![("{root}", root), ("{apart}", apart), ("{tag}", tag)];
+    if !case.side.is_empty() {
+        run(&["checkout", "-q", "-b", "side"]);
+        apply(&top, case.side, &commits);
+        committed("the side");
+        run(&["checkout", "-q", "main"]);
+    }
     apply(&top, case.base, &commits);
     committed("the base");
     if !case.ahead.is_empty() {
@@ -268,6 +299,9 @@ fn ran(case: &Case) -> Ran {
     }
     run(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     run(&["checkout", "-q", "main"]);
+    if !case.side.is_empty() {
+        run(&["merge", "-q", "--no-ff", "-m", "the merge", "side"]);
+    }
     if !case.tip.is_empty() {
         apply(&top, case.tip, &commits);
         commits.push(("{tip}", committed("the tip")));
@@ -381,13 +415,70 @@ const CREDIT: &[Edit] = &[
     Set(F, NOTED, CHECK),
     Write(FILED, RECORD_FILE),
 ];
+const MODEL_EDIT: &[Edit] = &[Append(MODEL, "// a changed model\n")];
 const BASE: &[&str] = &["--base", "origin/main"];
+const QUINT_ROW: &str = "e-release-keeps-the-record";
+const CREDITED: &str = r#""credited""#;
+/// The reset of the credit that [`CREDIT`] writes.
+const RESET: &[Edit] = &[
+    Set(F, STATUS, r#""unchecked""#),
+    Set(F, BOUNDS, "null"),
+    Set(F, NOTED, "null"),
+    Remove(FILED),
+];
+const OUTCOME_EDIT: &[Edit] = &[Set(
+    EXPECTED,
+    "cases/binder-reach-guarded-unlink/outcome",
+    r#""ok""#,
+)];
+const RECORD_EDIT: &[Edit] = &[Set(
+    CATALOG,
+    "records/0/reference",
+    r#""another reference""#,
+)];
+const FROZEN_EDIT: &[Edit] = &[Append(E_FROZEN, "changed\n")];
+const ROW_CREDITED: &[Edit] = &[Set(E, "rows/1/status", CREDITED)];
+const ROW_OPEN: &[Edit] = &[Set(E, "rows/1/status", r#""open""#)];
+/// The expected outcome of a case that the binder's record names as a control's test.
+const CONTROL_EDIT: &[Edit] = &[Set(
+    EXPECTED,
+    "cases/binder-mutant-release-skips-network/outcome",
+    r#""ok""#,
+)];
+const FROZEN: &str = "verification/e/statements/one.md, under the base's frozen_paths, differs from the base, and these rows read credited: e-unit-one-holds";
+const UNLINKED: &str = r#""the owner's statement""#;
+const SECOND: &str = r#"{"id": "e-second", "target": "e-binder-restore-model", "name": "Second",
+ "status": "unchecked", "bounds": null, "check": null, "intent": {"kind": "design-doc",
+ "ref": "verification/obligations.json, record binder-unlink-only-after-restores-model"}}"#;
+/// The credit of both properties of a ledger that holds [`SECOND`], at the tip commit.
+const CREDIT_BOTH: &[Edit] = &[
+    Set(F, STATUS, HELD),
+    Set(F, BOUNDS, r#""two binders""#),
+    Set(F, NOTED, CHECK_TIP),
+    Write(FILED, RECORD_TIP),
+    Set(F, "properties/1/status", HELD),
+    Set(F, "properties/1/bounds", r#""two binders""#),
+    Set(F, "properties/1/check", CHECK_TIP),
+    Write("formal/records/properties/e-second.json", RECORD_TIP),
+];
+const OTHER_TARGET: &str = r#"{"id": "e-other", "artifact": "quint", "bounds": "two binders",
+ "paths": ["quint/binder.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]}"#;
+/// The refusals of a changed model under the held status that [`CREDIT`] writes: the head's
+/// rule at the check's commit, and the comparison with the merge base.
+const MODEL_REFUSED: &[(&str, &str, &str)] = &[
+    ("ledger-held", P, "the file quint/binder.qnt at the commit"),
+    (
+        "ledger-change",
+        P,
+        "the file quint/binder.qnt differs from the base's",
+    ),
+];
 
 /// The good fixture with no argument and no refusal, and the same with one ledger named, alone
 /// or behind the base: each row of the table starts from one of them.
 #[rustfmt::skip]
 const GOOD: Case = Case {
-    name: "", falsifier: "", base: &[], ahead: &[], tip: &[], head: &[], args: &[], refused: &[], read: &[], notice: "",
+    name: "", falsifier: "", side: &[], base: &[], ahead: &[], tip: &[], head: &[], args: &[], refused: &[], read: &[], notice: "",
 };
 const ON_E: Case = Case {
     args: &["--ledger", E],
@@ -416,6 +507,7 @@ const J_LEDGER: &str = r#""scripts/tool.sh verify-receipts row --ledger verifica
 const J_FORM: &str = r#""scripts/tool.sh verify-receipts row --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_UNREAD: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job ledger --record ledger-one""#;
 const J_OWN: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one""#;
+const J_RENAMED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-renamed --job workspace --record unit-one""#;
 
 /// The table: each falsifier of the rule's four properties, refused by name.
 #[rustfmt::skip]
@@ -609,6 +701,26 @@ const CASES: &[Case] = &[
         falsifier: "PT2: a held status passes on the check of another lane",
         head: &[CREDIT, &[Set(F, NOTED, CHECK_JOB), Set(FILED, "check", CHECK_JOB)]],
         refused: &[("ledger-held", P, "its check is not")], ..ON_F },
+    Case { name: "the commit a check names holds no such property",
+        falsifier: "PT2: a check passes on a commit older than its entry, with no item compared",
+        head: &[CREDIT, &[Set(F, "properties/0/id", r#""e-renamed""#), Write("formal/records/properties/e-renamed.json", RECORD_FILE)]],
+        refused: &[("ledger-held", "e-renamed", "holds no such property in this ledger")], ..ON_F },
+    Case { name: "a file differs at the commit a check names",
+        falsifier: "PT2: a check passes at whose commit a file of the target differs",
+        head: &[CREDIT, MODEL_EDIT],
+        refused: &[("ledger-held", P, "the file quint/binder.qnt at the commit")], ..ON_F },
+    Case { name: "the obligation record differs at the commit a check names",
+        falsifier: "PT2: a check passes at whose commit the record differs",
+        head: &[CREDIT, &[Set(CATALOG, "records/4/reference", r#""another reference""#)]],
+        refused: &[("ledger-held", P, "the obligation record at the commit")], ..ON_F },
+    Case { name: "an expected outcome differs at the commit a check names",
+        falsifier: "PT2: a check passes at whose commit a named case's expected entry differs",
+        head: &[CREDIT, &[Set(EXPECTED, "cases/binder-reach-guarded-unlink/outcome", r#""ok""#)]],
+        refused: &[("ledger-held", P, "the expected outcome of the case binder-reach-guarded-unlink at the commit")], ..ON_F },
+    Case { name: "the target's bounds differ at the commit a check names",
+        falsifier: "PT2: a check passes at whose commit the target differs",
+        head: &[CREDIT, &[Set(F, "targets/0/bounds", r#""three binders""#)]],
+        refused: &[("ledger-held", P, "its target's bounds at the commit")], ..ON_F },
     Case { name: "no ledger named and no list: a broken ledger of the tree is not read",
         falsifier: "PT3: the report changes where no ledger is named",
         head: &[&[Set(E, JUDGE, J_FORM)]], ..GOOD },
@@ -627,7 +739,8 @@ const CASES: &[Case] = &[
     Case { name: "a file of the tree that holds rows and is no ledger is refused entry by entry",
         falsifier: "a path named by mistake passes as a ledger",
         args: &["--ledger", "scripts/test-registry.json"], read: &["scripts/test-registry.json"],
-        refused: &[("ledger-no-link", "guest::binds", "scripts/test-registry.json: row guest::binds: its judge is not")], ..GOOD },
+        refused: &[("ledger-no-link", "guest::binds", "scripts/test-registry.json: row guest::binds: its judge is not"),
+            ("ledger-project", "scripts/test-registry.json", "scripts/project.yaml: the tree holds no such file")], ..GOOD },
     Case { name: "a JSON file of neither kind is no ledger",
         falsifier: "PT3: a path that is no ledger passes",
         args: &["--ledger", "scripts/test-inventory.json"],
@@ -792,6 +905,183 @@ const CASES: &[Case] = &[
     Case { name: "the base ref lists a ledger behind the merge base",
         falsifier: "the list is held to the tip of the base ref, which the head does not reach",
         ahead: &[&[Write(LIST, "verification/b/ledger.json\n")]], args: BASE, ..GOOD },
+    Case { name: "a changed model under a standing held status",
+        falsifier: "PT4: a changed compared item passes while the status stands",
+        base: &[CREDIT], head: &[MODEL_EDIT], refused: MODEL_REFUSED, ..BASE_F },
+    Case { name: "a changed model against a reset",
+        falsifier: "PT4: the reset that passes is refused",
+        base: &[CREDIT], head: &[MODEL_EDIT, RESET], ..BASE_F },
+    Case { name: "a changed model against a fresh credit at a commit that holds the change",
+        falsifier: "PT4: the fresh credit that passes is refused",
+        base: &[CREDIT], tip: &[MODEL_EDIT, RESET],
+        head: &[CREDIT, &[Set(F, NOTED, CHECK_TIP), Set(FILED, "check", CHECK_TIP)]], ..BASE_F },
+    Case { name: "a changed model on a merged tree: the credit and the change come from two parents",
+        falsifier: "PT4: a changed compared item passes on a merged tree",
+        side: &[MODEL_EDIT], base: &[CREDIT], refused: MODEL_REFUSED, ..BASE_F },
+    Case { name: "a changed expected outcome under a standing held status",
+        falsifier: "PT4: a changed expected entry of a named case passes while the status stands",
+        base: &[CREDIT], head: &[OUTCOME_EDIT],
+        refused: &[("ledger-held", P, "the expected outcome of the case binder-reach-guarded-unlink at the commit"),
+            ("ledger-change", P, "the expected outcome of the case binder-reach-guarded-unlink differs")], ..BASE_F },
+    Case { name: "a property the base lacks enters held",
+        falsifier: "PT4: an entry the base lacks enters under a held status",
+        base: &[&[Set(F, "properties", "[]")]], head: &[&[Write(F, FORMAL)], CREDIT],
+        refused: &[("ledger-change", P, "enters as held-bounded, not unchecked")], ..BASE_F },
+    Case { name: "a changed record under a credited row",
+        falsifier: "PT4: a credited row passes whose obligation record changed",
+        base: &[ROW_CREDITED], head: &[RECORD_EDIT],
+        refused: &[("ledger-change", ROW, "the obligation record differs from the base's")], ..BASE_E },
+    Case { name: "a changed record under a row that reads open again",
+        falsifier: "PT4: the reset that passes is refused",
+        base: &[ROW_CREDITED], head: &[RECORD_EDIT, ROW_OPEN], ..BASE_E },
+    Case { name: "a changed expected outcome under a credited row of a Quint record",
+        falsifier: "PT4: a credited row passes whose named expected entry changed",
+        base: &[&[Set(E, "rows/0/status", CREDITED)]], head: &[OUTCOME_EDIT],
+        refused: &[("ledger-change", QUINT_ROW, "the expected outcome of the case binder-reach-guarded-unlink differs")], ..BASE_E },
+    Case { name: "a credited row leaves under another id",
+        falsifier: "PT4: a credited row sheds its standing by a new id",
+        base: &[ROW_CREDITED], head: &[&[Set(E, "rows/1/id", r#""e-renamed""#), Set(E, JUDGE, J_RENAMED)]],
+        refused: &[("ledger-change", ROW, "the head holds no such row"),
+            ("ledger-change", "e-renamed", "enters as credited, not open")], ..BASE_E },
+    Case { name: "a file under the base's frozen paths differs beside a credited row",
+        falsifier: "PT4: a row reads credited where a frozen file differs",
+        base: &[ROW_CREDITED], head: &[FROZEN_EDIT],
+        refused: &[("ledger-change", E, "verification/e/statements/one.md, under the base's frozen_paths, differs from the base, and these rows read credited: e-unit-one-holds")], ..BASE_E },
+    Case { name: "a frozen file differs and every row reads open",
+        falsifier: "PT4: a freeze that resets its rows is refused",
+        base: &[ROW_CREDITED], head: &[FROZEN_EDIT, ROW_OPEN], ..BASE_E },
+    Case { name: "a row the base lacks enters credited",
+        falsifier: "PT4: an entry the base lacks enters credited",
+        base: &[&[Set(E, "rows", "[]")]],
+        head: &[&[Set(E, "rows/0", r#"{"id": "e-unit-one-holds", "status": "credited"}"#), Set(E, "rows/0/judge", J_OWN)]],
+        refused: &[("ledger-change", ROW, "enters as credited, not open")], ..BASE_E },
+    Case { name: "a status rises beside another edit of the ledger",
+        falsifier: "PT4: a status rises beside another edit",
+        head: &[ROW_CREDITED, &[Set(E, "rows/0/oracle", r#""a new oracle""#)]],
+        refused: &[("ledger-change", E, "the status of the row e-unit-one-holds rises beside another edit")], ..BASE_E },
+    Case { name: "a status rises alone",
+        falsifier: "PT4: a credit change that changes statuses alone is refused",
+        head: &[ROW_CREDITED], ..BASE_E },
+    Case { name: "a project file whose opening line holds a comment behind the key",
+        falsifier: "the frozen paths read empty, and a credited row passes beside a frozen change",
+        head: &[&[Write(E_PROJECT, "frozen_paths: # the frozen files\n  - verification/e/statements/\n")]],
+        refused: &[("ledger-project", E, "holds text behind the key")], ..ON_E },
+    Case { name: "a project file with an item in quotes",
+        falsifier: "a frozen path is read with its quotes and compared with no file",
+        head: &[&[Write(E_PROJECT, "frozen_paths:\n  - \"verification/e/statements/\"\n")]],
+        refused: &[("ledger-project", E, "takes a form the list's two readers read differently")], ..ON_E },
+    Case { name: "a base whose project file gives no frozen paths, beside a credited row",
+        falsifier: "PT4: a row reads credited over frozen paths the rule could not read",
+        base: &[ROW_CREDITED, &[Write(E_PROJECT, "frozen_paths:\n")]],
+        refused: &[("ledger-project", E, "reads empty"),
+            ("ledger-change", E, "gives no frozen_paths to compare")], ..BASE_E },
+    Case { name: "a base with no project file, beside a credited row",
+        falsifier: "PT4: a row reads credited where the base froze nothing the rule can read",
+        base: &[ROW_CREDITED, &[Remove(E_PROJECT)]],
+        refused: &[("ledger-project", E, "verification/e/project.yaml: the tree holds no such file"),
+            ("ledger-change", E, "gives no frozen_paths to compare: the base holds no such file")], ..BASE_E },
+    Case { name: "a ledger of rows comes to hold targets and properties",
+        falsifier: "PT4: a credited row leaves with its ledger's kind",
+        base: &[ROW_CREDITED], head: &[&[Write(E, r#"{"schema": 1, "targets": [], "properties": []}"#)]],
+        refused: &[("ledger-change", E, "the head holds none of its entries that stand under a credit: e-unit-one-holds")], ..BASE_E },
+    Case { name: "a reset that drops the link and keeps the record file",
+        falsifier: "PT4: a held property sheds its standing by giving up its link",
+        base: &[CREDIT], head: &[MODEL_EDIT, &[Set(F, REF, UNLINKED), Set(F, STATUS, r#""unchecked""#), Set(F, NOTED, "null")]],
+        refused: &[("ledger-change", P, "its intent.ref differs from the base's")], notice: "ledger-left", ..BASE_F },
+    Case { name: "a property's status rises alone",
+        falsifier: "PT4: the credit of a property is refused as an edit beside its own status",
+        head: &[CREDIT], ..BASE_F },
+    Case { name: "a property's status rises beside an edit outside its entries",
+        falsifier: "PT4: a status rises beside another edit",
+        head: &[CREDIT, &[Set(F, "hypotheses", r#"["h"]"#)]],
+        refused: &[("ledger-change", F, "the status of the property e-unlink-only-after-restores rises beside another edit")], ..BASE_F },
+    Case { name: "a standing row beside an edit of another row, with no status raised",
+        falsifier: "PT4: an edit beside a standing credit is refused as a rise",
+        base: &[ROW_CREDITED], head: &[&[Set(E, "rows/0/oracle", r#""a new oracle""#)]], ..BASE_E },
+    Case { name: "a frozen file differs in the head's commit, with a clean tree",
+        falsifier: "PT4: the frozen paths are compared with the head commit, not the base",
+        base: &[ROW_CREDITED], tip: &[FROZEN_EDIT], refused: &[("ledger-change", E, FROZEN)], ..BASE_E },
+    Case { name: "a frozen file differs and the head's project file lists another path",
+        falsifier: "PT4: the frozen paths are read from the head's project file",
+        base: &[ROW_CREDITED], head: &[FROZEN_EDIT, &[Write(E_PROJECT, "frozen_paths:\n  - verification/e/other/\n")]],
+        refused: &[("ledger-change", E, FROZEN)], ..BASE_E },
+    Case { name: "a frozen file differs beside a row the head credits",
+        falsifier: "PT4: the frozen paths hold the rows credited at the base alone",
+        head: &[FROZEN_EDIT, ROW_CREDITED], refused: &[("ledger-change", E, FROZEN)], ..BASE_E },
+    Case { name: "a frozen file is removed beside a credited row",
+        falsifier: "PT4: a row reads credited where a frozen file is gone",
+        base: &[ROW_CREDITED], head: &[&[Remove(E_FROZEN)]], refused: &[("ledger-change", E, FROZEN)], ..BASE_E },
+    Case { name: "a file enters a frozen directory in the head's commit",
+        falsifier: "PT4: a row reads credited where a frozen directory gains a file",
+        base: &[ROW_CREDITED], tip: &[&[Write("verification/e/statements/two.md", "new\n")]],
+        refused: &[("ledger-change", E, "verification/e/statements/two.md, under the base's frozen_paths")], ..BASE_E },
+    Case { name: "a file Git does not track yet stands in a frozen directory",
+        falsifier: "the comparison's stated limit: a file outside the index is none of the frozen files",
+        base: &[ROW_CREDITED], head: &[&[Write("verification/e/statements/two.md", "new\n")]], ..BASE_E },
+    Case { name: "the base ref's tip holds the head's change of a record under a credited row",
+        falsifier: "PT4: an item is compared with the tip of the base ref, which the head does not reach",
+        base: &[ROW_CREDITED], ahead: &[RECORD_EDIT], head: &[RECORD_EDIT],
+        refused: &[("ledger-change", ROW, "the obligation record differs from the base's")], ..BASE_E },
+    Case { name: "the base ref's tip holds the head's change of a frozen file",
+        falsifier: "PT4: the frozen paths are compared with the tip of the base ref",
+        base: &[ROW_CREDITED], ahead: &[FROZEN_EDIT], head: &[FROZEN_EDIT],
+        refused: &[("ledger-change", E, FROZEN)], ..BASE_E },
+    Case { name: "a merged tree: the credit comes from one parent and the change from the base's",
+        falsifier: "PT4: a credit passes on a merged tree whose other parent changed its item",
+        side: &[CREDIT], base: &[MODEL_EDIT],
+        refused: &[("ledger-held", P, "the file quint/binder.qnt at the commit")], ..BASE_F },
+    Case { name: "a ledger the base lacks enters with a credited row",
+        falsifier: "PT4: an entry enters credited in a ledger the base lacks",
+        base: &[&[Remove(E)]],
+        head: &[&[Write(E, r#"{"rows": [{"id": "e-unit-one-holds", "status": "credited"}]}"#), Set(E, "rows/0/judge", J_OWN)]],
+        refused: &[("ledger-change", ROW, "enters as credited, not open")], ..BASE_E },
+    Case { name: "a row the base lacks enters open",
+        falsifier: "PT4: every entry the base lacks is refused",
+        base: &[&[Set(E, "rows", "[]")]],
+        head: &[&[Set(E, "rows/0", r#"{"id": "e-unit-one-holds", "status": "open"}"#), Set(E, "rows/0/judge", J_OWN)]], ..BASE_E },
+    Case { name: "a property the base lacks enters unchecked",
+        falsifier: "PT4: every entry the base lacks is refused",
+        base: &[&[Set(F, "properties", "[]")]], head: &[&[Write(F, FORMAL)]], ..BASE_F },
+    Case { name: "a property with no link enters under a status of the formal validator's",
+        falsifier: "PT4: a property the rule leaves to the formal validator is held to the low status",
+        base: &[&[Set(F, "properties", "[]")]],
+        head: &[&[Write(F, FORMAL), Set(F, REF, UNLINKED), Set(F, STATUS, r#""proved-model""#)]],
+        notice: "ledger-left", ..BASE_F },
+    Case { name: "a fresh credit at a commit that does not hold the change",
+        falsifier: "PT4: a credit written again at the old commit passes as a fresh credit",
+        base: &[CREDIT], tip: &[MODEL_EDIT, RESET], head: &[CREDIT], refused: MODEL_REFUSED, ..BASE_F },
+    Case { name: "a control's expected outcome differs at the commit a check names",
+        falsifier: "PT2: a check passes at whose commit a control's expected entry differs",
+        head: &[CREDIT, CONTROL_EDIT],
+        refused: &[("ledger-held", P, "the expected outcome of the case binder-mutant-release-skips-network at the commit")], ..ON_F },
+    Case { name: "the property's name differs at the commit a check names",
+        falsifier: "PT2: a check passes at whose commit the property's own member differs",
+        head: &[CREDIT, &[Set(F, "properties/0/name", r#""Another""#)]],
+        refused: &[("ledger-held", P, "its name at the commit")], ..ON_F },
+    Case { name: "a changed expected outcome of a control under a credited row of a Quint record",
+        falsifier: "PT4: a credited row passes whose record's control weakens",
+        base: &[&[Set(E, "rows/0/status", CREDITED)]], head: &[CONTROL_EDIT],
+        refused: &[("ledger-change", QUINT_ROW, "the expected outcome of the case binder-mutant-release-skips-network differs")], ..BASE_E },
+    Case { name: "another record changes under a credited row",
+        falsifier: "the rule's stated limit: a row is held to its own record's items",
+        base: &[&[Set(E, "rows/0/status", CREDITED)]], head: &[RECORD_EDIT], ..BASE_E },
+    Case { name: "the target's artifact changes under a standing held status",
+        falsifier: "PT4: a held property passes whose target stands elsewhere",
+        base: &[CREDIT], head: &[&[Set(F, "targets/0/artifact", r#""crates""#)]],
+        refused: &[("ledger-link", P, "its target's artifact is not quint"),
+            ("ledger-change", P, "its target's artifact differs from the base's")], ..BASE_F },
+    Case { name: "the property's target changes to another of the same content under a standing held status",
+        falsifier: "PT4: a held property passes on another target",
+        base: &[CREDIT], head: &[&[Set(F, "targets/1", OTHER_TARGET), Set(F, "properties/0/target", r#""e-other""#)]],
+        refused: &[("ledger-held", P, "its target at the commit"),
+            ("ledger-change", P, "its target differs from the base's")], ..BASE_F },
+    Case { name: "two held properties of one commit",
+        falsifier: "a commit's side, kept for the next property, judges it by another's items",
+        tip: &[&[Set(F, "properties/1", SECOND)]], head: &[CREDIT_BOTH], ..ON_F },
+    Case { name: "two held properties of one commit, the second with a changed name",
+        falsifier: "a commit's side, kept for the next property, passes it unread",
+        tip: &[&[Set(F, "properties/1", SECOND)]], head: &[CREDIT_BOTH, &[Set(F, "properties/1/name", r#""Another""#)]],
+        refused: &[("ledger-held", "e-second", "its name at the commit")], ..ON_F },
 ];
 
 #[test]
@@ -872,7 +1162,14 @@ fn a_run_that_departs_from_its_case_is_a_difference() {
 fn a_tree_whose_ledgers_are_not_named_reports_as_the_tree_without_them() {
     const BROKEN: &[&[Edit]] = &[&[Set(E, JUDGE, J_FORM)]];
     const EMPTY: &[&[Edit]] = &[&[Set(E, JUDGE, J_FORM), Write(LIST, "")]];
-    const REMOVED: &[&[Edit]] = &[&[Remove(E), Remove(B), Remove(F)]];
+    const REMOVED: &[&[Edit]] = &[&[
+        Remove(E),
+        Remove(E_PROJECT),
+        Remove(E_FROZEN),
+        Remove(B),
+        Remove("verification/b/project.yaml"),
+        Remove(F),
+    ]];
     for args in [&[][..], BASE] {
         let run = |head| ran(&Case { head, args, ..GOOD });
         let broken = run(BROKEN);
@@ -882,4 +1179,27 @@ fn a_tree_whose_ledgers_are_not_named_reports_as_the_tree_without_them() {
         assert!(!broken.1.contains("ledgers"), "{broken:?}");
         assert_eq!(broken.2.is_empty(), !args.is_empty(), "{broken:?}");
     }
+}
+
+/// The rule reads the expected outcomes through no link. Behind a link the admission itself
+/// still reads the file, and an outcome that both sides lack would compare equal, so a credit
+/// that names a case is a crash there; with no credit the rule reads no outcome and passes.
+#[test]
+fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
+    const LINKED: &[&[Edit]] = &[&[Aside(EXPECTED)]];
+    let plain = ran(&Case {
+        head: LINKED,
+        ..ON_F
+    });
+    assert_eq!(difference(&ON_F, &plain), None);
+    let credited = ran(&Case {
+        head: &[CREDIT, &[Aside(EXPECTED)]],
+        ..ON_F
+    });
+    assert_eq!(credited.0, 2, "{credited:?}");
+    let reason = "unreadable verification/quint/expected.json in the working tree";
+    assert!(
+        credited.1.contains(reason) || credited.2.contains(reason),
+        "{credited:?}"
+    );
 }

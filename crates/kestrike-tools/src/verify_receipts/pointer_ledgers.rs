@@ -49,7 +49,7 @@ impl Kind {
     }
 
     /// The word a refusal names such an entry by.
-    fn word(self) -> &'static str {
+    pub(super) fn word(self) -> &'static str {
         match self {
             Self::Verification => "row",
             Self::Formal => "property",

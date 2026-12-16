@@ -28,6 +28,18 @@ pub(super) fn plain(path: &str) -> bool {
 /// The words of Git that list one path of a commit's tree with its size, the path read as it is
 /// written and as no pattern.
 const LISTING: [&str; 5] = ["--literal-pathspecs", "ls-tree", "-z", "-l", "--full-tree"];
+/// The words of Git that name the tracked files a commit and the working tree hold otherwise,
+/// each path read as it is written, in the checkout's own work tree whatever the environment or
+/// the configuration names as one.
+const COMPARING: [&str; 7] = [
+    "--no-optional-locks",
+    "--literal-pathspecs",
+    "--work-tree=.",
+    "diff",
+    "--name-only",
+    "--no-renames",
+    "-z",
+];
 
 #[derive(Clone, Copy)]
 pub(super) struct Side<'a> {
@@ -88,6 +100,29 @@ impl Side<'_> {
     /// side lacks and for one that is no UTF-8 or no strict JSON.
     pub(super) fn json(&self, path: &str) -> Result<Option<Value>, Fault> {
         Ok(self.file(path)?.and_then(|bytes| held_json(&bytes).ok()))
+    }
+
+    /// `changed` returns the first file at or under one of `paths` that Git's comparison of this
+    /// side's commit with the working tree names: a tracked file whose content or mode differs,
+    /// or that one of the two lacks. The working tree's own side names none. Git compares what
+    /// its index tracks: a file it does not track yet is none of them, nor is one the index marks
+    /// as unchanged or skipped, which a fresh checkout holds none of. The comparison takes no
+    /// lock and writes no index.
+    ///
+    /// # Errors
+    ///
+    /// `changed` returns a crash where Git cannot make the comparison.
+    pub(super) fn changed(&self, paths: &[String]) -> Result<Option<String>, Fault> {
+        let Some(commit) = self.commit else {
+            return Ok(None);
+        };
+        let mut words = COMPARING.to_vec();
+        words.extend([commit, "--"]);
+        words.extend(paths.iter().map(String::as_str));
+        let unread = || Crash::new(Text::from(format!("git diff cannot compare with {commit}")));
+        let printed = self.git(&words)?.ok_or_else(unread)?;
+        let first = printed.split(|&byte| byte == 0).next().unwrap_or_default();
+        Ok((!first.is_empty()).then(|| String::from_utf8_lossy(first).into_owned()))
     }
 }
 

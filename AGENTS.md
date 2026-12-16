@@ -68,8 +68,10 @@ block device.
   changed `invariant` that no new `contract-change` row names, as
   [the intake rules](docs/agents/ci.md#intake) state.
 - Before pushing a change to a verification ledger or the formal ledger, to
-  the list of ledgers `verification/ledgers.txt`, or to an obligation record,
-  a model or a runner file that a ledger's entry names, run
+  the `project.yaml` beside a verification ledger or a file under its
+  `frozen_paths`, to the list of ledgers `verification/ledgers.txt`, or to
+  an obligation record, an expected outcome, a model or a runner file that a
+  ledger's entry names, run
   `bash scripts/tool.sh verify-receipts admit --base origin/main`. With no
   `--ledger` it reads each ledger the list names, one path a line, and none
   while the list is empty; `--ledger <path>`, once for each, names the
@@ -78,12 +80,21 @@ block device.
   ledger hold. The pointer rule refuses, by name, an entry whose link to a
   record of `verification/obligations.json` does not resolve, a held status
   of a lane-backed formal property without its bounds, its record file and
-  its check at a commit the head reaches, a ledger the base holds and the
-  head lacks, and a line the base's list holds and the head's lacks. The
-  hosted admission step runs `admit` with a base and no `--ledger` on every
-  pull request of this repository and every push to `main`, so it reads the
-  listed ledgers. The pre-push hook starts the admission for no change to a
-  ledger or to the list alone, so run it yourself.
+  its check at a commit the head reaches, a held property one of whose
+  compared items differs from that commit's, a ledger the base holds and the
+  head lacks, and a line the base's list holds and the head's lacks. Against
+  the merge base it also refuses a change under a standing credit that
+  neither resets the status nor brings a new credit: a changed item under a
+  `credited` row or a held property, a row that reads `credited` where a
+  tracked file under the base's `frozen_paths` differs, an entry that enters
+  above `open` or `unchecked`, and a status that rises beside another edit
+  of its ledger; a verification ledger is read with the `project.yaml`
+  beside it, whose `frozen_paths` both of the list's readers must give
+  alike. The hosted admission step runs `admit` with a base and no
+  `--ledger` on every pull request of this repository and every push to
+  `main`, so it reads the listed ledgers. The pre-push hook starts the
+  admission for no change to a ledger or to the list alone, so run it
+  yourself.
 - Before pushing changes to `verification/verus/inventory.json` or any source
   file it names, run `bash scripts/tool.sh judge-verus reconcile`. Resolve stale
   source digests or trust declarations before pushing; do not weaken the

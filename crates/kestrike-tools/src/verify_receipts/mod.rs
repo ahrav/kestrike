@@ -55,11 +55,17 @@ mod peak;
 #[cfg(target_os = "linux")]
 mod pointer;
 #[cfg(target_os = "linux")]
+mod pointer_frozen;
+#[cfg(target_os = "linux")]
+mod pointer_items;
+#[cfg(target_os = "linux")]
 mod pointer_ledgers;
 #[cfg(target_os = "linux")]
 mod pointer_links;
 #[cfg(target_os = "linux")]
 mod pointer_sides;
+#[cfg(target_os = "linux")]
+mod pointer_standing;
 mod policy;
 #[cfg(target_os = "linux")]
 mod quint_cases;
