@@ -57,7 +57,10 @@ pub struct EnvConfig<'a> {
 /// A refused or failed initialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EnvError {
-    /// The process already initialized an environment, live, failed or finished.
+    /// The process already initialized an environment, live, failed or
+    /// finished, or a start that has yet to initialize holds the latch by
+    /// its reservation. Such a start may give the latch back, so the
+    /// refusal is final only once an initialization spent the latch.
     AlreadyInitialized,
     /// The hugepage directory is invalid UTF-8 or contains a NUL byte, or
     /// `core` is at least `RTE_MAX_LCORE`.
@@ -515,18 +518,21 @@ impl Environment {
         Self::initialize_with(config, &mut Native, None)
     }
 
-    /// [`initialize`](Self::initialize) under `reservation`, which the
-    /// caller took from [`reserve`](Self::reserve) ahead of what it
-    /// acquired before this call.
+    /// [`initialize`](Self::initialize) under the reservation in
+    /// `reservation`, which the caller took from
+    /// [`reserve`](Self::reserve) ahead of what it acquired before this
+    /// call. The call takes the reservation out of its slot and spends it
+    /// once the configuration checks pass.
     ///
     /// # Errors
     ///
     /// As for [`initialize`](Self::initialize), without
-    /// `AlreadyInitialized`: the reservation admits this call. `Config`
-    /// drops the reservation unspent, which clears the latch.
+    /// `AlreadyInitialized` where the slot holds a reservation: the
+    /// reservation admits this call. `Config` leaves the reservation in its
+    /// slot, so the latch stays set until the caller drops it.
     pub(crate) fn initialize_reserved(
         config: &EnvConfig<'_>,
-        reservation: Reservation<'static>,
+        reservation: &mut Option<Reservation<'static>>,
     ) -> Result<Self, EnvError> {
         Self::initialize_with(config, &mut Native, Some(reservation))
     }
@@ -534,16 +540,18 @@ impl Environment {
     /// [`initialize`](Self::initialize) with the native steps supplied,
     /// including the latch they lend. It validates `config` first, so a
     /// refused configuration leaves `steps.latch()` clear and calls no step.
-    /// It then spends `reserved`, the caller's reservation of that latch,
-    /// or reserves the latch itself where the caller holds none, and a
-    /// latch already set refuses with `AlreadyInitialized` before any step.
+    /// It then takes the reservation out of `reserved`, the caller's slot
+    /// for its reservation of that latch, and spends it, or reserves the
+    /// latch itself where the caller holds none, and a latch already set
+    /// refuses with `AlreadyInitialized` before any step. A refused
+    /// configuration leaves the caller's reservation in its slot.
     /// The steps run in order: pre-init, environment init, timer init, core
     /// identity. A timer failure finalizes the environment, and a wrong
     /// core finalizes the timers and then the environment.
     fn initialize_with(
         config: &EnvConfig<'_>,
         steps: &mut impl EnvSteps,
-        reserved: Option<Reservation<'_>>,
+        reserved: Option<&mut Option<Reservation<'_>>>,
     ) -> Result<Self, EnvError> {
         let dir = config
             .hugepage_dir
@@ -555,9 +563,10 @@ impl Environment {
         }
         let core_mask = CString::new(format!("[{}]", config.core)).map_err(|_| EnvError::Config)?;
         let main_core = i32::try_from(config.core).map_err(|_| EnvError::Config)?;
-        let reservation = match reserved {
+        let reservation = match reserved.and_then(Option::take) {
             Some(reservation) => {
-                debug_assert!(
+                // The unsafe init below rests on the reservation being of the latch these steps initialize under.
+                assert!(
                     std::ptr::eq(reservation.latch, steps.latch()),
                     "the reservation is of the steps' latch"
                 );
