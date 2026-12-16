@@ -132,6 +132,8 @@ fn hold_name(record: &LocalRecord) -> String {
 ///
 /// # Errors
 ///
+/// The state directory check can report `OverflowUser` or `StateDirectory`.
+///
 /// `authority_directory` returns `StateDirectory` when the directory fails the type, owner or mode check, when
 /// `private_canonical` refuses its path, when [`volatile`] reads the canonical path as volatile, and when a
 /// lookup fails: of the directory, of `/proc/self`, or of the canonical path or a directory above it. After a
@@ -144,14 +146,23 @@ pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionErro
 
 /// [`authority_directory`]'s rule with the directory's type, owner and mode taken from `meta`; the ancestors and
 /// the canonical form are those of `state_dir`.
-fn admitted_directory(state_dir: &Path, meta: &fs::Metadata) -> Result<u32, AdmissionError> {
+pub(super) fn admitted_directory(
+    state_dir: &Path,
+    meta: &fs::Metadata,
+) -> Result<u32, AdmissionError> {
     let owner = fs::metadata("/proc/self")
         .map_err(|_| AdmissionError::StateDirectory)?
         .uid();
-    if meta.uid() != owner || !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
+    let trusted = super::binder::Trusted::read(owner).map_err(|_| AdmissionError::OverflowUser)?;
+    if meta.uid() != owner
+        || !trusted.admits(meta.uid())
+        || !meta.is_dir()
+        || meta.mode() & 0o777 != 0o700
+    {
         return Err(AdmissionError::StateDirectory);
     }
-    let path = super::binder::private_canonical(state_dir, owner)
+    let path = trusted
+        .canonical(state_dir)
         .map_err(|_| AdmissionError::StateDirectory)?;
     durable(volatile(&path))?;
     Ok(owner)
@@ -542,6 +553,8 @@ impl OwnerLock {
     ///
     /// # Errors
     ///
+    /// The state directory check can report `OverflowUser` or `StateDirectory`.
+    ///
     /// `StateDirectory`, `HostKey` and `Assignment` for the state directory, host key and assignment, and `Instance` for an instance `metadata` does not confirm; the admission checks' errors; `Binding` for a mappings file that names another instance or boot; `Record` when no `authority` file exists; `RecordCodec(Length)` for an `authority` file that cannot be inspected or read or is not a private regular file of at most one sector, and `RecordCodec` for a sector that fails decoding; `Binding` for a record bound to another instance, volume or attachment; `Key` for a record that holds another key incarnation than the assignment; `Retained` for a refused attachment.
     pub(crate) fn prepare_authority(
         &self,
@@ -566,6 +579,8 @@ impl OwnerLock {
     /// The admission checks run first. At `attempt = 0` the step then durably writes the local record, and only after that write calls `cas`, the caller's `E: 0 -> 1` compare-and-swap. Once a valid record of the same binding and incarnation has landed, the step writes that record again with its full stored key and host ID, so a rerun at `E = 0`, one handed a stale `E = 0` included, keeps the host ID an earlier run wrote. An absent record, a sector that fails decoding and a record bound elsewhere get a newly drawn host ID. A record file that exists and cannot be read, and a record of the same binding with another key incarnation, refuse before any write. A failed `cas` leaves the record written. The step returns no record: the connect that follows reads it through `prepare_authority`.
     ///
     /// # Errors
+    ///
+    /// The state directory check can report `Admission(OverflowUser)` or `Admission(StateDirectory)`.
     ///
     /// `Admission` with `StateDirectory`, `HostKey`, `Assignment` or `Instance` for the state directory, host key, assignment and metadata service; the admission checks' errors; `Unattached` for a mapped device the driver's attach refuses before its connect, ahead of the record read and any write; `Retained` for a refused attachment, before any write; `AttemptConsumed` when `attempt > 0`, before the record read and any write; `RecordCodec(Length)` for a record file that exists and cannot be read; `Key`; `Entropy`; `RecordCodec`; or `DurableWrite`. `Cas` with `cas`'s error after the record is written.
     pub fn prepare_fresh<C>(
@@ -638,6 +653,8 @@ impl OwnerLock {
     /// always carries `key`.
     ///
     /// # Errors
+    ///
+    /// The state directory check can report `OverflowUser` or `StateDirectory`.
     ///
     /// `StateDirectory`, `HostKey`, `Assignment` and `Instance`, and the admission checks' errors; `Unattached` for a
     /// mapped device the driver's attach refuses before its connect, ahead of the record read; `Key` for a `key`
