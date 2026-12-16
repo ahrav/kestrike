@@ -641,8 +641,10 @@ impl<P: Platform> Storage<P> {
     /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex, so no membership change or capture
     /// start interleaves with it, then publishes the log's next due time to the delta writer; `f` makes no store call.
     /// Where the storage holds a block-write verdict, an unused log packs under it before `f` runs
-    /// ([`seals`](super::recovery::suffix::SuffixLog::seals)). A caller that tests the log's or the storage's pair
-    /// inside its closure takes [`with_suffix_attached`](Self::with_suffix_attached), which leaves the packer to it.
+    /// ([`seals`](super::recovery::suffix::SuffixLog::seals)), which changes only a log that never opened. A caller
+    /// whose closure can refuse such a log for the storage's attached pair takes
+    /// [`with_suffix_attached`](Self::with_suffix_attached), which leaves the packer to it. A closure that compares
+    /// an opened log's pair alone runs here: a log that opened keeps its packer.
     ///
     /// # Errors
     ///

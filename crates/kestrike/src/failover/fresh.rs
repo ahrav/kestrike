@@ -287,9 +287,10 @@ impl Refused {
     }
 }
 
-/// The activated session, its own Report's fencing boundary, the fully fenced inherited coverage, the recorded
-/// pairs of the enrollment's volume record, which seed the serving authority's admitted set, and that record's
-/// layout, which the tenure's attach binds.
+/// The activated session, the fencing-boundary value its sequence minted, the fully fenced inherited coverage, the
+/// recorded pairs of the enrollment's volume record, which seed the serving authority's admitted set, and that
+/// record's layout, which the tenure's attach binds. A shared-reach activation mints the value from its own Report,
+/// and a single-reach activation from the attached driver's single-reach statement, behind its acknowledged bump.
 #[derive(Debug)]
 pub struct Activated {
     pub(super) session: Session,

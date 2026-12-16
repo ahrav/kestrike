@@ -407,9 +407,9 @@ pub struct Refused {
     pub recovery: Option<Target>,
 }
 
-/// What [`Restarted::into_parts`] moves into the serving authority: the session, the Report #2 value, the admitted
-/// pairs with the count of trailing ended-key pairs among them, the fencing, the volume record's layout with the
-/// warm source built under it, and the volume record's pairs for ended attaches.
+/// What [`Restarted::into_parts`] moves into the serving authority: the session, the fencing-boundary value, the
+/// admitted pairs with the count of trailing ended-key pairs among them, the fencing, the volume record's layout with
+/// the warm source built under it, and the volume record's pairs for ended attaches.
 pub(crate) type Parts = (
     Session,
     Fenced,
@@ -420,9 +420,11 @@ pub(crate) type Parts = (
 );
 
 /// A restart that reached FB, or a takeover that reached its admission capability: the session of its acknowledged
-/// bump or CAS, the value its Report #2 minted, the recorded pairs of the volume record Report #2 was judged
-/// against, the fencing of the shard's coverage pages under the session, that volume record's layout, and the warm
-/// source the shard record names under it, which move together into the serving authority.
+/// bump or CAS, the fencing-boundary value, the recorded pairs of the volume record the sequence judged, the fencing
+/// of the shard's coverage pages under the session, that volume record's layout, and the warm source the shard
+/// record names under it, which move together into the serving authority. A shared-reach restart and a takeover
+/// mint the value from their Report #2, which they judge against that volume record, and a single-reach restart
+/// mints it from the attached driver's single-reach statement, behind its acknowledged bump.
 #[derive(Debug)]
 pub struct Restarted {
     pub(super) session: Session,
