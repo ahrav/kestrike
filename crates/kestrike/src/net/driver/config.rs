@@ -45,6 +45,8 @@ pub enum DriverError {
     Entries,
     /// The slots are not one slot that holds endpoint 0 alone.
     Slots,
+    /// The budget does not hold the driver's table or the client's request table.
     Budget(EngineBudgetExceeded),
+    /// The engine client refused its own build.
     Client(ClientError),
 }

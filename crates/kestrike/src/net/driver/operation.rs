@@ -1,14 +1,14 @@
-//! One operation of the request driver: what it asks, its instants, the engine request it holds and its one terminal, with the entry that holds it and the handle that names it.
+//! One operation of the request driver: what it asks, its instants, the engine request it holds and its one terminal, with the handle that names it.
 //!
 //! How this module upholds the driver's invariants:
 //!
 //! - ONE TERMINAL: an operation holds its buffer exactly until its terminal is written, and the terminal takes the buffer, so a second ending finds no buffer and writes nothing. A terminal is taken at most once.
-//! - DEADLINE FIRST: a turn at or after the deadline ends a pending operation `Expired` before it reads an engine result of that turn, and a cancel comes before any later result; a result the owner decided that the engine holds behind either is dropped and reported to the driver, which counts it.
+//! - DEADLINE FIRST: a turn at or after the deadline ends a pending operation `Expired` before it reads an engine result of that turn, and a cancel of a get or an invalidate comes before any later result; a result the owner decided that the engine holds behind either is dropped and reported to the driver, which counts it. A cancelled put the engine holds ends in the outcome the engine settles.
 //! - OFFERED ONCE: only an operation the engine has not admitted is offered, so the engine begins each put once and sends each INVALIDATE once. A put the engine holds ends in the engine's outcome or `Expired`: the driver adds no `NotStarted` and no `Failed` of its own to it.
-//! - ACKNOWLEDGED UNDER ITS SESSION: an invalidate keeps the request field its own engine call returned and the session generation of that call. It ends `Failed` in the first turn that finds another generation, ahead of that turn's acknowledgments.
+//! - ACKNOWLEDGED UNDER ITS SESSION: an invalidate keeps the request field its own engine call returned and the session generation of that call, and only an INVALIDATED that names that request field with the invalidate's own key and interval acknowledges it. It ends `Failed` in the first turn that finds another generation, behind that turn's acknowledgments: the engine admits an INVALIDATED only under the session that stands at its frame, so one taken in the turn that replaced the session was accepted while the invalidate's own session stood.
 //! - An ended operation keeps its engine request until the engine retires it, and its entry is released only once the terminal was taken and the request retired.
 
-use crate::net::client::{Client, GetRefused, PutRefused};
+use crate::net::client::{Client, GetRefused, Invalidated, PutRefused};
 use crate::net::datagram::Datagrams;
 use crate::net::fetch::{self, Decider};
 use crate::net::frame::Status;
@@ -54,7 +54,7 @@ pub enum Outcome {
     Missing = 2,
     /// A put the owner published.
     Published = 3,
-    /// An invalidate whose request the owner's INVALIDATED named under the session that sent it.
+    /// An invalidate whose request, key and interval the owner's INVALIDATED named under the session that sent it.
     Acknowledged = 4,
     /// A put no send call was offered a frame of.
     NotStarted = 5,
@@ -68,7 +68,7 @@ pub enum Outcome {
     OwnerUnavailable = 9,
     /// An operation its deadline ended ahead of any terminal; a put or an invalidate may have applied.
     Expired = 10,
-    /// A get or an invalidate the caller cancelled.
+    /// A get or an invalidate the caller cancelled; an invalidate that was sent may have applied.
     Cancelled = 11,
 }
 
@@ -153,19 +153,12 @@ pub struct Refused {
     pub submit: Submit,
 }
 
-/// A handle to one submitted operation: its entry and the count of the operations that entry held before, so a handle never names a later operation of its entry.
+/// A handle to one submitted operation: its entry and the count of the operations that entry held before, so a handle never names a later operation of its entry. An entry whose count reached its last value retires with its operation, so no count is used twice. A handle is valid with the driver that issued it alone: another driver reads it as a handle of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use = "an operation's terminal, and with it its buffer and its entry, is reached through its handle alone"]
 pub struct OperationId {
     pub(super) entry: u32,
     pub(super) generation: u64,
-}
-
-/// One entry of the driver's table: the operation it holds, if any, and how many it held before.
-#[derive(Default)]
-pub(super) struct Entry {
-    pub(super) generation: u64,
-    pub(super) operation: Option<Operation>,
 }
 
 /// A `Complete` get's object, as the engine's manifest gave it.
@@ -183,11 +176,11 @@ pub struct Terminal {
     pub outcome: Outcome,
     /// The status of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it.
     pub status: Option<Status>,
-    /// The endpoint whose reply decided the operation; `None` where the deadline, a cancel, an admission refusal, or the engine's own wait or session end decided it.
+    /// The index of the endpoint whose reply decided the operation; `None` where the deadline, a cancel, an admission refusal, or the engine's own wait or session end decided it.
     pub endpoint: Option<u32>,
     /// The object of a `Complete` get; `None` under every other outcome.
     pub object: Option<Object>,
-    /// The operation's buffer. Only [`bytes`](Self::bytes) of it means anything: a put's bytes, a failed get's prefix or an earlier request's bytes may stand in the rest.
+    /// The operation's buffer. Only [`bytes`](Self::bytes) of it means anything: a put's bytes or an earlier request's bytes may stand in the rest, and a get that named no object left zeros where it had copied fragments.
     buffer: Box<[u8]>,
     pub intended_us: u64,
     pub attempted_us: u64,
@@ -206,7 +199,7 @@ impl Terminal {
         self.buffer.get(..len).unwrap_or(&[])
     }
 
-    /// The operation's buffer, for its next request. Only [`bytes`](Self::bytes) of it meant anything: a put's bytes, a failed get's prefix or an earlier request's bytes may stand in the rest.
+    /// The operation's buffer, for its next request. Only [`bytes`](Self::bytes) of it meant anything: a put's bytes or an earlier request's bytes may stand in the rest, and a get that named no object left zeros where it had copied fragments.
     pub fn into_buffer(self) -> Box<[u8]> {
         self.buffer
     }
@@ -349,16 +342,36 @@ impl Operation {
         }
     }
 
+    /// Whether `invalidated` acknowledges this pending invalidate: it names the request field the engine's call returned, and the key and the interval that call sent.
+    pub(super) fn acknowledged_by(&self, invalidated: &Invalidated) -> bool {
+        let Request::Invalidate { low, high } = self.request else {
+            return false;
+        };
+        self.invalidation() == Some(invalidated.request)
+            && (self.key, low, high) == (invalidated.key, invalidated.low, invalidated.high)
+    }
+
     /// Ends a pending invalidate `Acknowledged` at `now_us`.
     pub(super) fn acknowledge(&mut self, now_us: u64) {
         self.end(Ending::replied(Outcome::Acknowledged), now_us);
     }
 
-    /// Writes the terminal at `now_us` and gives it the buffer; an operation whose terminal is written keeps it.
+    /// Writes the terminal at `now_us` and gives it the buffer, with the fragments of a get that names no object cleared; an operation whose terminal is written keeps it.
     fn end(&mut self, ending: Ending, now_us: u64) {
-        let Some(buffer) = self.buffer.take() else {
+        let Some(mut buffer) = self.buffer.take() else {
             return;
         };
+        // A get that names no object hands back none of the object's bytes: the fragments it copied are cleared.
+        if let Engine::Get {
+            manifest: Some(manifest),
+            ..
+        } = self.engine
+            && ending.object.is_none()
+        {
+            let copied = manifest.metadata_len as usize + manifest.body_len as usize;
+            let copied = copied.min(buffer.len());
+            buffer[..copied].fill(0);
+        }
         // A sent INVALIDATE leaves nothing in the engine to retire.
         if matches!(self.engine, Engine::Invalidate { .. }) {
             self.engine = Engine::Idle;
@@ -376,12 +389,11 @@ impl Operation {
         });
     }
 
-    /// One turn's step at `now_us` under session generation `generation`, after the client's poll. A pending operation ends `Expired` at or after its deadline; else a cancelled one ends, a put the engine holds through the engine's own cancel; else the engine's request moves forward and its outcome ends it. An ended operation retires its engine request. Returns whether the deadline or the cancel dropped a result the owner had decided.
+    /// One turn's step at `now_us`, after the client's poll. A pending operation ends `Expired` at or after its deadline; else a cancelled one ends, a put the engine holds through the engine's own cancel; else the engine's request moves forward and its outcome ends it. An ended operation retires its engine request. Returns whether the deadline or the cancel dropped a result the owner had decided.
     pub(super) fn advance<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
         now_us: u64,
-        generation: u64,
     ) -> bool {
         let mut dropped = false;
         if self.pending() {
@@ -395,11 +407,11 @@ impl Operation {
                 dropped = self.stop(client);
                 Some(Ending::local(Outcome::Expired))
             } else if !self.cancelled {
-                self.progress(client, generation)
+                self.progress(client)
             } else if settles {
                 // The engine sends the put's cancel and settles it on the owner's reply, or `Unknown`.
                 self.stop(client);
-                self.progress(client, generation)
+                self.progress(client)
             } else if matches!(self.request, Request::Put { .. }) {
                 Some(Ending::local(Outcome::NotStarted))
             } else {
@@ -439,12 +451,8 @@ impl Operation {
         replied
     }
 
-    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer; a put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; an invalidate ends `Failed` once its session's generation passed.
-    fn progress<'m, D: Datagrams<'m>>(
-        &mut self,
-        client: &mut Client<'m, D>,
-        generation: u64,
-    ) -> Option<Ending> {
+    /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A get copies each received fragment to its offset in the buffer; a put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
+    fn progress<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) -> Option<Ending> {
         let buffer = self.buffer.as_deref_mut()?;
         match &mut self.engine {
             Engine::Idle => None,
@@ -524,9 +532,20 @@ impl Operation {
                 }
                 None
             }
-            Engine::Invalidate {
-                generation: sent, ..
-            } => (*sent != generation).then(|| Ending::local(Outcome::Failed)),
+            // Only an INVALIDATED, a session's end, the deadline or a cancel ends a sent invalidate.
+            Engine::Invalidate { .. } => None,
+        }
+    }
+
+    /// Ends `Failed` at `now_us` a pending invalidate sent under another session generation than `generation`, the standing one. The driver calls it behind the turn's acknowledgments, since the engine admits an INVALIDATED only under the session that stands at its frame: one that reached the inbox ahead of the READY that replaced its session still acknowledges.
+    pub(super) fn outlive(&mut self, now_us: u64, generation: u64) {
+        if let Engine::Invalidate {
+            generation: sent, ..
+        } = self.engine
+            && self.pending()
+            && sent != generation
+        {
+            self.end(Ending::local(Outcome::Failed), now_us);
         }
     }
 
