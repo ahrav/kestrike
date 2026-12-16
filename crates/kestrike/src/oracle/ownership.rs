@@ -116,8 +116,8 @@
 //!   authority reports Conflict. The fleet's isolated-old-owner test checks for
 //!   at least one scripted conflict on each FILL-first row. Its
 //!   `StaleDeviceEffect` control checks the changed-media rule and the retained
-//!   O1 verdict for the lowest-numbered FILL-first shard. In those histories C
-//!   names the deposed tenure and D its successor. The device accepts the
+//!   O1 verdict for the lowest-numbered FILL-first shard. In the first of those
+//!   sentences C names the deposed tenure and D its successor. The device accepts the
 //!   isolated-old-owner cell's deposed FILLs after the
 //!   successor's fence. The scripted FILLs complete with Reservation Conflict;
 //!   the `StaleDeviceEffect` control lets a FILL succeed, violating O1. The
