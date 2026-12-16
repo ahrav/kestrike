@@ -1455,6 +1455,12 @@ impl HeldDir {
         step::call(Step::Sync, || self.0.sync_all())
     }
 
+    /// `sync_filesystem` flushes pending changes on the filesystem
+    /// containing the held directory.
+    pub fn sync_filesystem(&self) -> io::Result<()> {
+        step::call(Step::Sync, || sys::sync_filesystem(&self.0))
+    }
+
     /// `directory` resolves `name` beneath the held directory and opens
     /// the entry with `O_PATH`. It returns `None` when the held directory
     /// has no entry `name`.

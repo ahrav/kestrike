@@ -3383,6 +3383,94 @@ fn a_control_directory_moved_aside_under_its_worker_is_held_unfiled_and_uncounte
     assert_eq!(kept, ["first-failure.claim", "first-failure.input"]);
 }
 
+#[test]
+fn a_failed_sync_ahead_of_a_missed_control_s_record_leaves_the_counts_and_the_alarm() {
+    use crate::step::{Outcome, Script, Step};
+    session!(case, plan, worker, session);
+    let control = control(&plan.root);
+    crate::step::install(Some(Script {
+        nth: Some((Step::Sync, 0, Outcome::Errno(libc::EIO))),
+        ..Default::default()
+    }));
+    let held = session.judged(&control, None);
+    let reached = crate::step::install(None).unwrap().reached;
+    assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
+    assert_eq!(reached.last(), Some(&Step::Sync), "{reached:?}");
+    let filing = session.filing.lock().unwrap();
+    let record = &filing.record;
+    assert_eq!((record.control.missed, record.alarm), (0, false));
+    drop(filing);
+    assert_eq!(controls(&plan.root), (0, 0, false));
+    assert_eq!(session.judged(&control, None).unwrap(), Control::Missed);
+    assert_eq!(controls(&plan.root), (0, 1, true));
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_failed_sync_of_a_rerun_s_output_holds_its_finding_unpublished_and_uncounted() {
+    use crate::step::{Outcome, Script, Step};
+    let _processes = processes();
+    let host = Delegation::new("intake-rerun-sync");
+    let kept = "printf 'the input' > \"$artifacts/first-failure.input\"\n\
+                printf '%s\\n' 'a claim' > \"$artifacts/first-failure.claim\"\n";
+    let single = format!("{kept}exit 1");
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let rerun = |failed: Option<usize>| {
+        let case = Case::new();
+        let plan = plan(&case, 1);
+        let worker = worker_with(&case, "worker.sh", PASSING, COPYING, &single);
+        let locked = claim(&plan.root).unwrap();
+        let session = started(&plan, &worker, PEN, &locked).unwrap();
+        left(&session, "w0", &files);
+        let (run, arguments) = (session.held_run().unwrap(), ["--fuzz".into()]);
+        let failure = Failure::new("campaign", &arguments, &run, OsStr::new("w0")).unwrap();
+        let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
+        let slot = std::sync::Mutex::new(None);
+        crate::step::install(Some(Script {
+            nth: failed.map(|sync| (Step::Sync, sync, Outcome::Errno(libc::EIO))),
+            ..Default::default()
+        }));
+        let (base, origin) = (session.base(), session.origin());
+        let filed = session.intake(&base, &origin, &failure, Some((&pen, &slot)));
+        let reached = crate::step::install(None).unwrap().reached;
+        drop(slot);
+        let pen = Arc::into_inner(pen).expect("the case holds the pen alone");
+        pen.remove().unwrap();
+        let stored = plan.root.join("failures").join(id("a claim")).exists();
+        let listed = findings(&plan.root).len();
+        (
+            filed,
+            reached,
+            (stored, listed, count(&plan.root, "a claim")),
+        )
+    };
+    let (filed, reached, state) = rerun(None);
+    assert_eq!(filed.unwrap().rerun, Some("reproduced"));
+    assert_eq!(state, (true, 1, Some(1)));
+    let at = |step: Step| {
+        let reached = reached.iter().enumerate();
+        reached.filter(move |(_, reached)| **reached == step)
+    };
+    let staged = at(Step::Rename).nth(1).expect("the claim's rename").0;
+    let barrier = at(Step::Sync).filter(|(sync, _)| *sync > staged).nth(1);
+    let barrier = barrier.expect("the sync behind the rerun").0;
+    let next = at(Step::Rename).nth(2).expect("the tail's rename").0;
+    assert!(barrier < next, "premise: {reached:?}");
+    assert_eq!(
+        reached[barrier + 1],
+        Step::Open,
+        "the sync precedes the read of the worker's output: {reached:?}"
+    );
+    let syncs = at(Step::Sync).filter(|(sync, _)| *sync < barrier).count();
+    let (held, reached, state) = rerun(Some(syncs));
+    assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
+    assert_eq!(reached.last(), Some(&Step::Sync), "{reached:?}");
+    assert_eq!(state, (false, 0, None));
+}
+
 /// Intake returns `Error::Held` when a writer appends to the failing
 /// input during its read, before a key is reserved or counted. The worker
 /// retains the input, including the appended bytes.

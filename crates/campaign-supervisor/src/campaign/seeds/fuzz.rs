@@ -1640,6 +1640,9 @@ impl Session<'_> {
             Some(filed) => intake::caught(base, filed)?,
             None => false,
         };
+        if !caught {
+            base.sync_filesystem().map_err(held)?;
+        }
         let mut filing = self.filing.lock().expect("no thread panics holding it");
         let record = &mut filing.record;
         let control = &mut record.control;

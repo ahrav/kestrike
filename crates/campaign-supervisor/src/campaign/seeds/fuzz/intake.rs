@@ -1118,7 +1118,11 @@ impl Session<'_> {
         };
         drop((bundle, claim));
         let rerun = match pen.filter(|_| found.input.is_some()) {
-            Some((pen, slot)) => self.rerun(failure.target, &staged, &at, &first, pen, slot)?,
+            Some((pen, slot)) => {
+                let rerun = self.rerun(failure.target, &staged, &at, &first, pen, slot)?;
+                staged.sync_filesystem().map_err(held)?;
+                rerun
+            }
             None => "not run",
         };
         let mut record = json!({
