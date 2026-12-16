@@ -422,6 +422,10 @@ pub struct Serving {
     pub status_us: Option<u64>,
 }
 
+/// Serving duties that refused their capture policy: the fault that ends the tenure before it serves, and the
+/// duties as far as they stand, which hold the started lane.
+type Unbuilt<'l, S, L, P> = (Exit, Box<Duties<'l, S, L, P>>);
+
 /// The duties of one serving tenure over `lane`, through [`Duties::new`] and each builder `serving` holds inputs
 /// for (FOUR-BUILDERS). The link builder takes the incarnation's link, run and recovery status. `budget` is the
 /// engine budget the capture policy's side list is charged to, and `now_us` is the turn clock's reading the
@@ -439,7 +443,7 @@ fn dutied<'l, S, L, P>(
     serving: Serving,
     (link, run, recovery): (&'l Link, Run, RecoveryStatus),
     (budget, now_us): (&mut EngineBudget, u64),
-) -> Result<Duties<'l, S, L, P>, (Exit, Box<Duties<'l, S, L, P>>)>
+) -> Result<Duties<'l, S, L, P>, Unbuilt<'l, S, L, P>>
 where
     S: Store,
     L: WatermarkLog,
