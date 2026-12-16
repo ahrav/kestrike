@@ -303,6 +303,8 @@ struct Settings {
     trace: String,
     seed: u64,
     set: String,
+    promises: u32,
+    allowance: u64,
 }
 
 /// The header bytes of a record of one extent, as the workload's fourth class shows: 8,076 body bytes fill two units.
@@ -354,6 +356,8 @@ fn outside_probe_runs_a_full_pool() {
         trace: setting("OUTSIDE_FULL_TRACE", String::new()),
         seed: setting("OUTSIDE_FULL_SEED", SEED),
         set: setting("OUTSIDE_FULL_CLASSES", "four".to_owned()),
+        promises: setting("OUTSIDE_FULL_PROMISES", 1),
+        allowance: setting("OUTSIDE_FULL_ALLOWANCE", 1),
     });
 }
 
@@ -371,6 +375,8 @@ fn outside_probe_a_full_pool_holds_its_units_and_scatters_its_writes() {
         trace: String::new(),
         seed: SEED,
         set: "four".to_owned(),
+        promises: 1,
+        allowance: 1,
     });
     let (first, last) = (&readings[0], &readings[readings.len() - 1]);
     assert!(first.adjacent_share > 0.99, "{}", first.adjacent_share);
@@ -396,6 +402,8 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         trace,
         seed,
         set,
+        promises,
+        allowance,
     } = settings;
     let classes = class_set(&set);
     let groups = if set == "four" { 4 } else { classes.len() };
@@ -412,7 +420,7 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         record: record.map(|text| Record::parse(text.as_bytes()).expect("a shape record")),
         cpus: None,
     };
-    HEADROOM.with(|headroom| headroom.set(Some(1)));
+    HEADROOM.with(|headroom| headroom.set(Some((promises, allowance))));
     let payload = shape
         .payload(&shape.layout().expect("a layout"))
         .expect("a payload") as u64;
@@ -420,7 +428,7 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
     let universe = ((fit as f64 * spread) as u64).next_multiple_of(classes.len() as u64);
     let law = (exponent > 0.0).then_some(exponent);
     let name = format!(
-        "mib={mib} law={} universe={universe} shape={} classes={set} seed={seed}",
+        "mib={mib} law={} universe={universe} shape={} classes={set} seed={seed} promises={promises} allowance={allowance}",
         law.map_or("uniform".to_owned(), |exponent| format!("zipf{exponent}")),
         if wide { "buf256k" } else { "cell" },
     );

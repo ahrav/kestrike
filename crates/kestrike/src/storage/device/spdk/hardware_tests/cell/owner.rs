@@ -31,18 +31,21 @@ use crate::storage::{
 };
 
 thread_local! {
-    /// The promises a plan's headroom watermark is sized for. While it holds `None`, the plan carries no watermark and a fill on a full pool is refused.
-    pub(super) static HEADROOM: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// The promises a plan's headroom watermark is sized for, and its retired allowance in charges of the largest object. While it holds `None`, the plan carries no watermark and a fill on a full pool is refused.
+    pub(super) static HEADROOM: std::cell::Cell<Option<(u32, u64)>> = const { std::cell::Cell::new(None) };
 }
 
-/// Sets the headroom watermark by the soak's rule: the structural floor of `promises` fills under a retired allowance of the largest object's charge, with one free slot kept.
-fn watermarked(config: &mut StorageConfig, promises: u32) -> Result<(), String> {
+/// Sets the headroom watermark by the soak's rule: the structural floor of `promises` fills under a retired allowance of `allowance` charges of the largest object, with one free slot kept. The soak takes one promise and one charge.
+fn watermarked(
+    config: &mut StorageConfig,
+    (promises, allowance): (u32, u64),
+) -> Result<(), String> {
     let refused = |error| format!("storage config: {error:?}");
     let bare = config.validate().map_err(refused)?;
     let marks = crate::storage::VolumeWatermarks {
         low_units: bare.placeable_ceiling(),
         min_free_slots: 1,
-        retired_units: bare.largest_geometry().total_units(),
+        retired_units: bare.largest_geometry().total_units() * allowance,
     };
     config.volume.maintenance = Some(marks);
     let floor = (config.validate().map_err(refused)?)
@@ -392,8 +395,8 @@ impl Shape {
             reader_limit: 2,
             volume,
         };
-        if let Some(promises) = HEADROOM.with(std::cell::Cell::get) {
-            watermarked(&mut config, promises)?;
+        if let Some(headroom) = HEADROOM.with(std::cell::Cell::get) {
+            watermarked(&mut config, headroom)?;
         }
         let validated = config
             .validate()
