@@ -63,20 +63,49 @@ fn the_tool_envelope_is_one_mib_streams_thirty_seconds_and_a_five_second_reap() 
     );
 }
 
+/// [`spawn_sh`] for a case that runs in the test process itself: behind the
+/// fixture's spawn guard, since a child shares this process's open files
+/// until it executes and a lock another test holds would stay locked by it.
+fn spawn_sh_quiet(script: &str) -> Child {
+    let quiet = super::fixture::spawn_quiet();
+    let child = spawn_sh(script);
+    drop(quiet);
+    child
+}
+
 /// A read of the tool's standard output that fails with an error no retry
 /// clears fails the run with that error, since what the run captured ahead
 /// of it is no complete output. The tool here exits 0 having written
 /// nothing, and the run reads a directory in the place of its output pipe,
-/// whose read answers `EISDIR`.
+/// whose read answers `EISDIR`. The run settles the tool itself, by a
+/// stop's kill and bounded reap, so its drop neither signals nor waits.
 #[test]
 fn a_run_whose_output_read_fails_returns_the_read_s_error_and_no_output() {
-    let mut child = spawn_sh("exit 0");
+    let mut child = spawn_sh_quiet("exit 0");
     let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
     child.stdout = Some(directory.into());
     let mut running = Running::new(child);
     running.feed("");
     let error = (running.run()).expect_err("a run whose standard output cannot be read");
     assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
+    let _run = tool::acts();
+    drop(running);
+    assert_eq!(tool::acts(), [], "the drop acted on a tool the run settled");
+}
+
+/// A failed read of the tool's standard error closes that stream and the
+/// run goes on: its answer rests on the tool's exit and its standard
+/// output. The tool here prints a line and exits 0, and the run reads a
+/// directory in the place of its error pipe.
+#[test]
+fn a_run_whose_error_read_fails_still_returns_the_tool_s_output() {
+    let mut child = spawn_sh_quiet("echo listed");
+    let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+    child.stderr = Some(directory.into());
+    let mut running = Running::new(child);
+    running.feed("");
+    let output = running.run().map_err(|error| error.to_string());
+    assert_eq!(output.as_deref(), Ok("listed\n"));
 }
 
 /// A run given a standard-output bound of its own captures up to that
@@ -88,7 +117,7 @@ fn a_run_within_a_bound_of_its_own_captures_up_to_that_bound_and_no_further() {
     let printed = LIMITS.stdout + 1;
     let script = format!("head -c {printed} /dev/zero");
     let run = |bound: Option<usize>| {
-        let running = Running::new(spawn_sh(&script));
+        let running = Running::new(spawn_sh_quiet(&script));
         let mut running = match bound {
             Some(bound) => running.within(bound),
             None => running,
@@ -104,10 +133,12 @@ fn a_run_within_a_bound_of_its_own_captures_up_to_that_bound_and_no_further() {
             run(Some(LIMITS.stdout)),
             run(Some(printed)),
             run(Some(2 * LIMITS.stdout)),
+            run(Some(usize::MAX)),
         ],
         [
             Err(ErrorKind::FileTooLarge),
             Err(ErrorKind::FileTooLarge),
+            Ok(printed),
             Ok(printed),
             Ok(printed),
         ]

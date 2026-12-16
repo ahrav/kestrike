@@ -88,6 +88,31 @@ fn a_missing_tool_is_not_found() {
     assert_eq!(missing.kind(), io::ErrorKind::NotFound);
 }
 
+/// A run given a standard-output bound of its own captures up to that
+/// bound, where a plain run of the same tool is stopped at the first byte
+/// past the runner's 1 MiB. The tool prints one byte more than 1 MiB; a
+/// restore's route read runs within 2 MiB this way.
+#[test]
+fn a_run_within_a_bound_of_its_own_returns_output_past_the_runner_s_bound() {
+    const PRINTED: usize = (1 << 20) + 1;
+    let args = ["-c", "1048577", "/dev/zero"];
+    let length = |run: io::Result<String>| run.map(|output| output.len()).map_err(|e| e.kind());
+    let before = children();
+    assert_eq!(
+        [
+            length(SysfsKernel.run("head", &args, "")),
+            length(SysfsKernel.run_within("head", &args, "", 1 << 20)),
+            length(SysfsKernel.run_within("head", &args, "", 2 << 20)),
+        ],
+        [
+            Err(io::ErrorKind::FileTooLarge),
+            Err(io::ErrorKind::FileTooLarge),
+            Ok(PRINTED),
+        ]
+    );
+    assert_eq!(children(), before, "each tool is reaped");
+}
+
 #[test]
 fn a_started_tool_dropped_unfinished_is_killed_and_reaped() {
     let before = children();

@@ -5219,6 +5219,41 @@ fn an_index_word_counts_as_held_only_by_another_devices_name_or_altname() {
     assert!(held_elsewhere("garbage\n", "if2", 2));
 }
 
+/// The index word counts only on a listing that leads exactly one line
+/// with the device's index. An empty listing, and one that lists no device
+/// there, show no device to name; a second line led by the index is what a
+/// newline in a link's alias prints, and the altnames of the alias's device
+/// then stand on that line: here `d1` holds the alias `x`, a newline and
+/// `2: y`, and the altname `if2`, which the line led by 2 would hide.
+#[test]
+fn an_index_word_counts_only_on_a_listing_with_one_line_led_by_the_index() {
+    let aliased = LISTING_NONE.replace(
+        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\n",
+        "link/ether 1e:bb:98:b2:34:31 brd ff:ff:ff:ff:ff:ff\\    alias x\n2: y\\    altname if2\n",
+    );
+    assert_ne!(aliased, LISTING_NONE, "premise: the alias stands on d1");
+    assert!(!held_elsewhere(LISTING_NONE, "if2", 2), "the control");
+    assert!(held_elsewhere(&aliased, "if2", 2));
+    assert!(held_elsewhere("", "if2", 2));
+    assert!(held_elsewhere(LISTING_NONE, "if9", 9));
+    assert!(held_elsewhere(
+        &LISTING_NONE.replace("3: d1:", "2: d1:"),
+        "if2",
+        2
+    ));
+    // The words `altname if2` inside a link's alias name no altname: `ip` prints an altname behind
+    // the backslash that ends a line of the link's listing.
+    let described = LISTING_ALTNAMED.replace(
+        "\\    altname x9\\    altname if2",
+        "\\    alias backup altname if2",
+    );
+    assert_ne!(
+        described, LISTING_ALTNAMED,
+        "premise: the alias stands on d1"
+    );
+    assert!(!held_elsewhere(&described, "if2", 2));
+}
+
 /// The VFIO no-IOMMU parameter is read at the fixed sysfs path
 /// `module/vfio/parameters/enable_unsafe_noiommu_mode`, and a missing entry
 /// is read as a kernel without the parameter, the unsafe mode off. A tmpfs
@@ -5365,13 +5400,23 @@ fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
 /// again returns the number, until another name of that attribute is
 /// resolved. The state lasts for the process: every command of one
 /// `ip -batch` shares it. `ip` reads a word as a number when it is decimal,
-/// or hexadecimal after `0x`.
+/// or hexadecimal after `0x`, and a type of service that no name matches
+/// in base 16 whatever opens it, so `c` and `a0` are numbers there.
 fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
-    let numbered = |word: &str| {
+    /// The slot of the type of service among the four attributes.
+    const TOS: usize = 3;
+    let numbered = |slot: usize, word: &str| {
+        let hexadecimal = |digits: &str| u32::from_str_radix(digits, 16).is_ok();
         word.strip_prefix("0x").map_or_else(
-            || word.parse::<u32>().is_ok(),
-            |digits| u32::from_str_radix(digits, 16).is_ok(),
+            || word.parse::<u32>().is_ok() || (slot == TOS && hexadecimal(word)),
+            hexadecimal,
         )
+    };
+    // A type of service of hexadecimal digits that opens with a letter is a number where the host's
+    // table holds no such name and a name where it holds one, as `AF11` and `EF` are in the stock table.
+    let named = |slot: usize, word: &str| {
+        !numbered(slot, word)
+            || (slot == TOS && word.starts_with(|c: char| c.is_ascii_alphabetic()))
     };
     processes.iter().find_map(|commands| {
         // Per attribute: the kept name, and whether a number was read since it was resolved.
@@ -5401,9 +5446,9 @@ fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
                 // A realm word may hold a source and a destination realm, each resolved in turn.
                 for word in text.split('/') {
                     match &mut kept[slot] {
-                        Some((_, stale)) if numbered(word) => *stale = true,
                         Some((name, stale)) if *name == word => misread |= *stale,
-                        _ if numbered(word) => {}
+                        Some((_, stale)) if numbered(slot, word) => *stale = true,
+                        _ if !named(slot, word) => {}
                         entry => *entry = Some((word, false)),
                     }
                 }
@@ -5485,6 +5530,31 @@ fn a_named_protocol_replayed_after_a_numbered_route_that_is_appended_keeps_its_o
             vec!["ip route replace 10.0.3.0/24 proto kernel scope link src 10.0.3.5 dev if6"],
         ],
         "the route commands of each process that ran one"
+    );
+    let misread = first_misread_name(&processes);
+    assert!(
+        misread.is_none(),
+        "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+    );
+}
+
+/// The same hazard through a type of service that is hexadecimal digits
+/// alone. `ip` reads `c` in base 16 where the host's table holds no such
+/// name, so between two routes at `tos bulk` it leaves the number 12 behind
+/// the kept name, and the second `bulk` starts a process of its own.
+#[test]
+fn a_named_type_of_service_replayed_after_a_bare_hexadecimal_one_keeps_its_own_number() {
+    let [first, second] = TWO_PREFIX_ROUTES;
+    let processes = released_processes(&format!(
+        "{first}\n10.0.2.0/24 tos bulk scope link\n10.0.4.0/24 tos c scope link\n\
+         10.0.5.0/24 tos bulk scope link\n{second}\n"
+    ));
+    let split = processes.iter().any(|commands| {
+        (commands.first()).is_some_and(|command| command.contains("10.0.5.0/24 tos bulk"))
+    });
+    assert!(
+        split,
+        "the second `tos bulk` opens a process: {processes:#?}"
     );
     let misread = first_misread_name(&processes);
     assert!(

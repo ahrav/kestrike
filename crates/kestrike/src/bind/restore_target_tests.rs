@@ -39,7 +39,8 @@ struct Seen {
     settles_left: usize,
     /// Every command release ran, in order.
     runs: Vec<String>,
-    /// Whether the binding record is still in the state directory.
+    /// Whether the binding record is still in the state directory, byte for byte as it stood ahead of
+    /// the release.
     record_kept: bool,
 }
 
@@ -65,6 +66,7 @@ fn whole_intervals(waited: Duration) -> u32 {
 
 /// Runs release and records what it did. It asserts nothing.
 fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Seen {
+    let before = fs::read(mappings_path(&fixture.state_dir())).ok();
     let started = binder.kernel.now();
     let ended = match binder.release(&[]) {
         Ok(_) => "ok".to_owned(),
@@ -78,7 +80,8 @@ fn release(fixture: &Fixture, binder: &Binder<FakeKernel>) -> Seen {
         waits: whole_intervals(waited),
         settles_left: binder.kernel.on_settle.borrow().len(),
         runs: binder.kernel.runs.borrow().clone(),
-        record_kept: mappings_path(&fixture.state_dir()).exists(),
+        record_kept: before.is_some()
+            && fs::read(mappings_path(&fixture.state_dir())).ok() == before,
     }
 }
 
@@ -118,7 +121,9 @@ fn targets_only_if6(runs: &[String]) -> bool {
         words.nth(1) == Some("if6")
     };
     let of_the_host = |run: &String| *run == LISTING || ROUTE_READ[1..].contains(&run.as_str());
-    let writes = |run: &String| !of_the_host(run) && *run != ROUTE_READ[0];
+    // The replay control's rule tells a listing a restore reads from every other run, which writes or
+    // is a listing no restore is known to read.
+    let writes = |run: &String| !lists(run);
     runs.iter().any(writes) && runs.iter().filter(|run| !of_the_host(run)).all(on_if6)
 }
 
@@ -315,7 +320,9 @@ fn a_restore_runs_at_most_fifty_one_batches_across_renames() {
 /// One restore runs at most 102 write batches, two for each of its 51 replays. Every replay passes
 /// its batch of the MTU, the link state and the addresses and its route read and is refused its
 /// route command, and every interval renames the device. Each replay is then four `ip` processes:
-/// the link listing, the batch ahead of the route read, the read, and the batch of the routes. The
+/// the link listing, the batch ahead of the route read, the read, and the batch of the routes. No
+/// word of the fixture's record makes a batch run as several processes, so each write batch is one
+/// process here, and the count of processes that write is the count of write batches. The
 /// 51st failure, after the 50th rename, is returned as the network step's error with the record
 /// kept.
 #[test]

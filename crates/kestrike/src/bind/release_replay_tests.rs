@@ -88,16 +88,18 @@ fn a_recorded_word_ip_batch_cannot_pass_fails_the_network_step_with_nothing_repl
         mappings
             .write(&record)
             .expect("premise: the record takes the word");
+        let written = std::fs::read(&record).expect("premise: the record stands");
         binder.kernel.runs.borrow_mut().clear();
         let released = binder.release(&[]).map_err(describe);
         let runs = binder.kernel.runs.borrow().clone();
         let refused = released.as_ref().is_err_and(|error| {
             error.contains("step: \"network\"") && error.contains("InvalidInput")
         });
+        let kept = std::fs::read(&record).is_ok_and(|kept| kept == written);
         assert_eq!(
-            (refused, record.exists(), runs),
+            (refused, kept, runs),
             (true, true, vec!["ip -o link show".to_owned()]),
-            "a recorded {kind} word: {released:?}"
+            "a recorded {kind} word, (refused, the record kept byte for byte, the runs): {released:?}"
         );
     }
 }
@@ -195,11 +197,12 @@ fn release_replays_the_recorded_multiset_after_a_down_link() {
 }
 
 /// The replay control counts every `ip` line of a restore as a step of the
-/// binder model except a listing, and a listing is a `show` of its object:
-/// the link listing ahead of the first command and the three lines of the
-/// route read. A command that writes is a step whatever word it carries,
-/// as a route whose protocol the host names `show` carries that word, and
-/// so is a listing's line with its `show` anywhere but behind the object.
+/// binder model except the listings a restore is known to read: the link
+/// listing ahead of the first command and the three lines of the route
+/// read. A command that writes is a step whatever word it carries, as a
+/// route whose protocol the host names `show` carries that word, and so is
+/// a listing no restore is known to read, which the replay's supervisor
+/// then refuses.
 #[test]
 fn the_replay_control_passes_over_listings_alone_and_counts_every_write_as_a_step() {
     use super::replay_control::{lists, network_phase};
@@ -210,18 +213,21 @@ fn the_replay_control_passes_over_listings_alone_and_counts_every_write_as_a_ste
             assert_eq!(network_phase(mode, listing), None, "{mode}: {listing}");
         }
     }
-    for write in [
+    for step in [
         "ip link set dev if6 mtu 9001",
         "ip addr replace 10.0.1.5/24 brd 10.0.1.255 dev if6",
         "ip route replace 10.0.2.0/24 proto show scope link dev if6",
         "ip route append 10.0.2.0/24 proto show scope link dev if6",
         "ip route replace show dev if6",
+        "ip -4 -o addr show dev if6",
+        "ip -4 -o rule show",
+        "ip -6 -o route show table all",
     ] {
-        assert!(!lists(write), "{write}");
+        assert!(!lists(step), "{step}");
         assert_eq!(
-            ["release", "rollback", "bind"].map(|mode| network_phase(mode, write)),
+            ["release", "rollback", "bind"].map(|mode| network_phase(mode, step)),
             [Some("networkBatch"), Some("rollbackNetworkBatch"), None],
-            "{write}"
+            "{step}"
         );
     }
     assert!(!lists("show ip route"), "a line of another program");

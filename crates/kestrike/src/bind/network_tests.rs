@@ -1235,23 +1235,35 @@ fn split_eni(entries: Vec<String>) -> (Vec<String>, Vec<String>) {
     })
 }
 
-/// The devices of the main-table IPv4 routes to `destination` under
-/// `metric`, 0 for a route that lists none, and no type of service, in the
-/// order the kernel lists them: the routes of one key, first to last.
-fn holders(destination: &str, metric: u64) -> Vec<String> {
-    let output = run("ip", &["-j", "-4", "route", "show", "table", "main"]);
-    let Ok(Value::Array(routes)) = serde_json::from_str(&output) else {
-        panic!("ip prints a JSON array: {output}");
-    };
+/// The main-table IPv4 routes to `destination` under `metric`, 0 for a
+/// route that lists none, and no type of service, in the order the kernel
+/// lists them, the routes of one key first to last: each one's device and
+/// its gateway, where it has one. `routes` is one `ip -j` dump of the main
+/// table ([`main_routes`]).
+fn holders(routes: &[Value], destination: &str, metric: u64) -> Vec<(String, Option<String>)> {
     let under_the_key = |route: &&Value| {
         route.get("dst").and_then(Value::as_str) == Some(destination)
             && route.get("metric").map_or(Some(0), Value::as_u64) == Some(metric)
             && route.get("tos").is_none()
     };
-    let device = |route: &Value| route.get("dev").and_then(Value::as_str).map(str::to_owned);
+    let word = |route: &Value, key: &str| route.get(key).and_then(Value::as_str).map(str::to_owned);
     (routes.iter().filter(under_the_key))
-        .map(|route| device(route).unwrap_or_default())
+        .map(|route| {
+            (
+                word(route, "dev").unwrap_or_default(),
+                word(route, "gateway"),
+            )
+        })
         .collect()
+}
+
+/// The namespace's main-table IPv4 routes, as one `ip -j` dump prints them.
+fn main_routes() -> Vec<Value> {
+    let output = run("ip", &["-j", "-4", "route", "show", "table", "main"]);
+    let Ok(Value::Array(routes)) = serde_json::from_str(&output) else {
+        panic!("ip prints a JSON array: {output}");
+    };
+    routes
 }
 
 /// What `ip` prints on standard error for `command`, which must fail.
@@ -1290,7 +1302,21 @@ fn ip_refuses(command: &str) -> String {
 /// two answers the scripted cases of a release take from their fake
 /// kernel, and the routes of both keys stand as they stood.
 fn round_trip_beside_same_key_routes(namespace: &Namespace, first: &NetState) {
-    const KEYS: [(&str, u64); 2] = [("10.0.1.0/24", 1003), ("10.9.0.0/16", 0)];
+    // The two keys, each with the gateway of its routes: the prefix routes have none.
+    const KEYS: [(&str, u64, Option<&str>); 2] = [
+        ("10.0.1.0/24", 1003, None),
+        ("10.9.0.0/16", 0, Some("10.0.1.1")),
+    ];
+    // The routes of each key as `devices` hold them, in the kernel's order.
+    let held = |devices: &[&str]| {
+        let routes = main_routes();
+        KEYS.map(|(destination, metric, gateway)| {
+            let expected: Vec<_> = (devices.iter())
+                .map(|device| ((*device).to_owned(), gateway.map(str::to_owned)))
+                .collect();
+            (holders(&routes, destination, metric), expected)
+        })
+    };
     let captured = snapshot("d0", true);
     let net = namespace.capture("d0").unwrap();
     assert!(
@@ -1313,11 +1339,11 @@ fn round_trip_beside_same_key_routes(namespace: &Namespace, first: &NetState) {
         addr add 10.0.1.7/24 metric 1003 dev s0
         route add 10.9.0.0/16 via 10.0.1.1 dev s0");
     let (_, beside) = split_eni(snapshot("d0", false));
-    for (destination, metric) in KEYS {
+    for (found, expected) in held(&["s0"]) {
         assert_eq!(
-            holders(destination, metric),
-            ["s0"],
-            "premise: the second dummy alone holds a route to {destination} at metric {metric}: {beside:?}"
+            found, expected,
+            "premise: the second dummy alone holds a route of each key, the gateway route through \
+             the subnet's router: {beside:?}"
         );
     }
     let captured = split_eni(captured).0;
@@ -1332,12 +1358,10 @@ fn round_trip_beside_same_key_routes(namespace: &Namespace, first: &NetState) {
             beside, others,
             "every other device's state as it stood, behind {replay}"
         );
-        for (destination, metric) in KEYS {
+        for (found, expected) in held(&["s0", "d0"]) {
             assert_eq!(
-                holders(destination, metric),
-                ["s0", "d0"],
-                "the ENI's route to {destination} at metric {metric} behind the second dummy's, \
-                 behind {replay}"
+                found, expected,
+                "the ENI's route of each key behind the second dummy's, behind {replay}"
             );
         }
     }
@@ -1351,11 +1375,10 @@ fn round_trip_beside_same_key_routes(namespace: &Namespace, first: &NetState) {
             "premise of the scripted cases: the kernel answers `File exists` to ip {refused}: {answer}"
         );
     }
-    for (destination, metric) in KEYS {
+    for (found, expected) in held(&["s0", "d0"]) {
         assert_eq!(
-            holders(destination, metric),
-            ["s0", "d0"],
-            "a refused command changes no route to {destination} at metric {metric}"
+            found, expected,
+            "a refused command changes no route of a key"
         );
     }
 }
