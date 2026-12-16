@@ -886,11 +886,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
     }
 
-    /// Flips `shard` to its verified `spare` and retires the `displaced` volume. The flip names the spare's host
-    /// the shard's owner, so it waits `Attacher`, with no write, while that host stands under a move outside the
-    /// deploy gate ([`Gate::host_moves`](crate::failover::rollout::Gate::host_moves)): the controller may be
-    /// restarting the host, and the step flips on a tick after the move's `HostMoved`. The check reads this loop's
-    /// own gate and fences no other writer of the shard record. `Reconciler::flip_to` returns `ForeignVolume`
+    /// Flips `shard` to its verified `spare` and retires the `displaced` volume.
+    /// Because the flip makes the spare's host the shard's owner, the flip defers the ownership write and waits for
+    /// `Attacher` while `ZoneLoop::moving` holds that host (SERVED in `zone_loop::deploy`).
+    /// A rebuilt gate holds each host under a move outside the deploy gate until the move's `HostMoved`
+    /// ([`Gate::host_moves`](crate::failover::rollout::Gate::host_moves)), and `Moves::Unknown` holds every host.
+    /// The check gates only this loop's shard-record write, using the loop's reading of host moves.
+    /// `Reconciler::flip_to` returns `ForeignVolume`
     /// before its first write (FLIP-ENTRY), so the step then returns the write it spent and queues no retirement
     /// of `displaced`, which that flip left active. After every other answer of the flip the step queues it.
     fn promote(
