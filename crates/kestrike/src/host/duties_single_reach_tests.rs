@@ -1043,3 +1043,41 @@ fn control_each_planted_defect_behind_a_cut_of_a_single_reach_tenure_is_marked()
         ends();
     }
 }
+
+#[test]
+fn a_single_reach_tenure_publishes_once_for_each_checkpoint_slot_and_then_starts_no_capture() {
+    let press = Press {
+        keys: 40,
+        span: 100_000,
+        replace: true,
+        probe: None,
+        flush_ns: Some(6_250_000),
+    };
+    for seed in 1..=3 {
+        let left = pressed(press, || {
+            made(super::full_volume_tests::pressed_storage, || {
+                tenure(
+                    (single_store(instance()), blank()),
+                    &Held::new(),
+                    &mut Choices::of(seed),
+                    &mut 0,
+                    PLAIN,
+                    &Start::Single,
+                    None,
+                )
+            })
+        })
+        .expect("the tenure runs to its log's bound");
+        assert_eq!(left.publications, u64::from(layout().slots), "seed {seed}");
+        let (starts_refused, slot_free) = left.stuck;
+        assert!(!slot_free, "seed {seed}: a checkpoint slot stands free");
+        assert!(
+            starts_refused > 0,
+            "seed {seed}: a capture start was refused"
+        );
+        assert!(
+            left.rounds - left.first > 1_000,
+            "seed {seed}: the policy came due often"
+        );
+    }
+}

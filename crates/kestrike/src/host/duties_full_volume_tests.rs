@@ -20,7 +20,7 @@
 
 use super::*;
 
-fn pressed_storage() -> Storage<TestPlatform> {
+pub(super) fn pressed_storage() -> Storage<TestPlatform> {
     changed(|config| {
         config.volume.maintenance = Some(crate::storage::VolumeWatermarks {
             low_units: 55,
