@@ -387,10 +387,29 @@ fn every_recorded_document_names_the_blob_of_the_script() {
                 ("runner", "8747df080ea10438b2836b802fe1524cc37038d0"),
                 ("view_commit", "867c8bccc34964364258aaed343d2fd87c462c80"),
             ];
-            assert_eq!(recorded.len(), fields.len());
+            assert_eq!(recorded.len(), fields.len() + 1);
             for (field, expected) in fields {
                 assert_eq!(string(get(recorded, field)), expected, "{field}");
             }
+            let over = object(get(recorded, "over"));
+            assert_eq!(
+                string(get(over, "commit")),
+                "0bfaba22bc25f1423b80b7ae1a0d2228402707c0"
+            );
+            let paths: Vec<&str> = array(get(over, "paths")).iter().map(string).collect();
+            assert_eq!(
+                paths,
+                [
+                    "quint/join_check.py",
+                    "quint/joins.qnt",
+                    "quint/preserve.qnt",
+                    "quint/preserve_check.py",
+                    "quint/suffix.qnt",
+                    "quint/suffix_check.py",
+                    "quint/watermark.qnt",
+                    "quint/watermark_check.py",
+                ]
+            );
             continue;
         }
         let blobs = object(get(recorded, "blobs"));

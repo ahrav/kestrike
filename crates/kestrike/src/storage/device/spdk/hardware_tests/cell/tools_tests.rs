@@ -11,6 +11,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel, sync_channel};
 use std::time::{Duration, Instant};
 
+use super::binding::OwnerLock;
 use super::inputs::Workload;
 use super::measure::published;
 use super::measure_tests::{
@@ -24,7 +25,7 @@ use super::tools::{
     Clock, Hashed, IMAGE_BYTES, Output, POLL, Pinned, Reading, Tools, Unpinned, Watched, anonymous,
     children_awaited, drained, heard, imaged, limits_as_errors, memory_file, parsed, piped,
     read_apart, readable, relayed, sha256_of, sha256_read_at, sha256_through, sha256_within, taped,
-    threaded, tool, turn, until, watched,
+    threaded, tool, turn, until, watched, written_within,
 };
 use super::units::Ran;
 
@@ -102,6 +103,60 @@ fn a_readable_pipe_that_holds_no_byte_reads_quiet_and_does_not_sleep_in_its_read
     let mut turns = (0..12_000).map(|_| drained(&mut pipe, &mut stage, &mut left).ok());
     let last = turns.find(|turn| *turn != Some(Output::Quiet));
     assert_eq!((last, left), (Some(Some(Output::Ended)), 9));
+}
+
+#[test]
+fn a_timed_write_ends_at_its_deadline_on_a_full_pipe_and_lands_once_the_pipe_has_room() {
+    use super::commands_tests::{filler_of, topped_up};
+    use std::io::Read;
+    let case = "a timed write";
+    let (mut pipe, out) = io::pipe().unwrap();
+    let fd = out.as_raw_fd();
+    let unread = written_within(fd, b"line", &mut || None, 1);
+    assert_eq!(unread.ok(), Some(4), "a writable pipe needs no reading");
+    let mut line = [0; 4];
+    pipe.read_exact(&mut line).unwrap();
+    assert_eq!(&line, b"line");
+    let long = vec![b'x'; libc::PIPE_BUF * 2];
+    let capped = written_within(fd, &long, &mut || None, 1);
+    assert_eq!(capped.ok(), Some(libc::PIPE_BUF));
+
+    let mut filling = filler_of(&out);
+    let held = libc::PIPE_BUF + topped_up(case, &mut filling);
+    let mut readings = 0_u64;
+    let mut stepping = || {
+        readings += 1;
+        Some(readings * 400_000)
+    };
+    let late = written_within(fd, b"line", &mut stepping, 1);
+    assert_eq!(
+        (late.map_err(|error| error.kind()), readings),
+        (Err(io::ErrorKind::TimedOut), 4),
+        "the window's reading, then one reading behind each poll up to the deadline"
+    );
+    let unread = written_within(fd, b"line", &mut || None, 1);
+    assert_eq!(
+        unread.map_err(|error| error.kind()),
+        Err(io::ErrorKind::TimedOut),
+        "a full pipe beside an absent reading"
+    );
+    assert_eq!(topped_up(case, &mut filling), 0, "the pipe stayed full");
+
+    let mut filler = vec![1; held];
+    let mut readings = 0_u64;
+    let mut draining = || {
+        readings += 1;
+        if readings == 3 {
+            pipe.read_exact(&mut filler).unwrap();
+        }
+        Some(readings)
+    };
+    let wrote = written_within(fd, b"line", &mut draining, 1);
+    assert_eq!((wrote.ok(), readings), (Some(4), 3));
+    assert!(filler[..libc::PIPE_BUF].iter().all(|byte| *byte == b'x'));
+    assert!(filler[libc::PIPE_BUF..].iter().all(|byte| *byte == 0));
+    pipe.read_exact(&mut line).unwrap();
+    assert_eq!(&line, b"line");
 }
 
 #[test]
@@ -183,6 +238,7 @@ const IDENTITY: &str = "storage::device::spdk::hardware_tests::cell::commands_te
 const UNRECORDED_START: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing";
 const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables";
 pub(super) const KIND_GATE_ROWS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_line_and_nothing_written";
+const GATED_PLANS: &str = "storage::device::spdk::hardware_tests::gated::commands_tests::the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given";
 const UNFINISHED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_is_reaped";
 const FILTERED_MERGE: &str = super::merge_tests::FILTERED;
 const OUTLIVED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status";
@@ -193,11 +249,65 @@ const ENDS: &str = "cell launcher fixture: ends by itself";
 const LINGER: Duration = Duration::from_secs(3);
 const OUTSTAYS: &str = "KESTRIKE_CELL_CASE_OUTSTAYS";
 
-/// `in_a_child_this_process_reaps` runs `body` as case `id` in a one-case child of the test executable. The default `SIGCHLD` disposition lets the parent collect the child's exit status even if the parent inherited `SIG_IGN`.
-pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
+/// Restoring the default `SIGCHLD` disposition lets a process that inherited `SIG_IGN` collect its children's exit statuses.
+fn this_process_reaps() {
     assert_eq!(children_awaited(), Ok(()));
     assert!(!ignored(libc::SIGCHLD));
+}
+
+/// Runs `body` as case `id` in a one-case child of the test executable, which this process reaps.
+pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
+    this_process_reaps();
     crate::exact_child::run(id, Duration::from_secs(60), body);
+}
+
+/// Runs only case `id` in a child with `env` and returns the lines the case reports.
+///
+/// # Panics
+///
+/// Panics unless the child reports its entry into `id` and its one case passes.
+pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) -> Vec<String> {
+    this_process_reaps();
+    let child = crate::exact_child::ExactChild::spawn(id, env).unwrap();
+    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+    let credited = crate::exact_child::credited(id, &outcome);
+    assert!(credited, "{id} in a fresh child: {outcome:?}");
+    let crate::exact_child::Outcome::Completed { reports } = outcome else {
+        unreachable!("a credited outcome is a completed run");
+    };
+    reports
+}
+
+const BODY_RAN: &str = "the case's body ran";
+const NOT_RUN: &str = "not run: this host refuses `unshare(CLONE_FILES)`";
+
+/// Returns whether the body of case `id` ran in a one-case child started with `env` added to its command. The child must report exactly one of [`BODY_RAN`] and [`NOT_RUN`].
+pub(crate) fn ran_in_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) -> bool {
+    let reports = told_by_a_child_this_process_reaps(id, env);
+    let ends = reports.iter().map(String::as_str);
+    let ends: Vec<&str> = ends
+        .filter(|line| [BODY_RAN, NOT_RUN].contains(line))
+        .collect();
+    match ends[..] {
+        [BODY_RAN] => true,
+        [NOT_RUN] => false,
+        _ => panic!("the child reports one end of its body: {reports:?}"),
+    }
+}
+
+/// Runs `body` as case `id` in a one-case child with `env`, which this process reaps. `body` returns `false` where `unshare(CLONE_FILES)` is refused, and this process then prints [`NOT_RUN`].
+pub(crate) fn on_a_table_of_its_own_in_a_child(
+    id: &str,
+    env: &[(&str, &str)],
+    body: impl FnOnce() -> bool,
+) {
+    if crate::exact_child::is_child(id) {
+        crate::exact_child::report(&crate::exact_child::entered(id));
+        return crate::exact_child::report(if body() { BODY_RAN } else { NOT_RUN });
+    }
+    if !ran_in_a_child_this_process_reaps(id, env) {
+        eprintln!("{NOT_RUN}");
+    }
 }
 
 /// Sets the signal state of a test executable between its fork and its exec: `SIGCHLD` and `SIGXFSZ` ignored, `SIGUSR1` and `SIGXFSZ` blocked.
@@ -506,9 +616,14 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (STARTED_MERGE, 2),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let other_kinds = [(UNRECORDED_START, 6), (ENTRY_EXITS, 5), (KIND_GATE_ROWS, 2)]
-        .into_iter()
-        .filter(|_| head_form);
+    let other_kinds = [
+        (UNRECORDED_START, 6),
+        (ENTRY_EXITS, 5),
+        (KIND_GATE_ROWS, 2),
+        (GATED_PLANS, 2),
+    ]
+    .into_iter()
+    .filter(|_| head_form);
     let listed: Vec<(&str, u64)> = both_forms.into_iter().chain(other_kinds).collect();
     let most = listed.iter().map(|(_, children)| *children).max().unwrap();
     let limit = Duration::from_secs(most * super::commands_tests::CHILD_LIMIT_S + 30);
@@ -516,7 +631,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         let premise = match id {
             FULL_OWNER => super::commands_tests::owner_cleanup_premise(),
             IDENTITY => super::commands_tests::identity_premise(),
-            FILTERED_MERGE => filter_premise(limit),
+            FILTERED_MERGE | GATED_PLANS => filter_premise(limit),
             _ => Ok(()),
         };
         if let Err(premise) = premise {
@@ -768,42 +883,45 @@ fn every_prctl_call_in_the_cell_s_sources_passes_the_option_and_four_operands_of
 }
 
 #[test]
-fn the_case_launcher_scrubs_an_inherited_stalled_marker() {
+fn the_case_launcher_scrubs_an_inherited_case_marker() {
+    use super::commands_tests::{CHILD_LIMIT_S, DIGEST_LAUNCH, ENDED, lines_of};
     const CASE: &str = concat!(
         "storage::device::spdk::hardware_tests::cell::tools_tests::",
-        "the_case_launcher_scrubs_an_inherited_stalled_marker",
+        "the_case_launcher_scrubs_an_inherited_case_marker",
     );
-    const MARKER: &str = "KESTRIKE_CELL_CASE_STALLED_MISMATCH";
-    const LIMIT_S: u64 = super::commands_tests::CHILD_LIMIT_S + 10;
+    const LIMIT_S: u64 = CHILD_LIMIT_S + 10;
 
     assert_eq!(children_awaited(), Ok(()));
-    let scratch = Scratch::new();
     if !crate::exact_child::is_child(CASE) {
-        let missing = scratch.path().join("absent");
-        let child =
-            crate::exact_child::ExactChild::spawn(CASE, &[(MARKER, missing.to_str().unwrap())])
-                .unwrap();
+        let scratch = Scratch::new();
+        let made = scratch.path().join("made");
+        super::owner_tests::private(&made);
+        let made = made.to_str().unwrap();
+        let inherited = [(DIGEST_LAUNCH, made), ("TMPDIR", made)];
+        let child = crate::exact_child::ExactChild::spawn(CASE, &inherited).unwrap();
         let outcome = child.finish(Instant::now() + Duration::from_secs(LIMIT_S));
         assert!(crate::exact_child::credited(CASE, &outcome), "{outcome:?}");
         return;
     }
 
-    assert!(
-        std::env::var_os(MARKER).is_some(),
-        "launcher inherited {MARKER}"
-    );
+    let marker = std::env::var_os(DIGEST_LAUNCH).expect("the launcher inherited the marker");
+    let marker = Path::new(&marker);
+    assert!(marker.is_absolute() && marker.is_dir(), "{marker:?}");
+    assert_eq!(std::env::temp_dir(), marker, "the digest child's premise");
     crate::exact_child::report(&crate::exact_child::entered(CASE));
+    let scratch = Scratch::new();
     let said = scratch.path().join("stderr");
     let limit = Duration::from_secs(LIMIT_S - 5);
-    let ran = launched_alone_within(STALLED_MISMATCH, &said, None, limit);
+    let ran = launched_alone_within(DIGEST_MISMATCH, &said, None, limit);
     let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
     let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
     assert!(
         passed,
-        "{STALLED_MISMATCH}: {status}\n{printed}\n{}",
+        "{DIGEST_MISMATCH}: {status}\n{printed}\n{}",
         error_stream(&said)
     );
-    assert!(super::commands_tests::lines_of(&printed, super::commands_tests::ENDED).is_empty());
+    let as_child = lines_of(&printed, ENDED);
+    assert!(as_child.is_empty(), "run as the digest child: {printed}");
 }
 
 #[test]
@@ -2201,8 +2319,9 @@ fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
     let named = "the tools image: copy: FileTooLarge".to_owned();
     assert_eq!(copied, Some(Unpinned::Image(named)));
     let text = "0".repeat(1 << 16);
-    let (lock, digest) = published(scratch.path(), &text, None);
-    assert!(lock.is_some() && digest.is_none());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let digest = published(&lock, &text);
+    assert!(digest.is_none());
     assert!(!scratch.path().join(super::record::SAMPLES).exists());
     assert_eq!(staged_names(&scratch), Vec::<String>::new());
 }
@@ -2391,6 +2510,50 @@ pub(crate) fn end_at_calls(calls: &[libc::c_long]) {
     filter_calls(calls, libc::SECCOMP_RET_KILL_PROCESS);
 }
 
+/// `coreless` sets the calling process's core file limit to zero and its dumpable attribute to 0. The kernel skips the core dump of a process whose dumpable attribute is 0, whether the core pattern names a file or a pipe.
+pub(crate) fn coreless() {
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `none` remains valid for the duration of `setrlimit`.
+    let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
+    assert_eq!(lowered, 0, "{}", io::Error::last_os_error());
+    let off: libc::c_ulong = 0;
+    // SAFETY: `prctl` expects each variadic operand as a `c_ulong`.
+    let cleared = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, off, off, off, off) };
+    assert_eq!(cleared, 0, "{}", io::Error::last_os_error());
+}
+
+/// `dumpable` returns the calling process's dumpable attribute, which is 0 after `coreless` returns in the same process.
+pub(crate) fn dumpable() -> libc::c_int {
+    let off: libc::c_ulong = 0;
+    // SAFETY: `prctl` expects each variadic operand as a `c_ulong`.
+    unsafe { libc::prctl(libc::PR_GET_DUMPABLE, off, off, off, off) }
+}
+
+/// `ended_by` runs only case `id` in a child under `env`. It returns `Ok(None)` if the case passes or `Ok(Some(signal))` if a signal terminates the child. The `limit` interval begins after `ExactChild::spawn` returns.
+///
+/// # Errors
+///
+/// `ended_by` prefixes spawn errors with `the child's start: ` and reports the child's status and stderr on case failure. For an unfinished child, it returns the debug representation of the outcome from `finish`.
+pub(crate) fn ended_by(
+    id: &str,
+    env: &[(&str, &str)],
+    limit: Duration,
+) -> Result<Option<i32>, String> {
+    let child = crate::exact_child::ExactChild::spawn(id, env)
+        .map_err(|error| format!("the child's start: {error}"))?;
+    match child.finish(Instant::now() + limit) {
+        crate::exact_child::Outcome::Completed { .. } => Ok(None),
+        crate::exact_child::Outcome::Crashed { signal, .. } => Ok(Some(signal)),
+        crate::exact_child::Outcome::Failed { status, stderr, .. } => {
+            Err(format!("{status:?}: {stderr:?}"))
+        }
+        unfinished => Err(format!("{unfinished:?}")),
+    }
+}
+
 /// `available_parallelism` calls `sched_getaffinity` on the filtered thread, causing the kernel to terminate the entire child with `SIGSYS`.
 #[test]
 fn a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys() {
@@ -2399,13 +2562,8 @@ fn a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys() {
         "a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys",
     );
     if crate::exact_child::is_child(CASE) {
-        let none = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        // SAFETY: `none` lives through the call, which lowers this one-case child's core limit ahead of the filter.
-        let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
-        assert_eq!(lowered, 0, "{}", io::Error::last_os_error());
+        coreless();
+        assert_eq!(dumpable(), 0, "the kernel dumps no core of this child");
         let ending = std::thread::spawn(|| {
             end_at_calls(&[libc::SYS_sched_getaffinity]);
             std::thread::available_parallelism().map(std::num::NonZero::get)
@@ -2415,19 +2573,13 @@ fn a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys() {
     }
     assert_eq!(children_awaited(), Ok(()));
     let limit = Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    let unstarted = ended_by(CASE, &[("\0", "")], limit).unwrap_err();
+    assert!(unstarted.starts_with("the child's start: "), "{unstarted}");
     if let Err(premise) = filter_premise(limit) {
         eprintln!("skipped: {CASE}: {premise}");
         return;
     }
-    let child = crate::exact_child::ExactChild::spawn(CASE, &[]).unwrap();
-    let ended = match child.finish(Instant::now() + limit) {
-        crate::exact_child::Outcome::Crashed { signal, .. } => Ok(signal),
-        crate::exact_child::Outcome::Failed { status, stderr, .. } => {
-            Err(format!("{status:?}: {stderr:?}"))
-        }
-        _ => Err("the child passed or stayed past its limit".to_owned()),
-    };
-    assert_eq!(ended, Ok(libc::SIGSYS));
+    assert_eq!(ended_by(CASE, &[], limit), Ok(Some(libc::SIGSYS)));
 }
 
 #[test]
@@ -2517,7 +2669,7 @@ fn the_cell_s_sources_name_no_standard_output_of_the_library_and_one_read_of_the
     assert_eq!(images.sum::<usize>(), 1);
 }
 
-fn filter_calls(calls: &[libc::c_long], action: u32) {
+pub(crate) fn filter_calls(calls: &[libc::c_long], action: u32) {
     let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt,

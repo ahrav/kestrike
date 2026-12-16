@@ -1455,7 +1455,12 @@ Prepare the host once, as root unless a step says otherwise:
    `crates/spdk-sys/src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2`,
    which was taken from an install configured with
    `--prefix=/usr/local`. The installed `rte_build_config.h` holds the
-   prefix, so an install under another prefix has another digest, and
+   prefix, and the build takes the digest with the install's prefix
+   replaced by the record's. An install of the same headers under
+   another prefix therefore has the record's digest and passes that
+   check. An
+   install whose headers differ in a byte outside the quoted lead of a
+   path at its prefix has another digest, and
    step 3's archive build then fails and names that digest and the
    record. `native/install.sh build` takes only a prefix that is absent
    or empty, which `/usr/local` is not, so build from the SPDK tree with
@@ -1483,7 +1488,7 @@ Prepare the host once, as root unless a step says otherwise:
      .github/workflows/agent-checks.yml)
    NIGHTLY=$(sed -n 's/^ *NIGHTLY: "\(.*\)"$/\1/p' \
      .github/workflows/agent-checks.yml)
-   RUSTUP_TOOLCHAIN="${STABLE:?}" cargo build --release -p campaign-supervisor
+   RUSTUP_TOOLCHAIN="${STABLE:?}" cargo build --locked --release -p campaign-supervisor
    FLAGS="-Zsanitizer=address -Cpasses=sancov-module"
    FLAGS="$FLAGS -Cllvm-args=-sanitizer-coverage-level=4"
    FLAGS="$FLAGS -Cllvm-args=-sanitizer-coverage-inline-8bit-counters"
