@@ -741,7 +741,7 @@ fn a_directory_renamed_onto_the_state_path_with_an_input_in_it_is_refused_at_the
     }
 }
 
-/// A kept directory that another directory replaces inside the listing refuses the state directory at both gates. Once the listing has taken the soak store's entry, the store is moved aside and another directory stands at its name, so the directory the listing would descend is not the entry it reserved: each gate refuses the state directory under its variable, as one that cannot be listed.
+/// A kept directory that another directory replaces inside the listing refuses the state directory at both gates. Once the listing has taken the soak store's entry, the store is moved aside and another directory stands at its name, so the directory the listing would descend is not the entry it reserved: each gate refuses the state directory under its variable, as one that cannot be listed. A lookup that fails otherwise than on an absent name refuses it the same way: a link at `cell-record` that leads to itself is the kind of that lookup's error at both gates.
 #[test]
 fn a_kept_directory_replaced_inside_the_listing_refuses_the_state_directory_at_both_gates() {
     let inputs = Inputs::new("ebs");
@@ -749,10 +749,22 @@ fn a_kept_directory_replaced_inside_the_listing_refuses_the_state_directory_at_b
     let (_lock, held) = locked(&inputs);
     let (state, aside) = (inputs.state(), inputs.dir().join("aside"));
     let store = state.join("soak-store");
-    let unlisted = format!(
-        "KESTRIKE_CELL_STATE: the state directory {}: it cannot be listed: InvalidData",
-        state.display()
+    let unlisted = |kind: &str| {
+        let state = state.display();
+        Err(format!(
+            "KESTRIKE_CELL_STATE: the state directory {state}: it cannot be listed: {kind}"
+        ))
+    };
+    let looped = state.join("cell-record");
+    std::os::unix::fs::symlink(&looped, &looped).unwrap();
+    assert_eq!(
+        first(&inputs),
+        unlisted("FilesystemLoop"),
+        "a lookup's error"
     );
+    let again = held_inputs(&read, &held);
+    assert_eq!(again, unlisted("FilesystemLoop"), "a lookup's error");
+    std::fs::remove_file(&looped).unwrap();
     for gate in ["the first gate", "the second gate"] {
         std::fs::create_dir(&store).unwrap();
         let (from, to) = (store.clone(), aside.clone());
@@ -768,7 +780,7 @@ fn a_kept_directory_replaced_inside_the_listing_refuses_the_state_directory_at_b
             _ => held_inputs(&read, &held),
         };
         kept::LISTED.set(None);
-        assert_eq!(said, Err(unlisted.clone()), "{gate}");
+        assert_eq!(said, unlisted("InvalidData"), "{gate}");
         for left in [&store, &aside] {
             std::fs::remove_dir(left).unwrap();
         }
