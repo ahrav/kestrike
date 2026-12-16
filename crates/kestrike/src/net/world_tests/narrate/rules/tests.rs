@@ -715,6 +715,21 @@ fn an_out_of_line_module_under_a_block_macro_fails_the_scan() {
     let report = ast_fixture(&[("lib.rs", plain), ("inner.rs", gated)], false).scan();
     assert_eq!(report.rules, [String::from("inner")].into());
     assert!(report.failures.is_empty(), "{report:?}");
+    let twins = "macro_rules! declare { ($c:ident) => { pub const $c: &str = \"actual\"; }; }\nfn first() {\nmacro_rules! expose { () => { declare!(RULE_TEXT); }; }\n#[path = \"a.rs\"]\nmod inner;\nViolation { rule: inner::RULE_TEXT };\n}\nfn second() {\n#[path = \"b.rs\"]\nmod inner;\n}";
+    let report = ast_fixture(
+        &[
+            ("lib.rs", twins),
+            ("a.rs", "expose!();"),
+            ("b.rs", "pub const RULE_TEXT: &str = \"twin\";"),
+        ],
+        false,
+    )
+    .scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(
+        report.failures,
+        ["b.rs:1:11: an enclosing block's macro can declare constants of this module"]
+    );
 }
 
 #[test]
