@@ -887,7 +887,8 @@ fn leader(quint: &Path, directory: &Path) -> std::process::Child {
 }
 
 /// The marker names a running process of the case that carries no token. `member` refuses it
-/// and sends it no signal: the process still runs behind the refusal.
+/// and sends it no signal: the process still runs half a second behind the refusal, a pause
+/// inside which a SIGKILL sent ahead of the refusal would have ended it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_member_pin_refuses_a_process_without_the_token_and_leaves_it_running() {
@@ -906,6 +907,7 @@ fn a_member_pin_refuses_a_process_without_the_token_and_leaves_it_running() {
         .spawn()
         .expect("the process starts");
     let refused = member(&marker, "absent-token");
+    thread::sleep(Duration::from_millis(500));
     let running = other.try_wait();
     other.kill().expect("the case ends its own child");
     other.wait().expect("the case reaps its own child");
