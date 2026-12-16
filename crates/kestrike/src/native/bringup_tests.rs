@@ -143,6 +143,10 @@ enum Plant {
     ForeignProof,
     /// The port's stop stage returns a proof from another registration's device lease.
     ForeignStop,
+    /// The caller's stage leases a second device at its attach, and no stop gives that lease's proof.
+    SecondLease,
+    /// The caller's attach refuses with its lease kept, as an attach whose rollback detach was refused does.
+    KeptAttach,
 }
 
 /// The calling thread's core under the script.
@@ -705,6 +709,10 @@ struct Refused;
 struct Caller {
     script: Rc<Script>,
     lease: Option<DeviceLease>,
+    /// The second device's lease under [`Plant::SecondLease`].
+    spare: Option<DeviceLease>,
+    /// A stop proof a body handed the stage: its stop returns this one and keeps its own lease.
+    handed: Option<DeviceStopped>,
 }
 
 impl CallerStage<TestPlatform> for Caller {
@@ -712,11 +720,17 @@ impl CallerStage<TestPlatform> for Caller {
 
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Refused> {
         if self.script.up(Stage::CallerAttach) {
+            if self.script.plants(Plant::KeptAttach) {
+                self.lease = Some(registration.device_attached());
+            }
             return Err(Refused);
         }
         let lease = registration.device_attached();
         self.script.caller.set(Some(lease.device()));
         self.lease = Some(lease);
+        if self.script.plants(Plant::SecondLease) {
+            self.spare = Some(registration.device_attached());
+        }
         Ok(())
     }
 
@@ -741,6 +755,9 @@ impl CallerStage<TestPlatform> for Caller {
         }
         if self.script.plants(Plant::ForeignProof) {
             return Ok(Some(foreign_proof()));
+        }
+        if let Some(handed) = self.handed.take() {
+            return Ok(Some(handed));
         }
         Ok(self.lease.take().map(DeviceLease::stopped))
     }
@@ -847,6 +864,8 @@ impl Process {
             caller: Caller {
                 script: Rc::clone(&script),
                 lease: None,
+                spare: None,
+                handed: None,
             },
             supervisor: Arc::new(Recorder::new()),
             inventory: mappings(false),
@@ -1719,6 +1738,64 @@ fn a_body_that_takes_the_port_s_proof_holds_the_release_at_the_port_s_stop() {
     assert_eq!(ended.release, Err(held));
     let called = [ReleaseStage::CallerStop, ReleaseStage::PortStop];
     assert_eq!(downs(&log), called);
+    assert_eq!(process.unmaps(), 0);
+    assert_eq!(process.supervisor.requests(), 0);
+}
+
+/// A caller's stage that returns the port's own proof, which a body took
+/// and handed it, keeps its own leases counted: the release holds at
+/// `CallerStop`, the cause counts every lease of the caller's, one or two,
+/// no stage behind the caller's stop is called, and the teardown watchdog
+/// stays unarmed.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_caller_s_stop_that_returns_the_port_s_proof_holds_the_release_for_its_own_leases() {
+    for (plant, leases) in [(Some(Plant::SecondLease), 2), (None, 1)] {
+        let mut process = Process::new();
+        let (ended, log) = process.start(None, plant, &config(), |dataplane, caller| {
+            let mut port = dataplane.transport.into_port();
+            let taken = stop_port(&mut port).expect("the scripted function proves its stop");
+            caller.handed = Some(taken);
+            (Returned::Port(port), ())
+        });
+        ended.body.expect("the start reached its body");
+        let held = Held {
+            stage: ReleaseStage::CallerStop,
+            cause: Cause::CallerUnstopped(leases),
+            ran: Vec::new(),
+        };
+        assert_eq!(ended.release, Err(held), "{plant:?}");
+        assert_eq!(downs(&log), [ReleaseStage::CallerStop], "{plant:?}");
+        assert_eq!(process.stages.armed, 0, "{plant:?}: no teardown watchdog");
+        assert_eq!(process.unmaps(), 0, "{plant:?}");
+        assert_eq!(process.supervisor.requests(), 0, "{plant:?}");
+    }
+}
+
+/// A caller's attach that refuses with its lease kept holds the release at
+/// the undo: the cause counts the one lease, no release stage is called,
+/// the teardown watchdog stays unarmed and the arena stays mapped.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_caller_s_attach_that_fails_with_its_lease_kept_holds_the_release_ahead_of_the_watchdog() {
+    let mut process = Process::new();
+    let fail = Stage::CallerAttach;
+    let (ended, log) = process.served(Some(fail), Some(Plant::KeptAttach));
+    assert_eq!(ended.body.err(), Some(planted(fail)));
+    let held = Held {
+        stage: ReleaseStage::Undo,
+        cause: Cause::CallerUnstopped(1),
+        ran: Vec::new(),
+    };
+    assert_eq!(ended.release, Err(held));
+    assert_eq!(downs(&log), [], "no release stage is called");
+    assert_eq!(process.stages.armed, 0, "no teardown watchdog");
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
 }
