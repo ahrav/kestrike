@@ -149,8 +149,12 @@ trap 'trap : HUP INT TERM
 # `mktemp` runs with HUP, INT and TERM ignored, so a signal to the script's
 # group leaves it to print the name of the directory it made.
 answer=$(trap "" HUP INT TERM; mktemp -d --tmpdir measure.XXXXXXXXXX)
+# The launcher's descriptors 3 and 4 are the stop end and the status end.
+# Inherited jobserver flags can identify those same descriptors as jobserver
+# endpoints.
 coproc holder {
   trap "" QUIT
+  unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
   exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold 3 4 \
     "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
     "$bash" "$checkout/scripts/tool.sh" reach-measure campaign-executable \
@@ -172,7 +176,7 @@ report=
   exit "${status:-125}"
 }
 if ! mapfile -t lines < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
-  echo "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2
+  echo "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2 || :
   trap "" HUP INT TERM
   exit 125
 fi
@@ -266,6 +270,7 @@ exit "${status:-143}"' TERM
 exec {out}>&1
 coproc holder {
   trap "" QUIT
+  unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
   exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold --group 3 4 \
     "$xargs" -a "$scratch/batches.list" -P "$workers" -n 2 sh -c 'seq "$2" $(($2 + width - 1)) |
   LD_LIBRARY_PATH="$archive/lib" LLVM_PROFILE_FILE="$scratch/prof/$1-$2-%p.profraw" \
@@ -287,6 +292,7 @@ report=
 }
 coproc holder {
   trap "" QUIT
+  unset MAKEFLAGS MFLAGS CARGO_MAKEFLAGS
   exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold 3 4 \
     "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
     "$bash" "$checkout/scripts/tool.sh" reach-measure batches \

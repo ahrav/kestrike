@@ -2401,11 +2401,12 @@ fn a_signal_ahead_of_the_script_s_exit_leaves_the_stop_of_a_start_whole() {
     }
 }
 
+const ANSWER: &str = "  set -- \"$TMPDIR\"/measure.*/campaign\n  [ -f \"$1\" ] || exit 3";
+
 /// The script requires a readable answer of one nonempty line even when `campaign-executable`
 /// exits 0.
 #[test]
 fn an_answer_file_that_is_unread_or_empty_ends_the_script_with_125() {
-    const ANSWER: &str = "  set -- \"$TMPDIR\"/measure.*/campaign\n  [ -f \"$1\" ] || exit 3";
     let legs = [
         ("empty", format!("{ANSWER}\n  exit 0")),
         (
@@ -2440,6 +2441,25 @@ fn an_answer_file_that_is_unread_or_empty_ends_the_script_with_125() {
             "{leg}: the script's files"
         );
     }
+}
+
+const EMPTY_ANSWER_TO_A_FULL_ERROR: &str = "trap 'if [[ $BASH_COMMAND == *\"cannot be read or is empty\"* ]]; then\n  \
+    exec 2> /dev/full\n\
+    fi' DEBUG";
+
+#[test]
+fn an_empty_answer_file_whose_line_standard_error_refuses_still_ends_the_script_with_125() {
+    let mut host = Host::new("answer-empty-full");
+    host.ahead_of_supervisor("campaign-executable", &format!("{ANSWER}\n  exit 0"));
+    let mut command = host.measure_behind(EMPTY_ANSWER_TO_A_FULL_ERROR);
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    assert_eq!(code, Some(125), "{stderr}");
+    assert!(!host.root.join("state").exists());
+    assert_eq!(
+        host.temporary(),
+        [] as [&str; 0],
+        "the script's files: {stderr}"
+    );
 }
 
 /// The launcher call that starts the supervisor of `campaign-executable`
@@ -3198,6 +3218,65 @@ fn a_holder_that_bash_reaps_ahead_of_the_move_of_its_ends_ends_the_script_with_1
         "the answer's directory: {stderr}"
     );
     assert!(!host.root.join("state").exists());
+}
+
+/// The trap forces descriptor reuse at the `exec` that moves `holder`'s descriptors.
+const HOLDER_S_NUMBERS_REUSED: &str = r#"trap 'if [[ $BASHPID == $$ && $BASH_COMMAND == "exec {stop}>&\""* && ! -e $REACH_FIXTURE/sent ]]; then
+  reach_read=${holder[0]-}
+  reach_write=${holder[1]-}
+  : > "$REACH_FIXTURE/sent"
+  reach_until=$((SECONDS + 10))
+  until [[ -z ${holder_PID-} || $SECONDS -ge $reach_until ]]; do :; done
+  if [[ -z ${holder_PID-} && -n $reach_read && -n $reach_write ]] &&
+    eval "exec $reach_read< \"\$REACH_FIXTURE/seven\" $reach_write> /dev/null"; then
+    : > "$REACH_FIXTURE/reused"
+  fi
+fi' DEBUG"#;
+
+/// The file on the reused read number holds the line `7`, so an exit status of 7 shows that the
+/// script moved a reused descriptor.
+#[test]
+fn the_numbers_of_a_reaped_holder_that_other_files_took_give_the_script_no_status() {
+    let mut host = Host::new("holder-reused");
+    std::fs::write(host.root.join("seven"), "7\n").expect("the file of one line");
+    let ended = "  until [ -e \"$REACH_FIXTURE/sent\" ]; do sleep 0.01; done\n  exit 0";
+    host.ahead_of("hold", ended);
+    let mut command = host.measure_behind(HOLDER_S_NUMBERS_REUSED);
+    let (code, _, stderr) = within(&mut host, &mut command, 60);
+    assert!(
+        host.root.join("reused").exists(),
+        "premise: other files took the holder's numbers ahead of the move: {stderr}"
+    );
+    assert_eq!(code, Some(125), "{stderr}");
+    assert!(
+        stderr.contains("measure.sh: reach-measure hold gave no status"),
+        "{stderr}"
+    );
+    assert!(!host.root.join("state").exists());
+}
+
+const FLAGS_SEEN: &str =
+    "  printf '%s\\n' \"${MAKEFLAGS-}${MFLAGS-}${CARGO_MAKEFLAGS-}\" >> \"$REACH_FIXTURE/flags\"";
+
+/// The script clears the inherited jobserver flags because they identify the launcher's stop and
+/// status descriptors as jobserver descriptors.
+#[test]
+fn the_tool_s_launcher_starts_without_the_jobserver_flags_that_the_script_inherited() {
+    let mut host = Host::new("jobserver");
+    host.ahead_of("hold", FLAGS_SEEN);
+    let mut command = host.measure("count", None);
+    command
+        .env("MAKEFLAGS", " -j --jobserver-auth=3,4")
+        .env("MFLAGS", "-j --jobserver-auth=3,4")
+        .env(
+            "CARGO_MAKEFLAGS",
+            "-j --jobserver-fds=3,4 --jobserver-auth=3,4",
+        );
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    let seen = std::fs::read_to_string(host.root.join("flags")).unwrap_or_default();
+    assert_eq!(seen, "\n\n\n", "the flags at the three starts: {stderr}");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("upload: 50 of 50 roots pass"), "{stderr}");
 }
 
 #[test]
