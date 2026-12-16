@@ -3732,7 +3732,8 @@ fn negative_control_a_cancel_after_the_writes_ended_keeps_no_fill_live() {
 /// A cancel of an upload whose two fragments arrived. With `writes_ended`
 /// the disk runs for twenty turns between the fragments and the cancel, in
 /// which both writes end and the upload publishes; otherwise the owner polls
-/// with the disk untouched, so both writes are in flight at the cancel.
+/// with the disk untouched, so both writes are in flight at the cancel,
+/// which the premise ahead of the cancel reads from the device's capture.
 fn cancel_after_both_fragments(writes_ended: bool) {
     scene(&PRINCIPALS, |mut scene| {
         let object = payload(2 * FRAGMENT_LEN as usize, 10);
@@ -3758,11 +3759,23 @@ fn cancel_after_both_fragments(writes_ended: bool) {
             );
         } else {
             scene.polls(2);
+            let written = written_by(&scene, serial);
+            assert!(
+                written.len() == 2 && written.iter().all(|write| write.delivered.is_none()),
+                "premise: the device holds the upload's two writes, neither delivered, at the cancel: {written:?}"
+            );
         }
         let stop = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
         scene.inject(1, &stop);
         scene.polls(2);
         let census = scene.owner.census();
+        if writes_ended {
+            assert_eq!(
+                (census.active, census.draining),
+                (0, 0),
+                "premise: the late cancel leaves the census empty"
+            );
+        }
         assert_eq!(
             (census.active, census.draining),
             (0, 1),
@@ -5372,7 +5385,12 @@ fn late_writes_after_a_cancel_drain_beside_a_healthy_get() {
         let stop = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
         scene.inject(1, &stop);
         scene.turns(4);
-        assert_eq!(scene.live(), 1, "the cancelled fill holds its writes");
+        let census = scene.owner.census();
+        assert_eq!(
+            (census.active, census.draining),
+            (0, 1),
+            "the cancelled fill holds its writes"
+        );
         assert_eq!(
             scene.fetch(1),
             payload(1000, 1),
@@ -5387,7 +5405,12 @@ fn late_writes_after_a_cancel_drain_beside_a_healthy_get() {
                 false
             }
         });
-        assert_eq!(scene.live(), 1);
+        let census = scene.owner.census();
+        assert_eq!(
+            (census.active, census.draining),
+            (0, 1),
+            "the GET left the census and the cancelled fill drains"
+        );
         for &token in &writes {
             scene.control.release(token);
         }

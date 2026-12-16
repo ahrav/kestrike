@@ -2402,8 +2402,8 @@ fn negative_control_a_header_released_ahead_of_the_count_reads_no_held_right() {
 /// A fill abandoned with its header write held, once with the abort taking
 /// the pool gate and once parked behind it. With `header_released_early` the
 /// header's hold ends, and the volume settles, between the payload
-/// completions and the first reading of the count behind them; otherwise it
-/// ends after the reservations that probe the held extent.
+/// completions and the first reading of the count, where the first pass
+/// stops; otherwise it ends after the reservations that probe the extent.
 fn abandoned_fill(header_released_early: bool) {
     for parked in [false, true] {
         let storage = wide(4, 8);

@@ -122,10 +122,10 @@ fn negative_control_a_command_released_ahead_of_the_deadline_step_leaves_nothing
     timed_out_read(true);
 }
 
-/// A read that ends `TimedOut` at its deadline, then a read cancelled
-/// before its deadline. The device holds the first read's command through
-/// the tick before the deadline; with `released_early` the hold ends there,
-/// ahead of the deadline's step, and otherwise after the two later ticks.
+/// A read that ends `TimedOut` at its deadline, held by the device through
+/// the tick before it, then a read cancelled before its deadline. With
+/// `released_early` the hold ends ahead of the deadline's step and the run
+/// stops at the custody check there; otherwise after the two later ticks.
 fn timed_out_read(released_early: bool) {
     let storage = storage(1);
     let arena = arena();

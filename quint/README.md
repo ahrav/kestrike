@@ -207,7 +207,10 @@ checks of the runner's names, of the `tests` list, of the `cases` map and of
 the `blocked` map, over parsed values, to rows recorded from the judge, and
 require the committed entry of each control an obligation record of the Quint
 job cites to equal the text that `control_text` of the receipt verifier gave
-for that control when the rows were recorded. `verify-receipts admit`
+for that control when the rows were recorded. The rows that the member
+`appended` of the recorded document names are no such recording: they were
+written by hand from the registry and the runner's tables, and the document's
+head names the source of each value. `verify-receipts admit`
 requires the control's violation text to equal its `control_text` at the
 time it runs.
 
