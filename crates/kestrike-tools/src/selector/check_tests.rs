@@ -1887,15 +1887,20 @@ fn unmounted(file: &str, link: &str) -> String {
     unmounted_in("failover", file, link)
 }
 
-/// `failover_edit` writes the bytes of `file` back after the rule runs, so one scratch tree serves
-/// every row of a case.
-fn failover_edit(scratch: &Top, failover: &Path, file: &str, text: &str, by: &str) -> Vec<String> {
-    let path = failover.join(file);
-    let source = fs::read(&path).expect("the source reads");
-    replace_in(&path, text, by);
-    let found = rule(scratch, super::failover_unit_cited);
-    fs::write(&path, source).expect("the source is written back");
+fn edited<T>(path: &Path, change: impl FnOnce(&Path), read: impl FnOnce() -> T) -> T {
+    let source = fs::read(path).expect("the source reads");
+    change(path);
+    let found = read();
+    fs::write(path, source).expect("the source is written back");
     found
+}
+
+fn failover_edit(scratch: &Top, failover: &Path, file: &str, text: &str, by: &str) -> Vec<String> {
+    edited(
+        &failover.join(file),
+        |path| replace_in(path, text, by),
+        || rule(scratch, super::failover_unit_cited),
+    )
 }
 
 const UNREAD: &str = " under attributes outside the forms this check reads";
@@ -2047,26 +2052,42 @@ fn the_check_refuses_a_tree_whose_failover_keeper_lost_its_mod_line() {
             ),
         ),
     ];
-    let keeper_lines = |scratch: &Top| -> (u8, Vec<u8>, Vec<String>) {
+    let lines = |scratch: &Top| -> (u8, Vec<u8>, Vec<String>) {
         let mut err = Vec::new();
         let (code, out) = checked(&scratch.scratch.0, &mut err);
         let lines = String::from_utf8_lossy(&err)
             .lines()
-            .filter(|line| line.contains("the keeper "))
             .map(str::to_owned)
             .collect();
         (code, out, lines)
     };
     let scratch = Top::new();
     let failover = with_module(&scratch, "failover");
-    assert_eq!(keeper_lines(&scratch), (2, Vec::new(), Vec::new()));
+    let before = lines(&scratch);
+    assert!(
+        !before.2.iter().any(|line| line.contains("the keeper ")),
+        "{before:?}"
+    );
     for (parent, line, problem) in rows {
-        let path = failover.join(parent);
-        let source = fs::read(&path).expect("the source reads");
-        replace_in(&path, line, "");
+        let (code, out, after) = edited(
+            &failover.join(parent),
+            |path| replace_in(path, line, ""),
+            || lines(&scratch),
+        );
         let refusal = format!("select-tests: {problem}");
-        assert_eq!(keeper_lines(&scratch), (2, Vec::new(), vec![refusal]));
-        fs::write(&path, source).expect("the source is written back");
+        let added: Vec<&String> = after
+            .iter()
+            .filter(|line| !before.2.contains(line))
+            .collect();
+        let lost: Vec<&String> = before
+            .2
+            .iter()
+            .filter(|line| !after.contains(line))
+            .collect();
+        assert_eq!(
+            (code, out, added, lost),
+            (2, Vec::new(), vec![&refusal], Vec::new())
+        );
     }
 }
 
@@ -2102,8 +2123,8 @@ fn a_failover_keeper_below_a_link_the_check_refuses_is_a_problem() {
         ),
         (
             "reconcile_tests.rs",
-            "use core::num::{NonZeroU16, NonZeroU32};\n".to_owned(),
-            "#![cfg(any())]\nuse core::num::{NonZeroU16, NonZeroU32};\n".to_owned(),
+            "#[path = \"creation_replay_tests.rs\"]\n".to_owned(),
+            "#![cfg(any())]\n#[path = \"creation_replay_tests.rs\"]\n".to_owned(),
             below_reconcile(&|name| {
                 format!("reconcile_tests.rs declares the keeper {name}{UNREAD}")
             }),
@@ -5084,6 +5105,203 @@ fn a_storage_keeper_is_read_through_every_link_of_its_chain() {
         }
         found.push((file, from, rule(&scratch, super::storage_unit_cited)));
         expected.push((file, from, problems));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_path_to_a_default_file_name_beside_a_path_mounted_failover_keeper_is_no_second_mount() {
+    let rows = [
+        (
+            "reconcile_tests.rs",
+            "#[path = \"reconcile_tests/creation_replay.rs\"]\nmod other_replay;\n",
+        ),
+        (
+            "planned/request.rs",
+            "#[path = \"request/tests.rs\"]\nmod other_tests;\n",
+        ),
+    ];
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, text) in rows {
+        let read = edited(
+            &failover.join(file),
+            |path| append_to(path, text),
+            || rule(&scratch, super::failover_unit_cited),
+        );
+        found.push((file, read));
+        expected.push((file, Vec::new()));
+    }
+    assert_eq!(found, expected);
+}
+
+fn chained(split: &super::Split, directory: &Path, file: &str, prefix: &str) -> Vec<String> {
+    let problem = split
+        .chained(directory, file, prefix, &mut super::Parents::new())
+        .expect("the chain reads");
+    shown(&problem.into_iter().collect::<Vec<_>>())
+}
+
+#[test]
+fn a_path_mounted_keeper_counted_for_the_loom_build_stands_under_a_loom_line() {
+    const FILE: &str = "creation_replay_tests.rs";
+    const PREFIX: &str = "failover::reconcile_tests::creation_replay::";
+    let directory = top().join("crates/kestrike/src/failover");
+    let ordinary = super::FAILOVER;
+    let loom = super::Split {
+        loom: &[FILE],
+        ..super::FAILOVER
+    };
+    let refusal = unmounted(
+        FILE,
+        "reconcile_tests.rs declares the keeper creation_replay for the ordinary build, and the Loom build alone compiles its tests",
+    );
+    assert_eq!(
+        (
+            chained(&ordinary, &directory, FILE, PREFIX),
+            chained(&loom, &directory, FILE, PREFIX)
+        ),
+        (Vec::new(), vec![refusal])
+    );
+}
+
+#[test]
+fn a_keeper_inside_a_production_file_is_read_by_the_line_of_that_file() {
+    let directory = top().join("crates/kestrike/src/failover");
+    let read = |file: &str, prefix: &str| chained(&super::FAILOVER, &directory, file, prefix);
+    let refused = |file: &str, name: &str| {
+        vec![unmounted(
+            file,
+            &format!("mod.rs declares the keeper {name}{UNREAD}"),
+        )]
+    };
+    let found = [
+        read("flip.rs", "failover::flip::tests::"),
+        read("detect.rs", "failover::detect::tests::"),
+        read("flip.rs", "failover::flip::"),
+        read(
+            "tenure_replay_tests.rs",
+            "failover::tenure_replay_tests::tests::",
+        ),
+        read("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
+    ];
+    let expected = [
+        Vec::new(),
+        Vec::new(),
+        refused("flip.rs", "flip"),
+        refused("tenure_replay_tests.rs", "tenure_replay_tests"),
+        Vec::new(),
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_keeper_in_a_module_named_by_a_reserved_word_is_read_by_its_bare_name() {
+    let scratch = Top::new();
+    let failover = with_module(&scratch, "failover");
+    append_to(&failover.join("mod.rs"), "#[cfg(test)]\nmod r#type;\n");
+    let holder = "#[cfg(test)]\n#[path = \"type_tests.rs\"]\nmod tests;\n";
+    fs::write(failover.join("type.rs"), holder).expect("the file is written");
+    let read = |file: &str, prefix: &str| chained(&super::FAILOVER, &failover, file, prefix);
+    assert_eq!(
+        (
+            read("type.rs", "failover::r#type::"),
+            read("type_tests.rs", "failover::r#type::tests::"),
+            read("type_tests.rs", "failover::type::tests::"),
+        ),
+        (Vec::new(), Vec::new(), Vec::new())
+    );
+}
+
+#[test]
+fn a_failover_holder_the_check_cannot_follow_is_a_refusal_that_names_the_first_link() {
+    let ordinary = "#[cfg(all(test, target_os = \"linux\", target_pointer_width = \"64\"))]\n";
+    let holder = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n";
+    let reconcile = format!("{ordinary}pub(crate) mod reconcile_tests;\n");
+    let moved =
+        format!("{ordinary}#[path = \"reconcile_moved.rs\"]\npub(crate) mod reconcile_tests;\n");
+    let planned = format!("{holder}pub mod planned;\n");
+    let report = format!("{holder}pub mod report;\n");
+    let inline = |inner: &str| {
+        format!("{holder}pub mod report {{\n{inner}    #[cfg(test)]\n    mod sha256_tests;\n}}\n")
+    };
+    let below_reconcile: Vec<String> = [
+        "creation_replay_tests.rs",
+        "loss_replay_tests.rs",
+        "standbys_replay_tests.rs",
+    ]
+    .iter()
+    .map(|keeper| {
+        unmounted(
+            keeper,
+            &format!("mod.rs declares the keeper reconcile_tests{UNREAD}"),
+        )
+    })
+    .collect();
+    let request = vec![unmounted(
+        "planned/request_tests.rs",
+        &format!("mod.rs declares the keeper planned{UNREAD}"),
+    )];
+    let sha256 = vec![unmounted(
+        "report/sha256_tests.rs",
+        &format!("mod.rs declares the keeper report{UNREAD}"),
+    )];
+    type Edit<'a> = (&'a str, &'a str, String);
+    let rows: [(&str, Vec<Edit>, Vec<String>); 5] = [
+        (
+            "a holder moved through a path",
+            vec![("mod.rs", &reconcile, moved)],
+            below_reconcile,
+        ),
+        (
+            "two links at once",
+            vec![
+                (
+                    "mod.rs",
+                    &planned,
+                    "#[cfg(any())]\npub mod planned;\n".to_owned(),
+                ),
+                ("planned/mod.rs", "pub mod request;\n", String::new()),
+            ],
+            request,
+        ),
+        (
+            "an inline holder",
+            vec![("mod.rs", &report, inline(""))],
+            Vec::new(),
+        ),
+        (
+            "an inner cfg of an inline holder",
+            vec![("mod.rs", &report, inline("    #![cfg(any())]\n"))],
+            sha256.clone(),
+        ),
+        (
+            "an inner r#cfg of an inline holder",
+            vec![("mod.rs", &report, inline("    #![r#cfg(any())]\n"))],
+            sha256,
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (row, edits, problems) in rows {
+        let scratch = Top::new();
+        let failover = with_module(&scratch, "failover");
+        for (file, from, to) in &edits {
+            replace_in(&failover.join(file), from, to);
+            if to.contains("reconcile_moved.rs") {
+                fs::rename(
+                    failover.join("reconcile_tests.rs"),
+                    failover.join("reconcile_moved.rs"),
+                )
+                .expect("the file is moved");
+            }
+        }
+        let read = match super::failover_unit_cited(&scratch.loaded()) {
+            Ok(problems) => shown(&problems),
+            Err(error) => shown(&[super::problem_of(&error)]),
+        };
+        found.push((row, read));
+        expected.push((row, problems));
     }
     assert_eq!(found, expected);
 }

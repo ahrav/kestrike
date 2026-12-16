@@ -2207,13 +2207,15 @@ type LineRule<'a> = &'a dyn Fn(&[String]) -> Option<&'static str>;
 /// `Tree` is a module of the kernel crate whose keepers [`chain`] reads. `directory` holds the
 /// module's `mod.rs`, and `shown` is that directory below the checkout's top with a closing `/`.
 /// `own` judges the outer attributes of a keeper's own `mod` item where the item mounts the file
-/// of its module by name. `above` judges those of each `mod` item above a keeper's own, and those
-/// a keeper's own item carries beside the `#[path]` that mounts the keeper's file.
+/// of its module by name. `above` judges the outer attributes of each `mod` item above a keeper's
+/// own. `beside` judges the outer attributes a keeper's own item carries beside the `#[path]`
+/// that mounts the keeper's file.
 struct Tree<'a> {
     directory: &'a Path,
     shown: &'a str,
     above: LineRule<'a>,
     own: LineRule<'a>,
+    beside: LineRule<'a>,
 }
 
 /// `Mount` classifies a keeper's file by the chain of `mod` items from its tree's `mod.rs` to it.
@@ -2418,39 +2420,43 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
     let segments: Vec<&str> = module.split('/').collect();
     let (mut parent, mut inline): (PathBuf, Vec<usize>) = (PathBuf::from("mod.rs"), Vec::new());
     let mut failed = None;
+    let own = [file.to_owned()];
+    let mut end = 0;
     for (depth, name) in segments.iter().enumerate() {
-        let shown = format!("{}{}", tree.shown, parent.display());
-        let keeper = |words: &str| declares_keeper(&shown, name, words);
-        let absent = || holds_no_line(&shown, name);
+        let above = &module[..end];
+        end += name.len() + usize::from(depth > 0);
+        let reached = &module[..end];
+        let shown = || format!("{}{}", tree.shown, parent.display());
+        let keeper = |words: &str| declares_keeper(&shown(), name, words);
+        let absent = || holds_no_line(&shown(), name);
         let items = cached(tree.directory, &parent, parents)?;
         let gated = inline.is_empty() && items.inner_cfg;
         let mut lines = &items.lines[..];
         for at in &inline {
             lines = &lines[*at].inner;
         }
-        let module = segments[..=depth].join("/");
         let base = if inline.is_empty() {
             parent
                 .parent()
                 .map(Path::to_string_lossy)
                 .unwrap_or_default()
         } else {
-            segments[..depth].join("/").into()
+            above.into()
         };
         let last = depth + 1 == segments.len();
-        let mut files = default_files(&module).to_vec();
-        let by_name = files.iter().any(|named| named == file);
-        if last && !by_name {
-            files.push(file.to_owned());
-        }
-        let at = match declaration(lines, name, &base, &files) {
+        let defaults = default_files(reached);
+        let by_name = defaults.iter().any(|named| named == file);
+        let files: &[String] = if last && !by_name { &own } else { &defaults };
+        let at = match declaration(lines, name, &base, files) {
             Declaration::Absent => return Ok(Mount::Absent(failed.unwrap_or_else(absent))),
             Declaration::Renamed => {
-                let renamed = keeper(" under another name through #[path]");
+                let renamed = keeper(RENAMED);
                 return Ok(Mount::Declared(failed.or(Some(renamed))));
             }
             Declaration::Unread => {
-                return Ok(Mount::Declared(failed.or(Some(unread_path(&shown, name)))));
+                return Ok(Mount::Declared(
+                    failed.or(Some(unread_path(&shown(), name))),
+                ));
             }
             Declaration::Several => {
                 let several = keeper(" in several mod lines");
@@ -2472,7 +2478,7 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
         } else if by_name {
             (tree.own)(&line.attributes)
         } else {
-            path_mount(line, &base, file, tree.above)
+            path_mount(line, &base, file, tree.beside)
         };
         if let Some(words) = refused {
             if failed.is_none() && !last && !may_keep(&tree.directory.join(file)) {
@@ -2483,7 +2489,7 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
         if !line.file {
             inline.push(at);
         } else if !last {
-            let next = parent_file(tree.directory, &module)?;
+            let next = parent_file(tree.directory, reached)?;
             let path = tree.directory.join(&next);
             if !parents.contains_key(&path) && !stands(&path)? {
                 return Ok(Mount::Absent(failed.unwrap_or_else(|| keeper(NO_FILE))));
@@ -2682,29 +2688,45 @@ impl Split {
     ) -> Result<Option<Text>, Error> {
         let shown = format!("crates/kestrike/src/{}/", self.module);
         let counted = self.counted(file);
-        let whole = format!("{}::{}::", self.module, stem(file).replace('/', "::"));
+        let listed: Vec<String> = stem(file).split('/').map(listed_name).collect();
+        let whole = format!("{}::{}::", self.module, listed.join("::"));
+        let inside = prefix != whole;
         let (reads, other): (&[&str], &[&str]) = match counted {
-            _ if prefix != whole => (&HOLDER_LINES, &[]),
+            _ if inside => (&HOLDER_LINES, &[]),
             Build::Ordinary => (&ORDINARY_LINES, &LOOM_LINES),
             Build::Loom => (&LOOM_LINES, &ORDINARY_LINES),
         };
         let own = |attributes: &[String]| match attributes {
+            [] if inside => None,
             [one] if reads.contains(&one.as_str()) => None,
             [one] if other.contains(&one.as_str()) => Some(other_build(counted)),
             _ => Some(UNREAD_LINE),
+        };
+        let beside = |attributes: &[String]| match (counted, attributes) {
+            (Build::Ordinary, _) => (self.above)(attributes),
+            (Build::Loom, [one]) if LOOM_LINES.contains(&one.as_str()) => None,
+            (Build::Loom, []) => Some(other_build(counted)),
+            (Build::Loom, [one]) if ORDINARY_LINES.contains(&one.as_str()) => {
+                Some(other_build(counted))
+            }
+            (Build::Loom, _) => Some(UNREAD_LINE),
         };
         let tree = Tree {
             directory,
             shown: &shown,
             above: &self.above,
             own: &own,
+            beside: &beside,
         };
         let below = prefix
             .strip_prefix(self.module)
             .and_then(|below| below.strip_prefix("::"))
             .and_then(|below| below.strip_suffix("::"))
             .filter(|_| !prefix.starts_with(&whole));
-        let module = below.map_or_else(|| stem(file).to_owned(), |below| below.replace("::", "/"));
+        let module = below.map_or_else(
+            || stem(file).to_owned(),
+            |below| below.split("::").map(unraw).collect::<Vec<_>>().join("/"),
+        );
         let problem = match chain(&tree, &module, file, parents)? {
             Mount::Absent(problem) => Some(problem),
             Mount::Declared(problem) => problem,
@@ -2949,6 +2971,7 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
         shown: NET,
         above: &net_line,
         own: &net_line,
+        beside: &net_line,
     };
     let mut own = own_unit_tests(&directory, |file| {
         Ok(match chain(&tree, stem(file), file, &mut parents)? {
