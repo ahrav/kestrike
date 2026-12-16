@@ -15,10 +15,15 @@
 //!   to 4,096 bytes, its largest transfer a multiple of 4,096 bytes up to 256 KiB, and its `large_commands` the
 //!   commands of the longest object at that block and transfer; the wire's `data_datagrams` are each class's
 //!   `ceil((body + metadata) / 8192)`. No volume's file is one of a workload whose `raw_flush` is true: the raw
-//!   volume case refuses its plan. The last member of the `facts` is `"plan_sha256"`, 64 lowercase hexadecimal
-//!   digits: a raw case writes there the SHA-256 of the bytes of the plan file it ran by, and the reader holds
-//!   it to the SHA-256 of the plan `plan::text` prints for the workload, so a file that was run by another plan
-//!   is refused.
+//!   volume case refuses its plan. The `facts` end with `"plan_sha256"` and `"tape_sha256"`, each 64 lowercase
+//!   hexadecimal digits: a raw case writes there the SHA-256 of the bytes of the plan file it ran by and of the
+//!   tape file it read. The reader holds the first to the SHA-256 of the plan `plan::text` prints for the
+//!   workload, so a file that was run by another plan is refused, and [`Opened::read`] holds the second to the
+//!   SHA-256 of the tape its schedule was built from, so a file that was run by a tape of other keys is refused:
+//!   on the volume a key sets the device offset of its read, and no row carries the key. No file is one of a
+//!   workload with an object longer than its raw case takes: more than
+//!   [`STRIPE_DATAGRAMS`] DATA datagrams on the wire, or more than [`COMMANDS_MAX`] commands at the volume's
+//!   stated block and transfer.
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
 //!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
 //!   gives it: a read or a hit for a key of the population, a write or a fill for a key above it.
@@ -55,6 +60,19 @@ const DATA_BYTES: u64 = 8192;
 const UNIT_BYTES: u64 = 4096;
 /// The driver's largest command, in bytes.
 const COMMAND_MAX_BYTES: u64 = 256 << 10;
+/// The most DATA datagrams an object of the wire takes: one stripe of the transport, the raw wire case's
+/// `STRIPE`. The case refuses a plan with a longer object.
+pub const STRIPE_DATAGRAMS: u64 = 64;
+/// The most commands an object of the volume takes: the raw volume case counts a row's outstanding commands in
+/// a `u8` and refuses a plan with an object of more.
+pub const COMMANDS_MAX: u64 = 255;
+// An object of an accepted file has the length a raw case holds. The volume's, rounded, is at most
+// `COMMANDS_MAX` commands of `COMMAND_MAX_BYTES`: it fits the case's `u32` and the span of one GiB, the least a
+// workload names. The wire's is at most `STRIPE_DATAGRAMS` payloads and fits the case's `u32`. A workload's
+// object holds a byte or more, so neither is empty.
+const _: () = assert!(COMMANDS_MAX * COMMAND_MAX_BYTES <= u32::MAX as u64);
+const _: () = assert!(COMMANDS_MAX * COMMAND_MAX_BYTES <= 1 << 30);
+const _: () = assert!(STRIPE_DATAGRAMS * DATA_BYTES <= u32::MAX as u64);
 /// How long behind its send an exchange of the wire that is not complete is a row `lost`, in microseconds: the
 /// raw wire case's `LOST_US`.
 pub const LOST_US: u64 = 1_000_000;
@@ -312,25 +330,27 @@ fn totals(workload: &Workload) -> Option<Vec<u64>> {
         .collect()
 }
 
-/// Checks a header's `facts` against the ceiling run's derivation for `workload`, and their last member, the
-/// digest of the plan the case ran by, against the plan the tool prints for `workload`.
-fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String> {
+/// Checks a header's `facts` against the ceiling run's derivation for `workload`, and the digest of the plan the
+/// case ran by against the plan the tool prints for `workload`. Returns their last member, the digest of the
+/// tape the case read.
+fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<String, String> {
     let unrounded = "belongs to a workload with an object too long to round";
     let totals = totals(workload).ok_or(unrounded)?;
-    let planned = match which {
+    let (planned, taped) = match which {
         Which::Volume => {
             if workload.raw_flush() {
                 let flushed = "belongs to a workload that asks for a flush, which the raw volume case refuses";
                 return Err(flushed.to_owned());
             }
-            let other = "holds other facts than the volume's three and its plan's digest";
+            let other = "holds other facts than the volume's three and the digests of its plan and its tape";
             let keys = [
                 "sector_bytes",
                 "transfer_bytes",
                 "large_commands",
                 "plan_sha256",
+                "tape_sha256",
             ];
-            let [sector, transfer, commands, planned] = members(facts, keys).ok_or(other)?;
+            let [sector, transfer, commands, planned, taped] = members(facts, keys).ok_or(other)?;
             let [Some(sector), Some(transfer), Some(commands)] =
                 [sector, transfer, commands].map(integer)
             else {
@@ -346,17 +366,22 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String>
             let longest = totals.iter().copied().max().unwrap_or(0);
             let rounded = longest.checked_next_multiple_of(sector).ok_or(unrounded)?;
             let derived = rounded.div_ceil(transfer);
+            if derived > COMMANDS_MAX {
+                return Err(format!(
+                    "gives the longest object {derived} commands, more than the {COMMANDS_MAX} a row of the raw volume case counts"
+                ));
+            }
             if commands != derived {
                 return Err(format!(
                     "states {commands} commands for the longest object, and the derivation gives {derived}"
                 ));
             }
-            planned
+            (planned, taped)
         }
         Which::Wire => {
-            let other = "holds other facts than the wire's datagram counts and its plan's digest";
-            let [counts, planned] =
-                members(facts, ["data_datagrams", "plan_sha256"]).ok_or(other)?;
+            let other = "holds other facts than the wire's datagram counts and the digests of its plan and its tape";
+            let keys = ["data_datagrams", "plan_sha256", "tape_sha256"];
+            let [counts, planned, taped] = members(facts, keys).ok_or(other)?;
             let stated = match counts {
                 Value::Array(counts) => counts.iter().map(integer).collect(),
                 _ => None,
@@ -366,26 +391,40 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<(), String>
                 .iter()
                 .map(|total| total.div_ceil(DATA_BYTES))
                 .collect();
+            let longest = derived.iter().copied().max().unwrap_or(0);
+            if longest > STRIPE_DATAGRAMS {
+                return Err(format!(
+                    "belongs to a workload with an object of {longest} DATA datagrams, more than the {STRIPE_DATAGRAMS} of a stripe of the raw wire case"
+                ));
+            }
             if stated != derived {
                 return Err(format!(
                     "states the DATA datagrams {stated:?}, and the derivation gives {derived:?}"
                 ));
             }
-            planned
+            (planned, taped)
         }
     };
     let printed = sha256::hex(plan::text(workload).as_bytes());
     match word(planned) {
-        Some(stated) if stated == printed => Ok(()),
+        Some(stated) if stated == printed => {}
         Some(stated) if sha256::is_hex(stated) => {
-            Err("was run by another plan than the workload's".to_owned())
+            return Err("was run by another plan than the workload's".to_owned());
         }
-        _ => Err("names no plan digest of 64 lowercase hexadecimal digits".to_owned()),
+        _ => return Err("names no plan digest of 64 lowercase hexadecimal digits".to_owned()),
     }
+    let taped = word(taped).filter(|stated| sha256::is_hex(stated));
+    let taped = taped.ok_or("names no tape digest of 64 lowercase hexadecimal digits")?;
+    Ok(taped.to_owned())
 }
 
-/// Checks a header line against `workload` and returns its seed and its commit.
-fn head(which: Which, header: &Value, workload: &Workload) -> Result<(u64, String), String> {
+/// Checks a header line against `workload` and returns its seed, its commit and the digest of the tape its case
+/// read.
+fn head(
+    which: Which,
+    header: &Value,
+    workload: &Workload,
+) -> Result<(u64, String, String), String> {
     let keys = [
         "raw",
         "kind",
@@ -411,12 +450,12 @@ fn head(which: Which, header: &Value, workload: &Workload) -> Result<(u64, Strin
     let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
     let commit = word(built).filter(|text| text.len() == 40 && text.bytes().all(digit));
     let commit = commit.ok_or("names no commit of 40 lowercase hexadecimal digits")?;
-    facts(which, stated, workload).map(|()| (seed, commit.to_owned()))
+    facts(which, stated, workload).map(|taped| (seed, commit.to_owned(), taped))
 }
 
 /// A file whose header is read and accepted, with what the header and its workload hold the parts to: the
-/// workload's digest and the header's seed, which name the tape, and the workload's `concurrency` and
-/// `saturation_s`.
+/// workload's digest and the header's seed, which name the tape, the digest of the tape the case read, and the
+/// workload's `concurrency` and `saturation_s`.
 pub struct Opened<R> {
     which: Which,
     lines: Lines<R>,
@@ -424,6 +463,7 @@ pub struct Opened<R> {
     workload_sha256: String,
     seed: u64,
     commit: String,
+    tape_sha256: String,
     concurrency: u64,
     saturation_us: u64,
 }
@@ -441,7 +481,7 @@ impl<R: BufRead> Opened<R> {
         let Some(value) = lines.value()? else {
             return Err(lines.refused("the file is empty"));
         };
-        let (seed, commit) =
+        let (seed, commit, tape_sha256) =
             head(which, &value, workload).map_err(|reason| lines.refused(reason))?;
         // The value was read from the line's bytes as UTF-8, so the text is the line as the file holds it.
         let header = String::from_utf8_lossy(&lines.line).into_owned();
@@ -452,6 +492,7 @@ impl<R: BufRead> Opened<R> {
             workload_sha256: workload.sha256().to_owned(),
             seed,
             commit,
+            tape_sha256,
             concurrency: workload.concurrency(),
             saturation_us: saturation_us(workload),
         })
@@ -471,8 +512,9 @@ impl<R: BufRead> Opened<R> {
     ///
     /// # Errors
     ///
-    /// A schedule of another workload or seed than the header names, at line 1 and ahead of every part, and the
-    /// first line that breaks the file's form or differs from the schedule, as the module's text states.
+    /// A schedule of another workload or seed than the header names, and a header whose `tape_sha256` is not the
+    /// digest of the schedule's tape, each at line 1 and ahead of every part; and the first line that breaks the
+    /// file's form or differs from the schedule, as the module's text states.
     pub fn read(self, schedule: &Schedule) -> Result<Raw, Refused> {
         self.read_within(schedule, COUNT_MAX)
     }
@@ -482,6 +524,10 @@ impl<R: BufRead> Opened<R> {
         if schedule.workload_sha256() != self.workload_sha256 || schedule.seed() != self.seed {
             let fault =
                 "is read against the tape of another workload or seed than its header names";
+            return Err(self.lines.refused(fault));
+        }
+        if schedule.tape_sha256() != self.tape_sha256 {
+            let fault = "was run by another tape than the one of its workload and seed";
             return Err(self.lines.refused(fault));
         }
         let [open, single_below, below, single_above, above] = self.which.parts();

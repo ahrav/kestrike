@@ -4,7 +4,10 @@
 
 use std::io::{self, BufRead, BufReader, Read};
 
-use super::{LINE_MAX_BYTES, LOST_US, Opened, Part, Raw, Refused, SPAN_MAX_US, Sample, Which};
+use super::{
+    COMMANDS_MAX, LINE_MAX_BYTES, LOST_US, Opened, Part, Raw, Refused, SPAN_MAX_US,
+    STRIPE_DATAGRAMS, Sample, Which,
+};
 use crate::measure::reader::{Value, parse};
 use crate::measure::sha256;
 use crate::measure::tape;
@@ -48,6 +51,14 @@ pub(crate) fn plan_text(concurrency: u64, saturation_s: u64) -> String {
     format!(
         "object_bytes 8192 15743 241011 8076\nmetadata_bytes 48 48 48 0\npopulation_objects 64\nvolume_gib 1\nconcurrency {concurrency}\nsteady_s 6\nsaturation_s {saturation_s}\nraw_flush false\n"
     )
+}
+
+/// The SHA-256 of the tape the tape writer prints for `workload` and `seed`, which a raw case states of the tape
+/// file it read.
+pub(crate) fn tape_sha256(workload: &Workload, seed: u64) -> String {
+    let mut bytes = Vec::new();
+    tape::write(workload, seed, &mut bytes).expect("the tape is written");
+    sha256::hex(&bytes)
 }
 
 /// A row as an accepted file holds it, for the cases of the modules that read an accepted file.
@@ -182,8 +193,9 @@ pub(crate) fn samples_at(
         Which::Wire => r#""data_datagrams":[2,2,30,1]"#,
     };
     let planned = sha256::hex(plan_text(concurrency, saturation_s).as_bytes());
+    let taped_by = tape_sha256(&workload, seed);
     let mut text = format!(
-        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"plan_sha256\":\"{planned}\"}}}}\n",
+        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{taped_by}\"}}}}\n",
         workload.sha256()
     );
     let slot_of = |above: bool, class: usize| if above { 4 } else { class };
@@ -608,18 +620,18 @@ fn a_file_of_another_workload_or_form_is_refused() {
         ),
         (
             header(",\"large_commands\":1", ""),
-            "holds other facts than the volume's three and its plan's digest",
+            "holds other facts than the volume's three and the digests of its plan and its tape",
         ),
         (
             header("\"large_commands\":1", "\"large_commands\":\"1\""),
-            "holds other facts than the volume's three and its plan's digest",
+            "holds other facts than the volume's three and the digests of its plan and its tape",
         ),
         (
             header(
                 "\"sector_bytes\":512,\"transfer_bytes\":262144",
                 "\"transfer_bytes\":262144,\"sector_bytes\":512",
             ),
-            "holds other facts than the volume's three and its plan's digest",
+            "holds other facts than the volume's three and the digests of its plan and its tape",
         ),
         (
             header(",\"facts\"", ",\"run\":1,\"facts\""),
@@ -649,7 +661,7 @@ fn a_file_of_another_workload_or_form_is_refused() {
     let worded = changed(&wire, 1, |line| {
         Some(line.replace("[2,2,30,1]", "[2,2,\"30\",1]"))
     });
-    let reason = "holds other facts than the wire's datagram counts and its plan's digest";
+    let reason = "holds other facts than the wire's datagram counts and the digests of its plan and its tape";
     assert_eq!(refusal(Which::Wire, &worded), (1, reason.to_owned()));
     assert_eq!(
         refusal(Which::Wire, &volume).1,
@@ -1016,10 +1028,11 @@ fn a_file_is_read_against_the_tape_of_its_header_s_workload_and_seed() {
             against(&relabeled, &one, (&one, 5)),
             Err((1, other.to_owned()))
         );
-        let (at, reason) = against(&relabeled, &one, (&one, 3)).unwrap_err();
-        assert!(
-            at > 2 && reason.contains(", and the tape gives "),
-            "{reason}"
+        let ran = "was run by another tape than the one of its workload and seed";
+        assert_eq!(
+            against(&relabeled, &one, (&one, 3)),
+            Err((1, ran.to_owned())),
+            "the header names the tape of seed 5"
         );
         let short = changed(&samples(which, 3), 1, |_| {
             Some(line(&samples_for(which, 3, 2), 1).to_owned())
@@ -1147,8 +1160,9 @@ fn a_row_of_the_volume_lasts_no_longer_than_the_case_writes() {
 
 /// A row of the wire is `ok` where it ends less than a second behind its start and `lost` from a second on, the
 /// wire case's rule of a lost exchange: each outcome is read on its side of the second and refused on the other
-/// side, for a hit and a fill of the open part and for a fill of a rate part, the row behind the last part's
-/// 800 at line 4,811.
+/// side, for a hit and a fill of the open part, for a hit of a rate part, the last of its 500 rows at line
+/// 3,756 with the lines behind it moved on, and for a fill of a rate part, the row behind the last part's 800 at
+/// line 4,811.
 #[test]
 fn a_row_of_the_wire_is_ok_inside_its_second_and_lost_from_it_on() {
     assert_eq!(LOST_US, 1_000_000);
@@ -1182,6 +1196,17 @@ fn a_row_of_the_wire_is_ok_inside_its_second_and_lost_from_it_on() {
         };
         sides(&lasting, at);
     }
+    let moved = shifted(&text, 3757, 1 << 21);
+    assert!(line(&moved, 3756).contains("\"hit\"") && line(&moved, 3757).contains("\"end_us\""));
+    let start = stamps(line(&moved, 3756))[1];
+    let lasting = |span: u64, word: &str| {
+        let text = changed(&moved, 3756, |line| {
+            with_stamps(&outcome(line, word), [start, start, start + span])
+        });
+        let read = read(Which::Wire, &text);
+        read.map(|raw| raw.rate(false).samples()[499].ok())
+    };
+    sides(&lasting, 3756);
     let lasting = |span: u64, word: &str| {
         let text = drained_of(Which::Wire, 1, span, 10_021_039 + span);
         let text = changed(&text, 4811, |line| Some(outcome(line, word)));
@@ -1218,13 +1243,18 @@ raw_flush false
         let digest = sha256::hex(plan.as_bytes());
         assert_eq!(format!("\"plan_sha256\":\"{digest}\""), member);
     }
+    let taped =
+        r#""tape_sha256":"c63a6f01c8f64a43a8226291a541e6acb76567104b5ad7a9e98eda0b44177c3f""#;
+    let written = tape_sha256(&small, 1);
+    assert_eq!(format!("\"tape_sha256\":\"{written}\""), taped);
+    assert_eq!(Schedule::of(&small, 1).unwrap().tape_sha256(), written);
     let volume = |transfer: u64, large: u64| {
         format!(
-            "{{\"raw\":\"volume\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},{planned}}}}}\n"
+            "{{\"raw\":\"volume\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},{planned},{taped}}}}}\n"
         )
     };
     let wire = format!(
-        "{{\"raw\":\"wire\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],{planned}}}}}\n"
+        "{{\"raw\":\"wire\",{members},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],{planned},{taped}}}}}\n"
     );
     for (which, header) in [
         (Which::Volume, volume(262_144, 1)),
@@ -1268,6 +1298,62 @@ fn a_volume_s_file_of_a_workload_that_asks_for_a_flush_is_refused() {
     assert!(Opened::open(Which::Wire, header(Which::Wire).as_bytes(), &flushed).is_ok());
 }
 
+/// No file is one of a workload with an object longer than its raw case takes. On the wire an object of 64
+/// DATA datagrams, 524,288 bytes with its metadata, opens, and one of a byte more, 65 datagrams, is refused
+/// under a header that states 65; the volume's header of that workload opens. On the volume an object of 255
+/// commands, 1,044,480 bytes at a transfer of 4,096, opens, and one of a byte more, 256 commands, is refused
+/// under a header that states 256, and opens at the transfer of 256 KiB, where it takes four. Each header names
+/// its workload's digest and its plan's.
+#[test]
+fn a_file_of_an_object_longer_than_its_raw_case_takes_is_refused() {
+    assert_eq!((STRIPE_DATAGRAMS, COMMANDS_MAX), (64, 255));
+    let opened = |which: Which, body: u64, facts: &str| {
+        let sized = WORKLOAD.replace("241011", &body.to_string());
+        let workload = Workload::read(sized.as_bytes()).expect("the workload reads");
+        let plan = plan_text(4, 1).replace("241011", &body.to_string());
+        let half = match which {
+            Which::Volume => "volume",
+            Which::Wire => "wire",
+        };
+        let header = format!(
+            "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":3,\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}\n",
+            workload.sha256(),
+            sha256::hex(plan.as_bytes()),
+            tape_sha256(&workload, 3)
+        );
+        let opened = Opened::open(which, header.as_bytes(), &workload);
+        opened.map(|_| ()).map_err(|refused| refused.to_string())
+    };
+    let stripe = 64 * 8192 - 48;
+    let counts = |large: u64| format!("\"data_datagrams\":[2,2,{large},1]");
+    assert_eq!(opened(Which::Wire, stripe, &counts(64)), Ok(()));
+    let longer = "line 1: belongs to a workload with an object of 65 DATA datagrams, more than the 64 of a stripe of the raw wire case";
+    assert_eq!(
+        opened(Which::Wire, stripe + 1, &counts(65)),
+        Err(longer.to_owned())
+    );
+    let geometry = |transfer: u64, commands: u64| {
+        format!("\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{commands}")
+    };
+    assert_eq!(
+        opened(Which::Volume, stripe + 1, &geometry(262_144, 3)),
+        Ok(()),
+        "the stripe is the wire's alone"
+    );
+    let most = 255 * 4096 - 48;
+    assert_eq!(opened(Which::Volume, most, &geometry(4096, 255)), Ok(()));
+    let more = "line 1: gives the longest object 256 commands, more than the 255 a row of the raw volume case counts";
+    assert_eq!(
+        opened(Which::Volume, most + 1, &geometry(4096, 256)),
+        Err(more.to_owned())
+    );
+    assert_eq!(
+        opened(Which::Volume, most + 1, &geometry(262_144, 4)),
+        Ok(()),
+        "the count is of the commands at the stated transfer"
+    );
+}
+
 /// A file names the plan its case ran by, as the last member of its header's `facts`: the SHA-256 of the plan
 /// file's bytes. The fixture file, whose digest is that of the plan the tool prints for the workload, is read.
 /// A file that was run by another plan is refused at line 1: a plan of other sizes that give the same datagrams
@@ -1295,18 +1381,18 @@ fn a_file_that_was_run_by_another_plan_is_refused_at_its_header() {
     for (which, facts) in [
         (
             Which::Volume,
-            "holds other facts than the volume's three and its plan's digest",
+            "holds other facts than the volume's three and the digests of its plan and its tape",
         ),
         (
             Which::Wire,
-            "holds other facts than the wire's datagram counts and its plan's digest",
+            "holds other facts than the wire's datagram counts and the digests of its plan and its tape",
         ),
     ] {
         let text = samples(which, 3);
         let member = format!("\"plan_sha256\":\"{printed}\"");
         assert!(
-            line(&text, 1).ends_with(&format!(",{member}}}}}")),
-            "the member stands last in the facts"
+            line(&text, 1).contains(&format!(",{member},\"tape_sha256\":\"")),
+            "the member stands ahead of the tape's digest, the last of the facts"
         );
         assert!(read(which, &text).is_ok(), "the workload's own plan");
         let with = |from: &str, to: &str| {
@@ -1336,6 +1422,93 @@ fn a_file_that_was_run_by_another_plan_is_refused_at_its_header() {
             Some(line.replacen("\"facts\":{", &format!("\"facts\":{{{member},"), 1))
         });
         assert_eq!(refusal(which, &first), (1, facts.to_owned()));
+    }
+}
+
+/// A file names the tape its case read, as the last member of its header's `facts`: the SHA-256 of the tape
+/// file's bytes. The fixture file, whose digest is that of the tape the tape writer prints for the workload and
+/// the seed, is read. A file whose header holds the digest of that tape with the key of its first open row
+/// exchanged for another key of the population of the row's class is refused at line 1, on the volume and on
+/// the wire: its rows are the fixture's own, and on the volume the other key is another offset of the device.
+/// A member that is no digest of 64 lowercase hexadecimal digits names no tape's digest, and a header that
+/// lacks the member, or holds it ahead of the plan's, holds other facts.
+#[test]
+fn a_file_that_was_run_by_another_tape_is_refused_at_its_header() {
+    let mut bytes = Vec::new();
+    tape::write(&workload(), 3, &mut bytes).expect("the fixture tape is written");
+    let tape = String::from_utf8(bytes).expect("a tape is UTF-8");
+    let digest = sha256::hex(tape.as_bytes());
+    let members = |row: &str| -> Vec<String> {
+        let inner = row.trim_matches(['[', ']']);
+        inner.split(',').map(str::to_owned).collect()
+    };
+    let rows: Vec<&str> = tape.lines().collect();
+    let opens = "{\"section\":\"open\"";
+    let opened = rows.iter().position(|row| row.starts_with(opens)).unwrap();
+    let first = members(rows[opened + 1]);
+    let (key, class) = (&first[2], &first[3]);
+    assert_eq!(
+        rows[opened + 1],
+        format!("[0,\"get\",{key},{class},1]"),
+        "the first open row reads a key of the population"
+    );
+    let load = rows[2..opened].iter().map(|row| members(row));
+    let other = load
+        .filter(|row| &row[3] == class && &row[2] != key)
+        .map(|row| row[2].clone())
+        .next()
+        .expect("the population holds another key of the class");
+    let exchanged = tape.replacen(
+        rows[opened + 1],
+        &format!("[0,\"get\",{other},{class},1]"),
+        1,
+    );
+    let stale = sha256::hex(exchanged.as_bytes());
+    assert_ne!(stale, digest);
+    let ran = "was run by another tape than the one of its workload and seed";
+    let formless = "names no tape digest of 64 lowercase hexadecimal digits";
+    for (which, facts) in [
+        (
+            Which::Volume,
+            "holds other facts than the volume's three and the digests of its plan and its tape",
+        ),
+        (
+            Which::Wire,
+            "holds other facts than the wire's datagram counts and the digests of its plan and its tape",
+        ),
+    ] {
+        let text = samples(which, 3);
+        let member = format!("\"tape_sha256\":\"{digest}\"");
+        assert!(
+            line(&text, 1).ends_with(&format!(",{member}}}}}")),
+            "the member stands last in the facts"
+        );
+        assert!(read(which, &text).is_ok(), "the workload's own tape");
+        let with = |from: &str, to: &str| {
+            assert!(line(&text, 1).contains(from), "{from}");
+            refusal(
+                which,
+                &changed(&text, 1, |line| Some(line.replacen(from, to, 1))),
+            )
+        };
+        let named = format!("\"tape_sha256\":\"{stale}\"");
+        assert_eq!(with(&member, &named), (1, ran.to_owned()));
+        for stated in [
+            format!("\"{}\"", digest.to_uppercase()),
+            format!("\"{}\"", &digest[1..]),
+            "7".to_owned(),
+        ] {
+            let named = format!("\"tape_sha256\":{stated}");
+            let refused = with(&member, &named);
+            assert_eq!(refused, (1, formless.to_owned()), "{stated}");
+        }
+        assert_eq!(with(&format!(",{member}"), ""), (1, facts.to_owned()));
+        let ahead = changed(&text, 1, |line| {
+            let line = line.replacen(&format!(",{member}"), "", 1);
+            let planned = ",\"plan_sha256\"";
+            Some(line.replacen(planned, &format!(",{member}{planned}"), 1))
+        });
+        assert_eq!(refusal(which, &ahead), (1, facts.to_owned()));
     }
 }
 
