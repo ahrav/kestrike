@@ -1381,9 +1381,8 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
             compare(&other, name, &dir.0).unwrap_err(),
             format!("{module} is blob {frozen}, recorded {id}")
         );
-        let mut edited = fs::OpenOptions::new().append(true).open(&model).unwrap();
-        edited.write_all(b"\n").unwrap();
-        drop(edited);
+        let tree = fs::read_to_string(&model).unwrap();
+        fs::write(&model, changed_copy(&tree, recorded(&model_path))).unwrap();
         let drifted = compare(document, name, &dir.0).unwrap();
         assert_eq!((drifted.rows, drifted.same), (rows, false), "{name}");
     }
