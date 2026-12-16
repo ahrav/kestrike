@@ -153,9 +153,7 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         let blank = line.trim_matches([' ', '\t']).is_empty();
         let begins = begins(line);
         let ends = match begins {
-            Some(Begins::Quote) => {
-                !brackets.quoted || line.trim_matches([' ', '\t', '>']).is_empty()
-            }
+            Some(Begins::Quote) => !brackets.quoted || marks_alone(line),
             Some(Begins::Heading | Begins::Block) => true,
             None => blank,
         };
@@ -249,6 +247,24 @@ fn begins(line: &str) -> Option<Begins> {
     };
     (spaced(marker) && !rest[marker..].trim_matches([' ', '\t']).is_empty())
         .then_some(Begins::Block)
+}
+
+/// `marks_alone` returns `true` where a page reads `line` as a blank line of a quote: quote
+/// marks, each behind at most three spaces and ahead of at most one space of its own, then
+/// blanks and tabs alone.
+fn marks_alone(line: &str) -> bool {
+    let mut rest = line;
+    loop {
+        let mark = rest.trim_start_matches(' ');
+        let Some(behind) = mark.strip_prefix('>') else {
+            break;
+        };
+        if rest.len() - mark.len() > 3 {
+            break;
+        }
+        rest = behind.strip_prefix(' ').unwrap_or(behind);
+    }
+    rest.trim_matches([' ', '\t']).is_empty()
 }
 
 /// `opens` returns the fence that `line`, a line outside a fenced block, opens, and `None` for a

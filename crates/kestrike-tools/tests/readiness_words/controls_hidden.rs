@@ -506,6 +506,16 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
             "> See [the\n> \x0b \n> step](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
+        (
+            "indented.md",
+            "> See [the\n>     >\n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "tabbed.md",
+            "> See [the\n>\t   >\n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
         ("escapes.md", "See [a](b\\)the-gate-holds\\(c) d.\n", "[]"),
         ("ticks.md", "```text the-gate-holds\ncode\n```\n", "[]"),
         ("waves.md", "~~~text the-gate-holds\ncode\n~~~\n", "[]"),
@@ -647,6 +657,9 @@ fn a_mark_in_parentheses_that_close_no_link_holds_its_place() {
         ("ruled.md", "See [name\n***\nb](the-gate-holds).\n"),
         ("quoted.md", "See [name\n> b](the-gate-holds).\n"),
         ("parted.md", "> See [name\n>\n> b](the-gate-holds).\n"),
+        ("spaced.md", "> See [name\n> \n> b](the-gate-holds).\n"),
+        ("twice.md", "> See [name\n> >\n> b](the-gate-holds).\n"),
+        ("wide.md", "> See [name\n>    > \t\n> b](the-gate-holds).\n"),
     ] {
         tree.write(name, text.as_bytes());
         assert_eq!(
