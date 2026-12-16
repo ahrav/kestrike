@@ -130,8 +130,12 @@ const IGNORED: &str = r"ignored(, (?u:.*))?";
 /// `TIMED` matches the time libtest writes behind an outcome under `--report-time`.
 const TIMED: &str = r"( <(0|[1-9][0-9]*)\.[0-9]{3}s>)?";
 
-/// `STYLED` matches libtest's color and reset sequences around an outcome, including an optional
-/// trailing SI byte (`\x0f`) on a reset.
+/// `COLOR` matches the one sequence libtest writes ahead of a colored outcome: a selection with a
+/// nonzero parameter, so a reset ahead of an outcome stays the test's text.
+const COLOR: &str = r"(\x1b\[[0-9;]*[1-9][0-9;]*m)?";
+
+/// `STYLED` matches the reset and color sequences libtest writes behind an outcome and around its
+/// time, including an optional trailing SI byte (`\x0f`) on a reset.
 const STYLED: &str = r"(\x1b(\[[0-9;]*m\x0f?|\(B))*";
 
 pub const QUOTE: &str = "| ";
@@ -164,7 +168,7 @@ fn compiled(shapes: &[&str]) -> Regex {
 }
 
 static UNNAMED: LazyLock<Regex> = LazyLock::new(|| {
-    let failed = format!("{STYLED}FAILED( \\(time limit exceeded\\))?{STYLED}{TIMED}{STYLED}");
+    let failed = format!("{COLOR}FAILED( \\(time limit exceeded\\))?{STYLED}{TIMED}{STYLED}");
     let mut shapes = FRAMING.to_vec();
     shapes.push(&failed);
     compiled(&shapes)
@@ -173,14 +177,14 @@ static UNNAMED: LazyLock<Regex> = LazyLock::new(|| {
 /// `RECORDED` matches a complete libtest outcome, including any `--report-time` suffix.
 static RECORDED: LazyLock<Regex> = LazyLock::new(|| {
     let ran = ran();
-    compiled(&[&format!("{STYLED}({ran}|{IGNORED}){STYLED}{TIMED}{STYLED}")])
+    compiled(&[&format!("{COLOR}({ran}|{IGNORED}){STYLED}{TIMED}{STYLED}")])
 });
 
 /// `APPENDED` finds an outcome of [`ran`], including any `--report-time` suffix, at the end of a
 /// text.
 static APPENDED: LazyLock<Regex> = LazyLock::new(|| {
     let ran = ran();
-    classes::compiled_bytes(&format!("(?s-u){STYLED}(?:{ran}){STYLED}{TIMED}{STYLED}$"))
+    classes::compiled_bytes(&format!("(?s-u){COLOR}(?:{ran}){STYLED}{TIMED}{STYLED}$"))
 });
 
 /// `body` returns `line` less one final CR.

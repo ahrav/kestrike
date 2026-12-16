@@ -599,6 +599,53 @@ fn a_benchmark_record_and_a_time_hold_the_numbers_libtest_writes() {
     assert_eq!(alone, Text::from("FAILED <000.250s>\n\0\n"));
 }
 
+/// libtest prefixes a colored outcome with one color selection, so a reset preceding an outcome
+/// is the test's own text.
+#[test]
+fn a_reset_ahead_of_an_appended_outcome_stays_text() {
+    let colored = "\u{1b}[31mFAILED\u{1b}(B\u{1b}[m";
+    let rows = [
+        (
+            format!("test {TEST} ... \u{1b}[1mtrace hash differs\u{1b}[0mFAILED\n"),
+            "\0\u{1b}[1mtrace hash differs\u{1b}[0m\0\n".to_owned(),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}(B\u{1b}[mFAILED\n"),
+            format!("\0{EXPECT}\u{1b}(B\u{1b}[m\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[m\u{f}ok <0.001s>\n"),
+            format!("\0{EXPECT}\u{1b}[m\u{f}\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[0mbench:          10.00 ns/iter (+/- 1.00)\n"),
+            format!("\0{EXPECT}\u{1b}[0m\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[0m{colored}\n"),
+            format!("\0{EXPECT}\u{1b}[0m\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[1m{colored}\n"),
+            format!("\0{EXPECT}\u{1b}[1m\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}{colored}\n"),
+            format!("\0{EXPECT}\0\n"),
+        ),
+        (
+            format!("test {TEST} ... \u{1b}[0mFAILED\n"),
+            "\0\u{1b}[0m\0\n".to_owned(),
+        ),
+        kept("\u{1b}[0mFAILED"),
+        kept("\u{1b}(B\u{1b}[mFAILED (time limit exceeded) <61.000s>"),
+    ];
+    for (output, expected) in rows {
+        let found = unframed(output.as_bytes(), &Text::from(TEST));
+        assert_eq!(found, Text::from(expected), "{output:?}");
+    }
+}
+
 /// libtest heads its list of the tests that ran past their time limit with
 /// `failures (time limit exceeded):`.
 #[test]
