@@ -2668,6 +2668,26 @@ fn a_stand_in_stands_at_a_directory_other_than_the_locked_one_and_at_no_other_en
 }
 
 #[test]
+fn a_setup_s_teardown_removes_a_locked_directory_left_at_a_stand_in_s_reserved_name() {
+    let setup = owner_setup();
+    let stand_in = StandIn::new(&setup.state);
+    let held = stand_in.held.clone();
+    assert!(
+        stand_in.holds(&setup.lock),
+        "premise: the reserved name holds the locked directory"
+    );
+    std::mem::forget(stand_in);
+    drop(setup);
+    let left = std::fs::symlink_metadata(&held).map(drop);
+    assert_eq!(
+        left.map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound),
+        "the reserved name {} behind the teardown",
+        held.display()
+    );
+}
+
+#[test]
 fn each_sampled_lookup_during_repeated_placements_finds_an_entry_at_the_state_path() {
     let setup = owner_setup();
     let path = setup.state.as_path();

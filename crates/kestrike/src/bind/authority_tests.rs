@@ -18,6 +18,7 @@ pub(crate) struct Setup {
     pub(crate) lock: OwnerLock,
     host: Fixture,
     root: PathBuf,
+    parent: PathBuf,
     pub(crate) state: PathBuf,
 }
 impl Setup {
@@ -32,7 +33,8 @@ impl Setup {
         let host = Fixture::new(512);
         let root = fs::canonicalize(&host.root).unwrap();
         let owner = fs::metadata("/proc/self").unwrap().uid();
-        let state = crate::scratch::own_dir(&states(owner), "state", 0o700);
+        let parent = crate::scratch::own_dir(&states(owner), "state", 0o700);
+        let state = parent.join("state");
         super::prepare_state_dir(&state, owner).unwrap();
         fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
         let mut lock = OwnerLock::acquire(&state).unwrap();
@@ -48,6 +50,7 @@ impl Setup {
         Self {
             host,
             root,
+            parent,
             state,
             lock,
         }
@@ -69,9 +72,10 @@ impl Setup {
 impl Drop for Setup {
     /// A panicking test keeps its own panic: the removal's error is checked only outside an unwind.
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.state);
+        let state = fs::remove_dir_all(&self.state);
+        let parent = fs::remove_dir_all(&self.parent);
         if !std::thread::panicking() {
-            removed.unwrap();
+            state.and(parent).unwrap();
         }
     }
 }
@@ -112,6 +116,21 @@ impl Metadata for Placement {
             _ => panic!("unexpected metadata path"),
         })
     }
+}
+#[test]
+fn a_teardown_whose_state_path_holds_no_entry_panics_and_removes_the_setup_s_own_directory() {
+    let setup = Setup::new();
+    let own = setup.parent.clone();
+    let moved = setup.state.with_extension("moved");
+    fs::rename(&setup.state, &moved).unwrap();
+    let torn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(setup)));
+    let left = fs::symlink_metadata(&own).map(drop);
+    assert_eq!(
+        (torn.is_err(), left.map_err(|error| error.kind())),
+        (true, Err(io::ErrorKind::NotFound)),
+        "(the teardown panics, the setup's own directory {})",
+        own.display()
+    );
 }
 #[test]
 fn fresh_records_activate_without_assignment_admission() {
@@ -4526,7 +4545,8 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
     let owner = fs::metadata("/proc/self").unwrap().uid();
     let elsewhere = Setup::new();
     let name = elsewhere.state.file_name().unwrap().to_owned();
-    let base = PathBuf::from(format!("/run/user/{owner}")).join(&name);
+    let own = elsewhere.parent.file_name().unwrap();
+    let base = PathBuf::from(format!("/run/user/{owner}")).join(own);
     if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&base) {
         use std::io::Write;
         let _written = writeln!(
