@@ -49,20 +49,22 @@ latency plus the wire's median over the counting rows of the wire's open part wi
 hit for a read and a fill for a write, and the same class, and low and high are the sums at the ranks of
 the 95 percent interval. The three hit quantiles count the reads, hit-latency-large-p99 the reads of the
 large object and fill-latency-p99 the writes. The two files come from two runs of one tape, and each file's
-rows count by its own outcomes: a row that failed in one file still counts in the other. A row of the
-volume whose class has no counting row on the wire counts for no line, and a sentence on standard error
-counts such rows. A throughput line is the smaller of the volume's and the wire's body bytes a second at
-depth concurrency, with low and high the least and greatest of ten equal parts: the file whose part counts
-fewer bytes gives all three figures, and the volume's where both count the same. A rate and its ten parts
-are taken over a rate part's first saturation_s, the span in which the raw cases hold the part at its
-depth: a row that ends at or behind that span's end counts for no rate. Above a saturation_s of 111 the
-33554432 rows of a part, and not the raw cases' reserve of 300000 rows a second, bound the rate a part can
-hold: 33554432 rows divided by saturation_s. A row that is not ok counts for no line, and a sentence on
-standard error counts such rows for each file. A line has no value where too few of the volume's counting
-rows of the line carry a class with a counting row on the wire for a value with both ranks of the interval,
-or where a part at depth concurrency holds no counting row that ends inside its saturation_s: no line is
-printed for it, and one sentence on standard error names the cause. Exit 0 says that each line with a value
-is written whole, and not that seven lines are.
+rows count by its own outcomes: a row that failed in one file still counts in the other. A latency row
+whose figure takes a class's median transport prints no line where a class with a counting raw read or
+write has no counting raw transport of that operation, and a sentence on standard error names the line,
+the class, the operations and both counts. A throughput line is the smaller of the volume's and the wire's
+body bytes a second at depth concurrency, with low and high the least and greatest of ten equal parts: the
+file whose part counts fewer bytes gives all three figures, and the volume's where both count the same. A
+rate and its ten parts are taken over a rate part's first saturation_s, the span in which the raw cases
+hold the part at its depth: a row that ends at or behind that span's end counts for no rate. Above a
+saturation_s of 111 the 33554432 rows of a part, and not the raw cases' reserve of 300000 rows a second,
+bound the rate a part can hold: 33554432 rows divided by saturation_s. A row that is not ok counts for no
+line, and a sentence on standard error counts such rows for each file. A line has no value where a class
+the line counts on the volume has no counting row on the wire, where the volume's counting rows of the line
+are too few for a value with both ranks of the interval, or where a part at depth concurrency holds no
+counting row that ends inside its saturation_s: no line is printed for it, and one sentence on standard
+error names the cause. Exit 0 says that each line with a value is written whole, and not that seven lines
+are.
 --record FILE creates FILE, which holds no entry, with one JSON object: both headers and, for each part and
 each operation of the part, the counts by outcome, the median, p90 and p99 in microseconds and the rate of
 a rate part, with null for a quantile or a rate that no counting row gives; for the open part's reads and

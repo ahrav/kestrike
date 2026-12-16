@@ -151,7 +151,7 @@ mod on_files {
     use crate::measure::workload::Workload;
     use crate::paths::tests::Scratch;
     use crate::tools::measure_raw_pair::command::{USAGE, decided, judged, ran, recorded, stored};
-    use crate::tools::measure_raw_pair::derive::tests::printed;
+    use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::Which;
     use crate::tools::measure_raw_pair::raw::tests::{
         COMMIT, WORKLOAD, plan_text, samples, workload,
@@ -183,7 +183,7 @@ mod on_files {
     }
 
     /// `plan` writes the workload's plan, and `lines` the seven lines of the fixture files with one note for each
-    /// file's rows that count for no measure, one for the volume's rows that count for no latency line and, with
+    /// file's rows that count for no measure and, with
     /// `--record`, the record for the path it names: the record is made only where the run asks for it. A record
     /// is created at a path that holds no entry alone, and one that is not created ends at status 1, a path under
     /// no directory among the causes.
@@ -204,9 +204,8 @@ mod on_files {
             printed(),
             "the seven lines the derivation's case computes by hand"
         );
-        assert_eq!((notes.len(), record), (3, None));
+        assert_eq!((notes.len(), record), (2, None));
         assert!(notes[0].starts_with("volume: ") && notes[1].starts_with("wire: "));
-        assert!(notes[2].ends_with("count for no latency line: read 0, write 0"));
         let output = judged(&workload(), &paths[1], &paths[2], true).unwrap();
         assert_eq!((&output.lines, &output.notes), (&text, &notes));
         let unasked = judged(&workload(), &paths[1], &paths[2], false).unwrap();
@@ -312,7 +311,7 @@ mod on_files {
         assert_eq!(run(&fresh, &mut out, false), (0, notes.clone()));
         assert_eq!(out, printed());
         assert_eq!(fs::read_to_string(&fresh).unwrap(), held);
-        assert_eq!(notes.lines().count(), 3);
+        assert_eq!(notes.lines().count(), 2);
         assert!(!notes.contains("MEASURE"), "no line on standard error");
         let occupied = scratch.0.join("occupied.json");
         fs::write(&occupied, "an entry\n").unwrap();
@@ -324,7 +323,7 @@ mod on_files {
             err.starts_with(&notes) && err[notes.len()..].starts_with(&sentence),
             "{err}"
         );
-        assert_eq!(err.lines().count(), 4);
+        assert_eq!(err.lines().count(), 3);
         assert_eq!(fs::read_to_string(&occupied).unwrap(), "an entry\n");
         let unwritten = scratch.0.join("unwritten.json");
         let mut out = String::new();
@@ -527,6 +526,36 @@ mod on_files {
         let reason =
             "belongs to a workload that asks for a flush, which the raw volume case refuses";
         assert_eq!(judge(&flush), refused(&flush[1], 1, reason));
+    }
+
+    /// A run whose wire's file holds no counting hit of the first class, where the volume's holds 472 counting
+    /// reads of it, ends at status 0 with four lines on standard output: the three hit quantiles of the mix are
+    /// not printed, and standard error names each with the class, the operations and both counts ahead of the
+    /// two sentences on the files' rows.
+    #[test]
+    fn a_run_leaves_out_the_lines_of_a_class_with_no_transport_and_names_it() {
+        let (scratch, mut paths) = planted("raw-pair-bare");
+        paths[2] = scratch.0.join("lossy.samples");
+        fs::write(&paths[2], lost(|line| line.contains("\"hit\",0,"))).unwrap();
+        let (mut out, mut err) = (String::new(), Vec::new());
+        let written = |text: &str| {
+            out.push_str(text);
+            Ok(())
+        };
+        let outcome = decided("linux", "aarch64", &lines(&paths, None));
+        assert_eq!(ran(outcome, written, &mut err), 0);
+        let printed = printed();
+        let kept: Vec<&str> = printed.lines().skip(3).collect();
+        assert_eq!(out.lines().collect::<Vec<_>>(), kept);
+        let err = String::from_utf8(err).expect("UTF-8");
+        let sentences: Vec<&str> = err.lines().collect();
+        let bare = "no line: class 0 holds 472 counting read rows on the volume and 0 counting hit rows on the \
+                    wire";
+        assert_eq!(
+            sentences[..3],
+            ["p50", "p90", "p99"].map(|row| format!("measure-raw-pair: hit-latency-{row}: {bare}"))
+        );
+        assert_eq!(sentences.len(), 5);
     }
 
     /// Two files that were run by the plan the workload prints give the seven lines and the record. A file

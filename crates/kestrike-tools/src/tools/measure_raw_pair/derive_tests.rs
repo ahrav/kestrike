@@ -170,21 +170,15 @@ pub(crate) fn fill_medians() -> [(u64, u64); 4] {
 }
 
 /// The sums at the ranks 782, 775 and 787 of the ascending sums of the volume's 789 writes, each write's latency
-/// plus the median of the fills of its class. `lost` names a class whose fills are all lost: its writes give no
-/// sum, and the ranks are then those of the 596 writes left, 591, 585 and 595.
-fn fills_summed(lost: Option<usize>) -> [u64; 3] {
+/// plus the median of the fills of its class.
+fn fills_summed() -> [u64; 3] {
     let medians = fill_medians();
     let kept = written().into_iter().enumerate();
-    let kept = kept.filter(|(_, class)| Some(*class) != lost);
     let mut sums: Vec<u64> = kept
         .map(|(k, class)| 9000 + index(k) + medians[class].1)
         .collect();
     sums.sort_unstable();
-    let ranks = match lost {
-        None => [782, 775, 787],
-        Some(_) => [591, 585, 595],
-    };
-    ranks.map(|rank: usize| sums[rank - 1])
+    [782, 775, 787].map(|rank: usize| sums[rank - 1])
 }
 
 const LINES: [&str; 7] = [
@@ -216,7 +210,7 @@ fn each_latency_line_is_a_quantile_of_the_volume_s_rows_plus_the_wire_s_median_o
     let verdict = derive(&workload(), &volume, &wire);
     assert_eq!([0, 1, 2, 3].map(hit_median), [570, 2676, 4788, 6570]);
     let large_median = hit_median(2);
-    let fills = fills_summed(None);
+    let fills = fills_summed();
     let expected = [
         (ROWS[0], [summed(1106), summed(1059), summed(1153)]),
         (ROWS[1], [summed(1990), summed(1962), summed(2018)]),
@@ -321,8 +315,6 @@ fn each_throughput_line_is_the_smaller_rate_with_the_least_and_greatest_tenth() 
     let notes = [
         "volume: rows that are error count for no measure: open 0, read-1 0, read 0, write-1 0, write 0",
         "wire: rows that are lost count for no measure: open 0, hit-1 0, hit 0, fill-1 0, fill 0",
-        "volume: counting rows of the open part whose class holds no counting row on the wire count for no \
-         latency line: read 0, write 0",
     ];
     assert_eq!(verdict.notes(), notes);
 }
@@ -377,10 +369,10 @@ fn figures(verdict: &Verdict) -> Vec<(&'static str, [u128; 3])> {
 /// A lost row of the wire counts for no median and is counted in the wire's note. With the hits of the last
 /// class that last 6,572 microseconds or longer lost, 236 of its 472, the class's median is that of the 236
 /// left, 6,334 against 6,570: the p90 and the p99, which fall among the reads of that class, stand 236 lower
-/// and the p50 stays. With the fills of class 0 lost, the volume's 193 writes of that class give no sum, and the
-/// fill line is the p99 of the 596 writes left. With every fill lost the fill latency has no line and a note
-/// names the counts; with every row of the open part lost no latency line is left; and with the four rows of
-/// the part at depth 4 lost the hit throughput has no line.
+/// and the p50 stays. With the fills of class 0 lost, the volume's 193 writes of that class have no transport:
+/// the fill line is not printed, a note names the class with both counts, and the other six lines stand. With
+/// every fill lost the note names each class; with every row of the open part lost no latency line is left;
+/// and with the four rows of the part at depth 4 lost the hit throughput has no line.
 #[test]
 fn a_lost_row_of_the_wire_counts_for_no_median_and_is_counted_in_a_note() {
     let (volume, whole) = fixture();
@@ -401,41 +393,50 @@ fn a_lost_row_of_the_wire_counts_for_no_median_and_is_counted_in_a_note() {
     assert_eq!(figures(&verdict)[3..], figures(&whole)[3..]);
     let note = "wire: rows that are lost count for no measure: open 236, hit-1 0";
     assert!(verdict.notes()[1].starts_with(note));
-    assert!(verdict.notes()[2].ends_with("latency line: read 0, write 0"));
+    assert_eq!(verdict.notes().len(), 2);
     let verdict = derived(lost(|line| line.contains("\"fill\",0,")));
+    let six = [&figures(&whole)[..4], &figures(&whole)[5..]].concat();
     assert_eq!(
-        figures(&verdict)[4],
-        (ROWS[4], fills_summed(Some(0)).map(u128::from)),
-        "the p99 of the 596 writes of the other classes"
+        figures(&verdict),
+        six,
+        "no fill line over the writes of the other classes"
     );
-    assert_eq!(figures(&verdict)[..4], figures(&whole)[..4]);
-    let note = "wire: rows that are lost count for no measure: open 193, hit-1 0";
-    assert!(verdict.notes()[1].starts_with(note));
-    assert!(verdict.notes()[2].ends_with("latency line: read 0, write 193"));
-    let verdict = derived(lost(|line| line.contains("\"fill\"")));
-    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
-    assert_eq!(names, [&ROWS[..4], &ROWS[5..]].concat());
+    let bare = |class: usize, writes: u64| {
+        format!(
+            "class {class} holds {writes} counting write rows on the volume and 0 counting fill rows on the \
+             wire"
+        )
+    };
     assert_eq!(
         verdict.notes()[0],
-        "fill-latency-p99: of the volume's 789 counting rows of the line, 0 carry a class with a counting row \
-         on the wire, too few for a value with its 95 percent ranks"
+        format!("fill-latency-p99: no line: {}", bare(0, 193))
+    );
+    let note = "wire: rows that are lost count for no measure: open 193, hit-1 0";
+    assert!(verdict.notes()[2].starts_with(note));
+    assert_eq!(verdict.notes().len(), 3);
+    let verdict = derived(lost(|line| line.contains("\"fill\"")));
+    assert_eq!(figures(&verdict), six);
+    let classes = fill_medians().map(|(writes, _)| writes);
+    let classes: Vec<String> = (0..4).map(|class| bare(class, classes[class])).collect();
+    assert_eq!(
+        verdict.notes()[0],
+        format!("fill-latency-p99: no line: {}", classes.join("; "))
     );
     assert!(verdict.notes()[2].contains("open 789, hit-1 0"));
-    assert!(verdict.notes()[3].ends_with("latency line: read 0, write 789"));
     let verdict = derived(lost(|_| true));
     assert_eq!(figures(&verdict), figures(&whole)[5..]);
     let notes = verdict.notes();
     assert_eq!(
-        notes[0],
-        "hit-latency-p50: of the volume's 2211 counting rows of the line, 0 carry a class with a counting row \
-         on the wire, too few for a value with its 95 percent ranks"
+        notes[3],
+        "hit-latency-large-p99: no line: class 2 holds 690 counting read rows on the volume and 0 counting \
+         hit rows on the wire"
     );
-    assert_eq!(notes.len(), 5 + 3);
+    assert!(notes[0].starts_with("hit-latency-p50: no line: class 0 holds 472 counting read rows"));
+    assert_eq!(notes.len(), 5 + 2);
     assert_eq!(
         notes[6],
         "wire: rows that are lost count for no measure: open 3000, hit-1 0, hit 0, fill-1 0, fill 0"
     );
-    assert!(notes[7].ends_with("latency line: read 2211, write 789"));
     let verdict = derived(hit_part_lost());
     let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
     assert_eq!(names, [&ROWS[..5], &ROWS[6..]].concat());
@@ -483,8 +484,8 @@ fn a_failed_row_of_the_volume_gives_no_sum_and_is_counted_in_a_note() {
     assert_eq!(
         verdict.notes()[0],
         format!(
-            "hit-latency-p50: of the volume's {kept} counting rows of the line, {kept} carry a class with a \
-             counting row on the wire, too few for a value with its 95 percent ranks"
+            "hit-latency-p50: the volume's open part holds {kept} counting rows of the line, too few for a \
+             value with its 95 percent ranks"
         ),
         "the reads among the three rows that are left"
     );
@@ -537,37 +538,60 @@ fn a_row_that_waited_more_than_an_hour_for_its_start_counts_with_its_wait() {
     assert_eq!(moved[3..], whole[3..]);
 }
 
-/// A row of the volume whose class has no counting row on the wire counts for no line and is counted in the
-/// note. With every hit of class 0 lost, the 472 reads of that class give no sum: the three hit quantiles are
-/// those of the 1,739 reads left, whose sums stand 472 ranks up among all the reads' sums, at the nearest ranks
-/// 870, 1,566 and 1,722 with the interval ranks (829, 911), (1,540, 1,590) and (1,713, 1,730). The large
-/// object's line and the fill line keep their figures.
+/// A latency line is left out where a class with a counting row on the volume has no counting row of the
+/// line's operation on the wire. With every hit of class 0 lost, the 472 reads of that class have no
+/// transport: none of the three hit quantiles is printed over the 1,739 reads that remain, and one note for
+/// each names the class, the operations and both counts. The large object's line, which counts its class
+/// alone, the fill line and the throughput lines keep their figures. Where the volume's reads of that class
+/// all failed as well, no class with a counting read lacks its transport: the three lines are those of the
+/// 1,739 reads left, whose sums stand 472 ranks up among all the reads' sums, at the nearest ranks 870, 1,566
+/// and 1,722 with the interval ranks (829, 911), (1,540, 1,590) and (1,713, 1,730).
 #[test]
-fn a_class_with_no_counting_row_on_the_wire_counts_for_no_line_and_is_counted_in_the_note() {
+fn a_latency_line_is_left_out_where_a_class_with_rows_on_the_volume_has_no_transport() {
     let (volume, wire) = fixture();
-    let whole = derive(&workload(), &volume, &wire);
+    let whole = figures(&derive(&workload(), &volume, &wire));
     let text = lost(|line| line.contains("\"hit\",0,"));
-    let verdict = derive(&workload(), &volume, &read(Which::Wire, &text).unwrap());
-    let left = |rank: u64| u128::from(summed(472 + rank));
-    let expected = [
-        (ROWS[0], [left(870), left(829), left(911)]),
-        (ROWS[1], [left(1566), left(1540), left(1590)]),
-        (ROWS[2], [left(1722), left(1713), left(1730)]),
-    ];
-    for (line, (name, sums)) in verdict.lines().iter().zip(expected) {
-        let figures = (line.name(), [line.value(), line.low(), line.high()]);
-        assert_eq!(figures, (name, sums));
-    }
-    assert_eq!(left(870), 8080, "the 293rd read of the large object");
-    assert_eq!(verdict.lines()[3..], whole.lines()[3..]);
+    let lossy = read(Which::Wire, &text).unwrap();
+    let verdict = derive(&workload(), &volume, &lossy);
+    assert_eq!(figures(&verdict), whole[3..], "no hit quantile is printed");
+    let bare = "no line: class 0 holds 472 counting read rows on the volume and 0 counting hit rows on the wire";
     assert_eq!(
         verdict.notes(),
         [
-            "volume: rows that are error count for no measure: open 0, read-1 0, read 0, write-1 0, write 0",
-            "wire: rows that are lost count for no measure: open 472, hit-1 0, hit 0, fill-1 0, fill 0",
-            "volume: counting rows of the open part whose class holds no counting row on the wire count for \
-             no latency line: read 472, write 0",
+            format!("hit-latency-p50: {bare}"),
+            format!("hit-latency-p90: {bare}"),
+            format!("hit-latency-p99: {bare}"),
+            format!(
+                "volume: rows that are error count for no measure: {}",
+                "open 0, read-1 0, read 0, write-1 0, write 0"
+            ),
+            format!(
+                "wire: rows that are lost count for no measure: {}",
+                "open 472, hit-1 0, hit 0, fill-1 0, fill 0"
+            ),
         ]
+    );
+    let unread = failed(|_, line| line.contains("\"read\",0,"));
+    let unread = read(Which::Volume, &unread).unwrap();
+    let verdict = derive(&workload(), &unread, &lossy);
+    let left = |rank: u64| u128::from(summed(472 + rank));
+    assert_eq!(
+        figures(&verdict)[..3],
+        [
+            (ROWS[0], [left(870), left(829), left(911)]),
+            (ROWS[1], [left(1566), left(1540), left(1590)]),
+            (ROWS[2], [left(1722), left(1713), left(1730)]),
+        ]
+    );
+    assert_eq!(left(870), 8080, "the 293rd read of the large object");
+    assert_eq!(figures(&verdict)[3..], whole[3..]);
+    assert_eq!(verdict.notes().len(), 2);
+    let larges = lost(|line| line.contains("\"hit\",2,"));
+    let verdict = derive(&workload(), &volume, &read(Which::Wire, &larges).unwrap());
+    assert_eq!(
+        figures(&verdict),
+        whole[4..],
+        "the large object's line and the three of the mix, which holds its class"
     );
 }
 
