@@ -2036,6 +2036,48 @@ fn the_gated_tenure_takes_custody_through_the_fixture_tenure_s_steps_in_its_orde
     );
 }
 
+#[test]
+fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_owner_command_hands_its_tenure_the_stream_its_unit_names",
+        std::time::Duration::from_secs(120),
+        || {
+            let mut cycle = custody::Cycle::new();
+            let caller = (super::super::cell::commands::own_euid(), (0, &host));
+            cycle.started(1);
+            let named =
+                |short: &str, value: &str| (format!("KESTRIKE_CELL_{short}"), value.to_owned());
+            let ran = |cycle: &custody::Cycle| {
+                let log = custody::Log::default();
+                let records = cycle.records(&cycle.host.0);
+                let kind = cycle.kind(&log);
+                let exit = super::commands::owner_under(&cycle.var(), caller, &kind, &records);
+                (exit, log.borrow().len())
+            };
+            cycle.vars.extend([
+                named("INSTANT", "streaming"),
+                named("STREAM_ROUNDS", "1000"),
+            ]);
+            assert_eq!(
+                ran(&cycle),
+                (2, 0),
+                "the sizing refuses the unit's stream ahead of the first custody step"
+            );
+            cycle.vars.extend([named("STREAM_ROUNDS", "2")]);
+            let (exit, steps) = ran(&cycle);
+            assert!(
+                exit != 2 && steps > 0,
+                "a stream that the sizing carries reaches the custody steps: exit {exit}, {steps} steps"
+            );
+        },
+    );
+}
+
 fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Host) {
     let mut cycle = custody::Cycle::new();
     let caller = (super::super::cell::commands::own_euid(), (0, host));
@@ -2565,16 +2607,56 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
         (Instant::Streaming, Some(2), Some(5))
     );
     assert!(armed.holds(&given) && !armed.holds(&many) && !armed.holds(&Given::default()));
+    let entry = || {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(cycle.state.join("cell-armed.1")).unwrap();
+        (meta.dev(), meta.ino())
+    };
+    let written = entry();
     assert_eq!(
         super::commands::armed(&exercise, &given),
         0,
         "the record that stands is the record this start writes"
     );
     assert_eq!(
+        entry(),
+        written,
+        "the second call leaves the entry that the first call wrote"
+    );
+    assert_eq!(
         (super::commands::armed(&exercise, &many), read()),
         (1, Some(armed)),
         "a record of another stream stands and stays"
     );
+    assert_eq!(entry(), written);
+    // The writer holds a stream to the domain its readers admit, ahead of the publication.
+    drop(var);
+    cycle.started(2);
+    let state = cycle.state.clone();
+    let longest = super::instants::MAX_PACE_MS;
+    let outside = [
+        Given { rounds: 0, ..given },
+        Given {
+            pace_ms: longest + 1,
+            ..given
+        },
+    ];
+    for unadmitted in outside {
+        assert_eq!(super::commands::armed(&exercise, &unadmitted), 1);
+        assert_eq!(
+            Armed::read(&state, &exercise.base, 2),
+            Ok(None),
+            "no record is written of a stream that no start admits: {unadmitted:?}"
+        );
+    }
+    let inside = Given {
+        rounds: 1,
+        pace_ms: longest,
+        ..given
+    };
+    assert_eq!(super::commands::armed(&exercise, &inside), 0);
+    let bounds = Armed::read(&state, &exercise.base, 2).unwrap().unwrap();
+    assert_eq!((bounds.rounds, bounds.pace_ms), (Some(1), Some(longest)));
 }
 
 #[test]
