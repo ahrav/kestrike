@@ -242,7 +242,9 @@ fn compile_shim(
     let compile = |source: &'static str, define: Option<String>| {
         let object = out.join(source).with_extension("o");
         let mut cc = Command::new("cc");
-        cc.arg("-c")
+        cc.env_clear()
+            .envs(kept())
+            .arg("-c")
             .arg(Path::new("native").join(source))
             .args(["-Inative", "-O2", "-fPIC", "-pipe"])
             .arg(format!("-I{}", generated.display()))
@@ -322,10 +324,20 @@ struct Digest {
     child: Child,
 }
 
+/// The digest scripts and the shim compiler inherit the same filtered build environment.
+const KEPT: [&str; 3] = ["PATH", "HOME", "TMPDIR"];
+
+fn kept() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
+    KEPT.into_iter()
+        .filter_map(|name| env::var_os(name).map(|value| (name, value)))
+}
+
 impl Digest {
     fn start<'a>(script: &'static str, args: impl IntoIterator<Item = &'a str>) -> Self {
         Command::new(script)
             .args(args)
+            .env_clear()
+            .envs(kept())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -374,8 +386,9 @@ fn rustflags() -> Vec<String> {
 
 /// The one record under `src/generated/installs` of `target`, `sanitizer`
 /// and the install's compile flags, its include root normalized. An aarch64
-/// install's flags name the build host's core (`-mcpu=neoverse-v1` on
-/// Graviton3, `-mcpu=neoverse-v2` on Graviton4) and an x86_64 install's name
+/// install's flags name the core DPDK compiled for (`-mcpu=neoverse-v1` on
+/// Graviton3, `-mcpu=neoverse-v2` on Graviton4 and on Graviton5, which share
+/// one record) and an x86_64 install's name
 /// `-march=native` or the portable `-march=x86-64-v2`, and an ASan install
 /// records its sanitizer, so each keeps its own record; the header digest is
 /// checked against the chosen record afterwards.

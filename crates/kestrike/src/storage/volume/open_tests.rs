@@ -270,14 +270,14 @@ const ROWS: &[(&str, &str)] = &[
     ("SpdkAttachError::Authority", "production_attach_refuses_keyless_and_invalid_config_without_publication"),
     ("SpdkAttachError::ExtendedReportUnsupported", "a_controller_without_eds_detaches_before_qpair_or_reservation_commands"),
     ("SpdkAttachError::ReservationLimits", "attach_refuses_reservation_depth_and_report_transfer_limits_before_allocating_a_qpair"),
-    ("SpdkAttachError::Mappings", "spdk_attach_error_mappings"),
-    ("SpdkAttachError::Stale", "spdk_attach_error_stale"),
+    ("SpdkAttachError::Mappings", "a_restart_attach_over_a_removed_mappings_file_refuses_mappings_before_any_native_call"),
+    ("SpdkAttachError::Stale", "a_restart_attach_over_mappings_of_another_boot_behind_its_admission_refuses_stale"),
     ("SpdkAttachError::AlreadyAttached", "duplicate_production_attach_preserves_the_live_pair_before_authentication"),
     ("SpdkAttachError::DeviceLock", "attach_refuses_a_held_device_lock_before_connecting"),
     ("SpdkAttachError::OverflowUser", "the_attach_s_error_tells_an_overflow_user_id_refusal_from_another_owner_s_directory"),
     ("SpdkAttachError::Connect", "spdk_attach_error_connect"),
     ("SpdkAttachError::Identity", "each_attach_refusal_detaches_the_controller_and_frees_its_address"),
-    ("SpdkAttachError::Limits", "a_refusal_ahead_of_the_record_keeps_its_error_and_s3_checks_only_read_on_nvme_and_hdd"),
+    ("SpdkAttachError::Limits", "a_restart_attach_over_a_namespace_formatted_with_metadata_refuses_limits_and_frees_the_lock"),
     ("SpdkAttachError::Geometry", "each_attach_refusal_detaches_the_controller_and_frees_its_address"),
     ("SpdkAttachError::Capture", "a_refused_detach_after_a_capture_failure_keeps_the_address_reserved"),
     ("SpdkAttachError::Qpair", "each_attach_refusal_detaches_the_controller_and_frees_its_address"),
@@ -323,7 +323,7 @@ const ROWS: &[(&str, &str)] = &[
     ("AtomicsRefusal::UnitsDisagree", "disagreeing_unit_sources_refuse_and_agreeing_ones_take_the_vendor_granularity"),
     ("AtomicsRefusal::BoundaryOffset", "a_boundary_offset_past_its_period_refuses"),
     ("AtomicsRefusal::SectorSize", "inconsistent_geometry_refuses_by_name"),
-    ("AtomicsRefusal::UnitExceedsCommand", "inconsistent_geometry_refuses_by_name"),
+    ("AtomicsRefusal::UnitExceedsCommand", "a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_command"),
     ("AtomicsRefusal::UnitNotGranularityPower", "inconsistent_geometry_refuses_by_name"),
     ("AtomicsRefusal::StripeNotPowerOfTwo", "inconsistent_geometry_refuses_by_name"),
     ("AtomicsRefusal::NoQualifyingRange", "inconsistent_geometry_refuses_by_name"),
@@ -433,14 +433,14 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::Load(_) => listed::<LoadRefusal>(),
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
         OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
-        OpenReason::Caused(..) => Vec::new(),
+        OpenReason::Caused(..) | OpenReason::Clocked(..) => Vec::new(),
         OpenReason::OpenedWarm => vec!["opened warm".to_owned()],
         OpenReason::OpenedCold => vec!["opened cold".to_owned()],
         OpenReason::OpenedFresh => vec!["opened fresh".to_owned()],
     }
 }
 
-fn samples() -> [OpenReason; 18] {
+fn samples() -> [OpenReason; 19] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -457,6 +457,10 @@ fn samples() -> [OpenReason; 18] {
         OpenReason::OwnerLock(std::io::ErrorKind::WouldBlock),
         OpenReason::SingleReach(crate::failover::single_reach::SingleReachCheck::Mint),
         OpenReason::Caused(LoadRefusal::StaleWrite, LoadCause::Saved),
+        OpenReason::Clocked(
+            LoadRefusal::Unrestorable,
+            crate::storage::portable::ClockReason::WriterOrder,
+        ),
         OpenReason::OpenedWarm,
         OpenReason::OpenedCold,
         OpenReason::OpenedFresh,
@@ -785,12 +789,39 @@ fn a_caused_reason_prints_its_refusal_code_then_its_cause() {
         (LoadCause::Clock, "Clock"),
     ] {
         assert_eq!(
-            OpenReason::unloadable(LoadRefusal::Units, Some(cause)).to_string(),
+            OpenReason::unloadable(LoadRefusal::Units, Some(cause), None).to_string(),
             format!("LoadRefusal::Units cause={word}")
         );
     }
     assert_eq!(
-        OpenReason::unloadable(LoadRefusal::Limits, None).to_string(),
+        OpenReason::unloadable(LoadRefusal::Limits, None, None).to_string(),
         "LoadRefusal::Limits"
     );
+}
+
+#[test]
+fn a_clock_reason_prints_behind_the_cause_clock_and_beside_no_other_cause() {
+    use crate::storage::portable::{ClockInput, ClockReason};
+    let reason = Some(ClockReason::MissingInput(ClockInput::Segment));
+    assert_eq!(
+        OpenReason::unloadable(LoadRefusal::Unrestorable, Some(LoadCause::Clock), reason)
+            .to_string(),
+        "LoadRefusal::Unrestorable cause=Clock reason=MissingInput sub_reason=Missing"
+    );
+    for (cause, printed) in [
+        (
+            Some(LoadCause::Saved),
+            "LoadRefusal::Unrestorable cause=Saved",
+        ),
+        (
+            Some(LoadCause::Limit),
+            "LoadRefusal::Unrestorable cause=Limit",
+        ),
+        (None, "LoadRefusal::Unrestorable"),
+    ] {
+        assert_eq!(
+            OpenReason::unloadable(LoadRefusal::Unrestorable, cause, reason).to_string(),
+            printed
+        );
+    }
 }

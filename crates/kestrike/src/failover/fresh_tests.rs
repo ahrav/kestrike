@@ -1551,6 +1551,24 @@ fn cases() -> Vec<Case> {
             )
         },
         Case {
+            arms: vec![Arm::Pass, Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unsent],
+            ..case(
+                "a Confirm write that returns Unsent",
+                Check::Confirm(StoreError::Refused(Refusal::Unsent)),
+                Flip::None,
+                8,
+            )
+        },
+        Case {
+            arms: vec![Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unsent],
+            ..case(
+                "a bump that returns Unsent",
+                Check::Bump(StoreError::Refused(Refusal::Unsent)),
+                Flip::None,
+                1,
+            )
+        },
+        Case {
             fence: Some(u64::MAX),
             ..case(
                 "a newer fence",
@@ -2343,6 +2361,33 @@ fn a_bump_that_loses_its_version_condition_to_a_same_tenure_write_requests_nothi
 }
 
 #[test]
+fn a_bump_that_returns_unsent_requests_nothing_and_the_rerun_activates() {
+    let store = store(shard_record(0), volume_record());
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unsent] {
+        store.schedule(arm);
+    }
+    let log = Log::default();
+    let mut card = Card::new(&log);
+    let mut local = records(&log);
+    let mut refusals = Refusals::default();
+    let refused = run_with(&store, &mut plane(), &mut local, &mut card, &mut refusals)
+        .expect_err("the bump returned Unsent");
+    assert_eq!(
+        refused.check,
+        Check::Bump(StoreError::Refused(Refusal::Unsent))
+    );
+    assert_eq!(refused.flip, None);
+    assert_eq!(refused.retirement(volume_id()), None);
+    assert_eq!(*log.borrow(), vec!["record"]);
+    assert!(!local.refused);
+    assert_eq!(refusals.flip_requests, 0);
+    assert_eq!(shard_now(&store), shard_record(0));
+    log.borrow_mut().clear();
+    run(&store, &mut plane(), &mut local, &mut card).expect("the rerun activates");
+    assert_eq!(shard_now(&store), shard_record(1));
+}
+
+#[test]
 fn fresh_unknown_bump_after_a_successor_retires_nothing() {
     for arm in [
         Arm::Timeout { commit: false },
@@ -2555,6 +2600,75 @@ fn an_altered_local_record_refuses_before_any_device_command() {
         assert_eq!(shard_now(&store).attempts, 0);
         assert_eq!(store.0.borrow().commit_count(&Key::Volume(volume_id())), 1);
     }
+}
+
+/// The defensive check behind `persist`: a record that binds another instance than the holder's refuses
+/// `Local(Binding)` with the read target's flip, behind the local record's write and ahead of the enrollment write,
+/// the bump and every device command. Only a double reaches the check. [`Records`], which holds no record at the
+/// start, writes and returns its fixture's record whatever instance the holder names; the native writer, the
+/// `persist` of `bind::authority`'s `FreshRecords`, refuses a holder its binding does not name with
+/// `AdmissionError::Binding` before it returns a record.
+#[test]
+fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_the_enrollment() {
+    let other = InstanceId::new(FOREIGN).unwrap();
+    let holder = Holder {
+        instance: other,
+        ..holder()
+    };
+    assert!(
+        !holder.binds(local_record().binding()),
+        "premise: the fixture's record binds another instance than the holder's"
+    );
+    let mut listed = Plane {
+        listed: BTreeMap::from([(volume_id(), vec![other.as_str().to_owned()])]),
+        down: 0,
+    };
+    let store = store(shard_record(0), unactivated_record());
+    let log = Log::default();
+    let mut local = records(&log);
+    let mut traced = fresh_client(&store, &mut local);
+    let mut monitor = Refusals::default();
+    let run = fresh_of(shard(), holder).run(
+        &mut traced,
+        &mut listed,
+        &mut local,
+        &mut Card::new(&log),
+        &mut monitor,
+    );
+    assert_eq!(
+        run.map(drop),
+        Err(Refused {
+            check: Check::Local(Local::Binding),
+            flip: Some(Target::of(&shard_record(0))),
+        })
+    );
+    assert_eq!(
+        *log.borrow(),
+        ["record"],
+        "the local record's write, with no bump and no device command behind it"
+    );
+    assert_eq!(local.record, Some(local_record()));
+    assert_eq!(
+        (local.refused, local.released_at),
+        (false, None),
+        "the refusal retains no marker and releases none"
+    );
+    assert_eq!(shard_now(&store).attempts, 0);
+    assert_eq!(
+        store.0.borrow().commit_count(&Key::Volume(volume_id())),
+        1,
+        "no enrollment write"
+    );
+    assert_eq!(
+        monitor,
+        Refusals {
+            before_commands: 1,
+            flip_requests: 1,
+            last: Some(Check::Local(Local::Binding)),
+            ..Refusals::default()
+        },
+        "the monitored entry counts the refusal ahead of the device commands, with its flip request"
+    );
 }
 
 /// A store that logs each committed write of the volume and shard records into the card's log.

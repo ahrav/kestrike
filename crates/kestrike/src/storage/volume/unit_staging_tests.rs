@@ -16,7 +16,7 @@ use super::super::owner::Storage;
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{Device, step};
 use super::checkpoint::{UnitDone, UnitRefused};
-use super::journal_tests::{published, storage_with};
+use super::journal_tests::{prefixed_storage_with, published};
 use super::placement_tests::{finish_for, test_layout};
 use crate::failover::serving::{Cause, Event, State};
 use crate::net::ownership::Shard;
@@ -25,8 +25,9 @@ const CAPTURE: u32 = 2;
 /// Ticks after the refusal, enough for any staged command to reach the device.
 const TICKS: usize = 32;
 
+/// A storage whose metadata prefix holds the units of [`test_layout`], so its volume admits that layout.
 fn storage() -> Storage<TestPlatform> {
-    storage_with(|volume| volume.metadata_commands = 2)
+    prefixed_storage_with(|volume| volume.metadata_commands = 2)
 }
 
 fn buffers() -> BufferArena<TestPlatform> {
@@ -75,7 +76,7 @@ fn settle(dev: &mut Device<'_, '_>) {
 
 /// Device ranges of the commands the device accepted inside the metadata prefix since the capture was cleared.
 fn metadata_submissions(dev: &Device<'_, '_>) -> Vec<u64> {
-    let metadata = super::super::TEST_METADATA_UNITS * super::super::IO_UNIT as u64;
+    let metadata = test_layout().units * super::super::IO_UNIT as u64;
     let capture = dev.control.capture();
     assert!(
         !capture.overflow,

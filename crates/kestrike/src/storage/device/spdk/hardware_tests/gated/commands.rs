@@ -7,7 +7,7 @@ use super::super::cell::binding::{
     Binder, HeldLog, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound,
 };
 use super::super::cell::commands::{
-    self, Hand, Kind, Owner, Var, held_last, open_published, own_euid, refusal, relinquished,
+    self, Hand, Kind, Owner, Put, Var, held_last, open_published, own_euid, refusal, relinquished,
     taken, told,
 };
 use super::super::cell::device::{Spdk, arena, finish, no_iommu_allowed, reported, unbound};
@@ -19,7 +19,6 @@ use super::super::cell::measure::{
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
-use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::Systemd;
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
@@ -120,6 +119,10 @@ impl Owner for Cased {
         Owner::passed(&self.0)
     }
 
+    fn read_names(&self) -> Vec<String> {
+        Owner::read_names(&self.0)
+    }
+
     fn recorded_serial(&self) -> Result<Option<String>, String> {
         Owner::recorded_serial(&self.0)
     }
@@ -186,6 +189,7 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
 }
 
 pub(crate) fn carried(exercise: &Exercise, workload_sha256: &str) -> Result<Pattern, String> {
+    exercise.supported_under(Composition::Cache { named: None })?;
     let workload = commands::admitted_workload(exercise)?;
     if sha256_of(&workload) != workload_sha256 {
         return Err(format!(
@@ -278,7 +282,7 @@ fn tenure(
     records: &Records<'_>,
 ) -> bool {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut state::publish);
+    let noted = |record: &OpenRecord| open_published(base, ordinal, record, &mut commands::put);
     let hand = Hand {
         base,
         ordinal,
@@ -350,7 +354,7 @@ fn tenure(
             return;
         };
         let published = (base, ordinal, workload_sha256);
-        let publish = Box::new(state::publish);
+        let publish = Box::new(commands::put);
         let started = Readying::start(held, published, publish, Arc::clone(&stop));
         *readying.borrow_mut() = Some(started);
     };
@@ -400,7 +404,7 @@ fn tenure(
         ticks_ns: &ticks,
         clock_us: &clock_us,
         timed: &timed,
-        publish: &state::publish,
+        publish: &commands::put,
         launch: base.launch.as_ref().map(|launch| launch.id.clone()),
     };
     let tenured = super::owner::tenure(&mut rig, &mut direct, gated);
@@ -441,7 +445,7 @@ fn tenure(
     parted && served
 }
 
-pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8]) -> std::io::Result<()> + Send>;
+pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()> + Send>;
 
 #[cfg(test)]
 thread_local! {
@@ -501,11 +505,11 @@ impl Readying {
                 let mut notes = Vec::new();
                 let published = (&base, ordinal, digest.as_str());
                 let admitted = std::cell::Cell::new(false);
-                let mut guarded = |dir: &Path, name: &str, bytes: &[u8]| {
+                let mut guarded = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
                     if !admitted.get() && withdrawn.load(Ordering::Acquire) {
                         return Err(commands::withdrawal());
                     }
-                    publish(dir, name, bytes)
+                    publish(dir, name, bytes, form)
                 };
                 let mut admission = || {
                     let granted = !withdrawn.load(Ordering::Acquire);

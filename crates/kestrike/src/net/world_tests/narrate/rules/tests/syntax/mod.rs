@@ -17,7 +17,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use proc_macro2::Span;
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Place {
     line: usize,
     column: usize,
@@ -39,7 +39,6 @@ impl fmt::Display for Place {
     }
 }
 
-#[derive(Clone)]
 struct Site {
     place: Place,
     owner: usize,
@@ -47,7 +46,6 @@ struct Site {
 }
 
 /// The rule an expression supplies, as its own file shows it.
-#[derive(Clone)]
 enum Value {
     /// The value of a cooked string literal.
     Text(String),
@@ -77,6 +75,7 @@ struct Function {
     site: Site,
     visible: bool,
     method: bool,
+    arity: usize,
     local: bool,
     changed: bool,
     returns: Vec<(Site, Value)>,
@@ -89,6 +88,27 @@ struct Call {
     method: bool,
     local: Option<usize>,
     shadowed: bool,
+    /// What can bind the called name in place of the callable `local`
+    /// identifies or the scanned helper of that name.
+    undetermined: Option<Hiding>,
+}
+
+/// A binding that can shadow a callable's name.
+#[derive(Clone, Copy)]
+enum Hiding {
+    /// A block import, which can bring in a value of the name.
+    Import,
+    /// A macro pattern, whose expansion decides which of its names it binds.
+    MacroPattern,
+}
+
+impl fmt::Display for Hiding {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(match self {
+            Self::Import => "a block import",
+            Self::MacroPattern => "a macro pattern's binding",
+        })
+    }
 }
 
 /// One fact of a source file that rule attribution reads.
@@ -109,6 +129,8 @@ enum Event {
         words: BTreeSet<String>,
         constants: BTreeSet<String>,
         sink: bool,
+        item: bool,
+        block: Option<(Place, Place)>,
     },
     Error(String),
 }
