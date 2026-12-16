@@ -2965,10 +2965,21 @@ The ends:
   ends at a recorded signal. A child that stalls ahead of that point, in a program on a file system
   that does not answer, holds that thread alone. At the bound the tool prints
   `deadline: the start of <command> passed its 60s; stopping it`. At the bound and at a recorded
-  signal the child gets SIGKILL through a process descriptor that the tool opened on the ID the child
-  reported from behind its `setsid` and checked with `waitid` to name its own child. The tool then
-  waits up to 10 seconds for the start's return, clears the group of a child the start hands back,
+  signal the tool waits up to 10 seconds for the start's return and reads, at each turn of that
+  wait, whether the child has passed its `execve`. The child inherits the write end of a
+  close-on-exec pipe at its fork, and the tool closes its own write end once the child has reported
+  its ID, so the end of that pipe says that the child runs the command's program or has ended. A
+  child that a reading finds ahead of its `execve` gets SIGKILL through a process descriptor that
+  the tool opened on the ID the child reported from behind its `setsid` and checked with `waitid` to
+  name its own child. The tool clears the group of such a child once the start hands it back,
   SIGTERM and SIGKILL with no grace and the wait of up to 10 seconds behind the `KILL`, and reaps it.
+  A child that has passed its `execve` gets no signal until the start hands it back. The tool then
+  stops its group as it stops a running command's: SIGTERM, a wait for the command's end and for the
+  end of the group's other members that lasts up to what is left of 30 seconds from the cut, SIGKILL,
+  the wait of up to 10 seconds behind it, and the reap. Where the start of such a child has not
+  returned at its 10 seconds, the child gets its SIGKILL through the descriptor. The reading and the
+  `KILL` are two calls, so a child whose `execve` completes between them takes the `KILL` in its
+  first instants.
   A pause of that wait that fails cuts the launch as well, with
   `deadline: the start of <command> cannot be awaited: <error>; stopping it`.
   It exits 128 plus the signal's number for a launch that a signal cut, where the child ended and was
@@ -3089,8 +3100,9 @@ the two waits of the probe ahead of the start, 10 seconds each, the 60 seconds o
 limit, 30 seconds of grace and 10
 seconds of reap, or 30 seconds of drain and 10 seconds behind the drain's `KILL`, and up to one second
 for each line the tool writes. A stop that arrives inside the launch ends the tool inside two waits
-of 10 seconds, and with `--end FILE` inside a third, for the write and the close of the file or for
-its close alone. The
+of 10 seconds, or inside the 30 seconds of grace and the 10 seconds of reap where the command's
+program had started, and with `--end FILE` inside a further wait, for the write and the close of the
+file or for its close alone. The
 launcher's steps ahead of the tool's start stand outside the limit and have no bound of the tool's.
 With `--end FILE` two more waits stand in that sum, each of up to 10 seconds on the monotonic clock
 (`STATED`): the wait for the exclusive create of the file, ahead of the probe, and one wait behind the

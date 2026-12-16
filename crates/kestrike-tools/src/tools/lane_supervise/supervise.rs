@@ -58,6 +58,9 @@ pub(super) struct Kernel<'a> {
     /// `prepare` adds a case's hooks to a command ahead of the hook that calls `execve`. The tool
     /// adds none.
     pub(super) prepare: &'a dyn Fn(&mut Command),
+    /// `start` forks the child on the calling thread and returns once the kernel has closed the
+    /// child's close-on-exec descriptors inside `execve`.
+    pub(super) start: fn(&mut Command) -> io::Result<Child>,
     /// `create` must create the run's end file exclusively.
     pub(super) create: fn(&Path) -> io::Result<File>,
     /// `ended` writes the status of a reaped command to its end file.
@@ -74,6 +77,7 @@ impl Kernel<'static> {
         live: &pass,
         pause: &paused,
         prepare: &|_| {},
+        start: Command::spawn,
         // `create_new` fails if the path exists. `execve` closes the child's copy of the
         // end-file descriptor.
         create: |path| File::create_new(path),
@@ -651,18 +655,22 @@ pub(super) struct Request<'a> {
     pub(super) arguments: &'a [OsString],
 }
 
-/// `reporting` adds to `command` a hook that writes the child's process ID to a pipe, and returns
-/// the pipe's read end, which reads without blocking. The caller registers the hook behind the
-/// one that calls `setsid`, so a reported ID leads its own process group. Both ends close at an
-/// `execve`.
-pub(crate) fn reporting(command: &mut Command) -> io::Result<File> {
+fn piped() -> io::Result<(File, OwnedFd)> {
     let mut ends = [0; 2];
     // SAFETY: `pipe2` writes two descriptors into `ends`, which lives through the call.
     if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } != 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `pipe2` returned two open descriptors that nothing else owns.
-    let (read, write) = unsafe { (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+    Ok(unsafe { (File::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) })
+}
+
+/// `reporting` adds to `command` a hook that writes the child's process ID to a pipe, and returns
+/// the pipe's read end, which reads without blocking. The caller registers the hook behind the
+/// one that calls `setsid`, so a reported ID leads its own process group. Both ends close at an
+/// `execve`.
+pub(crate) fn reporting(command: &mut Command) -> io::Result<File> {
+    let (read, write) = piped()?;
     // SAFETY: the hook runs in the forked child before `execve` and calls `getpid` and `write`,
     // which are async-signal-safe; it allocates nothing and its error holds a raw code alone.
     // The closure owns the pipe's write end.
@@ -721,6 +729,11 @@ fn returned<T>(taken: &Receiver<io::Result<T>>) -> Option<io::Result<T>> {
     }
 }
 
+/// `passed` detects EOF on `mark` after the last writer closes. A failed read returns false.
+fn passed(mut mark: &File) -> bool {
+    matches!(mark.read(&mut [0]), Ok(0))
+}
+
 /// `launched` starts the request's command on a thread of its own and waits for the start's
 /// return up to `request.launch` or a signal recorded in `interrupt`. The start returns once the
 /// kernel has closed the child's close-on-exec descriptors inside `execve`, so a child that stalls
@@ -731,11 +744,18 @@ fn returned<T>(taken: &Receiver<io::Result<T>>) -> Option<io::Result<T>> {
 /// child's reap. The thread blocks SIGINT, SIGTERM and SIGHUP, so a signal to the tool runs its
 /// handler on the thread that waits for the command, ahead of that thread's next reading.
 ///
-/// A launch that is cut sends SIGKILL to the child through its process descriptor, waits up to
-/// [`REAP`] for the start's return, and clears and reaps a child that the start then hands back,
-/// as [`halted`] does with no grace. The cut gives 128 plus the number of the signal that was
-/// recorded when the wait ended, where the child ended and was reaped, and [`UNREAD`] for every
-/// other cut.
+/// A cut launch waits up to [`REAP`] for the start's return. The child inherits `mark`'s
+/// close-on-exec writer at fork. The tool drops its copy after receiving the child's report, so
+/// [`passed`] then means the child runs the command's program or has ended. Until [`passed`],
+/// polling attempts SIGKILL through the process descriptor when one is available and stops
+/// retrying on success. A successful attempt makes [`halted`] clear the group immediately when
+/// the start returns the child. With no successful attempt, [`halted`] allows the group what is
+/// left of [`GRACE`] from the cut, as for a running command. A start still pending at [`REAP`]
+/// permits a final attempt. The cut returns 128 plus the signal number recorded at the end of
+/// the wait if the child ended and was reaped; otherwise it returns [`UNREAD`].
+///
+/// Invariant: before [`REAP`], observing EOF on `mark` rules out later SIGKILL attempts through
+/// the descriptor.
 fn launched(
     request: &Request<'_>,
     kernel: &Kernel<'_>,
@@ -750,6 +770,10 @@ fn launched(
         Ok(report) => report,
         Err(error) => return Launch::Failed(error),
     };
+    let (mark, mut kept) = match piped() {
+        Ok((mark, kept)) => (mark, Some(kept)),
+        Err(error) => return Launch::Failed(error),
+    };
     (kernel.prepare)(&mut command);
     if let Err(error) = process::exec_last(&mut command, Environment::Inherited) {
         return Launch::Failed(error);
@@ -757,11 +781,12 @@ fn launched(
     let (handed, taken) = mpsc::channel();
     let (alive, ended) = mpsc::channel::<()>();
     let handled = process::handled_set();
+    let start = kernel.start;
     let starter = thread::Builder::new().spawn(move || {
         // The thread blocks the signals the tool records, so the kernel delivers each to the
         // thread that waits for the command; the child's first hook unblocks them.
         let blocked = process::mask(libc::SIG_BLOCK, &handled);
-        let _ = handed.send(blocked.and_then(|()| command.spawn()));
+        let _ = handed.send(blocked.and_then(|()| start(&mut command)));
         let _ = ended.recv();
     });
     if let Err(error) = starter {
@@ -790,18 +815,31 @@ fn launched(
     if let Some(line) = line {
         (kernel.say)(line);
     }
-    let mut killed = false;
+    let began = Instant::now();
+    let (mut killed, mut runs) = (false, false);
     let handed_back = polled(REAP, POLL, &|| false, &unbroken(kernel), || {
         pin = pin.take().or_else(|| pinned(&report, &mut id));
-        if let Some(child) = pin.as_ref().filter(|_| !killed) {
+        // The child's report confirms that it inherited the writer at fork, so the tool can drop
+        // `kept`.
+        if id.is_some() {
+            kept = None;
+        }
+        runs = runs || (!killed && kept.is_none() && passed(&mark));
+        if let Some(child) = pin.as_ref().filter(|_| !killed && !runs) {
             killed = process::killed_through(child).is_ok();
         }
         Ok(returned(&taken))
     });
     let ended = match handed_back {
-        Ok(Some(Ok(mut child))) => halted(kernel, end, &mut child, name, &|| true),
+        Ok(Some(Ok(mut child))) => {
+            let early = || killed || began.elapsed() >= GRACE;
+            halted(kernel, end, &mut child, name, &early)
+        }
         Ok(Some(Err(_))) => true,
         _ => {
+            if let Some(child) = pin.as_ref().filter(|_| !killed) {
+                let _ = process::killed_through(child);
+            }
             (kernel.say)(format!(
                 "deadline: the start of {name} did not return {} seconds behind its stop; {name} may run",
                 REAP.as_secs()
