@@ -2768,11 +2768,19 @@ no row of the invalidated key, and the write has its terminal before the
 successor loads. The pass's start seals the INVALIDATE's removal record into
 the deposed tenure's suffix, which lands ahead of the fence and which the
 successor replays, so the successor's miss does not tell that replay from the
-fenced coverage. The history reads the block of that removal record on the
-media ahead of the successor's attach, and the successor's device reads no
+fenced coverage. Two readings of the history stand beside the miss. The first
+reads the recorded range and its bytes ahead of the successor's attach: the
+record the successor takes over holds the deposed tenure's suffix as it stood
+before the window, with its cut at or below the suffix's start, and the suffix
+holds on the media the block of the removal record in its first block. The
+second reads the count of entries the successor's warm load omitted, which is
+zero: an entry that the replay removed never reaches the coverage's omission.
+The successor's device reads no
 unit of a checkpoint slot but those of the named checkpoint. The
 control clears the script for the held write, which lands behind the fence
-and fails O1, and a sibling with no deposed command in the window passes. The
+and fails O1, a second control drops the deposed tenure's suffix from the
+takeover's write and fails at the first of those readings, and a sibling with
+no deposed command in the window passes. The
 history runs under three pinned roots, which draw the invalidated object and
 the rounds between the window's commands; its class is a simulation result.
 The record `takeover-history-deposed-commands-precede-the-fence` carries it

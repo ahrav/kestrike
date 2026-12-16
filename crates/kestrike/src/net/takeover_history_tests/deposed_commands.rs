@@ -1,5 +1,6 @@
 //! One hand-written history of a deposed tenure whose commands precede its successor's fence, with a sibling whose
-//! window is empty and a control whose held write lands, each run from a root.
+//! window is empty, a control whose held write lands and a control whose takeover record lacks the deposed tenure's
+//! suffix, each run from a root.
 //!
 //! The agreed property is the outcome of the run `run-deposedWrites` of the preservation model (`quint/preserve.qnt`),
 //! which the case `preserve-run-deposedWrites` checks. After the takeover's compare-and-swap the deposed tenure
@@ -72,15 +73,20 @@
 //! run then probes the landing of the fill's write. Here the fill's write is still waiting at D's fence and C's next
 //! device round completes it with no byte moved, C's stage holds no row of the invalidated key, and the write has
 //! its terminal before D loads. The pass's start seals the INVALIDATE's removal record into C's suffix, which lands
-//! ahead of the fence and which D replays, so D's miss does not tell that replay from the fenced coverage. [`run`]
-//! reads that record on the media ahead of D's attach: C's recorded suffix holds its bytes of step 2 with the block
-//! of the removal record in its first block.
+//! ahead of the fence and which D replays, so D's miss does not tell that replay from the fenced coverage. Two
+//! readings of [`run`] stand beside the miss. The first reads the recorded range and its bytes ahead of D's attach:
+//! the record D takes over holds C's suffix as step 2 noted it, with its cut at or below the suffix's start, and the
+//! suffix holds on the media its bytes of step 2 with the block of the removal record in its first block. The
+//! second reads the count of entries D's warm load omitted, which is zero: an entry that the replay removed never
+//! reaches the coverage's omission.
 //!
 //! The sibling runs the procedure with an empty window, under one root, since no draw changes a run whose window
 //! holds no command: D serves all four objects, and C sent no refused write of the shard record. The control runs
 //! the history with the Reservation Conflict script cleared for the held write, as the standing no-fence control
 //! clears it: the write lands after the fence, and the judgment fails "a deposed tenure's medium command, accepted
-//! after its successor's fence, succeeded".
+//! after its successor's fence, succeeded". A second control runs the history over a store that commits the
+//! takeover's write without C's suffix, the version and the checkpoint of that write kept ([`Dropping`]): it fails
+//! at the reading of the record D takes over.
 //!
 //! A root draws the invalidated object and the rounds between the window's commands ([`Drawn`]). [`ROOTS`] pins
 //! three, and a failure names its root ([`Rooted`]). The history's test runs its first pinned root twice and requires
@@ -93,6 +99,7 @@ use super::*;
 use crate::failover::identity::Exhid;
 use crate::failover::records::FIRST_SLOT_UNIT;
 use crate::failover::records::Suffix as Recorded;
+use crate::failover::records::{Ancestry, Namespace};
 use crate::failover::report::Captures;
 use crate::failover::restart::{Driver, Failed};
 use crate::failover::serving::State;
@@ -102,7 +109,7 @@ use crate::host::duties::{Open, Periods};
 use crate::storage::device::sim::Captured;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{MemLog, Recorder, Request};
-use crate::storage::store::{Key, Write};
+use crate::storage::store::{Item, Key, Unavailable, Write};
 use crate::storage::warm_sim::{block_unit, invalidation_of, layout, suffix_block};
 use crate::storage::{AuthorityRefusal, LineagePreempt, WritableFill};
 
@@ -208,12 +215,68 @@ impl Device for Windowed<'_> {
     }
 }
 
+/// What the record of D's takeover holds of C's suffix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Carried {
+    /// The suffix as the takeover read it.
+    Whole,
+    /// No entry of it: the plant of the record's control ([`Dropping`]).
+    Dropped,
+}
+
+/// The world's store with one planted defect, for the takeover that writes through it: each shard-record write
+/// commits without the suffix of `session`. The write keeps its expected version and every other member of its
+/// record, so the record it leaves has the version and the checkpoint of the takeover's own write.
+struct Dropping {
+    store: Shared,
+    session: Option<u64>,
+}
+
+impl Store for Dropping {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.store.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> crate::storage::store::Outcome {
+        let (Some(session), Key::Shard(_), Write::Exact { expect, value }) =
+            (self.session, key, write)
+        else {
+            return self.store.write(key, write);
+        };
+        let record = ShardRecord::decode(value).expect("a shard record that decodes");
+        let kept: Vec<Recorded> = (record.ancestry.as_slice().iter().copied())
+            .filter(|suffix| suffix.session != session)
+            .collect();
+        let ancestry = Ancestry::new(&kept).expect("a shorter ancestry");
+        let planted = Write::Exact {
+            expect: *expect,
+            value: ShardRecord { ancestry, ..record }.encode(),
+        };
+        self.store.write(key, &planted)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.store.namespace()
+    }
+}
+
 /// `host`'s takeover of the record as it stands, as [`World::takeover`] runs it, with `window` run between the
-/// takeover's compare-and-swap and its preempt. The takeover must succeed; its tenure's `Fenced` step is emitted.
-fn takeover_around(world: &mut World, host: Host, mut window: impl FnMut(&mut World)) -> Restarted {
+/// takeover's compare-and-swap and its preempt. Its store drops the suffix of the session `dropped` from the
+/// takeover's write, where one is given ([`Dropping`]). The takeover must succeed; its tenure's `Fenced` step is
+/// emitted.
+fn takeover_around(
+    world: &mut World,
+    (host, dropped): (Host, Option<u64>),
+    mut window: impl FnMut(&mut World),
+) -> Restarted {
     let (card, local) = world.host(host);
     let path = takeover_of(&world.records, host);
-    let mut client = store_client(&world.records);
+    let store = Dropping {
+        store: world.records.clone(),
+        session: dropped,
+    };
+    let mut client =
+        StoreClient::open(store, MemLog::default()).expect("the takeover's store client");
     let taken = {
         let mut window = || window(world);
         let mut device = Windowed {
@@ -260,8 +323,9 @@ fn slot_units_read(device: &SimControl) -> BTreeSet<u32> {
     units
 }
 
-/// The suffix the shard record holds for `tenure`'s session, read without a store request.
-fn recorded_suffix(world: &World, tenure: Tenure) -> Recorded {
+/// The cut of the shard record as it stands and the suffix it holds for `tenure`'s session, read without a store
+/// request.
+fn recorded_suffix(world: &World, tenure: Tenure) -> (u64, Option<Recorded>) {
     let store = world.records.0.borrow();
     let item = (store.current(&Key::Shard(world.shard))).expect("a stored shard record");
     let record = ShardRecord::decode(&item.value).expect("a shard record that decodes");
@@ -269,7 +333,7 @@ fn recorded_suffix(world: &World, tenure: Tenure) -> Recorded {
     let own = suffixes
         .rev()
         .find(|suffix| tenure_of(suffix.session) == tenure);
-    *own.expect("the record holds the tenure's suffix")
+    (record.cut, own.copied())
 }
 
 /// The bytes of the delta blocks of `suffix` on the world's media, in LSN order.
@@ -380,7 +444,8 @@ impl<'a, 'w> Capturing<'a, 'w> {
             "the open's Confirm and Open each committed"
         );
         self.c.idle_device();
-        let suffix = recorded_suffix(world, self.c.tenure);
+        let (_, suffix) = recorded_suffix(world, self.c.tenure);
+        let suffix = suffix.expect("the record holds C's suffix once its journal is open");
         Noted {
             version,
             slot: slot_bytes(world, world.a.named.slot),
@@ -595,15 +660,17 @@ struct Ran {
     recorded: (String, String),
 }
 
-/// Runs the procedure with the draws `drawn` and with `window` between D's takeover write and its preempt. It
+/// Runs the procedure with the draws `drawn`, with `window` between D's takeover write and its preempt, and with
+/// `carried` of C's suffix in the record of D's takeover. It
 /// asserts each step's premises and, for a window that holds C's commands, the readings of step 6 ([`published`],
 /// [`ahead_of_the_fence`]) and that the write guard checked the held fill's write; for every window, that the
 /// store committed the takeover's write alone since step 2, that the record names the seeded checkpoint, that
-/// the named slot's units keep their bytes of step 2 at the window's end and after D's load, that C's recorded
+/// the named slot's units keep their bytes of step 2 at the window's end and after D's load, that the record D
+/// takes over holds C's suffix as step 2 noted it, with its cut at or below the suffix's start, that C's recorded
 /// suffix holds ahead of D's attach its bytes of step 2, with the block of the INVALIDATE's removal record in its
-/// first block where the window holds C's commands, and that D's device reads no unit of a checkpoint slot but
-/// those of the named checkpoint.
-fn run(drawn: Drawn, window: Window) -> Ran {
+/// first block where the window holds C's commands, that D's warm load omitted no entry, and that D's device
+/// reads no unit of a checkpoint slot but those of the named checkpoint.
+fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
     let mut world = World::new(OBJECTS, false);
     let seeded = world.a.named;
     let served = serve_taken(&mut world, c_host(), |world, c, _| {
@@ -614,7 +681,8 @@ fn run(drawn: Drawn, window: Window) -> Ran {
         let mut capturing = Capturing::over(world, c, drawn.ceiling);
         let noted = capturing.open(world);
         let mut held = None;
-        let taken = takeover_around(world, d_host(), |world| {
+        let dropped = (carried == Carried::Dropped).then_some(noted.suffix.0.session);
+        let taken = takeover_around(world, (d_host(), dropped), |world| {
             let moved = world.record_version() == noted.version + 1;
             assert!(
                 moved && !capturing.c.deposed(),
@@ -652,9 +720,27 @@ fn run(drawn: Drawn, window: Window) -> Ran {
             "C's reservation commands are its Reports alone, so it ran no in-tenure barrier: the first other \
              command, with its place in the log, is {other:?}"
         );
+        // The record D takes over is the store's behind the takeover's write: the takeover reads it once more
+        // behind its preempt and builds D's warm source from that read. It holds C's suffix as step 2 noted it,
+        // the certified end included, since C certifies nothing in the window.
+        assert_eq!(
+            (world.record_version(), world.checkpoint_named()),
+            (noted.version + 1, Some(seeded)),
+            "the record D takes over is at the version of the takeover's write and names the seeded checkpoint"
+        );
+        let (suffix, mut journal) = noted.suffix.clone();
+        let (cut, taken_over) = recorded_suffix(world, capturing.c.tenure);
+        assert_eq!(
+            taken_over,
+            Some(suffix),
+            "the record D takes over holds C's suffix as step 2 noted it"
+        );
+        assert!(
+            cut <= suffix.start,
+            "the cut of the record D takes over lies at or below the start of C's suffix: {cut}"
+        );
         // C's recorded suffix ahead of D's attach: the bytes of step 2, and behind a window that holds C's commands
         // the block of its INVALIDATE's removal record in the suffix's first block.
-        let (suffix, mut journal) = noted.suffix.clone();
         if window != Window::Empty {
             let seeded_entry = (world.a.entries.iter())
                 .find(|entry| entry.key == object_key(drawn.object))
@@ -684,6 +770,13 @@ fn run(drawn: Drawn, window: Window) -> Ran {
                 slot_units_read(&d.control),
                 named,
                 "D's checkpoint reads are the units of the named checkpoint"
+            );
+            // The load omits an entry that its conversion meets and the fenced coverage covers. An entry that the
+            // replay removed never reaches the coverage's omission.
+            assert_eq!(
+                d.owner.recovery_report().warm.omitted,
+                0,
+                "D's warm load omitted no entry"
             );
             d.read_all(world)
         });
@@ -745,7 +838,8 @@ fn accounts(judged: Result<Vec<Preserved>, Verdict>) -> Vec<(u64, u32, u32)> {
 /// The witness of `run-deposedWrites`. Under each pinned root C invalidates one object, runs its own capture pass
 /// and submits a fill between D's takeover write and D's preempt. [`run`] asserts that the pass's Publish was sent
 /// at the version D's takeover moved and committed nothing, that the named slot's units hold at the window's end
-/// and after D's load the bytes they held at step 2, that C's suffix holds the removal record ahead of D's attach,
+/// and after D's load the bytes they held at step 2, that the record D takes over holds C's suffix and the suffix
+/// the removal record ahead of D's attach, that D's warm load omitted no entry,
 /// and that the held write had its terminal behind the fence with no byte moved. D reads the named checkpoint's
 /// units alone, recovers the named cut less the invalidated object and serves it whole, and the history passes
 /// with C's four members and D's three served. The first pinned root runs twice and records an equal history
@@ -761,7 +855,7 @@ fn a_deposed_tenures_refused_publish_keeps_the_named_checkpoint_and_slot() {
     );
     for (root, drawn) in ROOTS.into_iter().zip(draws) {
         let _rooted = Rooted(root);
-        let ran = run(drawn, Window::Fenced);
+        let ran = run(drawn, Window::Fenced, Carried::Whole);
         let retained: Vec<u8> = (1..=OBJECTS).filter(|&n| n != drawn.object).collect();
         assert_eq!(
             ran.served, retained,
@@ -769,7 +863,7 @@ fn a_deposed_tenures_refused_publish_keeps_the_named_checkpoint_and_slot() {
         );
         assert_eq!(accounts(ran.judged), [(10, 4, 4), (12, 3, 3)]);
         if root == ROOTS[0] {
-            let again = run(drawn, Window::Fenced);
+            let again = run(drawn, Window::Fenced, Carried::Whole);
             assert!(
                 ran.recorded == again.recorded,
                 "one root replays to an equal history and equal ownership steps"
@@ -785,7 +879,7 @@ fn a_deposed_tenures_refused_publish_keeps_the_named_checkpoint_and_slot() {
 fn a_takeover_whose_window_holds_no_deposed_command_serves_every_object() {
     let root = ROOTS[0];
     let _rooted = Rooted(root);
-    let ran = run(Drawn::under(root), Window::Empty);
+    let ran = run(Drawn::under(root), Window::Empty, Carried::Whole);
     assert_eq!(ran.served, [1, 2, 3, 4]);
     assert_eq!(accounts(ran.judged), [(10, 4, 4), (12, 4, 4)]);
 }
@@ -799,7 +893,19 @@ fn control_a_held_write_that_lands_behind_the_fence_fails_one_owner_at_a_time() 
     let rule = "a deposed tenure's medium command, accepted after its successor's fence, succeeded";
     for root in ROOTS {
         let _rooted = Rooted(root);
-        let ran = run(Drawn::under(root), Window::Unfenced);
+        let ran = run(Drawn::under(root), Window::Unfenced, Carried::Whole);
         assert_eq!(violated(ran.judged), (Obligation::Restart, rule));
     }
+}
+
+/// The control of the takeover's record: the history under its first pinned root, over a store that commits D's
+/// takeover write without C's suffix ([`Dropping`]). D's takeover succeeds, the record it leaves is at the
+/// version of its write and names the seeded checkpoint, which [`run`] asserts ahead of the failing line, and
+/// [`run`] fails at its reading of C's suffix in the record D takes over, ahead of D's attach.
+#[test]
+#[should_panic(expected = "the record D takes over holds C's suffix as step 2 noted it")]
+fn control_a_takeover_record_that_drops_the_deposed_suffix_fails_the_reading_of_that_record() {
+    let root = ROOTS[0];
+    let _rooted = Rooted(root);
+    run(Drawn::under(root), Window::Fenced, Carried::Dropped);
 }
