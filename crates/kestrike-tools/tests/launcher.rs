@@ -3317,39 +3317,67 @@ fn a_loader_variable_of_the_caller_s_reaches_the_binary_s_loader_alone() {
 
 #[test]
 fn a_call_with_standard_error_closed_ends_as_with_it_open() {
-    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
-    let closed = |args: &[&str]| {
-        let mut command = Command::new("/bin/sh");
-        command
-            .args(["-c", r#"exec 2>&-; exec "$@""#, "sh"])
-            .arg(bash())
-            .arg(tree.launcher())
-            .args(args)
-            .current_dir(tree.at("caller"))
-            .env_clear()
-            .env("PATH", tree.default_path());
-        finish(command, b"")
-    };
-    let output = closed(&["x"]);
-    assert_eq!(output.status.code(), Some(7), "{output:?}");
-    assert!(text(&output.stdout).starts_with("marker 2\n"), "{output:?}");
-    assert!(output.stderr.is_empty(), "{output:?}");
-    assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 2));
+    let rows = [
+        ("standard error closed", "exec 2>&-", true),
+        (
+            "standard input and standard error closed",
+            "exec 0<&- 2>&-",
+            true,
+        ),
+        (
+            "standard output and standard error closed",
+            "exec 1>&- 2>&-",
+            false,
+        ),
+        ("all three closed", "exec 0<&- 1>&- 2>&-", false),
+    ];
+    for (row, closes, stdout) in rows {
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        let closed = |args: &[&str]| {
+            let mut command = Command::new("/bin/sh");
+            command
+                .args(["-c", &format!(r#"{closes}; exec "$@""#), "sh"])
+                .arg(bash())
+                .arg(tree.launcher())
+                .args(args)
+                .current_dir(tree.at("caller"))
+                .env_clear()
+                .env("PATH", tree.default_path());
+            finish(command, b"")
+        };
+        let output = closed(&["x"]);
+        assert_eq!(output.status.code(), Some(7), "{row}: {output:?}");
+        if stdout {
+            assert!(
+                text(&output.stdout).starts_with("marker 2\n"),
+                "{row}: {output:?}"
+            );
+        } else {
+            assert!(output.stdout.is_empty(), "{row}: {output:?}");
+        }
+        assert!(output.stderr.is_empty(), "{row}: {output:?}");
+        assert_eq!(
+            tree.take_log(),
+            tree.resolved(PIN, ("unset", "unset"), 2),
+            "{row}"
+        );
 
-    tree.answer("list-fails", Some(""));
-    let output = closed(&["x"]);
-    assert_eq!(output.status.code(), Some(127), "{output:?}");
-    assert!(
-        output.stdout.is_empty() && output.stderr.is_empty(),
-        "{output:?}"
-    );
-    assert_eq!(tree.take_log(), tree.resolved_until(2));
+        tree.answer("list-fails", Some(""));
+        let output = closed(&["x"]);
+        assert_eq!(output.status.code(), Some(127), "{row}: {output:?}");
+        assert!(
+            output.stdout.is_empty() && output.stderr.is_empty(),
+            "{row}: {output:?}"
+        );
+        assert_eq!(tree.take_log(), tree.resolved_until(2), "{row}");
 
-    let output = closed(&["--build"]);
-    assert_eq!(output.status.code(), Some(126), "{output:?}");
-    assert_eq!(text(&output.stdout), "no-clean-shell");
-    assert!(output.stderr.is_empty(), "{output:?}");
-    assert_eq!(tree.take_log(), Vec::<String>::new());
+        let output = closed(&["--build"]);
+        assert_eq!(output.status.code(), Some(126), "{row}: {output:?}");
+        let word = if stdout { "no-clean-shell" } else { "" };
+        assert_eq!(text(&output.stdout), word, "{row}");
+        assert!(output.stderr.is_empty(), "{row}: {output:?}");
+        assert_eq!(tree.take_log(), Vec::<String>::new(), "{row}");
+    }
 }
 
 #[test]

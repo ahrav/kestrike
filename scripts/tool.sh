@@ -4,9 +4,10 @@
 
 # The `--build` branch sets `POSIXLY_CORRECT`, so the special builtins `unset` and `exec` take precedence over
 # functions of the same name, and removing same-named functions gives the build's steps the regular builtins
-# `mapfile`, `printf` and `read`. The caller's shell passes `-` after `--build` where `/proc/self/fd/2` does not
-# exist. Otherwise it passes a descriptor numbered 10 or higher, which `saved` holds and `2>&"$saved"` restores
-# as the caller's standard error for build diagnostics.
+# `mapfile`, `printf` and `read`. The caller's shell passes `-` after `--build` when descriptor 2 of its command
+# substitution is absent or is an end of that substitution's pipe. Otherwise it passes a descriptor numbered 10
+# or higher, which `saved` holds and `2>&"$saved"` restores as the caller's standard error for build
+# diagnostics.
 # Bash releases before 4.4 also restore standard error before `refuse` writes its diagnostic.
 if [[ ${1-} == --build ]]; then
   POSIXLY_CORRECT=1
@@ -64,8 +65,11 @@ function launch {
 # The assignment to `POSIXLY_CORRECT` turns on posix mode, where the special builtins `exec` and `unset` run
 # ahead of a caller's function of the same name, and the backslash keeps each word out of alias expansion.
 # `unset -n` clears a caller's name reference itself before `unset -v` clears a variable with its attributes.
-# When `/proc/self/fd/2` exists, `{saved}>&2` saves standard error on the lowest free descriptor numbered 10 or
-# higher before the subshell redirects standard error to `/dev/null`.
+# When the caller's shell has descriptor 2 closed, bash can leave an end of the command substitution's pipe on
+# descriptor 2 of the subshell. `-ef` is true for two paths to one file, and both ends of a pipe are one file,
+# so the test distinguishes the caller's standard error from either pipe end. `{saved}>&2` saves the caller's
+# standard error on the lowest free descriptor numbered 10 or higher before the subshell redirects standard
+# error to `/dev/null`.
 # Its standard input is /dev/null, so the caller's input stays whole for the binary.
 # `exec -c` gives `/usr/bin/env` and its loader an empty environment, and `env -i` gives the build's shell the
 # listed names alone.
@@ -76,7 +80,7 @@ if [[ ${1-} != --build ]]; then
     [[ :$SHELLOPTS: == *:posix:* || -R POSIXLY_CORRECT ]] || { POSIXLY_CORRECT=1; } 2>/dev/null
     if [[ :$SHELLOPTS: == *:posix:* ]]; then
       { \unset -n entry fields saved; \unset -v entry fields saved; } 2>/dev/null
-      if [[ -e /proc/self/fd/2 ]]; then
+      if [[ -e /proc/self/fd/2 && ! /proc/self/fd/2 -ef /proc/self/fd/1 ]]; then
         \exec {saved}>&2 2>/dev/null
       else
         saved=-

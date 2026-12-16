@@ -52,7 +52,7 @@ shell then starts the build's shell ahead of every other step: `/usr/bin/env -i`
 an empty environment, starts
 `/bin/bash --noprofile --norc -- <the launcher's file> --build <descriptor>`, where `<descriptor>` is the
 number, 10 or more, of a descriptor that bash allocates among those the caller left free and that holds a
-copy of the caller's standard error, or `-` where the caller's standard error is closed, with the directory
+copy of descriptor 2 of the caller's shell, or `-` where that shell holds no descriptor 2, with the directory
 of a [fresh build](#a-fresh-build) as one more word, and an environment of these names alone, each where the
 caller's shell exports it as a scalar, in this order: `PATH`, `HOME`, `CARGO_HOME`, `RUSTUP_HOME`,
 `CARGO_BUILD_JOBS`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`,
