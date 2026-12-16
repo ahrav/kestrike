@@ -472,12 +472,22 @@ fn storage_indexed(
 /// stop that failed at the device-stopped record, the watchdog, unregistration
 /// or detach, return their error directly and drop the storage unfinalized, so
 /// the storage's mappings stay mapped until the process exits.
+///
+/// The run first blocks `SIGXFSZ` on the calling thread and leaves it blocked, so a write past the file size limit
+/// on that thread fails with `EFBIG`. A thread the run starts afterwards inherits the block while the process's
+/// default thread attributes carry no signal mask. A run whose mask call fails returns an error before it reads
+/// its inputs or takes its owner lock.
 pub fn soak_bound<W: Write>(
     mappings: &Path,
     config: SoakConfig,
     bound: BoundConfig,
     receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
 ) -> Result<Option<(SoakFailure, Reach)>, String> {
+    if !file_size_signal_blocked() {
+        return Err(
+            "SIGXFSZ: the soak run could not block the signal on its owner thread".to_owned(),
+        );
+    }
     let reservations = super::policy::reservation_inputs(|name| {
         std::env::var(name).map_err(|_| OperatorInputError::Missing(name))
     })

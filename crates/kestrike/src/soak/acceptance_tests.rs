@@ -11,7 +11,7 @@ use super::acceptance::{
     CHANGED, Deadline, Judged, PHASE, STOPPED, Sink, Stepped, Threaded, UNREAD, attach, concluded,
     exit_status, limits, moved, printed, reserved, step,
 };
-use super::bound::{Recorded, names_mappings, recorded};
+use super::bound::{Recorded, SMOKE_BOUND, conclude, names_mappings, recorded, soak_bound};
 use crate::bind::{DEVICE_LOCKS, DeviceKind, DeviceLock, Host, NvmeBinding, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
@@ -3274,6 +3274,44 @@ fn a_native_call_s_write_past_the_file_size_limit_fails_on_the_mode_s_owner_thre
             assert!(
                 !scripted_attached(BDF) && !claimed(&locks, BDF),
                 "the step detached its driver and released the lock"
+            );
+            assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
+        },
+    );
+}
+
+#[test]
+fn a_notice_past_the_file_size_limit_fails_on_the_soak_run_s_owner_thread_and_the_process_lives() {
+    child(
+        "a_notice_past_the_file_size_limit_fails_on_the_soak_run_s_owner_thread_and_the_process_lives",
+        || {
+            use std::os::fd::AsFd;
+            let scratch = owner_lock_scratch("capped-soak-notice");
+            let log = scratch.join("log");
+            let file = std::fs::File::create(&log).unwrap();
+            let (refused, blocked, concluded) =
+                crate::exact_child::on_standard_error(file.as_fd(), || {
+                    cap_file_size();
+                    let sibling = scratch.join("sibling");
+                    let refused = soak_bound(&sibling, SMOKE, SMOKE_BOUND, |_| Ok(Vec::new()));
+                    let me = std::fs::read_link("/proc/thread-self").unwrap();
+                    let me = me.file_name().expect("the thread-self link names its task");
+                    let blocked = blocks(me, libc::SIGXFSZ);
+                    let failure = Some(super::SoakFailure::Inconclusive);
+                    let concluded = conclude(Ok(failure), Err("drain: blocked".to_owned()));
+                    (refused.map(|_| ()), blocked, concluded)
+                })
+                .unwrap();
+            assert!(refused.is_err(), "the run refused: {refused:?}");
+            assert_eq!(
+                blocked,
+                Some(true),
+                "the refused run leaves the signal blocked on its thread"
+            );
+            assert_eq!(
+                concluded,
+                Ok(Some(super::SoakFailure::Inconclusive)),
+                "the notice's refused write leaves the run's result"
             );
             assert_eq!(std::fs::metadata(&log).unwrap().len(), 0);
         },
