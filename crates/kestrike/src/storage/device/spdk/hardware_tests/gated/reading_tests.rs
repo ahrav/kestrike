@@ -30,6 +30,7 @@ use super::commands_tests::custody::Cycle;
 use super::commands_tests::{SECOND_BOOT, acts, judge, killed, rebooted, served};
 use super::hold::{self, Armed, Arming, Header, PIECE, Recording, Tenure, WRITES, Writes};
 use super::instant::Instant;
+use super::instants::Given;
 use super::owner::{Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use super::reading::{
@@ -1756,7 +1757,7 @@ fn manifest(scratch: &Scratch) -> Manifest {
 /// scratch root binds nothing.
 fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>) -> Unbound {
     let binder = Binder::new(host.clone(), setup.state.clone());
-    let cased = Cased(binder, Armed::Later(HELD, 1), prebind);
+    let cased = Cased(binder, Given::default(), Armed::Later(HELD, 1), prebind);
     let bound = Steps::bind(&cased, SERIAL, &manifest(scratch), false);
     bound.expect_err("a scratch host binds nothing")
 }
@@ -2225,7 +2226,7 @@ fn a_start_s_kind_reads_at_its_bind_step_only_beside_its_cycle_s_writes_record()
     let state = cycle.state.clone();
     let bind = |cycle: &Cycle| {
         let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
-        let owner = worded(&cycle.var(), binder).unwrap();
+        let owner = worded(&cycle.var(), binder, Given::default()).unwrap();
         let bound = owner.bind(SERIAL, &manifest(&scratch), false);
         assert!(bound.is_err(), "a scratch host binds nothing");
     };

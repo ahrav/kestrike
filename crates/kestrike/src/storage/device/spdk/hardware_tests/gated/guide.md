@@ -132,12 +132,17 @@ the cache's own owner.
 | Variable | Value |
 | --- | --- |
 | `KESTRIKE_CELL_ARM` | `event`, or unset: the gated `start` and its owner read `KESTRIKE_CELL_INSTANT`. `control`: they read no instant, whatever that word holds. |
-| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. Another word exits 2. |
+| `KESTRIKE_CELL_INSTANT` | unset, or one of the nine names below. An empty word and a word of a crash's instant (`payload-write-outstanding`, `suffix-write-outstanding`, `streaming`; the crash exercise's reader in `instants.rs` takes them) name no state of the write path. Another word exits 2. |
 
 The nine names are `activation-write`, `root-slot-write`, `root-slot-landed`, `segment-write`, `segment-landed`,
 `header-write`, `header-landed`, `suffix-write` and `suffix-landed`. `root-slot-landed` names the completion of a
 cold open's second write into the root area, the point of a kind with no activation record; the network-disk kind
 holds one, and its `start` and owner exit 2 for the word.
+
+The variable has two readers. The crash exercise's reader takes its three words and reads a word of the nine as
+no crash's instant; the reader of the nine takes an empty word and a word of those three as no state. So a
+command arms the writes record or a crash's hold, never both, and a word that neither reader takes exits 2 with
+the crash reader's line, which the `start` and the owner read first.
 
 Under `event` with an instant, `start` hands both words to its owner's unit. Under `control`, and with no
 instant, the unit gets neither word: it unsets both, and the tenure runs unrecorded and leaves no

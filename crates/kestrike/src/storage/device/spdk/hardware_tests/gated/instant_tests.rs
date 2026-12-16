@@ -13,13 +13,12 @@ use super::super::cell::owner::Opened;
 use super::super::cell::sim::{CYCLE, RUN};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::commands::{
-    Cased, admitted, armed, earlier, owner_under, recorded, start_worded, worded,
-};
+use super::commands::{Cased, admitted, arms, earlier, owner_under, recorded, start_under, worded};
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
 use super::hold::{self, Armed, Arming, Header, WRITES, Writes};
 use super::instant::{ARM, INSTANT, Instant, WORDS, named};
+use super::instants::Given;
 use super::owner_tests::{Doubled, Run, rig, shape};
 use super::reading::READING;
 use super::reading_tests::By;
@@ -84,7 +83,24 @@ fn the_instant_s_word_is_read_under_the_event_arm_alone() {
         assert_eq!(read(Some("control"), Some(name)), Ok(None), "{name}");
     }
     assert_eq!(read(Some("control"), Some("no state")), Ok(None));
-    for word in ["", "no state", "SEGMENT-WRITE"] {
+    let crash = [
+        "",
+        "payload-write-outstanding",
+        "suffix-write-outstanding",
+        "streaming",
+    ];
+    for word in crash {
+        let own = Given::read(&words(None, Some(word))).map(|given| given.instant.is_some());
+        assert_eq!(own, Ok(!word.is_empty()), "{word:?}: the crash's reader");
+        assert_eq!(read(None, Some(word)), Ok(None), "{word:?}");
+        assert_eq!(read(Some("event"), Some(word)), Ok(None), "{word:?}");
+    }
+    for name in NAMES {
+        let crash = Given::read(&words(None, Some(name)));
+        assert_eq!(crash, Ok(Given::default()), "{name}: no crash's instant");
+    }
+    for word in ["no state", "SEGMENT-WRITE", "suffix-write-outstanding "] {
+        assert!(Given::read(&words(None, Some(word))).is_err(), "{word:?}");
         let refused = read(None, Some(word)).unwrap_err();
         assert!(
             refused.starts_with("KESTRIKE_CELL_INSTANT: ") && refused.ends_with(WORDS),
@@ -137,17 +153,17 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
     let event = words(None, Some("header-landed"));
     let control = words(Some("control"), Some("header-landed"));
     let (own, held) = (("made-run-1", 4), Instant::HeaderLanded);
-    assert_eq!(armed(&event, dir, own), Ok(Armed::First(held)));
-    assert_eq!(armed(&words(None, None), dir, own), Ok(Armed::Nothing));
-    assert_eq!(armed(&control, dir, own), Ok(Armed::Nothing));
-    let landed = armed(&words(None, Some("root-slot-landed")), dir, own).unwrap_err();
+    assert_eq!(arms(&event, dir, own), Ok(Armed::First(held)));
+    assert_eq!(arms(&words(None, None), dir, own), Ok(Armed::Nothing));
+    assert_eq!(arms(&control, dir, own), Ok(Armed::Nothing));
+    let landed = arms(&words(None, Some("root-slot-landed")), dir, own).unwrap_err();
     assert!(
         landed.contains("no point") && landed.ends_with(WORDS),
         "{landed}"
     );
     drop(Writes::begin(dir, &header("made-run-1", 4, held)).unwrap());
     let later = Armed::Later(held, 1);
-    assert_eq!(armed(&event, dir, own), Ok(later));
+    assert_eq!(arms(&event, dir, own), Ok(later));
     // The refusal of another cycle's record names the wipe with what a wipe waits for, the custody mark it
     // never clears among it, in this case's own words.
     let foreign = "of run made-run-1 and cycle 4: a wipe removes it ahead of a cycle's first start, only once \
@@ -173,12 +189,12 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
         ),
     ];
     for (var, scope, why) in refusals {
-        let refused = armed(&var, dir, scope).unwrap_err();
+        let refused = arms(&var, dir, scope).unwrap_err();
         assert!(
             refused.contains(why) && refused.ends_with(WORDS),
             "{refused}"
         );
-        assert_eq!(armed(&control, dir, scope), Ok(Armed::Nothing));
+        assert_eq!(arms(&control, dir, scope), Ok(Armed::Nothing));
     }
     let path = dir.join(WRITES);
     let line = header("made-run-1", 4, held).line();
@@ -208,15 +224,15 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
     let plants = ["", "{}\n", line.trim_end(), of_another.as_str()];
     for planted in plants.into_iter().chain(altered.iter().map(String::as_str)) {
         std::fs::write(&path, planted).unwrap();
-        let refused = armed(&event, dir, own).unwrap_err();
+        let refused = arms(&event, dir, own).unwrap_err();
         assert!(refused.contains("no header"), "{planted:?}: {refused}");
         let unarmed = words(None, None);
-        assert_eq!(armed(&control, dir, own), Ok(Armed::Nothing), "{planted:?}");
-        assert_eq!(armed(&unarmed, dir, own), Ok(Armed::Nothing), "{planted:?}");
+        assert_eq!(arms(&control, dir, own), Ok(Armed::Nothing), "{planted:?}");
+        assert_eq!(arms(&unarmed, dir, own), Ok(Armed::Nothing), "{planted:?}");
     }
     for tail in ["{\"write\":0}\n", "{\"write\":0}\n{\"comp"] {
         std::fs::write(&path, format!("{line}{tail}")).unwrap();
-        assert_eq!(armed(&event, dir, own), Ok(later), "{tail:?}");
+        assert_eq!(arms(&event, dir, own), Ok(later), "{tail:?}");
     }
     // An entry that is no regular file does not read: a link to the cycle's own record, a directory, and a FIFO,
     // whose open would wait for a writer. The thread holds the read to a bound, and the bound's end opens the
@@ -237,7 +253,7 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
             let (answer, answered) = std::sync::mpsc::channel();
             threads.spawn(move || {
                 let event = words(None, Some("header-landed"));
-                answer.send(armed(&event, dir, own)).unwrap();
+                answer.send(arms(&event, dir, own)).unwrap();
             });
             let bounded = answered.recv_timeout(std::time::Duration::from_secs(20));
             if bounded.is_err() {
@@ -254,7 +270,7 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
         });
         let refused = refused.unwrap_err();
         assert!(refused.contains("does not read"), "{plant}: {refused}");
-        assert_eq!(armed(&control, dir, own), Ok(Armed::Nothing), "{plant}");
+        assert_eq!(arms(&control, dir, own), Ok(Armed::Nothing), "{plant}");
         match plant {
             "directory" => std::fs::remove_dir(&path).unwrap(),
             _ => std::fs::remove_file(&path).unwrap(),
@@ -327,8 +343,8 @@ fn the_owner_holds_a_standing_writes_record_to_an_earlier_start_that_left_both_i
     }
 }
 
-/// The start's own command runs through to a recorded tenure. The command is `start_worded` over the host's
-/// service manager and the cell's launch, and names no kind of its own; `start_worded` picks the kind that
+/// The start's own command runs through to a recorded tenure. The command is `start_under` over the host's
+/// service manager and the cell's launch, and names no kind of its own; `start_under` picks the kind that
 /// reads the start's words, and the rows of a gated start below run it too. A start under the event arm with
 /// an instant hands its owner's unit the two words. An
 /// owner that reads those words arms the cycle's first tenure, begins the record and runs under
@@ -340,14 +356,15 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
     let source = include_str!("commands.rs");
     let command = &source[source.find("\nfn start_command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
-    assert_eq!(command.matches("start_worded(").count(), 1, "{command}");
-    for kind in ["start_under(", "ebs", "Kind"] {
+    assert_eq!(command.matches("start_under(").count(), 1, "{command}");
+    for kind in ["worded(", "ebs", "Kind"] {
         assert!(!command.contains(kind), "{kind}: {command}");
     }
-    let worded_start = &source[source.find("\npub(crate) fn start_worded<").unwrap()..];
+    let worded_start = &source[source.find("\npub(crate) fn start_under<").unwrap()..];
     let worded_start = &worded_start[..worded_start.find("\n}\n").unwrap()];
-    let kind = "&|binder, _| worded(var, binder)";
+    let kind = "|binder: Binder, _: Option<&str>| worded(var, binder, crash)";
     assert_eq!(worded_start.matches(kind).count(), 1, "{worded_start}");
+    assert_eq!(worded_start.matches("Cased(").count(), 0, "{worded_start}");
     let mut cycle = Cycle::new();
     cycle.manifested();
     worded_as(&mut cycle, Some("event"), Some("segment-write"));
@@ -361,7 +378,9 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
         _ => {
             eprintln!("outside the host's PID namespace: the words come from the start's kind");
             let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
-            worded(&cycle.var(), binder).unwrap().passed()
+            worded(&cycle.var(), binder, Given::default())
+                .unwrap()
+                .passed()
         }
     };
     let held = Instant::SegmentWrite;
@@ -379,7 +398,7 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
             cycle: CYCLE,
             ..super::authority::based(setup.state.clone())
         };
-        let armed = armed(&unit, &base.state, (&base.run, base.cycle)).unwrap();
+        let armed = arms(&unit, &base.state, (&base.run, base.cycle)).unwrap();
         assert_eq!(armed, Armed::First(held));
         let arming = recorded(&base, 1, armed).unwrap();
         assert!(matches!(arming, Arming::Recorded(_)));
@@ -422,7 +441,7 @@ fn a_start_s_preflight_holds_a_standing_writes_record_to_a_start_that_left_both_
     worded_as(&mut cycle, None, Some("header-landed"));
     let preflight = || {
         let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
-        worded(&cycle.var(), binder).map(|owner| owner.passed())
+        worded(&cycle.var(), binder, Given::default()).map(|owner| owner.passed())
     };
     held_to_its_start(&cycle, &|| preflight().map(drop));
     let held = Instant::HeaderLanded;
@@ -489,7 +508,7 @@ type Handed = Option<(Vec<(String, String)>, Vec<String>)>;
 fn started(cycle: &Cycle, host: &Host) -> (i32, Handed) {
     let handed = std::cell::RefCell::new(None);
     let var = cycle.var();
-    let exit = start_worded(
+    let exit = start_under(
         &var,
         (own_euid(), (0, host)),
         |_| lingering(),
@@ -578,6 +597,7 @@ fn the_owner_s_unit_sets_both_words_where_the_start_names_an_instant_and_unsets_
         let armed = named.map_or(Armed::Nothing, Armed::First);
         let binder = Cased(
             Binder::new(cycle.host.clone(), cycle.state.clone()),
+            Given::default(),
             armed,
             None,
         );

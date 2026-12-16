@@ -10,6 +10,8 @@ mod hold;
 mod hold_tests;
 mod instant;
 mod instant_tests;
+pub(super) mod instants;
+mod instants_tests;
 mod ops;
 mod ops_tests;
 pub(super) mod owner;

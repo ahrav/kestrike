@@ -4,6 +4,10 @@
 //!
 //! - EVENT-ALONE: The instant's word is read under the event arm alone. Under the control arm a command names no
 //!   instant, whatever the instant's word holds.
+//! - ONE-WORD-TWO-READERS: The instant's variable also names the instant of a crash exercise's kill, which
+//!   [`super::instants::Given::read`] reads. An empty word and a word of that reader's three name no state of the
+//!   write path here, and a word of the nine names no crash there, so each reader refuses the words that neither
+//!   takes and a command arms by at most one of the two.
 
 use super::super::cell::commands::Var;
 use super::super::cell::inputs::Reader;
@@ -19,7 +23,9 @@ The gated start and its owner also read:
                              instant, the owner's unit gets neither word and the tenure runs unrecorded
   KESTRIKE_CELL_INSTANT      unset, or one of activation-write, root-slot-write, root-slot-landed, segment-write,
                              segment-landed, header-write, header-landed, suffix-write, suffix-landed; another word
-                             exits 2, and so does root-slot-landed on the network-disk kind
+                             exits 2, and so does root-slot-landed on the network-disk kind; an empty word and a
+                             word of a crash's instant (payload-write-outstanding, suffix-write-outstanding,
+                             streaming) name no state here
 With an instant, the cycle's first tenure writes cell-writes in the state directory: a header line, then a
 synced line ahead of each write it passes to the device and of each write completion it hands to the cache, a
 line ahead of each read of the cache's that starts in the root area and a line behind each write the device
@@ -97,13 +103,13 @@ pub(crate) fn refused(rule: &str) -> String {
     format!("{}: {rule}\n{WORDS}", Reader::name(INSTANT))
 }
 
-/// `named` reads the instant the command's words name: `None` under the control arm and where the instant's word is
-/// unset.
+/// `named` reads the instant the command's words name: `None` under the control arm, where the instant's word is
+/// unset or empty, and where it is a word of a crash's instant ([`super::instants::Instant`]).
 ///
 /// # Errors
 ///
 /// The arm's name for a word that is neither `event` nor `control`, and [`refused`] for an instant's word outside
-/// the nine names or one that is not UTF-8.
+/// the nine names and a crash's three, or one that is not UTF-8.
 pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
     let reader = Reader(var);
     let arm = Arm::parse(reader.set(ARM)?.as_deref()).ok_or_else(|| Reader::name(ARM))?;
@@ -114,5 +120,8 @@ pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
     let Some(word) = reader.set(INSTANT).map_err(|_| refused(rule))? else {
         return Ok(None);
     };
+    if word.is_empty() || super::instants::Instant::parse(&word).is_some() {
+        return Ok(None);
+    }
     Instant::parse(&word).map(Some).ok_or_else(|| refused(rule))
 }
