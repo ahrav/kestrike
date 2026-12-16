@@ -124,6 +124,39 @@ fn a_publication_refused_ahead_of_its_rename_removes_no_entry() {
     assert_eq!(std::fs::read_to_string(&aside).unwrap(), line);
 }
 
+/// Another writer's regular file at the record's name stays where a directory stands at the staging name. The publication is refused ahead of any rename, at its staging name, so it installed nothing: `published` returns that refusal alone and reaches no unlink, and the other writer's file stays as the inode it was with its bytes, whether those are another text or the line the publication would write.
+#[test]
+fn another_writer_s_file_at_the_name_stays_where_a_directory_stands_at_the_staging_name() {
+    for own_bytes in [false, true] {
+        let scratch = Scratch::new();
+        let (dir, name) = (scratch.path(), record::name(RUN, 4));
+        let line = line_of(dir);
+        let stood = match own_bytes {
+            true => line.as_str(),
+            false => "another writer's\n",
+        };
+        std::fs::write(dir.join(&name), stood).unwrap();
+        let file = inode(&dir.join(&name));
+        let staging = dir.join(format!("{name}.tmp"));
+        std::fs::create_dir(&staging).unwrap();
+        let observe = Box::new(|_: RecordStep| {});
+        let (refused, reached) = scripted(Vec::new(), observe, || published(dir, &name, &line));
+        assert_eq!(refused, Err("AlreadyExists".to_owned()), "{own_bytes}");
+        assert!(
+            !reached.contains(&RecordStep::Rename) && !reached.contains(&RecordStep::Unlink),
+            "{own_bytes}: {reached:?}"
+        );
+        let stands = state::read(dir, &name).unwrap();
+        assert_eq!(
+            stands.as_deref(),
+            Some(stood),
+            "{own_bytes}: the file stays"
+        );
+        assert_eq!(inode(&dir.join(&name)), file, "{own_bytes}: as it was");
+        assert!(staging.is_dir(), "{own_bytes}: the staging entry stays");
+    }
+}
+
 /// A regular file that stands at the name stays where the publication fails ahead of its rename, at the staging file's creation, write or sync or at the rename itself: the publication installed nothing, and its rollback reaches no unlink. The file stays as the inode it was with its bytes, whether those are another text or the very line the publication would write, so the rollback knows the entry that stood ahead of the publication by its identity and not by its bytes. The staging name is left vacant.
 #[test]
 fn a_file_at_the_name_stays_where_the_publication_fails_ahead_of_its_rename() {
