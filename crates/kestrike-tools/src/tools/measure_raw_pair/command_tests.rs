@@ -580,7 +580,8 @@ mod on_files {
         let err = String::from_utf8(err).expect("UTF-8");
         let sentences: Vec<&str> = err.lines().collect();
         let bare = "no line: class 0 holds 472 counting read rows on the volume and 0 counting hit rows on the \
-                    wire";
+                    wire; 0 of the volume's 2211 read rows and 472 of the wire's 2211 hit rows ended \
+                    otherwise, more than one in a thousand on a side";
         assert_eq!(
             sentences[..3],
             ["p50", "p90", "p99"].map(|row| format!("measure-raw-pair: hit-latency-{row}: {bare}"))

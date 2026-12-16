@@ -9,7 +9,10 @@
 //! object and `fill-latency-p99` the writes. A latency row whose figure takes a class's median transport prints
 //! no line where a class with a counting raw read or write has no counting raw transport of that operation: the
 //! line would stand over the classes that remain alone, so a note names each such class with both counts in
-//! its place. The wire's median is taken for each class because an
+//! its place. The bound on a latency line holds for the ceiling run as well: a raw read, a raw write or a raw
+//! transport exchange that did not end well counts for no figure, and a latency row prints no line where more
+//! than one in a thousand of the operations it reads, of the device or of the transport, ended otherwise; a
+//! note names both counts of each side. The wire's median is taken for each class because an
 //! object's transport grows with its size: the high quantiles of the mix fall among the rows of the large
 //! object, and one median over the mix would add a small object's transport to them. The two files come from
 //! two runs of one tape, and each file's rows count by that file's own outcomes: a tape row that failed in one
@@ -27,7 +30,8 @@
 //!
 //! A latency runs from a row's intended send to its end. A row whose outcome is not `ok` counts for no line, and
 //! a note counts such rows. A line has no value, and a note names the cause in its place, where a class the line
-//! counts on the volume has no counting row on the wire, where the volume's counting rows of the line are too
+//! counts on the volume has no counting row on the wire, where more than one in a thousand of its operations
+//! on a side ended otherwise, where the volume's counting rows of the line are too
 //! few for a value with both ranks of the interval, or where either file's part at depth `concurrency` holds no
 //! counting row that ends inside the span.
 
@@ -153,6 +157,12 @@ pub fn slower(volume: &Part, wire: &Part, bodies: &[u64], window_us: u64) -> Opt
     })
 }
 
+/// Whether more than one in a thousand of the `read` operations a latency line reads on one side `ended`
+/// otherwise than well: the bound the line holds the device's operations and the transport's to.
+pub fn over_bound(ended: usize, read: usize) -> bool {
+    ended as u128 * 1000 > read as u128
+}
+
 /// Holds the two files of a ceiling run to their places, ahead of any figure read from them.
 ///
 /// # Panics
@@ -189,7 +199,8 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
     };
     let (hits, fills) = (medians(false), medians(true));
     // Writes the lines of `rows`, which count the volume's rows that `above` and `counts` select, or one note
-    // for each where a class with such a row has no median on the wire. A sum saturates at the greatest `u64`,
+    // for each where a class with such a row has no median on the wire or where more than one in a thousand
+    // of the rows the lines read on a side ended otherwise. A sum saturates at the greatest `u64`,
     // which no two latencies below 2^63 microseconds reach.
     let mut latency = |rows: &[(&'static str, Quantile)],
                        above: bool,
@@ -206,7 +217,7 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
         sums.sort_unstable();
         let (device, transport) = (Which::Volume.ops(), Which::Wire.ops());
         let (device, transport) = (device[usize::from(above)], transport[usize::from(above)]);
-        let bare: Vec<String> = bare
+        let mut causes: Vec<String> = bare
             .iter()
             .enumerate()
             .filter(|(_, rows)| **rows > 0)
@@ -217,18 +228,35 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
                 )
             })
             .collect();
+        // The operations the lines read, of the device and of the transport, with those that ended otherwise.
+        let read_of = |part: &Part| {
+            let selected = |sample: &&Sample| sample.above() == above && counts(sample);
+            let rows = part.samples().iter().filter(selected);
+            (
+                rows.clone().filter(|sample| !sample.ok()).count(),
+                rows.count(),
+            )
+        };
+        let (ended, read) = read_of(volume.open());
+        let (lost, sent) = read_of(wire.open());
+        if over_bound(ended, read) || over_bound(lost, sent) {
+            causes.push(format!(
+                "{ended} of the volume's {read} {device} rows and {lost} of the wire's {sent} {transport} rows \
+                 ended otherwise, more than one in a thousand on a side"
+            ));
+        }
         for &(name, q) in rows {
-            match quantile(&sums, q).filter(|_| bare.is_empty()) {
+            match quantile(&sums, q).filter(|_| causes.is_empty()) {
                 Some(sums) => {
                     let [value, low, high] = sums.map(u128::from);
                     lines.push(Line::clamped(name, Unit::MicrosAsMillis, value, low, high));
                 }
-                None if bare.is_empty() => notes.push(format!(
+                None if causes.is_empty() => notes.push(format!(
                     "{name}: the volume's open part holds {} counting rows of the line, too few for a value \
                      with its 95 percent ranks",
                     sums.len()
                 )),
-                None => notes.push(format!("{name}: no line: {}", bare.join("; "))),
+                None => notes.push(format!("{name}: no line: {}", causes.join("; "))),
             }
         }
     };

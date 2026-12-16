@@ -52,7 +52,11 @@ large object and fill-latency-p99 the writes. The two files come from two runs o
 rows count by its own outcomes: a row that failed in one file still counts in the other. A latency row
 whose figure takes a class's median transport prints no line where a class with a counting raw read or
 write has no counting raw transport of that operation, and a sentence on standard error names the line,
-the class, the operations and both counts. A throughput line is the smaller of the volume's and the wire's
+the class, the operations and both counts. The bound on a latency line holds for the ceiling run as well: a
+raw read, a raw write or a raw transport exchange that did not end well counts for no figure, and a
+latency row prints no line where more than one in a thousand of the operations it reads, of the device or
+of the transport, ended otherwise; a sentence on standard error names, for each side, the count that ended
+otherwise and the count read. A throughput line is the smaller of the volume's and the wire's
 body bytes a second at depth concurrency, with low and high the least and greatest of ten equal parts: the
 file whose part counts fewer bytes gives all three figures, and the volume's where both count the same. A
 rate and its ten parts are taken over a rate part's first saturation_s, the span in which the raw cases
@@ -60,7 +64,8 @@ hold the part at its depth: a row that ends at or behind that span's end counts 
 saturation_s of 111 the 33554432 rows of a part, and not the raw cases' reserve of 300000 rows a second,
 bound the rate a part can hold: 33554432 rows divided by saturation_s. A row that is not ok counts for no
 line, and a sentence on standard error counts such rows for each file. A line has no value where a class
-the line counts on the volume has no counting row on the wire, where the volume's counting rows of the line
+the line counts on the volume has no counting row on the wire, where more than one in a thousand of its
+operations on a side ended otherwise, where the volume's counting rows of the line
 are too few for a value with both ranks of the interval, or where a part at depth concurrency holds no
 counting row that ends inside its saturation_s: no line is printed for it, and one sentence on standard
 error names the cause. Exit 0 says that each line with a value is written whole, and not that seven lines
