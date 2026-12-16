@@ -349,6 +349,7 @@ pub use identity::{Controller, IdentityError};
 pub(crate) use identity::{
     ControllerIdentity, SerialRule, format_pci, identity_reach, identity_row,
 };
+pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::{DEVICE_LOCKS, open_directory};
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};

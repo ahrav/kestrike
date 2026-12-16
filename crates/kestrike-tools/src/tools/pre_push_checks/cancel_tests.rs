@@ -15,7 +15,9 @@ use super::{
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
-fn serial() -> MutexGuard<'static, ()> {
+/// `serial` returns the guard of the cases that store a signal in the record, behind an empty
+/// record. A case of another module that reads the record through the scratch rule holds it too.
+pub(crate) fn serial() -> MutexGuard<'static, ()> {
     let guard = SERIAL
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
