@@ -7,9 +7,14 @@
 //! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
 //! - An invalidate ends `Acknowledged` only on the INVALIDATED that names the request field its own engine call returned, taken while the session generation of that call stands.
-//! - The session generation counts the activating READYs the engine accepted. The engine's state leaves `Active` only where this driver opens a session and returns to it only where an activating READY is accepted, which answers a CONFIRM a poll sent after its receive batch, so each activation shows as a turn that began in another state and ended `Active`.
+//! - The session generation counts the activating READYs the engine accepted. The engine's state leaves `Active` only where the session policy opens a session and returns to it only where an activating READY is accepted, which answers a CONFIRM a poll sent after its receive batch, so each activation shows as a turn whose poll began in another state and ended `Active`.
+//! - ONLY THE POLICY OPENS: the driver calls the engine's `session` and `abandon_opening` nowhere but for an action of [`policy::decide`], whose record it keeps for the one peer. A turn gives the policy the passed time first, so an opening or an abandonment that time alone decides leaves in that turn's poll, then what the poll showed, then what each operation's ending and each refusal showed.
 //!
 //! An operation waits in its entry until a turn's engine call admits it. The engine's `RequestPressure` and `ReceivePressure` leave it waiting; `NoSession` and `Unrouted` end it [`Outcome::OwnerUnavailable`]; one still waiting at its deadline never starts.
+//!
+//! # Sessions
+//!
+//! The driver opens a session at its first turn, and again on the engine's state `Failed`, on a `NoSession` refusal or a request ended by its session while the session stood, on an `Unrouted` refusal, and when the owner stays silent, each inside the bounds of [`SessionPolicy`]; the policy's module states the rule and the condition under which the client serves again.
 //!
 //! # Slots
 //!
@@ -26,14 +31,19 @@ use super::fetch::FetchReport;
 
 mod config;
 mod operation;
+mod policy;
 
 pub use config::{DriverConfig, DriverError, DriverMemory, KeyFunction};
-use operation::{Entry, Operation};
+use operation::{Entry, Operation, Turn};
 pub use operation::{
     Limits, Object, OperationId, Outcome, Refusal, Refused, Request, Submit, Taken, Terminal,
 };
 #[cfg(test)]
 pub(super) use operation::{PLANT, Plant};
+pub use policy::SessionPolicy;
+pub(super) use policy::{Action, Bounds, Record, Signal};
+#[cfg(test)]
+pub(super) use policy::{Standing, decide};
 
 /// Slots this driver serves.
 const SLOTS: u32 = 1;
@@ -64,9 +74,11 @@ pub struct Driver<'m, D> {
     free: Vec<u32>,
     /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
     waiting: VecDeque<u32>,
-    /// Whether a session was opened; the first turn opens one unless the caller did.
-    opened: bool,
-    generation: u64,
+    bounds: Bounds,
+    /// The session policy's record of the one peer, which holds the session generation.
+    record: Record,
+    /// Datagrams the client's polls received so far, by which the policy tells whether the owner was heard since a request's admission.
+    received: u64,
     late_results: u64,
 }
 
@@ -75,7 +87,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     ///
     /// # Errors
     ///
-    /// `Entries` for a table of no entry, `Slots` for any slots but one slot that holds endpoint 0 alone, `Budget` when the table's bytes or the request table's do not fit, and `Client` as [`Client::initialize`] refuses; `budget` is unchanged on every error, and `nonce` runs only where the client's own checks reach it.
+    /// `Entries` for a table of no entry, `Slots` for any slots but one slot that holds endpoint 0 alone, `BackoffCeiling` and `SilenceFloor` as the policy's two values stand against the client's timing, `Budget` when the table's bytes or the request table's do not fit, and `Client` as [`Client::initialize`] refuses; `budget` is unchanged on every error, and `nonce` runs only where the client's own checks reach it.
     pub fn new(
         config: DriverConfig<'_>,
         memory: DriverMemory<'m>,
@@ -91,6 +103,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         if !matches!(config.slots, [[ENDPOINT]]) {
             return Err(DriverError::Slots);
         }
+        let bounds = Bounds::new(config.policy, &config.client)?;
         let entries = config.entries as usize;
         let mut staged = *budget;
         // Each entry, with its place in the free list and in the waiting queue.
@@ -122,21 +135,16 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             entries: (0..entries).map(|_| Entry::default()).collect(),
             free: (0..config.entries).rev().collect(),
             waiting: VecDeque::with_capacity(entries),
-            opened: false,
-            generation: 0,
+            bounds,
+            record: Record::START,
+            received: 0,
             late_results: 0,
         })
     }
 
-    /// Opens a session at `now_us`, or a fresh one beside the active session, which a READY then replaces; the next turn sends its HELLO. The first turn opens the first session itself unless this call came before it.
-    pub fn open_session(&mut self, now_us: u64) {
-        self.opened = true;
-        self.client.session(now_us);
-    }
-
     /// The activating READYs the engine accepted so far: 0 until the first session is active, and one more for each session that became active since.
     pub fn session_generation(&self) -> u64 {
-        self.generation
+        self.record.generation
     }
 
     /// Takes `submit` into a free entry at `now_us`, the time of the caller's call, to wait there until a turn's engine call admits it.
@@ -179,34 +187,64 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         taken
     }
 
-    /// One turn at `now_us`, which is at or after the time of every earlier call: opens the first session, polls the client, counts a session generation, steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, the retirement of an ended request), matches the INVALIDATED frames the poll received, and offers each waiting operation to the engine in submit order.
+    /// One turn at `now_us`, which is at or after the time of every earlier call: gives the session policy the passed time; polls the client; gives the policy what the poll showed, a received datagram, then an activating READY, which starts the next session generation, or the engine's state `Failed` or `Opening`; steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, what its ended engine request shows the policy, the retirement of that request); matches the INVALIDATED frames the poll received; and offers each waiting operation to the engine in submit order.
     ///
-    /// Returns the earliest time a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline; the deadline of each operation with no terminal; and `now_us` while an ended request waits to retire or an INVALIDATE waits for the transport to take it. `None` when only an arriving datagram or a submit gives the driver work.
+    /// Returns the earliest time a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline; the deadline of each operation with no terminal; the policy's next-open time, the abandonment of its opening in flight or its silence deadline; and `now_us` while an ended request waits to retire or an INVALIDATE waits for the transport to take it. `None` when only an arriving datagram or a submit gives the driver work.
     pub fn turn(&mut self, now_us: u64) -> Option<u64> {
-        if !self.opened {
-            self.open_session(now_us);
-        }
+        self.signal(Signal::Tick, now_us);
         let began = self.client.state();
-        self.client.poll(now_us);
-        if began != SessionState::Active && self.client.state() == SessionState::Active {
-            self.generation += 1;
+        let received = self.client.poll(now_us).received;
+        self.received += u64::from(received);
+        if received > 0 {
+            self.signal(Signal::Heard, now_us);
         }
+        let shown = match self.client.state() {
+            SessionState::Active if began != SessionState::Active => Some(Signal::Activated),
+            SessionState::Failed => Some(Signal::Failed),
+            SessionState::Opening => Some(Signal::Reopened),
+            SessionState::Active | SessionState::Idle => None,
+        };
+        if let Some(shown) = shown {
+            self.signal(shown, now_us);
+        }
+        let turn = Turn {
+            now_us,
+            generation: self.record.generation,
+            received: self.received,
+        };
         for at in 0..self.entries.len() {
             let Some(operation) = &mut self.entries[at].operation else {
                 continue;
             };
-            let dropped = operation.advance(&mut self.client, now_us, self.generation);
+            let (dropped, shown) = operation.advance(&mut self.client, turn);
             self.late_results += u64::from(dropped);
             if operation.released() {
                 self.release(at as u32);
             }
+            if let Some(shown) = shown {
+                self.signal(shown, now_us);
+            }
         }
         self.acknowledge(now_us);
+        let Self {
+            entries,
+            waiting,
+            client,
+            limits,
+            bounds,
+            record,
+            ..
+        } = self;
         // One the engine has no room for keeps its place; an entry whose operation no longer waits leaves the queue.
-        self.waiting.retain(|&at| {
-            (self.entries[at as usize].operation.as_mut()).is_some_and(|operation| {
-                operation.offer(&mut self.client, self.limits, now_us, self.generation)
-            })
+        waiting.retain(|&at| {
+            let Some(operation) = entries[at as usize].operation.as_mut() else {
+                return false;
+            };
+            let (waits, shown) = operation.offer(client, *limits, turn);
+            if let Some(shown) = shown {
+                signal(bounds, record, client, shown, now_us);
+            }
+            waits
         });
         let wakes = self
             .operations()
@@ -214,8 +252,32 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         self.client
             .next_deadline_us()
             .into_iter()
+            .chain(self.record.wake_us(&self.bounds))
             .chain(wakes)
             .min()
+    }
+
+    /// Gives the session policy `shown` at `now_us`.
+    fn signal(&mut self, shown: Signal, now_us: u64) {
+        signal(
+            &self.bounds,
+            &mut self.record,
+            &mut self.client,
+            shown,
+            now_us,
+        );
+    }
+
+    /// Shows the session policy a lost session at `now_us`, as a request ended by its session does, so a case replaces a session through the policy's own opening.
+    #[cfg(test)]
+    pub(super) fn lose_session(&mut self, now_us: u64) {
+        self.signal(Signal::Lost, now_us);
+    }
+
+    /// The session policy's record of the peer.
+    #[cfg(test)]
+    pub(super) fn record(&self) -> Record {
+        self.record
     }
 
     /// An owned snapshot of the counters as the last turn left them.
@@ -273,5 +335,24 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 None => self.late_results += 1,
             }
         }
+    }
+}
+
+/// Gives the session policy `shown` at `now_us`, keeps the record it returns, and carries its action out on `client`: the one place the driver opens a session or ends an opening.
+fn signal<'m, D: Datagrams<'m>>(
+    bounds: &Bounds,
+    record: &mut Record,
+    client: &mut Client<'m, D>,
+    shown: Signal,
+    now_us: u64,
+) {
+    let (next, action) = policy::decide(bounds, *record, shown, now_us);
+    *record = next;
+    match action {
+        Some(Action::Open) => client.session(now_us),
+        Some(Action::Abandon) => {
+            client.abandon_opening();
+        }
+        None => {}
     }
 }

@@ -9,18 +9,18 @@ use std::sync::Arc;
 
 use crate::sim::round::{Act, Actor, afresh, round};
 use crate::storage::owner_fixture::{
-    Device, Shape, SimControl, arena, publish, sequence_storage_with_body,
+    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_with_body,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::{CacheVersion, EngineBudget};
+use crate::storage::{CacheVersion, EngineBudget, Storage};
 
 use super::client::route::ShardRoutes;
 use super::client::{ClientError, SessionState};
 use super::driver::{
     Counters, Driver, DriverConfig, DriverError, DriverMemory, KeyFunction, Limits, Object,
-    OperationId, Outcome, PLANT, Plant, Refusal, Request, Submit, Taken, Terminal,
+    OperationId, Outcome, PLANT, Plant, Refusal, Request, SessionPolicy, Submit, Taken, Terminal,
 };
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Kind, Status};
@@ -34,6 +34,8 @@ use super::ownership::{ActivatedEpoch, Tenure};
 use super::packet::{PacketPool, test_arena};
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
+
+mod sessions;
 
 /// The client's shape under the fixtures' session caps: the owner as its one peer, four request slots and a receive reserve of one batch.
 const SHAPE: EndpointConfig = EndpointConfig {
@@ -55,6 +57,15 @@ const ENTRIES: u32 = 6;
 
 /// Microseconds of simulated time one round takes.
 const ROUND_US: u64 = 100;
+
+/// The opening time of the fixtures' client: five bootstrap frames, 5 ms apart.
+const OPEN_US: u64 = 25_000;
+
+/// The session policy of every scene that names no other: the backoff's ceiling at four opening times, and the silence floor at the retry interval of the fixtures' fetch and upload.
+const POLICY: SessionPolicy = SessionPolicy {
+    backoff_ceiling_us: 4 * OPEN_US,
+    silence_floor_us: 3_000,
+};
 
 /// The one slot of the one endpoint.
 const ONE_SLOT: &[&[u32]] = &[&[0]];
@@ -82,13 +93,22 @@ fn plant(plant: Plant) -> Planted {
 /// One driver beside one owner over one link.
 struct Scene<'s, 'm> {
     driver: Driver<'m, LinkEnd<'m>>,
-    owner: TestOwner<'s, 'm, 'm>,
+    /// The owner; `None` between a kill and the launch behind it, while no process stands at the owner's address.
+    owner: Option<TestOwner<'s, 'm, 'm>>,
     control: SimControl,
     net: Rc<RefCell<Net<'m>>>,
     routes: Arc<ShardRoutes>,
     /// The driver's receive view, whose leases a drained driver holds none of.
     receive: &'m PacketPool<'m>,
-    coverage: StoreClient<Shared, MemLog>,
+    /// The first owner's fenced coverage; an owner launched later holds none.
+    coverage: Option<StoreClient<Shared, MemLog>>,
+    /// What each later owner starts over, the last first: a storage of its own and its device.
+    spares: Vec<(&'s Storage<TestPlatform>, Device<'s, 'm>)>,
+    /// The owner's address, which every owner of the scene joins, and the pool it receives into.
+    address: LinkEnd<'m>,
+    owner_receive: &'m PacketPool<'m>,
+    /// Owners launched so far, which gives each its boot nonce.
+    launched: u8,
     /// The next round's number; the round runs at `turn * ROUND_US`.
     turn: u64,
     /// The owner takes no turn.
@@ -97,6 +117,8 @@ struct Scene<'s, 'm> {
     lost: bool,
     /// Each distinct request field a PUT BEGIN toward the owner carried.
     begins: BTreeSet<u64>,
+    /// The time of each round whose driver turn sent a HELLO toward the owner.
+    hellos: Vec<u64>,
     /// Heap allocations on this thread inside the driver's calls; the link keeps its own out of the count.
     allocated: usize,
 }
@@ -116,20 +138,36 @@ fn scene_with(
     published: &[([u8; 32], usize, &[u8])],
     body: impl FnOnce(Scene<'_, '_>),
 ) {
+    scene_built(seed, key_function, published, (POLICY, 0), body);
+}
+
+/// [`scene_with`] whose driver opens sessions under `policy`, beside the storages of `spares` later owners, each empty and built behind the first, so each later owner serves a later tenure of the shard.
+fn scene_built(
+    seed: u64,
+    key_function: KeyFunction,
+    published: &[([u8; 32], usize, &[u8])],
+    (policy, spares): (SessionPolicy, usize),
+    body: impl FnOnce(Scene<'_, '_>),
+) {
     let _sessions = crate::storage::restart_sessions();
     let shape = Shape {
         units: 512,
         slots: 8,
     };
-    let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
-    storage.install_hasher(crate::index::KeyHasher::with_key_pair(
-        seed,
-        seed.rotate_left(32),
-    ));
-    let buffers = crate::storage::volume_fixture::arena_with(
-        (super::BUFFERS_PER_READ * OWNER.request_slots).max(16),
-        (2 * storage.fill_capacity() as u32).max(4),
-    );
+    let build = || {
+        let mut storage = sequence_storage_with_body(LIMITS.body_cap as usize, shape);
+        storage.install_hasher(crate::index::KeyHasher::with_key_pair(
+            seed,
+            seed.rotate_left(32),
+        ));
+        let buffers = crate::storage::volume_fixture::arena_with(
+            (super::BUFFERS_PER_READ * OWNER.request_slots).max(16),
+            (2 * storage.fill_capacity() as u32).max(4),
+        );
+        (storage, buffers)
+    };
+    let (storage, buffers) = build();
+    let later: Vec<_> = (0..spares).map(|_| build()).collect();
     let owner_receive = pool();
     let (packets, sourcing) = (test_arena(32, 16384), arena(4));
     let mut budget = EngineBudget::new(1 << 24);
@@ -143,6 +181,7 @@ fn scene_with(
     let releases = Releases::new(SHAPE.request_slots, &mut budget).unwrap();
     let routes = super::client_tests::routes();
     let (end, owner_end, net) = network(64, 8384, seed, [super::link::Faults::default(); 2]);
+    let address = owner_end.rejoin();
     let mut device = Device::new(&storage, &buffers);
     for (key, metadata, bytes) in published {
         publish(&storage, &mut device, key, *metadata, bytes);
@@ -171,27 +210,35 @@ fn scene_with(
         routes: routes.clone(),
     };
     let config = DriverConfig {
-        client: client_config(0),
-        entries: ENTRIES,
-        limits: LIMITS,
-        slots: ONE_SLOT,
         key_function,
+        policy,
+        ..config()
     };
     let keys = &entries()[..1];
     let driver = Driver::new(config, memory, end, keys, 1, &mut budget, fixed(0xC0))
         .expect("the driver builds");
+    // Each device takes its storage's tenure as it is built, so the spares are built in launch order.
+    let mut spares: Vec<_> = (later.iter())
+        .map(|(storage, buffers)| (storage, Device::new(storage, buffers)))
+        .collect();
+    spares.reverse();
     let scene = Scene {
         driver,
-        owner,
+        owner: Some(owner),
         control,
         net,
         routes,
         receive: &receive,
-        coverage,
+        coverage: Some(coverage),
+        spares,
+        address,
+        owner_receive: &owner_receive,
+        launched: 1,
         turn: 0,
         silent: false,
         lost: false,
         begins: BTreeSet::new(),
+        hellos: Vec::new(),
         allocated: 0,
     };
     afresh(|| body(scene));
@@ -208,7 +255,7 @@ impl<'m> Scene<'_, 'm> {
         self.turn * ROUND_US
     }
 
-    /// One round as one controller round: the link's advance, the driver's turn, and, unless the owner is silent, the device's tick and the owner's poll with its coverage of the INVALIDATEs it holds. Returns the driver's next deadline.
+    /// One round as one controller round: the link's advance, the driver's turn, and, unless the owner is silent or killed, the device's tick and the owner's poll with its coverage of the INVALIDATEs it holds. What the driver sends toward a killed owner vanishes. Returns the driver's next deadline.
     fn round(&mut self) -> Option<u64> {
         let (turn, now) = (self.turn, self.now());
         let Self {
@@ -220,10 +267,12 @@ impl<'m> Scene<'_, 'm> {
             silent,
             lost,
             begins,
+            hellos,
             allocated,
             ..
         } = self;
         let mut next = None;
+        let dark = owner.is_none();
         let mut advance = || net.borrow_mut().advance(turn);
         let mut drive = || {
             if *lost {
@@ -233,22 +282,33 @@ impl<'m> Scene<'_, 'm> {
             next = driver.turn(now);
             *allocated += crate::instrument::allocations() - before;
             // Every datagram toward the owner is in flight here at least once, since the owner receives after the driver's turn.
+            let mut hello = false;
             net.borrow_mut().retain(1, |bytes| {
-                let begin = Message::decode(0, 1, 0, bytes)
-                    .header
-                    .filter(|header| header.kind == Kind::PutBegin);
-                begins.extend(begin.map(|header| header.request));
-                !*lost
+                let header = Message::decode(0, 1, 0, bytes).header;
+                let kind = header.map(|header| header.kind);
+                begins.extend(
+                    header
+                        .filter(|_| kind == Some(Kind::PutBegin))
+                        .map(|header| header.request),
+                );
+                hello |= kind == Some(Kind::Hello);
+                !*lost && !dark
             });
+            if hello && hellos.last() != Some(&now) {
+                hellos.push(now);
+            }
         };
         let mut tick = || {
-            if !*silent {
+            if !*silent && !dark {
                 control.tick(64);
             }
         };
         let mut poll = || {
-            if !*silent {
-                owner.poll(now);
+            let Some(owner) = owner.as_mut().filter(|_| !*silent) else {
+                return;
+            };
+            owner.poll(now);
+            if let Some(coverage) = coverage {
                 let covered = owner.cover_pending(coverage, &mut Vec::new(), now);
                 assert!(covered.is_ok(), "the owner keeps its fencing");
             }
@@ -346,6 +406,39 @@ impl<'m> Scene<'_, 'm> {
         result
     }
 
+    /// Ends the owner as a process that stops: it closes, which ends its sessions and its sends, drains in rounds the driver takes its turns in, and shuts down. No owner stands at the address until [`launch`](Self::launch), and what the driver sends there vanishes.
+    fn kill(&mut self) {
+        let now = self.now();
+        self.coverage = None;
+        let _ = (self.owner.as_mut()).expect("an owner stands").close(now);
+        for _ in 0..1_000 {
+            if (self.owner.as_ref()).is_some_and(|owner| owner.blockers().is_none()) {
+                break;
+            }
+            self.round();
+        }
+        let owner = self.owner.take().expect("an owner stands");
+        assert!(owner.shutdown().is_ok(), "the closed owner drained");
+    }
+
+    /// Starts the next owner at the address, over a spare storage and from a boot nonce of its own: it holds no session, no object and no coverage, and serves a later tenure of the shard.
+    fn launch(&mut self) {
+        let (storage, device) = self.spares.pop().expect("a spare storage");
+        let nonce = fixed(0xA0 + self.launched);
+        self.launched += 1;
+        let (owner, control) = super::put_tests::start_on(
+            device,
+            storage,
+            self.owner_receive,
+            vec![self.address.rejoin()],
+            (OWNER, &PRINCIPALS[..1]),
+            nonce,
+        )
+        .map_err(|(refused, _)| refused)
+        .expect("the owner starts");
+        (self.owner, self.control) = (Some(owner), control);
+    }
+
     /// Drops every datagram toward the driver but the handshake's CHALLENGE and READY, so a request stays in flight while a session can still open.
     fn cut_replies(&mut self) {
         let rules = vec![
@@ -359,7 +452,10 @@ impl<'m> Scene<'_, 'm> {
 
     /// Raises the shard's high-water above the session's tenure, as another session of the shard's next owner would, so the route stops admitting the driver's session.
     fn withdraw_route(&mut self) {
-        let shard = self.owner.tenure().shard();
+        let shard = (self.owner.as_ref())
+            .expect("an owner stands")
+            .tenure()
+            .shard();
         let Some(HighWater::Bound(tenure)) = self.routes.route(shard) else {
             panic!("the session's route is bound");
         };
@@ -620,7 +716,7 @@ fn row(asked: Asked, ending: Ending) -> Row {
         }
         let now = scene.now();
         match ending {
-            Ending::ReplacedSession => scene.counted(|driver| driver.open_session(now)),
+            Ending::ReplacedSession => scene.counted(|driver| driver.lose_session(now)),
             Ending::WithdrawnRoute => scene.withdraw_route(),
             Ending::Cancel => assert!(scene.cancel(id), "a pending operation takes its cancel"),
             Ending::SilentOwner | Ending::LinkLoss | Ending::Retire => {}
@@ -920,7 +1016,7 @@ fn a_get_that_fails_behind_copied_fragments_gives_no_byte() {
         }
         scene.cut_replies();
         let now = scene.now();
-        scene.driver.open_session(now);
+        scene.driver.lose_session(now);
         let terminal = scene.end(id, 300);
         assert_eq!(
             (
@@ -1108,7 +1204,7 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
     );
 }
 
-/// The session generation counts the activating READYs the engine accepted: none before the first session is active, one while it stands, none for an opening a silent owner leaves to fail, and one more for each session that replaces the one before it. An invalidate under the last session is acknowledged.
+/// The session generation counts the activating READYs the engine accepted: none before the first session is active, one while it stands, none for an opening a silent owner leaves to fail, and one more for each session that replaces the one before it: the one the policy opens by itself behind the failed opening's backoff, and one behind a lost session. An invalidate under the last session is acknowledged.
 #[test]
 fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_a_new_one() {
     scene(0x6E, |mut scene| {
@@ -1130,8 +1226,9 @@ fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_
         assert_eq!(counts(&scene), (1, 1, SessionState::Active));
         scene.silent = true;
         let now = scene.now();
-        scene.driver.open_session(now);
-        for _ in 0..600 {
+        scene.driver.lose_session(now);
+        // The opening fails one opening time on, and the next waits one more behind it.
+        for _ in 0..OPEN_US / ROUND_US + 50 {
             scene.round();
         }
         assert_eq!(
@@ -1140,15 +1237,12 @@ fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_
             "a failed opening"
         );
         scene.silent = false;
-        for generation in [2, 3] {
-            let now = scene.now();
-            scene.driver.open_session(now);
-            scene.open(generation);
-            assert_eq!(
-                counts(&scene),
-                (generation, generation, SessionState::Active)
-            );
-        }
+        scene.open(2);
+        assert_eq!(counts(&scene), (2, 2, SessionState::Active));
+        let now = scene.now();
+        scene.driver.lose_session(now);
+        scene.open(3);
+        assert_eq!(counts(&scene), (3, 3, SessionState::Active));
         let id = scene.submit(key(1), Request::Invalidate { low: 0, high: 1 }, &[], 40_000);
         assert_eq!(scene.end(id, 100).outcome, Outcome::Acknowledged);
         scene.drain();
@@ -1237,44 +1331,60 @@ fn a_turn_returns_the_next_time_it_has_work() {
     });
 }
 
-/// A driver takes one slot that holds endpoint 0 alone and a table of at least one entry. A refused build leaves the budget as it was: for any other slots and for no entry, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce.
-#[test]
-fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
+/// The configuration of a scene's driver under the fixtures' client, for a case to change a field of.
+fn config<'c>() -> DriverConfig<'c> {
+    DriverConfig {
+        client: client_config(0),
+        entries: ENTRIES,
+        limits: LIMITS,
+        slots: ONE_SLOT,
+        key_function: slot_zero,
+        policy: POLICY,
+    }
+}
+
+/// Builds a driver from `config` over a link and memory of its own, charged to `budget`, and returns what refused the build, if anything did. A refused build left the budget as it was and drew a nonce only where the client's own checks were reached.
+fn refusal(config: DriverConfig<'_>, budget: &mut EngineBudget) -> Option<DriverError> {
     let (packets, sourcing) = (test_arena(32, 16384), arena(4));
-    let endpoint = SHAPE.validate(packets.config()).unwrap();
     let kind = crate::storage::PoolKind::PacketReceive;
     let receive = PacketPool::new(&packets, kind, SHAPE.receive_reserve).unwrap();
     let releases = Releases::new(SHAPE.request_slots, &mut EngineBudget::new(1 << 20)).unwrap();
-    let build = |slots: &[&[u32]], capacity, budget: &mut EngineBudget| {
-        let memory = DriverMemory {
-            receive: &receive,
-            releases: &releases,
-            endpoint,
-            sources: sources(&sourcing, 4, &mut EngineBudget::new(1 << 20)).unwrap(),
-            routes: super::client_tests::routes(),
-        };
-        let config = DriverConfig {
-            client: client_config(0),
-            entries: capacity,
-            limits: LIMITS,
-            slots,
-            key_function: slot_zero,
-        };
-        let (end, _owner_end) = super::link::link(64, 8384);
-        let before = *budget;
-        let mut drawn = false;
-        let nonce = |nonce: &mut [u8; 16]| {
-            drawn = true;
-            fixed(0xC0)(nonce)
-        };
-        let built = Driver::new(config, memory, end, &entries()[..1], 1, budget, nonce);
-        let refused = built.err();
-        if let Some(refused) = refused {
-            let reached = matches!(refused, DriverError::Client(_));
-            assert_eq!((*budget, drawn), (before, reached), "{refused:?}");
-        }
-        refused
+    let memory = DriverMemory {
+        receive: &receive,
+        releases: &releases,
+        endpoint: SHAPE.validate(packets.config()).unwrap(),
+        sources: sources(&sourcing, 4, &mut EngineBudget::new(1 << 20)).unwrap(),
+        routes: super::client_tests::routes(),
     };
+    let (end, _owner_end) = super::link::link(64, 8384);
+    let before = *budget;
+    let mut drawn = false;
+    let nonce = |nonce: &mut [u8; 16]| {
+        drawn = true;
+        fixed(0xC0)(nonce)
+    };
+    let built = Driver::new(config, memory, end, &entries()[..1], 1, budget, nonce);
+    let refused = built.err();
+    if let Some(refused) = refused {
+        let reached = matches!(refused, DriverError::Client(_));
+        assert_eq!((*budget, drawn), (before, reached), "{refused:?}");
+    }
+    refused
+}
+
+/// A driver takes one slot that holds endpoint 0 alone and a table of at least one entry. A refused build leaves the budget as it was: for any other slots and for no entry, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce.
+#[test]
+fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
+    let build = |slots, entries, budget: &mut EngineBudget| {
+        let config = DriverConfig {
+            entries,
+            slots,
+            ..config()
+        };
+        refusal(config, budget)
+    };
+    let endpoint: super::memory::ValidEndpointConfig<super::client_namespace::ClientRequest> =
+        SHAPE.validate(test_arena(32, 16384).config()).unwrap();
     let mut budget = EngineBudget::new(1 << 24);
     let other: [&[&[u32]]; 5] = [&[], &[&[]], &[&[1]], &[&[0, 1]], &[&[0], &[0]]];
     for slots in other {

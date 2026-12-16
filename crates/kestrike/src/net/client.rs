@@ -408,6 +408,18 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         }
     }
 
+    /// Ends a pending opening and leaves the active session, returning whether an opening was pending. The waiting bootstrap frame is discarded and the state reads [`SessionState::Failed`]. The session table draws the next bootstrap sequence for a HELLO that is never sent, which also drops the pending handshake, so no CHALLENGE or READY that answers a frame of the ended opening echoes the last sequence, and none reopens or completes it; the next [`session`](Self::session) starts a handshake of its own.
+    pub fn abandon_opening(&mut self) -> bool {
+        if self.state != SessionState::Opening {
+            return false;
+        }
+        self.bootstrap = None;
+        self.state = SessionState::Failed;
+        // A refusal here is a retired peer or a spent bootstrap sequence, for which no reply is accepted either.
+        let _unsent = self.sessions.hello(OWNER);
+        true
+    }
+
     /// Starts a GET for `key` under the active session, accepting at most `metadata_cap` and `body_cap` bytes and ending by `now_us + wait_us`.
     ///
     /// # Errors
@@ -667,6 +679,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
     /// GET `id`'s terminal observation once its outcome is decided.
     pub fn terminal(&self, id: RequestId) -> Option<Terminal> {
         self.fetch.terminal(&self.requests, id)
+    }
+
+    /// Whether the transport took GET `id`'s first GET frame, for a GET whose outcome is decided and which has not retired; `None` for any other request. A GET that ended before a send call took one of its GET frames reads `Some(false)`: the owner never saw it.
+    pub fn first_taken(&self, id: RequestId) -> Option<bool> {
+        self.fetch.first_taken(&self.requests, id)
     }
 
     /// Ends request `id`. A GET ends at once, its outcome taking the time of the client's latest poll or admission, and sends its CANCEL. A PUT with a control frame in a chunk handed to a send call sends PUT CANCEL and settles on the owner's reply, or `Unknown` once retries run out; any other PUT ends `NotStarted`.
