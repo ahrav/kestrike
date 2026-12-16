@@ -2020,6 +2020,62 @@ fn the_lane_reads_an_unborn_head_as_no_commit_beside_a_tag_named_head() {
     );
 }
 
+/// The join uses the checkout's index to decide whether cleanup would remove a tracked file.
+#[test]
+fn the_lane_reads_its_checkout_under_five_exported_variables_that_name_another_repository() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let other = lane.path("other");
+    directory(&other, 0o700);
+    git(&lane, &other, &["init", "--quiet", "--template="]);
+    written(&other.join("held/report.json"), "the other repository's\n");
+    git(&lane, &other, &["add", "held/report.json"]);
+    let commit = ["commit", "--quiet", "-m", "other"];
+    git(&lane, &other, &[&IDENTITY[..], &commit[..]].concat());
+    assert_ne!(head(&lane, &other), head(&lane, &root));
+    let state = |file: &str| fs::read(other.join(".git").join(file)).ok();
+    let refs = || entries(&other.join(".git/refs/heads"));
+    let before = (state("index"), state("HEAD"), state("config"), refs());
+    let exported = |mut command: Command| {
+        command
+            .env("GIT_DIR", other.join(".git"))
+            .env("GIT_WORK_TREE", &other)
+            .env("GIT_INDEX_FILE", other.join(".git/index"))
+            .env("GIT_COMMON_DIR", other.join(".git"))
+            .env("GIT_OBJECT_DIRECTORY", other.join(".git/objects"));
+        command
+    };
+    let step = lane.run(exported(quint(&lane, &root, &["quint", "1"])));
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    let held = root.join("held");
+    directory(&held.join("shards"), 0o700);
+    let mut join = exported(quint(&lane, &root, &["quint", "join"]));
+    join.env("EVIDENCE", &held);
+    let step = lane.run(join);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), format!("{REACHED}judge\n"));
+    written(&held.join("report.json"), "the checkout's\n");
+    git(&lane, &root, &["add", "held/report.json"]);
+    let mut join = exported(quint(&lane, &root, &["quint", "join"]));
+    join.env("EVIDENCE", &held);
+    let step = lane.run(join);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(
+        step.stderr,
+        format!(
+            "::error::a Quint join removes the earlier records under EVIDENCE, and Git tracks \
+             held/report.json under {}\n",
+            held.display()
+        )
+    );
+    assert_eq!(read(&held.join("report.json")), "the checkout's\n");
+    assert_eq!(
+        (state("index"), state("HEAD"), state("config"), refs()),
+        before
+    );
+}
+
 #[test]
 fn the_cases_leave_the_repository_of_an_exported_git_dir_as_it_stands() {
     if std::env::var_os(EXPORTED).is_some() {
