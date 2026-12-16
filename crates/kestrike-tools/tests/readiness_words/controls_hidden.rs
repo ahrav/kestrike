@@ -5,7 +5,7 @@ use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
 use super::cuts::Cut;
 use super::markdown::{
     ADDRESS, BEHIND, BOM, CELLS, DEFINITION, DIAGRAM, HTML, IMAGE, INDENT, INFO, LEFT, LONG, MATH,
-    SEPARATOR, TICK, TITLE, UNPAIRED,
+    REOPENED, SEPARATOR, TICK, TITLE, UNPAIRED,
 };
 use super::read::{Form, Row, read_file};
 use super::{table, top};
@@ -250,12 +250,30 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
     ] {
         refused(&tree, name, text, MARK, line, form);
     }
-    for (name, text, form) in [
-        ("pictured.md", "x](![the-gate-holds](a.png))\n", IMAGE),
-        ("framed.md", "[x](![the-gate-holds](a.png))\n", IMAGE),
-        ("priced.md", "[x](a$the-gate-holds$b)\n", MATH),
+    for (name, text, line, form) in [
+        ("pictured.md", "x](![the-gate-holds](a.png))\n", 1, IMAGE),
+        ("framed.md", "[x](![the-gate-holds](a.png))\n", 1, IMAGE),
+        ("priced.md", "[x](a$the-gate-holds$b)\n", 1, MATH),
+        (
+            "reopened.md",
+            "See [a [b](c) [d] e](the-gate-holds).\n",
+            1,
+            REOPENED,
+        ),
+        (
+            "reopened-twice.md",
+            "See [x [a [b](c) [d] e] f](the-gate-holds).\n",
+            1,
+            REOPENED,
+        ),
+        (
+            "reopened-below.md",
+            "See [a [b](c)\nand [d] e](the-gate-holds).\n",
+            2,
+            REOPENED,
+        ),
     ] {
-        refused(&tree, name, text, ANCHORED, 1, form);
+        refused(&tree, name, text, ANCHORED, line, form);
     }
     for (name, text, line) in [
         (
@@ -527,6 +545,7 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
             "[]",
         ),
         ("escapes.md", "See [a](b\\)the-gate-holds\\(c) d.\n", "[]"),
+        ("pair.md", "See [[a](b)[c](the-gate-holds).\n", "[]"),
         ("ticks.md", "```text the-gate-holds\ncode\n```\n", "[]"),
         ("waves.md", "~~~text the-gate-holds\ncode\n~~~\n", "[]"),
         ("language.md", "```the-gate-holds\ncode\n```\n", "[]"),
@@ -661,6 +680,8 @@ fn a_mark_in_parentheses_that_close_no_link_holds_its_place() {
             "See [the\n```text\ncode\n```\nstep](the-gate-holds).\n",
         ),
         ("outer.md", "See [[a](#x)](the-gate-holds).\n"),
+        ("closed.md", "See [x [a](b) [c](d) e](the-gate-holds).\n"),
+        ("gap.md", "See [a [b](c) [d] e] (the-gate-holds).\n"),
         ("heading.md", "# See [name\n](the-gate-holds) here.\n"),
         ("bullets.md", "- See [name\n- b](the-gate-holds).\n"),
         ("numbered.md", "1. See [name\n01) b](the-gate-holds).\n"),

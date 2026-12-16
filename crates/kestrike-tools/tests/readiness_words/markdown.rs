@@ -43,6 +43,11 @@ pub(super) const TICK: &str = "a backtick inside a link's parentheses; a Markdow
      read writes a link's destination with no backtick, since a page reads the \
      destination ahead of the code span that the backtick opens for the reader";
 
+pub(super) const REOPENED: &str = "a `](` that closes a `[` ahead of a link, where a later `[` stands behind that \
+     link; a Markdown document that the word tables read closes such a `[` with no \
+     `](`, since a page can read the pair as a link around the first and hide its \
+     parentheses";
+
 pub(super) const BEHIND: &str = "a fence run behind a list or quote mark, a tab or more than three spaces; a \
      Markdown document that the word tables read opens a fenced block behind at most \
      three spaces, so the reader follows the block as a page does";
@@ -385,10 +390,14 @@ fn closer(bytes: &[u8], mut at: usize, length: usize) -> Option<usize> {
 /// behind a list mark as well. The reader ends a paragraph at a blank line, at a fenced block and
 /// at a line that [`begins`] a block. A page ends it at each of these, so the reader counts no
 /// fewer openers than a page.
+/// A `[` that opens while a dead opener stands sets `fresh`, and a link that closes clears it.
+/// A page can read a `](` that closes a dead opener behind such a `[` as a link, so `prose`
+/// refuses that `](`.
 #[derive(Default)]
 struct Brackets {
     open: usize,
     dead: usize,
+    fresh: bool,
     quoted: bool,
 }
 
@@ -434,10 +443,16 @@ fn prose(
             (b'$', _) => {
                 return Err(MATH);
             }
-            (b'[', _) if !escaped(bytes, at) => brackets.open += 1,
+            (b'[', _) if !escaped(bytes, at) => {
+                brackets.fresh |= brackets.dead > 0;
+                brackets.open += 1;
+            }
             (b']', next) if brackets.open > 0 && !escaped(bytes, at) => {
                 brackets.open -= 1;
                 if brackets.open < brackets.dead {
+                    if brackets.fresh && next == Some(&b'(') {
+                        return Err(REOPENED);
+                    }
                     brackets.dead = brackets.open;
                 } else if next == Some(&b'(') {
                     let close = destination(line, at + 2)?;
@@ -454,6 +469,7 @@ fn prose(
                     }
                     destinations.push(at + 2..close);
                     brackets.dead = brackets.open;
+                    brackets.fresh = false;
                     at = close;
                 }
             }
