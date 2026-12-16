@@ -5953,3 +5953,61 @@ fn a_sample_of_another_key_that_is_open_when_the_expiry_end_responds_excuses_no_
     let answered = check(&beside(false).0);
     assert!(matches!(answered, Verdict::Pass(_)), "{answered:?}");
 }
+
+fn restored_around_the_hit(around: bool) -> (History, OpId) {
+    let later = OpId(900);
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), Some(OTHER_CUT));
+    let restore = around.then(|| s.open(later, ActionKind::Restore, K, Some(A)));
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let restore = restore.unwrap_or_else(|| s.open(later, ActionKind::Restore, K, Some(A)));
+    s.close(restore, None);
+    let served = edited(&s.finish(), |rows| {
+        for row in rows.iter_mut().filter(|row| row.op == later) {
+            row.cut = Some(OTHER_CUT);
+        }
+    });
+    (served, hit)
+}
+
+/// A restore takes effect between its invocation and its response, so one that is open across the whole
+/// lookup can take effect before the hit.
+#[test]
+fn the_only_restore_of_a_warm_tenure_that_spans_its_hit_holds_the_member_before_the_hit() {
+    let spanning = |around: bool| {
+        let (served, hit) = restored_around_the_hit(around);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let restores: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore)
+            .collect();
+        let [restore] = restores[..] else {
+            panic!("one restore in the warm tenure: {restores:?}");
+        };
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        assert!(restore.records_event() && !restore.evidence.is_recovery());
+        assert_eq!((restore.key(), restore.label), (Some(K), Some(A)));
+        assert_eq!(
+            (restore.cut, log.tag(restore)),
+            (Some(OTHER_CUT), T1_SECOND)
+        );
+        assert_eq!(log.tag(lookup), T1_SECOND);
+        assert!(restore.invoked.is_some() && lookup.responded < restore.responded);
+        assert_eq!(restore.invoked < lookup.invoked, around);
+        assert_eq!(lookup.responded < restore.invoked, !around);
+        (served, hit)
+    };
+    let held = check(&spanning(true).0);
+    assert!(matches!(held, Verdict::Pass(_)), "{held:?}");
+    let (behind, hit) = spanning(false);
+    assert!(revived_at(&behind, hit), "{:?}", check(&behind));
+}

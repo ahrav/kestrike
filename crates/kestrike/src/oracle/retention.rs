@@ -1096,8 +1096,9 @@ impl Member<'_> {
     /// `kept` selects. A publication holds the member when it may take hold
     /// in that tenure ([`Member::placed`], [`Member::agrees`]) and some
     /// legal order places it
-    /// before `bound`. A restore holds the member when it responds before
-    /// `bound` and its cut captured the member before the drop or carries
+    /// before `bound`. A restore holds the member when some legal order
+    /// places the restore before `bound` and its cut captured the member
+    /// before the drop or carries
     /// it ([`Member::carried`]).
     ///
     /// # Errors
@@ -1130,7 +1131,7 @@ impl Member<'_> {
         let restores = self.rows.iter().rev().filter(|restore| {
             from_cut(restore, ActionKind::Restore)
                 && self.log.tag(restore) == tenure
-                && restore.interval().1 < until
+                && restore.interval().0 < until
                 && !later(restore)
         });
         let captures = self.rows.iter().filter(|capture| {
