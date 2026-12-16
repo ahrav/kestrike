@@ -1118,3 +1118,131 @@ fn a_suffix_hold_waits_while_the_sealed_block_is_queued_beside_another_metadata_
         "no fill is in flight, so the record names no range"
     );
 }
+
+#[test]
+fn a_tenure_behind_an_earlier_start_counts_the_recorded_ranges_under_its_own_resident_slots() {
+    use crate::storage::owner_fixture::{Device, arena, invalidate, publish, storage_filling};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let owned = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&owned);
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
+    let first = opening(&dir, 1).session.expect("the session of start 1");
+    let storage = storage_filling(4, 3);
+    let arena = arena(4);
+    let mut device = Device::new(&storage, &arena);
+    for n in 1..=3 {
+        publish(&storage, &mut device, &object(n), 16, &[n; 4096]);
+    }
+    let mut slots = extents(&storage);
+    slots.sort_by_key(|(extent, _)| extent.bytes.start);
+    let [one, two, three] = [0, 1, 2].map(|at| slots[at].0.clone());
+    assert_eq!(slots.len(), 3, "{slots:?}");
+    assert_eq!(
+        two.bytes.end, three.bytes.start,
+        "two extents lie side by side: {slots:?}"
+    );
+    let sessions = storage.live_pool().expect("a live pool").generations();
+    let own = first + (1 << 32);
+    let moved = |extent: &HeldExtent, session: u64| {
+        sessions[extent.holder.slot_index()].store(session, Ordering::Relaxed);
+    };
+    // The two ranges distinguish coverage of a single extent from coverage spanning two adjacent extents.
+    let ranges = vec![
+        [one.bytes.start, one.bytes.end],
+        [two.bytes.start, three.bytes.end],
+    ];
+    {
+        let watch = Watch::of(&dir, &base, (1, KEYS), None, Box::new(|| ())).unwrap();
+        let _watching = watching(watch);
+        let tenure = Handed {
+            storage: &storage,
+            dir: &dir,
+            of: (1, first),
+            published: Cell::new(0),
+        };
+        assert_eq!(ask(&dir, &base, 1), Ok(1));
+        tenure.turn(ASK_PERIOD_US, Counts::default(), VolumeReport::default());
+        let mut record = tenure.record().expect("the answer of start 1");
+        assert_eq!((record.session, record.reuse), (first, None));
+        record.instant = Instant::PayloadWrite.word().to_owned();
+        (record.ask, record.ranges) = (None, ranges.clone());
+        let text = super::instants::line(&record);
+        super::super::cell::state::publish(&dir, "cell-instant.1", text.as_bytes()).unwrap();
+    }
+    for extent in [&one, &two, &three] {
+        moved(extent, first);
+    }
+    let parks = Rc::new(Cell::new(0));
+    let parking = Rc::clone(&parks);
+    let park = Box::new(move || parking.set(parking.get() + 1));
+    let held = Some(Instant::PayloadWrite);
+    let watch = Watch::of(&dir, &base, (2, KEYS), held, park).unwrap();
+    let _watching = watching(watch);
+    let tenure = Handed {
+        storage: &storage,
+        dir: &dir,
+        of: (2, own),
+        published: Cell::new(0),
+    };
+    let writing = VolumeReport {
+        writes_submitted: 1,
+        ..VolumeReport::default()
+    };
+    let refilling = Counts {
+        taken: KEYS + 1,
+        acked: KEYS,
+        flight: None,
+    };
+    let covered = |number: u64| {
+        assert_eq!(ask(&dir, &base, 2), Ok(number));
+        tenure.turn(number * ASK_PERIOD_US, refilling, writing);
+        let record = tenure.record().expect("the answer of start 2");
+        assert_eq!((record.ask, record.session), (Some(number), own));
+        let reuse = record
+            .reuse
+            .expect("a tenure behind start 1 states its reuse");
+        assert_eq!((reuse.earlier, reuse.ranges), (1, 2), "{record:?}");
+        reuse.covered
+    };
+    assert_eq!(
+        covered(1),
+        0,
+        "resident slots of the earlier session lie over both ranges and cover none"
+    );
+    moved(&one, own);
+    assert_eq!(
+        covered(2),
+        1,
+        "the first range lies under a slot of this tenure"
+    );
+    moved(&two, own);
+    assert_eq!(
+        covered(3),
+        1,
+        "the second range's tail lies under a slot of the earlier session"
+    );
+    moved(&three, own);
+    assert_eq!(
+        covered(4),
+        2,
+        "two slots of this tenure cover the second range"
+    );
+    invalidate(&storage, &object(1)).expect("the invalidation");
+    let retired: Vec<_> = extents(&storage)
+        .into_iter()
+        .filter(|(_, resident)| !resident)
+        .collect();
+    assert_eq!(retired.len(), 1, "{retired:?}");
+    assert_eq!(
+        covered(5),
+        1,
+        "a slot of this tenure that is retired covers nothing: {retired:?}"
+    );
+    assert_eq!(
+        parks.get(),
+        0,
+        "a start behind an earlier start holds at no payload write"
+    );
+}
