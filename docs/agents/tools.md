@@ -1837,10 +1837,11 @@ and closes on one line, and it refuses:
   a heading, a quote inside a quote and a line behind more than three spaces. So it can veil the
   parentheses of a `](` that a page shows behind such a line, and it ends no paragraph where a
   page reads on, so a link's destination stays veiled. Inside a link's parentheses it also
-  refuses a backtick, `<`, `$` and `![`. It refuses a `](` whose `]` closes a `[` ahead of a
-  closed link where a later `[` of the paragraph stands behind that link, since a page can read
-  the pair as a link around the closed one. A `](` that closes no link is text, which the rules
-  of this list read as any other;
+  refuses a backtick, `<`, `$`, `![` and an unescaped `[`, which a page that shows the
+  parentheses reads as the opener of a link behind them. It refuses a `](` whose `]` closes a
+  `[` ahead of a closed link where a later `[` of the paragraph stands behind that link, since a
+  page can read the pair as a link around the closed one. A `](` that closes no link is text,
+  which the rules of this list read as any other;
 - a line that opens with `[`, behind indentation, quote marks and list marks, and holds no `]`
   behind it or holds `]:` there: a link reference definition, which a page does not show;
 - in a table, from the line above a delimiter row to the next blank line, a row with more cells than

@@ -5,7 +5,7 @@ use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
 use super::cuts::Cut;
 use super::markdown::{
     ADDRESS, BEHIND, BOM, CELLS, DEFINITION, DIAGRAM, HTML, IMAGE, INDENT, INFO, LEFT, LONG, MATH,
-    REOPENED, SEPARATOR, TICK, TITLE, UNPAIRED,
+    OPENER, REOPENED, SEPARATOR, TICK, TITLE, UNPAIRED,
 };
 use super::read::{Form, Row, read_file};
 use super::{table, top};
@@ -272,6 +272,19 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             2,
             REOPENED,
         ),
+        (
+            "carried.md",
+            "2. See [the\n3. step](a[b) c](the-gate-holds)\n",
+            2,
+            OPENER,
+        ),
+        (
+            "carried-cell.md",
+            "| a | b |\n| --- | --- |\n| See [the | step](a[b) c](the-gate-holds) |\n",
+            3,
+            OPENER,
+        ),
+        ("opened.md", "See [x](a\\\\[the-gate-holds) d.\n", 1, OPENER),
     ] {
         refused(&tree, name, text, ANCHORED, line, form);
     }
@@ -546,6 +559,7 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
         ),
         ("escapes.md", "See [a](b\\)the-gate-holds\\(c) d.\n", "[]"),
         ("pair.md", "See [[a](b)[c](the-gate-holds).\n", "[]"),
+        ("bracket.md", "See [x](a\\[the-gate-holds) d.\n", "[]"),
         ("ticks.md", "```text the-gate-holds\ncode\n```\n", "[]"),
         ("waves.md", "~~~text the-gate-holds\ncode\n~~~\n", "[]"),
         ("language.md", "```the-gate-holds\ncode\n```\n", "[]"),

@@ -43,6 +43,10 @@ pub(super) const TICK: &str = "a backtick inside a link's parentheses; a Markdow
      read writes a link's destination with no backtick, since a page reads the \
      destination ahead of the code span that the backtick opens for the reader";
 
+pub(super) const OPENER: &str = "an unescaped `[` inside a link's parentheses; a Markdown document that the word \
+     tables read writes a `[` of a link's destination as `\\[`, since a page that shows \
+     the parentheses reads the `[` as the opener of a link behind them";
+
 pub(super) const REOPENED: &str = "a `](` that closes a `[` ahead of a link, where a later `[` stands behind that \
      link; a Markdown document that the word tables read closes such a `[` with no \
      `](`, since a page can read the pair as a link around the first and hide its \
@@ -457,11 +461,13 @@ fn prose(
                 } else if next == Some(&b'(') {
                     let close = destination(line, at + 2)?;
                     let inside = &bytes[at + 2..close];
+                    let opener = |at: usize| inside[at] == b'[' && !escaped(inside, at);
                     for (form, held) in [
                         (TICK, inside.contains(&b'`')),
                         (HTML, inside.contains(&b'<')),
                         (MATH, inside.contains(&b'$')),
                         (IMAGE, inside.windows(2).any(|pair| pair == b"![")),
+                        (OPENER, (0..inside.len()).any(opener)),
                     ] {
                         if held {
                             return Err(form);
