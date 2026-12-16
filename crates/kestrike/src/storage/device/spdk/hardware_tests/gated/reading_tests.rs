@@ -41,7 +41,8 @@ use crate::storage::device::sim::{Fault as DeviceFault, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena_with, attached, config_for};
 use crate::storage::{
-    CommandToken, DeviceStatus, Operation, PoolKind, RefusalReason, SubmitRefusal,
+    CommandToken, DeviceRange, DeviceStatus, Disk, Operation, PoolKind, RefusalReason,
+    SubmitRefusal,
 };
 
 const UNIT: u64 = PIECE as u64;
@@ -207,6 +208,15 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
         refused.contains("a shorter piece over a settled one"),
         "{refused}"
     );
+    for unheld in [vec![], vec![completed(1, false)]] {
+        let lines = [&whole[..], &[write(1, 0, &[1; 512])], &unheld[..]].concat();
+        let open = replayed(&record(&lines)).unwrap().1;
+        assert_eq!(
+            open,
+            Vec::new(),
+            "a shorter write that does not hold opens the piece"
+        );
+    }
     let longer = [
         write(0, 0, &[1; 512]),
         completed(0, true),
@@ -1255,7 +1265,8 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
 /// driver refuses, one the device fails and one it cuts short give the reason or the count, and each ended
 /// read returns its buffer to the pool. A read that unwinds with its command outstanding keeps the buffer out
 /// of the pool, where the device may still write it, and refuses every later read. A device whose blocks do not
-/// divide a piece is read by nothing.
+/// divide a piece is read by nothing, and a driver handed over with a command outstanding ends the read by a
+/// panic at that command's completion.
 #[test]
 fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstanding_buffer() {
     let (mut disk, control) = attached(config_for(41));
@@ -1327,5 +1338,26 @@ fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstand
         control.accepted(Operation::Read),
         reads,
         "no read behind the unwound one"
+    );
+    let (mut busy, busy_control) = attached(config_for(43));
+    let pool = arena_with(1, 1);
+    let other = pool.acquire(PoolKind::ReadResponse).unwrap();
+    let memory = other.range(PIECE as u32).unwrap();
+    let range = DeviceRange::new(0, PIECE as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer outlives the last pick.
+    unsafe { busy.submit_read(CommandToken::from_raw(9), range, memory) }.unwrap();
+    let ticking = || busy_control.tick(u32::MAX);
+    let mut driven = Driven {
+        disk: &mut busy,
+        arena: &pool,
+        turn: &ticking,
+        outstanding: false,
+    };
+    let read = std::panic::AssertUnwindSafe(|| driven.read(2 * UNIT, &mut into));
+    let unwound = std::panic::catch_unwind(read).unwrap_err();
+    let said = unwound.downcast_ref::<&str>().copied().unwrap_or_default();
+    assert!(
+        said.contains("a command the reading did not submit"),
+        "{said}"
     );
 }
