@@ -1,28 +1,53 @@
 //! The two sides the pointer rule reads: the checkout's working tree, and a commit of its
 //! repository read through [`git_read`], the Git reader of the contract comparison, which answers
 //! nothing for a Git child that exits other than 0. A [`Side`] lends a regular file's bytes,
-//! reached through no link and read under [`READ_LIMIT`]. A file of a commit that the tree lists
-//! as a regular file and Git cannot print is a crash, never an absence. A [`Tree`] is the working
-//! tree's side with the reads that only a tree answers.
+//! reached through no link and read under [`READ_LIMIT`]. A file of a commit is read as the one
+//! blob its path names, by [`bound_blob`], and a file that the tree lists as a regular file and
+//! Git cannot print is a crash, never an absence. A [`Tree`] is the working tree's side with the
+//! reads that only a tree answers. The commit a check names is judged in the checkout's own
+//! repository alone: [`Tree::reached`] ends Git's search at the checkout's top.
 
 use std::ffi::OsStr;
 use std::path::Path;
 
-use super::contract::{git_read, held_json, listed_blob};
+use super::contract::{LISTED_TWICE, bound_blob, git_ended, git_read, held_json};
 use super::fault::Fault;
 use super::shared::{Crash, READ_LIMIT, bounded_read};
-use crate::environ::Environ;
+use crate::environ::{Environ, set};
 use crate::hit_gate::Refusal;
 use crate::json::{Text, Value};
+use crate::kani::top::{CEILING, ceiling};
 use crate::readiness::{Reached, open_beneath};
 use crate::research_artifacts::tree_entries;
 
-/// `plain` holds for a path below the checkout's top in its one spelling: parts joined by `/`,
-/// none of them empty, `.` or `..`, and no white space or control character.
+/// `below` holds for a path that names a file of the tree below the checkout's top: parts joined
+/// by `/`, none of them empty, `.`, `..` or the repository's own directory `.git` in any case of
+/// its letters, and no control character.
+pub(super) fn below(path: &str) -> bool {
+    let part = |part: &str| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git");
+    !path.is_empty() && !path.contains(char::is_control) && path.split('/').all(part)
+}
+
+/// `plain` holds for a [`below`] path that is one word, so a judge, a line of the list and an
+/// argument each name it in one spelling: it holds no white space.
 pub(super) fn plain(path: &str) -> bool {
-    !path.is_empty()
-        && !path.contains(|c: char| c.is_whitespace() || c.is_control())
-        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+    below(path) && !path.contains(char::is_whitespace)
+}
+
+/// `confined` is `environ` with Git's search for a repository ended at `top`, so a checkout that
+/// holds no repository of its own is read through none that stands above it.
+///
+/// # Errors
+///
+/// `confined` returns a crash where `top` does not resolve or the directory above it holds a
+/// colon, which the variable that ends the search cannot state.
+fn confined(top: &Path, environ: &Environ) -> Result<Environ, Fault> {
+    let mut given = environ.clone();
+    let stated = ceiling(top, environ).map_err(|reason| Crash::new(Text::from(reason)))?;
+    if let Some(value) = stated {
+        set(&mut given, CEILING, value);
+    }
+    Ok(given)
 }
 
 /// The words of Git that list one path of a commit's tree with its size, the path read as it is
@@ -43,26 +68,53 @@ impl Side<'_> {
         Ok(git_read(self.top, self.environ, &words)?)
     }
 
-    /// `file` returns the bytes of the regular file at `path`, a [`plain`] path: a commit's blob
-    /// under mode `100`, or the working tree's file where no link stands on its path, opened by
-    /// [`open_beneath`]. It returns `None` where the side holds no such file: nothing, a
-    /// directory or a link.
+    /// `answer` is what Git says to a question it answers by its exit status: its output for
+    /// exit 0 and `None` for exit 1.
     ///
     /// # Errors
     ///
-    /// `file` returns a crash where Git cannot list the commit's tree, where the tree lists a
-    /// regular file with no size or past [`READ_LIMIT`], and where Git cannot print the blob; and
-    /// the fault of a working-tree read the system refuses or that passes [`READ_LIMIT`].
+    /// `answer` returns a crash for any other end, a repository Git cannot read among them, so
+    /// that a failed question is never read as the answer no.
+    fn answer(&self, words: &[&str]) -> Result<Option<Vec<u8>>, Fault> {
+        let asked: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let done = git_ended(self.top, self.environ, &asked)?;
+        match done.status.code() {
+            Some(0) => Ok(Some(done.stdout)),
+            Some(1) => Ok(None),
+            _ => {
+                let said = String::from_utf8_lossy(&done.stderr);
+                let said = said.lines().next().unwrap_or_default();
+                let word = words.first().copied().unwrap_or_default();
+                let sentence = format!("git {word} cannot answer: {said}");
+                Err(Crash::new(Text::from(sentence)).into())
+            }
+        }
+    }
+
+    /// `walked` is what the walk of [`open_beneath`] reaches at `path` in the working tree.
+    fn walked(&self, path: &str) -> Result<Reached, Fault> {
+        let reached = open_beneath(self.top, &Text::from(path));
+        Ok(reached.map_err(|refused: Refusal| {
+            Crash::new(Text::from(format!("unreadable {path}: {refused}")))
+        })?)
+    }
+
+    /// `file` returns the bytes of the regular file at `path`, a [`below`] path: a commit's blob
+    /// under mode `100`, or the working tree's file where no link stands on its path, opened by
+    /// [`open_beneath`]. It returns `None` where the side holds no such file: nothing, a
+    /// directory, a link, or in the working tree an entry the system refuses to open.
+    ///
+    /// # Errors
+    ///
+    /// `file` returns a crash where Git cannot list the commit's tree, where the tree lists the
+    /// path twice, and where [`bound_blob`] refuses the listed entry or Git cannot print it; and
+    /// the fault of a working-tree read that fails or that passes [`READ_LIMIT`].
     pub(super) fn file(&self, path: &str) -> Result<Option<Vec<u8>>, Fault> {
-        if !plain(path) {
+        if !below(path) {
             return Ok(None);
         }
-        let unread =
-            |at: &str, cause: &str| Crash::new(Text::from(format!("unreadable {path}{at}{cause}")));
         let Some(commit) = self.commit else {
-            let reached = open_beneath(self.top, &Text::from(path))
-                .map_err(|refused: Refusal| unread(": ", &refused.to_string()))?;
-            let Reached::Opened(file, named) = reached else {
+            let Reached::Opened(file, named) = self.walked(path)? else {
                 return Ok(None);
             };
             let read = bounded_read(file, READ_LIMIT);
@@ -70,18 +122,22 @@ impl Side<'_> {
                 .map(Some)
                 .map_err(|unread| Fault::unread(&named, &unread));
         };
-        let at = format!(" at {commit}");
-        let unlisted = || unread(&at, "");
+        let unread =
+            |cause: &str| Crash::new(Text::from(format!("unreadable {path} at {commit}{cause}")));
         let listing = [&LISTING[..], &[commit, "--", path]].concat();
-        let entries = tree_entries(&self.git(&listing)?.ok_or_else(unlisted)?);
-        let listed = entries.iter().find(|entry| entry.path == path.as_bytes());
-        let Some(entry) = listed.filter(|entry| entry.regular) else {
+        let entries = tree_entries(&self.git(&listing)?.ok_or_else(|| unread(""))?);
+        let mut listed = entries.iter().filter(|entry| entry.path == path.as_bytes());
+        let Some(entry) = listed.next() else {
             return Ok(None);
         };
-        let blob = listed_blob(entry).map_err(|cause| unread(&at, &format!(": {cause}")))?;
-        let blob = str::from_utf8(blob).map_err(|_| unlisted())?;
-        let printed = self.git(&["cat-file", "blob", blob])?;
-        Ok(Some(printed.ok_or_else(unlisted)?))
+        if listed.next().is_some() {
+            return Err(unread(&format!(": {LISTED_TWICE}")).into());
+        }
+        if !entry.regular {
+            return Ok(None);
+        }
+        let blob = bound_blob(self.top, self.environ, commit, path, entry)?;
+        Ok(Some(blob))
     }
 
     /// `json` reads the file at `path` through [`held_json`], and returns `None` for a file the
@@ -118,15 +174,35 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// `reached` is the side of `commit`, an object id in 40 digits, where it names a commit the
-    /// checkout's `HEAD` reaches, and `None` for any other id, an annotated tag's among them.
+    /// `reached` is the side of `commit`, an object id in 40 digits, where it is the whole id of a
+    /// commit the checkout's `HEAD` reaches, and `None` for any other id: an id the repository
+    /// lacks, an annotated tag's, and a part of an id where the repository's ids hold more
+    /// digits. Git resolves the text as a commit, and only an answer that repeats the text is the
+    /// commit it names. Both questions are asked of the checkout's own repository, with Git's
+    /// search ended at the checkout's top, so no repository above it vouches for the commit.
+    ///
+    /// # Errors
+    ///
+    /// `reached` returns the crash of a question Git cannot answer, and of a checkout whose top
+    /// cannot end Git's search.
     pub(super) fn reached(self, commit: &'a str) -> Result<Option<Side<'a>>, Fault> {
-        let kind = self.side.git(&["cat-file", "-t", commit])?;
-        let reached = kind.as_deref().map(<[u8]>::trim_ascii) == Some(b"commit")
-            && (self
-                .side
-                .git(&["merge-base", "--is-ancestor", commit, "HEAD"])?)
-            .is_some();
+        let environ = &confined(self.side.top, self.side.environ)?;
+        let own = Side {
+            environ,
+            ..self.side
+        };
+        let named = format!("{commit}^{{commit}}");
+        let resolving = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &named,
+        ];
+        let resolved = own.answer(&resolving)?;
+        let whole = resolved.as_deref().map(<[u8]>::trim_ascii) == Some(commit.as_bytes());
+        let reached =
+            whole && (own.answer(&["merge-base", "--is-ancestor", commit, "HEAD"])?).is_some();
         Ok(reached.then(|| self.at(commit)))
     }
 

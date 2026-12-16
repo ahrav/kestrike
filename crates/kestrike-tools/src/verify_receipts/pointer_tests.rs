@@ -1,14 +1,25 @@
 //! The pointer rule's readers of the forms by which an entry names its record and of a path
-//! below the checkout's top, and the option reader's abbreviations with the option `--ledger` in
-//! its table.
+//! below the checkout's top, the option reader's abbreviations with the option `--ledger` in
+//! its table, and the rule's reads of a commit through a stand-in for Git.
 
 use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::Path;
 
 use super::arguments::parse;
+use super::contract_tests::{blob_id, crash, stand_in};
+use super::fault::Fault;
+use super::pointer::judgment;
 use super::pointer_links::{JUDGE_FORM, check, judge, linked, names_catalog, words};
-use super::pointer_sides::plain;
+use super::pointer_sides::{below, plain};
+use super::report::Refusal;
+use super::shared::READ_LIMIT;
 use crate::args::Parsed;
+use crate::environ::Environ;
 use crate::json::{self, Object, Text, Value};
+use crate::measurement_frame::test_support::shell_word;
+use crate::measurement_frame::tracked_tree::{commit, git, repository};
+use crate::paths::tests::Scratch;
 
 fn object(text: &str) -> Object {
     match json::parse(text) {
@@ -158,17 +169,36 @@ fn a_text_names_the_catalog_by_its_whole_path_alone() {
     }
 }
 
-/// A path is taken in its one spelling below the checkout's top.
+/// A path is taken in its one spelling below the checkout's top, and names no entry of the
+/// repository's own directory. A path of a file may hold a space, which no path of one word does.
 #[test]
 fn a_path_below_the_top_has_one_spelling() {
-    for path in ["a", "a/b.json", "a-b/c_d.e", ":a"] {
-        assert!(plain(path), "{path}");
+    for path in ["a", "a/b.json", "a-b/c_d.e", ":a", ".github/a", "a.git/b"] {
+        assert!(plain(path) && below(path), "{path}");
     }
     for path in [
-        "", ".", "..", "/a", "a/", "a//b", "./a", "a/../b", "a b", "a\n", "a\r", "a\u{0}",
-        "a\u{1}", "a\u{7f}", "a\u{a0}b",
+        "",
+        ".",
+        "..",
+        "/a",
+        "a/",
+        "a//b",
+        "./a",
+        "a/../b",
+        "a\n",
+        "a\r",
+        "a\u{0}",
+        "a\u{1}",
+        "a\u{7f}",
+        ".git",
+        ".git/HEAD",
+        "a/.GIT/b",
+        "a/.Git",
     ] {
-        assert!(!plain(path), "{path:?}");
+        assert!(!plain(path) && !below(path), "{path:?}");
+    }
+    for path in ["a b", "a\u{a0}b", "a/b c/d"] {
+        assert!(!plain(path) && below(path), "{path:?}");
     }
 }
 
@@ -216,4 +246,92 @@ fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
         };
         assert!(text.contains(part), "{text}");
     }
+}
+
+const LIST: &str = "verification/ledgers.txt";
+const LINE: &str = "verification/e/ledger.json";
+
+/// `dropped` is what the rule says, with no ledger named, of a head whose list is empty where
+/// the list of the commit `base` names one path: each refusal as its code and its reason.
+fn dropped(top: &Path, environ: &Environ, base: &str) -> Result<Vec<String>, Fault> {
+    let pointed = judgment(top, environ, &Value::Null, &[], Some(base))?;
+    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+    Ok(pointed.refusals.iter().map(said).collect())
+}
+
+/// The rule reads a file of a commit only as the one blob its path names, and a read that fails
+/// is a crash and never an absence, which would pass a line dropped from the base's list. The
+/// stand-in for Git gives the listing of the base's list file a second entry, another file's
+/// blob, an annotated tag of the blob, no size and a size past the read limit, and fails the
+/// listing and the print of the blob.
+#[test]
+fn a_commit_s_file_is_read_as_the_one_blob_its_path_names_or_is_a_crash() {
+    let files: [(&str, &[u8]); 2] = [
+        (LIST, b"verification/e/ledger.json\n"),
+        ("other.txt", b"another file\n"),
+    ];
+    let scratch = repository("pointer-bound", &files);
+    let top = &scratch.0;
+    let base = commit(top, "base");
+    fs::write(top.join(LIST), "").unwrap();
+    let (held, other) = (blob_id(top, &base, LIST), blob_id(top, &base, "other.txt"));
+    let author = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+    let tagging = ["tag", "-a", "-m", "note", "tagged", held.as_str()];
+    git(top, &[&author[..], &tagging[..]].concat());
+    let tag = String::from_utf8(git(top, &["rev-parse", "tagged"]).stdout).unwrap();
+    let tag = tag.trim();
+    let bin = Scratch::new("pointer-bound-bin");
+    let (log, listed, named, failing) = (
+        bin.0.join("git.log"),
+        bin.0.join("listing"),
+        bin.0.join("named"),
+        bin.0.join("failing"),
+    );
+    let path = format!("rev-parse --verify --quiet --end-of-options {base}:{LIST}");
+    let answers = format!(
+        "*) if /usr/bin/grep -q -x -F -e \"$line\" {failing}; then exit 3; fi\ncase \"$line\" in\n'--literal-pathspecs ls-tree '*) if [ -s {listed} ]; then exec /usr/bin/cat {listed}; fi;;\n{path}) if [ -s {named} ]; then exec /usr/bin/cat {named}; fi;;\nesac;;",
+        failing = shell_word(&failing),
+        listed = shell_word(&listed),
+        path = shell_word(&path),
+        named = shell_word(&named),
+    );
+    let environ = stand_in(&bin.0, &log, &answers);
+    let record = |id: &str, size: &str| format!("100644 blob {id} {size}\t{LIST}\0");
+    let read = |listing: &str, answer: &str, fails: &str| {
+        fs::write(&listed, listing).unwrap();
+        fs::write(&named, answer).unwrap();
+        fs::write(&failing, format!("{fails}\n")).unwrap();
+        dropped(top, &environ, &base)
+    };
+    let unreadable = |reason: &str| format!("Crash: unreadable {LIST} at {base}{reason}");
+
+    let sound = read("", "", "").unwrap();
+    let refused =
+        format!("ledger-list: {LIST}: the base's list names {LINE} and the head's does not");
+    assert_eq!(sound, [refused]);
+    let twice = [record(&held, "27"), record(&held, "27")].concat();
+    let reason = ": the tree lists it twice";
+    assert_eq!(crash(read(&twice, "", "")), unreadable(reason));
+    let reason = ": its path names another object than its listed entry";
+    assert_eq!(
+        crash(read(&record(&other, "13"), "", "")),
+        unreadable(reason)
+    );
+    let reason = ": its listed object is no blob";
+    assert_eq!(crash(read(&record(tag, "27"), tag, "")), unreadable(reason));
+    let reason = ": its entry in the tree lists no size";
+    assert_eq!(
+        crash(read(&record(&held, "BAD"), "", "")),
+        unreadable(reason)
+    );
+    let past = (READ_LIMIT + 1).to_string();
+    let reason = format!(": it holds more than {READ_LIMIT} bytes");
+    assert_eq!(
+        crash(read(&record(&held, &past), "", "")),
+        unreadable(&reason)
+    );
+    let listing = format!("--literal-pathspecs ls-tree -z -l --full-tree {base} -- {LIST}");
+    assert_eq!(crash(read("", "", &listing)), unreadable(""));
+    let printing = format!("cat-file blob {held}");
+    assert_eq!(crash(read("", "", &printing)), unreadable(""));
 }

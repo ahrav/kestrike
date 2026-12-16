@@ -436,6 +436,8 @@ const CHECK_JOB: &str = r#""workspace:binder-unlink-only-after-restores-model@{r
 const CHECK_AHEAD: &str = r#""quint:binder-unlink-only-after-restores-model@{ahead}""#;
 const CHECK_TIP: &str = r#""quint:binder-unlink-only-after-restores-model@{tip}""#;
 const RECORD_TIP: &str = r#"{"status": "held-bounded", "bounds": "two binders", "check": "quint:binder-unlink-only-after-restores-model@{tip}"}"#;
+const CHECK_SHORT: &str = r#""quint:binder-unlink-only-after-restores-model@{short}""#;
+const RECORD_SHORT: &str = r#"{"status": "held-bounded", "bounds": "two binders", "check": "quint:binder-unlink-only-after-restores-model@{short}"}"#;
 const CHECK_SIDE: &str = r#""quint:binder-unlink-only-after-restores-model@{side}""#;
 const RECORD_SIDE: &str = r#"{"status": "held-bounded", "bounds": "two binders", "check": "quint:binder-unlink-only-after-restores-model@{side}"}"#;
 /// A second property, which links the binder's record, and a third, which links none.
@@ -883,10 +885,22 @@ const CASES: &[Case] = &[
         falsifier: "a check that is no lane's is read as one, and a property the formal validator owns is refused",
         head: &[&[Set(F, REF, r#""the owner's statement""#), Set(F, NOTED, r#""manual review:note@0123456789012345678901234567890123456789""#)]],
         notice: "the formal validator: e-unlink-only-after-restores", ..ON_F },
+    Case { name: "a check of 40 digits in a repository whose ids hold 64",
+        falsifier: "PT2: a part of a commit's id passes as the commit",
+        long: true,
+        head: &[&[Set(F, STATUS, HELD), Set(F, BOUNDS, r#""two binders""#), Set(F, NOTED, CHECK_SHORT), Write(FILED, RECORD_SHORT)]],
+        refused: &[("ledger-held", P, "which is no commit the head reaches")], ..ON_F },
     Case { name: "a check that names a commit the head reaches through a merge's second parent",
         falsifier: "PT2: a commit the head reaches is refused where it stands off the head's first parents",
         side: &[&[Write("notes.md", "a side note\n")]],
         head: &[&[Set(F, STATUS, HELD), Set(F, BOUNDS, r#""two binders""#), Set(F, NOTED, CHECK_SIDE), Write(FILED, RECORD_SIDE)]], ..ON_F },
+    Case { name: "a target's path that holds a space",
+        falsifier: "PT2: a file of the tree is refused for a space in its name",
+        head: &[&[Write("formal/case notes.md", "notes\n"), Set(F, "targets/0/paths/2", r#""formal/case notes.md""#)]], ..ON_F },
+    Case { name: "a target's path under the repository's own directory",
+        falsifier: "PT2: a file Git keeps for itself counts as a file of the tree",
+        head: &[&[Set(F, "targets/0/paths/2", r#"".git/HEAD""#)]],
+        refused: &[("ledger-link", P, r#"its target's path ".git/HEAD" is no file of the tree"#)], ..ON_F },
     Case { name: "an entry whose id is empty",
         falsifier: "an entry no refusal can name is judged",
         head: &[&[Set(E, "rows/1/id", r#""""#)]], args: &["--ledger", E],
@@ -1057,4 +1071,92 @@ fn the_fixture_s_writer_leaves_the_checkout_through_no_link() {
     );
     let leaf = fs::symlink_metadata(top.join("leaf")).expect("the leaf stands");
     assert!(leaf.is_file(), "the write replaced the link");
+}
+
+/// A checkout that holds no repository of its own and stands inside another one is judged by no
+/// commit of that other repository. Git's search for a repository ends at the checkout's top, so
+/// a held status whose check names a commit that the enclosing repository's `HEAD` reaches ends
+/// the run with a crash and never passes.
+#[test]
+fn a_checkout_inside_another_repository_is_judged_by_no_commit_of_it() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    fixture(&top);
+    let run = |words: &[&str]| {
+        let printed = git(&scratch, words).expect("git runs in the enclosing directory");
+        String::from_utf8(printed).expect("git prints UTF-8")
+    };
+    run(&[
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--object-format=sha1",
+        "--template=",
+    ]);
+    run(&["add", "-A"]);
+    run(&["commit", "-q", "-m", "the enclosing repository's commit"]);
+    let root = run(&["rev-parse", "HEAD"]).trim().to_owned();
+    apply(&top, &[CREDIT], &[("{root}", root)]);
+    let args = ["admit", "--ledger", F].map(OsString::from);
+    let (code, stdout, _) =
+        CommandLine.run(&top, &args, &[("PATH".into(), "/usr/bin:/bin".into())]);
+    let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
+    let report = json::parse(&stdout).unwrap_or(Value::Null);
+    let crash = json::line(member(&report, "crash"));
+    assert!(
+        code == 2 && crash.contains("git rev-parse"),
+        "exit {code}, report {stdout}"
+    );
+}
+
+/// A question that Git cannot answer is a crash and no answer: where the test of a check's
+/// commit against `HEAD` fails, the run ends with a crash that names the question, and with no
+/// refusal that calls the commit one the head does not reach. The stand-in for Git fails that
+/// one question and hands every other to Git.
+#[test]
+fn a_question_git_cannot_answer_ends_the_run_with_a_crash() {
+    use std::os::unix::fs::PermissionsExt;
+    let credited = Case {
+        head: &[CREDIT],
+        ..ON_F
+    };
+    assert_eq!(difference(&credited, &ran(&credited)), None);
+    let (scratch, _removed) = CommandLine.scratch();
+    let (top, bin) = (scratch.join("checkout"), scratch.join("bin"));
+    for directory in [&top, &bin] {
+        fs::create_dir(directory).expect("a scratch directory is made");
+    }
+    fixture(&top);
+    let run = |words: &[&str]| {
+        let printed = git(&top, words).expect("git runs in the checkout");
+        String::from_utf8(printed).expect("git prints UTF-8")
+    };
+    run(&[
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--object-format=sha1",
+        "--template=",
+    ]);
+    run(&["add", "-A"]);
+    run(&["commit", "-q", "-m", "the root"]);
+    let root = run(&["rev-parse", "HEAD"]).trim().to_owned();
+    apply(&top, &[CREDIT], &[("{root}", root)]);
+    let stand_in = "#!/bin/sh\ncase \"$*\" in *'merge-base --is-ancestor'*) echo 'fatal: a failed read' >&2; exit 128;; esac\nPATH=/usr/bin:/bin exec git \"$@\"\n";
+    let script = bin.join("git");
+    fs::write(&script, stand_in).expect("the stand-in is written");
+    let mode = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(&script, mode).expect("the stand-in may run");
+    let mut search = bin.into_os_string();
+    search.push(":/usr/bin:/bin");
+    let args = ["admit", "--ledger", F].map(OsString::from);
+    let (code, stdout, _) = CommandLine.run(&top, &args, &[("PATH".into(), search)]);
+    let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
+    let report = json::parse(&stdout).unwrap_or(Value::Null);
+    let crash = json::line(member(&report, "crash"));
+    let held = code == 2 && crash.contains("git merge-base cannot answer: fatal: a failed read");
+    assert!(held, "exit {code}, report {stdout}");
 }
