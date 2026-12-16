@@ -551,6 +551,7 @@ struct Aside {
     name: OsString,
     kept: Arc<HeldDir>,
     entry: OsString,
+    slot: HeldDir,
     length: u64,
     digest: Digest,
 }
@@ -558,31 +559,34 @@ struct Aside {
 impl Aside {
     fn settled(&self, fresh: impl FnMut() -> OsString) -> Result<(), Error> {
         let gone = || held(io::ErrorKind::NotFound.into());
-        let mut opened = self.kept.opened(&self.entry)?.ok_or_else(gone)?;
+        let mut opened = self.slot.opened(&self.name)?.ok_or_else(gone)?;
         let bound = self.length.saturating_add(1);
         let unchanged = opened.len() == self.length
             && Digest::read(io::Read::take(&mut opened, bound)).map_err(held)? == self.digest;
         drop(opened);
-        if unchanged {
-            return self.kept.unlink(&self.entry).map_err(held);
-        }
-        given(&self.kept, &self.entry, &self.corpus, &self.name, fresh).map_err(held)
+        let left = if unchanged {
+            self.slot.unlink(&self.name)
+        } else {
+            given(&self.slot, &self.name, &self.corpus, &self.entry, fresh)
+        };
+        left.and_then(|()| self.kept.rmdir(&self.entry))
+            .map_err(held)
     }
 }
 
 const VACANT: usize = 1 << 16;
 
 fn given(
-    dir: &HeldDir,
-    entry: &OsStr,
-    corpus: &HeldDir,
+    slot: &HeldDir,
     name: &OsStr,
+    corpus: &HeldDir,
+    own: &OsStr,
     mut fresh: impl FnMut() -> OsString,
 ) -> io::Result<()> {
     let mut to = name.to_owned();
-    let mut own = Some(entry).filter(|own| *own != name);
+    let mut own = Some(own).filter(|own| *own != name);
     for _ in 0..VACANT {
-        match dir.moved_to(entry, corpus, &to) {
+        match slot.moved_to(name, corpus, &to) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 to = own.take().map_or_else(&mut fresh, OsStr::to_owned);
             }
@@ -637,14 +641,51 @@ impl<'a> Hold<'a> {
             return Ok(());
         };
         let entries = dir.names().map_err(held)?;
-        let Discards { aside, taken } = &mut *self.discards;
+        let aside = &self.discards.aside;
         let recorded = |entry: &OsString| aside.iter().any(|aside| aside.entry == *entry);
         for entry in entries.iter().filter(|entry| !recorded(entry)) {
-            let fresh = || fresh(self.session, taken);
-            given(&dir, entry, corpus, entry, fresh).map_err(held)?;
+            match dir.subdirectory(entry) {
+                Ok(Some(slot)) => {
+                    for name in slot.names().map_err(held)? {
+                        returned(&slot, &name, corpus)?;
+                    }
+                    dir.rmdir(entry).map_err(held)?;
+                }
+                Ok(None) => {}
+                Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+                    returned(&dir, entry, corpus)?;
+                }
+                Err(error) => return Err(unopened(entry, error)),
+            }
         }
         self.dir = Some(Arc::new(dir));
         Ok(())
+    }
+
+    fn slot(&mut self, dir: &HeldDir) -> Result<(OsString, HeldDir), Error> {
+        for _ in 0..VACANT {
+            let entry = fresh(self.session, &mut self.discards.taken);
+            let named = entry.to_str().and_then(Name::new);
+            let named = named.ok_or_else(|| held(io::ErrorKind::InvalidInput.into()))?;
+            match dir.make_dir(&named) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                made => return made.map(|slot| (entry, slot)).map_err(held),
+            }
+        }
+        Err(held(io::ErrorKind::AlreadyExists.into()))
+    }
+}
+
+fn returned(from: &HeldDir, name: &OsStr, corpus: &HeldDir) -> Result<(), Error> {
+    match from.moved_to(name, corpus, name) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let name = name.to_string_lossy();
+            Err(Error::Held(format!(
+                "{ASIDE} holds the entry {name} an interrupted discard left, and the corpus \
+                 holds an entry {name}; both stay"
+            )))
+        }
+        moved => moved.map_err(held),
     }
 }
 
@@ -713,25 +754,29 @@ fn taken(
         return Ok(());
     }
     let dir = hold.dir()?;
-    let entry = fresh(hold.session, &mut hold.discards.taken);
-    match corpus.moved_to(name, &dir, &entry) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+    let (entry, slot) = hold.slot(&dir)?;
+    match corpus.moved_to(name, &slot, name) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return dir.rmdir(&entry).map_err(held);
+        }
         moving => moving.map_err(held)?,
     }
-    let compared = same(&dir, &entry, Some(bytes));
+    let compared = same(&slot, name, Some(bytes));
     if matches!(compared, Ok(true)) {
         hold.discards.aside.push(Aside {
             corpus: Arc::clone(corpus),
             name: name.to_owned(),
             kept: dir,
             entry,
+            slot,
             length,
             digest: Digest::of(bytes),
         });
         return Ok(());
     }
     let vacant = || fresh(hold.session, &mut hold.discards.taken);
-    match (compared, given(&dir, &entry, corpus, name, vacant)) {
+    let back = given(&slot, name, corpus, &entry, vacant).and_then(|()| dir.rmdir(&entry));
+    match (compared, back) {
         (Ok(_), back) => back.map_err(held),
         (Err(error), Ok(())) => Err(error),
         (Err(error), Err(back)) => Err(Error::Held(format!(

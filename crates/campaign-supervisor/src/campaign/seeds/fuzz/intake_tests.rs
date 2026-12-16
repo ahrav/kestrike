@@ -4296,15 +4296,48 @@ fn a_third_discard_under_one_session_number_returns_what_the_second_left() {
         let discarded = discarded_alone(&case.root, &artifacts, &[], Some(input.as_bytes()));
         discarded.unwrap_or_else(|error| panic!("the discard of {input}: {error}"));
     }
-    assert_eq!(names(&corpus), ["intake-0-0", "intake-0-1"]);
+    assert_eq!(names(&corpus), ["copy-of-one", "copy-of-two"]);
     let read = |name: &str| std::fs::read(corpus.join(name)).unwrap();
     assert_eq!(
-        (read("intake-0-0"), read("intake-0-1")),
+        (read("copy-of-one"), read("copy-of-two")),
         (b"one".to_vec(), b"two".to_vec())
     );
     assert_eq!(names(&held).len(), 1);
-    let last = std::fs::read(held.join(&names(&held)[0])).unwrap();
+    let last = std::fs::read(held.join(&names(&held)[0]).join("copy-of-six")).unwrap();
     assert_eq!(last, b"six");
+}
+
+#[test]
+fn an_entry_an_interrupted_discard_left_beside_an_occupied_name_holds_intake_with_both_kept() {
+    session!(case, plan, worker, session);
+    let (corpus, held) = (plan.root.join("corpus"), plan.root.join("corpus.intake"));
+    left_at(&held.join("left"), &[("entry", "the held bytes")]);
+    std::fs::write(corpus.join("entry"), "a newer entry").unwrap();
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let refused = filed(&session, &artifacts);
+    assert!(
+        matches!(&refused, Err(Error::Held(reason)) if reason.contains("both stay")),
+        "{refused:?}"
+    );
+    let kept = std::fs::read(held.join("left/entry")).unwrap();
+    assert_eq!(kept, b"the held bytes");
+    assert_eq!(
+        std::fs::read(corpus.join("entry")).unwrap(),
+        b"a newer entry"
+    );
+    assert_eq!(names(&artifacts), files.map(|(file, _)| file));
+    std::fs::remove_file(corpus.join("entry")).unwrap();
+    filed(&session, &artifacts).unwrap();
+    assert_eq!(names(&corpus), ["entry"]);
+    assert_eq!(
+        std::fs::read(corpus.join("entry")).unwrap(),
+        b"the held bytes"
+    );
+    assert!(names(&held).is_empty(), "{:?}", names(&held));
 }
 
 #[test]

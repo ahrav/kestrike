@@ -1330,6 +1330,18 @@ impl HeldDir {
         self.unlinked(&spelled(name)?)
     }
 
+    /// `rmdir` counts a vacant `name` as removed.
+    ///
+    /// # Errors
+    ///
+    /// `rmdir` returns `ENOTEMPTY` for a directory that holds an entry
+    /// and `ENOTDIR` for an entry of another type, and propagates errors
+    /// from [`spelled`].
+    pub fn rmdir(&self, name: &std::ffi::OsStr) -> io::Result<()> {
+        let name = spelled(name)?;
+        step::call(Step::Unlink, || gone(sys::rmdir(&self.0, &name)))
+    }
+
     /// `subdirectory` returns `None` when the held directory has no
     /// entry `name`.
     ///
