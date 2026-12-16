@@ -316,37 +316,51 @@ fn read_through(cache: &DrainingRun) -> &Report {
 }
 
 /// The draining run refuses a caller that armed a plant of the planned exit machine, which the outgoing owner's
-/// serving duties drive in the run, by the guard's words for it and ahead of the cache. Each plant of the machine
-/// is refused on an empty cache, which the refusal leaves empty, and on a cache that holds the run's report. The
-/// test makes both caches, so the order of the tests decides nothing, and it catches each refusal inside the
-/// plant's closure, so the plant is cleared behind it. An unarmed caller reads the filled cache's report.
+/// serving duties drive in the run, or of the restart, whose lineage arm the target runs, by the guard's words for
+/// each and ahead of the cache. Each plant of the machine and the restart's `NoLineage` are refused on an empty
+/// cache, which the refusal leaves empty, and on a cache that holds the run's report. The test makes both caches,
+/// so the order of the tests decides nothing, and it catches each refusal inside the plant's closure, so the plant
+/// is cleared behind it. An unarmed caller reads the filled cache's report.
 #[test]
-fn the_draining_run_refuses_an_armed_plant_of_the_planned_machine_on_an_empty_and_on_a_filled_cache()
+fn the_draining_run_refuses_an_armed_plant_of_the_planned_machine_or_the_restart_on_an_empty_and_on_a_filled_cache()
  {
-    use crate::failover::planned::machine::tests::{Plant, armed, with_plant};
-    let refused = |cache: &DrainingRun, plant: Plant| {
-        with_plant(plant, || {
-            let read = std::panic::AssertUnwindSafe(|| read_through(cache).summary());
-            std::panic::catch_unwind(read)
-                .map_err(|refused| refused.downcast_ref::<String>().cloned())
-        })
+    use crate::failover::planned::machine::tests as machine;
+    use crate::failover::restart::tests as restart;
+    // What a caller reads through `cache`: the report's summary, or the words it is refused by.
+    let read = |cache: &DrainingRun| {
+        let read = std::panic::AssertUnwindSafe(|| read_through(cache).summary());
+        std::panic::catch_unwind(read).map_err(|refused| refused.downcast_ref::<String>().cloned())
     };
-    let named = Err(Some(
-        "a planned exit machine plant is armed: true".to_string(),
+    type Read = Result<String, Option<String>>;
+    type Caller = Box<dyn Fn(&DrainingRun) -> Read>;
+    let mut callers: Vec<(String, Caller, &str)> = [
+        machine::Plant::TransferBeforeCertify,
+        machine::Plant::WaitOnBlockers,
+        machine::Plant::OwnSuffixRequired,
+        machine::Plant::StandbyIgnored,
+    ]
+    .into_iter()
+    .map(|plant| {
+        let caller: Caller = Box::new(move |cache| machine::with_plant(plant, || read(cache)));
+        let refusal = "a planned exit machine plant is armed: true";
+        (format!("the machine's {plant:?}"), caller, refusal)
+    })
+    .collect();
+    let lineage = restart::Plant::NoLineage;
+    callers.push((
+        format!("the restart's {lineage:?}"),
+        Box::new(move |cache| restart::with_plant(lineage, || read(cache))),
+        "a restart plant is armed: true",
     ));
     let clean = handed_to_a_draining_target();
-    for plant in [
-        Plant::TransferBeforeCertify,
-        Plant::WaitOnBlockers,
-        Plant::OwnSuffixRequired,
-        Plant::StandbyIgnored,
-    ] {
+    for (plant, caller, refusal) in &callers {
+        let named = Err(Some(refusal.to_string()));
         let empty = DrainingRun::new();
-        assert_eq!(refused(&empty, plant), named, "{plant:?}, an empty cache");
-        assert_eq!(empty.get(), None, "{plant:?}: the refusal fills no cache");
+        assert_eq!(caller(&empty), named, "{plant}, an empty cache");
+        assert_eq!(empty.get(), None, "{plant}: the refusal fills no cache");
         let filled = DrainingRun::from(Ok(clean.clone()));
-        assert_eq!(refused(&filled, plant), named, "{plant:?}, a filled cache");
-        assert!(!armed(), "{plant:?} is cleared");
+        assert_eq!(caller(&filled), named, "{plant}, a filled cache");
+        assert!(!machine::armed() && !restart::armed(), "{plant} is cleared");
         assert_eq!(read_through(&filled), clean);
     }
 }

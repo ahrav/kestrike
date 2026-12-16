@@ -2587,8 +2587,8 @@ impl Drop for IgnoredShare {
 /// Panics by name when one of these thread-local test controls is armed on the calling thread, each read by a
 /// fleet run's recoveries, warm loads, serving tenures, host agents or zone loop: `checkpoint::PLANT`, the recovery
 /// helpers' `PARK`, the zone loop's `LOST_PROBERS_COUNTED`, the fencer's `KEEPS_COMMAND`, the write guard, the host
-/// agent, serving duties and planned exit machine plants, the coverage plants `ACK_ON_UNKNOWN`, `UNBOUND_REPLIES` and
-/// `SHRINKS`, the
+/// agent, serving duties, planned exit machine and restart plants, the coverage plants `ACK_ON_UNKNOWN`,
+/// `UNBOUND_REPLIES` and `SHRINKS`, the
 /// recovery share's `IGNORE` and `NO_RESERVE`, the warm load's `HOLD_SKIPS_RESTORE`, `REFUSE_ABSENT`,
 /// `RETAIN_ABSENT` and `OVER_RESERVE`, the suffix's `NO_QUEUE` and `FLOORLESS`, the delta replay's `PLANT`, and the
 /// checkpoint jobs' `PER_WINDOW`, `KEEP_SUPERSEDED`, `SKIP_UNCLASSIFIED`, `PANIC`, `WINDOW_PANIC`, `REPLAY_PANIC`,
@@ -2651,6 +2651,8 @@ fn refuse_armed_controls() {
     assert!(!planted, "a serving duties plant is armed: {planted}");
     let planted = crate::failover::planned::machine::tests::armed();
     assert!(!planted, "a planned exit machine plant is armed: {planted}");
+    let planted = crate::failover::restart::tests::armed();
+    assert!(!planted, "a restart plant is armed: {planted}");
     use crate::storage::page_coverage::{ACK_ON_UNKNOWN, SHRINKS, UNBOUND_REPLIES};
     let planted =
         ACK_ON_UNKNOWN.with(std::cell::Cell::get) || UNBOUND_REPLIES.with(std::cell::Cell::get);
