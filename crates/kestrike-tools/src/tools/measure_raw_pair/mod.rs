@@ -1,5 +1,6 @@
 //! `measure-raw-pair` reads the two raw samples files of a device kind's ceiling run, the volume's and the
-//! wire's, and prints the kind's seven `MEASURE` lines. `plan` prints the figures of a workload file that the
+//! wire's, and prints a `MEASURE` line for each of the kind's seven rows that has a value. `plan` prints the
+//! figures of a workload file that the
 //! raw cases of the cache crate's test build run by.
 //!
 //! The tool's files other than its `_tests.rs` cases name `std`, the `measure` module and each other alone.

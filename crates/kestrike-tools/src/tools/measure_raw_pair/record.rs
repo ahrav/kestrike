@@ -11,13 +11,20 @@
 //! under `lag_us`, the largest start of a row behind its intended send in microseconds, over its rows of either
 //! outcome: the device's and the transport's stand apart, each beside its own
 //! part. A row's latency counts from its intended send, so it holds that wait, and the member shows how much of
-//! a latency can be the raw case's own lateness.
+//! a latency can be a wait ahead of the row's start: the raw case's own lateness and, where the device's queue
+//! or the transport's slots had no room for the row, the time until they had. The form holds no stamp that
+//! tells the two apart. A part's `begin_us` and `end_us` are the file's own: each file's stamps count
+//! microseconds on its own case's clock and compare with stamps of the same file alone.
 //!
 //! The record holds the terms of the lines and not the lines. A throughput line's value is the smaller of the
-//! two files' rates at depth `concurrency`. A latency line is a quantile of sums, which the volume's quantiles
-//! and the wire's medians give only where the line counts one class: the large object's line is its reads' p99
-//! plus the median of its class's hits. No line's `low` and `high` stand in the record: the sums at the ranks
-//! of the 95 percent interval and the rates of a part's ten tenths stand on the printed lines alone.
+//! two files' rates at depth `concurrency`; the counts by record size that the bound on a throughput line reads,
+//! of the rows a rate part started inside its span, stand in no member, and a line that the bound withholds is
+//! named with those counts on standard error alone. A latency line is a quantile of sums, which the volume's quantiles
+//! and the wire's medians give only where the line counts one record size: the large object's line is its reads'
+//! p99 plus the median of its hits, the two figures under `large`, which take the rows of every class of the
+//! large object's body size together. No line's `low` and `high` stand in the record: the sums at the two ranks
+//! of the 95 percent interval and the least and the greatest of a part's ten tenth rates stand on the printed
+//! lines alone, and the ten rates themselves are written nowhere.
 
 use std::fmt::Write;
 
@@ -45,28 +52,40 @@ fn outcomes(part: &Part, above: bool, counts: impl Fn(&Sample) -> bool, which: W
 }
 
 /// The counts by outcome and the median, p90 and p99 of each class's rows of the operation `above` selects, as
-/// a JSON array in the classes' order.
+/// a JSON array in the classes' order. The rows are read once for the classes' counting rows and once for the
+/// rows of each class that count for no measure.
 fn classes(part: &Part, above: bool, which: Which, workload: &Workload) -> String {
     let sorted = by_class(part, above, workload.object_bytes().len());
-    let members = sorted.iter().enumerate().map(|(class, sorted)| {
-        let of = |sample: &Sample| usize::from(sample.class()) == class;
-        let counts = outcomes(part, above, of, which);
+    let mut failed = vec![0usize; sorted.len()];
+    let uncounted = |sample: &&Sample| sample.above() == above && !sample.ok();
+    for sample in part.samples().iter().filter(uncounted) {
+        failed[usize::from(sample.class())] += 1;
+    }
+    let members = sorted.iter().zip(failed).map(|(sorted, failed)| {
+        let counts = format!(
+            "\"ok\":{},{}:{failed}",
+            sorted.len(),
+            quoted(which.failed())
+        );
         let [p50, p90, p99] = [P50, P90, P99].map(|q| point(sorted, q));
         format!("{{{counts},\"p50_us\":{p50},\"p90_us\":{p90},\"p99_us\":{p99}}}")
     });
     format!("[{}]", members.collect::<Vec<String>>().join(","))
 }
 
-/// One operation's figures in `part` of a file of `which`.
+/// One operation's figures in `part` of a file of `which`. The latencies of the operation's rows are dropped
+/// ahead of those of the large object and of the classes, so one such list stands at a time.
 fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> String {
-    let sorted = latencies(part, above, |_| true);
-    let mut text = format!(
-        "{{{},\"p50_us\":{},\"p90_us\":{},\"p99_us\":{}",
-        outcomes(part, above, |_| true, which),
-        point(&sorted, P50),
-        point(&sorted, P90),
-        point(&sorted, P99),
-    );
+    let mut text = {
+        let sorted = latencies(part, above, |_| true);
+        format!(
+            "{{{},\"p50_us\":{},\"p90_us\":{},\"p99_us\":{}",
+            outcomes(part, above, |_| true, which),
+            point(&sorted, P50),
+            point(&sorted, P90),
+            point(&sorted, P99),
+        )
+    };
     let written = match (part.depth(), above) {
         (0, false) => {
             let sorted = latencies(part, above, large(workload));
@@ -99,8 +118,8 @@ fn file(raw: &Raw, workload: &Workload) -> String {
     let which = raw.which();
     let mut parts = Vec::new();
     for (at, part) in raw.parts().iter().enumerate() {
-        // The open part holds both operations, the two parts behind it the operation on a key of the
-        // population and the last two the operation on a key above it.
+        // The open part holds both operations, the two parts behind it the read or the hit and the last two the
+        // write or the fill. A rate part runs over keys of the population, whatever its operation.
         let held: &[bool] = match at {
             0 => &[false, true],
             1 | 2 => &[false],

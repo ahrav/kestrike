@@ -5,9 +5,12 @@ use super::text;
 use crate::measure::reader::{Value, parse};
 use crate::tools::measure_raw_pair::derive::derive;
 use crate::tools::measure_raw_pair::derive::tests::{
-    COUNTS, above_figures, failed, fill_medians, hit_part_lost, lasting, lost, nearest, waited,
+    COUNTS, above_figures, doubled, doubled_of, failed, fill_medians, hit_part_lost, lasting, lost,
+    nearest, waited,
 };
-use crate::tools::measure_raw_pair::raw::tests::{drained, read, samples, taped, workload};
+use crate::tools::measure_raw_pair::raw::tests::{
+    drained, read, read_for, samples, taped, workload,
+};
 use crate::tools::measure_raw_pair::raw::{Raw, Which};
 
 fn member<'v>(value: &'v Value, key: &str) -> &'v Value {
@@ -236,6 +239,14 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
         };
         assert_eq!(named("part"), names(which));
         assert_eq!(named("depth"), [0, 1, 4, 1, 4].map(Value::Integer));
+        let begins = [1000, 6_021_010, 7_021_020, 8_021_030, 9_021_040];
+        let ends = [6_021_000, 7_021_010, 8_021_020, 9_021_030, 10_021_040];
+        assert_eq!(named("begin_us"), begins.map(Value::Integer));
+        assert_eq!(
+            named("end_us"),
+            ends.map(Value::Integer),
+            "each part's span as its file states it: six seconds and 20 milliseconds, then a second each"
+        );
     }
     let whole = figures(device, 4, "write", "error")[5].clone();
     let longer = read(Which::Volume, &drained(1, 200_001, 10_271_040)).unwrap();
@@ -380,6 +391,29 @@ fn the_open_part_of_each_file_holds_its_largest_start_behind_an_intended_send() 
             assert_eq!(behind, [None, None, None, None], "no rate part holds it");
         }
     }
+}
+
+/// The large object's two figures give its line, also where two classes hold its body: for the workload whose
+/// second class holds the large object's body, the record's `large` member of the reads holds their p99 over
+/// both classes, 3,677 microseconds, the one of the hits their median over both, 4,212, and the printed line
+/// is their sum.
+#[test]
+fn the_large_object_s_figures_give_its_line_where_two_classes_hold_its_body() {
+    let doubled = doubled();
+    let taken = |which| read_for(which, &doubled_of(&samples(which, 3)), &doubled).unwrap();
+    let (volume, wire) = (taken(Which::Volume), taken(Which::Wire));
+    let record = text(&doubled, &volume, &wire);
+    let value = parse(record.as_bytes()).expect("the record is one JSON value");
+    let reads = large(member(&value, "volume"), "read", "error");
+    let hits = large(member(&value, "wire"), "hit", "lost");
+    assert_eq!(reads, held([1267, 0, 3056, 3677].map(Some)));
+    assert_eq!(hits[..3], held([1267, 0, 4212].map(Some)));
+    let verdict = derive(&doubled, &volume, &wire);
+    let line = &verdict.lines()[3];
+    assert_eq!(
+        (line.name(), line.value()),
+        ("hit-latency-large-p99", 3677 + 4212)
+    );
 }
 
 /// The record takes the volume's file first and the wire's second. With the two exchanged it would hold the

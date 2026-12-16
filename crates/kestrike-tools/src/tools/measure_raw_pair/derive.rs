@@ -6,7 +6,10 @@
 //! that carry the same operation, a hit for a read and a fill for a write, and the same class. The line's value
 //! is the sum at the quantile's nearest rank, and its `low` and `high` are the sums at the two ranks of the 95
 //! percent interval. The three hit quantiles count the reads, `hit-latency-large-p99` the reads of the large
-//! object and `fill-latency-p99` the writes. A latency row whose figure takes a class's median transport prints
+//! object and `fill-latency-p99` the writes. The large object is one record size: where more than one class
+//! holds its body size, its line counts the reads of each such class and adds one median, over the hits of all
+//! of them, so the line is its reads' p99 plus that median. A sum is taken in 128 bits and holds any two
+//! latencies whole. A latency row whose figure takes a class's median transport prints
 //! no line where a class with a counting raw read or write has no counting raw transport of that operation: the
 //! line would stand over the classes that remain alone, so a note names each such class with both counts in
 //! its place. The bound on a latency line holds in every `characterization` run: a raw read, a raw write or a
@@ -32,17 +35,18 @@
 //!
 //! A throughput line stands on the rows its parts started. The bound on a throughput line holds by record size
 //! for each raw rate part a throughput row reads, the volume's and the wire's part at depth `concurrency`: where
-//! a class of positive weight has no row that started inside the part's span, or more than one in a thousand
-//! of the rows of one class that started inside it ended otherwise, the row prints no line and a note with
-//! the part's counts by class. A rate part's row is intended at its start, so its start is its end less its
-//! latency.
+//! a record size of positive weight has no row that started inside the part's span, or more than one in a
+//! thousand of the rows of one record size that started inside it ended otherwise, the row prints no line and
+//! a note with the part's counts by record size. A record size is a body size: the classes that hold one body
+//! size are one record size, whose rows and weights are taken together. A rate part's row is intended at its
+//! start, so its start is its end less its latency.
 //!
 //! A latency runs from a row's intended send to its end. A row whose outcome is not `ok` counts for no line, and
 //! a note counts such rows. A line has no value, and a note names the cause in its place, where a class the line
 //! counts on the volume has no counting row on the wire, where more than one in a thousand of its operations
 //! on a side ended otherwise, where the volume's counting rows of the line are too
 //! few for a value with both ranks of the interval, where a rate part at depth `concurrency` does not hold the
-//! bound by class, or where either file's part at depth `concurrency` holds no
+//! bound by record size, or where either file's part at depth `concurrency` holds no
 //! counting row that ends inside the span.
 
 use super::raw::{Part, Raw, Sample, Which, saturation_us};
@@ -84,8 +88,8 @@ pub fn latencies(part: &Part, above: bool, counts: impl Fn(&Sample) -> bool) -> 
 ///
 /// # Panics
 ///
-/// If a row holds a class at or above `classes`; a file accepted against a workload of `classes` classes holds
-/// none.
+/// If a counting row of the operation holds a class at or above `classes`; a file accepted against a workload
+/// of `classes` classes holds none.
 pub fn by_class(part: &Part, above: bool, classes: usize) -> Vec<Vec<u64>> {
     let mut sorted = vec![Vec::new(); classes];
     let counting = |sample: &&Sample| sample.ok() && sample.above() == above;
@@ -106,7 +110,7 @@ pub fn large(workload: &Workload) -> impl Fn(&Sample) -> bool + '_ {
 }
 
 /// The value of `sorted` at the nearest rank of `q`, or `None` where `sorted` is empty.
-pub fn ranked(sorted: &[u64], q: Quantile) -> Option<u64> {
+pub fn ranked<T: Copy>(sorted: &[T], q: Quantile) -> Option<T> {
     let n = u64::try_from(sorted.len()).ok().filter(|n| *n > 0)?;
     Some(sorted[q.nearest_rank(n) as usize - 1])
 }
@@ -117,7 +121,7 @@ pub fn ranked(sorted: &[u64], q: Quantile) -> Option<u64> {
 /// # Panics
 ///
 /// If `sorted` holds more values than `bounds::COUNT_MAX`, the most rows of a part of an accepted file.
-pub fn quantile(sorted: &[u64], q: Quantile) -> Option<[u64; 3]> {
+pub fn quantile<T: Copy>(sorted: &[T], q: Quantile) -> Option<[T; 3]> {
     let value = ranked(sorted, q)?;
     let ranks = bounds::ranks(sorted.len() as u64, q);
     let at = |rank: u64| sorted[rank as usize - 1];
@@ -132,8 +136,9 @@ pub fn quantile(sorted: &[u64], q: Quantile) -> Option<[u64; 3]> {
 ///
 /// # Panics
 ///
-/// If a row ends ahead of the part's begin or holds a class `bodies` has no entry for; a file accepted against
-/// the workload whose sizes `bodies` are holds neither.
+/// If a counting row that ends inside the window holds a class `bodies` has no entry for, or, where overflow
+/// checks are on, a counting row ends ahead of the part's begin; a file accepted against the workload whose
+/// sizes `bodies` are holds neither.
 pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<(u128, [u128; 3])> {
     let window = u128::from(window_us);
     let (mut tenths, mut total) = ([0u128; 10], 0u128);
@@ -168,8 +173,8 @@ pub fn slower(volume: &Part, wire: &Part, bodies: &[u64], window_us: u64) -> Opt
 }
 
 /// Whether more than one in a thousand of `read` operations `ended` otherwise than well: the bound a latency
-/// line holds the device's operations and the transport's to, and a throughput line the rows of one class of a
-/// rate part.
+/// line holds the device's operations and the transport's to, and a throughput line the rows of one record
+/// size of a rate part.
 pub fn over_bound(ended: usize, read: usize) -> bool {
     ended as u128 * 1000 > read as u128
 }
@@ -181,8 +186,9 @@ pub fn over_bound(ended: usize, read: usize) -> bool {
 ///
 /// # Panics
 ///
-/// If a row is intended ahead of the part's begin or holds a class at or above `classes`; a file accepted
-/// against a workload of `classes` classes holds neither.
+/// If a row that started inside the window holds a class at or above `classes`, or, where overflow checks are
+/// on, a row is intended ahead of the part's begin; a file accepted against a workload of `classes` classes
+/// holds neither.
 pub fn started(part: &Part, classes: usize, window_us: u64) -> Vec<[usize; 2]> {
     let mut counts = vec![[0usize; 2]; classes];
     for sample in part.samples() {
@@ -196,14 +202,50 @@ pub fn started(part: &Part, classes: usize, window_us: u64) -> Vec<[usize; 2]> {
     counts
 }
 
+/// A rate part's rows by record size, from its rows by class as [`started`] gives them: the classes that hold
+/// one body size in `bodies` are one record size. Each entry holds the body size, the two counts of its
+/// classes taken together and the sum of their weights, in the order of each size's first class.
+///
+/// # Panics
+///
+/// Unless `counts`, `weights` and `bodies` hold one entry for each class: a bound read over fewer classes than
+/// the workload holds would pass a class it never read.
+pub fn sized(
+    counts: &[[usize; 2]],
+    weights: &[u64],
+    bodies: &[u64],
+) -> Vec<(u64, [usize; 2], u64)> {
+    let classes = bodies.len();
+    assert!(
+        counts.len() == classes && weights.len() == classes,
+        "the counts and the weights hold one entry for each class"
+    );
+    let mut sizes: Vec<(u64, [usize; 2], u64)> = Vec::new();
+    for ((&[ended, started], &weight), &body) in counts.iter().zip(weights).zip(bodies) {
+        match sizes.iter_mut().find(|(size, ..)| *size == body) {
+            Some((_, [failed, rows], weights)) => {
+                *failed += ended;
+                *rows += started;
+                *weights += weight;
+            }
+            None => sizes.push((body, [ended, started], weight)),
+        }
+    }
+    sizes
+}
+
 /// Whether a throughput line stands on `counts`, a rate part's rows by class as [`started`] gives them: each
-/// class of positive weight in `weights` holds a row, and no more than one in a thousand of the rows of one
-/// class ended otherwise.
-pub fn stands(counts: &[[usize; 2]], weights: &[u64]) -> bool {
-    let held = |(&[ended, started], &weight): (&[usize; 2], &u64)| {
+/// record size of positive weight holds a row, and no more than one in a thousand of the rows of one record
+/// size ended otherwise. The classes of one body size are one record size, as [`sized`] takes them together.
+///
+/// # Panics
+///
+/// As [`sized`] states.
+pub fn stands(counts: &[[usize; 2]], weights: &[u64], bodies: &[u64]) -> bool {
+    let held = |&(_, [ended, started], weight): &(u64, [usize; 2], u64)| {
         !over_bound(ended, started) && (weight == 0 || started > 0)
     };
-    counts.iter().zip(weights).all(held)
+    sized(counts, weights, bodies).iter().all(held)
 }
 
 /// Holds the two files of a ceiling run to their places, ahead of any figure read from them.
@@ -241,23 +283,27 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
         sorted.iter().map(|sorted| ranked(sorted, P50)).collect()
     };
     let (hits, fills) = (medians(false), medians(true));
-    // Writes the lines of `rows`, which count the volume's rows that `above` and `counts` select, or one note
-    // for each where a class with such a row has no median on the wire or where more than one in a thousand
-    // of the rows the lines read on a side ended otherwise. A sum saturates at the greatest `u64`,
-    // which no two latencies below 2^63 microseconds reach.
+    // The large object's hits are one record size: each class of its body size takes one median, over the hits
+    // of all such classes.
+    let pooled = ranked(&latencies(wire.open(), false, &large), P50);
+    let pooled = |body: &u64| pooled.filter(|_| *body == workload.large_object_bytes());
+    let large_hits: Vec<Option<u64>> = bodies.iter().map(pooled).collect();
+    // Writes the lines of `rows`, which count the volume's rows that `above` and `counts` select and add the
+    // median that `medians` holds for a row's class, or one note for each where a class with such a row has no
+    // median on the wire or where more than one in a thousand of the rows the lines read on a side ended
+    // otherwise. A sum is taken in 128 bits, which hold any two latencies of 64 bits whole.
     let mut latency = |rows: &[(&'static str, Quantile)],
                        above: bool,
-                       counts: &dyn Fn(&Sample) -> bool| {
-        let medians = if above { &fills } else { &hits };
+                       counts: &dyn Fn(&Sample) -> bool,
+                       medians: &[Option<u64>]| {
         let counting = |sample: &&Sample| sample.ok() && sample.above() == above && counts(sample);
         let (mut sums, mut bare) = (Vec::new(), vec![0usize; medians.len()]);
         for sample in volume.open().samples().iter().filter(counting) {
             match medians[usize::from(sample.class())] {
-                Some(median) => sums.push(sample.latency_us().saturating_add(median)),
+                Some(median) => sums.push(u128::from(sample.latency_us()) + u128::from(median)),
                 None => bare[usize::from(sample.class())] += 1,
             }
         }
-        sums.sort_unstable();
         let (device, transport) = (Which::Volume.ops(), Which::Wire.ops());
         let (device, transport) = (device[usize::from(above)], transport[usize::from(above)]);
         let mut causes: Vec<String> = bare
@@ -288,10 +334,13 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
                  ended otherwise, more than one in a thousand on a side"
             ));
         }
+        // The sums are ranked only where the lines stand: a line that a cause withholds reads none of them.
+        if causes.is_empty() {
+            sums.sort_unstable();
+        }
         for &(name, q) in rows {
-            match quantile(&sums, q).filter(|_| causes.is_empty()) {
-                Some(sums) => {
-                    let [value, low, high] = sums.map(u128::from);
+            match causes.is_empty().then(|| quantile(&sums, q)).flatten() {
+                Some([value, low, high]) => {
                     lines.push(Line::clamped(name, Unit::MicrosAsMillis, value, low, high));
                 }
                 None if causes.is_empty() => notes.push(format!(
@@ -303,26 +352,29 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
             }
         }
     };
-    latency(&[(p50, P50), (p90, P90), (p99, P99)], false, &every);
-    latency(&[(large_p99, P99)], false, &large);
-    latency(&[(fill_p99, P99)], true, &every);
+    latency(&[(p50, P50), (p90, P90), (p99, P99)], false, &every, &hits);
+    latency(&[(large_p99, P99)], false, &large, &large_hits);
+    latency(&[(fill_p99, P99)], true, &every, &fills);
     let window_us = saturation_us(workload);
     for (name, above) in [(hit_rate, false), (fill_rate, true)] {
-        // The bound by class, of the volume's part and of the wire's: a part that does not hold it gives the
-        // row no line, whichever file's rate is the smaller.
+        // The bound by record size, of the volume's part and of the wire's: a part that does not hold it gives
+        // the row no line, whichever file's rate is the smaller.
         let broken = |raw: &Raw| {
             let part = raw.rate(above);
             let counts = started(part, bodies.len(), window_us);
-            let by_class = |[ended, started]: &[usize; 2]| format!("{ended} of {started}");
-            let by_class: Vec<String> = counts.iter().map(by_class).collect();
-            (!stands(&counts, workload.weights())).then(|| {
+            let by_size = |(body, [ended, started], _): &(u64, [usize; 2], u64)| {
+                format!("{body} bytes: {ended} of {started}")
+            };
+            let sizes = sized(&counts, workload.weights(), bodies);
+            let by_size: Vec<String> = sizes.iter().map(by_size).collect();
+            (!stands(&counts, workload.weights(), bodies)).then(|| {
                 format!(
-                    "of the rows the {}'s part {} started inside its saturation_s, {} ended otherwise, class \
-                     by class, where a class of positive weight holds no such row or more than one in a \
-                     thousand of a class's ended otherwise",
+                    "of the rows the {}'s part {} started inside its saturation_s, by record size, {} ended \
+                     otherwise, where a record size of positive weight holds no such row or more than one in \
+                     a thousand of a record size's ended otherwise",
                     raw.which().word(),
                     part.name(),
-                    by_class.join(", ")
+                    by_size.join(", ")
                 )
             })
         };

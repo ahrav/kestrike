@@ -1,12 +1,17 @@
 //! The derivation's cases on the fixture files: each of the seven lines equals the figure computed here by hand
 //! from the fixture's own layout, with `low <= value <= high`.
 
-use super::{ROWS, derive, latencies, over_bound, quantile, ranked, rate, slower, stands, started};
+use super::{
+    ROWS, derive, large, latencies, over_bound, quantile, ranked, rate, sized, slower, stands,
+    started,
+};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Verdict};
+use crate::measure::sha256;
+use crate::measure::workload::Workload;
 use crate::tools::measure_raw_pair::raw::tests::{
-    drained, part, read, read_for, sample, samples, samples_at, samples_for, taped, taped_for,
-    workload, workload_at, workload_for,
+    WORKLOAD, drained, part, plan_text, read, read_for, sample, samples, samples_at, samples_for,
+    tape_sha256, taped, taped_for, workload, workload_at, workload_for,
 };
 use crate::tools::measure_raw_pair::raw::{LOST_US, Part, Raw, Which};
 
@@ -146,16 +151,23 @@ fn first_failed(which: Which, name: &str) -> String {
     text.lines().enumerate().map(rewritten).collect()
 }
 
+/// The body sizes of the fixture workload's four classes.
+const BODIES: [u64; 4] = [8192, 15_743, 241_011, 8076];
+
 /// The words of a throughput line's note where the part `part` of the file `file` does not hold the bound by
-/// class: for each class, how many of the rows that started inside the part's span ended otherwise, and how
-/// many started there.
+/// record size: for each record size, how many of the rows that started inside the part's span ended
+/// otherwise, and how many started there. The fixture's four classes hold four body sizes, so `counts` are
+/// those of its classes.
 fn unheld(file: &str, part: &str, counts: [[usize; 2]; 4]) -> String {
-    let by_class = counts.map(|[ended, started]| format!("{ended} of {started}"));
+    let by_size = [0, 1, 2, 3].map(|class| {
+        let [ended, started] = counts[class];
+        format!("{} bytes: {ended} of {started}", BODIES[class])
+    });
     format!(
-        "of the rows the {file}'s part {part} started inside its saturation_s, {} ended otherwise, class by \
-         class, where a class of positive weight holds no such row or more than one in a thousand of a \
-         class's ended otherwise",
-        by_class.join(", ")
+        "of the rows the {file}'s part {part} started inside its saturation_s, by record size, {} ended \
+         otherwise, where a record size of positive weight holds no such row or more than one in a thousand \
+         of a record size's ended otherwise",
+        by_size.join(", ")
     )
 }
 
@@ -640,7 +652,7 @@ fn the_bound_on_a_latency_line_is_one_operation_in_a_thousand() {
 fn a_quantile_needs_both_ranks_of_its_interval_and_a_nearest_rank_one_row() {
     let three = [10u64, 20, 30];
     assert_eq!(
-        (quantile(&three, P99), quantile(&[], P50)),
+        (quantile(&three, P99), quantile::<u64>(&[], P50)),
         (None, None),
         "three rows give no upper rank"
     );
@@ -648,7 +660,7 @@ fn a_quantile_needs_both_ranks_of_its_interval_and_a_nearest_rank_one_row() {
         (ranked(&three, P50), ranked(&three, P99), ranked(&[7], P50)),
         (Some(20), Some(30), Some(7))
     );
-    assert_eq!(ranked(&[], P50), None);
+    assert_eq!(ranked::<u64>(&[], P50), None);
     let thousand: Vec<u64> = (1..=1000).collect();
     assert_eq!(quantile(&thousand, P90).map(|[value, ..]| value), Some(900));
 }
@@ -858,10 +870,10 @@ fn the_bound_on_a_throughput_line_holds_class_by_class() {
         ),
     ];
     for counts in held {
-        assert!(stands(&counts, &weights), "{counts:?}");
+        assert!(stands(&counts, &weights, &BODIES), "{counts:?}");
     }
     for (counts, what) in broken {
-        assert!(!stands(&counts, &weights), "{what}");
+        assert!(!stands(&counts, &weights, &BODIES), "{what}");
     }
 }
 
@@ -916,6 +928,12 @@ fn a_throughput_line_is_left_out_where_a_rate_part_breaks_the_bound_by_class() {
     }
     let text = in_flight(Which::Wire, "hit", 4, (999_999, "ok"));
     let verdict = derive(&workload(), &volume, &read(Which::Wire, &text).unwrap());
+    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
+    assert_eq!(
+        names,
+        [&ROWS[..5], &ROWS[6..]].concat(),
+        "no line where a record size holds no row"
+    );
     let counts = [[0, 1], [0, 1], [0, 0], [0, 2]];
     assert_eq!(
         verdict.notes(),
@@ -980,7 +998,11 @@ fn a_part_that_holds_the_bound_and_ends_no_row_inside_its_span_gives_no_line() {
     let volume = read_for(Which::Volume, &text, &workload).unwrap();
     let wire = samples_at(Which::Wire, 3, (depth, 1));
     let wire = read_for(Which::Wire, &wire, &workload).unwrap();
-    assert!(stands(&started(volume.rate(false), 4, 1_000_000), &[1; 4]));
+    assert!(stands(
+        &started(volume.rate(false), 4, 1_000_000),
+        &[1; 4],
+        &BODIES
+    ));
     let verdict = derive(&workload, &volume, &wire);
     let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
     assert_eq!(names, [&ROWS[..5], &ROWS[6..]].concat());
@@ -1004,4 +1026,172 @@ fn the_derivation_ends_where_the_files_stand_out_of_their_places() {
     assert!(ends(&volume, &volume), "the volume's file twice");
     assert!(ends(&wire, &wire), "the wire's file twice");
     assert!(!ends(&volume, &wire), "the pair in its places");
+}
+
+/// The fixture file of `which` and seed 3 with every open row started `wait_us` later than the fixture's and
+/// lasting as long from its start, and with the open part's close and every part behind it that much later.
+/// Each open row keeps its intended send, so each latency of the open part is `wait_us` longer.
+fn held_back(which: Which, wait_us: u64) -> String {
+    let rewritten = |(at, line): (usize, &str)| match at {
+        row if OPEN_ROWS.contains(&row) => {
+            let fields: Vec<&str> = line.trim_start_matches('[').splitn(4, ',').collect();
+            let [start, end] = [1, 2].map(|at| wait_us + fields[at].parse::<u64>().unwrap());
+            format!("[{},{start},{end},{}\n", fields[0], fields[3])
+        }
+        behind if behind >= OPEN_ROWS.end => later(line, wait_us) + "\n",
+        _ => format!("{line}\n"),
+    };
+    let text = samples(which, 3);
+    text.lines().enumerate().map(rewritten).collect()
+}
+
+/// A sum of two latencies is taken whole. With every open row of both files started 2^62 microseconds behind
+/// the fixture's start, each latency is 2^62 longer and each sum of a latency line 2^63, inside 64 bits; with
+/// 2^63 on both files each sum stands 2^64 above the fixture's, past the greatest `u64`. Each latency line
+/// holds the exact sum at its rank, with the two sums of its interval apart from it, and prints it; the
+/// throughput lines stand as the fixture's.
+#[test]
+fn a_sum_of_two_latencies_that_passes_64_bits_is_taken_whole() {
+    let (volume, wire) = fixture();
+    let whole = figures(&derive(&workload(), &volume, &wire));
+    for wait in [1u64 << 62, 1 << 63] {
+        let held = |which| read(which, &held_back(which, wait)).expect("the long waits are read");
+        let verdict = derive(&workload(), &held(Which::Volume), &held(Which::Wire));
+        let longer = 2 * u128::from(wait);
+        let moved = |(at, (name, sums)): (usize, &(&'static str, [u128; 3]))| match at < 5 {
+            true => (*name, sums.map(|sum| sum + longer)),
+            false => (*name, *sums),
+        };
+        let expected: Vec<_> = whole.iter().enumerate().map(moved).collect();
+        assert_eq!(
+            figures(&verdict),
+            expected,
+            "a wait of {wait} on both files"
+        );
+        let past =
+            |(_, sums): &(&str, [u128; 3])| sums.iter().all(|sum| *sum > u128::from(u64::MAX));
+        assert_eq!(expected[..5].iter().all(past), wait == 1 << 63);
+        if wait == 1 << 63 {
+            assert_eq!(
+                verdict.text().lines().nth(1),
+                Some(
+                    "MEASURE {\"target\": \"io2.hit-latency-p90\", \"value\": 18446744073709562.436, \"low\": \
+                     18446744073709562.408, \"high\": 18446744073709562.464}"
+                ),
+                "10,820, 10,792 and 10,848 microseconds above 2^64"
+            );
+        }
+    }
+}
+
+/// The fixture workload with the body of its second class set to the large object's: two classes of one
+/// record size.
+pub(crate) fn doubled() -> Workload {
+    let text = WORKLOAD.replace("[8192,15743,241011,8076]", "[8192,241011,241011,8076]");
+    Workload::read(text.as_bytes()).expect("the workload of two large classes reads")
+}
+
+/// `text`, a file of the fixture workload and seed 3, as a raw case writes it for [`doubled`]: the rows stand,
+/// since a tape row's class follows the weights and no size, and the header names that workload's digest, its
+/// plan's and its tape's, with the second class's 30 DATA datagrams on the wire.
+pub(crate) fn doubled_of(text: &str) -> String {
+    let (plain, doubled) = (workload(), doubled());
+    let digest = |text: String| sha256::hex(text.as_bytes());
+    let plans = [plan_text(4, 1), plan_text(4, 1).replace("15743", "241011")].map(digest);
+    let text = text
+        .replacen(plain.sha256(), doubled.sha256(), 1)
+        .replacen(&plans[0], &plans[1], 1)
+        .replacen(&tape_sha256(&plain, 3), &tape_sha256(&doubled, 3), 1);
+    text.replacen(
+        "\"data_datagrams\":[2,2,30,1]",
+        "\"data_datagrams\":[2,30,30,1]",
+        1,
+    )
+}
+
+/// A record size is a body size, and the classes of one body size are one record size. In the workload whose
+/// second class holds the large object's body, the large object's line counts the 577 and the 690 reads of the
+/// two classes and adds one median, over their 1,267 hits: the read at the rank 1,255, of 3,677 microseconds,
+/// plus the hit at the rank 634, of 4,212, where a median for each class would add the third class's 4,788.
+/// The three hit quantiles and the fill line take each class's median and stand as the fixture's. The bound on
+/// a throughput line takes the rows and the weights of the two classes together: a class with no row whose
+/// record size holds rows stands, one failed row of a record size's 1,200 stands where it is one of its
+/// class's 600, and one of 800 does not. The note of a part that breaks the bound holds the counts of the
+/// three record sizes. Counts for other classes than the workload's end the call.
+#[test]
+fn the_classes_of_one_body_size_are_one_record_size() {
+    let doubled = doubled();
+    let taken = |text: &str, which| read_for(which, &doubled_of(text), &doubled).expect("reads");
+    let volume = taken(&samples(Which::Volume, 3), Which::Volume);
+    let wire = taken(&samples(Which::Wire, 3), Which::Wire);
+    let verdict = derive(&doubled, &volume, &wire);
+    let reads = latencies(volume.open(), false, large(&doubled));
+    let hits = latencies(wire.open(), false, large(&doubled));
+    assert_eq!((reads.len(), hits.len()), (1267, 1267));
+    let median = ranked(&hits, P50).expect("the hits of the large object");
+    let ranks = ranks_of(1267, P99);
+    assert_eq!((ranks[0], reads[1254], median), (1255, 3677, 4212));
+    let sums = ranks.map(|rank| u128::from(reads[rank as usize - 1] + median));
+    assert_eq!(figures(&verdict)[3], (ROWS[3], sums));
+    assert_eq!(
+        sums[0], 7889,
+        "a median for each class would give 3,677 + 4,788"
+    );
+    let whole = fixture();
+    let whole = figures(&derive(&workload(), &whole.0, &whole.1));
+    assert_eq!(figures(&verdict)[..3], whole[..3]);
+    assert_eq!(figures(&verdict)[4], whole[4]);
+    let (sizes, weights) = ([8192, 241_011, 241_011, 8076], [1; 4]);
+    for (counts, held, what) in [
+        (
+            [[0, 5], [0, 0], [0, 7], [0, 9]],
+            true,
+            "a class with no row",
+        ),
+        (
+            [[0, 5], [1, 600], [0, 600], [0, 9]],
+            true,
+            "one of a record size's 1,200 rows",
+        ),
+        (
+            [[0, 5], [1, 400], [0, 400], [0, 9]],
+            false,
+            "one of a record size's 800 rows",
+        ),
+        (
+            [[0, 5], [0, 0], [0, 0], [0, 9]],
+            false,
+            "no row of a record size of weight",
+        ),
+    ] {
+        assert_eq!(stands(&counts, &weights, &sizes), held, "{what}");
+    }
+    assert_eq!(
+        sized(&[[0, 5], [1, 600], [2, 600], [0, 9]], &[1, 2, 3, 0], &sizes),
+        [
+            (8192, [0, 5], 1),
+            (241_011, [3, 1200], 5),
+            (8076, [0, 9], 0)
+        ]
+    );
+    let failed = taken(&first_failed(Which::Volume, "read"), Which::Volume);
+    let saturation = taped(3).saturation;
+    let mut counts = by_class(&saturation, 1000);
+    counts[saturation[0]][0] = 1;
+    assert_eq!(started(failed.rate(false), 4, 1_000_000), counts);
+    let together = [0, 1].map(|at| counts[1][at] + counts[2][at]);
+    let by_size = [(8192, counts[0]), (241_011, together), (8076, counts[3])]
+        .map(|(body, [ended, started])| format!("{body} bytes: {ended} of {started}"));
+    assert_eq!(
+        derive(&doubled, &failed, &wire).notes()[0],
+        format!(
+            "hit-throughput: no line: of the rows the volume's part read started inside its saturation_s, by \
+             record size, {} ended otherwise, where a record size of positive weight holds no such row or \
+             more than one in a thousand of a record size's ended otherwise",
+            by_size.join(", ")
+        )
+    );
+    let short = std::panic::catch_unwind(|| stands(&[[0, 1]], &[1, 1], &[8192, 8076]));
+    let long = std::panic::catch_unwind(|| stands(&[[0, 1], [1, 1]], &[1], &[8192]));
+    assert!(short.is_err() && long.is_err(), "counts of other classes");
 }

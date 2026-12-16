@@ -1144,7 +1144,8 @@ fn a_row_s_latency_holds_its_wait_ahead_of_a_late_start() {
 /// A part keeps the largest start of a row behind its intended send, over its rows of either outcome. The
 /// fixture's open rows start two microseconds behind their intended sends and its rate rows at them, so the
 /// open part keeps 2 and each rate part 0. An open row ahead of the last that starts nine microseconds behind
-/// its intended send gives 9 with every row behind it at 2, so the figure is the largest and not the last row's;
+/// its intended send gives 9 with every row behind it at 2, so the figure is the largest and not the last row's,
+/// for a read or a hit and for a write or a fill alike;
 /// the last open row gives its own wait where that is longer, one of more than an hour among them, also where
 /// the row failed.
 #[test]
@@ -1154,20 +1155,26 @@ fn a_part_keeps_the_longest_wait_of_a_row_for_its_start() {
         raw.parts().each_ref().map(Part::start_lag_us)
     };
     let open = taped(3).open;
-    // The first open row that the next follows seven microseconds or more behind: it can start nine behind its
-    // intended send and still at or ahead of the next row's start.
-    let gapped = (0..open.len() - 1).find(|&at| open[at + 1].0 - open[at].0 >= 7);
-    let early = gapped.expect("an open row with seven microseconds to the next");
+    // The first open row of each operation that the next follows seven microseconds or more behind: it can
+    // start nine behind its intended send and still at or ahead of the next row's start.
+    let gapped = |above: bool| {
+        let roomy = |at: &usize| open[*at].1 == above && open[at + 1].0 - open[*at].0 >= 7;
+        let found = (0..open.len() - 1).find(roomy);
+        found.expect("an open row of the operation with seven microseconds to the next")
+    };
+    let early = [gapped(false), gapped(true)];
     for (which, failed, span) in [
         (Which::Volume, "error", 100),
         (Which::Wire, "lost", 1_000_000),
     ] {
         assert_eq!(waits(&samples(which, 3), which), [2, 0, 0, 0, 0]);
-        let text = changed(&samples(which, 3), early + 3, |line| {
-            let [intended, _, end] = stamps(line);
-            with_stamps(line, [intended, intended + 9, end])
-        });
-        assert_eq!(waits(&text, which), [9, 0, 0, 0, 0]);
+        for at in early {
+            let text = changed(&samples(which, 3), at + 3, |line| {
+                let [intended, _, end] = stamps(line);
+                with_stamps(line, [intended, intended + 9, end])
+            });
+            assert_eq!(waits(&text, which), [9, 0, 0, 0, 0]);
+        }
         for wait in [3, 1 << 32] {
             assert_eq!(waits(&delayed(which, wait, 100), which), [wait, 0, 0, 0, 0]);
             let text = changed(&delayed(which, wait, span), 3002, |line| {
