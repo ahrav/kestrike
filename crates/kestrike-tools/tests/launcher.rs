@@ -3341,6 +3341,22 @@ fn a_build_s_shell_that_cannot_start_or_prove_its_start_builds_nothing() {
 
 #[test]
 fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
+    let traced = |tree: &Tree| {
+        fs::write(tree.at("startup.sh"), tracing(tree)).expect("the startup file is written");
+        let file = tree.at("startup.sh").display().to_string();
+        tree.start(
+            &tree.launcher(),
+            &tree.at("caller"),
+            &tree.default_path(),
+            &[("BASH_ENV", file.as_str())],
+            &["scan-weakened-tests"],
+        )
+    };
+    let handed_off = |tree: &Tree, row: &str| {
+        records(tree, row, "commands")
+            .iter()
+            .any(|command| command.starts_with("\\exec -c "))
+    };
     let releases = [
         ("3", "9", false),
         ("4", "3", false),
@@ -3356,7 +3372,7 @@ fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
             .replace("BASH_VERSINFO[0]", major)
             .replace("BASH_VERSINFO[1]", minor);
         fs::write(tree.launcher(), changed).expect("the row's launcher is written");
-        let output = tree.call(&["scan-weakened-tests"]);
+        let output = traced(&tree);
         if builds {
             ran(&row, &output, 2);
             assert_eq!(
@@ -3368,6 +3384,19 @@ fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
             let line = "tool.sh: no build outside a clean shell: bash is older than bash 4.4\n";
             refused_unbuilt(&tree, &row, &output, line, "");
         }
+        assert_eq!(
+            handed_off(&tree, &row),
+            builds,
+            "{row}: the caller's shell starts the build's shell where it builds, and refuses ahead of that start"
+        );
+        assert_eq!(
+            (
+                launcher.matches("BASH_VERSINFO[0]").count(),
+                launcher.matches("BASH_VERSINFO[1]").count()
+            ),
+            (2, 1),
+            "{row}: the release test names the major number twice and the minor number once"
+        );
     }
 
     type Make = fn(&Path, &str);
@@ -3407,7 +3436,7 @@ fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
             let launcher = fs::read_to_string(tree.launcher()).expect("the launcher's copy reads");
             fs::write(tree.launcher(), launcher.replace(program, name))
                 .expect("the row's launcher is written");
-            let output = tree.call(&["scan-weakened-tests"]);
+            let output = traced(&tree);
             if builds {
                 ran(&row, &output, 2);
                 assert_eq!(
@@ -3421,6 +3450,11 @@ fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
                 );
                 refused_unbuilt(&tree, &row, &output, &line, "");
             }
+            assert_eq!(
+                handed_off(&tree, &row),
+                builds,
+                "{row}: the caller's shell starts the build's shell where it builds, and refuses ahead of that start"
+            );
         }
     }
 
@@ -3454,9 +3488,13 @@ fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
     for (test, changed, reason) in rows {
         let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
         patch(&tree, reason, test, changed, 1);
-        let output = tree.call(&["scan-weakened-tests"]);
+        let output = traced(&tree);
         let line = format!("tool.sh: no build outside a clean shell: {reason}\n");
         refused_unbuilt(&tree, reason, &output, &line, "");
+        assert!(
+            !handed_off(&tree, reason),
+            "{reason}: the caller's shell refuses ahead of the start of the build's shell"
+        );
     }
 }
 
