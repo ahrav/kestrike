@@ -1,5 +1,7 @@
 //! The same-schedule property for the hit gate's form: each point the workload file and the
-//! header's seed fix, changed alone in the fixture, refuses the file.
+//! header's seed fix, changed alone in the fixture, refuses the file. And the stamps of a file
+//! the cell's loop does not write refuse it: a first attempt behind a pass at which its GET
+//! was due.
 
 use std::fs;
 
@@ -291,6 +293,88 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         (
             gate_of(&workload(), 2),
             "a file drawn under the second seed",
+        ),
+    ] {
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!(ended.code, 0, "{what} is taken: {:?}", ended.err);
+    }
+}
+
+/// The cell first tries a GET at the first pass of its loop at or behind the GET's intended
+/// send, and each first attempt and each admission of its file is the time of a pass. So a
+/// line first tried behind an earlier line's first attempt or admission that stands at or
+/// behind its own intended send is refused at its index, with no line; with `--record` the
+/// ending is the same and no entry stands at the record's path.
+///
+/// The fixture holds a GET first tried 2 microseconds behind its intended send while the GET
+/// before it waits for its slot, admitted behind that first attempt, which the reader takes.
+/// Three files that differ from the fixture in one first attempt are refused at that GET:
+/// the GET before it first tried at its intended send, and a microsecond ahead of its first
+/// attempt, the two ends of the instants at which it was due and not tried; and the GET
+/// itself first tried a microsecond behind the admission of the GET before it, where that
+/// admission alone is the pass that came. The controls are taken: the GET before it first
+/// tried at its own first attempt, two GETs of one pass; that GET first tried a microsecond
+/// ahead of its intended send, a pass at which it was not due; and the GET itself first tried
+/// at the admission of the GET before it, one pass that admits the one and first tries the
+/// other.
+#[test]
+fn a_first_attempt_behind_a_pass_at_which_its_get_was_due_refuses_the_file() {
+    let base = gate();
+    let number = |at: usize, place: usize| fixtures::number(&base[at], place);
+    let lined = |at: usize, place: usize, value: u64| {
+        let mut lines = base.clone();
+        lines[at] = with(&lines[at], place, value);
+        lines
+    };
+    // A GET tried late whose GET before it waits past its first attempt and is admitted ahead
+    // of its own admission and of the first attempt of the GET behind it, while the GET two
+    // lines ahead was admitted ahead of the waiting GET's intended send: each file below
+    // then parts from the fixture in the one point it names.
+    let waited = |at: &usize| {
+        let (intended, tried, admitted) = (number(*at, 0), number(*at, 1), number(*at, 2));
+        let before = number(at - 1, 2);
+        tried == intended + 2
+            && (tried + 1..admitted).contains(&before)
+            && before < number(at + 1, 1)
+            && number(at - 2, 2) < number(at - 1, 0)
+    };
+    let at = (3..base.len() - 1).find(waited);
+    let at = at.expect("a GET tried late behind a GET that waits for its slot");
+    let (intended, tried, before) = (number(at, 0), number(at, 1), number(at - 1, 2));
+    let skipped = format!(
+        "sample {}: is first tried behind an earlier sample's first attempt or admission at \
+         which it was due",
+        at - 1
+    );
+    let desk = Desk::new();
+    for (lines, what) in [
+        (
+            lined(at - 1, 1, intended),
+            "the GET before it first tried at its intended send",
+        ),
+        (
+            lined(at - 1, 1, tried - 1),
+            "the GET before it first tried a microsecond ahead of its first attempt",
+        ),
+        (
+            lined(at, 1, before + 1),
+            "the GET first tried behind the admission of the GET before it",
+        ),
+    ] {
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{what}");
+        assert!(ended.err[0].ends_with(&skipped), "{what}: {:?}", ended.err);
+        desk.unrecorded(&text(&lines), &ended);
+    }
+    for (lines, what) in [
+        (lined(at - 1, 1, tried), "two GETs first tried at one pass"),
+        (
+            lined(at - 1, 1, intended - 1),
+            "the GET before it first tried ahead of its intended send",
+        ),
+        (
+            lined(at, 1, before),
+            "the GET first tried at the admission of the GET before it",
         ),
     ] {
         let ended = desk.lines(&lines, &[]);

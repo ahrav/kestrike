@@ -17,7 +17,12 @@
 //! header's, the label of the run's one routed owner, which the cell writes on every line,
 //! where the judge takes a line of another source and pools the header's alone; line `i` is
 //! first tried and admitted at or behind line `i - 1`, since the cell tries its requests and
-//! admits them in request order; and
+//! admits them in request order; no earlier line is first tried or admitted at or behind line
+//! `i`'s intended send and ahead of its first attempt, since the cell reads its clock once a
+//! pass, gives that reading as the first attempt to every GET whose intended send has come
+//! and as the admission to every GET the pass admits, so each `attempted_us` and each
+//! `admitted_us` is the time of a pass, a GET is first tried at the first pass at or behind
+//! its intended send, and an `end_us`, the end of a turn, is the time of none; and
 //! no more GETs stand between `admitted_us` and `end_us` at one instant than the header's
 //! `slots`, the request slots of the cell's client, which admits a GET only into a free slot
 //! and frees the slot behind the GET's end.
@@ -207,7 +212,10 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
         requests,
     };
     let mut first = None;
-    let mut before = (0, 0);
+    // The first attempt and the admission of the line before, and the row of the first
+    // admission at or behind the line's intended send: the rows' admissions stand in order, as
+    // the intended sends do, so that place only moves forward.
+    let (mut before, mut passed) = (None::<(u64, u64)>, 0);
     for (i, line) in lines.enumerate() {
         let refuse = |what: &str| format!("sample {i}: {what}");
         let line = line.strip_suffix(b"\n");
@@ -235,12 +243,28 @@ pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
             return Err(refuse("names another source than the header's"));
         }
         let order = (sample.attempted(), sample.admitted());
-        if order.0 < before.0 || order.1 < before.1 {
+        if before.is_some_and(|before| order.0 < before.0 || order.1 < before.1) {
             return Err(refuse(
                 "is first tried or admitted ahead of the sample before it",
             ));
         }
-        before = order;
+        // The instants at which the GET was due and not yet tried. The earlier first attempts
+        // stand in order, so the line before's is the last of them, and where another lies
+        // among these instants and that one does not, a line between the two was refused.
+        let due = sample.intended()..sample.attempted();
+        let rows = &run.requests;
+        while rows.get(passed).is_some_and(|row| row.start_us < due.start) {
+            passed += 1;
+        }
+        let tried = before.map(|(tried, _)| tried);
+        let passes = [tried, rows.get(passed).map(|row| row.start_us)];
+        if passes.into_iter().flatten().any(|pass| due.contains(&pass)) {
+            return Err(refuse(
+                "is first tried behind an earlier sample's first attempt or admission at which \
+                 it was due",
+            ));
+        }
+        before = Some(order);
         run.requests.push(Request {
             stage: Stage::Steady,
             fill: false,
