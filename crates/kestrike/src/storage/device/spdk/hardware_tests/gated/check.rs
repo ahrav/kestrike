@@ -5,57 +5,46 @@
 //!
 //! - ONE-RESULT: The case prints at most one `RESULT` line, the cell's object with its six members. A status
 //!   other than 0 of the cell's check passes through with no line. Under an instant, `ok` is true only where
-//!   the cell's `ok` is true and [`reading::fact`] passes the reading of the start the cell judged.
+//!   the cell's `ok` is true and [`reading::Report::fact`] passes the reading of the start the cell judged.
 
 use std::io::Write;
-use std::path::Path;
 
 use serde_json::{Value, json};
 
 use super::super::cell::binding::Host;
-use super::super::cell::channel::Call;
 use super::super::cell::commands::{self, Var, answering, own_euid, remote, told};
-use super::super::cell::exercise::{Exercise, last_start};
+use super::super::cell::exercise::last_start;
 use super::super::cell::inputs::Reader;
 use super::super::cell::measure::{clock_us, tagged};
-use super::super::cell::pattern::Pattern;
-use super::super::cell::rules::Opening;
 use super::super::cell::tools::Printed;
 use super::commands::{named, usage};
 use super::instant::Instant;
 use super::reading::{self, Start, UNREAD};
 
+/// The gated check's command: [`check_by`] over the cell's own check with its own seams.
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
-    let caller = (own_euid(), &Host::system());
-    check_under(
-        var,
-        (0, caller),
-        (answering, remote),
-        &mut clock_us,
-        &mut Printed,
-    )
+    let caller = (0, (own_euid(), &Host::system()));
+    let cell = |printed: &mut Vec<u8>| {
+        commands::check_as(var, caller, (answering, remote), &mut clock_us, printed)
+    };
+    check_by(var, cell, &mut Printed)
 }
 
-/// `check_under` runs the cell's check over its own seams with a buffer as its writer and prints the gated
-/// result to `out`. It returns 2 for words the gated start refuses, the cell's status where that is not 0,
-/// with nothing printed, and 1 where the cell's output or `out` fails; else 0, whatever the result's `ok`.
-pub(crate) fn check_under<C: Call>(
+/// `check_by` runs the cell's check `cell` with a buffer as its writer and prints the gated result to `out`.
+/// It returns 2, with `cell` not run, for an arm's or an instant's word the gated start refuses; the status of
+/// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`gated`] returns.
+pub(crate) fn check_by(
     var: Var<'_>,
-    caller: (u32, (u32, &Host)),
-    seams: (
-        impl FnOnce(&Path) -> Result<bool, String>,
-        impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    ),
-    clock: &mut dyn FnMut() -> Option<u64>,
+    cell: impl FnOnce(&mut Vec<u8>) -> i32,
     out: &mut impl Write,
 ) -> i32 {
     let instant = match named(var) {
         Ok(instant) => instant,
         Err(why) => return usage(&why),
     };
-    let mut cell = Vec::new();
-    match commands::check_as(var, caller, seams, clock, &mut cell) {
-        0 => gated(var, instant, &cell, out),
+    let mut printed = Vec::new();
+    match cell(&mut printed) {
+        0 => gated(var, instant, &printed, out),
         exit => exit,
     }
 }
@@ -79,15 +68,30 @@ pub(crate) fn gated(
     }
 }
 
-/// What a check under an instant reads of the cycle's reading: the first failing fact, or none, and the
-/// report's line where a report stands.
-pub(crate) struct Read {
-    pub(crate) fact: Option<&'static str>,
-    pub(crate) line: Option<String>,
+/// What a check under an instant reads of the cycle's reading.
+pub(crate) enum Read {
+    /// No report of a reading stands, or the words that name the state directory, the run and the cycle do
+    /// not read.
+    Missing,
+    /// The report that stands: its line, and the first fact of it that fails, or none.
+    Stands {
+        line: String,
+        fact: Option<&'static str>,
+    },
+}
+
+impl Read {
+    fn fact(&self) -> Option<&'static str> {
+        match self {
+            Self::Missing => Some(UNREAD),
+            Self::Stands { fact, .. } => *fact,
+        }
+    }
 }
 
 /// `read` reads the reading for the start the cell's check judged: the last start of the state directory the
-/// words of `var` name, of their run and cycle. Words or a directory that do not read give [`UNREAD`].
+/// words of `var` name, of their run and cycle. It replays the writes record beside the report, so the report
+/// is held to the start and the count of settled pieces the record states.
 fn read(var: Var<'_>) -> Read {
     let reader = Reader(var);
     let checked = reader.path("STATE").ok().and_then(|dir| {
@@ -99,19 +103,17 @@ fn read(var: Var<'_>) -> Read {
         Some((dir, by))
     });
     let Some((dir, by)) = checked else {
-        return Read {
-            fact: Some(UNREAD),
-            line: None,
-        };
+        return Read::Missing;
     };
-    let standing = reading::standing(&dir);
-    let fact = match &standing {
-        Ok(Some(report)) => report.fact(&by),
-        Ok(None) | Err(_) => Some(UNREAD),
+    let Ok(Some(report)) = reading::standing(&dir) else {
+        return Read::Missing;
     };
-    Read {
-        fact,
-        line: standing.ok().flatten().map(|report| report.line()),
+    let declared = reading::record(&dir, &by)
+        .ok()
+        .map(|(header, settled)| (header.ordinal, settled.len() as u64));
+    Read::Stands {
+        line: report.line(),
+        fact: report.fact(&by, declared),
     }
 }
 
@@ -128,6 +130,9 @@ pub(crate) fn resulted(cell: &Value, fact: Option<&str>) -> Option<Value> {
     }
     Some(result)
 }
+
+/// The tag of the line that states the report of the reading, `cell-reading`, behind a check's `CLOCK` line.
+pub(crate) const READING_TAG: &str = "READING";
 
 /// `printed` reads the `RESULT` and `CLOCK` lines of the cell's check from `cell` and writes the gated ones to
 /// `out`: the `RESULT` line of [`resulted`], the cell's `CLOCK` line as it stands and, where a check under an
@@ -150,17 +155,13 @@ pub(crate) fn printed(
     };
     let (result, clock) = (lined("RESULT")?, lined("CLOCK")?);
     let result = (serde_json::from_str::<Value>(result).ok())
-        .and_then(|cell| resulted(&cell, read.and_then(|read| read.fact)))
+        .and_then(|cell| resulted(&cell, read.and_then(Read::fact)))
         .ok_or("the cell's result states no format version and verdict")?;
-    let report = read.and_then(|read| read.line.as_deref());
     let written = tagged(out, "RESULT", &result.to_string())
         .and_then(|()| tagged(out, "CLOCK", clock))
-        .and_then(|()| match report {
-            Some(report) => tagged(out, READING_TAG, report.trim_end()),
-            None => Ok(()),
+        .and_then(|()| match read {
+            Some(Read::Stands { line, .. }) => tagged(out, READING_TAG, line.trim_end()),
+            Some(Read::Missing) | None => Ok(()),
         });
     written.map_err(|error| format!("standard output: {:?}", error.kind()))
 }
-
-/// The tag of the line that states the report of the reading, `cell-reading`, behind a check's `CLOCK` line.
-pub(crate) const READING_TAG: &str = "READING";

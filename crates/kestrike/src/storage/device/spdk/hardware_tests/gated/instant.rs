@@ -26,10 +26,11 @@ line ahead of each read of the cache's that starts in the root area and a line b
 refused. The read of the first unit that each attach of the driver makes ahead of the cache has no line. A
 cell-writes of another run, cycle or instant, one that opens with no header and one that states a start whose
 start record or tenure record does not stand exit 2; so does, at the owner, one that states the owner's own
-start or a later one. A start that finds its cycle's cell-writes reads each piece a completed write left on the
-device, ahead of its bind or, where the kernel's node gives no read, through its owner's driver ahead of the
-cache, and writes cell-reading. The gated check then prints the cell's result with check:reading where that
-reading does not stand whole, and with check:completed-write where a piece read short or with other bytes.";
+start or a later one. A start that finds its cycle's cell-writes and runs its bind step reads each piece a
+completed write left on the device, ahead of its bind or, where the kernel's node gives no read, through its
+owner's driver ahead of the cache, and writes cell-reading. The gated check then prints a passing result of the
+cell's check with ok false and check:reading where that reading does not stand whole, and with
+check:completed-write where a piece read short or with other bytes.";
 
 /// One named state of the write path. [`Instant::ALL`] and [`WORDS`] list the nine in one order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

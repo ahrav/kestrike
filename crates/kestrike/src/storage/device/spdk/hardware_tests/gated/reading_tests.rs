@@ -7,14 +7,16 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::super::cell::binding::{Binder, Host, Manifest, RecordStep, SCRIPT, Script, Scripted};
+use super::super::cell::binding::{
+    Binder, Host, Manifest, RecordStep, SCRIPT, Script, Scripted, Unbound,
+};
 use super::super::cell::commands::taken as custody_taken;
-use super::super::cell::exercise::{record_name, start_record};
+use super::super::cell::exercise::{record_name, start_record, tenure_record};
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{Steps, Stopped, marked, tagged};
 use super::super::cell::owner::Opened;
@@ -23,20 +25,24 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::check::{READING_TAG, gated};
-use super::commands::{Cased, recorded};
+use super::commands::{Cased, recorded, worded};
+use super::commands_tests::custody::Cycle;
 use super::commands_tests::{SECOND_BOOT, acts, judge, killed, rebooted, served};
-use super::hold::{self, Armed, Header, PIECE, Recording, Tenure, WRITES, Writes};
+use super::hold::{self, Armed, Arming, Header, PIECE, Recording, Tenure, WRITES, Writes};
 use super::instant::Instant;
 use super::owner::{Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use super::reading::{
-    Failed, Medium, Observed, Opened as Node, Opener, Prebind, READING, Report, Road, Settled,
-    Start, UNREAD, UNSTORED, observed, replayed, standing, taken,
+    Driven, Failed, Found, Medium, Observed, Open, Prebind, READING, Report, Road, Settled, Start,
+    UNREAD, UNSTORED, observed, replayed, standing, taken,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
-use crate::storage::Operation;
-use crate::storage::device::sim::SimControl;
+use crate::storage::device::sim::{Fault as DeviceFault, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::volume_fixture::{arena_with, attached, config_for};
+use crate::storage::{
+    CommandToken, DeviceStatus, Operation, PoolKind, RefusalReason, SubmitRefusal,
+};
 
 const UNIT: u64 = PIECE as u64;
 const HELD: Instant = Instant::SegmentWrite;
@@ -87,10 +93,11 @@ fn settled_as(write: u64, start: u64, bytes: &[u8]) -> Settled {
     }
 }
 
-/// The replay settles a piece by the last write over it whose completion states a whole transfer. A write the
-/// device refused changes no piece. A piece is open, and left out, where the last write over it was in flight
-/// or completed short or failed. A write's last shorter piece has its own digest. A torn last line reads as
-/// absent, at every cut inside it.
+/// The replay lets the last write over a piece that the device took decide it. The piece is settled, with that
+/// write's digest, where the write's completion states a whole transfer, also over a piece an earlier write
+/// left open. It is open, and left out, where that write was in flight or its completion's `ok` is false,
+/// also over a piece an earlier write settled. A write the device refused changes no piece. A write's last
+/// shorter piece has its own digest. A torn last line reads as absent, at every cut inside it.
 #[test]
 fn the_replay_settles_a_piece_by_the_last_write_that_completed_whole_over_it() {
     let tail = vec![9; PIECE + 512];
@@ -107,19 +114,22 @@ fn the_replay_settles_a_piece_by_the_last_write_that_completed_whole_over_it() {
         write(4, 3 * UNIT, &piece(6)),
         completed(4, true),
         write(5, 3 * UNIT, &piece(7)),
-        write(6, 4 * UNIT, &piece(8)),
-        completed(6, false),
-        write(7, 5 * UNIT, &tail),
-        completed(7, true),
+        write(6, 0, &piece(8)),
+        json!({ "completed": 6, "status": { "kernel": 0 }, "ok": false }),
+        write(7, 4 * UNIT, &piece(10)),
+        write(8, 4 * UNIT, &piece(11)),
+        completed(8, true),
+        write(9, 5 * UNIT, &tail),
+        completed(9, true),
     ];
     let (stated, settled) = replayed(&record(&lines)).unwrap();
     assert_eq!(stated, header(1));
     let held = [
-        settled_as(0, 0, &piece(1)),
         settled_as(1, UNIT, &piece(3)),
         settled_as(2, 2 * UNIT, &piece(4)),
-        settled_as(7, 5 * UNIT, &tail[..PIECE]),
-        settled_as(7, 6 * UNIT, &tail[PIECE..]),
+        settled_as(8, 4 * UNIT, &piece(11)),
+        settled_as(9, 5 * UNIT, &tail[..PIECE]),
+        settled_as(9, 6 * UNIT, &tail[PIECE..]),
     ];
     assert_eq!(settled, held);
     let (whole, ahead) = (record(&lines), record(&lines[..lines.len() - 1]));
@@ -191,6 +201,19 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
     let mut unparsed = record(&whole);
     unparsed.extend_from_slice(b"no line\n");
     assert!(replayed(&unparsed).unwrap_err().contains("line 4"));
+    let shorter = [&whole[..], &[write(1, 0, &[1; 512]), completed(1, true)]].concat();
+    let refused = replayed(&record(&shorter)).unwrap_err();
+    assert!(
+        refused.contains("a shorter piece over a settled one"),
+        "{refused}"
+    );
+    let longer = [
+        write(0, 0, &[1; 512]),
+        completed(0, true),
+        write(1, 0, &piece(7)),
+    ];
+    let open = replayed(&record(&longer)).unwrap().1;
+    assert_eq!(open, Vec::new(), "an open whole piece");
     let line = header(1).line();
     for headless in ["", "{}\n", line.trim_end()] {
         let refused = replayed(headless.as_bytes()).unwrap_err();
@@ -207,9 +230,12 @@ struct Stored {
 }
 
 impl Stored {
+    /// A medium that holds `bytes` and, past them, bytes of another content up to a whole unit.
     fn of(bytes: &[u8]) -> Self {
+        let mut bytes = bytes.to_vec();
+        bytes.resize(bytes.len().next_multiple_of(PIECE), 0xee);
         Self {
-            bytes: bytes.to_vec(),
+            bytes,
             short: None,
             refused: None,
         }
@@ -217,16 +243,15 @@ impl Stored {
 }
 
 impl Medium for Stored {
-    fn read(&mut self, start: u64, into: &mut [u8]) -> Result<usize, String> {
+    fn read(&mut self, start: u64, into: &mut [u8; PIECE]) -> Result<usize, String> {
         if self.refused == Some(start) {
             return Err("Other errno 52".to_owned());
         }
         let from = start as usize;
-        let held = &self.bytes[from..self.bytes.len().min(from + into.len())];
-        into[..held.len()].copy_from_slice(held);
+        into.copy_from_slice(&self.bytes[from..from + PIECE]);
         Ok(match self.short {
             Some((at, count)) if at == start => count,
-            _ => held.len(),
+            _ => PIECE,
         })
     }
 }
@@ -248,13 +273,13 @@ fn the_read_function_holds_each_settled_piece_to_its_digest_and_a_short_read_as_
         unread: None,
     };
     assert_eq!(observed(&mut Stored::of(&bytes), &settled), whole);
-    let failed = |start: u64, len: u32, read: u32| {
+    let failed = |start: u64, len: u32, given: u32| {
         let write = 0;
         Some(Failed {
             write,
             start,
             len,
-            read,
+            given,
         })
     };
     let (unit, third) = (PIECE as u32, 2 * UNIT);
@@ -302,7 +327,7 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
     Report {
         by: start(2),
         road: Road::Kernel,
-        writes: Some(1),
+        writer: Some(1),
         settled: 9,
         observed: Observed {
             read,
@@ -316,6 +341,9 @@ fn whole_report() -> Report {
     observing(9, None, None)
 }
 
+/// What the writes record of the reports above states when a check replays it: the start 1, nine pieces.
+const DECLARED: Option<(u64, u64)> = Some((1, 9));
+
 /// The reports a reading can leave beside the whole one, each with the fact it fails for the start 2.
 fn failing_reports() -> Vec<(&'static str, Report, &'static str)> {
     let whole = whole_report();
@@ -328,13 +356,13 @@ fn failing_reports() -> Vec<(&'static str, Report, &'static str)> {
             write: 3,
             start: 5 * UNIT,
             len: PIECE as u32,
-            read: 0,
+            given: 0,
         })
     };
     let refused = Some("the piece at byte 0: Other errno 52");
     let (other_cycle, other_run) = (CYCLE + 1, "another-run".to_owned());
     let unreplayed = Report {
-        writes: None,
+        writer: None,
         ..whole.clone()
     };
     vec![
@@ -372,18 +400,27 @@ fn failing_reports() -> Vec<(&'static str, Report, &'static str)> {
 }
 
 /// NEVER-UNREAD: a report passes only for its own start, of its run and cycle, with a record that replayed
-/// and every settled piece read back. Each report is one line that reads back only as its writer wrote it.
+/// and every settled piece read back, and only beside a writes record that states the report's start and
+/// count of settled pieces. Each report is one line that reads back only as its writer wrote it.
 #[test]
 fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
     let whole = whole_report();
-    assert_eq!(whole.fact(&start(2)), None);
+    assert_eq!(whole.fact(&start(2), DECLARED), None);
+    for other in [None, Some((1, 8)), Some((2, 9))] {
+        assert_eq!(whole.fact(&start(2), other), Some(UNREAD), "{other:?}");
+        let lost = &failing_reports()[0].1;
+        assert_eq!(lost.fact(&start(2), other), Some(UNREAD), "{other:?}");
+    }
     let stated: Value = serde_json::from_str(whole.line().trim_end()).unwrap();
     let members = json!({
         "record": "cell-reading", "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2,
-        "authority": "gated", "coverage": "store", "road": "kernel", "writes": 1, "settled": 9,
+        "authority": "gated", "coverage": "store", "road": "kernel", "writer": 1, "settled": 9,
         "read": 9, "failed": null, "unread": null,
     });
     assert_eq!(stated, members, "the report's members");
+    let lost: Value = serde_json::from_str(failing_reports()[0].1.line().trim_end()).unwrap();
+    let piece = json!({ "write": 3, "start": 5 * UNIT, "len": PIECE, "given": 0 });
+    assert_eq!(lost["failed"], piece, "a failed piece's members");
     let attached = Report {
         road: Road::Attach,
         ..whole.clone()
@@ -391,7 +428,7 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
     assert_eq!(Report::parse(&attached.line()), Some(attached));
     assert_eq!(Report::parse(&whole.line()), Some(whole.clone()));
     for (what, report, fact) in failing_reports() {
-        assert_eq!(report.fact(&start(2)), Some(fact), "{what}");
+        assert_eq!(report.fact(&start(2), DECLARED), Some(fact), "{what}");
         assert_eq!(Report::parse(&report.line()), Some(report), "{what}");
     }
     let line = whole.line();
@@ -515,16 +552,31 @@ fn verdict(result: &Value) -> (bool, &str) {
     (ok.as_bool().unwrap(), reason.as_str().unwrap())
 }
 
+/// The writes record of the start 1 that the reports of [`observing`] state: nine whole writes of one piece.
+fn nine_pieces() -> Vec<u8> {
+    let lines: Vec<Value> = (0..9)
+        .flat_map(|number| {
+            [
+                write(number, number * UNIT, &piece(number as u8)),
+                completed(number, true),
+            ]
+        })
+        .collect();
+    record(&lines)
+}
+
 /// NEVER-UNREAD at the check: under an instant the gated check passes the cell's passing result only beside
-/// the whole report of the start it judges. No report, an entry that is no report, and each failing report
-/// print the report's fact with `ok` false. A reading over a writes record that is missing, of another cycle or
-/// does not replay leaves a report that states why and reads `check:reading`. Under the control arm the check
-/// prints the cell's verdict beside any of them and no `READING` line.
+/// the whole report of the start it judges and the writes record that report states. No report, an entry that
+/// is no report, a record that states another count, and each failing report print the fact with `ok` false. A
+/// reading over a writes record that is missing, of another cycle, does not replay, or stands behind a later
+/// start's tenure leaves a report that states why and reads `check:reading`. Words that name no cycle read the
+/// same. Under the control arm the check prints the cell's verdict beside any of them and no `READING` line.
 #[test]
 fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never_passes() {
     let scratch = Scratch::new();
     let dir = scratch.path();
     started(dir, 2);
+    std::fs::write(dir.join(WRITES), nine_pieces()).unwrap();
     let cell = passing_cell();
     let reads = |what: &str, fact: &str, reported: bool| {
         let (result, tags) = checked(dir, None, &cell);
@@ -535,11 +587,7 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
         };
         assert_eq!(tags, lines, "{what}");
         let (control, tags) = checked(dir, Some("control"), &cell);
-        assert_eq!(
-            verdict(&control),
-            (true, "Warm"),
-            "{what}: the cell's verdict"
-        );
+        assert_eq!(verdict(&control), (true, "Warm"), "{what}: the cell's");
         assert_eq!(tags, ["RESULT", "CLOCK"], "{what}");
     };
     reads("no report", UNREAD, false);
@@ -552,6 +600,25 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
         state::publish(dir, READING, unparsed.as_bytes()).unwrap();
         reads("an entry that is no report", UNREAD, false);
     }
+    state::publish(dir, READING, whole.as_bytes()).unwrap();
+    let (result, tags) = checked(dir, None, &cell);
+    assert_eq!(verdict(&result), (true, "Warm"), "the whole report");
+    assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
+    let cycleless = |name: &str| match name {
+        "KESTRIKE_CELL_CYCLE" => None,
+        name => words(dir, None)(name),
+    };
+    let mut printed = Vec::new();
+    tagged(&mut printed, "RESULT", &cell.to_string()).unwrap();
+    tagged(&mut printed, "CLOCK", "{}").unwrap();
+    let mut out = Vec::new();
+    assert_eq!(gated(&cycleless, Some(HELD), &printed, &mut out), 0);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("\"reason_code\":\"check:reading\""), "{text}");
+    assert!(
+        !text.contains(READING_TAG),
+        "no cycle names no report: {text}"
+    );
     let unread =
         |_: &[Settled]| -> Observed { panic!("a record that does not replay has no piece") };
     let foreign = Header {
@@ -560,6 +627,12 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     };
     let mut unreplayed = record(&[]);
     unreplayed.extend_from_slice(b"{\"held\":0}\n");
+    let own = header(2).line().into_bytes();
+    let eight = nine_pieces();
+    let eight = eight[..eight.len() - completed(8, true).to_string().len() - 1].to_vec();
+    std::fs::write(dir.join(WRITES), &eight).unwrap();
+    reads("a record that states another count", UNREAD, true);
+    std::fs::remove_file(dir.join(WRITES)).unwrap();
     let records = [
         ("no record", None, "no cell-writes stands"),
         (
@@ -572,6 +645,11 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
             Some(unreplayed),
             "is no line of the record",
         ),
+        (
+            "a record of the reading's own start",
+            Some(own),
+            "does not follow closely",
+        ),
     ];
     for (what, planted, why) in records {
         match planted {
@@ -579,30 +657,29 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
             None => assert!(!dir.join(WRITES).exists()),
         }
         let report = taken(dir, &start(2), Road::Kernel, unread).unwrap();
-        assert_eq!((report.writes, report.settled), (None, 0), "{what}");
+        assert_eq!((report.writer, report.settled), (None, 0), "{what}");
         let stated = report.observed.unread.expect("the reason");
         assert!(stated.contains(why), "{what}: {stated}");
         reads(what, UNREAD, true);
     }
-    state::publish(dir, READING, whole.as_bytes()).unwrap();
-    let (result, tags) = checked(dir, None, &cell);
-    assert_eq!(verdict(&result), (true, "Warm"), "the whole report");
-    assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
-    let failed = json!({ "ok": false, "open": "warm", "reason_code": "check:3" });
-    let failed = [
-        ("format_version", json!(7)),
-        ("first_hit_ms", json!(null)),
-        ("refill_s", json!(null)),
-    ]
-    .into_iter()
-    .fold(failed, |mut cell, (member, value)| {
-        cell[member] = value;
-        cell
+    std::fs::write(dir.join(WRITES), nine_pieces()).unwrap();
+    started(dir, 3);
+    let entered = tenure_record(&base(dir), 2);
+    state::publish(dir, &record_name("tenure", 2), entered.as_bytes()).unwrap();
+    let late = taken(dir, &start(3), Road::Kernel, unread).unwrap();
+    let stated = late.observed.unread.expect("the reason");
+    assert!(
+        stated.contains("the start 2 entered a tenure behind the record"),
+        "{stated}"
+    );
+    reads("a reading behind a later start's tenure", UNREAD, true);
+    let failed = json!({
+        "ok": false, "open": "warm", "reason_code": "check:3", "format_version": 7,
+        "first_hit_ms": null, "refill_s": null,
     });
     let mut printed = Vec::new();
     tagged(&mut printed, "RESULT", &failed.to_string()).unwrap();
     tagged(&mut printed, "CLOCK", "{}").unwrap();
-    state::publish(dir, READING, failing_reports()[0].1.line().as_bytes()).unwrap();
     let (var, mut out) = (words(dir, None), Vec::new());
     assert_eq!(gated(&var, Some(HELD), &printed, &mut out), 0);
     let text = String::from_utf8(out).unwrap();
@@ -612,10 +689,10 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     );
 }
 
-/// READ-FIRST, the synced act: the report's file is synced ahead of its rename and the directory behind it. A
-/// reader that looks at each of those steps finds no report up to the rename and the whole one from the
-/// directory's sync on. A reading whose file does not sync leaves no report, and an earlier report stands as it
-/// stood; the check then reads `check:reading`.
+/// READ-FIRST, the synced act: a reading reads its pieces ahead of its one publish, whose file is synced ahead
+/// of its rename and whose directory is synced behind it. A reader that looks at each of those steps finds no
+/// report up to the rename and the whole one from the directory's sync on. A reading whose file does not sync
+/// leaves no report, and the check then reads `check:reading`; beside an earlier report, that one stands.
 #[test]
 fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_leaves_none() {
     let scratch = Scratch::new();
@@ -624,10 +701,9 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
     let bytes = piece(3);
     let lines = [write(0, 0, &bytes), completed(0, true)];
     std::fs::write(dir.join(WRITES), record(&lines)).unwrap();
-    let read = |settled: &[Settled]| observed(&mut Stored::of(&bytes), settled);
     let scripted = |outcomes: Vec<(RecordStep, Scripted)>| {
         let (seen, looked) = (Rc::new(RefCell::new(Vec::new())), dir.clone());
-        let noted = Rc::clone(&seen);
+        let (noted, ahead) = (Rc::clone(&seen), Rc::clone(&seen));
         SCRIPT.set(Some(Script {
             outcomes,
             reached: Vec::new(),
@@ -636,8 +712,13 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
                 noted.borrow_mut().push((step, stands));
             }),
         }));
+        let read = |settled: &[Settled]| {
+            assert!(ahead.borrow().is_empty(), "the reads precede the publish");
+            observed(&mut Stored::of(&bytes), settled)
+        };
         let taken = taken(&dir, &start(2), Road::Kernel, read);
         SCRIPT.take();
+        drop(ahead);
         (taken, Rc::try_unwrap(seen).unwrap().into_inner())
     };
     let (unsynced, _) = scripted(vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))]);
@@ -647,13 +728,12 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
     assert_eq!(verdict(&result), (false, UNREAD));
     let (whole, seen) = scripted(Vec::new());
     let whole = whole.unwrap();
-    assert_eq!(
-        (whole.settled, whole.observed.read, whole.fact(&start(2))),
-        (1, 1, None)
-    );
+    let fact = whole.fact(&start(2), Some((1, 1)));
+    assert_eq!((whole.settled, whole.observed.read, fact), (1, 1, None));
     let at = |step: RecordStep| {
-        let found = seen.iter().position(|(reached, _)| *reached == step);
-        found.unwrap_or_else(|| panic!("{step:?} in {seen:?}"))
+        let found: Vec<usize> = (0..seen.len()).filter(|at| seen[*at].0 == step).collect();
+        assert_eq!(found.len(), 1, "{step:?} once: {seen:?}");
+        found[0]
     };
     let (synced, renamed, directory) = (
         at(RecordStep::FileSync),
@@ -661,23 +741,12 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
         at(RecordStep::DirectorySync),
     );
     assert!(synced < renamed && renamed < directory, "{seen:?}");
-    assert!(
-        seen[..=renamed]
-            .iter()
-            .all(|(_, stands)| *stands == Ok(false)),
-        "no report up to the rename: {seen:?}"
-    );
+    let absent = seen[..=renamed]
+        .iter()
+        .all(|(_, stands)| *stands == Ok(false));
+    assert!(absent, "no report up to the rename: {seen:?}");
     assert_eq!(seen[directory].1, Ok(true), "{seen:?}");
-    let other = Stored::of(&piece(4));
-    let lost = RefCell::new(other);
-    let reread = |settled: &[Settled]| observed(&mut *lost.borrow_mut(), settled);
-    SCRIPT.set(Some(Script {
-        outcomes: vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))],
-        reached: Vec::new(),
-        observe: Box::new(|_| {}),
-    }));
-    let unsynced = taken(&dir, &start(2), Road::Kernel, reread);
-    SCRIPT.take();
+    let (unsynced, _) = scripted(vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))]);
     assert!(unsynced.is_err());
     assert_eq!(standing(&dir), Ok(Some(whole)), "the earlier report stands");
 }
@@ -712,23 +781,28 @@ fn interrupted<'a>(setup: &Setup, rig: &mut Sim<'a>) -> (Vec<Settled>, Doubled) 
     (settled, recording.into_inner())
 }
 
-/// What the double of the kernel's node does with its reads.
-#[derive(Clone, Copy)]
+/// What the double of the kernel's node is, and what it does with its reads.
+#[derive(Clone, Copy, PartialEq)]
 enum Fault {
     None,
     /// The read of the unit at this byte is one byte short.
     Short(u64),
     /// Every read is refused, as a reservation conflict is.
     Refused,
+    /// The node does not open.
+    Absent,
+    /// The opened file is no block device.
+    Regular,
+    /// The opened device has other numbers than the namespace's.
+    Renumbered,
+    /// Each read waits until the double is dropped.
+    Held,
 }
 
 fn hosted(scratch: &Scratch) -> Host {
     let mappings = crate::bind::mappings_tests::sample(None);
-    Host::rooted(
-        &scratch.path().join("host"),
-        &mappings.instance,
-        &mappings.boot,
-    )
+    let root = scratch.path().join("host");
+    Host::rooted(&root, &mappings.instance, &mappings.boot)
 }
 
 /// `prebind` is a start's reading through a double of the kernel's node over a copy of `medium`, with the
@@ -741,55 +815,67 @@ fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
         std::fs::write(dir.join(name), text).unwrap();
     }
     let medium = Arc::new(medium.to_vec());
-    let open: Opener = Arc::new(move |path: &Path| {
+    let holds = Mutex::new(Vec::new());
+    let open: Open = Arc::new(move |path: &Path| {
         assert!(path.ends_with(NODE), "{path:?}");
+        if fault == Fault::Absent {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         let medium = Arc::clone(&medium);
-        Ok(Node {
-            rdev: libc::makedev(259, 1),
-            block: true,
+        let (hold, held) = mpsc::channel::<()>();
+        holds.lock().unwrap().push(hold);
+        Ok(Found {
+            rdev: libc::makedev(259, 1 + u32::from(fault == Fault::Renumbered)),
+            block: fault != Fault::Regular,
             read: Box::new(move |into, start| {
-                if matches!(fault, Fault::Refused) {
+                if fault == Fault::Held {
+                    let _ = held.recv();
+                }
+                if matches!(fault, Fault::Refused | Fault::Held) {
                     return Err(io::Error::from_raw_os_error(libc::EBADE));
                 }
                 let from = start as usize;
                 into.copy_from_slice(&medium[from..from + into.len()]);
-                let short = matches!(fault, Fault::Short(at) if at == start);
-                Ok(into.len() - usize::from(short))
+                Ok(into.len() - usize::from(fault == Fault::Short(start)))
             }),
         })
     });
+    let bound = match fault {
+        Fault::Held => Duration::from_millis(50),
+        _ => Duration::from_secs(60),
+    };
     Prebind {
         run: RUN.to_owned(),
         cycle: CYCLE,
         namespace: NODE.to_owned(),
-        bound: Duration::from_secs(60),
+        bound,
         open,
     }
 }
 
-/// `bound` runs the bind step of a start that found the cycle's record of the start 1: the reading through
-/// `prebind`, then the binder's own bind, which a host under a scratch root refuses.
-fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Prebind) {
-    bound_as(setup, scratch, host, Armed::Later(HELD, 1), prebind);
-}
-
-/// `bound_as` runs the bind step of a start whose words arm `armed`.
-fn bound_as(setup: &Setup, scratch: &Scratch, host: &Host, armed: Armed, prebind: Prebind) {
-    let manifest = format!(
+/// A write-combining manifest a bind step admits, read from a file of the case's own.
+fn manifest(scratch: &Scratch) -> Manifest {
+    let text = format!(
         "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
          module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
         "aa".repeat(32),
         "bb".repeat(32)
     );
     let path = scratch.path().join("wc");
-    std::fs::write(&path, manifest).unwrap();
+    std::fs::write(&path, text).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&path).unwrap());
-    let manifest = Manifest::read(&path, owner).unwrap();
+    Manifest::read(&path, owner).unwrap()
+}
+
+/// `bound` runs the bind step of a start that found the cycle's record of the start 1: the reading through
+/// `prebind`, where one is given, then the binder's own bind. It returns that bind's refusal: a host under a
+/// scratch root binds nothing.
+fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>) -> Unbound {
     let binder = Binder::new(host.clone(), setup.state.clone());
-    let cased = Cased(binder, armed, Some(prebind));
-    let refused = Steps::bind(&cased, SERIAL, &manifest, false);
-    assert!(refused.is_err(), "a scratch host binds nothing");
+    let cased = Cased(binder, Armed::Later(HELD, 1), prebind);
+    let bound = Steps::bind(&cased, SERIAL, &manifest(scratch), false);
+    bound.expect_err("a scratch host binds nothing")
 }
 
 fn whole_of(settled: &[Settled], road: Road) -> Report {
@@ -797,7 +883,7 @@ fn whole_of(settled: &[Settled], road: Road) -> Report {
     Report {
         by: start(2),
         road,
-        writes: Some(1),
+        writer: Some(1),
         settled: count,
         observed: Observed {
             read: count,
@@ -808,9 +894,10 @@ fn whole_of(settled: &[Settled], road: Road) -> Report {
 }
 
 /// Behind a tenure a kill cut, over a medium that reads other than zero, the next start reads every settled
-/// piece back through the kernel's node ahead of its bind, and its owner runs unrecorded and owes no reading.
-/// The gated check then passes the verdict of the cell's judgment over the second tenure: one `RESULT` line
-/// of the cell's six members with `ok` true, the `CLOCK` line and the report as one `READING` line.
+/// piece back through the kernel's node ahead of its bind, whose outcome the reading leaves as it is, and its
+/// owner runs unrecorded and owes no reading. The gated check then passes the verdict of the cell's judgment
+/// over the second tenure: one `RESULT` line of the cell's six members with `ok` true, the `CLOCK` line and
+/// the report as one `READING` line.
 #[test]
 fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check_passes() {
     let setup = owner_setup();
@@ -820,28 +907,23 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     let scratch = Scratch::new();
     let host = hosted(&scratch);
     let medium = rig.media.borrow().clone();
-    for unarmed in [Armed::Nothing, Armed::First(HELD)] {
-        let node = prebind(&host, &medium, Fault::None);
-        bound_as(&setup, &scratch, &host, unarmed, node);
-        assert_eq!(
-            standing(&setup.state),
-            Ok(None),
-            "{unarmed:?} reads nothing"
-        );
-    }
-    bound(
-        &setup,
-        &scratch,
-        &host,
-        prebind(&host, &medium, Fault::None),
-    );
+    let unread = bound(&setup, &scratch, &host, None);
+    assert_eq!(standing(&setup.state), Ok(None), "no reading, no report");
+    let node = prebind(&host, &medium, Fault::None);
+    assert_eq!(bound(&setup, &scratch, &host, Some(node)), unread);
     let report = standing(&setup.state).unwrap().expect("the start's report");
     assert_eq!(report, whole_of(&settled, Road::Kernel));
-    let (writes, owed) = recorded(&base(&setup.state), 2, Armed::Later(HELD, 1)).unwrap();
+    let source = include_str!("commands.rs");
+    let bind = &source[source.find("\n    fn bind(\n").unwrap()..];
+    let bind = &bind[..bind.find("\n    }\n").unwrap()];
+    let read = bind.find("ahead.read(").expect("the reading");
+    let driver = bind.find("Steps::bind(&self.0").expect("the binder's bind");
     assert!(
-        writes.is_none() && owed.is_none(),
-        "nothing is left to read"
+        read < driver,
+        "the reading stands ahead of the bind: {bind}"
     );
+    let arming = recorded(&base(&setup.state), 2, Armed::Later(HELD, 1)).unwrap();
+    assert!(matches!(arming, Arming::Plain), "nothing is left to read");
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     let dir = setup.state.clone();
@@ -852,10 +934,8 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     let (cell, _) = judged.unwrap();
     assert_eq!(cell["ok"], true, "the cell's verdict: {cell}");
     let (result, tags) = checked(&dir, None, &cell);
-    assert_eq!(
-        verdict(&result),
-        (true, cell["reason_code"].as_str().unwrap())
-    );
+    let reason = cell["reason_code"].as_str().unwrap();
+    assert_eq!(verdict(&result), (true, reason));
     assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
 }
 
@@ -880,42 +960,36 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
     for piece in &lost {
         planted[piece.start as usize..][..piece.len as usize].fill(OLD);
     }
-    assert_ne!(
-        planted, held,
-        "the write's bytes are other than the old ones"
-    );
-    let failed = |read: u32| {
+    assert_ne!(planted, held, "the write's bytes are other than the old");
+    let failed = |given: u32| {
         Some(Failed {
             write: first.write,
             start: first.start,
             len: first.len,
-            read,
+            given,
         })
     };
+    let declared = Some((1, settled.len() as u64));
+    let short = Fault::Short(first.start);
     let rows = [
         ("a lost write", &planted, Fault::None, first.len),
-        (
-            "a short read",
-            &held,
-            Fault::Short(first.start),
-            first.len - 1,
-        ),
+        ("a short read", &held, short, first.len - 1),
     ];
-    for (what, medium, fault, read) in rows {
-        bound(&setup, &scratch, &host, prebind(&host, medium, fault));
+    for (what, medium, fault, given) in rows {
+        bound(&setup, &scratch, &host, Some(prebind(&host, medium, fault)));
         let report = standing(dir).unwrap().expect("the start's report");
         let observed = &report.observed;
-        assert_eq!(observed.failed, failed(read), "{what}");
+        assert_eq!(observed.failed, failed(given), "{what}");
         assert_eq!(
             (observed.read, &observed.unread),
             (settled.len() as u64, &None)
         );
         let (result, _) = checked(dir, None, &passing_cell());
         assert_eq!(verdict(&result), (false, "check:completed-write"), "{what}");
-        assert_eq!(report.fact(&start(2)), Some(UNSTORED), "{what}");
-        let (writes, owed) = recorded(&base(dir), 2, Armed::Later(HELD, 1)).unwrap();
+        assert_eq!(report.fact(&start(2), declared), Some(UNSTORED), "{what}");
+        let arming = recorded(&base(dir), 2, Armed::Later(HELD, 1)).unwrap();
         assert!(
-            writes.is_none() && owed.is_none(),
+            matches!(arming, Arming::Plain),
             "{what}: a failed piece is read"
         );
     }
@@ -932,7 +1006,7 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
         &setup,
         &scratch,
         &host,
-        prebind(&host, &planted, Fault::None),
+        Some(prebind(&host, &planted, Fault::None)),
     );
     assert_eq!(standing(dir), Ok(Some(whole_of(&open, Road::Kernel))));
     let (result, _) = checked(dir, None, &passing_cell());
@@ -940,6 +1014,119 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
         verdict(&result),
         (true, "Warm"),
         "an open write is not judged"
+    );
+}
+
+/// The first road's refusals: a node that does not open, is no block device, has other numbers or another
+/// serial than the volume's, refuses its reads or gives no answer inside the bound leaves a report that states
+/// the reason with no piece read. Each reads `check:reading` and leaves the reading owed to the start's owner.
+/// A start whose own record does not stand writes no report, and a whole reading owes nothing.
+#[test]
+fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_and_owed() {
+    let scratch = Scratch::new();
+    let (host, state) = (hosted(&scratch), scratch.path().join("state"));
+    std::fs::create_dir(&state).unwrap();
+    let bytes = piece(3);
+    let lines = [write(0, 0, &bytes), completed(0, true)];
+    std::fs::write(state.join(WRITES), record(&lines)).unwrap();
+    prebind(&host, &bytes, Fault::None).read(&host, &state, SERIAL);
+    assert_eq!(standing(&state), Ok(None), "no start record, no reader");
+    started(&state, 2);
+    let numbered = "no block device of the namespace's numbers and the volume's serial";
+    let rows = [
+        (
+            "a node that does not open",
+            Fault::Absent,
+            SERIAL,
+            "does not open: NotFound",
+        ),
+        ("a regular file", Fault::Regular, SERIAL, numbered),
+        ("other numbers", Fault::Renumbered, SERIAL, numbered),
+        ("another serial", Fault::None, "vol-of-another", numbered),
+        (
+            "a refused read",
+            Fault::Refused,
+            SERIAL,
+            "the piece at byte 0: Uncategorized errno",
+        ),
+        (
+            "a read that gives no answer",
+            Fault::Held,
+            SERIAL,
+            "gave no answer inside 50 ms",
+        ),
+    ];
+    let owes = || {
+        matches!(
+            recorded(&base(&state), 2, Armed::Later(HELD, 1)),
+            Ok(Arming::Owed(_))
+        )
+    };
+    for (what, fault, serial, why) in rows {
+        prebind(&host, &bytes, fault).read(&host, &state, serial);
+        let report = standing(&state).unwrap().expect("the start's report");
+        let read = (report.road, report.settled, report.observed.read);
+        assert_eq!(read, (Road::Kernel, 1, 0), "{what}");
+        assert_eq!(report.observed.failed, None, "{what}");
+        let stated = report.observed.unread.as_deref().expect("the reason");
+        assert!(stated.contains(why), "{what}: {stated}");
+        assert_eq!(report.fact(&start(2), Some((1, 1))), Some(UNREAD), "{what}");
+        assert!(owes(), "{what}");
+    }
+    prebind(&host, &bytes, Fault::None).read(&host, &state, SERIAL);
+    let whole = standing(&state).unwrap().expect("the start's report");
+    assert_eq!(whole.fact(&start(2), Some((1, 1))), None);
+    assert!(!owes(), "a whole reading owes nothing");
+}
+
+/// A start's kind builds the reading for a start that finds its cycle's record, and for no other. With no
+/// instant, and as the cycle's first start under one, its bind step leaves no report. Beside the record of an
+/// earlier start it reads through the kernel's node of the device its words name, which a host with no such
+/// node refuses, and the report states it.
+#[test]
+fn a_start_s_kind_reads_at_its_bind_step_only_beside_its_cycle_s_writes_record() {
+    let (scratch, mut cycle) = (Scratch::new(), Cycle::new());
+    let state = cycle.state.clone();
+    let bind = |cycle: &Cycle| {
+        let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
+        let owner = worded(&cycle.var(), binder).unwrap();
+        let bound = owner.bind(SERIAL, &manifest(&scratch), false);
+        assert!(bound.is_err(), "a scratch host binds nothing");
+    };
+    cycle.started(1);
+    bind(&cycle);
+    assert_eq!(standing(&state), Ok(None), "no instant");
+    (cycle.vars).insert("KESTRIKE_CELL_INSTANT".to_owned(), HELD.name().to_owned());
+    bind(&cycle);
+    assert_eq!(standing(&state), Ok(None), "the cycle's first start");
+    let base = cycle.base();
+    let stated = Header {
+        run: base.run.clone(),
+        cycle: base.cycle,
+        ..header(1)
+    };
+    let lines = [write(0, 0, &piece(3)), completed(0, true)];
+    let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(state.join(WRITES), format!("{}{lines}", stated.line())).unwrap();
+    let entered = tenure_record(&base, 1);
+    state::publish(&state, &record_name("tenure", 1), entered.as_bytes()).unwrap();
+    cycle.started(2);
+    bind(&cycle);
+    let report = standing(&state).unwrap().expect("the start's report");
+    let by = Start {
+        run: base.run,
+        cycle: base.cycle,
+        ordinal: 2,
+    };
+    assert_eq!(
+        (&report.by, report.road, report.writer),
+        (&by, Road::Kernel, Some(1))
+    );
+    assert_eq!((report.settled, report.observed.read), (1, 0));
+    let unread = report.observed.unread.expect("the node's refusal");
+    assert!(
+        unread.contains("the node nvme1n1 does not open: NotFound"),
+        "{unread}"
     );
 }
 
@@ -969,7 +1156,7 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
         &setup,
         &scratch,
         &host,
-        prebind(&host, &medium, Fault::Refused),
+        Some(prebind(&host, &medium, Fault::Refused)),
     );
     let refused = standing(dir).unwrap().expect("the start's report");
     assert_eq!((refused.road, refused.observed.read), (Road::Kernel, 0));
@@ -978,15 +1165,18 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
     assert!(why.contains(&format!("errno {}", libc::EBADE)), "{why}");
     let (result, _) = checked(dir, None, &passing_cell());
     assert_eq!(verdict(&result), (false, UNREAD), "neither road has read");
-    let (writes, owed) = recorded(&base(dir), 2, Armed::Later(HELD, 1)).unwrap();
-    let mut owed = owed.expect("the owner owes the reading");
-    assert!(writes.is_none());
     let other = recorded(&base(dir), 3, Armed::Later(HELD, 1)).unwrap();
-    assert!(other.1.is_none(), "another start's owner owes none");
+    assert!(
+        matches!(other, Arming::Plain),
+        "another start's owner owes none"
+    );
+    let Arming::Owed(mut owed) = recorded(&base(dir), 2, Armed::Later(HELD, 1)).unwrap() else {
+        panic!("the owner of the start 2 owes the reading");
+    };
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
-    let attached = Rc::clone(&devices);
+    let (attached, ticked) = (Rc::clone(&devices), Rc::clone(&devices));
     rig.watch = Some(Box::new(move |control| {
         attached.borrow_mut().extend(control.cloned());
     }));
@@ -994,7 +1184,7 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
     let (turned, early) = (Rc::clone(&turns), Rc::clone(&written));
     owed.turn = Box::new(move || {
         turned.set(turned.get() + 1);
-        for control in devices.borrow().iter() {
+        for control in ticked.borrow().iter() {
             early.set(early.get() + control.accepted(Operation::Write));
             control.tick(u32::MAX);
         }
@@ -1008,7 +1198,7 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
         pattern: super::commands::counted(&acts()),
         ..Run::of(2)
     };
-    let arming = (writes, Some(owed));
+    let arming = Arming::Owed(owed);
     let (second, latched) = hold::tenured(&mut rig, doubled, arming, By(&setup, run));
     assert_ne!(second.open, Opened::Refused, "{second:?}");
     assert_eq!((&second.stopped, latched), (&Stopped::Clean, false));
@@ -1021,9 +1211,68 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
         0,
         "no write of the start ahead of its reading"
     );
+    let later: usize = (devices.borrow().iter())
+        .map(|control| control.accepted(Operation::Write))
+        .sum();
+    assert!(later > 0, "the tenure wrote behind its reading");
     let (result, tags) = checked(dir, None, &passing_cell());
     assert_eq!(verdict(&result), (true, "Warm"));
     assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
-    let (_, owed) = recorded(&base(dir), 2, Armed::Later(HELD, 1)).unwrap();
-    assert!(owed.is_none(), "a whole reading is made once");
+    let arming = recorded(&base(dir), 2, Armed::Later(HELD, 1)).unwrap();
+    assert!(
+        matches!(arming, Arming::Plain),
+        "a whole reading is made once"
+    );
+}
+
+/// The second road's read of one unit through a driver. A whole read gives the device's bytes. A read the
+/// driver refuses, one the device fails and one it cuts short give the reason or the count, and each ended
+/// read returns its buffer to the pool. A read that unwinds with its command outstanding keeps the buffer out
+/// of the pool, where the device may still write it.
+#[test]
+fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstanding_buffer() {
+    let (mut disk, control) = attached(config_for(41));
+    let arena = arena_with(1, 1);
+    let unit = piece(7);
+    control.write_device(2 * PIECE, &unit);
+    let free = || arena.report(PoolKind::Maintenance).free;
+    let before = free();
+    let faulted = Cell::new(None::<DeviceFault>);
+    let turn = || {
+        if let Some(fault) = faulted.take() {
+            control.fault(CommandToken::from_raw(0), fault);
+        }
+        control.tick(u32::MAX);
+    };
+    let mut into = Box::new([0_u8; PIECE]);
+    let mut driven = Driven {
+        disk: &mut disk,
+        arena: &arena,
+        turn: &turn,
+    };
+    assert_eq!(driven.read(2 * UNIT, &mut into), Ok(PIECE));
+    assert_eq!(into[..], unit[..], "the device's unit");
+    control.refuse_next(SubmitRefusal {
+        reason: RefusalReason::QueueFull,
+        code: None,
+    });
+    let refused = driven.read(2 * UNIT, &mut into).unwrap_err();
+    assert!(refused.contains("refused the read: QueueFull"), "{refused}");
+    faulted.set(Some(DeviceFault::Status(DeviceStatus::Nvme(2))));
+    let failed = driven.read(2 * UNIT, &mut into).unwrap_err();
+    assert!(failed.contains("the device failed the read"), "{failed}");
+    faulted.set(Some(DeviceFault::Short { units: 0 }));
+    assert_eq!(driven.read(2 * UNIT, &mut into), Ok(0), "a short read");
+    assert!(driven.read(512, &mut into).is_err(), "a start off a unit");
+    assert_eq!(free(), before, "each ended read returned its buffer");
+    let unwinding = || panic!("a turn that unwinds");
+    let mut driven = Driven {
+        disk: &mut disk,
+        arena: &arena,
+        turn: &unwinding,
+    };
+    let read = std::panic::AssertUnwindSafe(|| driven.read(2 * UNIT, &mut into));
+    assert!(std::panic::catch_unwind(read).is_err(), "the turn unwound");
+    assert_eq!(control.outstanding(), 1, "the read is outstanding");
+    assert_eq!(free(), before - 1, "its buffer stays out of the pool");
 }

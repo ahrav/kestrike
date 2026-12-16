@@ -22,10 +22,10 @@ use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::Systemd;
-use super::hold::{self, Armed, Header, WRITES, Writes};
+use super::hold::{self, Armed, Arming, Header, WRITES, Writes};
 use super::instant::{self, Instant};
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
-use super::reading::{self, Owed, Prebind};
+use super::reading::{self, Prebind};
 use super::sizing::{self, Pattern};
 use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
@@ -150,15 +150,15 @@ impl Steps for Cased {
     }
 
     /// A start that finds its cycle's writes record reads the device through the kernel's node here, ahead of
-    /// the driver bind, which takes the node away. The reading's outcome stands in its report and never ends
-    /// the bind.
+    /// the driver bind, which takes the node away. [`worded`] builds the reading for such a start alone. The
+    /// reading's outcome stands in its report and never ends the bind.
     fn bind(
         &self,
         serial: &str,
         manifest: &Manifest,
         allow_no_iommu: bool,
     ) -> Result<Option<Recorded>, Unbound> {
-        if let (Armed::Later(..), Some(ahead)) = (self.1, &self.2) {
+        if let Some(ahead) = &self.2 {
             ahead.read(Reads::host(&self.0), Steps::state_dir(&self.0), serial);
         }
         Steps::bind(&self.0, serial, manifest, allow_no_iommu)
@@ -453,11 +453,7 @@ pub(crate) fn served(
 /// # Errors
 ///
 /// The refusal `writes` where the record's creation fails; the tenure then ends with a refused open of that code.
-pub(super) fn recorded(
-    base: &Base,
-    ordinal: u64,
-    armed: Armed,
-) -> Result<(Option<Writes>, Option<Owed>), Refused> {
+pub(super) fn recorded(base: &Base, ordinal: u64, armed: Armed) -> Result<Arming, Refused> {
     let instant = match armed {
         Armed::First(instant) => instant,
         Armed::Later(..) => {
@@ -467,9 +463,9 @@ pub(super) fn recorded(
                 cycle: base.cycle,
                 ordinal,
             };
-            return Ok((None, reading::owed(&base.state, &by)));
+            return Ok(reading::owed(&base.state, &by).map_or(Arming::Plain, Arming::Owed));
         }
-        Armed::Nothing => return Ok((None, None)),
+        Armed::Nothing => return Ok(Arming::Plain),
     };
     let header = Header {
         run: base.run.clone(),
@@ -478,7 +474,7 @@ pub(super) fn recorded(
         instant,
     };
     Writes::begin(&base.state, &header)
-        .map(|writes| (Some(writes), None))
+        .map(Arming::Recorded)
         .map_err(|error| {
             told(format_args!("{WRITES}: {:?}", error.kind()));
             Refused::new("writes")

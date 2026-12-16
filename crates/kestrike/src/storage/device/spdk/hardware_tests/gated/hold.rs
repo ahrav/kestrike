@@ -535,7 +535,7 @@ impl<W> Recording<W> {
         self.writes.borrow().latched()
     }
 
-    /// The inner adapter, for the cycle's next tenure.
+    /// The inner adapter.
     pub(crate) fn into_inner(self) -> W {
         self.inner
     }
@@ -579,7 +579,8 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
 }
 
 /// What runs one gated tenure over a rig and the adapter [`tenured`] chose for it. A command's is the gated
-/// owner's own tenure, under the values it built.
+/// owner's own tenure, under the values it built. The adapter's inner one hands out each driver with no
+/// command outstanding, which the reading through a tenure's first driver relies on.
 pub(crate) trait Tenure<'a, R: CellRig<'a>> {
     fn over<W: Inside<'a, R>>(self, rig: &mut R, inside: &mut W) -> Tenured;
 }
@@ -590,14 +591,23 @@ impl<'a, R: CellRig<'a>> Tenure<'a, R> for Gated<'_> {
     }
 }
 
-/// `tenured` runs one gated tenure over `rig` under the adapter its record and its reading call for. Where
-/// `writes` is the tenure's record, the wrapper stands inside the cap of each driver `inside` hands out. Where a
-/// reading is `owed`, the tenure's first driver is read ahead of its hand-over to the cache. Otherwise the
-/// tenure runs through `inside` alone. It returns the tenure's outcome and whether a record latched.
+/// What a tenure runs under, beside the adapter its command built.
+pub(crate) enum Arming {
+    /// No record and no reading: the tenure runs through its adapter alone.
+    Plain,
+    /// The cycle's first tenure under an instant: the wrapper stands inside the cap and keeps this record.
+    Recorded(Writes),
+    /// A later tenure whose start's reading left something unread: its first driver is read ahead of the cache.
+    Owed(Owed),
+}
+
+/// `tenured` runs one gated tenure over `rig` under the adapter `arming` calls for: the recording wrapper
+/// inside the cap of each driver `inside` hands out, the reading of the tenure's first driver ahead of its
+/// hand-over to the cache, or `inside` alone. It returns the tenure's outcome and whether a record latched.
 pub(crate) fn tenured<'a, R, W, T>(
     rig: &mut R,
     inside: W,
-    (writes, owed): (Option<Writes>, Option<Owed>),
+    arming: Arming,
     tenure: T,
 ) -> (Tenured, bool)
 where
@@ -605,17 +615,17 @@ where
     W: Inside<'a, R>,
     T: Tenure<'a, R>,
 {
-    match (writes, owed) {
-        (Some(writes), _) => {
+    match arming {
+        Arming::Recorded(writes) => {
             let mut recording = Recording::new(inside, writes);
             let tenured = tenure.over(rig, &mut recording);
             (tenured, recording.latched())
         }
-        (None, Some(owed)) => {
+        Arming::Owed(owed) => {
             let mut attached = Attached::new(inside, owed, rig.arena());
             (tenure.over(rig, &mut attached), false)
         }
-        (None, None) => {
+        Arming::Plain => {
             let mut inside = inside;
             (tenure.over(rig, &mut inside), false)
         }

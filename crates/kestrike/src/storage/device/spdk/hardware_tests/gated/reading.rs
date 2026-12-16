@@ -3,19 +3,26 @@
 //!
 //! Invariants:
 //!
-//! - READ-FIRST: A start's reading runs ahead of its driver bind, through the kernel's block node. Where that
-//!   node gives no read, the start's owner reads through the driver it attached, ahead of handing that driver
-//!   to the cache. On either road the reading precedes every write of the start, passes through no serving
-//!   owner, and its report is replaced in one synced act before the cache opens.
+//! - READ-FIRST: A start that runs its bind step reads ahead of its driver bind, through the kernel's block
+//!   node; a start that reuses a standing bind runs no bind step and reads nothing. Where the node gives no
+//!   read, the start's owner reads through the driver it attached, ahead of handing that driver to the cache.
+//!   On either road the reading precedes every write of the start and passes through no serving owner. Its
+//!   report is written and synced under a staging name, renamed over the report's name, and the directory is
+//!   synced, each before the cache opens; a failed sync of the directory leaves the new report at its name
+//!   with its entry unsynced.
 //! - ONE-READ: The kernel's node, the attached driver and the simulated medium are each a [`Medium`], and one
 //!   function, [`observed`], reads the settled pieces through it.
-//! - NEVER-UNREAD: [`Report::fact`] passes only the report of the checked start, of its run and cycle, in which
-//!   every settled piece was read and read back with its digest. A report of another start, a piece neither
-//!   road read and a record that did not replay read `check:reading`, as the gated `check` reads a report that
-//!   is missing or does not parse. A piece that read short or with other bytes reads `check:completed-write`.
+//! - NEVER-UNREAD: [`Report::fact`] passes only the report of the checked start, of its run and cycle, that
+//!   states the start and the count of settled pieces the writes record states when the check replays it, and
+//!   in which every settled piece was read and read back with its digest. A report of another start, one that
+//!   states another record, a piece neither road read and a record that did not replay read `check:reading`,
+//!   as the gated `check` reads a report that is missing or does not parse. A piece that read short or with
+//!   other bytes reads `check:completed-write`. A record replays for a reading only where no start between its
+//!   own and the reading's entered a tenure, so the device holds no later tenure's writes.
 
 use std::collections::BTreeMap;
 use std::io;
+use std::mem::ManuallyDrop;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -26,7 +33,8 @@ use serde_json::{Value, json};
 use super::super::cell::binding::Host;
 use super::super::cell::cap::Capped;
 use super::super::cell::commands::told;
-use super::super::cell::exercise::last_start;
+use super::super::cell::exercise::{entered, last_start};
+use super::super::cell::inputs::Base;
 use super::super::cell::measure::{node_serial, shown_attribute};
 use super::super::cell::owner::CellRig;
 use super::super::cell::rules::Composition;
@@ -39,7 +47,7 @@ use crate::failover::evidence::Pair;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     BufferArena, Classification, CommandToken, CompletionSink, DeviceRange, Disk, PoolKind,
-    QuiesceStatus, ReservationLimits,
+    ReservationLimits,
 };
 
 /// The name of the reading's report in the state directory.
@@ -84,37 +92,45 @@ fn digest(value: &Value) -> Option<String> {
     (digest.len() == 64 && digest.bytes().all(hex)).then(|| digest.to_owned())
 }
 
+/// `fated` gives the write numbered `number` the fate its line states: `None` for a number no `write` line
+/// states and for a write whose fate a line already stated.
+fn fated(writes: &mut [Stated], number: &Value, fate: Fate) -> Option<()> {
+    let write = writes.get_mut(usize::try_from(number.as_u64()?).ok()?)?;
+    if !matches!(write.fate, Fate::Flying) {
+        return None;
+    }
+    write.fate = fate;
+    Some(())
+}
+
 /// `lined` takes one whole line of the record behind its header into `writes`: `None` for a line that is no
 /// object of the record's table, for a write out of the tenure's numbering or of a range the device cannot
-/// take, and for a `completed` or `refused` line of a write that has none stated or has its line already.
+/// take, and for a `completed` or `refused` line [`fated`] refuses.
 fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
     let object = line.as_object()?;
     let keyed = |names: &[&str]| {
         object.len() == names.len() && names.iter().all(|name| object.contains_key(*name))
     };
-    let fated = |writes: &mut Vec<Stated>, number: &Value, fate: Fate| {
-        let write = writes.get_mut(usize::try_from(number.as_u64()?).ok()?)?;
-        matches!(write.fate, Fate::Flying).then(|| write.fate = fate)
-    };
     if keyed(&["write", "start", "len", "sha256"]) {
         let (start, len) = (line["start"].as_u64()?, line["len"].as_u64()?);
         let digests: Option<Vec<String>> = line["sha256"].as_array()?.iter().map(digest).collect();
         let digests = digests?;
-        let pieces = len.div_ceil(PIECE as u64);
         let formed = line["write"].as_u64() == Some(writes.len() as u64)
             && start.is_multiple_of(PIECE as u64)
             && (1..=u64::from(u32::MAX)).contains(&len)
             && start.checked_add(len).is_some()
-            && digests.len() as u64 == pieces;
+            && digests.len() as u64 == len.div_ceil(PIECE as u64);
+        if !formed {
+            return None;
+        }
         let fate = Fate::Flying;
-        return formed.then(|| {
-            writes.push(Stated {
-                start,
-                len,
-                digests,
-                fate,
-            });
+        writes.push(Stated {
+            start,
+            len,
+            digests,
+            fate,
         });
+        return Some(());
     }
     if keyed(&["refused", "reason"]) {
         line["reason"].as_str()?;
@@ -123,19 +139,30 @@ fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
     if keyed(&["completed", "status", "ok"]) {
         let status = line["status"].as_object()?;
         let device = status.get("nvme").or_else(|| status.get("kernel"))?;
-        let ok = line["ok"].as_bool()?;
-        return (status.len() == 1 && device.is_i64())
-            .then(|| fated(writes, &line["completed"], Fate::Completed(ok)))?;
+        if status.len() != 1 || !device.is_i64() {
+            return None;
+        }
+        return fated(
+            writes,
+            &line["completed"],
+            Fate::Completed(line["ok"].as_bool()?),
+        );
     }
-    let read = line.get("read").filter(|_| keyed(&["read"]))?.as_object()?;
-    (read.len() == 2 && read.get("start")?.is_u64() && read.get("len")?.is_u64()).then_some(())
+    if keyed(&["read"]) {
+        let read = line["read"].as_object()?;
+        let ranged = read.len() == 2 && read.get("start")?.is_u64() && read.get("len")?.is_u64();
+        return ranged.then_some(());
+    }
+    None
 }
 
-/// `settled` is the replay of `writes` in their order over pieces of [`PIECE`] bytes. A piece is settled by the
-/// last write over it whose `completed` line states a whole transfer, and open, which leaves it out, where the
-/// last write over it was in flight or completed short or failed. A write the device refused changes no piece.
-fn settled(writes: &[Stated]) -> Vec<Settled> {
-    let mut pieces = BTreeMap::new();
+/// `settled` is the replay of `writes` in their order over pieces of [`PIECE`] bytes. A write the device
+/// refused changes no piece. Each other write decides the pieces it covers: a piece is settled, with that
+/// write's digest, where the last such write over it has a `completed` line that states a whole transfer, and
+/// open, which leaves it out, where that write was in flight or completed short or failed. `None` where a
+/// write's shorter last piece lands on a longer settled piece, whose remaining bytes no digest would hold.
+fn settled(writes: &[Stated]) -> Option<Vec<Settled>> {
+    let mut pieces: BTreeMap<u64, Option<Settled>> = BTreeMap::new();
     for (number, write) in writes.iter().enumerate() {
         let holds = match write.fate {
             Fate::Refused => continue,
@@ -143,6 +170,7 @@ fn settled(writes: &[Stated]) -> Vec<Settled> {
             Fate::Flying => false,
         };
         for (index, sha256) in write.digests.iter().enumerate() {
+            // `lined` admitted a start and a length whose sum fits, with one digest for each piece.
             let offset = (index * PIECE) as u64;
             let piece = Settled {
                 write: number as u64,
@@ -150,10 +178,14 @@ fn settled(writes: &[Stated]) -> Vec<Settled> {
                 len: (write.len - offset).min(PIECE as u64) as u32,
                 sha256: sha256.clone(),
             };
+            let under = pieces.get(&piece.start).and_then(Option::as_ref);
+            if under.is_some_and(|under| under.len > piece.len) {
+                return None;
+            }
             pieces.insert(piece.start, holds.then_some(piece));
         }
     }
-    pieces.into_values().flatten().collect()
+    Some(pieces.into_values().flatten().collect())
 }
 
 /// `replayed` reads the bytes of a writes record by the rules of the gated guide and returns its header with the
@@ -161,7 +193,8 @@ fn settled(writes: &[Stated]) -> Vec<Settled> {
 ///
 /// # Errors
 ///
-/// The reason, for a first line that is no header of the record and for a whole line [`lined`] refuses.
+/// The reason, for a first line that is no header of the record, for a whole line [`lined`] refuses, and for a
+/// shorter piece over a settled one, which [`settled`] refuses.
 pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Settled>), String> {
     let mut lines = record.split_inclusive(|byte| *byte == b'\n');
     let header = (lines.next())
@@ -179,29 +212,31 @@ pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Settled>), String> 
             return Err(format!("line {line} of {WRITES} is no line of the record"));
         }
     }
-    Ok((header, settled(&writes)))
+    let settled = settled(&writes)
+        .ok_or_else(|| format!("{WRITES} states a shorter piece over a settled one"))?;
+    Ok((header, settled))
 }
 
 /// One source of the device's bytes for a reading: the kernel's block node, the driver a start's owner
 /// attached, or the simulated medium of a case.
 pub(crate) trait Medium {
-    /// `read` reads the unit of `into.len()` bytes at `start` and returns the count it read, which is below
-    /// `into.len()` for a short read.
+    /// `read` reads the unit of [`PIECE`] bytes at `start`, a multiple of [`PIECE`], and returns the count of
+    /// bytes it read, which is below [`PIECE`] for a short read.
     ///
     /// # Errors
     ///
     /// The reason the source gave no read of the unit.
-    fn read(&mut self, start: u64, into: &mut [u8]) -> Result<usize, String>;
+    fn read(&mut self, start: u64, into: &mut [u8; PIECE]) -> Result<usize, String>;
 }
 
-/// The first settled piece a reading found other than its write states it: `read` is the count of the piece's
+/// The first settled piece a reading found other than its write states it: `given` is the count of the piece's
 /// bytes the medium gave, below `len` for a short read and `len` for a piece that read whole with other bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Failed {
     pub(crate) write: u64,
     pub(crate) start: u64,
     pub(crate) len: u32,
-    pub(crate) read: u32,
+    pub(crate) given: u32,
 }
 
 /// What one road read of the settled pieces: the count the medium gave a read of, the first of them that read
@@ -227,24 +262,24 @@ impl Observed {
 /// the first unit the medium gives no read of.
 pub(crate) fn observed(medium: &mut dyn Medium, settled: &[Settled]) -> Observed {
     let mut observed = Observed::default();
-    let mut unit = vec![0_u8; PIECE];
+    let mut unit = Box::new([0_u8; PIECE]);
     for piece in settled {
         let len = piece.len as usize;
-        let read = match medium.read(piece.start, &mut unit) {
-            Ok(read) => read.min(len),
+        let given = match medium.read(piece.start, &mut unit) {
+            Ok(given) => given.min(len),
             Err(why) => {
                 observed.unread = Some(format!("the piece at byte {}: {why}", piece.start));
                 break;
             }
         };
         observed.read += 1;
-        let stored = read == len && sha256_of(&unit[..len]) == piece.sha256;
+        let stored = given == len && sha256_of(&unit[..len]) == piece.sha256;
         if !stored && observed.failed.is_none() {
             observed.failed = Some(Failed {
                 write: piece.write,
                 start: piece.start,
                 len: piece.len,
-                read: read as u32,
+                given: given as u32,
             });
         }
     }
@@ -281,12 +316,12 @@ pub(crate) struct Start {
 
 /// The reading's report, the one line of `cell-reading`: the start that read and its road, the start whose
 /// tenure the replayed record states, the count of the pieces that record settles, and what the road read of
-/// them. `writes` is `None` where the record did not replay; `observed.unread` then holds the reason.
+/// them. `writer` is `None` where the record did not replay; `observed.unread` then holds the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Report {
     pub(crate) by: Start,
     pub(crate) road: Road,
-    pub(crate) writes: Option<u64>,
+    pub(crate) writer: Option<u64>,
     pub(crate) settled: u64,
     pub(crate) observed: Observed,
 }
@@ -299,7 +334,7 @@ impl Report {
                 "write": failed.write,
                 "start": failed.start,
                 "len": failed.len,
-                "read": failed.read,
+                "given": failed.given,
             })
         });
         let value = json!({
@@ -311,7 +346,7 @@ impl Report {
             "authority": authority,
             "coverage": coverage,
             "road": self.road.word(),
-            "writes": self.writes,
+            "writer": self.writer,
             "settled": self.settled,
             "read": self.observed.read,
             "failed": failed,
@@ -324,57 +359,70 @@ impl Report {
     /// [`Report::line`] writes for the report it states.
     pub(crate) fn parse(line: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(line.strip_suffix('\n')?).ok()?;
-        let optional = |member: &Value| match member {
-            Value::Null => Some(None),
-            stated => stated.as_u64().map(Some),
-        };
-        let failed = match &value["failed"] {
-            Value::Null => None,
-            failed => Some(Failed {
-                write: failed["write"].as_u64()?,
-                start: failed["start"].as_u64()?,
-                len: u32::try_from(failed["len"].as_u64()?).ok()?,
-                read: u32::try_from(failed["read"].as_u64()?).ok()?,
+        let whole = |member: &Value| member.as_u64();
+        let narrow = |member: &Value| u32::try_from(member.as_u64()?).ok();
+        let failed = &value["failed"];
+        let failed = match failed.is_null() {
+            true => None,
+            false => Some(Failed {
+                write: whole(&failed["write"])?,
+                start: whole(&failed["start"])?,
+                len: narrow(&failed["len"])?,
+                given: narrow(&failed["given"])?,
             }),
         };
-        let unread = match &value["unread"] {
-            Value::Null => None,
-            why => Some(why.as_str()?.to_owned()),
-        };
-        let road = value["road"].as_str()?;
+        let (writer, unread, road) = (&value["writer"], &value["unread"], value["road"].as_str()?);
         let report = Self {
             by: Start {
                 run: value["run"].as_str()?.to_owned(),
-                cycle: value["cycle"].as_u64()?,
-                ordinal: value["ordinal"].as_u64()?,
+                cycle: whole(&value["cycle"])?,
+                ordinal: whole(&value["ordinal"])?,
             },
             road: (Road::ALL.into_iter()).find(|known| known.word() == road)?,
-            writes: optional(&value["writes"])?,
-            settled: value["settled"].as_u64()?,
+            writer: match writer.is_null() {
+                true => None,
+                false => Some(whole(writer)?),
+            },
+            settled: whole(&value["settled"])?,
             observed: Observed {
-                read: value["read"].as_u64()?,
+                read: whole(&value["read"])?,
                 failed,
-                unread,
+                unread: match unread.is_null() {
+                    true => None,
+                    false => Some(unread.as_str()?.to_owned()),
+                },
             },
         };
         (report.line() == line).then_some(report)
     }
 
+    /// Whether the reading left something unread: its record did not replay, its reads ended ahead of the last
+    /// settled piece, or it read fewer pieces than the record settles.
+    fn unread(&self) -> bool {
+        self.writer.is_none()
+            || self.observed.unread.is_some()
+            || self.observed.read != self.settled
+    }
+
     /// `fact` is the first fact of this report that fails the start `checked`, or `None` where every settled
-    /// piece read back: [`UNREAD`] for a report of another run, cycle or start, [`UNSTORED`] for a piece that
-    /// read short or with other bytes, and [`UNREAD`] again for a record that did not replay and a settled
-    /// piece no read was given of.
-    pub(crate) fn fact(&self, checked: &Start) -> Option<&'static str> {
-        if self.by != *checked {
+    /// piece read back. `declared` is the start and the count of settled pieces that the writes record states
+    /// when the check replays it, or `None` where it does not replay. The facts, in their order: [`UNREAD`] for
+    /// a report of another run, cycle or start and for one that states another start or count than `declared`;
+    /// [`UNSTORED`] for a piece that read short or with other bytes; [`UNREAD`] for a reading that left
+    /// something unread.
+    pub(crate) fn fact(
+        &self,
+        checked: &Start,
+        declared: Option<(u64, u64)>,
+    ) -> Option<&'static str> {
+        let stated = self.writer.map(|writer| (writer, self.settled));
+        if self.by != *checked || stated.is_none() || stated != declared {
             return Some(UNREAD);
         }
         if self.observed.failed.is_some() {
             return Some(UNSTORED);
         }
-        let whole = self.writes.is_some()
-            && self.observed.unread.is_none()
-            && self.observed.read == self.settled;
-        (!whole).then_some(UNREAD)
+        self.unread().then_some(UNREAD)
     }
 }
 
@@ -394,13 +442,17 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Report>, String> {
         .ok_or_else(|| format!("{READING} is no report of a reading"))
 }
 
-/// `record` replays the writes record of `dir` for the start `by`.
+/// The most starts that may stand between a record's start and the start that reads it.
+const STARTS_BEHIND: u64 = 64;
+
+/// `record` replays the writes record of `dir` for the start `by`, which reads or checks it.
 ///
 /// # Errors
 ///
 /// The reason, where no record stands, where it does not read inside [`RECORD_LIMIT`] bytes or does not
-/// replay, and where it is of another run or cycle than `by`.
-fn record(dir: &Path, by: &Start) -> Result<(Header, Vec<Settled>), String> {
+/// replay, where it is of another run or cycle than `by`, and where the device may hold a later tenure's
+/// writes: the record states no earlier start than `by`, or a start between the two entered its tenure.
+pub(crate) fn record(dir: &Path, by: &Start) -> Result<(Header, Vec<Settled>), String> {
     let bytes = state::read_bounded(dir, WRITES, RECORD_LIMIT)
         .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?
         .ok_or_else(|| format!("no {WRITES} stands"))?;
@@ -412,6 +464,25 @@ fn record(dir: &Path, by: &Start) -> Result<(Header, Vec<Settled>), String> {
         let (run, cycle) = (&header.run, header.cycle);
         return Err(format!("{WRITES} is of run {run} and cycle {cycle}"));
     }
+    let writer = header.ordinal;
+    if writer >= by.ordinal || by.ordinal - writer > STARTS_BEHIND {
+        let reader = by.ordinal;
+        return Err(format!(
+            "{WRITES} states the start {writer}, which the start {reader} does not follow closely"
+        ));
+    }
+    let base = Base {
+        run: by.run.clone(),
+        cycle: by.cycle,
+        ..super::authority::based(dir.to_path_buf())
+    };
+    for between in writer + 1..by.ordinal {
+        if entered(dir, between, &base)? {
+            return Err(format!(
+                "the start {between} entered a tenure behind the record: the device may hold its writes"
+            ));
+        }
+    }
     Ok((header, settled))
 }
 
@@ -422,14 +493,16 @@ fn record(dir: &Path, by: &Start) -> Result<(Header, Vec<Settled>), String> {
 ///
 /// # Errors
 ///
-/// The publish's error; the report of an earlier reading, or none, then stands.
+/// The publish's error. Behind an error ahead of the rename, the report of an earlier reading, or none,
+/// stands. Behind an error of the directory's open or sync, the new report stands at its name with its entry
+/// unsynced.
 pub(crate) fn taken(
     dir: &Path,
     by: &Start,
     road: Road,
     read: impl FnOnce(&[Settled]) -> Observed,
 ) -> io::Result<Report> {
-    let (writes, settled, observed) = match record(dir, by) {
+    let (writer, settled, observed) = match record(dir, by) {
         Ok((header, settled)) => {
             let observed = match settled.is_empty() {
                 true => Observed::default(),
@@ -442,7 +515,7 @@ pub(crate) fn taken(
     let report = Report {
         by: by.clone(),
         road,
-        writes,
+        writer,
         settled,
         observed,
     };
@@ -466,24 +539,24 @@ fn told_of(taken: &io::Result<Report>) {
             ));
         }
         Err(error) => told(format_args!(
-            "{READING} did not publish: {:?}; check reads {UNREAD}",
+            "{READING} did not publish: {:?}; behind a failed sync of the directory it may stand unsynced",
             error.kind()
         )),
     }
 }
 
 /// A reader of an opened node: it reads into the unit it is given at a byte offset.
-pub(crate) type NodeRead = Box<dyn FnMut(&mut [u8], u64) -> io::Result<usize> + Send>;
+pub(crate) type Units = Box<dyn FnMut(&mut [u8], u64) -> io::Result<usize> + Send>;
 
 /// A block node as its opener found it: the numbers and the kind of the opened file, and its reader.
-pub(crate) struct Opened {
+pub(crate) struct Found {
     pub(crate) rdev: u64,
     pub(crate) block: bool,
-    pub(crate) read: NodeRead,
+    pub(crate) read: Units,
 }
 
 /// How a reading opens the kernel's node; [`direct`] on a cell.
-pub(crate) type Opener = Arc<dyn Fn(&Path) -> io::Result<Opened> + Send + Sync>;
+pub(crate) type Open = Arc<dyn Fn(&Path) -> io::Result<Found> + Send + Sync>;
 
 /// `direct` opens `path` as the cell's own read of the kernel's node opens it: for reading, with direct I/O,
 /// following no link and waiting on nothing.
@@ -491,13 +564,13 @@ pub(crate) type Opener = Arc<dyn Fn(&Path) -> io::Result<Opened> + Send + Sync>;
 /// # Errors
 ///
 /// The error of the open or of the opened file's metadata.
-pub(crate) fn direct(path: &Path) -> io::Result<Opened> {
+pub(crate) fn direct(path: &Path) -> io::Result<Found> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let meta = file.metadata()?;
-    Ok(Opened {
+    Ok(Found {
         rdev: meta.rdev(),
         block: meta.file_type().is_block_device(),
         read: Box::new(move |into, start| file.read_at(into, start)),
@@ -506,14 +579,14 @@ pub(crate) fn direct(path: &Path) -> io::Result<Opened> {
 
 /// The kernel's block node of one namespace, read through a unit aligned for direct I/O.
 struct Node {
-    read: NodeRead,
+    read: Units,
     bounce: Vec<u8>,
     at: usize,
 }
 
 /// `node` opens the block node `namespace` of `host` and admits it only where the opened file is a block
 /// device whose numbers are the namespace's and whose serial is `serial`, as the cell's own read does.
-fn node(host: &Host, namespace: &str, serial: &str, open: Opener) -> Result<Node, String> {
+fn node(host: &Host, namespace: &str, serial: &str, open: Open) -> Result<Node, String> {
     let opened = open(&host.dev().join(namespace))
         .map_err(|error| format!("the node {namespace} does not open: {:?}", error.kind()))?;
     let number = format!("{}:{}", libc::major(opened.rdev), libc::minor(opened.rdev));
@@ -535,15 +608,15 @@ fn node(host: &Host, namespace: &str, serial: &str, open: Opener) -> Result<Node
 }
 
 impl Medium for Node {
-    fn read(&mut self, start: u64, into: &mut [u8]) -> Result<usize, String> {
+    fn read(&mut self, start: u64, into: &mut [u8; PIECE]) -> Result<usize, String> {
         let aligned = (self.bounce)
-            .get_mut(self.at..self.at.saturating_add(into.len()))
+            .get_mut(self.at..self.at.saturating_add(PIECE))
             .ok_or("no aligned unit")?;
         let read = (self.read)(aligned, start).map_err(|error| match error.raw_os_error() {
             Some(code) => format!("{:?} errno {code}", error.kind()),
             None => format!("{:?}", error.kind()),
         })?;
-        let read = read.min(into.len());
+        let read = read.min(PIECE);
         into[..read].copy_from_slice(&aligned[..read]);
         Ok(read)
     }
@@ -551,6 +624,11 @@ impl Medium for Node {
 
 /// `within` runs `work` on a thread of its own and waits `bound` for its answer, so a read the device holds
 /// leaves the caller's thread free. A thread that has not answered by then is left to end by itself.
+///
+/// # Errors
+///
+/// The reason, for a thread that did not start and for one that gave no answer inside `bound`: its work
+/// outlasted the bound or ended with none.
 fn within<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     bound: Duration,
@@ -561,13 +639,12 @@ fn within<T: Send + 'static>(
         .spawn(move || drop(answers.send(work())))
         .map_err(|error| format!("the reading's thread: {:?}", error.kind()))?;
     answer.recv_timeout(bound).map_err(|_| {
-        let bound = bound.as_secs();
-        format!("the node's reads gave no answer inside {bound} s")
+        let bound = bound.as_millis();
+        format!("the node's reads gave no answer inside {bound} ms")
     })
 }
 
 /// What a start that finds its cycle's writes record hands the reading it makes ahead of its bind.
-#[derive(Clone)]
 pub(crate) struct Prebind {
     pub(crate) run: String,
     pub(crate) cycle: u64,
@@ -575,7 +652,7 @@ pub(crate) struct Prebind {
     pub(crate) namespace: String,
     /// The longest the start waits for the node's reads.
     pub(crate) bound: Duration,
-    pub(crate) open: Opener,
+    pub(crate) open: Open,
 }
 
 impl Prebind {
@@ -610,19 +687,21 @@ impl Prebind {
 }
 
 /// A reading owed through the driver a start's owner attaches: that start's report stands, made through the
-/// kernel's node, with something unread. `turn` runs between two looks for a read's completion.
+/// kernel's node, with no piece failed and something unread. `turn` runs between two looks for a read's
+/// completion, with that read outstanding.
 pub(crate) struct Owed {
     dir: PathBuf,
     by: Start,
     pub(crate) turn: Box<dyn Fn()>,
 }
 
-/// `owed` returns the reading the owner of the start `by` makes through its driver, or `None` where the report
-/// in `dir` is not that start's, was not made through the kernel's node, or leaves nothing unread.
+/// `owed` returns the reading the owner of the start `by` makes through its driver. It returns `None` where no
+/// report of that start stands in `dir`, where the report was not made through the kernel's node, where a
+/// piece of it failed, and where it left nothing unread.
 pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
     let report = standing(dir).ok().flatten()?;
-    let unread = report.by == *by && report.road == Road::Kernel && report.fact(by) == Some(UNREAD);
-    unread.then(|| Owed {
+    let kernel = report.by == *by && report.road == Road::Kernel;
+    (kernel && report.observed.failed.is_none() && report.unread()).then(|| Owed {
         dir: dir.to_path_buf(),
         by: by.clone(),
         turn: Box::new(std::hint::spin_loop),
@@ -630,58 +709,72 @@ pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
 }
 
 /// The driver a start's owner attached, read one unit a call into a maintenance buffer of the tenure's arena.
-struct Driven<'d, D> {
-    disk: &'d mut D,
-    arena: &'d BufferArena<TestPlatform>,
-    turn: &'d dyn Fn(),
+/// `disk` has no command outstanding when a read begins, and `turn` runs between two looks for the read's
+/// completion.
+pub(crate) struct Driven<'d, D> {
+    pub(crate) disk: &'d mut D,
+    pub(crate) arena: &'d BufferArena<TestPlatform>,
+    pub(crate) turn: &'d dyn Fn(),
 }
 
 impl<D: Disk> Medium for Driven<'_, D> {
-    /// A read returns once its completion is picked or a quiesce proved the driver's stop, so no command of the
-    /// reading is outstanding when the driver passes on. A driver that reports its device lost and proves no
-    /// stop holds the call; the start's limit then ends the owner's unit.
-    fn read(&mut self, start: u64, into: &mut [u8]) -> Result<usize, String> {
-        let len = u32::try_from(into.len()).map_err(|_| "a unit past the driver's range")?;
+    /// A read returns once the driver refused it or its completion is picked, so no command of the reading is
+    /// outstanding when the driver passes on. A driver that never reports the completion holds the call; the
+    /// start's limit then ends the owner's unit. A call that unwinds with the read outstanding leaves the
+    /// read's buffer out of its pool.
+    fn read(&mut self, start: u64, into: &mut [u8; PIECE]) -> Result<usize, String> {
+        let len = PIECE as u32;
+        let block = self.disk.geometry().block_size;
+        if block == 0 || !len.is_multiple_of(block) {
+            return Err(format!(
+                "a device of {block}-byte blocks reads no whole piece"
+            ));
+        }
         let range = DeviceRange::new(start, len).map_err(|error| format!("{error:?}"))?;
         let buffer = (self.arena.acquire(PoolKind::Maintenance))
             .map_err(|_| "no maintenance buffer is free")?;
         let memory = buffer.range(len).map_err(|error| format!("{error:?}"))?;
         let token = CommandToken::from_raw(0);
-        // SAFETY: `memory` is a prefix of `buffer`, an arena buffer this call holds until it returns, so it
-        // stays mapped, and no reference to its bytes is formed until the completion is picked or a stop is
-        // proven below. `range` and `memory` are both `len` bytes, one unit. The reading runs ahead of the
-        // cache's first command and one read at a time, so no other token is outstanding on this driver, and
-        // the command has ended before this function returns the driver to its caller.
+        // The buffer returns to its pool only where the device no longer holds it: behind a refused submit and
+        // behind the read's picked completion.
+        let buffer = ManuallyDrop::new(buffer);
+        // SAFETY: `memory` is a prefix of `buffer`, an arena buffer that stays out of its pool until the submit
+        // is refused or the read's completion is picked, so its bytes stay mapped, and this function forms no
+        // reference to them before that pick. `range` and `memory` are both one piece, a multiple of the
+        // device's block size by the check above. Token 0 is the driver's one outstanding token: the caller
+        // hands over a driver with no command outstanding, and each read ends at its picked completion, ahead
+        // of the next submit and of the driver's return to its caller.
         let submitted = unsafe { self.disk.submit_read(token, range, memory) };
         if let Err(refusal) = submitted {
+            drop(ManuallyDrop::into_inner(buffer));
             return Err(format!("the driver refused the read: {:?}", refusal.reason));
         }
         let mut picked = Vec::with_capacity(1);
         let status = loop {
             let mut sink = CompletionSink::new(&mut picked, 1);
             self.disk.pick_completions(&mut sink);
-            if let Some(completion) = picked.pop() {
-                break completion.status;
+            match picked.pop() {
+                Some(completion) if completion.token == token => break completion.status,
+                Some(_) | None => (self.turn)(),
             }
-            if self.disk.lost() && self.disk.quiesce() == QuiesceStatus::Stopped {
-                return Err("the driver lost its device under the read".to_owned());
-            }
-            (self.turn)();
         };
-        let read = match status.classify(len) {
-            Classification::Success => into.len(),
-            Classification::Short { transferred } => (transferred as usize).min(into.len()),
+        let buffer = ManuallyDrop::into_inner(buffer);
+        let given = match status.classify(len) {
+            Classification::Success => PIECE,
+            Classification::Short { transferred } => (transferred as usize).min(PIECE),
             Classification::Failed => {
                 return Err(format!("the device failed the read: {status:?}"));
             }
         };
-        into[..read].copy_from_slice(&buffer.bytes()[..read]);
-        Ok(read)
+        into[..given].copy_from_slice(&buffer.bytes()[..given]);
+        Ok(given)
     }
 }
 
 /// The gated owner's adapter for a tenure that owes a reading. It reads through the first driver its inner
 /// adapter hands out, ahead of handing that driver to the cache, and gives every driver on and back unchanged.
+/// The inner adapter hands out a driver with no command outstanding, as the rig's does: [`Driven`] reads on
+/// that ground.
 pub(crate) struct Attached<'a, W> {
     inner: W,
     owed: Option<Owed>,

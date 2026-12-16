@@ -3,18 +3,11 @@
 
 use std::cell::Cell;
 use std::ffi::OsString;
-use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::super::cell::binding::Host;
-use super::super::cell::channel::Remote;
-use super::super::cell::commands::own_euid;
-use super::super::cell::exercise::Exercise;
 use super::super::cell::measure::tagged;
-use super::super::cell::pattern::Pattern;
-use super::super::cell::rules::Opening;
-use super::check::{READING_TAG, Read, check_under, printed, resulted};
+use super::check::{READING_TAG, Read, check_by, printed, resulted};
 use super::reading::{UNREAD, UNSTORED};
 
 fn cell(ok: bool, reason: &str) -> Value {
@@ -100,10 +93,7 @@ fn the_case_prints_one_result_the_cell_s_clock_and_the_report_s_line_or_nothing(
     };
     let texted = result.replace("32772", "\"32772\"");
     assert_eq!(lines(None), format!("\nRESULT {texted}\n\nCLOCK {clock}\n"));
-    let unread = Read {
-        fact: Some(UNREAD),
-        line: None,
-    };
+    let unread = Read::Missing;
     let refused = texted
         .replace("\"ok\":true", "\"ok\":false")
         .replace("\"Warm\"", "\"check:reading\"");
@@ -111,9 +101,9 @@ fn the_case_prints_one_result_the_cell_s_clock_and_the_report_s_line_or_nothing(
         lines(Some(&unread)),
         format!("\nRESULT {refused}\n\nCLOCK {clock}\n")
     );
-    let read = Read {
+    let read = Read::Stands {
+        line: "{\"record\":\"cell-reading\"}\n".to_owned(),
         fact: None,
-        line: Some("{\"record\":\"cell-reading\"}\n".to_owned()),
     };
     let reported = format!(
         "\nRESULT {texted}\n\nCLOCK {clock}\n\n{READING_TAG} {{\"record\":\"cell-reading\"}}\n"
@@ -141,43 +131,77 @@ fn the_case_prints_one_result_the_cell_s_clock_and_the_report_s_line_or_nothing(
     assert_eq!(refused, "standard output: BrokenPipe");
 }
 
-type Unreached = Remote<fn() -> Option<u64>>;
-
-/// A word the gated start refuses exits 2 ahead of the cell's check, and a status other than 0 of the cell's
-/// check passes through: each prints no line and reaches neither seam.
+/// The case runs the cell's check once, behind its own reading of the two words, and prints only behind a
+/// status of 0. An arm's or an instant's word the gated start refuses exits 2 with the cell's check not run. A
+/// status other than 0 passes through and prints no line, whatever the cell's check wrote. Behind a status of 0
+/// the case prints one `RESULT` line: `check:reading` under an instant with no report, and the cell's verdict
+/// under the control arm and with no instant. The command runs the cell's own check in that place.
 #[test]
-fn a_refused_word_and_a_cell_check_that_ends_other_than_0_print_no_line() {
-    let host = Host::system();
+fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
+    let whole = printed_by(&[&cell(true, "Warm").to_string()], &["{}"]);
+    let (held, unread) = (Some("segment-write"), Some((false, "check:reading")));
+    let passed = Some((true, "Warm"));
     let rows = [
-        ("an instant outside the nine names", Some("no state"), None),
-        ("no point of this kind", Some("root-slot-landed"), None),
-        ("another arm's word", Some("segment-write"), Some("events")),
-        ("a caller the cell refuses", Some("segment-write"), None),
         (
-            "a caller the cell refuses under control",
+            "an instant outside the nine names",
+            Some("no state"),
+            None,
+            0,
+            (2, 0, None),
+        ),
+        (
+            "no point of this kind",
+            Some("root-slot-landed"),
+            None,
+            0,
+            (2, 0, None),
+        ),
+        ("another arm's word", held, Some("events"), 0, (2, 0, None)),
+        ("a cell check that failed", held, None, 1, (1, 1, None)),
+        (
+            "a cell check that refused",
             None,
             Some("control"),
+            2,
+            (2, 1, None),
         ),
+        ("an instant and no report", held, None, 0, (0, 1, unread)),
+        ("the control arm", held, Some("control"), 0, (0, 1, passed)),
+        ("no instant", None, None, 0, (0, 1, passed)),
     ];
-    for (what, instant, arm) in rows {
+    for (what, instant, arm, status, (exit, ran, verdict)) in rows {
         let var = |name: &str| match name {
             "KESTRIKE_CELL_INSTANT" => instant.map(OsString::from),
             "KESTRIKE_CELL_ARM" => arm.map(OsString::from),
             _ => None,
         };
-        let reached = Cell::new(0);
-        let listening = |_: &Path| {
-            reached.set(reached.get() + 1);
-            Ok(true)
+        let runs = Cell::new(0);
+        let cell = |printed: &mut Vec<u8>| {
+            runs.set(runs.get() + 1);
+            printed.extend_from_slice(&whole);
+            status
         };
-        let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
-            reached.set(reached.get() + 1);
-            Err::<Unreached, _>("no owner".to_owned())
-        };
-        let (mut clock, mut out) = (|| Some(1), Vec::new());
-        let caller = (own_euid(), (1, &host));
-        let exit = check_under(&var, caller, (listening, connect), &mut clock, &mut out);
-        assert_eq!((exit, reached.get()), (2, 0), "{what}");
-        assert!(out.is_empty(), "{what}: {out:?}");
+        let mut out = Vec::new();
+        let ended = check_by(&var, cell, &mut out);
+        assert_eq!((ended, runs.get()), (exit, ran), "{what}");
+        let text = String::from_utf8(out).unwrap();
+        let results: Vec<&str> = (text.lines())
+            .filter_map(|line| line.strip_prefix("RESULT "))
+            .collect();
+        let printed = results.first().map(|result| {
+            let result: Value = serde_json::from_str(result).unwrap();
+            let reason = result["reason_code"].as_str().unwrap().to_owned();
+            (result["ok"].as_bool().unwrap(), reason)
+        });
+        let printed = printed.as_ref().map(|(ok, reason)| (*ok, reason.as_str()));
+        assert_eq!(printed, verdict, "{what}: {text}");
+        assert_eq!(results.len(), usize::from(verdict.is_some()), "{what}");
+        assert_eq!(text.is_empty(), verdict.is_none(), "{what}: {text}");
+    }
+    let source = include_str!("check.rs");
+    let command = &source[source.find("\npub(crate) fn check_command(").unwrap()..];
+    let command = &command[..command.find("\n}\n").unwrap()];
+    for call in ["commands::check_as(", "check_by(var, cell, &mut Printed)"] {
+        assert_eq!(command.matches(call).count(), 1, "{call}: {command}");
     }
 }

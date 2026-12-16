@@ -151,10 +151,16 @@ with an unproven stop.
 
 The cycle's second `start`, the one that finds the cycle's `cell-writes` under the same two words, reads the
 device before its owner writes to it. It replays `cell-writes` by the reader's rules above over pieces of 4096
-bytes. A piece is settled by the last write over it whose `completed` line has `ok` true. A write the device
-refused changes no piece. A piece is open, and is not read, where the last write over it was in flight or has a
-`completed` line whose `ok` is false. The reading then reads each settled piece from the device and compares
-its SHA-256 with the digest the write's line states. A short read counts as a piece the device does not hold.
+bytes. The last write over a piece that the device took decides the piece. The piece is settled, with that
+write's digest, where the write has a `completed` line whose `ok` is true. It is open, and is not read, where
+the write was in flight or has a `completed` line whose `ok` is false. A write the device refused changes no
+piece. The reading then reads each settled piece from the device and compares its SHA-256 with the digest the
+write's line states. A short read counts as a piece the device does not hold.
+
+A record replays for a reading only where the device can hold no later tenure's writes: its header states an
+earlier start than the reading's, and no start between the two entered a tenure. A record in which a write's
+shorter last piece lands on a longer settled piece does not replay either, since no digest would hold that
+piece's remaining bytes.
 
 The reading takes one of two roads to the device, and its report states which:
 
@@ -167,14 +173,16 @@ The start takes the first road. A reservation the first tenure left standing can
 every reservation of the cache is of the exclusive type, under which a registrant that does not hold has no
 access. Where the node does not open, is another device's, refuses a read or gives no answer in time, the
 start's report states the reason as `unread` and the start goes on; the reading never ends a `start`. The owner
-of that start then finds its own start's report with something unread, and takes the second road ahead of the
-cache's first command. A start that reuses a standing bind runs no bind step and reads nothing.
+of that start then finds its own start's report with no piece failed and something unread, and takes the
+second road ahead of the cache's first command. A start that reuses a standing bind runs no bind step and
+reads nothing, and its owner then owes no reading.
 
 On either road the reading precedes every write of the second start and passes through no serving owner. The
 first runs ahead of the bind that gives the owner its driver, and the second ahead of the cache's hold of that
-driver. The report is replaced in one synced act, the cell's own publish of a record: the report is written
-and synced under a staging name, renamed over `cell-reading`, and the directory is synced, each ahead of the
-cache's open. A reading whose report does not publish leaves the earlier report, or none.
+driver. The report is replaced by the cell's own publish of a record: the report is written and synced under a
+staging name, renamed over `cell-reading`, and the directory is synced, each ahead of the cache's open. Behind
+an error ahead of the rename the earlier report, or none, stands. Behind a failed sync of the directory the new
+report stands at its name with its entry unsynced, and `check` judges it.
 
 `cell-reading` is one line, a JSON object:
 
@@ -183,13 +191,14 @@ cache's open. A reading whose report does not publish leaves the earlier report,
 | `record`, `form`, `run`, `cycle`, `authority`, `coverage` | `cell-reading`, 1, the run and the cycle, `gated`, `store` |
 | `ordinal` | the start that read |
 | `road` | `kernel` or `attach` |
-| `writes` | the start whose tenure `cell-writes` states; null where the record did not replay |
+| `writer` | the start whose tenure `cell-writes` states; null where the record did not replay |
 | `settled` | the count of the settled pieces |
 | `read` | the count of the settled pieces the road gave a read of |
-| `failed` | null, or the first settled piece that read short or with other bytes: `write` (the write's number), `start` and `len` (bytes on the device) and `read` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes) |
-| `unread` | null, or the reason the reads ended ahead of the last piece or the record did not replay: no `cell-writes`, one of another run or cycle, or one with a whole line that is no line of its table |
+| `failed` | null, or the first settled piece that read short or with other bytes: `write` (the write's number), `start` and `len` (bytes on the device) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes) |
+| `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table; a shorter piece lands on a settled one; or it states no earlier start than the reading's, or a start between the two entered a tenure |
 
-A record that settles no piece is read by neither road and leaves a report whose `settled` is 0.
+A record that settles no piece is read by neither road and leaves a report whose `settled` is 0. The check
+passes such a report: the record states no completed write to judge.
 
 ## The case check
 
@@ -200,19 +209,19 @@ The case runs the cell's own check and prints:
 - the cell's `CLOCK` line as it stands;
 - under `event` with an instant, where a report stands, one `READING` line that states the report.
 
-A status other than 0 of the cell's check passes through, and the case then prints no line. A word the gated
-`start` refuses exits 2 ahead of the cell's check. The cell's report `cell-check.<ordinal>` keeps the cell's
-object.
+A status other than 0 of the cell's check passes through, and the case then prints no line. An arm's or an
+instant's word the gated `start` refuses exits 2 ahead of the cell's check. The cell's report
+`cell-check.<ordinal>` keeps the cell's object.
 
 Under `event` with an instant, where the cell's `ok` is true, the case judges the reading for the start the cell
-judged, the last start of the state directory. Where a fact of it fails, the case prints `ok` false with that
-fact as `reason_code`:
+judged, the last start of the state directory. It replays `cell-writes` beside the report. Where a fact fails,
+the case prints `ok` false with that fact as `reason_code`:
 
 | Code | The fact that fails |
 | --- | --- |
-| `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start; the record did not replay; or neither road gave a read of a settled piece |
+| `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start; the record did not replay for the reading, or does not replay for the check, or states another start or count of settled pieces than the report; or neither road gave a read of a settled piece |
 | `check:completed-write` | a settled piece read short or with other bytes |
 
-A piece that failed is stated ahead of a piece that stayed unread. Where the cell's `ok` is false, the cell's
-`reason_code` stands. Under `control`, and with no instant, the case reads no report and prints the cell's
-verdict.
+The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
+unread. Where the cell's `ok` is false, the cell's `reason_code` stands. Under `control`, and with no instant,
+the case reads no report and prints the cell's verdict, whatever `cell-reading` holds.

@@ -18,7 +18,7 @@ use super::commands::{
 };
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
-use super::hold::{self, Armed, Header, WRITES, Writes};
+use super::hold::{self, Armed, Arming, Header, WRITES, Writes};
 use super::instant::{ARM, INSTANT, Instant, WORDS, named};
 use super::owner_tests::{Doubled, Run, rig, shape};
 use super::reading::READING;
@@ -315,8 +315,9 @@ fn the_owner_holds_a_standing_writes_record_to_an_earlier_start_that_left_both_i
 }
 
 /// The start's own command runs through to a recorded tenure. The command is `start_worded` over the host's
-/// service manager and the cell's launch, and names no kind of its own; the rows of a gated start above run
-/// `start_worded` too. A start under the event arm with an instant hands its owner's unit the two words. An
+/// service manager and the cell's launch, and names no kind of its own; `start_worded` picks the kind that
+/// reads the start's words, and the rows of a gated start below run it too. A start under the event arm with
+/// an instant hands its owner's unit the two words. An
 /// owner that reads those words arms the cycle's first tenure, begins the record and runs under
 /// `hold::tenured`: over the simulated disk the tenure opens and stops clean, its record states each write with
 /// its completion, and the composition returns no latch. Over a record that lost its name ahead of its first
@@ -330,6 +331,10 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
     for kind in ["start_under(", "ebs", "Kind"] {
         assert!(!command.contains(kind), "{kind}: {command}");
     }
+    let worded_start = &source[source.find("\npub(crate) fn start_worded<").unwrap()..];
+    let worded_start = &worded_start[..worded_start.find("\n}\n").unwrap()];
+    let kind = "&|binder, _| worded(var, binder)";
+    assert_eq!(worded_start.matches(kind).count(), 1, "{worded_start}");
     let mut cycle = Cycle::new();
     cycle.manifested();
     worded_as(&mut cycle, Some("event"), Some("segment-write"));
@@ -364,7 +369,7 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
         let armed = armed(&unit, &base.state, (&base.run, base.cycle)).unwrap();
         assert_eq!(armed, Armed::First(held));
         let arming = recorded(&base, 1, armed).unwrap();
-        assert!(arming.0.is_some() && arming.1.is_none());
+        assert!(matches!(arming, Arming::Recorded(_)));
         if lost {
             std::fs::rename(base.state.join(WRITES), base.state.join("moved")).unwrap();
         }
@@ -423,13 +428,13 @@ fn only_the_cycle_s_first_tenure_under_an_instant_begins_a_writes_record() {
     let base = cycle.base();
     let stands = || cycle.state.join(WRITES).exists();
     for unrecorded in [Armed::Nothing, Armed::Later(Instant::SuffixWrite, 1)] {
-        let (writes, owed) = recorded(&base, 2, unrecorded).unwrap();
-        assert!(writes.is_none() && owed.is_none(), "{unrecorded:?}");
+        let arming = recorded(&base, 2, unrecorded);
+        assert!(matches!(arming, Ok(Arming::Plain)), "{unrecorded:?}");
         assert!(!stands(), "{unrecorded:?}");
         assert!(!cycle.state.join(READING).exists(), "{unrecorded:?}");
     }
     let first = Armed::First(Instant::SuffixWrite);
-    assert!(recorded(&base, 2, first).unwrap().0.is_some());
+    assert!(matches!(recorded(&base, 2, first), Ok(Arming::Recorded(_))));
     assert!(stands());
     let text = std::fs::read_to_string(cycle.state.join(WRITES)).unwrap();
     let stated = Header {
