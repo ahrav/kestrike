@@ -1109,19 +1109,20 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     );
     assert!(log(&storage).2, "premise (step 3): the log is idle");
 
-    // Step 4. No slot service ran behind the removal, so the entry's units are still held here.
+    // Step 4. No slot service ran behind the removal, and a volume tick runs none, so behind the drawn ticks the
+    // entry's units are still held: the drains are the first slot service behind the removal.
     let (first, units) = (locator.start_unit(), u64::from(locator.len_units()));
     let returned = || {
         (free_runs(&storage).into_iter())
             .any(|(start, len)| start <= first && first + units <= start + len)
     };
+    for _ in 0..draw.idle {
+        tick(&mut dev.volume, &dev.control);
+    }
     assert!(
         !returned(),
         "premise (step 4): the entry's units are held until slot service runs"
     );
-    for _ in 0..draw.idle {
-        tick(&mut dev.volume, &dev.control);
-    }
     for _ in 0..=draw.service {
         serve(&storage);
     }
@@ -1131,9 +1132,10 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     );
 
     // Step 5. The fill's payload write ends before its publication appends the INSERT, and nothing ticks the
-    // volume behind the publication.
+    // volume behind the publication, so the INSERT stays in the log's open block.
     let refill = key(draw.refill);
     if removal != Removal::Replaced {
+        let next = storage.pool().capture_lock().unwrap().suffix.next_seq();
         let refilled = publish(&storage, &mut dev, &refill, &draw.body(draw.refill))
             .expect("premise (step 5): the refill publishes");
         let theirs = Identity {
@@ -1148,6 +1150,18 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
                 && theirs.allocation != identity.allocation,
             "premise (step 5): the entry's unit holds the refill's record, whose header names the refill's key \
              and an allocation word other than the entry's"
+        );
+        let (appended, head, idle, queued) = {
+            let pool = storage.pool();
+            let capture = pool.capture_lock().unwrap();
+            let log = &capture.suffix;
+            (log.next_seq() - next, log.head(), log.idle(), log.queued())
+        };
+        assert!(
+            appended == 1 && !idle && head == r + 1 && queued.0 == 1 && queued.1 > 0,
+            "premise (step 5): the refill's publication appended one record to the log, which holds it in its \
+             open block at the head r + 1 with no block sealed behind r: appended {appended}, idle {idle}, \
+             head {head}, r {r}, blocks and open bytes {queued:?}"
         );
     }
 
