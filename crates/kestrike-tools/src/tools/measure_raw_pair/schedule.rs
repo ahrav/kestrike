@@ -81,11 +81,85 @@ fn open_rows_within(workload: &Workload, cap: u64) -> Result<u64, Unbuilt> {
 }
 
 /// A section of a tape.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     Load,
     Open,
     Saturation,
+}
+
+/// One row of a tape: its offset, which a row of the open section alone holds, its key and its class.
+#[derive(Debug, PartialEq, Eq)]
+struct Row {
+    offset_us: Option<u64>,
+    key: u64,
+    class: u8,
+}
+
+/// What a line of a tape behind its header is: the opening of a section, or a row.
+#[derive(Debug, PartialEq, Eq)]
+enum Line {
+    Opens(Section),
+    Row(Row),
+}
+
+/// Reads `text`, one line of a tape behind its header, where `within` is the section the lines before it
+/// opened. The line opens a section, or is a row of `within` in the tape's form: `[null,"fill",key,class,1]` in
+/// `load`, `[offset,"get",key,class,1]` in `open` and `[null,"get",key,class,1]` in `saturation`, each number
+/// in digits alone.
+///
+/// # Errors
+///
+/// What the line holds where it has another form: a section of another name; a row ahead of the first section;
+/// a line that is no array; fewer or more members than five; an offset, a key or a class that is no number
+/// where a tape holds one; an offset in another section than `open`; another operation than the section's; a
+/// class above `u8::MAX`; and another last member than 1.
+fn line(text: &str, within: Option<Section>) -> Result<Line, String> {
+    if let Some(rest) = text.strip_prefix("{\"section\":\"") {
+        return match rest.split('"').next() {
+            Some("load") => Ok(Line::Opens(Section::Load)),
+            Some("open") => Ok(Line::Opens(Section::Open)),
+            Some("saturation") => Ok(Line::Opens(Section::Saturation)),
+            _ => Err("opens a section of another name than load, open and saturation".to_owned()),
+        };
+    }
+    let section = within.ok_or("stands ahead of the tape's first section")?;
+    let inner = text
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'));
+    let mut fields = inner.ok_or("is no row of a tape")?.split(',');
+    let mut field = || fields.next().ok_or("holds fewer members than a row's five");
+    let (offset, op, key, class, last) = (field()?, field()?, field()?, field()?, field()?);
+    if fields.next().is_some() {
+        return Err("holds more members than a row's five".to_owned());
+    }
+    let number = |text: &str, what: &str| {
+        let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        let read = digits.then(|| text.parse::<u64>().ok()).flatten();
+        read.ok_or(format!("holds {what} that is no number"))
+    };
+    let (offset_us, operation) = match section {
+        Section::Open => (Some(number(offset, "an offset")?), "\"get\""),
+        Section::Load if offset == "null" => (None, "\"fill\""),
+        Section::Saturation if offset == "null" => (None, "\"get\""),
+        _ => return Err("holds an offset outside the open section".to_owned()),
+    };
+    if op != operation {
+        return Err(format!(
+            "holds another operation than its section's {operation}"
+        ));
+    }
+    let (key, class) = (number(key, "a key")?, number(class, "a class")?);
+    let class =
+        u8::try_from(class).map_err(|_| format!("holds the class {class}, above {}", u8::MAX))?;
+    if last != "1" {
+        return Err("holds another last member than 1".to_owned());
+    }
+    Ok(Line::Row(Row {
+        offset_us,
+        key,
+        class,
+    }))
 }
 
 /// A writer that hands `take` each line written to it, without its line feed. A line may arrive over several
@@ -125,9 +199,10 @@ impl Schedule {
     ///
     /// # Panics
     ///
-    /// If the tape `measure::tape::write` printed holds a line of another form than a tape's: a section of
-    /// another name, a row that is no array of five members, a member that is no number where a tape holds one,
-    /// or a class above `u8::MAX`. A workload holds 64 classes at most, so `write` prints the classes 0 to 63.
+    /// If the tape `measure::tape::write` printed holds, behind its header, a line of another form than a
+    /// tape's: a section of another name, a row that is no array of five members, a member that is no number
+    /// where a tape holds one, or a class above `u8::MAX`. A workload holds 64 classes at most, so `write`
+    /// prints the classes 0 to 63.
     pub fn of(workload: &Workload, seed: u64) -> Result<Schedule, Unbuilt> {
         Self::of_within(workload, seed, COUNT_MAX)
     }
@@ -138,6 +213,26 @@ impl Schedule {
             return Err(Unbuilt::Tape(TapeError::Seed));
         }
         open_rows_within(workload, cap)?;
+        Self::printed(workload, seed, |mut out| {
+            tape::write(workload, seed, &mut out)
+        })
+    }
+
+    /// Builds the schedule of `workload` and `seed` from the tape `print` writes, a line at a time. The tape's
+    /// first line is its header, which names what `workload` and `seed` name, and is not read.
+    ///
+    /// # Errors
+    ///
+    /// What `print` returns.
+    ///
+    /// # Panics
+    ///
+    /// If a line behind the header has another form than a tape's, with what [`line`] says of it.
+    fn printed(
+        workload: &Workload,
+        seed: u64,
+        print: impl FnOnce(&mut dyn Write) -> Result<(), TapeError>,
+    ) -> Result<Schedule, Unbuilt> {
         let steady_us = workload.steady_s() * 1_000_000;
         let population = workload.population_objects();
         let mut schedule = Schedule {
@@ -147,49 +242,31 @@ impl Schedule {
             load: Vec::new(),
             saturation: Vec::new(),
         };
-        let mut section = None;
-        let take = |line: &str| {
-            if let Some(rest) = line.strip_prefix("{\"section\":\"") {
-                section = Some(match rest.split('"').next() {
-                    Some("load") => Section::Load,
-                    Some("open") => Section::Open,
-                    Some("saturation") => Section::Saturation,
-                    _ => panic!("a tape holds the sections load, open and saturation"),
-                });
+        let (mut header, mut within) = (true, None);
+        let take = |text: &str| {
+            if std::mem::take(&mut header) {
                 return;
             }
-            // The tape's header stands ahead of its first section.
-            let Some(section) = section else {
-                return;
-            };
-            let inner = line
-                .strip_prefix('[')
-                .and_then(|rest| rest.strip_suffix(']'));
-            let mut fields = inner.expect("a tape row is an array").split(',');
-            let mut field = || fields.next().expect("a tape row holds five members");
-            let (offset, _, key, class) = (field(), field(), field(), field());
-            let number = |text: &str| text.parse::<u64>().expect("a tape row holds numbers");
-            let class = u8::try_from(number(class)).expect("a class fits a byte");
-            match section {
-                Section::Load => schedule.load.push(class),
-                Section::Saturation => schedule.saturation.push(class),
-                Section::Open => {
-                    let offset_us = number(offset);
-                    if offset_us < steady_us {
-                        schedule.open.push(Entry {
-                            offset_us,
-                            above: number(key) >= population,
-                            class,
-                        });
-                    }
-                }
+            match line(text, within) {
+                Ok(Line::Opens(section)) => within = Some(section),
+                Ok(Line::Row(row)) => match (within, row.offset_us) {
+                    (Some(Section::Load), _) => schedule.load.push(row.class),
+                    (Some(Section::Saturation), _) => schedule.saturation.push(row.class),
+                    (_, Some(offset_us)) if offset_us < steady_us => schedule.open.push(Entry {
+                        offset_us,
+                        above: row.key >= population,
+                        class: row.class,
+                    }),
+                    _ => {}
+                },
+                Err(fault) => panic!("a line of the tape {fault}: {text}"),
             }
         };
         let mut sink = ByLine {
             line: Vec::new(),
             take,
         };
-        tape::write(workload, seed, &mut sink).map_err(Unbuilt::Tape)?;
+        print(&mut sink).map_err(Unbuilt::Tape)?;
         Ok(schedule)
     }
 
