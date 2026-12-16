@@ -526,7 +526,7 @@ fn a_run_with_a_targets_file_states_null_for_both_recovery_figures_and_one_with_
     assert_eq!(figures(&ended), (Some(json!(60.25)), Some(json!(412.5))));
 }
 
-/// A copy of an arm's rows is held to the judge's bound of a targets file, 1 MiB, ahead of its seal: a copy of that length is sealed, and one a byte longer is refused with no seal asked for. The lengths are this case's own and not the module's constant. A targets file gives two copies, and each is sealed in its turn and once: the arm "none"'s with the judge inputs, and the capture arm's where that arm's inputs are asked for.
+/// A copy of an arm's rows is held to the judge's bound of a targets file, 1 MiB, ahead of its seal: a copy of that length is sealed, and one a byte longer is refused with no seal asked for. The lengths are this case's own and not the module's constant. A targets file gives two copies, and each is sealed in its turn and once: the arm "none"'s with the judge inputs, and the capture arm's where that arm's inputs are asked for. Each arm's inputs then name a sealed copy that holds that arm's rows, and not the file the copies were split from.
 #[test]
 fn a_targets_copy_above_the_judge_s_bound_is_refused_ahead_of_its_seal() {
     const JUDGE_BYTES: usize = 1 << 20;
@@ -556,9 +556,20 @@ fn a_targets_copy_above_the_judge_s_bound_is_refused_ahead_of_its_seal() {
         2,
         "the capture arm's copy, where it is asked for"
     );
-    for arm in [&judging.none, &capture.inputs] {
-        assert!(arm.targets.as_ref().is_some_and(|copy| copy.exists()));
+    let split = copies(TARGETS.as_bytes()).unwrap();
+    let source = inputs.targets.as_ref().unwrap();
+    for (arm, rows) in [
+        (&judging.none, &split.none),
+        (&capture.inputs, &split.capture),
+    ] {
+        let copy = arm.targets.as_ref().expect("the arm's targets copy");
+        assert!(
+            copy != source,
+            "a sealed copy, and not the file it was split from"
+        );
+        assert_eq!(std::fs::read(copy).unwrap(), *rows, "the arm's own rows");
     }
+    assert!(split.none != split.capture && split.none != TARGETS.as_bytes());
 }
 
 /// A pass that ended early stands the capture arm down: the run prints every line of the arm "none" and no line of the capture arm, the capture samples are not judged, and `RECORD` states the spans and what ended the pass.
