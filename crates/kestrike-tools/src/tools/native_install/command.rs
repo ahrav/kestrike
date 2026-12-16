@@ -7,6 +7,7 @@ use std::path::Path;
 use super::NAME;
 use super::apply::applied;
 use super::cleared::cleared;
+use super::digest::answered;
 use super::prefix::{identity, judged};
 use super::register::arm_part;
 use super::scratch::scratch;
@@ -18,6 +19,7 @@ usage: native-install apply ROOT COPY TREE
        native-install archives LIBDIR
        native-install arm-part FILE
        native-install cleared -- COMMAND [ARGUMENT ...]
+       native-install digest-prefixes INCLUDEDIR PREFIX LINE
        native-install identity PATH
        native-install patches ROOT
        native-install prefix PREFIX
@@ -42,6 +44,7 @@ pub fn answer(args: &[OsString]) -> Result<String, Stop> {
         ("cleared", [dashes, command, arguments @ ..]) if dashes == "--" => {
             cleared(command, arguments)
         }
+        ("digest-prefixes", [includedir, prefix, line]) => answered(includedir, prefix, line),
         ("identity", [path]) => identity(path),
         ("patches", [root]) => patches(root),
         ("prefix", [prefix]) => judged(prefix),
