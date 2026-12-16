@@ -26,10 +26,9 @@ use std::cell::RefCell;
 use std::io;
 
 use super::vector_tests::{Vector, vector};
-use super::{Crc32c, Image, RecordConfig, Report, Verdict, Window, inspect};
+use super::{Crc32c, Image, Report, Verdict, Window, inspect};
 
 const UNIT: usize = 4096;
-const CHUNK: u32 = 4096;
 
 /// The payload of the error a refused read returns: the offset the read started at.
 #[derive(Debug, PartialEq, Eq)]
@@ -83,9 +82,6 @@ struct Observed {
 }
 
 fn observe(bytes: &[u8], refuse: Option<u64>) -> Observed {
-    let config = RecordConfig { chunk_len: CHUNK }
-        .validate()
-        .expect("a valid chunk length");
     let window = Window::new(0, bytes.len() as u64, bytes.len() as u64).expect("the whole image");
     let image = Refusing {
         bytes,
@@ -93,7 +89,7 @@ fn observe(bytes: &[u8], refuse: Option<u64>) -> Observed {
         reads: RefCell::new(Vec::new()),
     };
     let mut findings = Vec::new();
-    let outcome = inspect(&image, window, Crc32c::detect(), &config, |finding| {
+    let outcome = inspect(&image, window, Crc32c::detect(), |finding| {
         findings.push((finding.offset, finding.verdict, finding.chunk_crcs));
         Ok(())
     })

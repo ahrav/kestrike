@@ -19,7 +19,7 @@
 //! scan. The tests read the image through `[u8]`'s `Image` and call `inspect` itself.
 
 use super::vector_tests::{IDENTITY, VECTORS, vector};
-use super::{Crc32c, Finding, HeaderMismatch, RecordConfig, Report, Verdict, Window, inspect};
+use super::{Crc32c, Finding, HeaderMismatch, Report, Verdict, Window, inspect};
 
 const UNIT: usize = 4096;
 /// Where each pinned record starts in the image, in `VECTORS` order.
@@ -71,10 +71,9 @@ fn with_inner_record() -> Vec<u8> {
 
 /// Scans `[start, end)` of `bytes` and returns the report with every finding the sink received, in order.
 fn scan(bytes: &[u8], start: u64, end: u64) -> (Report, Vec<Finding>) {
-    let config = RecordConfig { chunk_len: 4096 }.validate().unwrap();
     let window = Window::new(start, end, bytes.len() as u64).unwrap();
     let mut findings = Vec::new();
-    let report = inspect(bytes, window, Crc32c::detect(), &config, |finding| {
+    let report = inspect(bytes, window, Crc32c::detect(), |finding| {
         findings.push(finding);
         Ok(())
     })

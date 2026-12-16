@@ -51,14 +51,9 @@ fn status(output: &Output) -> Option<i32> {
     output.status.code()
 }
 
-/// The arguments that scan `image` with the fixture's chunk length.
+/// The arguments that scan the whole of `image`.
 fn scan(image: &Path) -> Output {
-    inspect(&[
-        "--image".as_ref(),
-        image.as_os_str(),
-        "--chunk-len".as_ref(),
-        "4096".as_ref(),
-    ])
+    inspect(&["--image".as_ref(), image.as_os_str()])
 }
 
 /// A verified image at a path whose bytes are not UTF-8 is read through
@@ -97,8 +92,6 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
     let empty = inspect(&[
         "--image".as_ref(),
         image.as_os_str(),
-        "--chunk-len".as_ref(),
-        "4096".as_ref(),
         "--range".as_ref(),
         "0:0".as_ref(),
     ]);
@@ -131,8 +124,6 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
     let past = inspect(&[
         "--image".as_ref(),
         image.as_os_str(),
-        "--chunk-len".as_ref(),
-        "4096".as_ref(),
         "--range".as_ref(),
         "0:8192".as_ref(),
     ]);
@@ -144,18 +135,11 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
     );
     let non_utf8 = OsStr::from_bytes(b"\xff");
     for args in [
-        vec!["--image".as_ref(), image.as_os_str()],
+        vec![],
+        vec!["--range".as_ref(), "0:0".as_ref()],
         vec![
             "--image".as_ref(),
             image.as_os_str(),
-            "--chunk-len".as_ref(),
-            non_utf8,
-        ],
-        vec![
-            "--image".as_ref(),
-            image.as_os_str(),
-            "--chunk-len".as_ref(),
-            "4096".as_ref(),
             "--range".as_ref(),
             non_utf8,
         ],
@@ -163,7 +147,7 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
             "--image".as_ref(),
             image.as_os_str(),
             "--chunk-len".as_ref(),
-            "four".as_ref(),
+            "4096".as_ref(),
         ],
         vec![non_utf8, image.as_os_str()],
         vec!["--image".as_ref()],
@@ -175,8 +159,6 @@ fn every_exit_class_is_reached_by_a_deterministic_case() {
         vec![
             "--image".as_ref(),
             image.as_os_str(),
-            "--chunk-len".as_ref(),
-            "4096".as_ref(),
             "--range".as_ref(),
             range.as_ref(),
         ]
@@ -206,12 +188,7 @@ fn a_writerless_fifo_is_refused_without_blocking() {
     assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
     let mut child = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
         .env_clear()
-        .args([
-            "--image".as_ref(),
-            fifo.as_os_str(),
-            "--chunk-len".as_ref(),
-            "4096".as_ref(),
-        ])
+        .args(["--image".as_ref(), fifo.as_os_str()])
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
