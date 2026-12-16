@@ -350,8 +350,8 @@ where the store takes no write, the handler holds the record and the execution's
   3. Look in `{evidence_store}` for a C1 record under the key. A search that fails, or that answers with more than one
      record under the key or with a record that cannot be read, leaves the lookup unread: join no C1 record and write
      to none, run this step for the entry and send an escalation of its own, which says that the lookup is unread and
-     that it is the escalation of no C1 record. Where the operator file states an `{evidence_store}` that lacks
-     one of the three writes the Required access row names, make no search: the lookup is unread and takes the same
+     that it is the escalation of no C1 record. Where the operator file does not state that `{evidence_store}` gives
+     each of the three writes the Required access row names, make no search: the lookup is unread and takes the same
      branch, since the claim of act 4 and each later write to a C1 record rest on those writes.
   4. Where the search answers that no C1 record of the entry stands, claim the entry ahead of every read of this step:
      write the C1 record that claims the entry, names its handler as the handler that completes it, with the time, and
@@ -627,11 +627,13 @@ where the store takes no write, the handler holds the record and the execution's
   inconsistent, the words that the report is inconsistent and the fields that differ; the C1 record's current
   reference, with `{escalation_owner}`'s acknowledgment of it where act 7 or act 8 obtained one; where this execution
   attached its record behind a verified reference, that attachment with its time, the reference it went under and
-  `{escalation_owner}`'s confirmation of it, or the words that none came; each question of acts 7 and 8 with its time
-  and its answer, or with the words that none came, and the words that no question was asked where this execution
-  asked none; each reference the record marks unverified; each follow-up's reference with the words that an earlier
-  escalation may stand; each reference of an escalation that a send of this execution wrote beside a current reference
-  another handler had written; each write to the C1 record that was refused or had no answer, with its time and what
+  `{escalation_owner}`'s confirmation or refusal of it, or the words that none came, and, behind a refusal or no
+  confirmation, the reference of the follow-up that act 7 states, with the words that the attachment is unconfirmed;
+  each question of acts 7 and 8 with its time and its answer, or with the words that none came, and the words that no
+  question was asked where this execution asked none; each reference the record marks unverified; each other
+  follow-up's reference with the words that an earlier escalation may stand; each reference of an escalation that a
+  send of this execution wrote beside a current reference another handler had written; each write to the C1 record
+  that was refused or had no answer, with its time and what
   it held; each send that returned no reference, with its time and the words that its outcome is unknown, and, where
   its follow-up returned none either, the words that the escalation stays owed, with the ticket that stays open; where
   this execution claimed or joined no C1 record, or sent an escalation of its own behind an unread record or a second
@@ -643,8 +645,9 @@ where the store takes no write, the handler holds the record and the execution's
   the account's `slot_withheld`, `unread_units` and `suffix_unread`, and the refused load's checkpoint, suffixes and
   lineage recorded as unread; for an entry that gives no key, the words that the entry gives no key; where the
   Precondition's act 3 or act 4 left the lookup unread, the words that the lookup is unread, with the entry's key and,
-  where `{evidence_store}` lacks a write, the write it lacks; a claim of act 4 that `{evidence_store}` refused for
-  another cause or left with no answer, with its time and the answer of the search behind it; where the Deviation's
+  where act 3 made no search, each of the three writes that the operator file does not state for `{evidence_store}`;
+  a claim of act 4 that `{evidence_store}` refused for another cause or left with no answer, with its time and the
+  answer of the search behind it; where the Deviation's
   read ahead of a send left the record unread, that read with its time, the words that the record was unread and that
   an earlier escalation may stand, and the entry's key; and the held bring-up's line recorded as unread, or as
   missing, partial or ambiguous with its join.
