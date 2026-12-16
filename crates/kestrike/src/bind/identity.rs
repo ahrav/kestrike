@@ -646,8 +646,8 @@ impl Host {
     /// refuses with the first reading that has no answer, so a failure
     /// that every reading meets prints a ring's label. With closing
     /// passes, each reading waits for a window in which the host starts no
-    /// task through up to 300 windows of one listing of the process table
-    /// and 100 ms each. The
+    /// task through up to 300 windows, each one closing pass and the
+    /// 100 ms behind it. The
     /// descriptor walk (`Host::opened_through`): `"processes-moving"`
     /// when the count of entered tasks moved across every window of its
     /// closing passes' budget; `"processes-listing"` when every listing its

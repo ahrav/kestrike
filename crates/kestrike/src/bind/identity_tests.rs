@@ -950,6 +950,11 @@ fn a_walk_outside_the_initial_user_namespace_is_unverifiable() {
     );
     fs::remove_file(&user).unwrap();
     assert_eq!(fixture.host.opened(|_| true), None);
+    assert_eq!(
+        fixture.host.opened_through(|_| true, true),
+        Err(Unanswered::Capability),
+        "a namespace file the walk cannot read shows no place in the initial namespace"
+    );
 }
 
 #[test]
@@ -1497,6 +1502,10 @@ fn a_walker_that_panics_fails_the_walk() {
     let fixture = Fixture::new(4096);
     fixture.open(7, &fixture.host.dev.join("nvme1n1"));
     assert_eq!(fixture.host.opened(|_| panic!("the matcher panics")), None);
+    assert_eq!(
+        (fixture.host).opened_through(|_| panic!("the matcher panics"), true),
+        Err(Unanswered::Walker)
+    );
 }
 
 #[test]
@@ -7420,6 +7429,11 @@ fn the_walk_s_status_reads_refuse_a_file_one_byte_past_their_bound() {
     fixture.file("proc/thread-self/status", &format!("{thread} "));
     assert!(super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
     assert_eq!(fixture.host.opened(|_| true), None);
+    assert_eq!(
+        fixture.host.opened_through(|_| true, true),
+        Err(Unanswered::Capability),
+        "a status the walk refuses to read shows no capability"
+    );
     fixture.file("proc/thread-self/status", &thread);
     fixture.file("proc/self/status", &format!("{leader} "));
     assert!(!super::walk::numbers_tasks_as_kcmp(&fixture.host.proc));
@@ -7451,6 +7465,11 @@ fn the_walk_s_status_reads_find_their_fields_beside_a_name_outside_utf8() {
     torn.extend_from_slice(b"CapEff:\t000001ffffffffff\xff\n");
     fs::write(proc.join("thread-self/status"), torn).unwrap();
     assert_eq!(fixture.host.opened(|_| true), None);
+    assert_eq!(
+        fixture.host.opened_through(|_| true, true),
+        Err(Unanswered::Capability),
+        "a malformed `CapEff` line shows no capability"
+    );
     let mut other = leader.clone();
     other.truncate(leader.len() - 1);
     other.extend_from_slice(b"\xff\n");

@@ -454,9 +454,9 @@ fn a_ring_that_moves_during_every_pass_leaves_the_check_without_an_answer() {
         "a ring that moved during every pass, {moves} times"
     );
     assert_eq!(
-        checked.map_err(|refusal| BindError::Identity(refusal).to_string()),
-        Err("identity: unverifiable what=rings-passes".to_owned()),
-        "the line the tool prints behind its name"
+        checked.map_err(|refusal| format!("kestrike-bind: {}", BindError::Identity(refusal))),
+        Err("kestrike-bind: identity: unverifiable what=rings-passes".to_owned()),
+        "the line the tool prints for the check's refusal"
     );
 }
 

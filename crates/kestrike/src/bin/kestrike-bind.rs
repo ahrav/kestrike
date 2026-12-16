@@ -31,10 +31,10 @@
 //! process table three times: once for open descriptors and, before and
 //! after that, for files registered with io_uring instances. Each of the
 //! second check's three readings answers only behind a quiet window: one
-//! further listing of the process table and the 100 ms behind it, through
+//! further pass over the process table and the 100 ms behind it, through
 //! which the host has started no process or thread. A reading waits for
 //! such a window through 300 windows, so it can wait 30 seconds, with the
-//! time of its 300 listings on top, and the three readings together three
+//! time of its 300 passes on top, and the three readings together three
 //! times that: a bind of a volume on a host that keeps starting tasks can
 //! run more than 90 seconds before it answers, and it holds its device
 //! locks and its record that long.

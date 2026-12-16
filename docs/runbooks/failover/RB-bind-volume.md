@@ -376,8 +376,8 @@ What the read does not see:
   `readlink /sys/bus/pci/devices/$bdf/driver` then ends in `/vfio-pci`.
 - **Timeout:** `{bind_wait}`, set above the time the tool can take to answer. Each of the second check's three
   readings of the processes waits for a window in which the host starts no task, through 300 windows of one
-  listing of the process table and 100 ms each (`CLOSINGS` and `ENTRY` in `bind/walk.rs`): 30 seconds of
-  waiting for a reading and 90 seconds for the three, with the time of the listings on top. The tool holds its
+  pass over the process table and 100 ms each (`CLOSINGS` and `ENTRY` in `bind/walk.rs`): 30 seconds of
+  waiting for a reading and 90 seconds for the three, with the time of the passes on top. The tool holds its
   device locks and its record that long.
 - **Deviation:** the tool prints `kestrike-bind: identity: in-use device=` and a device's name: it found a
   use, in its check or at the count's second exclusive open, and left the controller on `nvme`; run step 2

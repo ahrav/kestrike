@@ -5,7 +5,8 @@
 //! The in-use check refuses with `Unverifiable` under the label of the
 //! cause its descriptor walk or one of its two ring readings gave. The
 //! cases that drive a reading to a cause stand with that reading's own
-//! cases and take the printed line from [`printed`]. The cases here hold
+//! cases and take the printed line from [`printed`], or format the
+//! refusal the check returned as the tool does. The cases here hold
 //! the list itself: each cause maps to the label the list gives its
 //! reading, a cause a reading cannot give maps to that reading's `unread`,
 //! and the two documents an operator reads name each label once.
