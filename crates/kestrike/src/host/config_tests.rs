@@ -898,37 +898,70 @@ fn the_bytes_are_cut_into_the_lines_of_their_text() {
 }
 
 /// A thread that does not share its descriptors holds the file it named in a table of its own, and the read
-/// goes through that table. The thread-group leader's table holds no descriptor of that number, or another
-/// file's.
+/// goes through that table: the load returns the state directory this case's file alone names, whatever the
+/// thread-group leader's table holds at the descriptor's number, no descriptor or another file's.
 #[test]
 fn a_thread_with_a_descriptor_table_of_its_own_reads_the_file_it_named() {
     let scratch = Scratch::new("owner-config");
-    let valid = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
-    // SAFETY: the call takes no pointer. It gives the calling thread a descriptor table of its own that holds
-    // the three standard descriptors alone, in one step, so that this thread never holds a copy of a
-    // descriptor another case has open, a lock among them.
-    let own = unsafe {
-        libc::syscall(
-            libc::SYS_close_range,
-            3_u32,
-            u32::MAX,
-            libc::CLOSE_RANGE_UNSHARE,
-        )
-    };
-    assert_eq!(own, 0);
-    // Descriptors this table alone holds, so that the next one stands at a number the shared table has free.
-    let held: Vec<fs::File> = (0..256)
-        .map(|_| fs::File::open("/dev/null").unwrap())
-        .collect();
-    assert_eq!(Config::load(&valid).map(drop), Ok(()));
-    drop(held);
+    let state = scratch.path("state");
+    let text = with("state", state.to_str().unwrap());
+    let named = scratch.file("owner.conf", text.as_bytes(), 0o600);
+    // A thread keeps the table for its life, and the harness runs a case on a thread of its own where it can
+    // spawn none for the case. The case takes the table on a thread it spawns and joins: a spawn that fails
+    // panics here, ahead of the unshare.
+    let reader = std::thread::spawn(move || {
+        // SAFETY: the call takes no pointer. It gives the calling thread a descriptor table of its own that
+        // holds the three standard descriptors alone, in one step, so that this thread never holds a copy of
+        // a descriptor another case has open, a lock among them.
+        let own = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                3_u32,
+                u32::MAX,
+                libc::CLOSE_RANGE_UNSHARE,
+            )
+        };
+        assert_eq!(own, 0, "close_range: {}", io::Error::last_os_error());
+        Config::load(&named).map(|config| config.state)
+    });
+    assert_eq!(reader.join().unwrap(), Ok(state));
 }
 
-/// A write lease on `file`, the one open of its file, with no process named for the signal of a lease break,
-/// whose default action ends the process. A child another case starts holds a copy of each descriptor this
-/// case closed until the child runs its program, and the kernel answers `EAGAIN` for that long. `false` where
-/// the file system grants no lease: `EINVAL`, or `EAGAIN` for two seconds.
+/// How long a lease's case runs in its child: less than the 45 seconds for which the kernel, by default, keeps
+/// an open waiting for a lease's holder.
+const LEASE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Runs `body`, the case `id`, in a supervised child of its own that must pass that one case inside
+/// [`LEASE_DEADLINE`]: a reader that waits for a lease's holder fails the case at the deadline, and the
+/// signal of a lease's break reaches no process that runs another case. A line the child wrote on what it
+/// passed over is written to this process's standard error.
+fn within_the_deadline(id: &str, body: impl FnOnce()) {
+    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
+    if is_child(id) {
+        report(&entered(id));
+        return body();
+    }
+    let child = ExactChild::spawn(id, &[]).unwrap_or_else(|error| panic!("spawn {id}: {error}"));
+    let (outcome, said) = child.finish_observed(Instant::now() + LEASE_DEADLINE);
+    assert!(credited(id, &outcome), "{id} in its child: {outcome:?}");
+    for line in said.iter().filter(|line| line.contains("passed over")) {
+        let _written = writeln!(io::stderr(), "{line}");
+    }
+}
+
+/// `F_SETSIG` as Linux's `fcntl.h` defines it; the `libc` crate has no constant for it.
+const F_SETSIG: libc::c_int = 10;
+
+/// A write lease on `file`, the one open of its file. A lease names its taker for the signal of its break,
+/// `SIGIO` unless another is set, whose default action ends the process: the helper sets `SIGURG`, which a
+/// process ignores by default, ahead of the lease, and names no process for it behind the lease. A child
+/// another case starts holds a copy of each descriptor this case closed until the child runs its program, and
+/// the kernel answers `EAGAIN` for that long. `false` where the file system grants no lease: `EINVAL`, or
+/// `EAGAIN` for two seconds.
 fn leased(file: &fs::File) -> bool {
+    // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
+    let quiet = unsafe { libc::fcntl(file.as_raw_fd(), F_SETSIG, libc::SIGURG) };
+    assert_eq!(quiet, 0, "F_SETSIG: {}", io::Error::last_os_error());
     let begun = Instant::now();
     // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
     while unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) } != 0 {
@@ -950,26 +983,30 @@ fn leased(file: &fs::File) -> bool {
 /// The open that reads a file waits for no holder of a lease on it: under a write lease the file is refused as
 /// `Open`, with the lease asked to break and still its holder's to give up, and the same file is read once
 /// the holder has given the lease up. A blocking open returns the file's bytes when the kernel has waited the
-/// lease out.
+/// lease out, which the case's child has no time for.
 #[test]
 fn a_file_under_a_lease_is_refused_with_no_wait_for_its_holder() {
-    let scratch = Scratch::new("owner-config");
-    let valid = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
-    let holder = fs::File::open(&valid).unwrap();
-    if !leased(&holder) {
-        eprintln!("the lease is passed over: the file system grants no write lease");
-        return;
-    }
-    let lease = |command: libc::c_int, argument: libc::c_int| {
-        // SAFETY: `holder` keeps the descriptor open, and each command takes an integer argument or none.
-        unsafe { libc::fcntl(holder.as_raw_fd(), command, argument) }
-    };
-    assert_eq!(lease(libc::F_GETLEASE, 0), libc::F_WRLCK);
-    assert_eq!(read(&valid), Err(FileError::Open));
-    // The loader's open reached the lease: the kernel has asked the holder for it.
-    assert_ne!(lease(libc::F_GETLEASE, 0), libc::F_WRLCK);
-    assert_eq!(lease(libc::F_SETLEASE, libc::F_UNLCK), 0);
-    assert_eq!(read(&valid).as_deref(), Ok(VALID.as_bytes()));
+    const ID: &str =
+        "host::config::tests::a_file_under_a_lease_is_refused_with_no_wait_for_its_holder";
+    within_the_deadline(ID, || {
+        let scratch = Scratch::new("owner-config");
+        let valid = scratch.file("owner.conf", VALID.as_bytes(), 0o600);
+        let holder = fs::File::open(&valid).unwrap();
+        if !leased(&holder) {
+            eprintln!("the lease is passed over: the file system grants no write lease");
+            return;
+        }
+        let lease = |command: libc::c_int, argument: libc::c_int| {
+            // SAFETY: `holder` keeps the descriptor open, and each command takes an integer argument or none.
+            unsafe { libc::fcntl(holder.as_raw_fd(), command, argument) }
+        };
+        assert_eq!(lease(libc::F_GETLEASE, 0), libc::F_WRLCK);
+        assert_eq!(read(&valid), Err(FileError::Open));
+        // The loader's open reached the lease: the kernel has asked the holder for it.
+        assert_ne!(lease(libc::F_GETLEASE, 0), libc::F_WRLCK);
+        assert_eq!(lease(libc::F_SETLEASE, libc::F_UNLCK), 0);
+        assert_eq!(read(&valid).as_deref(), Ok(VALID.as_bytes()));
+    });
 }
 
 /// The caller's user is one the file rules can tell from a user its namespace leaves unmapped, each of which
