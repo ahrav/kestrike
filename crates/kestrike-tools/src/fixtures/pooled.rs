@@ -8,6 +8,11 @@
 //! On Linux, each job with a `limit` leads its own process group, which
 //! `quint::run_with_limit` stops when the limit passes or when `quint::recorded` returns a
 //! signal.
+//!
+//! A writer whose jobs have a limit records SIGINT, SIGTERM and SIGHUP. [`publish`] reads that
+//! record once, behind its check of the staged traces and ahead of its first install. A signal
+//! recorded by that read publishes nothing, and the writer exits with 128 plus the signal's
+//! number. A run that passed that read publishes every trace or fails by its own error.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -52,6 +57,14 @@ pub fn accept(_: &Object, _: &Trace) -> Result<(), String> {
     Ok(())
 }
 
+/// `write_pooled` runs one pooled writer and returns its exit code: 0 for a published batch,
+/// the code `write::options` gives a refused option list, 128 plus the signal's number for a
+/// run that a recorded signal ended ahead of publication, and 1 for every other failure. A
+/// report that cannot be written to standard error turns the code into 120.
+///
+/// On Linux, where the jobs have a limit, `write_pooled` installs the handlers of
+/// `process::install_handlers` for the whole process and leaves them installed at its return,
+/// with the signal they recorded. A process calls it once, as each writer's tool does.
 pub fn write_pooled(
     pool: &Pooled<'_>,
     top: &Path,
@@ -72,7 +85,32 @@ pub fn write_pooled(
     }
     match generate(pool, top, &opts, build, validate) {
         Ok(()) => 0,
-        Err(error) => write::fail(model.tool, &error, signal_code().unwrap_or(1)),
+        Err(fault) => {
+            let code = if fault.committed {
+                1
+            } else {
+                signal_code().unwrap_or(1)
+            };
+            write::fail(model.tool, &fault.text, code)
+        }
+    }
+}
+
+/// A failed run of a pooled writer. `committed` marks a failure of the install loop of
+/// [`publish`], which runs after `recorded` has returned `None` there. The writer exits 1 for a
+/// committed failure and with 128 plus a recorded signal for every other failure.
+#[derive(Debug, PartialEq, Eq)]
+struct Fault {
+    committed: bool,
+    text: String,
+}
+
+impl From<String> for Fault {
+    fn from(text: String) -> Self {
+        Self {
+            committed: false,
+            text,
+        }
     }
 }
 
@@ -134,7 +172,20 @@ fn generate(
     options: &PooledOptions,
     build: impl FnOnce() -> Result<Vec<Trace>, String>,
     validate: Validate,
-) -> Result<(), String> {
+) -> Result<(), Fault> {
+    let (out, traces, staged) = staged(pool, top, options, build, validate)?;
+    publish(pool.output, &out, &traces, staged, &super::quint::recorded)
+}
+
+/// On success, `staged` returns the output directory with the traces and their staged files,
+/// paired by declaration order.
+fn staged(
+    pool: &Pooled<'_>,
+    top: &Path,
+    options: &PooledOptions,
+    build: impl FnOnce() -> Result<Vec<Trace>, String>,
+    validate: Validate,
+) -> Result<(PathBuf, Vec<Trace>, Vec<Staged>), String> {
     let out = output(pool.output, Path::new(&options.paths.output))?;
     if matches!(pool.output, OutputPolicy::EmptyResolved) {
         empty(&out, true)?;
@@ -185,12 +236,7 @@ fn generate(
         .create(&out)
         .map_err(at(&out))?;
     let staged = scheduled(&traces, options.jobs, |trace| job.one(trace))?;
-    if let Some(signal) = super::quint::recorded() {
-        return Err(format!(
-            "the writer took signal {signal} ahead of publication"
-        ));
-    }
-    publish(pool.output, &out, &traces, staged)
+    Ok((out, traces, staged))
 }
 
 struct Queue<'a, T> {
@@ -465,37 +511,55 @@ pub(crate) fn trace_fields(record: &mut Object, style: PoolStyle, trace: &Trace)
     }
 }
 
+/// `publish` checks that the staged traces hold distinct states, then calls `recorded` once,
+/// then installs every trace. A signal that `recorded` returns publishes nothing and drops the
+/// stages. Once `recorded` has returned `None`, the install loop runs to its end whatever signal
+/// follows, so a batch is published whole or fails on its own error.
+///
+/// # Errors
+///
+/// Only install-loop errors set `committed` in the [`Fault`].
 fn publish(
     policy: OutputPolicy,
     output: &Path,
     traces: &[Trace],
     staged: Vec<Staged>,
-) -> Result<(), String> {
+    recorded: &dyn Fn() -> Option<i32>,
+) -> Result<(), Fault> {
     let mut seen = BTreeMap::new();
     for (trace, job) in traces.iter().zip(&staged) {
         if let Some(earlier) = seen.insert(&job.states, trace.name()) {
-            return Err(format!(
-                "{}: its states equal those of {earlier}",
-                trace.name()
-            ));
+            return Err(format!("{}: its states equal those of {earlier}", trace.name()).into());
         }
     }
+    if let Some(signal) = recorded() {
+        return Err(format!("the writer took signal {signal} ahead of publication").into());
+    }
+    let committed = |text| Fault {
+        committed: true,
+        text,
+    };
     for (at, (trace, mut job)) in traces.iter().zip(staged).enumerate() {
         let path = output.join(leaf(trace));
         let source = job
             .path
             .as_ref()
             .expect("staged path is owned until publication");
-        let publish = |error| format!("{}: publishing after {at} traces: {error}", path.display());
+        let publish = |error| {
+            committed(format!(
+                "{}: publishing after {at} traces: {error}",
+                path.display()
+            ))
+        };
         match policy {
             OutputPolicy::Existing => fs::rename(source, &path).map_err(publish)?,
             OutputPolicy::Empty | OutputPolicy::EmptyResolved => {
                 fs::hard_link(source, &path).map_err(publish)?;
                 fs::remove_file(source).map_err(|error| {
-                    format!(
+                    committed(format!(
                         "{}: published trace {at}, removing the stage: {error}",
                         path.display()
-                    )
+                    ))
                 })?;
             }
         }

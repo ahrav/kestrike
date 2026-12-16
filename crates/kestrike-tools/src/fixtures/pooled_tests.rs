@@ -312,7 +312,8 @@ fn replay(document: &Object) -> Result<(), String> {
             jobs: 1,
             limit: (kind != "child").then_some(Duration::from_secs(300)),
         };
-        let actual = generate(&pool, &scratch.0, &options, || Ok(traces), accept);
+        let actual = generate(&pool, &scratch.0, &options, || Ok(traces), accept)
+            .map_err(|fault| fault.text);
         let code = Value::Integer(Integer::from(u64::from(actual.is_err())));
         if field(row, "exit") != &code {
             return Err(format!("{family}/{kind}: wrong exit, {actual:?}"));
@@ -549,7 +550,8 @@ fn search_role(directory: &Path) {
         |_, _| String::new(),
         Vec::new(),
     )];
-    let pooled = generate(&pool, directory, &options, || Ok(traces), accept);
+    let pooled =
+        generate(&pool, directory, &options, || Ok(traces), accept).map_err(|fault| fault.text);
     let beside = directory.join("serial/job");
     fs::create_dir_all(&beside).unwrap();
     let serial = run(&given, &[], &beside, Stdio::null, limit);
@@ -1088,6 +1090,92 @@ fn pooled_children_close_inheritable_descriptors() {
     drop(held);
 }
 
+/// The signal is recorded while `publish` checks that the staged traces differ: the case's
+/// record returns it at its first read, which `publish` makes behind that check. Under each
+/// output policy the final paths stay as they were, the stages are removed, and the failure is
+/// one the writer reports with the signal's code. Two stages with equal states fail the check
+/// ahead of that read.
+#[test]
+fn a_signal_recorded_during_the_distinct_states_check_publishes_nothing() {
+    let staged = |directory: &Path, traces: &[Trace], states: [&str; 2]| -> Vec<Staged> {
+        let stage = |(trace, states): (&Trace, &str)| {
+            let path = directory.join(format!("{}.new", leaf(trace)));
+            fs::write(&path, b"new").unwrap();
+            Staged {
+                states: states.into(),
+                path: Some(path),
+            }
+        };
+        traces.iter().zip(states).map(stage).collect()
+    };
+    let declared =
+        || ["a", "b"].map(|name| Trace::new(name.into(), 0, None, 1, |_, _| String::new(), vec![]));
+    let reads = std::cell::Cell::new(0_u32);
+    let recorded = || {
+        reads.set(reads.get() + 1);
+        Some(libc::SIGTERM)
+    };
+    for policy in [
+        OutputPolicy::Existing,
+        OutputPolicy::Empty,
+        OutputPolicy::EmptyResolved,
+    ] {
+        let scratch = Scratch::new("pool-publish-signal");
+        let traces = declared();
+        let finals = traces.each_ref().map(|trace| scratch.0.join(leaf(trace)));
+        let replaces = matches!(policy, OutputPolicy::Existing);
+        if replaces {
+            fs::write(&finals[0], b"kept").unwrap();
+        }
+        let stages = staged(&scratch.0, &traces, ["[0]", "[1]"]);
+        let paths: Vec<_> = stages
+            .iter()
+            .filter_map(|stage| stage.path.clone())
+            .collect();
+        reads.set(0);
+        let fault = publish(policy, &scratch.0, &traces, stages, &recorded)
+            .expect_err("a recorded signal stops the publication");
+        assert_eq!(
+            fault,
+            Fault {
+                committed: false,
+                text: "the writer took signal 15 ahead of publication".into(),
+            }
+        );
+        assert_eq!(reads.get(), 1, "the record is read once");
+        if replaces {
+            assert_eq!(fs::read(&finals[0]).unwrap(), b"kept");
+        } else {
+            assert!(!finals[0].exists(), "the writer published a trace");
+        }
+        assert!(!finals[1].exists(), "the writer published a trace");
+        for path in paths {
+            assert!(!path.exists(), "{} outlived the run", path.display());
+        }
+    }
+    let scratch = Scratch::new("pool-publish-equal");
+    let traces = declared();
+    let stages = staged(&scratch.0, &traces, ["[0]", "[0]"]);
+    reads.set(0);
+    let fault = publish(
+        OutputPolicy::Existing,
+        &scratch.0,
+        &traces,
+        stages,
+        &recorded,
+    )
+    .expect_err("equal states fail the check");
+    assert_eq!(
+        fault,
+        Fault::from("b: its states equal those of a".to_owned())
+    );
+    assert_eq!(
+        reads.get(),
+        0,
+        "the check stands ahead of the record's read"
+    );
+}
+
 #[test]
 fn empty_output_publication_preserves_a_file_created_after_preflight() {
     let scratch = Scratch::new("pool-collision");
@@ -1104,8 +1192,14 @@ fn empty_output_publication_preserves_a_file_created_after_preflight() {
             states: "[]".into(),
             path: Some(staged.clone()),
         }],
+        &|| None,
     );
-    assert!(result.unwrap_err().contains("publishing after 0 traces"));
+    let fault = result.unwrap_err();
+    assert!(
+        fault.text.contains("publishing after 0 traces"),
+        "{fault:?}"
+    );
+    assert!(fault.committed, "a failed install is the run's own failure");
     assert_eq!(fs::read(final_path).unwrap(), b"sentinel");
     assert!(!staged.exists());
 }
