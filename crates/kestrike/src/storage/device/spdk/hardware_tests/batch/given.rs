@@ -15,6 +15,7 @@ use super::super::cell::workload::captured;
 use super::kept::{self, Identity, Kept};
 use super::record;
 use super::requests::{Batch, Row};
+use crate::storage::{IO_UNIT, LOCATOR_START_LIMIT};
 
 pub(super) const USAGE: &str = "\
 batch measure: a counted batch of fills, or of hits of the filled keys, against a bound EBS volume.
@@ -43,7 +44,8 @@ Run the ignored case as root in the host's PID namespace:
 Required variables:
   KESTRIKE_CELL_RUN, KESTRIKE_CELL_CYCLE, KESTRIKE_CELL_DEVICE, KESTRIKE_CELL_BYTES, KESTRIKE_CELL_STATE,
   KESTRIKE_CELL_LIMIT_S and KESTRIKE_CELL_WC_MANIFEST, each as the cell's measure command reads it, but that
-  KESTRIKE_CELL_BYTES is held to no member of the workload file; with row hit it gives a shape that has a warm
+  KESTRIKE_CELL_BYTES is held to no member of the workload file, and to at most 2^37 units of 4096 bytes, the
+  most a volume of the format holds; with row hit it gives a shape that has a warm
   guard, as the cell's measure command's text states one. KESTRIKE_CELL_STATE is spelled by its components alone:
   a doubled or a last slash and a component . are refused
   KESTRIKE_CELL_ROW          fill or hit
@@ -177,7 +179,7 @@ pub(super) fn held_inputs(given: &Given, held: &Path) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// The name of the first variable that is missing or refused, with the reason where the workload file gives one or where the volume's bytes hold no payload behind the shape's metadata; `device-directory view` with the error's kind where the cell's device directory cannot be read; the refusal of the shape's attach checks; or `the clock` where the monotonic clock gives no limit.
+/// The name of the first variable that is missing or refused, with the reason where the workload file gives one or where the volume's bytes hold no payload behind the shape's metadata; the bytes variable's name alone where the volume holds more units than the format's locators name; `device-directory view` with the error's kind where the cell's device directory cannot be read; the refusal of the shape's attach checks; or `the clock` where the monotonic clock gives no limit.
 pub(super) fn given(var: Var<'_>) -> Result<Given, String> {
     let reader = Reader(var);
     let base = reader.base()?;
@@ -191,6 +193,9 @@ pub(super) fn given(var: Var<'_>) -> Result<Given, String> {
     Reader::held("FILLS", (1..=COUNT_MAX).contains(&fills))?;
     Reader::held("HITS", (1..=COUNT_MAX).contains(&hits))?;
     let path = reader.path("WORKLOAD")?;
+    // A volume holds at most the units a locator's start names. More bytes are the bytes variable's refusal, ahead of the shape, whose storage configuration would refuse them in words that are routed to the workload file's variable.
+    let ceiling = LOCATOR_START_LIMIT.checked_mul(IO_UNIT as u64);
+    Reader::held("BYTES", ceiling.is_some_and(|most| base.bytes <= most))?;
     let kept = listed(&base.state, &base, false)?;
     let opened = |short: &str, path: &Path| kept.opened(path).ok_or_else(|| Reader::name(short));
     let (_, manifest_file) = opened("WC_MANIFEST", &base.wc_manifest)?;

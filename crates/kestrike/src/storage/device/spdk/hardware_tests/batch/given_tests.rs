@@ -82,15 +82,20 @@ impl Inputs {
 #[test]
 fn given_takes_the_sizes_the_weights_the_population_and_the_concurrency_of_the_workload() {
     let inputs = Inputs::new("ebs").with("SEED", u64::MAX.to_string());
-    let before = clock_us().unwrap();
+    // Two limits, so the limit read is the variable's and no fixed span.
+    for limit_s in [7_200u64, 45] {
+        let inputs = Inputs::new("ebs").with("LIMIT_S", limit_s.to_string());
+        let before = clock_us().unwrap();
+        let limit_us = given(&inputs.var()).unwrap().batch.limit_us;
+        let after = clock_us().unwrap();
+        let start = limit_us - limit_s * 1_000_000;
+        assert!(
+            before <= start && start <= after,
+            "{limit_s}: {before} {start} {after}"
+        );
+    }
     let given = given(&inputs.var()).unwrap();
-    let after = clock_us().unwrap();
     let batch = &given.batch;
-    let start = batch.limit_us - 60 * 1_000_000;
-    assert!(
-        before <= start && start <= after,
-        "{before} {start} {after}"
-    );
     assert_eq!(
         (batch.row, batch.pattern.keys, batch.hits),
         (Row::Hit, 8, 20)
@@ -812,7 +817,7 @@ fn inputs_through_second_mounts(inputs: &Inputs) -> i32 {
 
 /// An input that is reached through a second mount is refused at both gates where the state directory keeps it, though no name of its path as spelled is a kept one: at a kept name through a second mount of the state directory, below a directory the cell keeps through that mount, and below a second mount of such a directory itself. A file below a link that stands at a kept name is refused through the second mount, spelled out and through a link that names that link there: no entry the directory keeps has the file's device and inode, and the name its route takes in the state directory judges it. The name alone judges a file below the handoff directory as the second mount shows it, where a mount covers that directory in the state directory's own mount and the listing reads the cover. A file at a free name through the second mount passes both gates, and so does a file reached there through a free link that names a directory by its parent, which leads nowhere from the state directory's own path.
 ///
-/// The case takes the crate's road for a case that mounts. Its body runs in a one-case child through the mount fixture's `run_body`, and binds the directories in a forked copy that takes a user and mount namespace of its own. Where the namespace refuses the first bind the case reports `not run` through the fixture, which fails it where the run requires the body; a bind behind the first that is refused fails the case, and so does a row that does not hold. The lane runs the case outside its hold, with the other cases that mount.
+/// The case takes the crate's road for a case that mounts. Its body runs in a one-case child through the mount fixture's `run_body`, and binds the directories in a forked copy that takes a user and mount namespace of its own. Where the namespace refuses the first bind the case reports `not run` through the fixture, which fails it where the run requires the body; a bind behind the first that is refused fails the case, and so does a row that does not hold. A host that refuses the user namespace itself fails the case inside the fixture's `in_a_copy`, as it fails the crate's own cases that mount. The case is not in the lane's list of the cases that mount, whose count the lane's reader holds: a run under the lane's hold, which grants no mount, passes the case through its `not run` path, and only a run outside the hold with `KESTRIKE_REQUIRE_BODY` set shows the line `body ran`. The case joins that list with the cell's own second-mount cases, in one change of the list's count.
 #[test]
 fn an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_keeps_it() {
     use crate::bind::configfs_pin_tests::{MOUNT_FAILED, NO_MOUNT, in_a_copy};
@@ -905,11 +910,6 @@ fn a_missing_or_refused_variable_is_named() {
         ("HITS", "16777217"),
         ("WORKLOAD", "workload.json"),
         ("WORKLOAD", "/nowhere/workload.json"),
-        ("STATE", "/var/lib/kestrike/../state"),
-        ("STATE", "/var/lib/kestrike/state/"),
-        ("STATE", "/var/lib/kestrike//state"),
-        ("STATE", "/var/lib/kestrike/./state"),
-        ("STATE", "/var/lib/kestrike/state/."),
     ];
     for (short, value) in refused {
         let refused = given_of(Inputs::new("ebs").with(short, value));
@@ -917,6 +917,24 @@ fn a_missing_or_refused_variable_is_named() {
     }
     let most = given_of(Inputs::new("ebs").with("HITS", "16777216")).unwrap();
     assert_eq!(most.hits, 1 << 24);
+
+    // Each spelling names the state directory of the inputs, which stands, and the cell's own reader takes it: the refusal is this module's check of the spelling and no other's.
+    for tail in ["sub/../state", "state/", "/state", "./state", "state/."] {
+        let inputs = Inputs::new("ebs");
+        for made in [inputs.dir().join("sub"), inputs.state()] {
+            std::fs::create_dir(made).unwrap();
+        }
+        assert!(given(&inputs.var()).is_ok(), "premise: the plain spelling");
+        let spelled = format!("{}/{tail}", inputs.dir().display());
+        let inputs = inputs.with("STATE", &spelled);
+        let read = super::super::cell::inputs::Reader(&inputs.var()).base();
+        assert!(
+            read.is_ok(),
+            "premise: the cell's reader: {spelled}: {read:?}"
+        );
+        let refused = given_of(inputs);
+        assert_eq!(refused.err(), Some(named("STATE")), "{spelled}");
+    }
 
     let inputs = Inputs::new("ebs");
     let record = inputs.dir().join("cell-batch.batch-7.4");
@@ -992,6 +1010,24 @@ fn row_hit_refuses_a_volume_whose_shape_has_no_warm_guard() {
     assert_eq!(hit.err(), Some("KESTRIKE_CELL_BYTES".to_owned()));
     let guarded = given_of(Inputs::new("ebs")).unwrap();
     assert!(matches!(guarded.shape.guard(), Ok(Some(_))));
+}
+
+/// A volume of more units than the format's locators name is refused under `KESTRIKE_CELL_BYTES` alone, ahead of the shape: one unit above the ceiling is that refusal, where the storage configuration's refusal of the shape would be worded under the workload file's variable. A volume at the ceiling passes that check: the fixture workload's shape over it is then refused by the storage's own budget, under the workload file's variable with the storage's reason, as a shape that cannot attach is.
+#[test]
+fn a_volume_above_the_format_s_unit_ceiling_is_refused_under_the_bytes_variable() {
+    let unit = crate::storage::IO_UNIT as u64;
+    let ceiling = crate::storage::LOCATOR_START_LIMIT * unit;
+    let of = |bytes: u64| {
+        let inputs = Inputs::new("ebs").with("ROW", "fill");
+        given_of(inputs.with("BYTES", bytes.to_string()))
+    };
+    let above = of(ceiling + unit);
+    assert_eq!(above.err(), Some("KESTRIKE_CELL_BYTES".to_owned()));
+    let at = of(ceiling).unwrap_err();
+    assert!(
+        at.starts_with("KESTRIKE_CELL_WORKLOAD: storage: "),
+        "the ceiling itself passes the bytes' check: {at}"
+    );
 }
 
 /// A volume too small for the shape's metadata is refused under `KESTRIKE_CELL_BYTES`, which the batch holds to no member of the workload file, and a population whose metadata passes the engine's budget is refused under the workload file's variable with the shape's reason.

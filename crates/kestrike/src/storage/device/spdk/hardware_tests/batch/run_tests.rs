@@ -19,6 +19,8 @@ use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
+pub(super) use super::super::io2::tenure_tests::{Entry, entries};
+use super::super::io2::tenure_tests::{furnished, names};
 use super::requests::{Batch, REFUSED, Row, fills, hits};
 use super::run::{Bench, Ran, Runner, Stretch, held_form, refused, sent, served};
 use super::sums::Room;
@@ -272,12 +274,13 @@ fn in_flight(control: &SimControl) -> impl Iterator<Item = usize> {
     })
 }
 
-/// The sessions of the drivers a rig has taken back, in order, with the most commands each held undelivered at once, and the control of the driver that stands.
+/// The sessions of the drivers a rig has taken back, in order, with the most commands each held undelivered at once and each one's captured events, and the control of the driver that stands.
 #[derive(Clone, Default)]
 struct Watch {
     live: Rc<RefCell<Option<SimControl>>>,
     ended: Rc<RefCell<Vec<Session>>>,
     peaks: Rc<RefCell<Vec<usize>>>,
+    captures: Rc<RefCell<Vec<Vec<Captured>>>>,
 }
 
 impl Watch {
@@ -292,6 +295,8 @@ impl Watch {
                 .as_ref()
                 .map(|control| in_flight(control).max().unwrap_or(0));
             seen.peaks.borrow_mut().extend(peak);
+            let events = ended.as_ref().map(|control| control.capture().events);
+            seen.captures.borrow_mut().extend(events);
         }));
         watch
     }
@@ -333,7 +338,7 @@ impl Write for Marked<'_> {
     }
 }
 
-/// What a watched run leaves: the run, the text it printed, the rig's place at each printed line and at each flush, the commands undelivered at each line, the sessions of its drivers with the most commands each held undelivered at once, and each draw's count of opens with the rig's place at the draw.
+/// What a watched run leaves: the run, the text it printed, the rig's place at each printed line and at each flush, the commands undelivered at each line, the sessions of its drivers with the most commands each held undelivered at once and each one's captured events, and each draw's count of opens with the rig's place at the draw.
 struct Watched {
     ran: Ran,
     text: String,
@@ -342,6 +347,7 @@ struct Watched {
     flushed: Vec<(usize, (usize, usize))>,
     sessions: Vec<Session>,
     peaks: Vec<usize>,
+    captures: Vec<Vec<Captured>>,
     draws: Vec<(usize, (usize, usize))>,
 }
 
@@ -397,6 +403,7 @@ fn acted(batch: &Batch, dir: &Path, acts: Acts<'_>) -> Watched {
         flushed: out.flushed,
         sessions: watch.ended.take(),
         peaks: watch.peaks.take(),
+        captures: watch.captures.take(),
         draws: rig.draws,
     }
 }
@@ -629,27 +636,36 @@ fn the_runner_draws_once_behind_the_zeroing_and_works_in_the_admitted_directory(
     }
 }
 
-/// The zeroing runs through the path the bench holds, and in the admitted directory where the bench holds none. The bench admits a link to a private directory, which the owner's `zero` refuses and `zero_held` follows. With the link held as well, the zeroing runs to its end, so the draw behind it is asked. With no path held, the zeroing refuses the admitted link ahead of any driver.
+/// The zeroing runs through the path the bench holds, and in the admitted directory where the bench holds none. The bench admits one private directory and holds a link to another, each furnished as a cell's: `zero_held` follows the held link, so the zeroing runs to its end in the directory the link leads to, whose owner file and soak store it removes, the draw behind it is asked, and the admitted directory keeps every entry. A zeroing given the admitted directory in the held path's place would leave the held directory as it stood and empty the admitted one. With no path held, the bench admits the link itself, which the owner's `zero` refuses ahead of any driver.
 #[test]
 fn the_zeroing_runs_through_the_path_the_bench_holds() {
     let batch = batch(Row::Fill, 7, (24, 8), 8);
-    let (scratch, links) = (Scratch::new(), Scratch::new());
+    let (admitted, held, links) = (Scratch::new(), Scratch::new(), Scratch::new());
+    furnished(admitted.path(), "the admitted cell");
+    furnished(held.path(), "the held cell");
     let link = links.path().join("state");
-    std::os::unix::fs::symlink(scratch.path(), &link).unwrap();
+    std::os::unix::fs::symlink(held.path(), &link).unwrap();
     let drawn = Cut::new("the draw ends the run");
-    let acts = |held: Option<&Path>| Acts {
-        admitted: Some(link.clone()),
+    let acts = |admits: &Path, held: Option<&Path>| Acts {
+        admitted: Some(admits.to_owned()),
         held: held.map(Path::to_owned),
         undrawn: Some(drawn.clone()),
         ..Acts::default()
     };
-    let held = acted(&batch, scratch.path(), acts(Some(&link)));
-    assert_eq!(held.ran.cut, Some(drawn.clone()));
-    assert_eq!(held.draws, [(1, (1, 0))], "the zeroing ran to its end");
-    let named = acted(&batch, scratch.path(), acts(None));
+    let stood = entries(admitted.path());
+    let furnishings = [state::OWNER, crate::soak::STORE_DIR];
+    assert_eq!(names(held.path()), furnishings, "premise: as furnished");
+    let through = acted(&batch, admitted.path(), acts(admitted.path(), Some(&link)));
+    assert_eq!(through.ran.cut, Some(drawn.clone()));
+    assert_eq!(through.draws, [(1, (1, 0))], "the zeroing ran to its end");
+    assert_eq!(entries(admitted.path()), stood, "the admitted directory");
+    let left = names(held.path());
+    assert!(left.is_empty(), "the held directory is zeroed: {left:?}");
+    let named = acted(&batch, admitted.path(), acts(&link, None));
     let refused = Cut::new("the state directory is no private directory");
     assert_eq!(named.ran.cut, Some(refused));
     assert!(named.sessions.is_empty() && named.draws.is_empty());
+    assert_eq!(entries(admitted.path()), stood, "the admitted directory");
 }
 
 /// The held form's last component is the directory itself. A link to a private directory stands in for the path of a descriptor: the owner's check of a state directory's entry refuses the link and takes the link's held form, which resolves to the directory the link names.
@@ -1010,7 +1026,80 @@ fn the_cut_of_a_refused_open_holds_its_reason_its_teardown_step_and_what_is_unpr
     }
 }
 
-/// A run whose limit passes is cut. Ahead of the zeroing's first write, it is cut with no driver started and no line. At the cold open's admission, behind the zeroing and the draw, it is cut with a refused open and no line. With counted fills in flight, behind the tenure's first write on the payload, it is cut with the tenure stopped, `BATCH` printed and no `WORK`.
+/// Whether the driver holds a write on the payload, past `prefix`, that it accepted and has not delivered.
+fn outstanding(control: &SimControl, prefix: u64) -> bool {
+    let mut held = Vec::new();
+    for event in control.capture().events {
+        match event {
+            Captured::Submitted {
+                token,
+                operation,
+                device,
+                ..
+            } => {
+                if operation == Operation::Write && device.end() > prefix {
+                    held.push(token);
+                }
+            }
+            Captured::Delivered { token, .. } => held.retain(|held| *held != token),
+        }
+    }
+    !held.is_empty()
+}
+
+/// Where a run's limit passes: at no reading, at the first reading behind the zeroing's driver, at the first reading behind a printed line, or at the first reading at which the standing driver holds a payload write outstanding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Late {
+    Never,
+    Admission,
+    Printed,
+    Flight,
+}
+
+/// What a run of `row` left whose limit passes at `late`: the run, its text, and the sessions of its drivers with the count of each one's commands of `operation` on the payload.
+fn limited(row: Row, late: Late, operation: Operation) -> (Ran, String, Vec<usize>) {
+    let batch = Batch {
+        limit_us: 1 << 40,
+        ..batch(row, 7, (24, 8), 8)
+    };
+    let prefix = batch.shape.prefix().unwrap();
+    let scratch = Scratch::new();
+    let arena = batch.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, &batch.shape);
+    let watch = Watch::over(&mut rig);
+    let seen = watch.clone();
+    let printed = Cell::new(false);
+    let clock = || {
+        let passed = match late {
+            Late::Never => false,
+            Late::Admission => !seen.ended.borrow().is_empty(),
+            Late::Printed => printed.get(),
+            Late::Flight => {
+                (seen.live.borrow().as_ref()).is_some_and(|control| outstanding(control, prefix))
+            }
+        };
+        Some(if passed { 1 << 40 } else { 1 })
+    };
+    let mut out = Hooked {
+        text: Vec::new(),
+        at: |_: &[u8]| {
+            printed.set(true);
+            Ok(())
+        },
+    };
+    let ran = sent(&mut rig, scratch.path(), &batch, clock, &mut out);
+    assert!(!rig.attached(), "{late:?}: the run left a driver standing");
+    let on_payload = |session: &Session| {
+        let counted = |(asked, range): &&(Operation, DeviceRange)| {
+            *asked == operation && range.end() > prefix
+        };
+        session.iter().filter(counted).count()
+    };
+    let sessions = watch.ended.take().iter().map(on_payload).collect();
+    (ran, String::from_utf8(out.text).unwrap(), sessions)
+}
+
+/// A run whose limit passes is cut where it passes. Ahead of the zeroing's first write, it is cut with no driver started and no line. At the cold open's admission, behind the zeroing and the draw, it is cut with a refused open and no line. Between `BATCH` and the first counted start of a row `hit`, it is cut with `BATCH` printed, no `WORK` and no read on the payload in that tenure, where the uncut run reads there: the limit is read ahead of the first counted request and not behind the last. With a counted fill's write outstanding at the driver, it is cut with the tenure stopped, `BATCH` printed and no `WORK`, behind fewer payload writes than the uncut run makes: the limit is read among the counted fills, with work in flight, and a run that read it behind them would have made every write.
 #[test]
 fn a_limit_that_passes_cuts_the_run() {
     let mut late = batch(Row::Fill, 7, (24, 8), 8);
@@ -1021,52 +1110,39 @@ fn a_limit_that_passes_cuts_the_run() {
     assert!(ran.ran.opens.is_empty() && ran.ran.lines.is_empty() && ran.text.is_empty());
     assert!(ran.sessions.is_empty() && ran.draws.is_empty(), "no driver");
 
-    let batch = Batch {
-        limit_us: 1 << 40,
-        ..batch(Row::Fill, 7, (24, 8), 8)
+    let limit = Some(Cut::new("limit"));
+    let words = |ran: &Ran| -> Vec<Opened> { ran.opens.iter().map(|open| open.open).collect() };
+    let batch_alone = |ran: &Ran, text: &str| {
+        ran.lines.len() == 1 && text.starts_with("\nBATCH ") && !text.contains("WORK")
     };
-    let prefix = batch.shape.prefix().unwrap();
-    let on_payload = move |control: &SimControl| {
-        let commands = accepted(control);
-        commands.iter().any(|(_, range)| range.end() > prefix)
-    };
-    for in_flight in [false, true] {
-        let scratch = Scratch::new();
-        let arena = batch.shape.arena(TestPlatform::heap(4096));
-        let mut rig = Sim::shaped(&arena, &batch.shape);
-        let watch = Watch::over(&mut rig);
-        let seen = watch.clone();
-        let clock = move || {
-            let passed = match in_flight {
-                false => !seen.ended.borrow().is_empty(),
-                true => seen.live.borrow().as_ref().is_some_and(on_payload),
-            };
-            Some(if passed { 1 << 40 } else { 1 })
-        };
-        let mut out = Vec::new();
-        let ran = sent(&mut rig, scratch.path(), &batch, clock, &mut out);
-        assert!(!rig.attached(), "the cut tenure is stopped");
-        assert_eq!(ran.cut, Some(Cut::new("limit")), "{in_flight}");
-        let words: Vec<Opened> = ran.opens.iter().map(|open| open.open).collect();
-        let text = String::from_utf8(out).unwrap();
-        let sessions = watch.ended.take();
-        if !in_flight {
-            assert_eq!(words, [Opened::Refused], "the open's admission");
-            assert_eq!(sessions.len(), 1, "the zeroing's driver alone");
-            assert!(ran.lines.is_empty() && text.is_empty(), "{text}");
-            continue;
-        }
-        assert_eq!(words, [Opened::Cold]);
-        assert_eq!(ran.lines.len(), 1);
-        assert!(
-            text.starts_with("\nBATCH ") && !text.contains("WORK"),
-            "{text}"
-        );
-        let fills = sessions[1].iter();
-        let writes = fills
-            .filter(|(operation, range)| *operation == Operation::Write && range.end() > prefix);
-        assert!(writes.count() > 0, "a counted fill was in flight");
-    }
+
+    let (ran, text, sessions) = limited(Row::Fill, Late::Admission, Operation::Write);
+    assert_eq!(ran.cut, limit);
+    assert_eq!(words(&ran), [Opened::Refused], "the open's admission");
+    assert_eq!(sessions.len(), 1, "the zeroing's driver alone");
+    assert!(ran.lines.is_empty() && text.is_empty(), "{text}");
+
+    let (whole, text, read) = limited(Row::Hit, Late::Never, Operation::Read);
+    assert_eq!((whole.cut, whole.lines.len()), (None, 2), "{text}");
+    assert!(read[2] > 0, "premise: the counted gets read the payload");
+    let (ran, text, read) = limited(Row::Hit, Late::Printed, Operation::Read);
+    assert_eq!(ran.cut, limit, "behind BATCH");
+    assert_eq!(words(&ran), [Opened::Cold, Opened::Warm]);
+    assert!(batch_alone(&ran, &text), "{text}");
+    assert_eq!(read[2], 0, "no counted get started behind the limit");
+
+    let (whole, text, written) = limited(Row::Fill, Late::Never, Operation::Write);
+    assert_eq!((whole.cut, whole.lines.len()), (None, 2), "{text}");
+    let (ran, text, cut) = limited(Row::Fill, Late::Flight, Operation::Write);
+    assert_eq!(ran.cut, limit, "with a write outstanding");
+    assert_eq!(words(&ran), [Opened::Cold]);
+    assert!(batch_alone(&ran, &text), "{text}");
+    assert!(
+        0 < cut[1] && cut[1] < written[1],
+        "a counted fill was in flight and the fills were cut short: {} of {}",
+        cut[1],
+        written[1]
+    );
 }
 
 /// A stop that fails cuts the run. Where the owner's stop behind `WORK` ends its driver with a refusal, both lines stand beside the cut, for each row. Where the clean stop of a row `hit` ends its driver with a refusal, the run is cut ahead of the hit stretch, with one open and no line. A cut request holds the stop that failed behind it.
@@ -1154,18 +1230,46 @@ fn a_line_that_the_output_refuses_cuts_the_run() {
     }
 }
 
-/// A batch holds its concurrency in flight. Over one load of fills, the driver of a row `hit`'s counted tenure holds more reads accepted and undelivered at once at concurrency 8 than at concurrency 1, and both runs print one digest. A get submits its reads at its start, so the reads in flight follow the gets in flight; a fill's writes wait for the loop's settle, and the cases of the slots hold the fills in flight through the timed loop.
+/// The most reads on the payload, past `prefix`, that a driver held accepted and undelivered at once among the commands it accepted behind its first `ahead`.
+fn counted_peak(events: &[Captured], ahead: usize, prefix: u64) -> usize {
+    let (mut accepted, mut peak, mut held) = (0usize, 0usize, Vec::new());
+    for event in events {
+        match event {
+            Captured::Submitted {
+                token,
+                operation,
+                device,
+                ..
+            } => {
+                accepted += 1;
+                if accepted > ahead && *operation == Operation::Read && device.end() > prefix {
+                    held.push(*token);
+                    peak = peak.max(held.len());
+                }
+            }
+            Captured::Delivered { token, .. } => held.retain(|held| held != token),
+        }
+    }
+    peak
+}
+
+/// A batch holds its concurrency in flight among its counted requests. Over one load of fills, the driver of a row `hit`'s counted tenure holds more payload reads accepted and undelivered at once at concurrency 8 than at concurrency 1, counted behind the commands it had accepted at `BATCH`, so the open's own commands, which stand ahead of that line, add to neither figure; and both runs print one digest. A get submits its reads at its start, so the reads in flight follow the gets in flight; a fill's writes wait for the loop's settle, and the cases of the slots hold the fills in flight through the timed loop.
 #[test]
 fn a_row_of_hits_at_concurrency_8_holds_more_reads_in_flight_than_at_concurrency_1() {
     let most = |concurrency| {
         let batch = batch(Row::Hit, 7, (24, 64), concurrency);
+        let prefix = batch.shape.prefix().unwrap();
         let scratch = Scratch::new();
         let ran = acted(&batch, scratch.path(), Acts::default());
         assert_eq!(ran.ran.cut, None, "concurrency {concurrency}");
-        let peak = *ran.peaks.last().expect("the counted tenure's driver");
+        let (driver, ahead) = ran.places[0];
+        let events = ran.captures.last().expect("the counted tenure's driver");
+        assert_eq!(driver + 1, ran.captures.len(), "BATCH in the last tenure");
+        let peak = counted_peak(events, ahead, prefix);
         (peak, ran.ran.lines[1].clone())
     };
     let ((alone, first), (together, second)) = (most(1), most(8));
+    assert!(alone > 0, "premise: a counted get reads the payload");
     assert!(together > alone, "{together} at 8, {alone} at 1");
     assert_eq!(first, second);
 }
@@ -1331,51 +1435,6 @@ fn a_refused_reservation_cuts_the_run_ahead_of_its_stretch_s_open() {
         let left = REFUSED.take();
         assert_eq!(left, Some(0), "{row:?}: five reservations a stretch");
         assert_eq!(whole.ran.cut, None, "{row:?}");
-    }
-}
-
-/// One entry below a directory: its path from there, its inode number, its mode and, for a file, its bytes.
-pub(super) type Entry = (PathBuf, u64, u32, Option<Vec<u8>>);
-
-/// Every entry below `dir`, in path order.
-pub(super) fn entries(dir: &Path) -> Vec<Entry> {
-    use std::os::unix::fs::MetadataExt;
-    let (mut found, mut levels) = (Vec::new(), vec![dir.to_owned()]);
-    while let Some(level) = levels.pop() {
-        for entry in std::fs::read_dir(&level).unwrap() {
-            let path = entry.unwrap().path();
-            let meta = std::fs::symlink_metadata(&path).unwrap();
-            let bytes = meta.is_file().then(|| std::fs::read(&path).unwrap());
-            let below = path.strip_prefix(dir).unwrap().to_owned();
-            found.push((below, meta.ino(), meta.mode() & 0o7777, bytes));
-            if meta.is_dir() {
-                levels.push(path);
-            }
-        }
-    }
-    found.sort();
-    found
-}
-
-/// The names in `dir`, in order.
-fn names(dir: &Path) -> Vec<String> {
-    let listed = std::fs::read_dir(dir).unwrap();
-    let mut names: Vec<String> = listed
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
-}
-
-/// Gives `dir` what a cell's state directory holds between two runs: an owner file, which is no canonical one, and a soak store of one record, each with `word` in its bytes.
-pub(super) fn furnished(dir: &Path, word: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::write(dir.join(state::OWNER), format!("{word}: an owner file\n")).unwrap();
-    let store = dir.join(crate::soak::STORE_DIR);
-    std::fs::create_dir(&store).unwrap();
-    std::fs::write(store.join("watermark"), format!("{word}\n")).unwrap();
-    for (path, mode) in [(store.clone(), 0o700), (store.join("watermark"), 0o600)] {
-        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
     }
 }
 

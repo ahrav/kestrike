@@ -282,7 +282,13 @@ fn driven<T>(
     (Some(lock), Ok((ran, stopped)))
 }
 
+thread_local! {
+    /// The reason of the calling thread's last refusal with the usage text, for a case that holds which refusal a command returned with its exit 2.
+    pub(super) static REFUSAL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 fn usage(why: &str) -> i32 {
+    REFUSAL.set(Some(why.to_owned()));
     said(format_args!("batch: {why}\n{USAGE}"));
     2
 }

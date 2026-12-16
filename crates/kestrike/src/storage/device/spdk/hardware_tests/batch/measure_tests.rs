@@ -22,12 +22,14 @@ use super::given::given;
 use super::given_tests::Inputs;
 use super::judged_tests::{self, opened};
 use super::measure::{
-    Admission, Closing, Rigs, admitted_held, bound, measured, recorded, sealed, sealed_dir, tenures,
+    Admission, Closing, REFUSAL, Rigs, admitted_held, bound, measured, recorded, sealed,
+    sealed_dir, tenures,
 };
 use super::record;
 use super::requests::Row;
 use super::run::{self, Bench};
 use super::run_tests::{Entry, Scratch, Swapped, batch, entries};
+use crate::bind::fixture::Live;
 use crate::exact_child::{self, ExactChild};
 use crate::native::Environment;
 use crate::oracle::guard_tests::tokens;
@@ -41,7 +43,7 @@ fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String
     }
 }
 
-/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child.
+/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. Each row holds the refusal the command returned with its exit 2, by the reason the command said its usage text under: the name of the row's own variable. A command that took the row's inputs would be refused further on, as one that is not root, in other words. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child.
 #[test]
 fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     let id = concat!(
@@ -50,20 +52,23 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     );
     assert_eq!(children_awaited(), Ok(()));
     crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
         let refused = [
-            Inputs::new("ebs").without("ROW"),
-            Inputs::new("ebs").without("SEED"),
-            Inputs::new("ebs").without("FILLS"),
-            Inputs::new("ebs").without("HITS"),
-            Inputs::new("ebs").without("WORKLOAD"),
-            Inputs::new("ebs").without("STATE"),
-            Inputs::new("ebs").with("ROW", "load"),
-            Inputs::new("ebs").with("FILLS", "0"),
+            (Inputs::new("ebs").without("ROW"), "ROW"),
+            (Inputs::new("ebs").without("SEED"), "SEED"),
+            (Inputs::new("ebs").without("FILLS"), "FILLS"),
+            (Inputs::new("ebs").without("HITS"), "HITS"),
+            (Inputs::new("ebs").without("WORKLOAD"), "WORKLOAD"),
+            (Inputs::new("ebs").without("STATE"), "STATE"),
+            (Inputs::new("ebs").with("ROW", "load"), "ROW"),
+            (Inputs::new("ebs").with("FILLS", "0"), "FILLS"),
         ];
-        for inputs in refused {
+        for (inputs, short) in refused {
             assert!(given(&inputs.var()).is_err(), "the inputs' refusal");
             let made = Cell::new(0);
+            REFUSAL.set(None);
             assert_eq!(measured(&inputs.var(), &counted(&made)), 2);
+            assert_eq!(REFUSAL.take(), named(short), "the refusal returned");
             assert_eq!(made.get(), 0, "the binder is not asked");
             assert!(!inputs.state().exists(), "the state directory is not made");
         }
@@ -75,7 +80,13 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
             std::fs::hard_link(&file, &kept).unwrap();
             let inputs = inputs.with(short, &file);
             let made = Cell::new(0);
+            REFUSAL.set(None);
             assert_eq!(measured(&inputs.var(), &counted(&made)), 2, "{short}");
+            assert_eq!(
+                REFUSAL.take(),
+                named(short),
+                "{short}: the refusal returned"
+            );
             assert_eq!(made.get(), 0, "{short}: the binder is not asked");
             let left: Vec<_> = std::fs::read_dir(inputs.state()).unwrap().collect();
             assert!(kept.exists() && left.len() == 1, "{short}: the entry stays");
@@ -130,7 +141,10 @@ fn the_record_of_a_whole_run_holds_the_stated_members() {
     let state = std::path::Path::new("/var/lib/kestrike/batch");
     for (row, open) in [(Row::Hit, Opened::Warm), (Row::Fill, Opened::Cold)] {
         let (batch, work) = judged_tests::lines(row);
-        let lines = [batch, work.to_owned()];
+        // The printed line is spelled as no rebuild from the batch's members spells it, so the record holds the line as printed.
+        let printed = batch.replace(": ", ":").replace(", ", ",");
+        assert_ne!(printed, batch, "premise: another spelling");
+        let lines = [printed, work.to_owned()];
         let given = judged_tests::given(row, state);
         let open = opened(open);
         let closing = Closing {
@@ -415,12 +429,13 @@ fn each_stretch_runs_over_the_rig_of_the_cell_s_bench() {
     assert!(held.ends_with("{Sessions::new(self.lock).held()"), "{held}");
 }
 
-/// Behind a stretch that left a driver's stop unproven the rigs make no further act: a run over them is cut by the guard ahead of its zeroing, with no open and no line, and a draw is refused with the queue as it stood. A draw that is refused for its count leaves no session of an earlier draw queued, as the cell's sessions leave none. The rigs stand over an environment that makes no native call, a heap arena and the owner lock of a scratch directory.
+/// Behind a stretch that left a driver's stop unproven the rigs make no further act: a run over them is cut by the guard ahead of its zeroing, with no open and no line, and a draw is refused with the queue as it stood. A draw that is refused for its count leaves no session of an earlier draw queued, as the cell's sessions leave none. The rigs stand over an environment that makes no native call, a heap arena and the owner lock of a scratch directory. The batch's limit has passed: a stretch that the guard let through would be cut at its limit ahead of any call on its rig, so the case makes no native call where the guard fails, and reads that cut in the unproven one's place.
 #[test]
 fn rigs_behind_an_unproven_stop_refuse_every_stretch_and_draw() {
     let scratch = Scratch::new();
     let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
-    let batch = batch(Row::Hit, 7, (24, 64), 8);
+    let mut batch = batch(Row::Hit, 7, (24, 64), 8);
+    batch.limit_us = 0;
     let arena = batch.shape.arena(TestPlatform::heap(4096));
     let env = crate::native::Environment::detached();
     let mut rigs = Rigs {
@@ -669,6 +684,8 @@ const UNSIZED: &str = "concurrency: the buffer pools";
 
 /// Runs the frame over a [`Moving`] binder with the mark `held` in the state directory and the mark `other` in the directory that takes its path at `taken`. Each directory holds the lock file of an earlier run. Ahead of the frame the case takes the admission's lock on the state directory, reads that directory as the command's [`Admission`] does and drops the lock, as the cell's bind does. The shape asks more requests in flight than the buffer pools can be sized for, so the shape's own sizing refuses it on every host, ahead of the arena's first mapping, and a frame that passes its custody mark ends there, ahead of its run.
 fn tenured(held: Option<&str>, other: Option<&str>, taken: Taken) -> Tenured {
+    // The case takes the lock of one directory more than once: no child of this process starts meanwhile and keeps a lock's descriptor past its drop.
+    let _live = Live::enter();
     let dirs = Swapped::new();
     for (dir, mark) in [(dirs.state.path(), held), (dirs.another(), other)] {
         if let Some(mark) = mark {
@@ -786,6 +803,8 @@ fn a_tenure_whose_lock_holds_another_directory_than_the_admission_s_is_refused_a
 fn a_run_behind_the_admission_is_whole_in_the_admitted_directory_and_cut_where_another_took_its_path()
  {
     let batch = batch(Row::Hit, 7, (6, 8), 2);
+    // The case takes the lock of one directory more than once: no child of this process starts meanwhile and keeps a lock's descriptor past its drop.
+    let _live = Live::enter();
     for swapped in [false, true] {
         let dirs = Swapped::new();
         for dir in [dirs.state.path(), dirs.another()] {
