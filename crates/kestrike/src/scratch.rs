@@ -108,26 +108,25 @@ pub(crate) fn own_dir(base: &Path, prefix: &str, mode: u32) -> PathBuf {
 /// that form is a directory that root or `owner` owns with its group and
 /// other write bits clear, or a sticky directory that root owns.
 ///
-/// Canonicalization resolves each link, so the check reads the directories
-/// that a path under the returned form walks. `checked` reads each entry only
-/// after its ancestors pass. It reads [`MOUNT_INFO`] after the walk, so
-/// [`trusted_mounts`] judges a table that lists a mount the walk's own
-/// lookups brought up.
+/// Canonicalization makes [`checked_on`] check the resolved `base` and its
+/// ancestors. [`checked_on`] passes the same directory descriptor to
+/// [`admitted`] and, on acceptance, to the next `level_below` call.
 ///
 /// # Errors
 ///
-/// [`OVERFLOW_UID`] where [`distinct_owner`] refuses `owner`; `base` when
-/// canonicalization fails; the first entry from `/` down to the canonical
-/// form whose `lstat` fails, reports a non-directory, or meets neither arm
-/// of the rule; otherwise the error of [`trusted_mounts`].
+/// [`checked`] returns the error path from [`checked_on`]: [`OVERFLOW_UID`]
+/// for a refused `owner`, `base` on canonicalization failure, or the first
+/// level that fails to open or pass [`admitted`].
 #[allow(
     dead_code,
     reason = "the integration targets that include this file by path reach `checked_on` through `select` alone"
 )]
 pub(crate) fn checked(base: &Path, owner: u32) -> Result<PathBuf, PathBuf> {
-    checked_on(base, owner, &|file| local_fs::type_of(file))
+    checked_on(base, owner, &local_fs::type_of)
 }
 
+/// [`checked_on`] opens `/` with [`LEVEL`] and passes each child name to
+/// `level_below` with the admitted parent's descriptor.
 pub(crate) fn checked_on(
     base: &Path,
     owner: u32,
@@ -141,10 +140,9 @@ pub(crate) fn checked_on(
     for component in canonical.components() {
         level.push(component);
         let opened = match (&held, component) {
-            (None, Component::RootDir) => OpenOptions::new()
-                .read(true)
-                .custom_flags(LEVEL)
-                .open("/"),
+            (None, Component::RootDir) => {
+                OpenOptions::new().read(true).custom_flags(LEVEL).open("/")
+            }
             (Some(parent), Component::Normal(name)) => level_below(parent, name),
             _ => Err(ErrorKind::InvalidInput.into()),
         };
@@ -157,10 +155,13 @@ pub(crate) fn checked_on(
     Ok(canonical)
 }
 
+/// A successful [`LEVEL`] open yields an `O_PATH` descriptor for the
+/// directory named by the final component itself.
 const LEVEL: libc::c_int = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
 
 fn level_below(parent: &File, name: &std::ffi::OsStr) -> io::Result<File> {
-    let name = CString::new(name.as_bytes()).map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
+    let name =
+        CString::new(name.as_bytes()).map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
     // SAFETY: `name` is NUL-terminated and outlives the call, the borrow of
     // `parent` keeps its descriptor open through it, and `openat` reads no
     // mode argument without `O_CREAT` or `O_TMPFILE`.
@@ -214,7 +215,7 @@ pub(crate) fn select(
     owner: u32,
     prepare: Prepare,
 ) -> Result<PathBuf, String> {
-    select_on(temp, home, owner, prepare, &|file| local_fs::type_of(file))
+    select_on(temp, home, owner, prepare, &local_fs::type_of)
 }
 
 pub(crate) fn select_on(

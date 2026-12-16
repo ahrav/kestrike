@@ -22,7 +22,8 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::thread;
 use std::time::Duration;
@@ -35,6 +36,7 @@ use super::held_directory::HeldDirectory;
 use super::host::{Host, Kernel, batch, rereads_name_after_number, volume_id_of};
 use super::identity::{Controller, IdentityError, LINKS_FOLLOWED, Mounts};
 use super::kind::DeviceRequest;
+use super::local_fs;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock};
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding};
 use super::metadata::Metadata;
@@ -311,12 +313,18 @@ impl Trusted {
         Ok(Self { owner, overflow })
     }
 
-    /// The check returns the metadata from `lstat` when it reports a trusted
-    /// owner and the component is a symlink or has both group and other
-    /// write bits clear. On failure, the check returns `component`.
+    /// The descriptor pins the final component, including a symlink, so the
+    /// file system and metadata checks examine the same object even if the
+    /// path changes. `fstatfs` on a symlink's `O_PATH` descriptor reports the
+    /// file system of the directory that holds the link.
     fn private(self, component: &Path) -> Result<fs::Metadata, PathBuf> {
-        fs::symlink_metadata(component)
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+            .open(component)
             .ok()
+            .filter(|held| file_system_type(held.as_fd()).is_ok_and(local_fs::local))
+            .and_then(|held| held.metadata().ok())
             .filter(|meta| {
                 self.admits(meta.uid())
                     && (meta.file_type().is_symlink() || meta.mode() & 0o022 == 0)
@@ -327,6 +335,21 @@ impl Trusted {
     fn admits(self, uid: u32) -> bool {
         uid != self.overflow && (uid == 0 || uid == self.owner)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Each test thread can override file-system detection independently.
+    pub(super) static STAND_IN_TYPE: Cell<Option<fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>>> =
+        const { Cell::new(None) };
+}
+
+fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Magic> {
+    #[cfg(test)]
+    if let Some(stand_in) = STAND_IN_TYPE.get() {
+        return stand_in(held);
+    }
+    local_fs::type_of(held)
 }
 
 fn canonical_where(

@@ -216,6 +216,8 @@ mod fault_tests;
 pub(crate) mod fixture;
 #[cfg(test)]
 mod fixture_tests;
+#[cfg(test)]
+mod fuse_base_tests;
 mod group;
 #[cfg(test)]
 mod group_hardware_tests;
@@ -240,6 +242,7 @@ mod kind;
 mod kind_guard_tests;
 #[cfg(test)]
 mod kind_tests;
+mod local_fs;
 mod lock;
 #[cfg(test)]
 mod lock_contention_tests;
