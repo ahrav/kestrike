@@ -213,7 +213,14 @@ fn tenure<T: Send>(
 fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-    let exit = filling(exercise, given, commands::remote, timing, &mut out);
+    let exit = filling(
+        exercise,
+        own_euid(),
+        given,
+        commands::remote,
+        timing,
+        &mut out,
+    );
     (exit, String::from_utf8(out).unwrap())
 }
 
@@ -257,7 +264,14 @@ fn driven(exercise: &Exercise, given: &Given, kill: &AtomicBool) -> ((i32, Strin
         let fill = threads.spawn(|| {
             let _returned = Raised(&returned);
             let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-            filling(exercise, given, commands::remote, timing, &mut out)
+            filling(
+                exercise,
+                own_euid(),
+                given,
+                commands::remote,
+                timing,
+                &mut out,
+            )
         });
         let begun = Reading::now();
         let waits = || !(seen.load(Ordering::Acquire) || returned.load(Ordering::Acquire));
@@ -519,7 +533,7 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
                     std::thread::sleep(pace);
                 };
                 let timing: Timing<'_> = (&mut clock_us, &mut pause);
-                let exit = filling(exercise, &given, connect, timing, &mut out);
+                let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
                 assert_eq!(
                     live.load(Ordering::Acquire),
                     !whole,
@@ -711,7 +725,14 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
                 std::thread::sleep(wait);
             };
             let timing: Timing<'_> = (&mut clock_us, &mut pause);
-            let exit = filling(exercise, &given, commands::remote, timing, &mut out);
+            let exit = filling(
+                exercise,
+                own_euid(),
+                &given,
+                commands::remote,
+                timing,
+                &mut out,
+            );
             kill.store(true, Ordering::Release);
             ((exit, String::from_utf8(out).unwrap()), refused, pauses)
         });
@@ -2264,7 +2285,14 @@ fn a_fill_at_an_instant_exits_1_with_no_record_and_relays_a_record_behind_its_la
                 };
                 let mut out = Vec::new();
                 let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
-                let exit = filling(exercise, &held, commands::remote, timing, &mut out);
+                let exit = filling(
+                    exercise,
+                    own_euid(),
+                    &held,
+                    commands::remote,
+                    timing,
+                    &mut out,
+                );
                 kill.store(true, Ordering::Release);
                 (exit, String::from_utf8(out).unwrap(), rows)
             });
@@ -2303,6 +2331,93 @@ fn a_fill_at_an_instant_exits_1_with_no_record_and_relays_a_record_behind_its_la
                 format!("INSTANT {}", instant.word())
             ],
             "a record that stands while the fill waits behind its last act is relayed"
+        );
+    }
+}
+
+#[test]
+fn a_fill_asks_settles_and_relays_in_the_directory_it_holds_whatever_the_state_path_names_behind_its_hold()
+ {
+    for instant in [None, Some(Instant::PayloadWrite)] {
+        let (given, unheld) = (
+            Given {
+                instant,
+                ..Given::default()
+            },
+            Given::default(),
+        );
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let sent = cycle.acts.steps().count() as u64;
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (first, (exit, out, planted), parks) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
+                if instant.is_some() {
+                    assert_eq!(super::commands::armed(exercise, &given), 0);
+                }
+                let (swapped, session) = (RefCell::new(None), Cell::new(None));
+                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    let call = commands::remote(exercise, acts, opening)?;
+                    session.set(opening.session);
+                    *swapped.borrow_mut() = Some(Swapped::of(dir));
+                    Ok(call)
+                };
+                let mut readings = 0;
+                let mut clock = || {
+                    readings += 1;
+                    if let Some(instant) = instant.filter(|_| readings == 2) {
+                        let swapped = swapped.borrow();
+                        let held: &Swapped = swapped.as_ref().expect("the fill connected");
+                        let mut record = held_record(instant.word(), (1, 0), &[]);
+                        record.session = session.get().expect("the open's session");
+                        let name = record_name("instant", 1);
+                        state::publish(&held.aside, &name, line(&record).as_bytes()).unwrap();
+                    }
+                    Some(readings * 100_000)
+                };
+                let mut out = Vec::new();
+                let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(exercise, own_euid(), &given, connect, timing, &mut out);
+                let swapped = swapped.into_inner().expect("the fill connected");
+                let planted = swapped.planted();
+                drop(swapped);
+                kill.store(true, Ordering::Release);
+                (exit, String::from_utf8(out).unwrap(), planted)
+            });
+        assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
+        assert_eq!(
+            planted,
+            Vec::<String>::new(),
+            "{instant:?}: the directory that took the state path's name behind the hold stays unwritten"
+        );
+        assert_eq!(
+            cycle.ledger().lines.len() as u64,
+            sent,
+            "{instant:?}: the row of each act stands in the held directory's ledger"
+        );
+        let record = cycle.record(1).expect("the record of the held directory");
+        let Some(instant) = instant else {
+            assert_eq!(
+                (exit, out.as_str()),
+                (0, ""),
+                "the fill settles on the record that answers its ask in the held directory"
+            );
+            let asked = state::read(dir, &record_name("ask", 1)).unwrap();
+            assert!(asked.is_some(), "the ask stands in the held directory");
+            assert_eq!((record.acked, record.owed), (sent, sent), "{record:?}");
+            continue;
+        };
+        let lines: Vec<&str> = out.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(exit, 0, "{out}");
+        assert_eq!(
+            lines,
+            [
+                format!("HELD {}", line(&record).trim_end()),
+                format!("INSTANT {}", instant.word())
+            ],
+            "the record of the held directory is relayed"
         );
     }
 }

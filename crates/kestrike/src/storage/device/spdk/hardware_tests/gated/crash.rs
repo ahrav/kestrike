@@ -307,13 +307,14 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
     match read {
         Ok((exercise, given)) => {
             let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-            filling(&exercise, &given, commands::remote, timing, &mut Printed)
+            filling(&exercise, 0, &given, commands::remote, timing, &mut Printed)
         }
         Err(why) => usage(&why),
     }
 }
 
-/// `filling` sends the cycle's pattern through the standing fill and goes on as `given`'s instant says.
+/// `filling` sends the cycle's pattern through the standing fill, then uses `given`'s instant to select the next
+/// action. `filling` holds `owner`'s state directory while it reads the cycle's records.
 ///
 /// At a held instant a watcher relays the owner's record while the act in flight waits for its reply; the fill
 /// sends nothing more, and its wait ends with the channel or at the limit. Beside `streaming` the fill asks for
@@ -321,6 +322,7 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
 /// owed. Behind a pattern or a stream that it sent whole, a fill with an instant waits for the relay to its limit.
 ///
+/// `filling` returns 2 if it cannot hold the state directory.
 /// It exits 2 where the standing fill does, where the start history or the last start's armed record is refused,
 /// where `given` is not what the last start was armed with, and where `given` holds a held instant and the last
 /// start stands behind an earlier start of the cycle, which arms no hold. With an instant it exits 0 where the
@@ -329,11 +331,28 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// it exits as the standing fill, and 1 where the acts are not owed at the limit.
 pub(crate) fn filling<C: Call>(
     exercise: &Exercise,
+    owner: u32,
     given: &Given,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (clock, pause): Timing<'_>,
     out: &mut (impl Write + Send),
 ) -> i32 {
+    let hold = {
+        let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
+        if let Some((open, ledger)) = &exercise.peer {
+            inputs.push(("PEER_OPEN", open.as_path()));
+            inputs.push(("PEER_LEDGER", ledger.as_path()));
+        }
+        outside_state(&exercise.base.state, &inputs)
+            .and_then(|()| commands::state_held(&exercise.base.state, owner))
+    };
+    let hold = match hold {
+        Ok(hold) => hold,
+        Err(why) => return usage(&why),
+    };
+    let mut pinned = exercise.clone();
+    pinned.base.state = commands::pinned(&hold);
+    let exercise = &pinned;
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let armed = last_start(dir)
         .map_err(|error| format!("the state directory: {:?}", error.kind()))
@@ -413,6 +432,7 @@ pub(crate) fn filling<C: Call>(
         });
         (standing, behind, relayed)
     });
+    drop(hold);
     let relayed = match relayed {
         Ok(relayed) => relayed,
         Err(why) => return failed(&why),
