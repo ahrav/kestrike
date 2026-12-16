@@ -242,6 +242,9 @@ impl Index {
                 if width.is_some_and(|width| elems.len() != width) {
                     return Value::Unknown("rule tuple has the wrong arity");
                 }
+                // A tuple rest pattern permits variable arity. An element under an
+                // undetermined `cfg`, at the slot or ahead of it, decides which
+                // element the slot binds.
                 if width.is_none()
                     && elems
                         .iter()
