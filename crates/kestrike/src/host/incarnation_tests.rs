@@ -1592,9 +1592,13 @@ fn four_builders(build: impl Fn(Serving) -> [bool; 4]) -> Result<(), &'static st
     Ok(())
 }
 
-/// The builders of the duties [`dutied`] builds from `serving`, over an inline lane, with the capture policy
-/// charged to `budget`.
-fn build(serving: Serving, budget: &mut EngineBudget) -> Result<[bool; 4], Exit> {
+/// `now_us` supplies the turn-clock reading at duty construction.
+fn build_at<R>(
+    serving: Serving,
+    budget: &mut EngineBudget,
+    now_us: u64,
+    read: impl FnOnce(&Duties<'_, Shared, MemLog, TestPlatform>) -> R,
+) -> Result<R, Exit> {
     let (store, link, volume) = (Shared::new(), Link::default(), storage(1));
     let client = Client::open(store, MemLog::default()).unwrap();
     let records = Records {
@@ -1604,10 +1608,14 @@ fn build(serving: Serving, budget: &mut EngineBudget) -> Result<[bool; 4], Exit>
     let gates = (&HostGate::qualified(), StandbyGate::qualified());
     let linking = (&link, run(2), RecoveryStatus::NO_ATTEMPT);
     let lane = Lane::inline(client, &volume);
-    let duties = dutied(gates, lane, records, serving, linking, (budget, 0));
+    let duties = dutied(gates, lane, records, serving, linking, (budget, now_us));
     duties
-        .map(|duties| duties.builders())
+        .map(|duties| read(&duties))
         .map_err(|(fault, _)| fault)
+}
+
+fn build(serving: Serving, budget: &mut EngineBudget) -> Result<[bool; 4], Exit> {
+    build_at(serving, budget, 0, |duties| duties.builders())
 }
 
 /// [`build`] over an engine budget with no limit.
@@ -1630,6 +1638,31 @@ fn the_capture_policy_s_side_list_is_charged_to_the_engine_budget() {
         matches!(&refused, Err(Exit::Fault(text)) if text.starts_with("capture ")),
         "{refused:?}"
     );
+}
+
+/// The capture policy's time ceiling starts at the turn-clock reading the duties were built at, converted from
+/// the clock's microseconds to the policy's nanoseconds.
+#[test]
+fn the_capture_policy_s_time_ceiling_starts_at_the_reading_the_duties_were_built_at() {
+    let (built_us, ceiling_us) = (5_000_u64, 3_000_u64);
+    let (config, headroom) = capturing().capture.expect("the capture builder's inputs");
+    let config = CaptureConfig {
+        time_ceiling_ns: ceiling_us * 1_000,
+        ..config
+    };
+    let serving = Serving {
+        capture: Some((config, headroom)),
+        ..linked()
+    };
+    let due = build_at(
+        serving,
+        &mut EngineBudget::unlimited(),
+        built_us,
+        |duties| {
+            [built_us + ceiling_us - 1, built_us + ceiling_us].map(|now| duties.capture_due(now))
+        },
+    );
+    assert_eq!(due, Ok([Some(false), Some(true)]));
 }
 
 /// FOUR-BUILDERS: the duties take each builder exactly where the caller gave its inputs.
