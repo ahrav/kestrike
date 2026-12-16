@@ -1369,6 +1369,8 @@ guest_inputs() {
 # guest.json joins the receipt.
 qemu() {
   local code=0 record install executable overlay initrd envelope size
+  rm -f -- "$EVIDENCE"/{exit.txt,failure.txt,pins.txt,list.txt,ignored.txt,selection.json,qualified.json} \
+    "$EVIDENCE"/{replay.txt,run.txt,report.json,guest.json}
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   guest_inputs
   [ -f "$GUEST_ARTIFACT" ] || fail "the artifact reference $GUEST_ARTIFACT is missing; the hardware build publishes it"

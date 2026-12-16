@@ -23,6 +23,8 @@ const EXECUTABLE: &[u8] = b"\x7fELF the library test executable";
 const INPUTS: &str = "guest-inputs.env";
 const HEADER: &str = "     Running unittests src/lib.rs (target/debug/deps/kestrike-0123abcd)";
 
+type Env = Vec<(&'static str, OsString)>;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
     Pass,
@@ -137,7 +139,7 @@ fn measured(fx: &Fixture, case: Case) -> Value {
     parsed(&text)
 }
 
-fn guest_inputs(fx: &Fixture, case: Case, accel: &str) -> Vec<(&'static str, OsString)> {
+fn guest_inputs(fx: &Fixture, case: Case, accel: &str) -> Env {
     let qemu = fx.lane.path("qemu-system-x86_64");
     executable(&qemu, include_str!("../guest_binder/qemu"));
     fx.write("bzImage", b"bzImage");
@@ -216,6 +218,12 @@ fn suite(fx: &Fixture) {
 }
 
 fn run(fx: &Fixture, case: Case) -> (Run, Value, Value, Option<Vec<u8>>) {
+    let (env, measured, inputs) = setup(fx, case);
+    let (lane, credit) = attempt(fx, &env, i32::from(case != Case::Pass));
+    (lane, credit, measured, inputs)
+}
+
+fn setup(fx: &Fixture, case: Case) -> (Env, Value, Option<Vec<u8>>) {
     fx.native(false, false);
     let measured = measured(fx, case);
     let host = member(&measured, "host");
@@ -231,11 +239,15 @@ fn run(fx: &Fixture, case: Case) -> (Run, Value, Value, Option<Vec<u8>>) {
         ("GITHUB_RUN_ID", "70".into()),
         ("RUNNER_NAME", strings(member(host, "runners"))[0].into()),
     ]);
+    (env, measured, inputs)
+}
+
+fn attempt(fx: &Fixture, env: &[(&'static str, OsString)], expected: i32) -> (Run, Value) {
     let mut command = fx.command(&["qemu"]);
     command.envs(env.iter().cloned());
     let lane = fx.lane.run_within(command, Duration::from_secs(180));
-    let credit = fx.credit("qemu", i32::from(case != Case::Pass), &env);
-    (lane, credit, measured, inputs)
+    let credit = fx.credit("qemu", expected, env);
+    (lane, credit)
 }
 
 fn lane_minutes() -> [u64; 2] {
@@ -565,6 +577,64 @@ fn the_qemu_lane_refuses_missing_inputs_an_unmeasured_runner_a_foreign_artifact_
             );
             assert_eq!(fx.lane.read("evidence/exit.txt"), "2\n");
         }
+    }
+}
+
+fn replaced(path: &Path, bytes: &[u8]) {
+    let staged = path.with_extension("staged");
+    new_file(&staged, bytes);
+    std::fs::rename(&staged, path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+}
+
+#[test]
+fn a_refused_guest_binder_start_leaves_no_record_of_an_earlier_attempt() {
+    let fx = Fixture::new();
+    let (env, _, _) = setup(&fx, Case::Pass);
+    let launcher = fx.root.join("scripts/tool.sh");
+    let passing = file(&launcher);
+    let exit = fx.lane.path("evidence/exit.txt");
+    let failure = "the guest-binder tool did not build for the guest run; see guest.txt";
+    for code in [126, 127] {
+        let (lane, _) = attempt(&fx, &env, 0);
+        success(&lane);
+        std::fs::write(&exit, "124\n").expect("the earlier attempt's exit is written");
+        fx.credit("qemu", 1, &env);
+        let seeded = parsed(&fx.lane.read("evidence/receipt.json"));
+        assert_eq!(string(&seeded, "completion"), "timeout", "{code}");
+        assert_eq!(number(&seeded, "executions"), 1, "{code}");
+        assert_ne!(member(&seeded, "guest"), &Value::Null, "{code}");
+
+        let refusal = format!(
+            "[ \"$1\" != guest-binder ] || {{ echo 'tool.sh: refused' >&2; exit {code}; }}\nexec "
+        );
+        replaced(&launcher, passing.replacen("exec ", &refusal, 1).as_bytes());
+        let (lane, _) = attempt(&fx, &env, 1);
+        assert_eq!(lane.code, Some(1), "{code}: {lane:?}");
+        contains(&fx.lane.read("evidence/failure.txt"), failure);
+        contains(&fx.lane.read("evidence/guest.txt"), "tool.sh: refused");
+        for record in ["exit.txt", "run.txt", "report.json", "guest.json"] {
+            let path = fx.lane.path(&format!("evidence/{record}"));
+            assert!(!path.try_exists().unwrap(), "{code}: {record} stands");
+        }
+        for record in ["selection.json", "qualified.json", "replay.txt"] {
+            let path = fx.lane.path(&format!("evidence/{record}"));
+            assert!(
+                path.try_exists().unwrap(),
+                "{code}: this attempt wrote no {record}"
+            );
+        }
+        let receipt = parsed(&fx.lane.read("evidence/receipt.json"));
+        assert_eq!(string(&receipt, "completion"), "tool failure", "{code}");
+        assert_eq!(string(&receipt, "detail"), failure, "{code}");
+        assert_eq!(number(&receipt, "executions"), 0, "{code}");
+        assert!(array(member(&receipt, "executed")).is_empty(), "{code}");
+        assert_eq!(member(&receipt, "guest"), &Value::Null, "{code}");
+        assert_eq!(
+            member(member(&receipt, "bounds"), "exit"),
+            &Value::Null,
+            "{code}"
+        );
+        replaced(&launcher, passing.as_bytes());
     }
 }
 
