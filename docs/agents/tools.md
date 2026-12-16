@@ -486,8 +486,10 @@ their input texts and modules. A case whose family is outside the run table make
 with exit 2, as do operands of another form, a name given twice and a name that no case holds.
 
 The listing test in `crates/kestrike-tools/tests/quint_cases.rs` compares each case in order with
-the frozen name and SHA-256 of its JSON. The family CLI tests replay recorded outputs and
-refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
+the frozen name and SHA-256 of its JSON. The frozen listing holds a null `trace` for the 21 reach
+twins of the suffix family's runs, which declare their recipe's length plus one: for each of them the
+test requires that length and compares the digest of the case's JSON with a null `trace`. The family
+CLI tests replay recorded outputs and refusals. The loss writer's recording test in `crates/kestrike-tools/src/fixtures/loss_tests.rs`
 checks the frozen writer blob ID and the row counts.
 
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
