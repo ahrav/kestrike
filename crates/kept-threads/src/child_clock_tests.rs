@@ -591,7 +591,7 @@ fn left_unowned(id: &'static str, before: &BTreeSet<RawFd>, told: &str) {
     // for the creation and that the refused launch left unowned. The new
     // `OwnedFd` takes sole ownership of `written`.
     let written = unsafe { OwnedFd::from_raw_fd(written) };
-    let _ = send(written.as_raw_fd(), libc::SIGKILL);
+    let _ = send(written.as_fd(), libc::SIGKILL);
     let mut left = Unreaped {
         case: id,
         pid: created,

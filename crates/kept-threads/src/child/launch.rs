@@ -56,7 +56,7 @@ use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
@@ -262,7 +262,17 @@ fn create(
     // SAFETY: `clone3` reads `creation`, whose size the second word gives,
     // and writes the three words it names, each storage for one `c_int`.
     // All four live through the call. With a null stack the child runs on
-    // a copy of this stack, in a copy of the caller's memory.
+    // a copy of this stack, in a copy of the caller's memory. The call meets
+    // the four rules of `called` for a `clone3` that creates a process:
+    // `CREATION` keeps `CLONE_VM` and `CLONE_SETTLS` clear and
+    // `creation.stack` is 0; `masked` blocked every blockable signal across
+    // the call, and before the child restores the mask `executes` replaces
+    // each handler of the parent: `defaults` gives each signal in
+    // `RESERVED` the action `SIG_IGN` and each other handled signal its
+    // default action; the child's path through
+    // `executes` makes async-signal-safe calls alone and ends in `execve` or
+    // `_exit`; and among what the two processes share, the child writes the
+    // report pipe alone.
     let created = unsafe {
         called(
             libc::SYS_clone3,
@@ -1732,7 +1742,7 @@ impl Launched {
     pub(super) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
         if self.status.is_none() {
             let options = libc::WEXITED | libc::WNOHANG;
-            self.status = waited(self.descriptor.as_raw_fd(), options)?.exit();
+            self.status = waited(self.descriptor.as_fd(), options)?.exit();
         }
         Ok(self.status)
     }
@@ -1742,7 +1752,7 @@ impl Launched {
             if let Some(status) = self.status {
                 return Ok(status);
             }
-            match waited(self.descriptor.as_raw_fd(), libc::WEXITED) {
+            match waited(self.descriptor.as_fd(), libc::WEXITED) {
                 Ok(written) if written.signal == libc::SIGCHLD => self.status = written.exit(),
                 // On success, a blocking `waitid` call writes a `SIGCHLD`
                 // record.
@@ -1758,6 +1768,11 @@ impl Launched {
         }
     }
 
+    /// `released` makes one [`Self::try_wait`] and returns `true` where the
+    /// child is reaped, by this wait or an earlier one, or where the wait
+    /// answers `ECHILD`, as it does for a child the kernel has released. It
+    /// returns `false` for a child that still runs and for every other
+    /// wait error.
     pub(super) fn released(&mut self) -> bool {
         match self.try_wait() {
             Ok(status) => status.is_some(),
@@ -1773,7 +1788,7 @@ impl Launched {
     /// The `pidfd_send_signal` error, `ESRCH` once the kernel has released the
     /// process.
     pub(super) fn kill(&self) -> io::Result<()> {
-        send(self.descriptor.as_raw_fd(), libc::SIGKILL)
+        send(self.descriptor.as_fd(), libc::SIGKILL)
     }
 }
 
@@ -1895,8 +1910,20 @@ fn decoded(result: libc::c_long) -> Result<libc::c_long, libc::c_int> {
 /// a process the kernel has already reaped. `waits` returns the
 /// `InvalidData` error from [`waited`] when `waitid` returns 0 and leaves
 /// a signal number outside {0, `SIGCHLD`}.
+///
+/// `waits` accepts a `RawFd` so that a caller can probe the descriptor
+/// word `clone3` wrote before any value owns it.
 pub(super) fn waits(descriptor: RawFd) -> io::Result<()> {
-    waited(descriptor, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT).map(|_| ())
+    let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: with `WNOWAIT` the `waitid` only queries `descriptor`, and
+    // the kernel answers `EBADF` for a number that names no open file.
+    unsafe { state(descriptor, options) }.map(|_| ())
+}
+
+fn waited(descriptor: BorrowedFd<'_>, options: libc::c_int) -> io::Result<Written> {
+    // SAFETY: `descriptor` borrows a descriptor that stays open for the
+    // borrow.
+    unsafe { state(descriptor.as_raw_fd(), options) }
 }
 
 /// `descriptor` identifies the child. `waited` returns the state reported
@@ -1910,7 +1937,12 @@ pub(super) fn waits(descriptor: RawFd) -> io::Result<()> {
 /// `libc::id_t` or if `waitid` fails. It returns `InvalidData` when
 /// `waitid` returns 0 and leaves a signal number outside {0, `SIGCHLD`},
 /// including [`UNWRITTEN`] if `waitid` leaves `state.si_signo` unchanged.
-fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<Written> {
+///
+/// # Safety
+///
+/// The caller must hold `descriptor` open across the call or include
+/// `WNOWAIT` in `options`.
+unsafe fn state(descriptor: RawFd, options: libc::c_int) -> io::Result<Written> {
     let id = libc::id_t::try_from(descriptor).map_err(io::Error::other)?;
     // SAFETY: `siginfo_t` holds integers and pointers alone, so all-zero
     // bytes are a value of it.
@@ -1918,7 +1950,8 @@ fn waited(descriptor: RawFd, options: libc::c_int) -> io::Result<Written> {
     state.si_signo = UNWRITTEN;
     // SAFETY: `waitid` takes the ID's kind, the ID and the options by
     // value, writes `state`, storage for one `siginfo_t`, and takes a null
-    // pointer for the resource record. The kernel returns `EBADF` for an
+    // pointer for the resource record. The caller holds `descriptor` open
+    // across the call or passes `WNOWAIT`. The kernel returns `EBADF` for an
     // unassigned descriptor number.
     let waited = unsafe {
         called(
@@ -1994,18 +2027,32 @@ impl Written {
     }
 }
 
-pub(super) fn send(descriptor: RawFd, signal: libc::c_int) -> io::Result<()> {
+/// `send` counts each `SIGKILL` attempt in [`SIGNALS`] before the call,
+/// including failed attempts.
+///
+/// # Errors
+///
+/// The `pidfd_send_signal` error, `ESRCH` once the kernel has released the
+/// process.
+pub(super) fn send(descriptor: BorrowedFd<'_>, signal: libc::c_int) -> io::Result<()> {
     if signal == libc::SIGKILL {
         SIGNALS.with(|sent| sent.set(sent.get().saturating_add(1)));
     }
-    // SAFETY: `pidfd_send_signal` takes the descriptor, the signal and the
+    // SAFETY: `descriptor` borrows a descriptor that stays open for the
+    // borrow. `pidfd_send_signal` takes the descriptor, the signal and the
     // flags by value and a null `siginfo_t` pointer, which it reads as
-    // absent. The kernel validates the descriptor and answers `EBADF` for
-    // a number that names no open file.
+    // absent.
     let sent = unsafe {
         called(
             libc::SYS_pidfd_send_signal,
-            [Word::from(descriptor), Word::from(signal), 0, 0, 0, 0],
+            [
+                Word::from(descriptor.as_raw_fd()),
+                Word::from(signal),
+                0,
+                0,
+                0,
+                0,
+            ],
         )
     };
     zero("pidfd_send_signal", sent)

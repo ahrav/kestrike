@@ -50,8 +50,27 @@
 //! unreaped children where the kernel refuses the kill or where no exit
 //! record comes inside [`GRACE`] behind the kill. If the launch
 //! fails, `start` returns its error. If the first wait for the child
-//! fails, `start` keeps the child in that list, sends it no signal and
-//! returns the error. A child can remain running after a wait error.
+//! fails, `start` waits for it once more at the handoff to that list,
+//! keeps the child there where that wait returns `Ok(None)` or an error
+//! other than `ECHILD`, and returns the first wait's error. A child can
+//! remain running after a wait error.
+//!
+//! A child's process descriptor is a number in the descriptor table of
+//! the thread that ran [`Launch::spawn`]. Each thread resolves the
+//! descriptor number in its own table. From the launch until the
+//! descriptor closes, these threads must use one descriptor table: the
+//! launching thread, including when a [`Start`] calls [`Launch::spawn`];
+//! each thread that waits for, signals, finishes, kills or drops the
+//! supervisor; and each thread that adds a child to the list of unreaped
+//! children or sweeps that list. A handle may move between threads that
+//! share the table. The caller upholds this rule.
+//! Each supervisor sweeps the list at startup. A failed launch and a
+//! cleanup add a child they left unreaped. A thread with a private table,
+//! as after `unshare(CLONE_FILES)`, and a thread of the shared table can
+//! each resolve a number of the other to a different open file. A wait
+//! then goes through that file and can take another child's exit record.
+//! A sweep closes the number where `Launched::released` reports the entry
+//! released and keeps the entry otherwise.
 //!
 //! A start needs Linux 5.4 and a seccomp policy that admits `clone3`. The
 //! default profiles of Docker and containerd answer `clone3` with `ENOSYS`
@@ -100,6 +119,9 @@ pub use launch::{Launch, Launched, signals_sent};
 /// [`Launch::spawn`] and returns that call's result. An `Ok` return hands
 /// the child's cleanup to the supervisor; a [`Launched`] that the `Start`
 /// drops instead neither kills nor reaps its child.
+///
+/// The thread on which a `Start` calls [`Launch::spawn`] is the launching
+/// thread of the module's descriptor-table rule.
 pub type Start = fn(&mut Launch) -> io::Result<Launched>;
 
 /// The environment variable that names the one test ID whose body a child
@@ -147,6 +169,10 @@ pub const GRACE: Duration = Duration::from_secs(5);
 
 /// At startup, each supervisor tries to reap exited children from
 /// [`UNREAPED`].
+///
+/// The sweeping thread resolves each stored descriptor in its own table
+/// and drops each entry that `Launched::released` reports released. The
+/// sweeping thread must share the launching thread's descriptor table.
 static UNREAPED: Mutex<Vec<Launched>> = Mutex::new(Vec::new());
 
 /// `reap_unreaped` returns `true` when `kept` stays in [`UNREAPED`]. It
@@ -357,9 +383,10 @@ impl ExactChild {
     ///
     /// - If the current executable's path cannot be resolved.
     /// - If the child process fails to spawn.
-    /// - If the first wait for the child fails. The module then keeps the
-    ///   child, and a later start reaps it once a wait returns its exit
-    ///   record.
+    /// - If the first wait for the child fails. The module then waits once
+    ///   more at the handoff, and [`UNREAPED`] keeps the child where that
+    ///   wait returns `Ok(None)` or an error other than `ECHILD`; a later
+    ///   start reaps a kept child once a wait returns its exit record.
     pub fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
         Self::spawn_through(Launch::spawn, id, env)
     }
@@ -416,7 +443,8 @@ impl ExactChild {
         let settled = match launched.try_wait() {
             Ok(status) => status.is_some(),
             // The child may still run. The module's list retains it with
-            // its descriptor until a wait returns its exit record.
+            // its descriptor where the handoff's wait returns `Ok(None)` or
+            // an error other than `ECHILD`.
             Err(error) => {
                 drop(launched.pipes());
                 reap_unreaped(Some(launched));
@@ -603,8 +631,6 @@ impl ExactChild {
         !reap_unreaped(self.started.take())
     }
 
-    /// `signal` counts one attempt and sends `SIGKILL` through the child's
-    /// process descriptor.
     fn signal(&mut self) -> io::Result<()> {
         let sent = self.child().kill();
         let gone = sent
