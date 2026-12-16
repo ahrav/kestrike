@@ -462,6 +462,38 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
     );
 }
 
+/// The reset that libtest writes behind a colored word ends in SI on a terminal whose `sgr0` is
+/// `ESC [ m SI`.
+#[test]
+fn an_outcome_reads_the_same_with_a_reset_that_ends_in_si() {
+    let rows = [
+        (
+            "\u{1b}[31mFAILED\u{1b}[m\u{f}\n".to_owned(),
+            "\0\n".to_owned(),
+        ),
+        (
+            format!("test {TEST} ... \u{1b}[31mFAILED\u{1b}[m\u{f}\n"),
+            "\0\n".to_owned(),
+        ),
+        (
+            format!("test {TEST} ... \u{1b}[32mok\u{1b}[m\u{f}\u{1b}[33m <0.001s>\u{1b}[m\u{f}\n"),
+            "\0\n".to_owned(),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{1b}[31mFAILED\u{1b}[m\u{f}\n"),
+            format!("\0{EXPECT}\0\n"),
+        ),
+        (
+            format!("test {TEST} ... {EXPECT}\u{f}\n"),
+            format!("\0{EXPECT}\u{f}\n"),
+        ),
+    ];
+    for (output, expected) in rows {
+        let found = unframed(output.as_bytes(), &Text::from(TEST));
+        assert_eq!(found, Text::from(expected), "{output:?}");
+    }
+}
+
 /// A header whose test ID holds [`NAMED`] bytes gives its block the shapes of that ID, and the quoted
 /// lines of a header with one byte more each become a NUL.
 #[test]
