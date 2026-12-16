@@ -76,40 +76,89 @@ fn an_earlier_record_is_retired_and_an_entry_that_is_no_file_is_refused() {
     assert!(dir.join(&name).is_dir(), "the entry stays");
 }
 
-/// A publication replaces the record at the name, and a refused one leaves no record there. Over an entry that is no regular file `published` returns the refusal with the refusal of the entry's retirement, and the entry stays: a directory, and a symbolic link with the file it names. Where the publication's staging name holds another entry, `published` removes the earlier record at the name, so the checker finds none.
+/// The line of a whole run's record over the state directory `dir`.
+fn line_of(dir: &Path) -> String {
+    let (batch, work) = lines(Row::Hit);
+    let given = given(Row::Hit, dir);
+    record::line(&given, &opened(Opened::Warm), (&batch, work), false)
+}
+
+/// The inode of the entry at `path`, read with no link followed.
+fn inode(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).unwrap().ino()
+}
+
+/// A publication replaces the record at the name, and one that is refused ahead of its rename removes no entry, since it installed none. Where the publication's staging name holds another entry, the earlier record at the name stays as the file it was, and the checker still reads it. Over an entry that is no regular file `published` returns the publication's refusal alone, and the entry stays: a directory, and a symbolic link with the file it names.
 #[test]
-fn a_refused_publication_leaves_no_record() {
+fn a_publication_refused_ahead_of_its_rename_removes_no_entry() {
     let scratch = Scratch::new();
     let (dir, name) = (scratch.path(), record::name(RUN, 4));
     assert_eq!(published(dir, &name, "{}\n"), Ok(()));
     assert_eq!(published(dir, &name, "[]\n"), Ok(()));
     assert_eq!(state::read(dir, &name).unwrap().as_deref(), Some("[]\n"));
-    let whole = given(Row::Hit, dir);
-    let (batch, work) = lines(Row::Hit);
-    let line = record::line(&whole, &opened(Opened::Warm), (&batch, work), false);
+    let line = line_of(dir);
     assert_eq!(published(dir, &name, &line), Ok(()));
     assert_eq!(judged(dir), 0);
+    let earlier = inode(&dir.join(&name));
     std::fs::create_dir(dir.join(format!("{name}.tmp"))).unwrap();
     let refused = published(dir, &name, &line).unwrap_err();
     assert_eq!(refused, "AlreadyExists", "a foreign staging entry");
-    assert_eq!(state::read(dir, &name).unwrap(), None, "the earlier record");
-    assert_eq!(judged(dir), 1);
-    std::fs::create_dir(dir.join(&name)).unwrap();
-    let refused = published(dir, &name, &line).unwrap_err();
-    let kept = format!("AlreadyExists; the entry's removal: {name}: no regular file");
-    assert_eq!(refused, kept);
-    assert!(dir.join(&name).is_dir(), "the entry stays");
-    assert_eq!(judged(dir), 1);
+    let stands = state::read(dir, &name).unwrap();
+    assert_eq!(stands.as_ref(), Some(&line), "the earlier record stays");
+    assert_eq!(inode(&dir.join(&name)), earlier, "as the file it was");
+    assert_eq!(judged(dir), 0);
+    let other = record::name(RUN, 5);
+    std::fs::create_dir(dir.join(&other)).unwrap();
+    let refused = published(dir, &other, &line).unwrap_err();
+    assert_eq!(refused, "AlreadyExists", "a directory at the name");
+    assert!(dir.join(&other).is_dir(), "the entry stays");
     let linked = record::name(RUN, 6);
     let aside = dir.join("aside");
     std::fs::write(&aside, &line).unwrap();
     std::os::unix::fs::symlink(&aside, dir.join(&linked)).unwrap();
     let refused = published(dir, &linked, &line).unwrap_err();
-    let kept = format!("AlreadyExists; the entry's removal: {linked}: no regular file");
-    assert_eq!(refused, kept, "a link at the name");
+    assert_eq!(refused, "AlreadyExists", "a link at the name");
     let entry = std::fs::symlink_metadata(dir.join(&linked)).unwrap();
     assert!(entry.file_type().is_symlink(), "the link stays");
     assert_eq!(std::fs::read_to_string(&aside).unwrap(), line);
+}
+
+/// A regular file that stands at the name stays where the publication fails ahead of its rename, at the staging file's creation, write or sync or at the rename itself: the publication installed nothing, and its rollback reaches no unlink. The file stays as the inode it was with its bytes, whether those are another text or the very line the publication would write, so the rollback knows the entry that stood ahead of the publication by its identity and not by its bytes. The staging name is left vacant.
+#[test]
+fn a_file_at_the_name_stays_where_the_publication_fails_ahead_of_its_rename() {
+    let ahead = [
+        RecordStep::Create,
+        RecordStep::Write,
+        RecordStep::FileSync,
+        RecordStep::Rename,
+    ];
+    for at in ahead {
+        let scratch = Scratch::new();
+        let (dir, name) = (scratch.path(), record::name(RUN, 4));
+        let line = line_of(dir);
+        for stood in ["another writer's\n", line.as_str()] {
+            std::fs::write(dir.join(&name), stood).unwrap();
+            let file = inode(&dir.join(&name));
+            let failing = vec![(at, Scripted::Errno(libc::EIO))];
+            let observe = Box::new(|_: RecordStep| {});
+            let (refused, reached) = scripted(failing, observe, || published(dir, &name, &line));
+            let refused = refused.unwrap_err();
+            assert!(reached.contains(&at), "{at:?}: {reached:?}");
+            assert!(
+                !reached.contains(&RecordStep::Unlink),
+                "{at:?}: {reached:?}"
+            );
+            assert!(
+                !refused.contains("the entry's removal"),
+                "{at:?}: {refused}"
+            );
+            let stands = state::read(dir, &name).unwrap();
+            assert_eq!(stands.as_deref(), Some(stood), "{at:?}: the file stays");
+            assert_eq!(inode(&dir.join(&name)), file, "{at:?}: as the file it was");
+            assert!(!state::staged(dir, &name), "{at:?}: the staging name");
+        }
+    }
 }
 
 /// Another writer's file that the publication finds at the name behind its rename stays: `published` returns the publication's refusal with no removal, and the checker reads that writer's bytes.
@@ -134,7 +183,7 @@ fn another_writer_s_file_at_the_name_stays_behind_a_refused_publication() {
     assert_eq!(stands.as_deref(), Some("another writer's\n"));
 }
 
-/// A publication that fails behind its rename leaves no record: where the directory's sync fails, the record the rename installed is retired and the checker finds none. A retirement whose removal fails is refused with the record standing.
+/// A publication that fails behind its rename leaves no record: where the directory's sync fails, the record the rename installed is rolled back and the checker finds none. A retirement whose removal fails is refused with the record standing.
 #[test]
 fn a_publication_that_fails_behind_its_rename_leaves_no_record() {
     let scratch = Scratch::new();
@@ -161,4 +210,116 @@ fn a_publication_that_fails_behind_its_rename_leaves_no_record() {
     assert!(reached.contains(&RecordStep::Unlink), "{reached:?}");
     assert_eq!(refused, Err(format!("{name}: PermissionDenied")));
     assert_eq!(state::read(dir, &name).unwrap().as_ref(), Some(&line));
+}
+
+/// An observer that runs `act` the first time the script reaches `at`, and nothing at any other step.
+fn once_at(at: RecordStep, act: impl FnOnce() + 'static) -> Box<dyn FnMut(RecordStep)> {
+    let mut act = Some(act);
+    Box::new(move |reached: RecordStep| {
+        if reached == at
+            && let Some(act) = act.take()
+        {
+            act();
+        }
+    })
+}
+
+/// A file of another writer, with bytes that are not a record's, and its inode.
+fn theirs(dir: &Path) -> (std::path::PathBuf, u64) {
+    let path = dir.join("theirs");
+    std::fs::write(&path, "another writer's\n").unwrap();
+    let file = inode(&path);
+    (path, file)
+}
+
+/// The rollback of a failed publication removes the file that publication installed, and no file another writer put at the name. The publication's rename installs the record and its directory sync fails; as that sync is reached, another writer renames a file of its own to the name. The rollback finds a file there whose bytes are not the record's line: the file stays as the inode it was, the rollback reaches no unlink, and the checker finds no record of the run.
+#[test]
+fn a_file_another_writer_renames_to_the_name_at_the_failed_sync_stays() {
+    let scratch = Scratch::new();
+    let (dir, name) = (scratch.path().to_owned(), record::name(RUN, 4));
+    let line = line_of(&dir);
+    let (from, file) = theirs(&dir);
+    let to = dir.join(&name);
+    let renamed = move || std::fs::rename(&from, &to).unwrap();
+    let replaced = once_at(RecordStep::DirectorySync, renamed);
+    let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (refused, reached) = scripted(unsynced, replaced, || published(&dir, &name, &line));
+    let refused = refused.unwrap_err();
+    assert!(reached.contains(&RecordStep::Rename), "{reached:?}");
+    assert!(!reached.contains(&RecordStep::Unlink), "{reached:?}");
+    assert!(!refused.contains("the entry's removal"), "{refused}");
+    let stands = state::read(&dir, &name).unwrap();
+    assert_eq!(stands.as_deref(), Some("another writer's\n"));
+    assert_eq!(inode(&dir.join(&name)), file, "the other writer's file");
+    assert_eq!(judged(&dir), 1, "no record of the run");
+}
+
+/// An entry that takes the name while the rollback runs stays. The publication's directory sync fails behind its rename, and the rollback takes the record that the rename installed aside; as the rollback's unlink is reached, another writer renames a file of its own to the name. The unlink acts at the name aside, so the other writer's file stays at the record's name as the inode it was, and the publication's file is gone with the name aside.
+#[test]
+fn an_entry_that_takes_the_name_at_the_rollback_s_unlink_stays() {
+    let scratch = Scratch::new();
+    let (dir, name) = (scratch.path().to_owned(), record::name(RUN, 4));
+    let line = line_of(&dir);
+    let (from, file) = theirs(&dir);
+    let to = dir.join(&name);
+    let renamed = move || std::fs::rename(&from, &to).unwrap();
+    let substituted = once_at(RecordStep::Unlink, renamed);
+    let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (refused, reached) = scripted(unsynced, substituted, || published(&dir, &name, &line));
+    let refused = refused.unwrap_err();
+    assert!(reached.contains(&RecordStep::Unlink), "{reached:?}");
+    assert!(!refused.contains("the entry's removal"), "{refused}");
+    let stands = state::read(&dir, &name).unwrap();
+    assert_eq!(stands.as_deref(), Some("another writer's\n"));
+    assert_eq!(inode(&dir.join(&name)), file, "the other writer's file");
+    let left = std::fs::read_dir(&dir).unwrap();
+    let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(left, [OsString::from(&name)], "no entry aside");
+}
+
+/// Where the record's name is vacant by the time the rollback looks, the rollback syncs the directory once and unlinks nothing. The publication's directory sync fails behind its rename, and as that sync is reached the name is removed. The rollback then reaches one further directory sync and no unlink, and where that sync fails as well, `published` hands its error on behind the publication's.
+#[test]
+fn a_name_that_is_vacant_at_the_rollback_is_synced_once_and_unlinked_by_no_step() {
+    let failed = format!("{:?}", std::io::Error::from_raw_os_error(libc::EIO).kind());
+    for again in [false, true] {
+        let scratch = Scratch::new();
+        let (dir, name) = (scratch.path().to_owned(), record::name(RUN, 4));
+        let line = line_of(&dir);
+        let at = dir.join(&name);
+        let removed = once_at(RecordStep::DirectorySync, move || {
+            std::fs::remove_file(&at).unwrap();
+        });
+        let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
+        let outcomes = vec![unsynced; 1 + usize::from(again)];
+        let (refused, reached) = scripted(outcomes, removed, || published(&dir, &name, &line));
+        let synced = (reached.iter()).filter(|at| **at == RecordStep::DirectorySync);
+        assert_eq!(synced.count(), 2, "{again}: one further sync: {reached:?}");
+        assert!(
+            !reached.contains(&RecordStep::Unlink),
+            "{again}: {reached:?}"
+        );
+        let handed = match again {
+            false => failed.clone(),
+            true => format!("{failed}; the entry's removal: {name}: {failed}"),
+        };
+        assert_eq!(refused, Err(handed), "{again}");
+        assert_eq!(state::read(&dir, &name).unwrap(), None);
+    }
+}
+
+/// A retirement at a name where no entry stands syncs the directory, which carries an unlink that no sync followed, and reaches no unlink. It hands on the sync's error.
+#[test]
+fn a_retirement_at_a_vacant_name_syncs_the_directory_and_hands_on_its_error() {
+    let scratch = Scratch::new();
+    let (dir, name) = (scratch.path(), record::name(RUN, 4));
+    let observe = || Box::new(|_: RecordStep| {});
+    let (retiring, reached) = scripted(Vec::new(), observe(), || retired(dir, &name));
+    assert_eq!(retiring, Ok(()));
+    let synced = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
+    assert_eq!(reached, synced, "one sync and no unlink");
+    let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (retiring, reached) = scripted(unsynced, observe(), || retired(dir, &name));
+    let failed = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    assert_eq!(retiring, Err(format!("{name}: {failed:?}")));
+    assert_eq!(reached, synced, "the sync that failed");
 }

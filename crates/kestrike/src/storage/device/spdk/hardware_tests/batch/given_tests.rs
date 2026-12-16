@@ -233,6 +233,52 @@ fn the_inputs_are_read_again_against_the_directory_the_lock_holds() {
     );
 }
 
+/// The record's name and its staging name are looked up in the directory the admission lock holds, and an input that either resolves to is refused ahead of the retirement, with the input as it stood. No directory of a test host folds case, so a symbolic link stands in for the entry that such a directory stores under another spelling: the name's lookup resolves to the input's device and inode, and no entry that the directory lists at a reserved name has them, so the comparison of the listed entries passes the input. `held_inputs` names the variable whose file it is, for the workload file and for the manifest, at the record's name and at its staging name, and the input keeps its inode and its bytes. A link there to a copy of the input, a link that leads to no file, and a link to the input at a free name or at the name of another cycle's record resolve to no input of the run, and the inputs pass.
+#[test]
+fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    let named = |short: &str| Err(format!("KESTRIKE_CELL_{short}"));
+    let inputs = Inputs::new("ebs");
+    let (workload, manifest) = (inputs.dir().join("workload.json"), inputs.dir().join("wc"));
+    std::fs::write(&manifest, "{}").unwrap();
+    let inputs = inputs.with("WC_MANIFEST", &manifest);
+    let given = given(&inputs.var()).unwrap();
+    let state = inputs.state();
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let held = binding::held_state(&lock);
+    let record = "cell-batch.batch-7.4";
+    let stood = |file: &Path| {
+        let inode = std::fs::metadata(file).unwrap().ino();
+        (inode, std::fs::read(file).unwrap())
+    };
+    let (copy, nowhere) = (inputs.dir().join("copy"), inputs.dir().join("nowhere"));
+    for (short, file) in [("WORKLOAD", &workload), ("WC_MANIFEST", &manifest)] {
+        let before = stood(file);
+        std::fs::copy(file, &copy).unwrap();
+        for name in [record.to_owned(), format!("{record}.tmp")] {
+            let entry = state.join(&name);
+            symlink(file, &entry).unwrap();
+            assert_eq!(held_inputs(&given, &held), named(short), "{name}");
+            assert_eq!(stood(file), before, "{short} at {name}: the input");
+            std::fs::remove_file(&entry).unwrap();
+            assert_eq!(held_inputs(&given, &held), Ok(()), "{name}: no entry");
+            for other in [&copy, &nowhere] {
+                symlink(other, &entry).unwrap();
+                assert_eq!(held_inputs(&given, &held), Ok(()), "{name}: {other:?}");
+                std::fs::remove_file(&entry).unwrap();
+            }
+        }
+        for free in ["notes", "cell-batch.batch-7.5"] {
+            let entry = state.join(free);
+            symlink(file, &entry).unwrap();
+            assert_eq!(held_inputs(&given, &held), Ok(()), "{short} at {free}");
+            std::fs::remove_file(&entry).unwrap();
+        }
+    }
+}
+
 const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
 
 /// Binds the directory `from` over the directory `over`, or says why the namespace does not.

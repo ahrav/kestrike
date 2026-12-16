@@ -55,11 +55,17 @@ at a name the cell keeps in the state directory, by its resolved path name. A fi
 directory keeps is refused under any path name, by device and inode: a hard link of it at a kept name, and the
 file reached through a second mount of the state directory, of a directory above it, or of a directory the cell
 keeps there. The command reads both again against the directory its admission lock holds, ahead of its first
-removal there. It does not see a second mount of a directory nested below one the cell keeps.
+removal there, and there it looks up the name of the run's record and that name's staging name, the two names
+it removes or replaces an entry at: an input that either name resolves to is refused, as in a directory that
+folds case the file stored under another spelling of the name. Every other name is compared as it is spelled:
+in a state directory that folds case, an input stored under another spelling of a name the cell keeps is not
+refused, so name a state directory that folds no case. The command does not see a second mount of a directory
+nested below one the cell keeps.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU, as the cell's measure command reads it.
 Exit 0: the batch ran whole, both lines were printed, every teardown step ended, the volume was released inside the
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
-behind the inputs, with no record published; a publication that fails is said with what its removal left.
+behind the inputs, with no record published; a publication that fails is said and removes the file it installed
+and no other: a file that stood at the record's name ahead of it, or that another writer put there, stays.
 Exit 2: this text, with no act on the device. A refusal of the inputs leaves nothing. A refusal of the state
 directory, of the admission, of an input read again against the admitted directory or of the earlier record's
 retirement can leave the state directory made with its lock
@@ -145,16 +151,39 @@ fn kept(state: &Path, path: &Path) -> bool {
     named(&state, path) || aliased(&state, &state, path)
 }
 
-/// `held_inputs` reads the manifest and the workload file again, by [`aliased`], against the state directory that the admission lock holds: `held` is the path of the lock's descriptor, by which the directory's entries are read, and the directory's present path name judges their names. The command calls it behind the admission and ahead of its first removal in that directory, so an input is compared with the entries of the directory the removals act in, whatever stood at the state path when [`given`] read it.
+/// Whether `name` resolves, by a lookup in the directory `held`, to the file at `path`, by device and inode. The lookup goes through any link at the name, as the file is read through any link of its path. A directory that folds case, or that joins other spellings of one name, resolves `name` to an entry it lists under another spelling, which the comparison of bytes in [`named`] passes and [`aliased`] so does not hold against the file.
+///
+/// A name that resolves to no entry is none, and so is a file that does not stand. An identity that cannot be read otherwise reads as the file's.
+fn resolved_to(held: &Path, name: &str, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let identity = |path: &Path| match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some((meta.dev(), meta.ino()))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    };
+    match (identity(&held.join(name)), identity(path)) {
+        (Ok(None), _) | (_, Ok(None)) => false,
+        (Ok(entry), Ok(file)) => entry == file,
+        _ => true,
+    }
+}
+
+/// `held_inputs` reads the manifest and the workload file again against the state directory that the admission lock holds: `held` is the path of the lock's descriptor, by which the directory's entries are read, and the directory's present path name judges their names. The command calls it behind the admission and ahead of its first removal in that directory, so an input is compared with the entries of the directory the removals act in, whatever stood at the state path when [`given`] read it.
+///
+/// Each input is read by [`aliased`], and by [`resolved_to`] against the two names the command itself removes or replaces an entry at: the name of the run's record, which the retirement of an earlier record and the publication act at, and that name's staging name, which the publication unlinks. Both are looked up in the held directory, so an input that the directory stores under another spelling of either name is refused ahead of the retirement.
 ///
 /// # Errors
 ///
-/// The name of the state directory's variable where the held directory's path name does not resolve, and else the name of the variable whose file is a kept entry of the held directory.
+/// The name of the state directory's variable where the held directory's path name does not resolve, and else the name of the variable whose file is a kept entry of the held directory or the file that the record's name or its staging name resolves to there.
 pub(super) fn held_inputs(given: &Given, held: &Path) -> Result<(), String> {
     let state = std::fs::canonicalize(held).map_err(|_| Reader::name("STATE"))?;
-    let manifest = &given.base.wc_manifest;
-    Reader::held("WC_MANIFEST", !aliased(&state, held, manifest))?;
-    Reader::held("WORKLOAD", !aliased(&state, held, &given.workload))
+    let record = record::name(&given.base.run, given.base.cycle);
+    let acted = [format!("{record}.tmp"), record];
+    let kept = |path: &Path| {
+        aliased(&state, held, path) || acted.iter().any(|name| resolved_to(held, name, path))
+    };
+    Reader::held("WC_MANIFEST", !kept(&given.base.wc_manifest))?;
+    Reader::held("WORKLOAD", !kept(&given.workload))
 }
 
 /// `given` reads the variables through the cell's [`Reader`] and the workload file through [`Workload::parse`]. Of the file it takes the classes, the weights, the population and the concurrency. The state directory is spelled by its components alone, so the cell's checks of its last entry read that entry and not, behind a last slash, the directory a link there names. The shape passes the build's attach checks as the cell's measure command applies them, and row `hit` takes a shape with a warm guard alone, since its second open must read warm. The shape holds no CPUs: the command reads them on its own thread behind this check.
