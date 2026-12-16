@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 
 use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock};
 use super::super::cell::inputs::{CLASSES, Inputs, Workload};
-use super::super::cell::measure::{Device, Kind, Standing, Steps, approved, clock_us};
+use super::super::cell::measure::{
+    Admitted, Device, Kind, Standing, Steps, admit, approved, clock_us,
+};
 use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::owner::{Opened, cpus_of};
 use super::super::cell::phases::{Plan, Ran, five_phases};
@@ -20,14 +22,17 @@ use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
 use super::cell_form::published;
 use super::measure::{
-    AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, Judging, Metered,
-    TARGETS_BYTES, class_admitted, colliding_input, gate, published_as, published_capture, relayed,
-    reread, resealed, reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture,
-    stale, standing_of, stepped, targets_read,
+    AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, IDENTITY_ELSEWHERE,
+    Judging, Metered, TARGETS_BYTES, admitted_held, class_admitted, colliding_input, gate,
+    identified, published_as, published_capture, relayed, reread, resealed, reserved,
+    reserved_input, retired_earlier, saturated, sealed, shed_capture, stale, standing_of, stepped,
+    targets_read,
 };
 use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted, identity};
-use super::tenure_tests::{Dir, FIRST_US, Restored, STEP_US, TAPE, clocked, hooked, plan, played};
+use super::tenure_tests::{
+    Dir, FIRST_US, Restored, STEP_US, TAPE, clocked, entries, hooked, plan, played,
+};
 use crate::storage::CpuSet;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -1033,6 +1038,102 @@ fn a_second_run_is_refused_while_a_run_holds_the_admitted_directory() {
     assert_eq!(second, Err(HELD_BY_A_RUN.to_owned()));
     drop(first);
     assert!(AdmittedDir::of(&lock).is_ok(), "behind the first run's end");
+}
+
+/// A device as the admission's probe reads one that fits `inputs` and is to be bound.
+fn probed(inputs: &Inputs) -> Device {
+    Device {
+        serial: "vol0abc".to_owned(),
+        namespace: "nvme1n1".to_owned(),
+        size: inputs.bytes + 4096,
+        step: Binding::Bind,
+        bound: None,
+        resolved: None,
+        boot: BOOT.to_owned(),
+    }
+}
+
+/// The user that owns `dir`, which the cell's admission holds a state directory to.
+fn owner(dir: &Path) -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(dir).unwrap().uid()
+}
+
+/// Makes `dir` state another run than the one of `inputs` and hold an earlier run's record, samples and capture samples, and returns that run's identity line.
+fn of_another_run(dir: &Path, inputs: &Inputs) -> String {
+    use super::super::cell::record::{IDENTITY, RECORD, SAMPLES, identity as stated};
+    let elsewhere = Inputs {
+        run: "another-run-1".to_owned(),
+        ..inputs.clone()
+    };
+    let device = probed(inputs);
+    let another = stated(&elsewhere.base(), &device.serial, &device.namespace);
+    let _ = std::fs::remove_file(dir.join(IDENTITY));
+    std::fs::write(dir.join(IDENTITY), &another).unwrap();
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        std::fs::write(dir.join(name), "an earlier run's\n").unwrap();
+    }
+    another
+}
+
+/// The admission is held to the directory its owner lock holds. A run admitted in a state directory passes the hold there. Behind the admission that directory is parked, where it now states another run and holds an earlier run's files, and another private directory that states this run stands at its name. The read through the lock finds the other run's record and the run is refused, where a read by the name would have passed, and every entry of both directories stays as it stood.
+#[test]
+fn an_admission_is_refused_where_the_directory_its_lock_holds_states_another_run() {
+    use super::super::cell::record::{IDENTITY, identity as stated};
+    let (state, other, park) = (Dir::new(), Dir::new(), Dir::new());
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let admitted = admit(&base, user, |_| Ok(probed(&inputs)));
+    let Admitted { device, lock, left } = admitted.expect("the admission");
+    let line = stated(&base, &device.serial, &device.namespace);
+    assert_eq!(left, None);
+    assert_eq!(identified(&lock, &line), Ok(()), "the admitted directory");
+
+    let another = of_another_run(state.path(), &inputs);
+    std::fs::write(other.path().join(IDENTITY), &line).unwrap();
+    let moved = park.path().join("held");
+    let pair = Restored::of(state.path(), other.path(), &moved);
+    pair.swap();
+    let before = (entries(&moved), entries(state.path()));
+    let by_name = std::fs::read(state.path().join(IDENTITY)).unwrap();
+    let refused = identified(&lock, &line);
+    let after = (entries(&moved), entries(state.path()));
+    drop(pair);
+    assert!(another != line, "premise: two runs");
+    assert_eq!(
+        by_name,
+        line.as_bytes(),
+        "premise: the name leads to a directory that states this run"
+    );
+    assert_eq!(refused, Err(IDENTITY_ELSEWHERE.to_owned()));
+    assert_eq!(after, before, "every entry of both directories");
+    assert!(before.0.len() >= 5 && !before.1.is_empty());
+}
+
+/// The window the hold closes, through the cell's own admission: the admission's probe, which runs behind the lock's acquisition and ahead of the identity's read, parks the state directory and puts another private directory at its name. The directory the lock holds states another run and holds an earlier run's files. Over the start commit's cell the admission reads and claims the identity by the directory's name, in the directory now at it, and admits the run; the hold then reads the other run's record through the lock and refuses. Over this tree's cell the admission itself reads through the lock and refuses. Over both the run is refused, and the directory the lock holds, where the retirement would act, keeps every entry and byte.
+#[test]
+fn a_state_directory_replaced_inside_the_admission_is_refused_with_the_locked_one_as_it_stood() {
+    let (state, other, park) = (Dir::new(), Dir::new(), Dir::new());
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    of_another_run(state.path(), &inputs);
+    let moved = park.path().join("held");
+    let pair = Restored::of(state.path(), other.path(), &moved);
+    let mut before = None;
+    let admitted = admitted_held(&base, user, |_| {
+        before = Some(entries(state.path()));
+        pair.swap();
+        Ok(probed(&inputs))
+    });
+    let after = entries(&moved);
+    let refusal = admitted.map(|_| ()).expect_err("a refusal");
+    drop(pair);
+    let cell = "the state directory is of another run, cycle, size or device";
+    assert!(
+        refusal == IDENTITY_ELSEWHERE || refusal.ends_with(cell),
+        "{refusal}"
+    );
+    assert_eq!(Some(after), before, "the directory the lock holds");
 }
 
 /// A run that names a step gate is refused by the variable's name, whatever the variable holds, and a run that names none is not.

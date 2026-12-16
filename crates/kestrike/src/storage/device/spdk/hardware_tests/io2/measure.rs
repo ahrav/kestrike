@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
-use super::super::cell::inputs::{Inputs, USAGE, Workload};
+use super::super::cell::inputs::{Base, Inputs, USAGE, Workload};
 use super::super::cell::measure::{
     Admitted, Checked, Concluded, Device, IDENTITY_UNSYNCED, MARK_PAUSE, Standing, Steps,
     Untenured, admit, approved, bind, checked, clock_us, collides, concluded, device,
@@ -18,7 +18,7 @@ use super::super::cell::measure::{
 use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::phases::{Ran, gated};
 use super::super::cell::record::{
-    Binding, Ended, LOAD_SOURCE, Provenance, Released, SAMPLES, ended,
+    self, Binding, Ended, LOAD_SOURCE, Provenance, Released, SAMPLES, ended,
 };
 use super::super::cell::said;
 use super::super::cell::samples::Samples;
@@ -381,6 +381,29 @@ pub(super) fn colliding_input(
             .then_some(*name)
     };
     given(targets.as_ref(), inputs).iter().find_map(taken)
+}
+
+/// The refusal of a run whose identity record, read in the directory its owner lock holds, is not the run's own.
+pub(crate) const IDENTITY_ELSEWHERE: &str = "KESTRIKE_CELL_STATE: the identity record in the directory the owner lock holds is not this run's";
+
+/// Holds a run's admission to the directory its owner lock `lock` holds. The cell's admission reads, claims and syncs the identity record by a path of the state directory, and over the start commit's cell that path is the directory's name, which can lead to another directory than the lock's by then. The run retires an earlier run's files and publishes its own through the lock's descriptor. So the record is read again here through that descriptor, and the run is refused unless the record holds `line`, the run's identity line, byte for byte: no record, another run's, an entry that is no regular file and a record that cannot be read all refuse. The read changes nothing, so a claim that the admission wrote in another directory stays where it stands.
+pub(super) fn identified(lock: &OwnerLock, line: &str) -> Result<(), String> {
+    let held = binding::held_state(lock);
+    match state::read_bounded(&held, record::IDENTITY, line.len()) {
+        Ok(Some(stated)) if stated == line.as_bytes() => Ok(()),
+        _ => Err(IDENTITY_ELSEWHERE.to_owned()),
+    }
+}
+
+/// The cell's admission of a run with `probe` as the read of its device, held to the directory the admission's owner lock holds: what the cell admitted where that directory's identity record is the run's own ([`identified`]), and the refusal of either otherwise. A run calls it ahead of the retirement of an earlier run's files, which acts through the lock's descriptor, so no file is retired in a directory whose record is not the run's.
+pub(super) fn admitted_held(
+    base: &Base,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
+) -> Result<Admitted, String> {
+    let admitted = admit(base, owner, probe)?;
+    let line = record::identity(base, &admitted.device.serial, &admitted.device.namespace);
+    identified(&admitted.lock, &line).map(|()| admitted)
 }
 
 /// The refusal of a run admitted in a state directory that an earlier run of this entry still holds.
@@ -787,7 +810,8 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
-    let Admitted { device, lock, left } = match admit(&inputs.base(), 0, |lock| {
+    // The admission is held to the directory its lock holds: the identity record is read again through the lock's descriptor, ahead of the retirement that acts through it.
+    let Admitted { device, lock, left } = match admitted_held(&inputs.base(), 0, |lock| {
         device(&inputs.base(), &binder, lock)
     }) {
         Ok(admitted) => admitted,
