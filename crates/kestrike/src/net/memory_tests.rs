@@ -64,7 +64,7 @@ fn packet_arena(config: &ValidatedBufferConfig) -> BufferArena<TestPlatform> {
     .unwrap()
 }
 
-/// The bytes a refused `initialize` may allocate beyond the same refusal on the pool alone. On a thread both have warmed, a refused call's panic allocates its message and the growth of the output the harness captures, under 100 KiB with a full backtrace. `request_table` builds the whole table in one call, so no order of `initialize` allocates less than a whole table ahead of the refusal.
+/// The bytes a refused `initialize` may allocate beyond the same refusal on the pool alone. On a thread both have warmed, a refused call's panic allocates its message and the growth of the output the harness captures, under 100 KiB with a full backtrace. The table the case's refused call would build takes over 65 MiB, far above the allowance.
 const REFUSED_PANIC_ALLOWANCE: usize = 1 << 20;
 
 /// The arena charges the packet backing, its padding and tail, and the pool records once; a budget one byte short refuses with the budget unchanged. The endpoint then charges exactly its request table once, leaving descriptor memory to the payload pool that allocates it, and returns the validated shape: a table of its slots, peers and peer share, and a view that keeps its reserve, not its batch, from data use. A budget one byte short refuses with the budget unchanged, and each invalid shape is refused with its documented error.
