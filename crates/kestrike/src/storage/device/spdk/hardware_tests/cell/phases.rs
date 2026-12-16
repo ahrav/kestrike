@@ -121,8 +121,7 @@ pub(crate) trait Bench<'a> {
 
 /// What a run holds across its stretches: the clock, the samples and the open records.
 pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
-    dir: PathBuf,
-    held: Option<PathBuf>,
+    place: Place,
     plan: &'r Plan,
     tape: &'r Tape,
     slots: NonZeroUsize,
@@ -131,6 +130,20 @@ pub(crate) struct Runner<'r, C: FnMut() -> Option<u64>> {
     opens: Vec<OpenRecord>,
     step: Option<&'r mut Step>,
     drained: Vec<(&'static str, Drained)>,
+}
+
+/// `Place::Held` names a descriptor that the bench keeps open on the admitted directory. Zeroings and opens resolve names through that descriptor.
+enum Place {
+    Named(PathBuf),
+    Held(PathBuf),
+}
+
+impl Place {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Named(path) | Self::Held(path) => path,
+        }
+    }
 }
 
 fn reading(clock: &mut (impl FnMut() -> Option<u64> + ?Sized), limit_us: u64) -> Result<u64, Cut> {
@@ -459,8 +472,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             command: None,
         };
         let shape = &self.plan.shape;
-        let dir = self.held.as_deref().unwrap_or(&self.dir);
-        let (record, tenure) = open(rig, dir, shape, storages, &mut gate);
+        let (record, tenure) = open(rig, self.place.path(), shape, storages, &mut gate);
         let command = gate.command;
         let refused = match &record.reason {
             Some(reason) => format!("open refused {} {reason}", record.reason_code),
@@ -616,9 +628,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         self.now()?;
         let limit_us = self.plan.limit_us;
         let mut admit = admitting(&mut self.clock, limit_us);
-        match &self.held {
-            Some(held) => zero_held(rig, held, &self.plan.shape, &mut admit),
-            None => zero(rig, &self.dir, &self.plan.shape, &mut admit),
+        match &self.place {
+            Place::Held(held) => zero_held(rig, held, &self.plan.shape, &mut admit),
+            Place::Named(dir) => zero(rig, dir, &self.plan.shape, &mut admit),
         }
     }
 
@@ -727,8 +739,11 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     run: &mut Runner<'_, C>,
 ) -> Result<(), Cut> {
     run.fitted()?;
-    run.dir = bench.admits(&run.dir)?;
-    run.held = bench.held();
+    let admitted = bench.admits(run.place.path())?;
+    run.place = match bench.held() {
+        Some(held) => Place::Held(held),
+        None => Place::Named(admitted),
+    };
     bench.over(run, Stretch::Zero)?;
     bench.draw(SERVE_OPENS)?;
     bench.over(run, Stretch::Serve)?;
@@ -768,8 +783,7 @@ pub(crate) fn gated<'a, B: Bench<'a>>(
         };
     };
     let mut runner = Runner {
-        dir: dir.to_owned(),
-        held: None,
+        place: Place::Named(dir.to_owned()),
         plan,
         tape,
         slots,

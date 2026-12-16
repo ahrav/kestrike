@@ -1943,6 +1943,8 @@ fn a_state_directory_replaced_behind_the_load_s_open_takes_no_owner_or_scope_lin
         .collect();
     let read = [(Opened::Cold, false, false), (Opened::Cold, true, true)];
     assert_eq!(opens, read, "the restart finds the owner file");
+    let retired = state::read(&aside, state::OWNER).unwrap();
+    assert_eq!(retired, None, "the restart retires the held owner file");
     let owner: Option<String> = published.into_inner();
     let owner = owner.expect("the held directory's owner line");
     let scope = state::read(&aside, state::SCOPE).unwrap();
@@ -5314,6 +5316,23 @@ fn the_binding_receives_the_foreign_pair_the_admission_accepted_when_the_rig_s_f
         }
         assert_eq!(super::binding::authority_pair(&authority), Some(foreign));
         assert_eq!(accepted, Ok(foreign), "{serial:?}");
+        let gated = Cell::new(None);
+        let refused = rig.start_under(
+            &authority,
+            |env, arena, _| Ok(crate::native::registration_tests::registered(env, arena)),
+            |_, _, _, _, pair, _| {
+                gated.set(Some(pair));
+                Err(crate::storage::SpdkAttachError::Config)
+            },
+        );
+        assert_eq!(
+            gated.get(),
+            Some(foreign),
+            "the bind step's pair through start_under, serial {serial:?}"
+        );
+        let refused = refused.err().map(|refused| refused.code);
+        assert_eq!(refused.as_deref(), Some("Config"), "{serial:?}");
+        assert!(rig.registration.is_none() && !rig.unstopped, "{serial:?}");
         rig.pair = own;
         assert_eq!(rig.admitted(&authority), Err(Refused::new("pair")));
         let (handed, refused) = handoff(&mut rig, accepted.unwrap());
@@ -5376,21 +5395,20 @@ fn a_rig_is_idle_with_no_registration_standing_and_no_stop_unproven_and_the_owne
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let env = crate::native::Environment::detached();
     let own = crate::storage::gate_fixture::own();
-    let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
-    assert!(rig.idle(), "a rig that started no driver");
-    rig.unstopped = true;
-    assert!(!rig.idle(), "behind an unproven stop");
-    rig.unstopped = false;
-    let registration = crate::native::registration_tests::registered(&env, &arena);
-    rig.registration = Some(registration);
-    assert!(!rig.idle(), "while a registration stands");
-    let recorder = std::sync::Arc::new(crate::native::registration_tests::Recorder::new());
-    let minute = std::time::Duration::from_secs(60);
-    let watchdog = crate::native::Watchdog::arm(minute, recorder).unwrap();
-    let registration = rig.registration.take().unwrap();
-    assert!(registration.unregister(&watchdog).is_ok());
-    assert!(rig.idle(), "behind the registration's undo");
-    drop(rig);
+    for (registered, unstopped) in [(false, false), (false, true), (true, false), (true, true)] {
+        let row = format!("registered {registered}, unstopped {unstopped}");
+        let mut rig = rig_under(&lock, &env, &arena, &plan, own, VecDeque::new());
+        rig.unstopped = unstopped;
+        if registered {
+            let registration = crate::native::registration_tests::registered(&env, &arena);
+            rig.registration = Some(registration);
+        }
+        assert_eq!(rig.idle(), !registered && !unstopped, "{row}");
+        if let Some(registration) = rig.registration.take() {
+            let _ = crate::native::registration_tests::undone(registration);
+            assert_eq!(rig.idle(), !unstopped, "behind the undo, {row}");
+        }
+    }
     let released = arena.release().map_err(|blocked| blocked.registrations);
     assert!(released.is_ok(), "{released:?}");
 
@@ -5401,27 +5419,29 @@ fn a_rig_is_idle_with_no_registration_standing_and_no_stop_unproven_and_the_owne
         "    let idle = rig.idle();\n",
         "    drop(rig);\n",
         "    drop(guard);\n",
-        "    let stopped = tenure_stopped(idle, (env, arena));\n",
+        "    let stopped = tenure_stopped_by(idle, (env, arena), |(env, arena)| finish(env, arena));\n",
     );
     assert_eq!(body.matches(stop).count(), 1, "{body}");
-    for (call, count) in [("finish(", 0), ("tenure_stopped(", 1), ("forget(", 0)] {
+    for (call, count) in [("finish(", 1), ("tenure_stopped_by(", 1), ("forget(", 0)] {
         assert_eq!(body.matches(call).count(), count, "{call}");
     }
-    let finished = concat!(
-        "pub(crate) fn tenure_stopped(idle: bool, pair: Teardown) -> Stopped {\n",
-        "    tenure_stopped_by(idle, pair, |(env, arena)| finish(env, arena))\n",
-        "}\n",
-    );
-    assert_eq!(commands.matches(finished).count(), 1);
 }
 
 #[test]
 fn the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock()
  {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::cell::device_tests::the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock",
+        std::time::Duration::from_secs(60),
+        the_owner_s_stop_with_and_without_the_latch,
+    );
+}
+
+fn the_owner_s_stop_with_and_without_the_latch() {
     use super::commands::{tenure_stopped_by, yielded};
+    use super::device::finish_by;
     use super::measure::Stopped;
     use crate::storage::test_platform::Op;
-    let _quiet = super::binding::spawn_quiet();
     let (plan, scratch) = (plan(), BuildScratch::new());
     let dir = scratch.path();
     let own = crate::storage::gate_fixture::own();
@@ -5447,13 +5467,12 @@ fn the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_enviro
         let ranges = log.mapped();
         assert!(!ranges.is_empty(), "the arena's mappings");
         let mut finished = 0;
-        let stopped = tenure_stopped_by(idle, (env, arena), |(env, arena)| {
-            finished += 1;
-            drop(env);
-            match arena.release() {
-                Ok(crate::storage::Released::Complete) => Ok(()),
-                _ => Err("the arena stayed held".to_owned()),
-            }
+        let stopped = tenure_stopped_by(idle, (env, arena), |pair| {
+            finish_by(pair, |env| {
+                finished += 1;
+                drop(env);
+                Ok(())
+            })
         });
         let unmapped = log.calls(Op::Unmap);
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap();

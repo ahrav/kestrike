@@ -11,7 +11,7 @@ use super::super::cell::commands::{
     taken, told,
 };
 use super::super::cell::device::{
-    Spdk, arena, finish, no_iommu_allowed, released_when, reported, unbound,
+    Spdk, Teardown, arena, finish, no_iommu_allowed, reported, unbound,
 };
 use super::super::cell::exercise::{Exercise, USAGE, composing, in_host_time};
 use super::super::cell::inputs::Base;
@@ -413,20 +413,12 @@ fn tenure(
         readying.withdraw();
     }
     reported(&mut rig.started);
-    let proven = matches!(tenured.stopped, Stopped::Clean | Stopped::Unfinished(_));
-    let idle = rig.idle() && proven;
+    let idle = rig.idle();
     drop(rig);
     drop(guard);
-    let stopped = match released_when(idle, (env, arena)) {
-        Some((env, arena)) => match finish(env, arena) {
-            Ok(()) => tenured.stopped.clone(),
-            Err(unfinished) => Stopped::Unfinished(unfinished),
-        },
-        None => match &tenured.stopped {
-            Stopped::Unproven(why) => Stopped::Unproven(why.clone()),
-            _ => Stopped::Unproven("a driver's stop is unproven".to_owned()),
-        },
-    };
+    let stopped = tenure_stopped_by(idle, &tenured.stopped, (env, arena), |(env, arena)| {
+        finish(env, arena)
+    });
     let accepted = ended_clean(&tenured);
     let clean = stopped == Stopped::Clean;
     let until = hand.until(&parting);
@@ -442,6 +434,24 @@ fn tenure(
         None => {}
     }
     parted && served
+}
+
+/// `tenure_stopped_by` passes the pair to [`commands::tenure_stopped_by`] as idle only where `idle` is true and `ended` is `Clean` or `Unfinished`. Clean teardown preserves `ended`. If both teardown and `ended` report `Unproven`, the reason from `ended` takes precedence.
+pub(crate) fn tenure_stopped_by(
+    idle: bool,
+    ended: &Stopped,
+    pair: Teardown,
+    finish: impl FnOnce(Teardown) -> Result<(), String>,
+) -> Stopped {
+    let proven = matches!(ended, Stopped::Clean | Stopped::Unfinished(_));
+    match (
+        commands::tenure_stopped_by(idle && proven, pair, finish),
+        ended,
+    ) {
+        (Stopped::Clean, ended) => ended.clone(),
+        (Stopped::Unproven(_), Stopped::Unproven(why)) => Stopped::Unproven(why.clone()),
+        (stopped, _) => stopped,
+    }
 }
 
 pub(crate) type Publishing = Box<dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()> + Send>;

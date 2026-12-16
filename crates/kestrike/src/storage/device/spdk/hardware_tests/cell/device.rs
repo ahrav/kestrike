@@ -585,7 +585,14 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
 
 /// Ends the environment, then releases the arena.
 pub(crate) fn finish(env: Environment, arena: BufferArena<TestPlatform>) -> Result<(), String> {
-    unbound(env)?;
+    finish_by((env, arena), unbound)
+}
+
+pub(crate) fn finish_by(
+    (env, arena): Teardown,
+    ended: impl FnOnce(Environment) -> Result<(), String>,
+) -> Result<(), String> {
+    ended(env)?;
     match arena.release() {
         Ok(crate::storage::Released::Complete) => Ok(()),
         Ok(partial) => {

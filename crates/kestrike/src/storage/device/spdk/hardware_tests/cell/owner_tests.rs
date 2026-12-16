@@ -2830,10 +2830,7 @@ fn a_clean_stop_refused_at_the_owner_line_s_bound_keeps_the_earlier_owner_file()
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
     zero(&mut rig, dir, &shape()).unwrap();
-    let storages = Storages::default();
-    let (_, mut tenure) = opened(&mut rig, dir, &storages);
-    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
-    let file = clean_stop(&mut rig, tenure).unwrap();
+    let file = stopped_clean_in(&mut rig, dir);
     let authorization = rig.device_path.join(owner::entry(&rig.serial));
     let authorized = std::fs::read(&authorization).unwrap();
     let (owner, scope, _) = kept(&rig, dir);
@@ -2888,10 +2885,7 @@ fn a_clean_stop_publishes_an_owner_line_of_the_bound_s_length_and_refuses_one_by
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
     zero(&mut rig, dir, &shape()).unwrap();
-    let storages = Storages::default();
-    let (_, mut tenure) = opened(&mut rig, dir, &storages);
-    drive(&mut rig, dir, &mut tenure, &all(Op::Fill));
-    let file = clean_stop(&mut rig, tenure).unwrap();
+    let file = stopped_clean_in(&mut rig, dir);
     let rest = file.line().len() - rig.serial.len();
     let storages = Storages::default();
     let (record, tenure) = opened(&mut rig, dir, &storages);
@@ -2904,7 +2898,8 @@ fn a_clean_stop_publishes_an_owner_line_of_the_bound_s_length_and_refuses_one_by
         state::OWNER_LIMIT,
         "a line of the bound's length"
     );
-    let (owner, scope, _) = kept(&rig, dir);
+    let owner = state::read(dir, state::OWNER).unwrap();
+    let scope = state::read(dir, state::SCOPE).unwrap();
     assert_eq!(owner.as_ref(), Some(&line), "the writer admits its bound");
     let digest = super::tools::sha256_of(line.as_bytes());
     let scope = scope.and_then(|scope| OwnerScope::parse(&scope));
@@ -2912,7 +2907,10 @@ fn a_clean_stop_publishes_an_owner_line_of_the_bound_s_length_and_refuses_one_by
     let storages = Storages::default();
     let (record, tenure) = opened(&mut rig, dir, &storages);
     assert_eq!((record.open, record.fallback), (Opened::Warm, false));
+    let authorization = rig.device_path.join(owner::entry(&rig.serial));
+    let authorized = std::fs::read(&authorization).unwrap();
     rig.serial.push('a');
+    let longer = rig.device_path.join(owner::entry(&rig.serial));
     let standing = kept(&rig, dir);
     let cut = clean_stop(&mut rig, tenure).unwrap_err();
     let past = format!("owner-file {} bytes", state::OWNER_LIMIT + 1);
@@ -2921,6 +2919,15 @@ fn a_clean_stop_publishes_an_owner_line_of_the_bound_s_length_and_refuses_one_by
         kept(&rig, dir) == standing,
         "the refused stop writes nothing"
     );
+    let stands = "the device's authorization stands";
+    assert_eq!(
+        std::fs::read(&authorization).unwrap(),
+        authorized,
+        "{stands}"
+    );
+    let absent = std::fs::symlink_metadata(&longer).map_err(|error| error.kind());
+    let unwritten = Some(std::io::ErrorKind::NotFound);
+    assert_eq!(absent.err(), unwritten, "the longer serial's entry");
     rig.serial.pop();
     let storages = Storages::default();
     let (record, mut tenure) = opened(&mut rig, dir, &storages);

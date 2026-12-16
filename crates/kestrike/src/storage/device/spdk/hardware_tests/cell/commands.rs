@@ -1543,7 +1543,7 @@ fn tenure(
     let idle = rig.idle();
     drop(rig);
     drop(guard);
-    let stopped = tenure_stopped(idle, (env, arena));
+    let stopped = tenure_stopped_by(idle, (env, arena), |(env, arena)| finish(env, arena));
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
     // `said` queues the announcement diagnostics; the `Deferred` scope writes them after the owner hands back
@@ -1551,10 +1551,6 @@ fn tenure(
     let (Ok(deferred) | Err(deferred)) = noted;
     deferred.tell();
     parted && served
-}
-
-pub(crate) fn tenure_stopped(idle: bool, pair: Teardown) -> Stopped {
-    tenure_stopped_by(idle, pair, |(env, arena)| finish(env, arena))
 }
 
 /// `tenure_stopped_by` calls `finish` exactly once with the environment and arena when `idle` is true; otherwise it returns `Stopped::Unproven`.
