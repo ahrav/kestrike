@@ -412,18 +412,22 @@ pub(super) fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
             ", which measures one build; a record's lineage holds Source and Patches alone"
         )));
     }
-    let lines: Vec<(&str, &str)> = LINEAGE_LINE
-        .captures_iter(&read)
-        .map(|found| found.extract())
-        .map(|(_, [kind, value])| (kind, value))
-        .collect();
-    for kind in ["Source", "Patches"].iter().filter(|_| !lines.is_empty()) {
-        let of_kind = lines.iter().filter(|(found, _)| found == kind);
-        let values: Vec<&str> = of_kind.map(|(_, value)| *value).collect();
-        let held = match values.as_slice() {
-            ["" | "unrecorded" | "stale"] => text!("a ", *kind, " line that names no value"),
-            [_] => continue,
-            _ => text!(values.len().to_string(), " lines that start with ", *kind),
+    let mut held = [(0_usize, ""); 2];
+    for found in LINEAGE_LINE.captures_iter(&read) {
+        let (_, [kind, value]) = found.extract();
+        let (count, first) = &mut held[usize::from(kind == "Patches")];
+        if *count == 0 {
+            *first = value;
+        }
+        *count = count.saturating_add(1);
+    }
+    let recorded = held.iter().any(|(count, _)| *count > 0);
+    for (kind, (count, first)) in ["Source", "Patches"].iter().zip(held) {
+        let held = match (count, first) {
+            _ if !recorded => break,
+            (1, "" | "unrecorded" | "stale") => text!("a ", *kind, " line that names no value"),
+            (1, _) => continue,
+            _ => text!(count.to_string(), " lines that start with ", *kind),
         };
         return Err(Refusal::Sentence(text!(
             record,
@@ -432,10 +436,10 @@ pub(super) fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
             "; a record's lineage holds Source and Patches once each"
         )));
     }
-    let expected = if lines.is_empty() {
-        Text::from("unrecorded")
-    } else {
+    let expected = if recorded {
         Text::from(digest)
+    } else {
+        Text::from("unrecorded")
     };
     if *identity != expected {
         return Err(Refusal::Sentence(text!(

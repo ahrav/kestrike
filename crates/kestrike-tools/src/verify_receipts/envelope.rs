@@ -386,14 +386,16 @@ pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
     }
     let recorded = LINEAGE_LINES.iter().any(|prefix| starts(prefix));
     for prefix in LINEAGE_LINES.iter().filter(|_| recorded) {
-        let values: Vec<&str> = lines()
-            .filter_map(|line| line.strip_prefix(prefix))
-            .collect();
+        let mut values = lines().filter_map(|line| line.strip_prefix(prefix));
+        let first = values.next();
+        let count = usize::from(first.is_some()).saturating_add(values.count());
         let named = prefix.trim_end_matches(": ");
-        let held = match values.as_slice() {
-            ["" | "unrecorded" | "stale"] => text!("a ", named, " line that names no value"),
-            [_] => continue,
-            _ => text!(values.len().to_string(), " lines that start with ", named),
+        let held = match (count, first) {
+            (1, Some("" | "unrecorded" | "stale")) => {
+                text!("a ", named, " line that names no value")
+            }
+            (1, _) => continue,
+            _ => text!(count.to_string(), " lines that start with ", named),
         };
         return Ok(vec![text!(
             "the committed ",
