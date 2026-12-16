@@ -296,13 +296,13 @@ impl<O: Ops> Ops for Slotted<'_, O> {
     fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
         let from = ended.len();
         self.ops.settle(ended);
-        for at in from..ended.len() {
-            let (id, outcome) = ended[at];
+        for end in &mut ended[from..] {
+            let (id, outcome) = *end;
             let Some(flight) = self.flights.iter().position(|(flight, ..)| *flight == id) else {
                 continue;
             };
             let (_, slot, request) = self.flights.swap_remove(flight);
-            ended[at].1 = self.ended(slot, request, outcome);
+            end.1 = self.ended(slot, request, outcome);
         }
     }
 }
