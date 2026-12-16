@@ -1699,11 +1699,12 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
     }
     let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
     let malformed = [(VOLUME, CACHE_NAME), (SERIAL, "a serial")];
-    let unstated: [(&str, &str, &[(&str, &str)], &[&str]); 4] = [
-        ("hdd with no VOLUME", "hdd", &hdd_pairs, &["VOLUME"]),
-        ("nvme with no VOLUME", "nvme", &nvme_pairs, &["VOLUME"]),
-        ("nvme with no SERIAL", "nvme", &nvme_pairs, &["SERIAL"]),
-        ("nvme with a malformed SERIAL", "nvme", &malformed, &[]),
+    let (hdd, nvme, bad) = (&hdd_pairs[..], &nvme_pairs[..], &malformed[..]);
+    let unstated = [
+        ("hdd with no VOLUME", "hdd", hdd, &["VOLUME"][..]),
+        ("nvme with no VOLUME", "nvme", nvme, &["VOLUME"][..]),
+        ("nvme with no SERIAL", "nvme", nvme, &["SERIAL"][..]),
+        ("nvme with a malformed SERIAL", "nvme", bad, &[][..]),
     ];
     for (what, word, pairs, unset) in unstated {
         let cycle = Cycle::of(word, pairs, VOLUME_SERIAL);
