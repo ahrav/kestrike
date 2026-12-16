@@ -357,6 +357,7 @@ fn scenes() -> Vec<Scene> {
             admitted: Admitted::EbsClasses,
         };
     let (mix, small, rare) = ((4000, MIX), (20_000, SMALL), (20_000, RARE));
+    let wide = (200_000, SMALL);
     let (none, third, half) = (
         Hit::PerThousand(0),
         Hit::PerThousand(300),
@@ -390,6 +391,19 @@ fn scenes() -> Vec<Scene> {
         Scene {
             admitted: Admitted::EbsAndTwoExtents,
             ..scene("two-extents-small-h300", small, 1024, third, 2000)
+        },
+        scene("wide-small-h300", wide, 1024, third, 2000),
+        scene("wide-small-h500", wide, 1024, half, 2000),
+        scene("wide-skew-small", wide, 1024, Hit::Skewed(800_000), 300_000),
+        Scene {
+            admitted: Admitted::SmallClass,
+            ..scene(
+                "wide-skew-small-cap-small",
+                wide,
+                1024,
+                Hit::Skewed(800_000),
+                300_000,
+            )
         },
         scene("skew-small", small, 1024, Hit::Skewed(80_000), 60_000),
         Scene {
