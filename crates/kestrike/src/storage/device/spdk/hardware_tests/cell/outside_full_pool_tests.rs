@@ -30,10 +30,14 @@ struct Keys {
     /// With positive `drift`, the mapping rotates every `drift` draws: the last rank's key moves to rank 0, and each other rank's key moves to the next rank.
     drift: u64,
     drawn: u64,
+    /// `once` sets the chance per draw, in thousandths, of issuing a single-use key. These keys start at `universe` and increase by one.
+    once: u64,
+    fresh: u64,
+    chance: SplitMix64,
 }
 
 impl Keys {
-    fn new(universe: u64, exponent: Option<f64>, seed: u64, drift: u64) -> Self {
+    fn new(universe: u64, exponent: Option<f64>, seed: u64, (drift, once): (u64, u64)) -> Self {
         assert!(!universe.is_multiple_of(7919));
         let cdf = exponent.map(|exponent| {
             let weights: Vec<f64> = (1..=universe)
@@ -55,11 +59,18 @@ impl Keys {
             cdf,
             drift,
             drawn: 0,
+            once,
+            fresh: universe,
+            chance: SplitMix64::new(seed ^ 0x0ce_0ce),
         }
     }
 
     fn next(&mut self) -> u64 {
         self.drawn += 1;
+        if self.once > 0 && self.chance.next_u64() % 1000 < self.once {
+            self.fresh += 1;
+            return self.fresh - 1;
+        }
         match &self.cdf {
             None => self.draws.0.next_u64() % self.universe,
             Some(cdf) => {
@@ -116,6 +127,8 @@ struct Admission {
     requests: u64,
     window: u64,
     drift: u64,
+    /// `once` sets the chance per draw, in thousandths, of issuing a single-use key.
+    once: u64,
 }
 
 impl Default for Admission {
@@ -125,6 +138,7 @@ impl Default for Admission {
             requests: 0,
             window: 0,
             drift: 0,
+            once: 0,
         }
     }
 }
@@ -675,6 +689,7 @@ fn outside_probe_runs_a_full_pool() {
             requests: setting("OUTSIDE_ADMIT_REQUESTS", 0),
             window: setting("OUTSIDE_ADMIT_WINDOW", 0),
             drift: setting("OUTSIDE_ADMIT_DRIFT", 0),
+            once: setting("OUTSIDE_ADMIT_ONCE", 0),
         },
     });
 }
@@ -833,6 +848,7 @@ fn outside_probe_a_fill_at_the_second_miss_halves_the_bytes_and_costs_hits_under
                 requests: 200_000,
                 window: 50_000,
                 drift,
+                once: 0,
             },
         });
         let half = readings.get(2..).expect("four windows");
@@ -873,6 +889,7 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         requests,
         window,
         drift,
+        once,
     } = admission;
     assert!(flight == 1 || (admit == Admit::All && requests == 0));
     let classes = class_set(&set);
@@ -903,7 +920,7 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
     let universe = ((fit as f64 * spread) as u64).next_multiple_of(classes.len() as u64);
     let law = (exponent > 0.0).then_some(exponent);
     let name = format!(
-        "mib={mib} law={} universe={universe} shape={} classes={set} seed={seed} promises={promises} allowance={allowance} flight={flight} admit={admit:?} drift={drift} journal={}",
+        "mib={mib} law={} universe={universe} shape={} classes={set} seed={seed} promises={promises} allowance={allowance} flight={flight} admit={admit:?} drift={drift} once={once} journal={}",
         law.map_or("uniform".to_owned(), |exponent| format!("zipf{exponent}")),
         if wide { "buf256k" } else { "cell" },
         journal.map_or("none".to_owned(), |journal| format!(
@@ -984,7 +1001,7 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         exhausted: false,
         sealed: 0,
     };
-    let mut keys = Keys::new(universe, law, seed, drift);
+    let mut keys = Keys::new(universe, law, seed, (drift, once));
     let mut coin = SplitMix64::new(seed ^ 0x5eed_c017);
     let mut listed = match admit {
         Admit::Second(pools) | Admit::Both(_, pools) => {
@@ -1120,7 +1137,9 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
                 Outcome::Hit => run.window.hits[group] += 1,
                 Outcome::Miss => {
                     run.window.misses[group] += 1;
-                    versions[key as usize] += 1;
+                    if let Some(version) = versions.get_mut(key as usize) {
+                        *version += 1;
+                    }
                     let fill = match admit {
                         Admit::All => true,
                         Admit::Coin(share) => coin.next_u64() % 1000 < share,
@@ -1163,7 +1182,7 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
             let request = Request {
                 op: Op::Fill,
                 key,
-                version: versions[key as usize],
+                version: versions.get(key as usize).copied().unwrap_or(1),
                 class,
             };
             run.settle(&mut ops, settle);
