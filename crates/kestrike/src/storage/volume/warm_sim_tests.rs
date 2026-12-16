@@ -163,6 +163,13 @@ pub(crate) fn storage_of(slots: usize, shards: [usize; 2]) -> Storage<TestPlatfo
     })
 }
 
+/// `change` edits the [`storage`] configuration before construction. The default metadata command count is one.
+pub(crate) fn storage_changed(
+    change: impl FnOnce(&mut super::super::super::config::StorageConfig),
+) -> Storage<TestPlatform> {
+    storage_shaped(1, None, None, (65, [32, 32]), change)
+}
+
 /// The payload units of [`sequence_storage`].
 const SEQUENCE_UNITS: u64 = 256;
 

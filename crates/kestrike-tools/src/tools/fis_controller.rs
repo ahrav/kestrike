@@ -16,6 +16,7 @@ pub fn own_lane(top: &std::path::Path) -> Option<crate::text::Text> {
 /// `writable_and_searchable` answers whether `access(2)` grants the process's real user and group
 /// both write and search permission on the entry `directory` resolves to. It answers `false` for
 /// a name that holds a NUL byte and for every failure of the call.
+#[cfg(target_os = "linux")]
 pub(crate) fn writable_and_searchable(directory: &std::ffi::OsStr) -> bool {
     use std::os::unix::ffi::OsStrExt;
 

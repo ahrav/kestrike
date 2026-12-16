@@ -1090,7 +1090,7 @@ fn a_refused_open_of_an_earlier_tenures_checkpoint_fails_the_loss_rule_before_th
 }
 
 thread_local! {
-    static COVERED: Cell<Option<(bool, bool, bool)>> = const { Cell::new(None) };
+    static COVERED: Cell<Option<(bool, bool, [bool; 2])>> = const { Cell::new(None) };
 }
 
 fn relaunch_covering_key_1(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
@@ -1122,7 +1122,8 @@ fn relaunched_covering_key_1(
     let kept = resident_keys(world)(world.storage());
     let warm = world.history.warm.as_ref().expect("the warm-load state");
     let agreed = warm.probe_kept.as_ref() == Some(&kept);
-    COVERED.with(|covered| covered.set(Some((started, agreed, kept.contains(&1)))));
+    let resident = [kept.contains(&1), kept.contains(&2)];
+    COVERED.with(|covered| covered.set(Some((started, agreed, resident))));
     open
 }
 
@@ -1154,8 +1155,8 @@ fn a_probe_under_the_successors_coverage_keeps_the_keys_the_successor_keeps() {
             assert!(OWNER_STARTED.with(Cell::get), "{name} at {root}");
             assert_eq!(
                 COVERED.with(Cell::get),
-                Some((true, true, false)),
-                "{name} at {root}"
+                Some((true, true, [false, true])),
+                "{name} at {root}: the covered key 1 leaves and the uncovered key 2 stays"
             );
             assert_eq!(first, Ok(expect.failure()), "{name} at {root}");
         }
