@@ -1783,6 +1783,65 @@ fn the_interruptions_of_a_distant_last_start_are_read_from_the_open_records_that
     );
 }
 
+#[test]
+fn a_reuse_and_a_check_refuse_an_interrupted_start_whose_open_stands_with_no_tenure_record() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, filled, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let filled = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        filled
+    });
+    assert_eq!(
+        filled,
+        (0, String::new()),
+        "the fill behind which the kill lands"
+    );
+    cycle.started(2, &given);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let tenure_of_1 = record_name("tenure", 1);
+    let (third, (refused, judged, admitted), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
+            std::fs::remove_file(dir.join(&tenure_of_1)).unwrap();
+            let connected = Cell::new(false);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                connected.set(true);
+                commands::remote(exercise, acts, opening)
+            };
+            let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+            let record = state::read(dir, &record_name("reuse", 3)).unwrap();
+            let judged = check(exercise);
+            state::publish(dir, &tenure_of_1, tenure_record(base, 1).as_bytes()).unwrap();
+            let admitted = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+            ((exit, connected.get(), record), judged, admitted)
+        });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    assert_eq!(
+        refused,
+        (2, false, None),
+        "start 2 entered and left no open, so start 3 stands behind start 1, whose open stands with no \
+         tenure record: the reuse connects to no owner and publishes no record"
+    );
+    assert_eq!(
+        judged,
+        (1, String::new()),
+        "the check of that cycle prints no RESULT"
+    );
+    let report = cycle.report(3);
+    let why = report["no_result"].as_str().unwrap_or_default();
+    assert!(why.contains("no tenure record"), "{report}");
+    assert_eq!(report["result"], Value::Null);
+    assert_eq!(
+        admitted, 0,
+        "the reuse of the same cycle with the tenure record of start 1 in its place"
+    );
+}
+
 /// A connection that hands each call on and changes the answer to a fill: a refusal where `refused`, and else
 /// the owner's acknowledgment under another session than the owner's.
 struct Unacked<C> {

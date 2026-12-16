@@ -468,14 +468,27 @@ impl Interrupted {
     /// `read` returns the start that `last` stands behind: the latest earlier start with an accepted open, where
     /// that start's own end record reads no clean stop.
     ///
+    /// For the accepted open selected by [`instants::earlier`], `read` requires start and tenure records for the
+    /// same ordinal.
+    ///
     /// # Errors
     ///
     /// `read` returns the refusal of a record it reads, and an error for an owner's record of another session
     /// than the start's open names.
+    ///
+    /// `read` adds the ordinal and accepted-open context to errors from `started`.
     fn read(dir: &Path, base: &Base, last: u64) -> Result<Option<Self>, String> {
+        use super::super::cell::exercise::{entered, started};
         let Some((ordinal, opening)) = instants::earlier(dir, base, last)? else {
             return Ok(None);
         };
+        started(dir, ordinal, base)
+            .map_err(|why| format!("start {ordinal} holds an accepted open record: {why}"))?;
+        if !entered(dir, ordinal, base)? {
+            return Err(format!(
+                "start {ordinal} holds an accepted open record and no tenure record"
+            ));
+        }
         if end_status(dir, ordinal, base)? == Some(0) {
             return Ok(None);
         }
