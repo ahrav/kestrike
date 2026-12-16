@@ -3342,6 +3342,20 @@ fn a_failed_bounded_read_names_what_it_read() {
 }
 
 #[test]
+fn a_bounded_read_takes_a_reader_of_exactly_the_limit() {
+    let jar = Path::new("/made/tlc.jar");
+    let whole = read_limited(&b"01234567"[..], 8, "the jar", at(jar)).unwrap();
+    assert_eq!(whole, b"01234567");
+    let empty = read_limited(&b""[..], 0, "the jar", at(jar)).unwrap();
+    assert_eq!(empty, b"");
+    let over = read_limited(&b"0"[..], 0, "the jar", at(jar)).unwrap_err();
+    assert_eq!(
+        (over.class(), over.to_string().as_str()),
+        ("Limit", "the jar is larger than 0 bytes")
+    );
+}
+
+#[test]
 fn each_wrapped_error_is_written_once_in_its_report() {
     let report = |error: &RunFailure| {
         let mut text = error.to_string();
