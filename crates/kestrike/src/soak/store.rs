@@ -9,6 +9,11 @@
 //! that exclusion for its whole run. Each run bumps `E` through the store client and takes its session from that
 //! acknowledged bump, so no two runs that share the store share a session (`NoEpochReuse`).
 //!
+//! SETTLED-READ: the store client raises its durable watermark to each version it reads, so a read returns a
+//! record once the device holds its slot. The first read of a record file through a held directory, and the
+//! first read behind a write of that file with an unknown outcome, writes the slot it returns over itself and
+//! syncs the file's data ([`LocalStore::settled`]).
+//!
 //! The store stays with the volume for the volume's whole life. The first run over a state directory with no
 //! shard record and no watermark creates shard 1 at `g = 1`, `E = 0`, and so does a run that finds an absent shard
 //! record beside a watermark holding no mark for it, the state a first run leaves when it stops before its shard
@@ -29,13 +34,14 @@
 //! directory moved under another state directory is reached under that directory's lock as well. A volume whose
 //! roots hold a session at or above the next run's refuses that run's bootstrap `StaleSession`.
 
+use std::collections::BTreeSet;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use sha2::{Digest, Sha256};
 
@@ -80,14 +86,31 @@ const SECOND: u64 = (SLOT_HEAD + ITEM_LIMIT).next_multiple_of(64 << 10) as u64;
 
 /// A directory held open by a path descriptor, which every clone shares. [`HeldDir::at`] names an entry through
 /// the descriptor, so the name resolves in the directory that was opened whatever its own name links to later.
+/// The clones also share the names of the record files whose current slot this hold sent to the device
+/// (SETTLED-READ).
 #[derive(Clone)]
-pub(super) struct HeldDir(Arc<File>);
+pub(super) struct HeldDir(Arc<File>, Arc<Mutex<BTreeSet<String>>>);
 
 impl HeldDir {
     /// Opens the directory at `path` as the device lock opens its directory: a path descriptor of a directory,
     /// with a symbolic link or a non-directory as the final component failing `ELOOP` or `ENOTDIR`.
     fn open(path: &Path) -> io::Result<Self> {
-        crate::bind::open_directory(path).map(|held| Self(Arc::new(held)))
+        crate::bind::open_directory(path).map(|held| Self(Arc::new(held), Arc::default()))
+    }
+
+    fn settled(&self, name: &str) -> bool {
+        let names = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+        names.contains(name)
+    }
+
+    /// Records whether the device holds the current slot of the record file `name`.
+    fn settle(&self, name: &str, settled: bool) {
+        let mut names = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+        if settled {
+            names.insert(name.to_owned());
+        } else {
+            names.remove(name);
+        }
     }
 
     /// The path of the entry `name` of this directory through the calling thread's descriptor table. It names
@@ -115,15 +138,45 @@ pub(super) struct LocalStore {
 }
 
 impl LocalStore {
-    fn path(&self, key: &Key) -> PathBuf {
-        let name = match key {
+    fn name(key: &Key) -> String {
+        match key {
             Key::Shard(shard) => format!("shard-{}", shard.get()),
             Key::Volume(volume) => format!("volume-{}", volume.as_str()),
             Key::Page(shard, page) => format!("page-{}-{page}", shard.get()),
             Key::Standbys(zone) => format!("standbys-{}", zone.0),
             Key::Replacement(shard) => format!("replacement-{}", shard.get()),
+        }
+    }
+
+    fn path(&self, key: &Key) -> PathBuf {
+        self.dir.at(&Self::name(key))
+    }
+
+    /// SETTLED-READ: the record of `key` for the client, which raises its durable watermark to the version it
+    /// reads. The first read of a record file through this hold, and the first read behind a write of that file
+    /// with an unknown outcome, writes the slot it returns over itself and syncs the file's data before it returns
+    /// the item. A slot whose data sync failed can stand in the page cache alone, where a later sync sends
+    /// nothing; the write sends it, so the device holds every version the client marks. A refused or failed
+    /// write-back returns the error and leaves the file unsettled.
+    fn settled(&self, key: &Key) -> io::Result<Option<Item>> {
+        let name = Self::name(key);
+        let path = self.dir.at(&name);
+        if self.dir.settled(&name) {
+            return self.load(&path);
+        }
+        let Some(file) = self.open(&path, true)? else {
+            return Ok(None);
         };
-        self.dir.at(&name)
+        let (at, item) = current(&file)?;
+        if !standing(&path, &file) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        file.write_all_at(&slot(at, &item), at)?;
+        file.sync_data()?;
+        #[cfg(test)]
+        SETTLES.set(SETTLES.get() + 1);
+        self.dir.settle(&name, true);
+        Ok(Some(item))
     }
 
     /// The record file at `path`, open for reading and, with `write`, for writing, or `None` when no file is there.
@@ -268,7 +321,7 @@ fn slot(at: u64, item: &Item) -> Vec<u8> {
 
 impl Store for LocalStore {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        self.load(&self.path(key)).map_err(|_| Unavailable)
+        self.settled(key).map_err(|_| Unavailable)
     }
 
     /// One class-wide value. The locked state directory is the soak store's instance boundary, and the watermark,
@@ -334,7 +387,9 @@ impl Store for LocalStore {
             }
         };
         // A failed create may leave the new record after its rename, and a failed overwrite its new slot, so a
-        // failed write is an unknown outcome.
+        // failed write is an unknown outcome. The device holds the slot of a committed write; behind an unknown
+        // outcome the next read settles the file again (SETTLED-READ).
+        self.dir.settle(&Self::name(key), done.is_ok());
         match done {
             Ok(version) => Outcome::Committed(version),
             Err(_) => Outcome::Unknown,
@@ -460,6 +515,8 @@ fn behind(step: Admission) {
 #[cfg(test)]
 thread_local! {
     static LOADED: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    /// The write-backs of SETTLED-READ on this thread.
+    static SETTLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The store's watermark log: a [`FileLog`] whose path names `watermark` through the held store directory, beside

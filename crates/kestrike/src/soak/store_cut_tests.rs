@@ -9,6 +9,9 @@
 //! - FirstRunCut: a cut behind each create of a first run, with or without the next file's staging file, leaves a
 //!   store that the open completes
 //!   (`a_first_run_cut_behind_each_create_opens_and_gives_the_first_session`).
+//! - SETTLED-READ of the store: a hold's first read of a record file writes the slot it returns back once, with
+//!   the same bytes, and a hold that created or wrote the file reads it with no write
+//!   (`a_hold_s_first_read_of_a_record_writes_its_slot_back_once_with_the_same_bytes`).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -297,6 +300,50 @@ fn a_first_run_cut_behind_each_create_opens_and_gives_the_first_session() {
         }
     }
     assert_eq!(opens, 16);
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_hold_s_first_read_of_a_record_writes_its_slot_back_once_with_the_same_bytes() {
+    let state = state("settled-read");
+    let mut lock = lock(&state);
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let start = SETTLES.get();
+    let (_, opened) = open(&mut lock).unwrap();
+    let mut client = opened.client;
+    for _ in 0..3 {
+        client.read::<ShardRecord>(key).unwrap();
+    }
+    drop(client);
+    let creating = SETTLES.get() - start;
+    let (_, opened) = open(&mut lock).unwrap();
+    let mut client = opened.client;
+    for _ in 0..3 {
+        client.read::<ShardRecord>(key).unwrap();
+    }
+    drop(client);
+    let reopening = SETTLES.get() - start - creating;
+    let held = files(&state);
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let mut store = LocalStore { dir, owner };
+    let first = store.read(&key).unwrap().expect("the shard record");
+    let reading = SETTLES.get() - start - creating - reopening;
+    let again = store.read(&key).unwrap().expect("the shard record");
+    let rereading = SETTLES.get() - start - creating - reopening - reading;
+    assert_eq!(
+        (
+            creating,
+            reopening,
+            reading,
+            rereading,
+            first == again,
+            files(&state) == held
+        ),
+        (0, 1, 1, 0, true, true),
+        "(write-backs of the hold that created the record, of the next hold's open and reads, of a third \
+         hold's first read and of its second, the two reads agree, the store's bytes behind the write-back)"
+    );
     drop(lock);
     remove(&state);
 }
