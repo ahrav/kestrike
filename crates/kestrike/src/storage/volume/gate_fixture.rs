@@ -342,6 +342,9 @@ pub(crate) struct Registry {
     pub(crate) after_acquire: Option<Registrant>,
     /// The reservation type the Acquire leaves, 2 unless a test sets another.
     pub(crate) acquired_rtype: u8,
+    /// The reservation type a preempt that a [`Reserving`] double executes leaves when it moves the reservation to
+    /// its issuer, 2 unless a test sets another.
+    pub(crate) preempted_rtype: u8,
     /// The refusal every reservation submit returns while set, before the driver logs the command.
     pub(crate) refuse: Option<RefusalReason>,
     /// While set, every reservation submit unwinds before the driver logs the command.
@@ -411,8 +414,8 @@ pub(crate) fn registry() -> Control {
     Rc::new(RefCell::new(Registry::default()))
 }
 
-/// An empty registrant table: no registrant, reservation type 0, every completion delivered, and an Acquire that
-/// leaves type 2.
+/// An empty registrant table: no registrant, reservation type 0, every completion delivered, and an Acquire and a
+/// preempt that moves the reservation to its issuer each leave type 2.
 impl Default for Registry {
     fn default() -> Self {
         Self {
@@ -423,6 +426,7 @@ impl Default for Registry {
             budget: None,
             after_acquire: None,
             acquired_rtype: 2,
+            preempted_rtype: 2,
             refuse: None,
             unwind: false,
             report_status: None,
@@ -587,8 +591,8 @@ impl Registry {
     }
 
     /// Preemption requires a registered `issuer` with `issuer.exhid == own.exhid`. When `preempted` is the holder's
-    /// key, the issuer stays registered and becomes the one holder of a type-2 reservation; otherwise every
-    /// registration under `preempted` ends, including the issuer's when `issuer.key == preempted`.
+    /// key, the issuer stays registered and becomes the one holder of a reservation of type `preempted_rtype`;
+    /// otherwise every registration under `preempted` ends, including the issuer's when `issuer.key == preempted`.
     fn preempt(&mut self, own: Pair, issuer: Pair, preempted: Key) -> DeviceStatus {
         if issuer.exhid != own.exhid || !self.entries.iter().any(|entry| entry.pair == issuer) {
             return DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
@@ -603,7 +607,7 @@ impl Registry {
             for entry in &mut self.entries {
                 entry.holder = entry.pair == issuer;
             }
-            self.rtype = 2;
+            self.rtype = self.preempted_rtype;
         }
         DeviceStatus::Nvme(0)
     }

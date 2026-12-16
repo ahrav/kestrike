@@ -54,8 +54,19 @@ start with no clean stop on record; a check whose report cannot be published exi
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
-starts once the driver has stopped, whatever that timeout leaves. An owner that fails ahead of its serve
-hands the device back by the same release. A release the owner left undone is the stop case's,
+starts once the driver has stopped, whatever that timeout leaves. The owner's parting behind its stop has an
+end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the
+stop request while it serves. The end has no time left where the owner reads the stop request first ahead of
+its serve or behind it, and is unread where the clock cannot be read. Behind its release the owner reads the
+returned block node until that end. The owner attempts to publish status 1 and exits 1 where the clock is
+unread, time runs out before a whole read, or the read returns fewer than 4096 bytes or fails. The end entry
+can be missing or belong to another writer if publication fails. A resolution already in flight can delay
+the owner past that end. An open or read still held by the kernel stays on a thread of its own; the owner
+stops waiting at the end and attempts to publish status 1. An owner that fails ahead of its serve
+hands the device back by the same release. The hand-back opens a node-read window of one whole limit
+when release returns and requires a whole read inside it. A resolution already in flight can delay
+hand-back past the window. If the service manager ends the owner before it publishes, no end record
+is written. A release the owner left undone is the stop case's,
 storage::device::spdk::hardware_tests::cell::commands::stop.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
@@ -224,9 +235,18 @@ created the lock file.
 start exits 1 if writing or flushing its OPEN line fails. start exits 1 too where the units' listing,
 the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
-directory, and where the entry at the identity's name is unread behind start's link; a failed sync behind a
-standing identity record is a refused state directory, exit 2, and so is
+directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark
+cell-identity.tmp held start's line under a second link (an earlier claim that ended unresolved or stopped
+before the mark's removal), stood as no regular file or unread, or had an unproven removal behind a claimed
+verdict or by the admission; a refusal of the identity record comes first, exit 2. Where the state directory's
+sync for a standing identity record of start's line fails, the state directory is refused, exit 2, and so it is
+for a mark under a second link that holds another line and for
 an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
+While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and
+device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the entry of the
+mark's device and inode number at cell-identity or at cell-identity.<pid>.aside and then the mark. A cell-identity
+of another device or inode number stays, and where a mappings record of this boot stands the operator removes the
+mark alone: a start that finds a bound volume and no identity record exits 2.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
