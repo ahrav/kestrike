@@ -480,7 +480,9 @@ pub(crate) struct Reused {
 /// the pattern's bytes at its row's version. It ends at the first hit with other bytes. With `covering` it asks
 /// the owner behind each refill, each ask with a limit of its own, and ends once the owner states every range
 /// covered. With `late` it takes each answer as it comes: a read that the owner answers with an error and a
-/// refill that it answers with no acknowledgment are noted, take no ledger row and do not end the pass.
+/// refill that it answers with no acknowledgment are noted, take no ledger row and do not end the pass. The
+/// owner of a tenure that was given `late` answers a read that failed its integrity check as a hit with no
+/// bytes, and no such read with an error, so the pass ends at it as at every hit with other bytes.
 fn tried(
     (call, book): (&mut dyn Call, &mut Book),
     (pattern, keys, session): (&Pattern, &[(u64, u64)], u64),

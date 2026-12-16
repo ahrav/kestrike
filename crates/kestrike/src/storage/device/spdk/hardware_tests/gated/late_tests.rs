@@ -2,8 +2,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant as Reading};
 
 use serde_json::{Value, json};
@@ -80,15 +80,53 @@ thread_local! {
     /// The Reports a case withholds from the owner of this thread: while the flag is raised, the reservation
     /// doubles of the registry deliver no completion. Each service of a tenure that [`hooked`] hooks applies it.
     static WITHHELD: RefCell<Option<(Arc<AtomicBool>, Control)>> = const { RefCell::new(None) };
+    /// The damage a case orders on the medium under the owner of this thread. A tenure that [`hooked`] hooks
+    /// while an order book stands records the writes its device executes, and each of its services carries
+    /// out an order that waits.
+    static DAMAGING: RefCell<Option<Damaging>> = const { RefCell::new(None) };
+}
+
+/// What a case orders of the medium under an owner, and what came of the order.
+#[derive(Default)]
+enum Damage {
+    #[default]
+    Unasked,
+    /// Damage the sector that holds the first of these bytes in the last write that carried them.
+    Wanted(Vec<u8>),
+    /// The device byte where the damaged sector starts; `None` where no recorded write carried the bytes.
+    Done(Option<u64>),
+}
+
+type Damaging = Arc<Mutex<Damage>>;
+
+/// `damaged` orders the damage of one sector below the last write that carried `bytes`, waits until a service
+/// of the owner has carried the order out, and returns where the sector starts. The medium then holds other
+/// bytes there than the write left, as it does where a write of a dead tenure lands late.
+fn damaged(book: &Damaging, bytes: &[u8]) -> Option<u64> {
+    *book.lock().unwrap() = Damage::Wanted(bytes.to_vec());
+    let begun = Reading::now();
+    loop {
+        if let Damage::Done(at) = &*book.lock().unwrap() {
+            return *at;
+        }
+        assert!(begun.elapsed() < SPAN, "a service carries the order out");
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// `hooked` puts `delay` and a kill on the drivers `rig` hands out. Each service of the owner moves the device's
 /// clock to the wall time behind the hook's start and delays each command that is ready and carries no delay.
 /// Once `kill` is raised no device command executes from the owner's next service on, and `stop` is raised.
+/// Where the thread holds an order book of [`DAMAGING`], each service also carries out the order that waits.
 fn hooked(rig: &mut Sim<'_>, delay: &Delay, kill: Arc<AtomicBool>, stop: Arc<AtomicBool>) {
     let attached = Rc::new(RefCell::new(None::<SimControl>));
     let watched = Rc::clone(&attached);
+    let book = DAMAGING.with_borrow(Clone::clone);
+    let recording = book.is_some();
     rig.watch = Some(Box::new(move |control| {
+        if let Some(control) = control.filter(|_| recording) {
+            control.record_attempts();
+        }
         *watched.borrow_mut() = control.cloned();
     }));
     let begun = Reading::now();
@@ -103,6 +141,24 @@ fn hooked(rig: &mut Sim<'_>, delay: &Delay, kill: Arc<AtomicBool>, stop: Arc<Ato
         let Some(control) = attached.as_ref() else {
             return;
         };
+        if let Some(book) = &book {
+            let mut order = book.lock().unwrap();
+            let wanted = match &*order {
+                Damage::Wanted(bytes) => Some(bytes.clone()),
+                Damage::Unasked | Damage::Done(_) => None,
+            };
+            if let Some(bytes) = wanted {
+                let held = |start: u64, written: &[u8]| {
+                    let at = (written.windows(bytes.len())).position(|window| window == bytes)?;
+                    Some(start + at as u64)
+                };
+                let attempts = control.attempts();
+                let found =
+                    (attempts.iter().rev()).find_map(|attempt| held(attempt.start, &attempt.bytes));
+                let sector = found.map(|at| at - at % 512);
+                *order = Damage::Done(sector.filter(|at| control.try_damage(*at, 512).is_ok()));
+            }
+        }
         if kill.load(Ordering::Acquire) {
             for token in control.ready(Stage::Execute) {
                 control.hold(token);
@@ -3039,6 +3095,264 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
             "{line}"
         );
     }
+}
+
+/// The bytes a case looks for under a key's refill: 32 bytes of the pattern's content of the key at the
+/// version, taken where the payload of every class holds them inside its first chunk and past its header.
+fn payload_of(acts: &Acts, (key, version): (u64, u64)) -> Vec<u8> {
+    acts.content(key, version)[2048..2080].to_vec()
+}
+
+#[test]
+fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and_the_reuse_names_the_key()
+ {
+    let given = late(SCALED_TIMEOUT_US);
+    let cycle = Cycle::new();
+    let (exercise, acts) = (&cycle.exercise, &cycle.acts);
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(SCALED_TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(SCALED_LATENCY);
+    let started = |ordinal, boot| Started {
+        ordinal,
+        given: &given,
+        boot,
+        counts: Some(Rc::clone(&counts)),
+    };
+    let (first, (sent, reused, settled)) = tenure(
+        &cycle,
+        (&mut rig, &mut kept),
+        started(1, None),
+        &delay,
+        |kill| {
+            let sent = fill(exercise, &given);
+            let start_us = wall_us();
+            delay.raise(true);
+            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            delay.raise(false);
+            delayed(dir, &Delayed::name(base), (start_us, wall_us()), 30);
+            let settled = waited(|waiting, out| settling(base, Form::Settled, waiting, out));
+            kill.store(true, Ordering::Release);
+            (sent, reused, settled)
+        },
+    );
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    assert_eq!((sent.0, reused, settled.0), (0, 0, 0), "{}", settled.1);
+
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (key, version) = filled(&cycle.ledger())[1];
+    let book = Damaging::default();
+    DAMAGING.set(Some(Arc::clone(&book)));
+    let next = started(2, Some(NEXT_BOOT));
+    let (second, (round, at, checked, again, judged)) =
+        tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
+            // The exercise's order: the round of `reuse`, `quiet` and `check`. Between the round and the
+            // check a sector below the refill of one key takes other bytes, as it does where a write of the
+            // dead tenure lands behind this tenure's fill of the extent.
+            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let round: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+            let quiet = waited(|waiting, out| quieting(base, waiting, out));
+            // The control: with the medium as the round's refills left it, the cycle passes.
+            let whole = check(exercise);
+            let at = damaged(&book, &payload_of(acts, (key, version)));
+            let checked = check(exercise);
+            // A further round reads the key itself, and the check behind it reads that round's record.
+            let again = reusing(exercise, commands::remote, &mut clock_us);
+            let named: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+            let judged = check(exercise);
+            (
+                (reused, quiet.0, round),
+                (whole, at),
+                checked,
+                (again, named),
+                judged,
+            )
+        });
+    DAMAGING.set(None);
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    let (reused, quiet, round) = round;
+    assert_eq!(
+        (reused, quiet, round.exact, round.acked),
+        (0, 0, refilled(acts), Some(refilled(acts))),
+        "the owner acknowledged the refill of each filled key, the damaged one among them: {round:?}"
+    );
+    let (whole, at) = at;
+    let result = tagged(&whole.1, "RESULT").expect("a RESULT line ahead of the damage");
+    assert_eq!(
+        (whole.0, result["ok"].as_bool()),
+        (0, Some(true)),
+        "the control: the same cycle passes while the medium holds what the refills wrote: {}",
+        whole.1
+    );
+    assert!(
+        at.is_some(),
+        "a write of this tenure carried the key's bytes"
+    );
+    let result = tagged(&checked.1, "RESULT").expect("a RESULT line behind the damaged refill");
+    assert_eq!(
+        (checked.0, result["ok"].as_bool()),
+        (0, Some(false)),
+        "a read that fails its integrity check behind late fails the cycle and is no missing result: {}",
+        checked.1
+    );
+    let (again, named) = again;
+    assert_eq!(
+        (again, &named.other, named.read, named.exact, named.acked),
+        (1, &vec![key], 2, 1, Some(1)),
+        "the round ends at the damaged key as at a hit with other bytes and names it: {named:?}"
+    );
+    assert!(
+        named.unanswered.is_empty() && named.unacked.is_empty(),
+        "the refused read is no tolerated answer: {named:?}"
+    );
+    let result =
+        tagged(&judged.1, "RESULT").expect("a RESULT line behind the round that named the key");
+    assert_eq!(
+        (judged.0, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:1")),
+        "{}",
+        judged.1
+    );
+    assert_eq!(
+        cycle.report(2)["no_result"],
+        Value::Null,
+        "the cycle is a result"
+    );
+}
+
+#[test]
+fn the_same_damage_behind_a_start_that_was_given_no_instant_is_answered_with_the_bare_error() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, acts) = (&cycle.exercise, &cycle.acts);
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(LATENCY);
+    let book = Damaging::default();
+    DAMAGING.set(Some(Arc::clone(&book)));
+    let start = Started {
+        ordinal: 1,
+        given: &given,
+        boot: None,
+        counts: None,
+    };
+    let (first, (whole, at, got, again, ended)) =
+        tenure(&cycle, (&mut rig, &mut kept), start, &delay, |kill| {
+            assert_eq!(fill(exercise, &given).0, 0);
+            let held = Book::open(dir, &exercise.header()).unwrap().unwrap().0;
+            let (key, version) = filled(&held)[1];
+            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let whole = (reused, check(exercise));
+            let at = damaged(&book, &payload_of(acts, (key, version)));
+            let (_, opening) = last_open(exercise, WORKLOAD).unwrap();
+            let mut call = commands::remote(exercise, acts, &opening).unwrap();
+            let class = acts.class(key);
+            let got = call.call(Request {
+                op: Op::Get,
+                key,
+                version: 0,
+                class,
+            });
+            drop(call);
+            let again = reusing(exercise, commands::remote, &mut clock_us);
+            let named: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
+            let ended = check(exercise);
+            kill.store(true, Ordering::Release);
+            (whole, at, got, (again, named), ended)
+        });
+    DAMAGING.set(None);
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    let (reused, checked) = whole;
+    let result = tagged(&checked.1, "RESULT").expect("a RESULT line ahead of the damage");
+    assert_eq!(
+        (reused, checked.0, result["ok"].as_bool()),
+        (0, 0, Some(true)),
+        "premise: ahead of the damage the round refills each key and the check passes: {}",
+        checked.1
+    );
+    assert!(
+        at.is_some(),
+        "a write of this tenure carried the key's bytes"
+    );
+    assert_eq!(
+        got.map(|reply| reply.replied),
+        Ok(Replied::Error),
+        "a tenure that was not given late answers the refused read with the bare error"
+    );
+    let (again, named) = again;
+    assert_eq!(
+        (again, named.read, named.exact),
+        (1, 2, 1),
+        "the round ends at the error: {named:?}"
+    );
+    assert!(
+        named.other.is_empty() && named.unanswered.is_empty(),
+        "the key is named as no hit with other bytes and as no tolerated answer: {named:?}"
+    );
+    assert_eq!(
+        (ended.0, tagged(&ended.1, "RESULT")),
+        (1, None),
+        "the standing check ends at the error and prints no RESULT, as it did: {}",
+        ended.1
+    );
+}
+
+#[test]
+fn behind_late_a_read_that_ends_at_the_wire_s_wait_stays_a_bare_error_that_the_round_goes_on_past()
+{
+    // The wire's wait of 400 ms ends each get under a terminal delayed by 1 s: the get is cancelled 100 ms
+    // behind its wait, well ahead of its read's terminal.
+    let given = late(TIMEOUT_US);
+    let cycle = Cycle::of(3);
+    let exercise = &cycle.exercise;
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(Duration::from_secs(1));
+    PLANT.with(|plant| plant.borrow_mut().wait_us = Some(400_000));
+    let start = Started {
+        ordinal: 1,
+        given: &given,
+        boot: None,
+        counts: Some(Rc::clone(&counts)),
+    };
+    let (first, (sent, keys, reused, tally)) =
+        tenure(&cycle, (&mut rig, &mut kept), start, &delay, |kill| {
+            let sent = fill(exercise, &given);
+            let held = Book::open(dir, &exercise.header()).unwrap().unwrap().0;
+            let keys = filled(&held);
+            delay.raise(true);
+            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            delay.raise(false);
+            let tally: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
+            quiesced(dir, base);
+            kill.store(true, Ordering::Release);
+            (sent, keys, reused, tally)
+        });
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    assert_eq!((sent.0, reused), (0, 0), "the round tolerates each timeout");
+    let read: Vec<u64> = keys.iter().map(|(key, _)| *key).collect();
+    assert_eq!(
+        (&tally.unanswered, tally.exact, tally.acked),
+        (&read, 0, Some(0)),
+        "each read past the wire's wait is an unanswered key of the round: {tally:?}"
+    );
+    assert!(
+        tally.other.is_empty() && tally.missed.is_empty() && tally.unacked.is_empty(),
+        "a timeout is no hit with other bytes: {tally:?}"
+    );
 }
 
 #[test]
