@@ -1318,9 +1318,9 @@ impl Gate {
 
     /// The shard of each action a tick of this gate can read as watched: an unreleased action, and a restart that
     /// holds basic evidence without full evidence. [`Gate::watched`] narrows the restarts by the installed release
-    /// and the shard's record. Ahead of a tick's last halt reading no row enters this set but the transfer of a
-    /// `Handoff` the tick admits: grading and the commands only take rows out of it, a `Start` installs a release
-    /// and adds no row, and [`Gate::advance`] admits after that reading. The iterator's upper size bound is the
+    /// and the shard's record. Before a tick's last [`Gate::latch`], the set gains rows only through the transfer of
+    /// a `Handoff` the tick admits: grading and the commands only take rows out of it, a `Start` installs a
+    /// release, and [`Gate::advance`] admits after that latch. The iterator's upper size bound is the
     /// number of rows the gate holds, which the deploy phase reads as the most shards the set can hold (PASS-SHARE
     /// in `zone_loop::deploy`).
     pub fn watchable(&self) -> impl Iterator<Item = Shard> + '_ {
@@ -2402,7 +2402,7 @@ impl Gate {
         };
         let (release, authorization) = (&started.release, started.authorization);
         if started.settled() {
-            return (State::Done, None);
+            return self.done(observation);
         }
         let color = authorization.wave.color;
         let settled = self.color_done(observation, release, color)
@@ -2411,7 +2411,7 @@ impl Gate {
             if let Some(started) = self.wave.as_mut() {
                 started.done.push(color);
             }
-            return (State::Done, None);
+            return self.done(observation);
         }
         if observation.now_us >= authorization.until_us {
             return (State::Held, Some(Reason::Authorization));
@@ -2446,6 +2446,13 @@ impl Gate {
 
     pub(crate) fn unpaired(&self, observation: &Observation<'_>) -> bool {
         !self.moves.is_empty() && !observation.inputs.inventory
+    }
+
+    fn done(&self, observation: &Observation<'_>) -> (State, Option<Reason>) {
+        match self.withholds(observation) {
+            true => (State::Held, Some(Reason::Store)),
+            false => (State::Done, None),
+        }
     }
 
     fn withholds(&self, observation: &Observation<'_>) -> bool {

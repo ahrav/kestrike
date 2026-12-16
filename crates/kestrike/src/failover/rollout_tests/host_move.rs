@@ -1497,6 +1497,63 @@ fn a_delivery_withheld_beside_a_standing_move_holds_the_zone_store_and_halts_at_
 }
 
 #[test]
+fn a_delivery_withheld_beside_a_standing_move_holds_a_settled_wave_store_until_the_move_ends() {
+    const C: Color = Color(3);
+    let mut world = ownerless();
+    world.records.remove(&shard(5));
+    world.hosts.get_mut(&host(2)).unwrap().placement = placed(2, C);
+    world.unenrolled.push(shard(2));
+    let mut gate = gate_with(2, 2);
+    let mut release = release(1, NEW);
+    release.colors = vec![C];
+    let installed = tick(&mut gate, &mut world, vec![start(C, release)]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    assert_eq!(installed.admitted, []);
+    assert_ne!(installed.state, State::Done);
+    world.later(1);
+    let transfer = Action {
+        kind: ActionKind::Transfer { target: host(3) },
+        ..logged(&world, 8, 1)
+    };
+    let listed = [(host(4), first(4))];
+    assert_eq!(gate.rebuild([transfer], listed, world.now_us), Ok(()));
+    world.records.remove(&shard(2));
+    world.inputs.inventory = false;
+    let store = (State::Held, Some(Reason::Store));
+    let recorded = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (recorded.state, recorded.reason, recorded.hold_alarm),
+        (store.0, store.1, false),
+        "the tick that records the color done"
+    );
+    assert_eq!(recorded.admitted, []);
+    world.later(1);
+    let settled = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (settled.state, settled.reason, settled.hold_alarm),
+        (store.0, store.1, false),
+        "a tick on the settled wave"
+    );
+    let withheld = gate.deliverable(transfer.id, &world.observation());
+    assert_eq!(withheld, Err(Reason::Store));
+    world.later(5_000);
+    let alarmed = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (alarmed.state, alarmed.reason, alarmed.hold_alarm),
+        (store.0, store.1, true)
+    );
+    world.later(1);
+    let ended = tick(&mut gate, &mut world, vec![host_moved(4)]);
+    assert_eq!(ended.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (ended.state, ended.reason, ended.hold_alarm),
+        (State::Done, None, false)
+    );
+    assert_eq!(gate.deliverable(transfer.id, &world.observation()), Ok(()));
+    assert_eq!(gate.unreleased().count(), 1);
+}
+
+#[test]
 fn a_wave_beside_a_standing_move_publishes_store_behind_a_first_candidate_that_waits() {
     let wave = || Release {
         colors: vec![B, A],

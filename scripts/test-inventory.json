@@ -1063,6 +1063,7 @@
             "failover::rollout::tests::host_move::a_delivery_on_a_view_no_tick_read_is_refused_for_the_store_alarm_beside_a_standing_move",
             "failover::rollout::tests::host_move::a_standing_move_lists_the_refusal_that_a_first_host_move_reads_on_the_latest_tick",
             "failover::rollout::tests::host_move::a_delivery_withheld_beside_a_standing_move_holds_the_zone_store_and_halts_at_the_progress_bound",
+            "failover::rollout::tests::host_move::a_delivery_withheld_beside_a_standing_move_holds_a_settled_wave_store_until_the_move_ends",
             "failover::rollout::tests::host_move::a_wave_beside_a_standing_move_publishes_store_behind_a_first_candidate_that_waits",
             "failover::rollout::tests::host_move::a_handoff_beside_an_unreleased_action_is_admitted_on_a_view_that_omits_a_pair_no_report_names",
             "failover::rollout::tests::host_move::a_handoff_beside_an_accepted_move_is_refused_store_once_the_view_omits_a_pair",
