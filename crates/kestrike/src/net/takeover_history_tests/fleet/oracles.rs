@@ -205,8 +205,8 @@ pub(crate) struct Retention {
     /// its host dropped while its bring-up ran, before its client session opened. Such a tenure entered no
     /// activation in the shard's history and reached no sweep.
     pub(crate) activations: usize,
-    /// Each tenure that reached its sweep has one entry, `None` for a skipped sweep. A sweep result counts
-    /// requested objects and exact-byte matches.
+    /// Each tenure that reached its sweep has one entry, `None` for a skipped sweep. A sweep result counts the
+    /// objects the sweep held eligible and the exact-byte matches among them.
     pub(crate) sweeps: Vec<Option<(u32, u32)>>,
     pub(crate) judged: Judged,
 }

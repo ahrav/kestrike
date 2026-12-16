@@ -287,9 +287,19 @@ pub(super) fn a_planned_handoff_whose_request_is_removed_halts_and_reads_unrun_b
 /// target `Draining` in the survey of the admitting tick: the witness that the run is a handoff to a draining
 /// target, held here at each call for every reader of the report.
 fn handed_to_a_draining_target() -> &'static Report {
-    static RUN: std::sync::OnceLock<Result<Report, Stopped>> = std::sync::OnceLock::new();
+    static RUN: DrainingRun = DrainingRun::new();
+    read_through(&RUN)
+}
+
+/// The cache of the draining handoff's one run: its report, or how it stopped.
+type DrainingRun = std::sync::OnceLock<Result<Report, Stopped>>;
+
+/// [`handed_to_a_draining_target`] over `cache`: the calling thread's armed controls are refused first, a run fills
+/// the cache only where it is empty, and the witness is held on the report the cache then holds. A refused caller
+/// neither reads a filled cache nor fills an empty one.
+fn read_through(cache: &DrainingRun) -> &Report {
     refuse_armed_controls();
-    let run = RUN.get_or_init(|| {
+    let run = cache.get_or_init(|| {
         let config = Config::planned_handoff(1);
         let mut draws = Draws::record(config.root);
         let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS)?;
@@ -303,6 +313,42 @@ fn handed_to_a_draining_target() -> &'static Report {
     let read: Vec<_> = transfers.iter().map(|row| row.target_state).collect();
     assert_eq!(read, [Some(DirectoryState::Draining)], "{transfers:?}");
     report
+}
+
+/// The draining run refuses a caller that armed a plant of the planned exit machine, which the outgoing owner's
+/// serving duties drive in the run, by the guard's words for it and ahead of the cache. Each plant of the machine
+/// is refused on an empty cache, which the refusal leaves empty, and on a cache that holds the run's report. The
+/// test makes both caches, so the order of the tests decides nothing, and it catches each refusal inside the
+/// plant's closure, so the plant is cleared behind it. An unarmed caller reads the filled cache's report.
+#[test]
+fn the_draining_run_refuses_an_armed_plant_of_the_planned_machine_on_an_empty_and_on_a_filled_cache()
+ {
+    use crate::failover::planned::machine::tests::{Plant, armed, with_plant};
+    let refused = |cache: &DrainingRun, plant: Plant| {
+        with_plant(plant, || {
+            let read = std::panic::AssertUnwindSafe(|| read_through(cache).summary());
+            std::panic::catch_unwind(read)
+                .map_err(|refused| refused.downcast_ref::<String>().cloned())
+        })
+    };
+    let named = Err(Some(
+        "a planned exit machine plant is armed: true".to_string(),
+    ));
+    let clean = handed_to_a_draining_target();
+    for plant in [
+        Plant::TransferBeforeCertify,
+        Plant::WaitOnBlockers,
+        Plant::OwnSuffixRequired,
+        Plant::StandbyIgnored,
+    ] {
+        let empty = DrainingRun::new();
+        assert_eq!(refused(&empty, plant), named, "{plant:?}, an empty cache");
+        assert_eq!(empty.get(), None, "{plant:?}: the refusal fills no cache");
+        let filled = DrainingRun::from(Ok(clean.clone()));
+        assert_eq!(refused(&filled, plant), named, "{plant:?}, a filled cache");
+        assert!(!armed(), "{plant:?} is cleared");
+        assert_eq!(read_through(&filled), clean);
+    }
 }
 
 /// A planned handoff whose target the directory lists `Draining` is admitted, and the target serves exactly the
@@ -360,11 +406,14 @@ fn a_planned_handoff_to_a_target_the_directory_lists_draining_is_admitted_and_th
 const OFF_MEMBERSHIP: &str =
     "the target's sweep is not the membership the outgoing tenure acknowledged at its withdrawal";
 
-/// Holds the target's sweep, the last of the handed shard in `report`, to the membership the outgoing tenure
-/// acknowledged at its withdrawal. The count is taken from the report's configuration and acknowledged mutations
-/// and from no sweep: the seeded objects, less the one the acknowledged INVALIDATE covers, plus the acknowledged
-/// FILL. The verdict fails by [`OFF_MEMBERSHIP`], with the sweep and that count, where the target counted another
-/// number of objects eligible or served another number of them with their exact bytes.
+/// Holds the target's sweep in `report` to the membership the outgoing tenure acknowledged at its withdrawal. The
+/// target's sweep is that of the handed shard's last recovery where the host of that recovery is the one the
+/// report's one transfer names its target; a report whose last recovery is another host's holds no sweep of the
+/// target, whatever that recovery swept. The count is taken from the report's configuration and acknowledged
+/// mutations and from no sweep: the seeded objects, less the one the acknowledged INVALIDATE covers, plus the
+/// acknowledged FILL. The verdict fails by [`OFF_MEMBERSHIP`], with the sweep and that count, where the target
+/// swept nothing, counted another number of objects eligible or served another number of them with their exact
+/// bytes.
 ///
 /// # Panics
 ///
@@ -377,7 +426,13 @@ fn held_to_the_acknowledged_membership(report: &Report) -> Verdict {
     assert_eq!(shard.invalidated, BTreeSet::from([BOOT_INVALIDATE]));
     let seeded = u32::from(report.config.shape.objects);
     let expected = seeded - shard.invalidated.len() as u32 + 1;
-    let sweep = shard.recoveries.last().expect("H5's load").sweep;
+    let target = match report.waves.transfers[..] {
+        [transfer] => Some(transfer.to),
+        _ => None,
+    };
+    let sweep = (shard.recoveries.last())
+        .filter(|recovery| Some(recovery.host.get()) == target)
+        .and_then(|recovery| recovery.sweep);
     match sweep == Some((expected, expected)) {
         true => Verdict::Pass,
         false => Verdict::Fail(OFF_MEMBERSHIP, off_membership(sweep, expected)),
@@ -392,6 +447,8 @@ fn off_membership(sweep: Option<(u32, u32)>, expected: u32) -> String {
 /// A copy of `report`, the draining handoff's, with the target's sweep set to `altered` of its count in the two
 /// places the report holds it, the retention evidence and the shard's recovery row, and with its verdicts judged
 /// again as the run judges them; beside it, the count, which the unaltered sweep reads in both members of its pair.
+/// The copy keeps the run's own per-shard history judgment, so a control on it shows the report-level rule and
+/// the credit, and not the cell's account check on an altered sweep.
 ///
 /// # Panics
 ///
@@ -418,7 +475,9 @@ fn with_the_target_s_sweep(report: &Report, altered: fn(u32) -> (u32, u32)) -> (
 /// the acknowledged FILL leaves it, since such a sweep counts the filled object out and serves all it counts. The
 /// fleet's verdict on the retained set and its credit pass the copy, and its target-served witness holds on it;
 /// [`held_to_the_acknowledged_membership`] fails the copy by its rule, with the lowered sweep and the count, where
-/// it passes the unaltered report. The copy alters a report and plants no defect in a run.
+/// it passes the unaltered report. The copy alters a report and plants no defect in a run. It keeps the run's own
+/// per-shard history judgment, so the control shows the report-level rule and the credit, and not the cell's
+/// account check on a lowered sweep.
 #[test]
 fn control_a_draining_target_s_sweep_one_below_the_acknowledged_membership_passes_the_fleet_s_judgment_and_fails_the_count()
  {
@@ -442,6 +501,27 @@ fn control_a_draining_target_s_sweep_one_below_the_acknowledged_membership_passe
     assert_eq!(
         OFF_MEMBERSHIP,
         "the target's sweep is not the membership the outgoing tenure acknowledged at its withdrawal"
+    );
+}
+
+/// The count reads the sweep of the transfer's target and of no other recovery: a copy of the draining handoff's
+/// report whose handed shard keeps its boot row alone, the outgoing owner's recovery, whose sweep reads the pair
+/// the target's reads, fails the count by its rule with no sweep of the target, where the unaltered report
+/// passes.
+#[test]
+fn a_report_cut_back_to_the_boot_row_holds_no_sweep_of_the_target_and_fails_the_count() {
+    let report = handed_to_a_draining_target();
+    assert_eq!(held_to_the_acknowledged_membership(report), Verdict::Pass);
+    let mut cut = report.clone();
+    let recoveries = &mut cut.shards[HANDED].recoveries;
+    let (boot, target) = (recoveries[0], *recoveries.last().expect("H5's load"));
+    assert_eq!((boot.host.get(), target.host.get()), (H0, H5));
+    assert_eq!(boot.sweep, target.sweep, "one pair in both rows");
+    let (count, _) = target.sweep.expect("the target's sweep");
+    recoveries.truncate(1);
+    assert_eq!(
+        held_to_the_acknowledged_membership(&cut),
+        Verdict::Fail(OFF_MEMBERSHIP, off_membership(None, count))
     );
 }
 
@@ -507,22 +587,21 @@ fn control_the_draining_target_s_sweep_one_short_fails_the_retained_rule_when_th
     );
 }
 
-/// The catalog's record of the draining handoff.
+/// The id of the catalog's record of the draining handoff.
 const DRAINING_RECORD: &str = "planned-handoff-to-a-draining-target-is-admitted-and-the-target-serves-exactly-the-acknowledged-membership";
 
-/// The `invariant` of [`DRAINING_RECORD`] and the record's job.
-fn draining_record_s_invariant_and_job() -> (&'static str, &'static str) {
+/// The catalog's record of the draining handoff, by [`DRAINING_RECORD`].
+fn draining_record() -> &'static serde_json::Value {
     use crate::net::terminal_tests::OBLIGATIONS;
     let records = (OBLIGATIONS["records"].as_array()).expect("the catalog's records");
-    let record = (records.iter())
+    (records.iter())
         .find(|record| record["id"] == DRAINING_RECORD)
-        .expect("the record");
-    let text = |member: &str| {
-        record[member]
-            .as_str()
-            .expect("a text member of the record")
-    };
-    (text("invariant"), text("job"))
+        .expect("the record")
+}
+
+/// The `invariant` of the catalog's record of the draining handoff.
+fn draining_invariant() -> &'static str {
+    (draining_record()["invariant"].as_str()).expect("the record's invariant")
 }
 
 /// The words the record's class opens with.
@@ -582,10 +661,11 @@ fn holds_its_class_clauses_and_assumptions(invariant: &str) -> Result<(), String
 }
 
 /// The catalog's record of the draining handoff cites that history as its one test and its three controls, each
-/// with its rule's text, and its `invariant` states its class, its readings, how it fails and its limits, each
-/// clause with text, and then names its assumptions under one clause that reads none as established: END-foreign,
-/// NEW-EXCLUSION, DURABLE and the deployment assumption with its two gates, each as a whole name. The catalog's own
-/// checks pass a record that cites no test and one whose `invariant` names no assumption, so both are held here.
+/// with its rule's text, the control of the count as its third row, and its `invariant` states its class, its
+/// readings, how it fails and its limits, each clause with text, and then names its assumptions under one clause
+/// that reads none as established: END-foreign, NEW-EXCLUSION, DURABLE and the deployment assumption with its two
+/// gates, each as a whole name. The catalog's own checks pass a record that cites no test and one whose
+/// `invariant` names no assumption, so both are held here.
 #[test]
 fn the_draining_handoff_s_record_cites_its_history_and_controls_and_names_its_class_and_its_assumptions()
  {
@@ -606,8 +686,15 @@ fn the_draining_handoff_s_record_cites_its_history_and_controls_and_names_its_cl
             (COUNT, OFF_MEMBERSHIP)
         ])
     );
-    let (invariant, job) = draining_record_s_invariant_and_job();
-    assert_eq!(job, "workspace");
+    let record = draining_record();
+    assert_eq!(record["job"], "workspace");
+    // The record's text counts three controls and names the count control last, and a set passes a repeated row and
+    // another order, so the count of the rows and the last row are held beside the set.
+    let rows = (record["controls"].as_array()).expect("the record's controls");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[2]["test"], COUNT, "the count control");
+    assert_eq!(rows[2]["violation"], OFF_MEMBERSHIP, "the count control");
+    let invariant = draining_invariant();
     assert_eq!(
         holds_its_class_clauses_and_assumptions(invariant),
         Ok(()),
@@ -622,7 +709,7 @@ fn the_draining_handoff_s_record_cites_its_history_and_controls_and_names_its_cl
 #[test]
 fn a_record_that_names_another_rule_for_durable_or_leaves_a_clause_with_no_text_fails_the_reading_of_its_invariant()
  {
-    let (invariant, _) = draining_record_s_invariant_and_job();
+    let invariant = draining_invariant();
     assert_eq!(holds_its_class_clauses_and_assumptions(invariant), Ok(()));
     // The record names DURABLE once, in its assumptions clause, so the replacement alters that one name.
     assert_eq!(invariant.matches("DURABLE").count(), 1, "{invariant}");
