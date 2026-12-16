@@ -1,12 +1,14 @@
 //! The form of a step record: one JSON object in which no object repeats a key.
 //!
 //! [`read`] holds a record to its form and judges none of it. A root that is no object, a member
-//! that is absent or of another JSON type than the form gives it, a text that is empty, holds
-//! white space alone or holds a lone surrogate, and an integer outside 0 to 2^64 - 1 leave the
-//! record unread, and so does a member `step` with a number behind it under another key than
-//! [`MARKED`]. What a readable record says is judged by the checks, so [`read`] keeps a `result`
-//! as the word written, an evidence entry as whether it has a form and a signature member on a
-//! step ahead as [`Taken::signed`]. Every other member the form does not name is not read.
+//! outside an evidence entry that is absent or of another JSON type than the form gives it, a
+//! text that is empty, holds white space alone or holds a lone surrogate, and an integer outside
+//! 0 to 2^64 - 1 leave the record unread, and so does a member `step` with a number behind it
+//! under another key than [`MARKED`]. The member under [`MARKED`] is the one that may be absent
+//! from a record that reads: the checks refuse that record. What a readable record says is
+//! judged by the checks, so [`read`] keeps a `result` as the word written, an evidence entry as
+//! whether it has a form and a signature member on a step ahead as [`Taken::signed`]. Every
+//! other member the form does not name is not read.
 
 use crate::json::{self, Object, StrictError, Value};
 use crate::text::is_space;
@@ -24,7 +26,8 @@ pub struct Record {
     pub marked_step: u64,
     /// The member `steps`: the steps ahead of the marked step as they were taken.
     pub steps: Vec<Taken>,
-    /// The member under [`MARKED`], absent from a record that has not reached it.
+    /// The member under [`MARKED`]. A record without it reads, and the checks refuse it in both
+    /// modes.
     pub marked: Option<Marked>,
 }
 
@@ -138,11 +141,14 @@ fn taken(value: &Value, at: &str) -> Result<Taken, String> {
 ///
 /// # Errors
 ///
-/// `read` returns one sentence for a text that is no JSON or that the reader has no memory for,
-/// for an object that repeats a key, for a root that is no object, for a member `step` with a
-/// number behind it under another key than [`MARKED`], and for the first member that is absent,
-/// of another JSON type than the form gives it, a text that is empty, of white space alone or
-/// with a lone surrogate, or an integer outside 0 to 2^64 - 1.
+/// `read` returns one sentence for a text that is no JSON or whose JSON tree the reader has no
+/// memory for, for an object that repeats a key, for a root that is no object, for a member
+/// `step` with a number behind it under another key than [`MARKED`], and for the first member
+/// outside an evidence entry that is absent (but for the one under [`MARKED`]), of another JSON
+/// type than the form gives it, a text that is empty, of white space alone or with a lone
+/// surrogate, or an integer outside 0 to 2^64 - 1. The tree's reservation is the one `read`
+/// answers with an error: the copies it keeps of a record's texts, of a text the tool caps at
+/// 16 MiB, are reserved as any `String` is, and a refused one ends the process.
 pub fn read(text: &str) -> Result<Record, String> {
     let value = match json::try_parse_finite(text) {
         Ok(Ok(value)) => value,

@@ -16,7 +16,7 @@ use std::fs;
 use std::process::Command;
 
 use kestrike_tools::json::{self, Integer, Value};
-use kestrike_tools::text::Text;
+use kestrike_tools::text::{Text, newlines};
 use kestrike_tools::tools::activation_records::{MARK, NAME, PATH, read_runbook};
 
 use crate::pre_push_checks::push::{BINARY, Run, finished, spawn_with_input, top};
@@ -178,7 +178,7 @@ const BOTH: &[Edit] = &[HANDED, (SIGNED, Some(r#"["grace", "ada"]"#))];
 const ALL_CLOSED: &str = "partial: closed 1, 2, 3, 4, 5, 6, 7, 8; in part none; open none\n";
 
 #[rustfmt::skip]
-const TABLE: [Row; 20] = [
+const TABLE: [Row; 21] = [
     STRICT,
     Row { name: "the full record under --partial", args: &["--partial"], out: ALL_CLOSED, ..STRICT },
     refusal("an agent as the signer", &[(SIGNED, Some(r#"["relay-agent"]"#))], &[
@@ -210,6 +210,9 @@ const TABLE: [Row; 20] = [
     ]) },
     Row { name: "an Action item that names no one", runbook: &[("`{escalation_owner}` decides whether the change ships; `{approver}` rechecks", "one decides whether the change ships; another rechecks")], code: 2, out: "", err: &[
         "is unread: the Action item of step 9: it names no role slot and no person",
+    ], ..STRICT },
+    Row { name: "names the page does not show, signed by both", runbook: &[("`{approver}` rechecks", "<span title=\"`relay-agent` `build-agent`\"></span>`{approver}` rechecks")], edits: &[(SIGNED, Some(r#"["relay-agent", "build-agent"]"#))], code: 2, out: "", err: &[
+        "is unread: it holds a `<` that opens raw HTML",
     ], ..STRICT },
     Row { runbook: &[SECOND_MARK, ("IRREVERSIBLE, TWO-PERSON-REQUIRED\n", "IRREVERSIBLE\n"), ("(step 9, the", "(step 8, the"), ("read the clock's contract", "`{approver}` reads the clock's contract")],
         ..refusal("the mark moved to another step", &[], &[
@@ -274,7 +277,8 @@ fn each_fixture_of_the_table_ends_with_its_status_and_names_its_step_or_its_sign
 
 /// The planted signature: the full record at the runbook of two persons, signed by one of them
 /// and by an agent. The tool passes the two persons' signatures and refuses the agent's by its
-/// name, under the strict check and under `--partial`.
+/// name, under the strict check and under `--partial`, and it refuses the record whose marked
+/// step's member stands under another key.
 #[test]
 fn a_record_an_agent_signed_is_refused_by_the_signers_name() {
     let mut scratch = Scratch::new("activation-records-agent");
@@ -287,6 +291,26 @@ fn a_record_an_agent_signed_is_refused_by_the_signers_name() {
         let line = "step 9: the signer `relay-agent` is no person the step's Action item names outside braces";
         assert_eq!(refusal, format!("activation-records: {line}\n"));
     }
+    // The same signatures under a key the form does not name are no marked step's member, and
+    // a record without that member is refused under both checks.
+    assert_eq!(planted.matches("\"step11\"").count(), 1);
+    let moved = planted.replace("\"step11\"", "\"step_11\"");
+    for args in [&[][..], &["--partial"]] {
+        let refusal = refused(scratch.checked(&persons, &moved, args));
+        let line = "the record holds no member `step11` for the marked step 9";
+        assert_eq!(refusal, format!("activation-records: {line}\n"));
+    }
+    // A signer's name of any length fills no stream: a line holds 1024 characters of its
+    // sentence and the count of the rest.
+    let long = planted.replace("relay-agent", &"relay-agent".repeat(500));
+    let refusal = refused(scratch.checked(&persons, &long, &[]));
+    let cut = "activation-records: step 9: the signer `relay-agentrelay-agent";
+    assert!(refusal.starts_with(cut), "{refusal}");
+    assert!(
+        refusal.ends_with(" ... (4554 characters more)\n"),
+        "{refusal}"
+    );
+    assert_eq!(refusal.lines().count(), 1);
 }
 
 /// The planted gap: the full record without its member of step 7. The strict check refuses it by
@@ -322,12 +346,22 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
     let link = scratch.repo.git(&["rev-parse", "HEAD"]);
     // Bare carriage returns end the runbook's lines as line feeds do.
     let returns = scratch.repo.commit(&[(PATH, RUNBOOK.replace('\n', "\r"))]);
-    // A revision with a path behind a colon: Git reads `X:Y^{commit}` as the path `Y^{commit}`
-    // in the tree of X, and that tree holds the runbook at the tool's path.
-    let nested = scratch
-        .repo
-        .commit(&[(format!("Y^{{commit}}/{PATH}"), RUNBOOK)]);
+    // A revision with a path behind a colon names a tree and no commit. Git reads
+    // `X:Y^{commit}` as the path `Y^{commit}` in the tree of X, and here that path is a
+    // submodule's entry, whose commit holds the runbook.
+    scratch.repo.stage("160000", &returns, b"Y^{commit}");
+    let nested = scratch.repo.commit(&[("Y/file", "\n")]);
     let tree = format!("{nested}:Y");
+    // An entry of a file's mode whose object is a tag of the runbook's blob: Git lists the
+    // tag's size and would hand over the blob's bytes.
+    let label = ["tag", "-a", "-m", "a tag of a blob", "peeled", &blob];
+    scratch.repo.git(&label);
+    let tag = scratch.repo.git(&["rev-parse", "refs/tags/peeled"]);
+    scratch.repo.stage("100644", &tag, PATH.as_bytes());
+    scratch
+        .repo
+        .git(&["commit", "-q", "-m", "a tag at the path"]);
+    let tagged = scratch.repo.git(&["rev-parse", "HEAD"]);
     scratch.repo.commit(&[(PATH, RUNBOOK)]);
     // The work tree's file is no runbook: the default reads the one that `HEAD` holds.
     fs::write(scratch.repo.repo.join(PATH), "no runbook\n")
@@ -368,10 +402,11 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
         (vec!["--record", &record, "--commit", &bare], "holds no text file docs/runbooks/failover/RB-activation.md"),
         (vec!["--record", &record, "--commit", &bytes], "holds no text file docs/runbooks/failover/RB-activation.md"),
         (vec!["--record", &record, "--commit", link.trim_end()], "holds no text file docs/runbooks/failover/RB-activation.md"),
+        (vec!["--record", &record, "--commit", &tree], "names no single commit"),
+        (vec!["--record", &record, "--commit", &tagged], "holds no text file docs/runbooks/failover/RB-activation.md"),
         (vec!["--record", &record, "--commit", &large], "holds more than 4194304 bytes"),
         (vec!["--record", &record, "--commit", "no-such-ref"], "the runbook is unread: git -c core.useReplaceRefs=false rev-parse"),
         (vec!["--record", &record, "--commit", "^HEAD"], "the runbook is unread: --commit \"^HEAD\" names no single commit"),
-        (vec!["--record", &record, "--commit", &tree], "names no single commit"),
         (vec!["--record", "absent.json"], "the record absent.json is unread: no file stands at the path"),
         (vec!["--record", "."], "the record . is unread: it is no regular file"),
         (vec!["--record", fifo], "is unread: it is no regular file"),
@@ -380,16 +415,20 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
         (vec!["--commit", "HEAD"], "the following arguments are required: --record"),
         (vec!["--record", &record, "--part"], "unrecognized arguments: --part"),
     ];
+    // Every row is run, so one run names each row that ends otherwise.
+    let mut wrong = Vec::new();
     for (args, reason) in unread {
         let run = check(&args);
-        let ended = (run.code, run.stdout.as_str());
-        assert_eq!(ended, (Some(2), ""), "{args:?}: {}", run.stderr);
-        assert!(run.stderr.contains(reason), "{args:?}: {}", run.stderr);
+        if (run.code, run.stdout.as_str()) != (Some(2), "") || !run.stderr.contains(reason) {
+            let ended = (run.code, run.stdout, run.stderr);
+            wrong.push(format!("{args:?} ends {ended:?}, with no {reason:?}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     for args in [&["-h"][..], &["check", "-h"]] {
         let help = passed(finished(spawn_with_input(&mut tool(args), "")));
         let usage = "usage: activation-records [-h] {check} ...\n";
-        let option = "--partial      check the members";
+        let option = "--partial      check the steps";
         assert!(help.starts_with(usage) && help.contains(option), "{help}");
     }
     let full = || {
@@ -425,6 +464,26 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
         ),
         (Some(2), "", line)
     );
+}
+
+/// A replace ref changes no reading: the tool holds the record to the runbook the commit stores,
+/// though Git by itself hands over the replacement, whose Action item names two persons.
+#[test]
+fn a_replace_ref_changes_no_reading_of_the_stored_runbook() {
+    let mut scratch = Scratch::new("activation-records-replace");
+    let persons = swapped(RUNBOOK, &PERSONS);
+    let other = scratch.repo.commit(&[(PATH, persons.as_str())]);
+    let replacement = scratch.repo.git(&["rev-parse", &format!("{other}:{PATH}")]);
+    let stored = scratch.repo.blob(RUNBOOK.as_bytes());
+    scratch.repo.git(&["replace", &stored, &replacement]);
+    let shown = scratch.repo.git(&["cat-file", "blob", &stored]);
+    assert_eq!(shown, persons.trim(), "Git by itself reads the replacement");
+    // Signed by the replacement's two persons: the stored runbook names role slots alone.
+    let refusal = refused(scratch.checked(RUNBOOK, &edited(FULL, BOTH), &[]));
+    for signer in ["grace", "ada"] {
+        let line = format!("step 9: the signer `{signer}` is no person the step's Action item");
+        assert!(refusal.contains(&line), "{refusal}");
+    }
 }
 
 /// In a partial clone that lacks the runbook's object the tool fetches nothing: the runbook is
@@ -508,6 +567,8 @@ fn record_of(text: &str, signers: &[&str]) -> String {
 #[test]
 fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_signer() {
     let text = fs::read_to_string(top().join(PATH)).expect("the checkout holds the runbook");
+    // The file's line ends read as line feeds, as the tool reads a commit's text.
+    let text = newlines(text);
     let runbook = read_runbook(&text).expect("the checkout's runbook reads");
     let holding = |lead: &str| {
         let lines = text.lines().enumerate();
@@ -552,10 +613,27 @@ fn the_checkouts_runbook_marks_one_step_by_its_effect_item_and_refuses_every_sig
         headings.get(ahead).map(|next| next.0),
     );
     let lines: Vec<&str> = text.lines().collect();
-    let marked = lines[from..to.unwrap_or(lines.len())].join("\n");
-    for slot in &runbook.slots {
-        assert!(marked.contains(&format!("`{{{slot}}}`")), "{slot}");
+    let step = &lines[from..to.unwrap_or(lines.len())];
+    // The Action item's own lines, cut here by their labels, name role slots alone, and the
+    // reader's slots are those of the item, each once, in the item's order.
+    let begin = step
+        .iter()
+        .position(|line| line.starts_with("- **Action:** "));
+    let begin = begin.expect("the marked step has an Action item");
+    let behind = step[begin + 1..].iter();
+    let end = behind.take_while(|line| !line.starts_with("- **")).count();
+    let action = step[begin..=begin + end].join("\n");
+    let mut slots: Vec<&str> = Vec::new();
+    for span in action.split('`').skip(1).step_by(2) {
+        let braced = span
+            .strip_prefix('{')
+            .and_then(|span| span.strip_suffix('}'));
+        let slot = braced.unwrap_or_else(|| panic!("`{span}` is a role slot in braces"));
+        if !slots.contains(&slot) {
+            slots.push(slot);
+        }
     }
+    assert_eq!(runbook.slots, slots);
 
     let mut scratch = Scratch::new("activation-records-checkout");
     let unsigned = scratch.checked(&text, &record_of(&text, &[]), &[]);

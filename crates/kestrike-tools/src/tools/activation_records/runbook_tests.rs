@@ -53,6 +53,23 @@ fn the_mark_is_read_from_the_one_effect_item_and_the_words_other_places_mark_no_
         read(&body).expect("the body row is no header row").revision,
         4
     );
+    // A table of a step's body is no header: with the first table behind step 1's heading the
+    // runbook has none.
+    let (table, step) = (FIXTURE.find("| Row "), FIXTURE.find("### Step 1: "));
+    let (table, step) = (table.expect("a header table"), step.expect("a first step"));
+    let (heading, rest) = FIXTURE[step..].split_once('\n').expect("a heading's line");
+    let headless = [
+        &FIXTURE[..table],
+        heading,
+        "\n\n",
+        &FIXTURE[table..step],
+        rest,
+    ]
+    .concat();
+    assert_eq!(
+        read(&headless),
+        Err("the header row `Revision`: no line opens with it".to_owned())
+    );
 
     let moved = changed(EFFECT_9, "- **Effect:** IRREVERSIBLE\n")
         .replace(
@@ -102,16 +119,33 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
         ("(step 9, the", "(step 90, the", "does not read `TWO-PERSON-REQUIRED (step 9`"),
         (", TWO-PERSON-REQUIRED (step 9, the", " (step 9, the", "does not read"),
         ("(step 9, the", "(step 9b, the", "does not read `TWO-PERSON-REQUIRED (step 9` once"),
+        ("IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9", "IRREVERSIBLE, NOT-TWO-PERSON-REQUIRED (step 9", "does not read `TWO-PERSON-REQUIRED (step 9` once"),
+        ("| IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9", "| READ-ONLY | IRREVERSIBLE, TWO-PERSON-REQUIRED (step 9", "the header row `Highest effect and overlays` is no `| Highest effect and overlays | Content |`"),
         ("to open the gate) |", "to open the gate), TWO-PERSON-REQUIRED (step 8) |", "does not read `TWO-PERSON-REQUIRED (step 9` once"),
         (EFFECT_9, "- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED-LATER\n", "the Effect item of step 9 holds TWO-PERSON-REQUIRED inside a longer word"),
+        (EFFECT_9, "- **Effect:** TWO-PERSON-REQUIRED, NOT-TWO-PERSON-REQUIRED\n", "the Effect item of step 9 holds TWO-PERSON-REQUIRED inside a longer word"),
+        (EFFECT_8, "trusted clock\n\n- **Effect:** READ-ONLY\n- **Effect:**\n  TWO-PERSON-REQUIRED\n", "the Effect item of step 8: 2 lines open with it"),
         ("| Revision | 4 |\n", "| Revision | 4a |\n", "reads `4a`, no number"),
         ("| Revision | 4 |\n", "", "the header row `Revision`: no line opens with it"),
         ("| Revision | 4 |\n", "| Revision | 4\n", "the header row `Revision` is no `| Revision | Content |`"),
         ("| Revision | 4 |\n", "| Revision |4 |\n", "the header row `Revision` is no `| Revision | Content |`"),
         ("| Revision | 4 |\n", "| Revision | 4 |\n| Revision |5 |\n", "the header row `Revision`: 2 lines open with it"),
+        ("| Revision | 4 |\n", "| Revision | 4 |\n|Revision|5|\n", "the header row `Revision`: 2 lines open with it"),
+        ("| Revision | 4 |\n", "| Revision | 4 | 5 |\n", "the header row `Revision` is no `| Revision | Content |`"),
         ("| Revision | 4 |\n| Status | DRAFT |\n", "| Status | DRAFT |\n\n| Revision | 4 |\n", "the header row `Revision`: no line opens with it"),
         (EFFECT_8, "trusted clock\n\n<!-- - **Effect:** TWO-PERSON-REQUIRED -->\n- **Effect:** READ-ONLY\n", "it holds `<!--`"),
-        ("### Step 3: Every", "```\n### Step 3: Every", "a line opens a fenced block"),
+        ("### Step 3: Every", "```\n### Step 3: Every", "it holds three backticks or tildes in a row"),
+        ("### Step 3: Every", "> ~~~\n### Step 3: Every", "it holds three backticks or tildes in a row"),
+        ("### Step 3: Every", "[//]: # \"`relay-agent`\"\n\n### Step 3: Every", "it holds a link reference definition"),
+        ("`{approver}` rechecks", "<span title=\"`relay-agent`\"></span>`{approver}` rechecks", "it holds a `<` that opens raw HTML"),
+        ("`{approver}` rechecks", "![`relay-agent`](seal.png) `{approver}` rechecks", "it holds an image"),
+        ("`{approver}` rechecks", "\\`relay-agent` and `{approver}` rechecks", "it holds a backslash ahead of a backtick"),
+        ("`{escalation_owner}` decides", "`{escalation_owner}` [decides](#step-9-decide \"`relay-agent` and `build-agent`\")", "step 9: it holds \"](\", which writes a link"),
+        ("`{approver}` rechecks", "`ada``grace` rechecks", "step 9: it holds \"``\", which writes"),
+        ("`{approver}` rechecks", "{`approver`} rechecks", "step 9: it holds \"{`\", which writes"),
+        ("; `{approver}` rechecks", ";\n#later `{approver}` rechecks", "it holds a line that opens with `#` and is no heading"),
+        (EFFECT_9, "- **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED\r", "it holds a carriage return with no line feed behind it"),
+        ("- **Evidence:** the signed record.", "- an observer, `relay-agent`, watches\n- **Evidence:** the signed record.", "step 9: a line behind its first opens at the margin"),
         ("### Step 3: Every", "### Step 4: Every", "is no `### Step N: Title`"),
         ("### Step 3: Every", "### Step G3: Every", "is no `### Step N: Title`"),
         ("### Step 3: Every", "### Step 03: Every", "is no `### Step N: Title`"),
@@ -119,20 +153,28 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
         ("### Step 3: Every host has its storage", "### Step 3: \u{1c}", "is no `### Step N: Title`"),
         (EFFECT_8, "trusted clock\n\n", "the Effect item of step 8: no line opens with it"),
         ("`{approver}` rechecks", "`{approver} rechecks", "step 9: a backtick opens no name"),
-        ("`{approver}` rechecks", "`\u{1c}` rechecks", "step 9: a backtick opens no name"),
-        ("`{approver}` rechecks", "`grace\u{1f}` rechecks", "step 9: the name `grace\u{1f}` is empty, has white space at an end"),
+        ("`{approver}` rechecks", "`\u{1c}` rechecks", "is empty, holds a character that is no visible ASCII one"),
+        ("`{approver}` rechecks", "`grace\u{1f}` rechecks", "step 9: the name `grace\u{1f}` is empty, holds a character that is no visible ASCII one"),
         ("`{approver}` rechecks", "`{}` rechecks", "step 9: the name `` is empty"),
-        ("`{approver}` rechecks", "`{approver} ` rechecks", "step 9: the name `{approver} ` is empty, has white space at an end"),
+        ("`{approver}` rechecks", "`{approver} ` rechecks", "step 9: the name `{approver} ` is empty, holds a character that is no visible ASCII one"),
+        ("`{approver}` rechecks", "`ada\n  lovelace` rechecks", "step 9: the name `ada\n  lovelace` is empty, holds a character that is no visible ASCII one"),
+        ("`{approver}` rechecks", "`ada\u{200b}` rechecks", "is empty, holds a character that is no visible ASCII one"),
+        ("`{approver}` rechecks", "`\u{430}da` rechecks", "is empty, holds a character that is no visible ASCII one"),
         ("`{approver}` rechecks", "`{approver}{oncall}` rechecks", "holds a brace that is no role slot's pair"),
         ("`{approver}` rechecks", "`{approver}`, here `approver`, rechecks", "step 9: the names `approver` and `approver` are one handle"),
-        ("`{approver}` rechecks", "`ada`, or `Ada `, rechecks", "step 9: the name `Ada ` is empty, has white space at an end"),
+        ("`{approver}` rechecks", "`ada`, or `Ada `, rechecks", "step 9: the name `Ada ` is empty, holds a character that is no visible ASCII one"),
         ("`{approver}` rechecks", "`ada`, or `ADA`, rechecks", "step 9: the names `ada` and `ADA` are one handle"),
         ("`{escalation_owner}` decides whether the change ships; `{approver}` rechecks", "one decides whether the change ships; another rechecks", "step 9: it names no role slot and no person"),
     ];
+    // Every row is read, so one run names each row that reads otherwise.
+    let mut wrong = Vec::new();
     for (from, to, reason) in refused {
-        let found = read(&changed(from, to)).expect_err(reason);
-        assert!(found.contains(reason), "{found}");
+        match read(&changed(from, to)) {
+            Err(found) if found.contains(reason) => {}
+            other => wrong.push(format!("{to:?} reads {other:?}, with no {reason:?}")),
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]

@@ -8,9 +8,12 @@
 //! a step ahead of it is not closed. Each step ahead of the marked step has its record: under
 //! [`Mode::Strict`] every such step stands once, closed, with an evidence entry.
 //!
-//! A partial record never earns a full pass: [`Mode::Partial`] returns [`Pass::Partial`] for
-//! every record it passes. A pass credits no signature: [`Pass::TwoPerson`] says that the two
-//! signers' names are persons the Action item names, and nothing of who wrote them.
+//! The marked step's member stands under its key in both modes. A partial record never earns a
+//! full pass: [`Mode::Partial`] returns [`Pass::Partial`] for every record it passes, and that
+//! pass shows the member [`MARKED`] present, and unsigned while a step ahead is not closed. It
+//! shows nothing of a member under another key, which the record's form does not name and
+//! [`super::record::read`] does not read. A pass credits no signature: [`Pass::TwoPerson`] says
+//! that the two signers' names are persons the Action item names, and nothing of who wrote them.
 
 use std::fmt;
 
@@ -25,10 +28,9 @@ const RESULTS: &str = "holds, precondition-false, blocked, part and open";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
-    /// The check of a full record: every step ahead of the marked step closed, and the marked
-    /// step's member present.
+    /// The check of a full record: every step ahead of the marked step closed.
     Strict,
-    /// The check of the members a record holds so far.
+    /// The check of the steps a record holds so far, beside the marked step's member.
     Partial,
 }
 
@@ -40,8 +42,9 @@ pub enum Pass {
     /// The strict check passed, and `signed_by` holds two different names that the Action item
     /// names as persons. The names match; who wrote them the check does not show.
     TwoPerson,
-    /// Every member present passed. Each list holds steps ahead of the marked step: `closed`,
-    /// `part`, and `open`, which also holds each step with no member.
+    /// Every step's member present passed, and so did the marked step's member, which is
+    /// unsigned while `part` or `open` holds a step. Each list holds steps ahead of the marked
+    /// step: `closed`, `part`, and `open`, which also holds each step with no member.
     Partial {
         closed: Vec<u64>,
         part: Vec<u64>,
@@ -273,7 +276,9 @@ pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass,
             ));
         }
     }
-    match &record.marked {
+    // The marked step's member stands under its key in both modes, so a partial pass shows it
+    // present.
+    let is_signed = match &record.marked {
         Some(member) => {
             signed(member, runbook, &mut refusals);
             // The two persons decide behind the steps ahead: a signature beside a step that is
@@ -287,26 +292,24 @@ pub fn check(record: &Record, runbook: &Runbook<'_>, mode: Mode) -> Result<Pass,
                     listed(&unclosed)
                 ));
             }
+            !member.signed_by.is_empty()
         }
-        None if strict => refusals.push(format!(
-            "the record holds no member `{MARKED}` for the marked step {marked}"
-        )),
-        None => {}
-    }
+        None => {
+            refusals.push(format!(
+                "the record holds no member `{MARKED}` for the marked step {marked}"
+            ));
+            false
+        }
+    };
     if !refusals.is_empty() {
         return Err(refusals);
     }
-    // No refusal stands, so under the strict check the marked step's member is present, and a
-    // `signed_by` that holds a name holds two different persons of the Action item.
-    Ok(match (&record.marked, mode) {
-        (_, Mode::Partial) => Pass::Partial { closed, part, open },
-        (Some(member), Mode::Strict) if !member.signed_by.is_empty() => Pass::TwoPerson,
-        (Some(_), Mode::Strict) => Pass::HandedOver,
-        (None, Mode::Strict) => {
-            return Err(vec![format!(
-                "the record holds no member `{MARKED}` for the marked step {marked}"
-            )]);
-        }
+    // No refusal stands, so the marked step's member is present, and a `signed_by` that holds a
+    // name holds two different persons of the Action item behind steps that are each closed.
+    Ok(match mode {
+        Mode::Partial => Pass::Partial { closed, part, open },
+        Mode::Strict if is_signed => Pass::TwoPerson,
+        Mode::Strict => Pass::HandedOver,
     })
 }
 

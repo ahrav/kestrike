@@ -181,15 +181,15 @@ block device.
   pre-push hook runs those cases on the pushed tips that need them.
 - Before pushing a change to the step-record checker under
   `crates/kestrike-tools/src/tools/activation_records/`, to its cases and
-  fixtures under `crates/kestrike-tools/tests/activation_records/`, or to a
-  step heading, an Effect item, the header rows `Revision` and
-  `Highest effect and overlays` or the marked step's Action item of
+  fixtures under `crates/kestrike-tools/tests/activation_records/`, or to
   `docs/runbooks/failover/RB-activation.md`, run
   `cargo test -p kestrike-tools --lib --test tools -- activation_records::`.
   Its cases hold the tool `activation-records` to a table of fixture records,
   to a record an agent signed and to a record with a step ahead absent, and
   read the checkout's own runbook, which must mark one step by its Effect
-  item. After a change to `runbook.rs` of that directory, also run
+  item and hold none of the constructs the reader takes no runbook with
+  (`bash scripts/tool.sh activation-records -h` lists them). After a change
+  to `runbook.rs` of that directory, also run
   `cargo test -p kestrike-tools --test tools -- readiness_words readiness_routing readiness_access`:
   the readiness word tables cut a step and a field through its `step_span`
   and `field_span`. No hook row starts either command, and the cases are

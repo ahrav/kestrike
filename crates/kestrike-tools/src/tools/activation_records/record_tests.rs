@@ -89,6 +89,10 @@ fn a_signature_member_on_a_step_is_kept_and_a_member_outside_the_form_is_not_rea
     }
     let unmarked = changed(r#""step11": {"#, r#""step_eleven": {"#);
     assert_eq!(read(&unmarked).expect("the record reads").marked, None);
+    // A numbered member beside the marked step's own leaves the record unread as well.
+    let beside = changed(r#""step11": {"#, r#""step9": {}, "step11": {"#);
+    let found = read(&beside).expect_err("a second numbered member");
+    assert!(found.contains("holds the member `step9`"), "{found}");
 }
 
 /// `without` is the full record without the member `key` of the object that `path` reaches.
