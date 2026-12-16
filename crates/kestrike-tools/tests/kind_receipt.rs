@@ -42,8 +42,12 @@ impl Drop for Scratch {
 
 fn ran(dir: &Path, umask: &str, args: &[&str]) -> (Option<i32>, String, String) {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = Command::new("/bin/sh")
+    let output = Command::new("timeout")
         .args([
+            "-k",
+            "5",
+            "60",
+            "/bin/sh",
             "-c",
             "umask \"$1\" && shift && exec \"$@\"",
             "sh",
@@ -328,6 +332,8 @@ fn each_start_of_the_tool_in_the_cell_s_recipe_runs_the_built_tool_with_the_word
         let script = ["set -e -o pipefail\n", named, summed, line, "\n", told].concat();
         let output = Command::new("bash")
             .args(["--noprofile", "--norc", "-c", &script])
+            .env_clear()
+            .env("PATH", searched())
             .env("BUILT_TOOLS", BINARY)
             .env("TOP_LEVEL", &top)
             .env("ROOT", &scratch.0)
@@ -391,23 +397,13 @@ fn publishing_blocks(recipe: &str) -> [&str; 2] {
     [(); 2].map(|()| fenced.next().expect("two publishing blocks"))
 }
 
-fn functions(block: &str) -> String {
-    let named = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    let opens = |line: &str| {
-        let name = line.strip_suffix("() {");
-        name.is_some_and(|name| !name.is_empty() && name.bytes().all(named))
-    };
-    let mut inside = false;
-    let mut text = String::new();
-    for line in block.lines() {
-        inside |= opens(line);
-        if inside {
-            text += line;
-            text.push('\n');
-        }
-        inside &= line != "}";
-    }
-    text
+fn searched() -> std::ffi::OsString {
+    std::env::var_os("PATH").expect("the case runs with PATH set")
+}
+
+fn regular_of(block: &str) -> String {
+    let body = lines_between(block, "\nregular() {\n", "\n}\n");
+    format!("regular() {{\n{body}\n}}\n")
 }
 
 fn lines_between<'a>(block: &'a str, from: &str, to: &str) -> &'a str {
@@ -420,17 +416,16 @@ const NUMBERED: &str = concat!(
     "#!/bin/bash\n",
     "at=$(($(wc -l < \"$0.starts\") + 1))\n",
     "printf '%s\\n' \"$2\" >> \"$0.starts\"\n",
-    "if test -e \"$0.ahead.$at\"; then bash \"$0.ahead.$at\" || exit; fi\n",
+    "if test -e \"$0.ahead.$at\"; then bash \"$0.ahead.$at\" || exit; echo \"ahead $at\" >> \"$0.events\"; fi\n",
     "\"$BUILT_TOOLS\" \"$TOP_LEVEL\" \"$@\" || exit\n",
-    "if test -e \"$0.behind.$at\"; then bash \"$0.behind.$at\" || exit; fi\n",
+    "if test -e \"$0.behind.$at\"; then bash \"$0.behind.$at\" || exit; echo \"behind $at\" >> \"$0.events\"; fi\n",
 );
 const EXCHANGE: &str =
     "mv -T \"$KIND/$NAME\" \"$ASIDE\" && printf '%s' \"$OTHER\" > \"$KIND/$NAME\"\n";
 const TAKEN_BACK: &str = "mv -f -T \"$ASIDE\" \"$KIND/$NAME\"\n";
 const WRITTEN: &str = "printf '%s' \"$OTHER\" > \"$MINE\"\n";
 const FIFO: &str = "mv -T \"$KIND/$NAME\" \"$ASIDE\" && mkfifo \"$KIND/$NAME\"\n";
-const STAND_INS: &str =
-    "overlaid() { :; }\nconfigured() { :; }\nlisting() { printf '%s' \"$LISTING\"; }\n";
+const STAND_INS: &str = "overlaid() { :; }\nconfigured() { :; }\nlisting() { printf '%s' \"$LISTING\"; test ! -e \"$ROOT/listing.fails\"; }\n";
 const NAMED: &str = "root=\"$ROOT\" kind=\"$KIND\" head=\"$HEAD\" listed=\"${LISTING%$'\\n'}\"\n";
 const LIMITED: &str = concat!(
     "if test -n \"$AT\"; then\n",
@@ -484,7 +479,7 @@ fn reads_of(recipe: &str) -> [BlockRead; 4] {
     };
     let of = |block: &str, lines: String, copies: bool| {
         let starts = lines.matches("scripts/tool.sh\" kind-receipt ").count();
-        let script = [set, NAMED, &functions(block), STAND_INS, LIMITED, &lines].concat();
+        let script = [set, NAMED, &regular_of(block), STAND_INS, LIMITED, &lines].concat();
         BlockRead {
             script,
             copies,
@@ -504,6 +499,7 @@ struct Stage {
     kind: PathBuf,
     tree: PathBuf,
     sums: [String; 2],
+    tree_lock: String,
 }
 
 struct Ran {
@@ -511,6 +507,7 @@ struct Ran {
     out: String,
     err: String,
     starts: Vec<String>,
+    events: Vec<String>,
     copy: Option<String>,
 }
 
@@ -533,6 +530,7 @@ impl Stage {
             kind,
             tree,
             sums,
+            tree_lock: String::new(),
         }
     }
 
@@ -552,9 +550,12 @@ impl Stage {
     fn run(&self, read: &BlockRead, tree_listing: &str, name: &str, at: &str) -> Ran {
         let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         fs::write(self.scratch.0.join("scripts/tool.sh.starts"), "").unwrap();
+        fs::write(self.scratch.0.join("scripts/tool.sh.events"), "").unwrap();
         let output = Command::new("timeout")
             .args(["-k", "5", "60", "bash", "--noprofile", "--norc", "-c"])
             .arg(&read.script)
+            .env_clear()
+            .env("PATH", searched())
             .env("BUILT_TOOLS", BINARY)
             .env("TOP_LEVEL", &top)
             .env("ROOT", &self.scratch.0)
@@ -572,11 +573,13 @@ impl Stage {
             .expect("bash starts");
         let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
         let starts = fs::read_to_string(self.scratch.0.join("scripts/tool.sh.starts")).unwrap();
+        let events = fs::read_to_string(self.scratch.0.join("scripts/tool.sh.events")).unwrap();
         Ran {
             exit: output.status.code(),
             out: text(output.stdout),
             err: text(output.stderr),
             starts: starts.lines().map(str::to_owned).collect(),
+            events: events.lines().map(str::to_owned).collect(),
             copy: fs::read_to_string(self.tree.join("Cargo.lock")).ok(),
         }
     }
@@ -628,11 +631,13 @@ impl Stage {
                 Some(KEPT_LOCK) => "the working copy is the seeded lock".to_owned(),
                 Some(other) => format!("the working copy is {other:?}"),
             });
+        } else if !self.tree_lock.is_empty() && copy != Some(self.tree_lock.as_str()) {
+            said.push(format!("the tree's lock is {copy:?}"));
         }
         let record = format!(
             "{}  {kind}/start-form.lock\n{}  Cargo.lock\n{}  {kind}/closure.txt\n",
             self.sums[0],
-            hexdigest(copy.unwrap_or("").as_bytes()),
+            hexdigest(self.tree_lock.as_bytes()),
             self.sums[1]
         );
         if ran.out.contains(" differ: ") {
@@ -671,10 +676,10 @@ const COPIED: &str = "the working copy is the seeded lock";
 const SUMMED: &str = "the three digests of the seeded files and the tree's lock";
 
 fn staged(at: usize) -> Stage {
-    let stage = Stage::new(KEPT_LOCK, KEPT_LISTING);
-    let tree_lock = READS[at].2;
-    if !tree_lock.is_empty() {
-        fs::write(stage.tree.join("Cargo.lock"), tree_lock).unwrap();
+    let mut stage = Stage::new(KEPT_LOCK, KEPT_LISTING);
+    stage.tree_lock = READS[at].2.to_owned();
+    if !stage.tree_lock.is_empty() {
+        fs::write(stage.tree.join("Cargo.lock"), &stage.tree_lock).unwrap();
     }
     stage
 }
@@ -720,6 +725,27 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
                 "{title}, another listing: {}",
                 said(1, words, &ended)
             ));
+        }
+        if at == 0 {
+            let stage = staged(at);
+            fs::write(stage.scratch.0.join("listing.fails"), "").unwrap();
+            let ran = stage.run(read, KEPT_LISTING, "", "");
+            let row = "a listing that prints the kind's and fails";
+            found.push(format!("{title}, {row}: {}", stage.told(read, &ran)));
+            wanted.push(format!(
+                "{title}, {row}: {}",
+                said(1, &words[..1], &[COPIED])
+            ));
+        }
+        if at == 2 {
+            let mut stage = staged(at);
+            stage.tree_lock = OTHER_LOCK.to_owned();
+            fs::write(stage.tree.join("Cargo.lock"), OTHER_LOCK).unwrap();
+            let ran = stage.run(read, KEPT_LISTING, "", "");
+            let row = "a working copy of other bytes";
+            let ended = said(1, &words[..1], &["the compare ends the block"]);
+            found.push(format!("{title}, {row}: {}", stage.told(read, &ran)));
+            wanted.push(format!("{title}, {row}: {ended}"));
         }
         let last = words.len();
         let mut rows = Vec::new();
@@ -771,6 +797,24 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
             };
             let ran = stage.run(read, KEPT_LISTING, name, "");
             let told = stage.told(read, &ran);
+            let hooked: Vec<String> = match exchange {
+                Exchange::StandingAt(start) => vec![format!("ahead {start}")],
+                Exchange::Between(start) => {
+                    vec![format!("behind {start}"), format!("ahead {}", start + 1)]
+                }
+                Exchange::BehindLast => vec![format!("behind {last}")],
+                Exchange::WrittenBehind(start) => vec![format!("behind {start}")],
+            };
+            if let Exchange::BehindLast = exchange {
+                assert_eq!(
+                    (
+                        stage.aside().is_file(),
+                        fs::read_to_string(stage.kind.join(name)).ok()
+                    ),
+                    (true, Some(other_of(name).to_owned())),
+                    "{title}, {name}, {row}: the exchange stands behind the last start"
+                );
+            }
             if let Exchange::WrittenBehind(_) = exchange {
                 assert_eq!(
                     fs::read_to_string(stage.mine()).unwrap(),
@@ -779,8 +823,11 @@ fn an_exchange_made_and_taken_back_around_the_check_reaches_no_later_read_of_a_p
                 );
             }
             stage.restored(name);
-            found.push(format!("{title}, {name}, {row}: {told}"));
-            wanted.push(format!("{title}, {name}, {row}: {want}"));
+            found.push(format!(
+                "{title}, {name}, {row}: {told}, hooks {:?}",
+                ran.events
+            ));
+            wanted.push(format!("{title}, {name}, {row}: {want}, hooks {hooked:?}"));
         }
     }
     assert_eq!(
@@ -1054,9 +1101,39 @@ fn word_of(scratch: &Scratch, word: &str) -> Command {
     command
 }
 
+fn outruns_the_pipe(out: &std::process::ChildStdout, bytes: usize) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `fcntl` with `F_GETPIPE_SZ` takes a descriptor and touches no memory of the caller.
+    let room = unsafe { libc::fcntl(out.as_raw_fd(), libc::F_GETPIPE_SZ) };
+    let room = usize::try_from(room).expect("the pipe's capacity reads");
+    assert!(
+        room + 1 < bytes,
+        "a pipe of {room} bytes and the one byte read leave the tool in its write of {bytes} bytes"
+    );
+}
+
+#[test]
+fn lock_and_listing_write_a_kept_file_that_is_no_text_byte_for_byte() {
+    let scratch = Scratch::new();
+    let kind = scratch.0.join("kind");
+    fs::create_dir(&kind).unwrap();
+    let lock: &[u8] = b"lock \0\xff\xfe\n";
+    let listing: &[u8] = b"listing \x80\0\xc3\n";
+    fs::write(kind.join(LOCK_NAME), lock).unwrap();
+    fs::write(kind.join(LISTING_NAME), listing).unwrap();
+    let sums = [hexdigest(lock), hexdigest(listing)];
+    let seed = ["seed", "kind", COMMIT, sums[0].as_str(), sums[1].as_str()];
+    assert_eq!(ran(&scratch.0, "022", &seed), passed());
+    for (word, bytes) in [("lock", lock), ("listing", listing)] {
+        let output = word_of(&scratch, word).output().expect("the tool starts");
+        let told = (output.status.code(), output.stdout, output.stderr);
+        assert_eq!(told, (Some(0), bytes.to_vec(), Vec::new()), "{word}");
+    }
+}
+
 #[test]
 fn a_file_written_in_place_while_a_word_s_reader_waits_reaches_no_byte_the_word_writes() {
-    let long = "l".repeat(200 << 10);
+    let long = "l".repeat(2 << 20);
     let scratch = Scratch::new();
     let [lock, listing] = scratch.kind(&long, KEPT_LISTING);
     let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
@@ -1067,13 +1144,10 @@ fn a_file_written_in_place_while_a_word_s_reader_waits_reaches_no_byte_the_word_
         .spawn()
         .expect("the tool starts");
     let mut out = child.stdout.take().expect("the tool's standard output");
+    outruns_the_pipe(&out, long.len());
     let mut first = [0; 1];
     out.read_exact(&mut first).expect("the first byte");
-    fs::write(
-        scratch.0.join("kind/start-form.lock"),
-        "o".repeat(200 << 10),
-    )
-    .unwrap();
+    fs::write(scratch.0.join("kind/start-form.lock"), "o".repeat(2 << 20)).unwrap();
     let mut rest = Vec::new();
     out.read_to_end(&mut rest).expect("the other bytes");
     let ended = child.wait_with_output().expect("the tool ends");
@@ -1084,13 +1158,13 @@ fn a_file_written_in_place_while_a_word_s_reader_waits_reaches_no_byte_the_word_
     assert!(
         first[0] == b'l' && rest == long.as_bytes()[1..],
         "the bytes behind the first are the seeded lock's, with the file rewritten in place \
-         while the tool waited on a pipe that holds 64 KiB"
+         while the tool waited on a full pipe"
     );
 }
 
 #[test]
-fn a_write_to_standard_output_that_fails_is_one_line_behind_exit_1() {
-    let long = "l".repeat(200 << 10);
+fn a_write_to_standard_output_that_fails_is_one_line_behind_exit_120() {
+    let long = "l".repeat(2 << 20);
     let scratch = Scratch::new();
     let [lock, listing] = scratch.kind(&long, KEPT_LISTING);
     let seed = ["seed", "kind", COMMIT, lock.as_str(), listing.as_str()];
@@ -1108,7 +1182,7 @@ fn a_write_to_standard_output_that_fails_is_one_line_behind_exit_1() {
             .expect("the tool starts");
         assert_eq!(
             told(ended),
-            (Some(1), line("StorageFull")),
+            (Some(120), line("StorageFull")),
             "{word}: /dev/full"
         );
         let read_only = fs::File::open("/dev/null").expect("/dev/null opens for reading");
@@ -1117,7 +1191,11 @@ fn a_write_to_standard_output_that_fails_is_one_line_behind_exit_1() {
             .output()
             .expect("the tool starts");
         let (code, err) = told(ended);
-        assert_eq!(code, Some(1), "{word}: a descriptor open for reading alone");
+        assert_eq!(
+            code,
+            Some(120),
+            "{word}: a descriptor open for reading alone"
+        );
         assert!(err.starts_with("kind-receipt: standard output: "), "{err}");
     }
     let mut child = word_of(&scratch, "lock")
@@ -1126,14 +1204,15 @@ fn a_write_to_standard_output_that_fails_is_one_line_behind_exit_1() {
         .spawn()
         .expect("the tool starts");
     let mut out = child.stdout.take().expect("the tool's standard output");
+    outruns_the_pipe(&out, long.len());
     let mut first = [0; 1];
     out.read_exact(&mut first).expect("the first byte");
     drop(out);
     let ended = child.wait_with_output().expect("the tool ends");
     assert_eq!(
         told(ended),
-        (Some(1), line("BrokenPipe")),
-        "a reader that ends behind the first byte of a lock of 200 KiB"
+        (Some(120), line("BrokenPipe")),
+        "a reader that ends behind the first byte of a lock of 2 MiB"
     );
     let into = fs::File::create(scratch.0.join("copy")).unwrap();
     let mut command = word_of(&scratch, "lock");
@@ -1142,7 +1221,7 @@ fn a_write_to_standard_output_that_fails_is_one_line_behind_exit_1() {
     let ended = command.output().expect("the tool starts");
     assert_eq!(
         told(ended),
-        (Some(1), line("FileTooLarge")),
+        (Some(120), line("FileTooLarge")),
         "a file size limit of no byte"
     );
     let closed = Command::new("/bin/sh")

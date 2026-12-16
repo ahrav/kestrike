@@ -166,7 +166,7 @@ fn regular(
     Ok((file, meta))
 }
 
-fn bytes_of(file: &File, shown: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn bytes_of(file: &File, shown: &Path) -> Result<Vec<u8>, String> {
     #[cfg(test)]
     KEPT_READS.set(KEPT_READS.get() + 1);
     let mut bytes = Vec::new();
@@ -211,11 +211,9 @@ fn read_through(descriptors: &Path, kind: &Path) -> Result<[Vec<u8>; 2], String>
     let (kind, seed) = (place.kind(), place.receipt());
     let (receipt, meta) = regular(descriptors, &place.parent, &place.receipt, &seed)?;
     let dir = place.directory()?;
-    let kept = [LOCK, LISTING].map(|name| (name, kind.join(name)));
-    let mut files = Vec::new();
-    for (name, shown) in &kept {
-        files.push(regular(descriptors, &dir, OsStr::new(name), shown)?.0);
-    }
+    let (lock_path, listing_path) = (kind.join(LOCK), kind.join(LISTING));
+    let lock_file = regular(descriptors, &dir, OsStr::new(LOCK), &lock_path)?.0;
+    let listing_file = regular(descriptors, &dir, OsStr::new(LISTING), &listing_path)?.0;
     if meta.nlink() != 1 || meta.mode() & 0o022 != 0 {
         return Err(format!(
             "{} has a second name, or its group or others may write it",
@@ -242,8 +240,8 @@ fn read_through(descriptors: &Path, kind: &Path) -> Result<[Vec<u8>; 2], String>
     let Some(commit) = commit else {
         return Err(unreceipted());
     };
-    let lock = bytes_of(&files[0], &kept[0].1)?;
-    let listing = bytes_of(&files[1], &kept[1].1)?;
+    let lock = bytes_of(&lock_file, &lock_path)?;
+    let listing = bytes_of(&listing_file, &listing_path)?;
     let receipted = Receipt::new(commit, &hexdigest(&lock), &hexdigest(&listing))
         .is_some_and(|wanted| wanted.0.as_bytes() == text);
     if !receipted {
@@ -251,7 +249,7 @@ fn read_through(descriptors: &Path, kind: &Path) -> Result<[Vec<u8>; 2], String>
     }
     #[cfg(test)]
     if let Some(mut hook) = JUDGED.take() {
-        for (name, _) in &kept {
+        for name in [LOCK, LISTING] {
             hook(OsStr::new(name));
         }
         JUDGED.set(Some(hook));

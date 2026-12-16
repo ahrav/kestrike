@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
-use std::io;
+use std::io::{self, Seek};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::receipt::{
-    JUDGED, KEPT_LIMIT, KEPT_READS, Kept, LISTING, LOCK, OPENED, READ_OPENS, Receipt, check,
-    check_through, judged, seed, seed_with,
+    JUDGED, KEPT_LIMIT, KEPT_READS, Kept, LISTING, LOCK, OPENED, READ_OPENS, Receipt, bytes_of,
+    check, check_through, judged, seed, seed_with,
 };
 use crate::gameday::{FileId, Standing};
 use crate::genmc::case::tests::socket_at;
@@ -648,6 +648,23 @@ fn judged_returns_the_selected_file_s_bytes_and_refuses_both_files_where_either_
     }
 }
 
+type Changed = (Box<dyn FnMut(&OsStr)>, Rc<Cell<u32>>);
+
+fn changing(entry: PathBuf, aside: PathBuf, other: &'static str, in_place: bool) -> Changed {
+    let ran = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&ran);
+    let hook = move |name: &OsStr| {
+        if Some(name) == entry.file_name() {
+            if !in_place {
+                fs::rename(&entry, &aside).unwrap();
+            }
+            fs::write(&entry, other).unwrap();
+            seen.set(seen.get() + 1);
+        }
+    };
+    (Box::new(hook), ran)
+}
+
 #[test]
 fn judged_returns_the_bytes_the_receipt_comparison_read_where_the_file_changes_behind_it() {
     let scratch = Scratch::new("kind-receipt-judged-behind");
@@ -658,17 +675,8 @@ fn judged_returns_the_bytes_the_receipt_comparison_read_where_the_file_changes_b
         for in_place in [false, true] {
             let row = format!("{name}, written in place: {in_place}");
             let path = kind.join(name);
-            let ran = Rc::new(Cell::new(0));
-            let (seen, entry, moved) = (Rc::clone(&ran), path.clone(), aside.clone());
-            JUDGED.set(Some(Box::new(move |compared: &OsStr| {
-                if Some(compared) == entry.file_name() {
-                    if !in_place {
-                        fs::rename(&entry, &moved).unwrap();
-                    }
-                    fs::write(&entry, other).unwrap();
-                    seen.set(seen.get() + 1);
-                }
-            })));
+            let (hook, ran) = changing(path.clone(), aside.clone(), other, in_place);
+            JUDGED.set(Some(hook));
             let read = judged(&kind, selected);
             JUDGED.set(None);
             assert_eq!(ran.get(), 1, "{row}: the change ran");
@@ -702,17 +710,8 @@ fn judged_reads_the_file_it_opened_where_the_name_or_the_bytes_change_behind_the
         for in_place in [false, true] {
             let row = format!("{name}, written in place: {in_place}");
             let path = kind.join(name);
-            let ran = Rc::new(Cell::new(0));
-            let (seen, entry, moved) = (Rc::clone(&ran), path.clone(), aside.clone());
-            OPENED.set(Some(Box::new(move |opened: &OsStr| {
-                if Some(opened) == entry.file_name() {
-                    if !in_place {
-                        fs::rename(&entry, &moved).unwrap();
-                    }
-                    fs::write(&entry, other).unwrap();
-                    seen.set(seen.get() + 1);
-                }
-            })));
+            let (hook, ran) = changing(path.clone(), aside.clone(), other, in_place);
+            OPENED.set(Some(hook));
             let read = judged(&kind, selected);
             OPENED.set(None);
             assert_eq!(ran.get(), 1, "{row}: the change ran");
@@ -733,6 +732,22 @@ fn judged_reads_the_file_it_opened_where_the_name_or_the_bytes_change_behind_the
             }
         }
     }
+}
+
+#[test]
+fn bytes_of_refuses_a_longer_file_with_its_read_one_byte_past_the_limit() {
+    let scratch = Scratch::new("kind-receipt-bounded");
+    let path = scratch.0.join(LOCK);
+    fs::write(&path, "k".repeat(KEPT_LIMIT + 2)).unwrap();
+    let file = File::open(&path).unwrap();
+    let read = bytes_of(&file, &path);
+    let at = (&mut &file).stream_position().unwrap();
+    let refusal = format!("{} holds more than {KEPT_LIMIT} bytes", path.display());
+    assert_eq!(
+        (read, at),
+        (Err(refusal), KEPT_LIMIT as u64 + 1),
+        "the read stops at the first byte past the limit and leaves the next unread"
+    );
 }
 
 #[test]

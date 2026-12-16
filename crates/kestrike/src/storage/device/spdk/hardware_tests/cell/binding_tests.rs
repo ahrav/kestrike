@@ -1671,8 +1671,6 @@ const BINDER: &str = concat!("bind-", trees!());
 const PAIR: &str = concat!("pair-", trees!(), ".sha256");
 const COUNT: &str = concat!("measure-", trees!(), ".units");
 const FOUND: &str = "install_run found ";
-/// The filters of a later block's listing in their order, each a whole line of the block; [`COMPARE`]
-/// follows the last of them.
 macro_rules! tool {
     ($words:literal) => {
         concat!(
@@ -2400,6 +2398,50 @@ fn sequenced(block: &str, first: bool) -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn a_publishing_block_names_a_kept_file_in_its_tests_its_seeding_and_its_record_alone() {
+    fn named(block: &str) -> Vec<&str> {
+        (block.lines().map(str::trim))
+            .filter(|line| line.contains("start-form.lock") || line.contains("closure.txt"))
+            .collect()
+    }
+    let both = r#"regular "$kind/start-form.lock" "$kind/closure.txt""#;
+    let first_names = [
+        r#"test -e "$kind/start-form.lock" || mkdir "$kind""#,
+        r#"if test -e "$kind/start-form.lock"; then"#,
+        both,
+        r#"mv -T "$closure" "$kind/closure.txt"; closure="#,
+        r#"mv -T "$seeded" "$kind/start-form.lock" || {"#,
+        r#"if owned "$kind/start-form.lock" "$sown"; test "$?" = 1 && owned "$kind/closure.txt" "$noted"; then rm -f -- "$kind/closure.txt"; fi"#,
+        r#"printf 'start-form.lock is seeded from the tracked Cargo.lock of %s\n' "$head""#,
+        both,
+        SUMS,
+    ];
+    let later_names = [both, both, SUMS];
+    let [first, later] = blocks();
+    let plain = "\nplain \"$copy\" \"$kept\" \"$pair\"";
+    let by_name = "\nsha256sum \"$kind/start-form.lock\" Cargo.lock \"$kind/closure.txt\"";
+    for (block, is_first, names) in [
+        (first, true, &first_names[..]),
+        (later, false, &later_names[..]),
+    ] {
+        assert_eq!(
+            named(block),
+            names,
+            "each line that names a kept file tests its entry, renames or removes a staged file, \
+             tells of the seeding or composes the record; the scan reads the literal names alone"
+        );
+        let planted = block.replacen(plain, &[by_name, plain].concat(), 1);
+        assert_ne!(planted, block, "the line ahead of the earlier pair's test");
+        assert_eq!(sequenced(&planted, is_first), Ok(()), "the key lines stand");
+        assert_ne!(
+            named(&planted),
+            names,
+            "a read by name behind the second read"
+        );
+    }
 }
 
 #[test]
@@ -3214,6 +3256,41 @@ fn each_block_of_the_recipe_sets_the_variable_on_the_measure_build_alone_and_pro
             [COPIED_IN, "\n"].concat().as_str(),
             [COPIED_IN, "\n  sync\n"].concat().as_str(),
             "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [TREE_LISTED_IN, "\n"].concat().as_str(),
+            [TREE_LISTED_IN, "\n  sync\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [LISTED_IN, "\n"].concat().as_str(),
+            [LISTED_IN, "\n  sync\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [COMPARE_IN, "\nelse\n"].concat().as_str(),
+            [COMPARE_IN, "\n  sync\nelse\n"].concat().as_str(),
+            "a command stands between the further tree's copy",
+        ),
+        (
+            first,
+            true,
+            [LOCKSUM, "\n"].concat().as_str(),
+            [LOCKSUM, "\nsync\n"].concat().as_str(),
+            "a command stands between the 5 lines of the run that opens with `locksum=",
+        ),
+        (
+            later,
+            false,
+            [LOCKSUM, "\n"].concat().as_str(),
+            [LOCKSUM, "\nsync\n"].concat().as_str(),
+            "a command stands between the 5 lines of the run that opens with `locksum=",
         ),
         (first, true, further_read.as_str(), further_by_name, key),
         (
@@ -12818,9 +12895,6 @@ fn the_seeding_and_each_later_read_start_the_kind_s_receipt_tool_and_end_where_i
              with no lock file path set"
         );
         for (at, word) in words.iter().enumerate() {
-            if words[..at].contains(word) {
-                continue;
-            }
             std::fs::write(&refuses, format!("{word}\n")).unwrap();
             let (code, output) = ran(&tree, script, &set);
             std::fs::remove_file(&refuses).unwrap();

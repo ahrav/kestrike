@@ -9,9 +9,9 @@ mod tests;
 const USAGE: &str = "usage: kind-receipt check KIND | kind-receipt lock KIND | kind-receipt listing KIND | kind-receipt seed KIND COMMIT LOCK-SHA256 LISTING-SHA256";
 
 /// After receipt validation, `lock` writes `start-form.lock` to standard output; `listing` writes `closure.txt`.
-/// A write to standard output that returns an error is a refusal.
 #[cfg(target_os = "linux")]
 pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
+    use std::ffi::OsStr;
     use std::io::{self, Write};
     use std::os::fd::AsFd;
     use std::path::Path;
@@ -23,26 +23,30 @@ pub fn run(_top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         return emit(io::stderr().as_fd(), &line).map_or(120, |()| 2);
     }
     let word = |at: usize| args.get(at).and_then(|arg| arg.to_str());
-    let printed = |kept: receipt::Kept| {
-        let bytes = receipt::judged(Path::new(&args[1]), kept)?;
+    let refused = |refusal: String| (refusal, 1);
+    let printed = |kind: &OsStr, kept: receipt::Kept| {
+        let bytes = receipt::judged(Path::new(kind), kept).map_err(refused)?;
         Unbuffered(io::stdout().as_fd())
             .write_all(&bytes)
-            .map_err(|error| format!("standard output: {:?}", error.kind()))
+            .map_err(|error| (format!("standard output: {:?}", error.kind()), 120))
     };
     let judged = match (word(0), args.len()) {
-        (Some("check"), 2) => Some(receipt::check(Path::new(&args[1]))),
-        (Some("lock"), 2) => Some(printed(receipt::Kept::Lock)),
-        (Some("listing"), 2) => Some(printed(receipt::Kept::Listing)),
+        (Some("check"), 2) => Some(receipt::check(Path::new(&args[1])).map_err(refused)),
+        (Some("lock"), 2) => Some(printed(&args[1], receipt::Kept::Lock)),
+        (Some("listing"), 2) => Some(printed(&args[1], receipt::Kept::Listing)),
         (Some("seed"), 5) => word(2)
             .zip(word(3))
             .zip(word(4))
             .and_then(|((commit, lock), listing)| receipt::Receipt::new(commit, lock, listing))
-            .map(|text| receipt::seed(Path::new(&args[1]), &text)),
+            .map(|text| receipt::seed(Path::new(&args[1]), &text).map_err(refused)),
         _ => None,
     };
     let (line, code) = match judged {
         Some(Ok(())) => return 0,
-        Some(Err(refusal)) => (format!("{NAME}: {}\n", crate::text::escaped(&refusal)), 1),
+        Some(Err((refusal, code))) => (
+            format!("{NAME}: {}\n", crate::text::escaped(&refusal)),
+            code,
+        ),
         None => (format!("{USAGE}\n"), 2),
     };
     emit(io::stderr().as_fd(), &line).map_or(120, |()| code)
