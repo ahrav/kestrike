@@ -229,6 +229,15 @@ fn fio_job_prints_the_golden_job_file_of_the_made_workload() {
 }
 
 #[test]
+fn fio_job_prints_the_golden_job_file_of_the_ebs_workload() {
+    let workload = package().join("../../verification/measurement/targets/workload-ebs.json");
+    let workload = workload.to_str().expect("UTF-8");
+    let run = tool(&["fio-job", "--workload", workload]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, read(&golden("job-ebs.fio")));
+}
+
+#[test]
 fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     let scratch = Scratch::new();
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
