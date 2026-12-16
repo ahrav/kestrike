@@ -275,7 +275,7 @@ fn capture_named(held: &Path) -> Result<bool, String> {
     }
 }
 
-/// Removes the capture samples that an earlier run left in the held state directory `held`. An entry at the name that is no regular file is another writer's: it stays, and the run is refused there.
+/// Removes the capture samples that an earlier run left in the held state directory `held`. An entry at the name that is no regular file is another writer's: it stays, and the run is refused there. The check and the removal each go by the name, so an entry that takes the name between the two is the one removed; the cell's seal of its record removes by name in the same way behind a publication that was replaced.
 pub(super) fn stale(held: &Path) -> Result<(), String> {
     if !capture_named(held)? {
         return Ok(());
@@ -995,6 +995,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
             Ok((binding, tools))
         }) {
         Ok((binding, tools)) => {
+            // The cell stages the tape tool's output in a file it opens by name under the state directory, and that open gets no check of the held directory here: the tool file is one of the kind's frozen inputs.
             let tape = taped(
                 (&inputs, tools),
                 (&workload.kind, &workload_sha256),
