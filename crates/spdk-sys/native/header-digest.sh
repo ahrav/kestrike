@@ -58,19 +58,14 @@ kept=("PATH=${PATH-}")
 # sign reads as another name; a file that stands at a part's name or at the doubled name would be hashed in the
 # header's place. So a line that holds a dollar sign, or a backslash anywhere but at its end, is refused by the
 # name that holds it. The listing's last line ends in no backslash of cc's, so one that does ends in a name's own
-# and is refused by that name. Of every other line, the install's headers are the names that open with the
-# include root as spelled, or with its physical path, and a slash: cc names a header under the path it opened,
-# and GCC shortens a system header's path to its physical one. Each is kept by its path below the root. awk
-# compares a name with either root as strings of bytes, in the C locale this script sets, so no byte of a root
-# is read as syntax: a `.` or a `[` in the root stands for itself. A listing with no such file fails.
+# and is refused by that name. The program keeps the first name it refuses and prints the one refusal at its
+# end. Of every other line, the install's headers are the names that open with the include root as spelled, or
+# with its physical path, and a slash: cc names a header under the path it opened, and GCC shortens a system
+# header's path to its physical one. Each is kept by its path below the root. awk compares a name with either
+# root as strings of bytes, in the C locale this script sets, so no byte of a root is read as syntax: a `.` or a
+# `[` in the root stands for itself. A listing with no such file fails.
 relative=$(env -i "${kept[@]}" cc "$@" -I. -M -MT x bindings.h | ROOT="$includedir/" PHYSICAL="$physical/" awk -F'[ ]' '
-  function refuse(name) {
-    print "header-digest.sh: cc lists a file whose name holds a space, a tab, a number sign, a backslash or a dollar sign, which the digest does not read: " \
-      name >"/dev/stderr"
-    refused = 1
-    exit 1
-  }
-  match($0, /([^ \\]|\\.)*(\\.|[$])([^ \\]|\\.)*/) { refuse(substr($0, RSTART, RLENGTH)) }
+  match($0, /([^ \\]|\\.)*(\\.|[$])([^ \\]|\\.)*/) { unread = substr($0, RSTART, RLENGTH); exit }
   {
     last = $0
     sub(/\\$/, "")
@@ -78,7 +73,14 @@ relative=$(env -i "${kept[@]}" cc "$@" -I. -M -MT x bindings.h | ROOT="$included
       if (index($i, ENVIRON["ROOT"]) == 1) print substr($i, length(ENVIRON["ROOT"]) + 1)
       else if (index($i, ENVIRON["PHYSICAL"]) == 1) print substr($i, length(ENVIRON["PHYSICAL"]) + 1)
   }
-  END { if (!refused && last ~ /\\$/) { sub(/^.* /, "", last); refuse(last) } }')
+  END {
+    if (unread == "" && last ~ /\\$/) { unread = last; sub(/^.* /, "", unread) }
+    if (unread != "") {
+      print "header-digest.sh: cc lists a file whose name holds a space, a tab, a number sign, a backslash or a dollar sign, which the digest does not read: " \
+        unread >"/dev/stderr"
+      exit 1
+    }
+  }')
 [ -n "$relative" ] || {
   echo "header-digest.sh: the compiler names no header of native/bindings.h under $includedir or $physical" >&2
   exit 1
