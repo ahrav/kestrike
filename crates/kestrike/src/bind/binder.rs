@@ -1073,7 +1073,8 @@ impl<K: Kernel> Binder<K> {
     /// set or replace state, as each `route replace` does,
     /// and the route read of the rerun finds a route an earlier run appended
     /// on the device, where the device's listing prints it in its recorded
-    /// words, and gives it no command. [`HostRoutes`] names the states in
+    /// words and a route that is not the device's still holds its key at
+    /// that run, and gives it no command. [`HostRoutes`] names the states in
     /// which a rerun does not converge: an appended route the listing prints
     /// in other words than the record's is appended again, and one that
     /// stands behind another route of the device with no other device's
@@ -1170,8 +1171,9 @@ impl<K: Kernel> Binder<K> {
     /// A recorded route is written by `route replace` where no route that is
     /// not the device's stands under its destination, type of service and
     /// metric. Where one stands, as the prefix route of another interface of
-    /// the subnet does, a replace would be refused or would write over that
-    /// route: the recorded route then gets no command where the device's own
+    /// the subnet does, a replace would be refused where the device's route
+    /// already stands behind that route, and would otherwise write over the
+    /// first route there: the recorded route then gets no command where the device's own
     /// listing already holds it, and `route append` where it does not, which
     /// adds it behind the other route. A failed read of the routes, a
     /// line of the complete listing the reader cannot read, a read whose

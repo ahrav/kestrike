@@ -2705,8 +2705,9 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   the ENI's only where the ENI's link line can spell it and no other
 ///   link line can; the routes under a name both can spell, the ENI's own
 ///   among them, read as another device's.
-/// - A route with an `encap` block. The block prints ahead of the route's
-///   own attributes and can hold a device's name, which the reader cannot
+/// - A route with an `encap` block. A route's own block prints ahead of its
+///   attributes, and a next hop's inside that hop; either can hold a
+///   device's name, which the reader cannot
 ///   tell from an attribute's word, so such a route holds every key of its
 ///   destination and is no route of the ENI, whatever device it names.
 /// - A recorded type of service. `ip` lists a value by the name the host's
@@ -2760,8 +2761,8 @@ impl<'o> HostRoutes<'o> {
     /// that `ip` process then prints the ENI's routes unless it resolved
     /// the device's name ahead of them. `ip link show dev`
     /// reads no `if<N>` word as an index, so the lines are every device's.
-    /// A link prints on one line unless its alias holds a newline, which
-    /// `ip` prints as it stands; [`read`](Self::read) refuses the output
+    /// A link prints on one line unless its alias or an altname holds a
+    /// newline, which `ip` prints as it stands; [`read`](Self::read) refuses the output
     /// such a line puts out of its order, and reads what stands behind the
     /// newline of the last link's alias as a route of the complete listing,
     /// which it can only count as another device's.

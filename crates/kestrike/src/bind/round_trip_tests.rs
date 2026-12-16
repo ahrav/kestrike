@@ -1005,8 +1005,9 @@ fn a_device_less_host_route_in_the_eni_listing_is_passed_over() {
 }
 
 /// A main-table host route that shares a recorded route's replace key
-/// refuses the bind: release's `route replace` of the ENI route would write
-/// over the host's route. The same host route in another table, or under
+/// refuses the bind: beside it, release could restore the ENI's route only
+/// by appending it behind the host's route, in an order no record holds.
+/// The same host route in another table, or under
 /// another metric, admits the bind. A protocol the host names `table`,
 /// `dead` or `linkdown` is the value of `proto`, and the tunnel's `tos` in
 /// an `encap` block hides the route's own type of service, so such host
