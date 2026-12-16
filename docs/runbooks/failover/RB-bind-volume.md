@@ -418,11 +418,19 @@ What the read does not see:
   Behind a bind that printed `bound`, an owner's attach that refuses with `ExtendedReportUnsupported`: the
   attach found bit 0 of CTRATT clear on the controller. The refusal is the attach's, and the bind stands:
   the controller stays on `vfio-pci` until the release of this step's Rollback, with the same
-  `--other-state-dir` arguments as the bind, returns it to `nvme`. Run that release once the owner's process
-  has ended: while that process runs, the release refuses and restores nothing. Where step 1's read had
-  printed `io2` and `True`, escalate to `{escalation_owner}` with that read as recorded and the attach's
-  refusal. Where it had not, the bind was made past step 1's stop: the release ends the procedure, and a new
-  bind starts at step 1.
+  `--other-state-dir` arguments as the bind, returns it to `nvme`. Where the owner also printed
+  `kestrike: the refused attach kept the controller attached; custody stays held until the host is contained`,
+  the attach's own detach failed: that process does not end by itself and keeps the controller. Leave the
+  process and the bind as they are, run no release, and escalate to `{escalation_owner}` at once, whatever
+  step 1's read had printed, with that read as recorded and the owner's lines. Otherwise run that release
+  once the owner's process has ended, as the owner's operator confirms: while that process runs, the release
+  refuses and restores nothing. Where that end is not confirmed within `{bind_wait}`, or the release prints
+  anything but `released` or exits with another status than 0, leave the bind as it is, start no new bind
+  and escalate to `{escalation_owner}` with the output, whatever step 1's read had printed; a release that
+  prints `RecordChanged` follows the Rollback. Behind a release that printed `released` and exited 0: where
+  step 1's read had printed `io2` and `True`, escalate to `{escalation_owner}` with that read as recorded and
+  the attach's refusal. Where it had not, the bind was made past step 1's stop: the release ends the
+  procedure, and a new bind starts at step 1.
 - **Retry or reconcile:** each run of this step follows a fresh read of step 2.
 - **Rollback or roll-forward:** `kestrike-bind --release --state-dir {bind_state_dir}`, with
   `--other-state-dir {other_state_dir}` for each other owner as in the bind, returns the controller to `nvme`. A
