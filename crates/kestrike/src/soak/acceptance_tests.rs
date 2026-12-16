@@ -2694,6 +2694,48 @@ fn a_state_directory_the_rule_refuses_holds_no_lock_file_afterwards() {
 }
 
 #[test]
+fn the_owner_lock_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user_id() {
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata("/proc/self").unwrap().uid();
+    let base = owner_lock_scratch("overflow");
+    let state = state_dir(&base, 0o700);
+    let locked = |overflow: u32| {
+        let stand_in =
+            crate::bind::fixture::StandInOverflow::holding(&base, &format!("{overflow}\n"));
+        let locked = super::bound::owner_lock(&state.join("mappings"))
+            .map(|lock| lock.state_dir().to_owned());
+        drop(stand_in);
+        let listed: Vec<String> = entries(&state)
+            .into_iter()
+            .map(|name| name.into_string().unwrap())
+            .collect();
+        if state.join("bind.lock").exists() {
+            std::fs::remove_file(state.join("bind.lock")).unwrap();
+        }
+        (locked, listed)
+    };
+    assert_eq!(
+        [locked(owner), locked(u32::MAX)],
+        [
+            (
+                Err(format!("{RULE}: {state:?}")),
+                vec!["mappings".to_owned()]
+            ),
+            (
+                Ok(state.clone()),
+                vec!["bind.lock".to_owned(), "mappings".to_owned()]
+            )
+        ],
+        "(the lock's state directory, the state directory's entries) with the overflow user ID set to this \
+         user, then to one no file carries"
+    );
+    std::fs::remove_file(state.join("mappings")).unwrap();
+    for dir in [&state, &base] {
+        std::fs::remove_dir(dir).unwrap();
+    }
+}
+
+#[test]
 fn the_exit_status_is_0_accepted_1_refused_2_for_an_error_and_3_for_a_failed_print_with_their_lines()
  {
     assert_eq!(exit_status(Ok(Judged::Accepted)), (0, None));
