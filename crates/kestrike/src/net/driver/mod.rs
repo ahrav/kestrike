@@ -26,6 +26,9 @@ use super::fetch::FetchReport;
 
 mod config;
 mod operation;
+pub mod table;
+#[cfg(test)]
+mod table_tests;
 
 pub use config::{DriverConfig, DriverError, DriverMemory, KeyFunction};
 use operation::{Entry, Operation};

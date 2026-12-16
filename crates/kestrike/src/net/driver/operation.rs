@@ -70,6 +70,8 @@ pub enum Outcome {
     Expired = 10,
     /// A get or an invalidate the caller cancelled.
     Cancelled = 11,
+    /// A request that had no terminal when its runtime stopped; a put the engine admitted, or whose admission is not known, may be published. The completion table of a hosted handle writes it at a stop, and the driver writes it for no operation.
+    Stopped = 12,
 }
 
 /// What an operation asks of the owner.
@@ -144,6 +146,8 @@ pub enum Refusal {
     Busy = 1,
     /// [`Limits::admits`] refused the submit.
     Invalid = 2,
+    /// Admission is closed: the runtime stopped. The completion table of a hosted handle refuses so, and the driver's own submit never does.
+    Stopped = 3,
 }
 
 /// A refused submit. Nothing changed, and the submit returns whole.
@@ -198,6 +202,42 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    /// A terminal that carries no result of the engine and no buffer: `outcome`, decided at `decided_us`, with no status, endpoint or object.
+    pub(super) fn without_result(
+        outcome: Outcome,
+        intended_us: u64,
+        attempted_us: u64,
+        admitted_us: Option<u64>,
+        decided_us: u64,
+    ) -> Self {
+        Self {
+            outcome,
+            status: None,
+            endpoint: None,
+            object: None,
+            buffer: Box::default(),
+            intended_us,
+            attempted_us,
+            admitted_us,
+            decided_us,
+        }
+    }
+
+    /// The terminal a polling side that ran no engine publishes for `submit`: `outcome`, decided at `decided_us` by no endpoint, with the request's own buffer and instants and no admission.
+    #[cfg(test)]
+    pub(crate) fn of(submit: Submit, outcome: Outcome, decided_us: u64) -> Self {
+        Self {
+            buffer: submit.buffer,
+            ..Self::without_result(
+                outcome,
+                submit.intended_us,
+                submit.attempted_us,
+                None,
+                decided_us,
+            )
+        }
+    }
+
     /// A `Complete` get's bytes, metadata then body; empty under every other outcome, and for an object whose lengths a caller set past the buffer.
     pub fn bytes(&self) -> &[u8] {
         let len = self.object.map_or(0, |object| {
