@@ -186,8 +186,8 @@ impl Pattern {
 }
 
 thread_local! {
-    /// The error of the last fill whose reservation the storage refused.
-    pub(super) static REFUSAL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// The cause of each fill this executor refused since the list was last taken: the staged limit, the storage's refusal of the attempt, or its refusal of the reservation.
+    pub(super) static REFUSAL: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub(crate) fn budget() -> WorkBudget {
@@ -422,15 +422,16 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     ) -> Option<Outcome> {
         let Request { key, version, .. } = request;
         if self.staged.saturating_add(class.staged()) > self.staged_limit {
+            REFUSAL.with(|refusal| refusal.borrow_mut().push("Staged".to_owned()));
             return Some(Outcome::Refused);
         }
         self.reclaim();
-        let attempt = match (self.storage).begin_fill(
-            &key_bytes(key),
-            CacheVersion(version),
-            TRIES,
-            &mut budget(),
-        ) {
+        let begun =
+            (self.storage).begin_fill(&key_bytes(key), CacheVersion(version), TRIES, &mut budget());
+        if let Err(error) = &begun {
+            REFUSAL.with(|refusal| refusal.borrow_mut().push(format!("Begin{error:?}")));
+        }
+        let attempt = match begun {
             Ok(attempt) => attempt,
             Err(
                 BeginError::BudgetExhausted
@@ -448,7 +449,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         let reserved = attempt.reserve_storage(admitted, metadata, body, TRIES, &mut budget());
         self.departed |= reserved.is_err();
         if let Err(error) = &reserved {
-            REFUSAL.with(|refusal| refusal.replace(Some(format!("{error:?}"))));
+            REFUSAL.with(|refusal| refusal.borrow_mut().push(format!("{error:?}")));
         }
         match reserved {
             Ok(fill) => {

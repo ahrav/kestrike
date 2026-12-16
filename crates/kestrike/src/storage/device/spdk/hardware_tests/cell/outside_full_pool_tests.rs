@@ -137,6 +137,11 @@ impl Run<'_> {
             ops.poll();
             ops.settle(&mut ended);
         }
+        self.captured(control, Some(request.class * 4 / self.groups));
+        ended[0].1
+    }
+
+    fn captured(&mut self, control: &SimControl, group: Option<usize>) {
         let capture = control.capture();
         assert!(!capture.overflow);
         for event in capture.events {
@@ -147,11 +152,17 @@ impl Run<'_> {
                 continue;
             };
             match operation {
-                Operation::Read => self.window.read_commands[request.class * 4 / self.groups] += 1,
+                Operation::Read => {
+                    if let Some(group) = group {
+                        self.window.read_commands[group] += 1;
+                    }
+                }
                 Operation::Write => {
                     self.window.writes += 1;
                     self.written += device.end() - device.start();
-                    self.window.write_commands[request.class * 4 / self.groups] += 1;
+                    if let Some(group) = group {
+                        self.window.write_commands[group] += 1;
+                    }
                     if let Some(last) = self.last_end {
                         self.window.adjacent += u64::from(device.start() == last);
                         self.window.backward += u64::from(device.start() < last);
@@ -172,7 +183,12 @@ impl Run<'_> {
                 }
             }
         }
-        ended[0].1
+    }
+
+    fn reasoned(&mut self) {
+        for reason in REFUSAL.with(|refusal| std::mem::take(&mut *refusal.borrow_mut())) {
+            *self.reasons.entry(reason).or_default() += 1;
+        }
     }
 
     fn settle(&mut self, ops: &mut impl Ops, most: u32) {
@@ -284,6 +300,12 @@ impl Run<'_> {
     }
 }
 
+struct Flying {
+    key: u64,
+    fill: bool,
+    tries: u32,
+}
+
 /// One window's reading: the share of the payload that held extents take, the victims per fill, the share of writes that start at the previous write's end, and the most refusals one fill took.
 struct Reading {
     held_share: f64,
@@ -305,6 +327,7 @@ struct Settings {
     set: String,
     promises: u32,
     allowance: u64,
+    flight: usize,
 }
 
 /// The header bytes of a record of one extent, as the workload's fourth class shows: 8,076 body bytes fill two units.
@@ -358,6 +381,7 @@ fn outside_probe_runs_a_full_pool() {
         set: setting("OUTSIDE_FULL_CLASSES", "four".to_owned()),
         promises: setting("OUTSIDE_FULL_PROMISES", 1),
         allowance: setting("OUTSIDE_FULL_ALLOWANCE", 1),
+        flight: setting("OUTSIDE_FULL_FLIGHT", 1),
     });
 }
 
@@ -377,6 +401,7 @@ fn outside_probe_a_full_pool_holds_its_units_and_scatters_its_writes() {
         set: "four".to_owned(),
         promises: 1,
         allowance: 1,
+        flight: 1,
     });
     let (first, last) = (&readings[0], &readings[readings.len() - 1]);
     assert!(first.adjacent_share > 0.99, "{}", first.adjacent_share);
@@ -404,6 +429,7 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         set,
         promises,
         allowance,
+        flight,
     } = settings;
     let classes = class_set(&set);
     let groups = if set == "four" { 4 } else { classes.len() };
@@ -428,7 +454,7 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
     let universe = ((fit as f64 * spread) as u64).next_multiple_of(classes.len() as u64);
     let law = (exponent > 0.0).then_some(exponent);
     let name = format!(
-        "mib={mib} law={} universe={universe} shape={} classes={set} seed={seed} promises={promises} allowance={allowance}",
+        "mib={mib} law={} universe={universe} shape={} classes={set} seed={seed} promises={promises} allowance={allowance} flight={flight}",
         law.map_or("uniform".to_owned(), |exponent| format!("zipf{exponent}")),
         if wide { "buf256k" } else { "cell" },
     );
@@ -467,7 +493,91 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
     let mut due = step;
     let mut readings = Vec::new();
     let began = Instant::now();
-    while (total as f64) < payloads * payload as f64 {
+    let goal = (payloads * payload as f64) as u64;
+    let mut flying: std::collections::HashMap<u64, Flying> = std::collections::HashMap::new();
+    let mut busy = std::collections::HashSet::new();
+    let (mut starting, mut waiting) = (std::collections::VecDeque::new(), Vec::new());
+    while flight > 1 && (total < goal || !flying.is_empty() || !waiting.is_empty()) {
+        starting.extend(waiting.drain(..));
+        while total < goal && flying.len() + starting.len() < flight {
+            let key = keys.next();
+            if busy.insert(key) {
+                run.window.requests += 1;
+                starting.push_back(Flying {
+                    key,
+                    fill: false,
+                    tries: 0,
+                });
+            }
+        }
+        control.clear_capture();
+        run.maintain();
+        let mut ended = Vec::new();
+        while let Some(start) = starting.pop_front() {
+            id += 1;
+            let class = (start.key % classes.len() as u64) as usize;
+            let request = Request {
+                op: if start.fill { Op::Fill } else { Op::Get },
+                key: start.key,
+                version: versions[start.key as usize].max(1),
+                class,
+            };
+            flying.insert(id, start);
+            ended.extend(ops.start(id, request).map(|outcome| (id, outcome)));
+        }
+        ops.poll();
+        ops.settle(&mut ended);
+        run.captured(&control, None);
+        run.reasoned();
+        for (id, outcome) in ended {
+            let Flying { key, fill, tries } = flying.remove(&id).expect("a request in flight");
+            let group = (key % classes.len() as u64) as usize * 4 / groups;
+            match (fill, outcome) {
+                (false, Outcome::Hit) => {
+                    run.window.hits[group] += 1;
+                    busy.remove(&key);
+                }
+                (false, Outcome::Miss) => {
+                    run.window.misses[group] += 1;
+                    versions[key as usize] += 1;
+                    starting.push_back(Flying {
+                        key,
+                        fill: true,
+                        tries: 0,
+                    });
+                }
+                (true, Outcome::Acked) => {
+                    run.window.fills += 1;
+                    run.window.most_tries = run.window.most_tries.max(tries);
+                    run.window.stalled += u64::from(tries > 8);
+                    busy.remove(&key);
+                }
+                (true, Outcome::Refused) => {
+                    run.window.refused += 1;
+                    run.window.refused_by_class[group] += 1;
+                    run.window.waits += 1;
+                    assert!(
+                        tries < waits,
+                        "fill {key}: refused {tries} times; {:?}",
+                        run.domain
+                    );
+                    waiting.push(Flying {
+                        key,
+                        fill: true,
+                        tries: tries + 1,
+                    });
+                }
+                other => panic!("request {key}: {other:?}"),
+            }
+        }
+        run.window.published += run.written - total;
+        total = run.written;
+        if total >= due {
+            due += step;
+            readings.push(run.print(&name, payload, total));
+        }
+    }
+    while flight == 1 && total < goal {
         let key = keys.next();
         let class = (key % classes.len() as u64) as usize;
         let group = class * 4 / groups;
@@ -502,8 +612,7 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
                 Outcome::Refused => {
                     run.window.refused += 1;
                     run.window.refused_by_class[group] += 1;
-                    let reason = REFUSAL.with(|refusal| refusal.take());
-                    *run.reasons.entry(reason.unwrap_or_default()).or_default() += 1;
+                    run.reasoned();
                     if run.printed < 12 && total > payload {
                         run.printed += 1;
                         println!("FULLREF {name} class={class} try={tries} {:?}", run.domain);
