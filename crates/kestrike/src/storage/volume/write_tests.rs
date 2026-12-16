@@ -1,6 +1,6 @@
 //! The fill write path's in-flight right and its write-set array over the simulated device: a set's first command of an interval with nothing outstanding installs the set's one right from a zero count on its `Filling` slot before the driver call, in the set's first interval and again in a second one, and panics before that call when the slot's word refuses the install; and when the array is full while an ended fill's write is still at the device, a new fill's first receive leaves two sets in the array, where it leaves one when that write completed first, and once the held write and the new fill's tail write have reached their terminals the ended fill's slot counts no right and the new fill's progress holds its tail's units as completed.
 //!
-//! The held-write scenario ([`held_write`]) follows that right from an ended fill to the reuse of its extent. Each run installs one of two fixed pairs of hash keys ([`Layout`]) ahead of its first publication, so the index routes and the slots' placement are the same in every run under a pair; the property tests run under both pairs and each control under the first. Fill A's record is three write commands: one payload command ends in a failed status and the command that carries the header is held at the device. The payload commands reach their terminals before the owner aborts the fill or, held until then, behind that abort, ahead of the first service pass or behind it, where one failed and one written terminal find the write set of an ended fill. The owner aborts the fill, the held command reaches its late terminal, written or failed, and fill B of A's size takes the freed extent under another key or under A's key again. In the two stale-attempt tests and their control, which run the written arm and ask for the landing, the attempt the device recorded for the held command is then landed on the media again, a completed write the device applies twice, which is a fault outside the device's contract; no other run lands it. Each failed status is one the test injects on the simulated device, under which the device moves no byte of the command. The scenario asserts its premises, judges in place fill B's read-back, the bindings behind the refill and the keyed read of the refill's key, and returns its other readings; each test judges the readings of its property:
+//! The held-write scenario ([`held_write`]) follows that right from an ended fill to the reuse of its extent. Each run installs one of two fixed pairs of hash keys ([`Layout`]) ahead of its first publication, so the index routes and the slots' placement are the same in every run under a pair; the property tests run under both pairs and each control under the first. Fill A's record is three write commands: one payload command ends in a failed status and the command that carries the header is held at the device. The payload commands reach their terminals before the owner aborts the fill or, held until then, behind that abort, ahead of the first service pass or behind it, where one failed and one written terminal find the write set of an ended fill. The owner aborts the fill, the held command reaches its late terminal, written or failed, and fill B of A's size takes the freed extent under another key or under A's key again. The two stale-attempt tests and two controls, the one whose read expects the stale identity and the one that withholds the keyed read, run the written arm and ask for the landing: in their runs the attempt the device recorded for the held command is then landed on the media again, a completed write the device applies twice, which is a fault outside the device's contract; no other run lands it. Each failed status is one the test injects on the simulated device, under which the device moves no byte of the command. The scenario asserts its premises, judges in place fill B's read-back, the bindings behind the refill and the keyed read of the refill's key, and returns its other readings; each test judges the readings of its property:
 //! - until the held command's terminal the slot counts one right, service holds the slot and no reservation receives a unit of the extent, whether its siblings' terminals precede the fill's end or follow it; the terminal, of either status, releases the right, and the extent is granted again;
 //! - no terminal behind the fill's end changes what a recovery reads: the metadata region's bytes, the index's sequence word, count of visible keys and bindings, the membership with its entries and the neighbour's bytes are equal ahead of the first of those terminals and behind the service after the last; a written terminal changes the bytes of its own command's range alone, and a terminal of the injected failed status moves no byte;
 //! - after the landing one held slot names the extent, fill B's read, through its lease and by its key, ends in the header's identity refusal with no byte delivered, and the neighbour reads its own bytes.
@@ -1639,10 +1639,10 @@ fn negative_control_a_read_that_expects_the_stale_identity_fails_the_refusal_jud
     read_refused_by_identity(landing.read, HeaderMismatch::Key);
 }
 
-/// The proof that the refusal judgment of the stale-attempt tests requires its keyed read. A run passes the
-/// judgment, which the control asserts as its premise by judging it; the keyed read is then withheld from the
-/// run's readings, and the judgment fails on the missing observation where it would pass on the lease's read
-/// alone.
+/// The proof that the refusal judgment of the stale-attempt tests requires its keyed read. The control asserts as
+/// its premises that the run's landing holds a keyed read and, by judging it, that the run passes the judgment.
+/// The keyed read is then withheld from the run's readings, and the judgment fails on the missing observation,
+/// ahead of its comparison of either read, where it would pass on the lease's read alone.
 #[test]
 #[should_panic(expected = "the landing holds no keyed read of the refill's key")]
 fn negative_control_a_landing_without_its_keyed_read_fails_the_refusal_judgment() {
@@ -1652,6 +1652,10 @@ fn negative_control_a_landing_without_its_keyed_read_fails_the_refusal_judgment(
         key(2),
         Sibling::BeforeEnd,
         Mode::Landing,
+    );
+    assert!(
+        landed(&run).keyed.is_some(),
+        "premise: ahead of the plant the run recorded its keyed read of the refill's key"
     );
     refused_by_identity(landed(&run), HeaderMismatch::Key);
     let landing = (run.landing.as_mut()).expect("premise: the run reached its landing");
