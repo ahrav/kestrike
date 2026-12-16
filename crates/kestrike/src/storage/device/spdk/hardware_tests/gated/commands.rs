@@ -11,9 +11,7 @@ use super::super::cell::commands::{
     taken, told,
 };
 use super::super::cell::device::{Spdk, arena, finish, no_iommu_allowed, reported, unbound};
-use super::super::cell::exercise::{
-    Exercise, USAGE, composing, in_host_time, last_start, record_name,
-};
+use super::super::cell::exercise::{Exercise, USAGE, composing, in_host_time, last_start};
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Untenured, clock_us, kernel_node,
@@ -21,7 +19,6 @@ use super::super::cell::measure::{
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
 use super::super::cell::rules::Composition;
-use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::{Systemd, unit_name};
 use super::instants::{self, Armed, Given};
@@ -266,7 +263,9 @@ pub(crate) fn owner_under(
 }
 
 /// `served` runs the tenure of start `ordinal` under the watch of its instant. The unit's variables state the
-/// instant, and the state directory's open records state whether an earlier start of the cycle stands.
+/// instant, and the state directory's open records state whether an earlier start of the cycle stands. It lodges
+/// the start's armed record ahead of the tenure and exits 2 where that record is not confirmed, so no accepted
+/// open of a start with an instant stands without its armed record.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
@@ -283,6 +282,9 @@ pub(crate) fn served(
         Ok(watch) => watch,
         Err(why) => return usage(&why),
     };
+    if let Err(why) = Armed::lodged(&base.state, base, ordinal, crash) {
+        return usage(&why);
+    }
     let _composed = composing(Composition::Cache { named: None });
     // SAFETY: `HeldLog::begin` runs before `tenure` starts the owner's SPDK environment.
     let held = unsafe { HeldLog::begin() };
@@ -717,10 +719,9 @@ pub(super) fn behind_launch(exit: i32, exercise: &Exercise, crash: &Given) -> i3
     }
 }
 
-/// `armed` publishes the armed record of the start that just launched, the state directory's last start, where
-/// `crash` names an instant. It is the record's first write: an entry that stands at the record's name stays, and
-/// counts as written only where it reads as the record this start writes. It publishes no record of a stream
-/// outside the domain that [`Given::streams`] holds, the domain [`Armed::read`] reads.
+/// `armed` lodges the armed record of the start that just launched, the state directory's last start, where
+/// `crash` names an instant, as [`Armed::lodged`] does. The owner's command lodged the record ahead of its tenure,
+/// so the start finds it standing and counts it as written where it reads as the record this start writes.
 ///
 /// It exits 0 behind the record and for a start that was given no instant. Where the record is not confirmed it
 /// exits 1 and tells that it did not stop the owner's unit, which stays active with its instant until `stop` or
@@ -731,27 +732,9 @@ pub(super) fn armed(exercise: &Exercise, crash: &Given) -> i32 {
     }
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let unread = |error: std::io::Error| (0, format!("the start history: {:?}", error.kind()));
-    let recorded = last_start(dir).map_err(unread).and_then(|ordinal| {
-        let record = (ordinal > 0).then(|| Armed::of((base, ordinal), crash));
-        let unstarted = || (ordinal, "the launch left no start record".to_owned());
-        let record = record.flatten().ok_or_else(unstarted)?;
-        let name = record_name("armed", ordinal);
-        if let Err(why) = crash.streams() {
-            let unwritten =
-                format!("{name} is not written for a stream that no start admits: {why}");
-            return Err((ordinal, unwritten));
-        }
-        match state::lodged_first(dir, &name, instants::line(&record).as_bytes()) {
-            Ok(()) => Ok(()),
-            Err(error) if state::replaced(&error) => match Armed::read(dir, base, ordinal) {
-                Ok(Some(standing)) if standing == record => Ok(()),
-                _ => Err((
-                    ordinal,
-                    format!("{name} holds another record than this start's"),
-                )),
-            },
-            Err(error) => Err((ordinal, format!("{name}: {:?}", error.kind()))),
-        }
+    let recorded = (last_start(dir).map_err(unread)).and_then(|ordinal| match ordinal {
+        0 => Err((0, "the launch left no start record".to_owned())),
+        _ => Armed::lodged(dir, base, ordinal, crash).map_err(|why| (ordinal, why)),
     });
     match recorded {
         Ok(()) => 0,

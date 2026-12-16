@@ -8,7 +8,10 @@
 //! - UNARMED-FREE: the serving turn calls [`turned`] once, which reads [`WATCH`]. The thread-local holds nothing
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
 //!   counter. An installed watch is handed a [`Turn`] every turn, armed or not: the wire's counts, a copy of the
-//!   volume's report and the command table's count.
+//!   volume's report and the command table's count. On the turn of an acknowledgment it takes one try of the
+//!   capture mutex for the journal's end. At most once in [`ASK_PERIOD_US`] it reads the state directory for an
+//!   ask, and for an ask it answers it takes one try of the capture mutex, copies the slot facts where its tenure
+//!   stands behind an earlier start, and writes and syncs the record on the owner's thread, inside the turn.
 //! - RECORD-BEFORE-PARK: a hold parks the owner's thread behind its attempt to publish the record of its turn,
 //!   whether or not the publication succeeded, so no serving turn follows a record of a hold that a reader can
 //!   see. The park's hook does not return while the tenure serves: the unit's returns only with the process's
@@ -58,8 +61,8 @@ pub(crate) const DEFAULT_PACE_MS: u64 = 5;
 /// The longest pace of a stream, in milliseconds. The pace is one sleep between two refills of the stream, which
 /// the crash exercise's `fill` sends; that `fill` is a command the exercise's cases add, and no command of this
 /// module paces a stream. Through each such sleep the streaming fill holds the ledger: it can hold the ledger for
-/// one pace behind its owner's end, and a command that opens the ledger inside that time is refused it. A kill
-/// does not wait for the fill.
+/// one pace behind its owner's end, and a command that opens the ledger inside that time is refused it. The
+/// exercise's `kill`, which those cases add too, does not wait for the fill.
 pub(crate) const MAX_PACE_MS: u64 = 60_000;
 /// The owner looks for an ask at the end of a turn, at most once in this many microseconds of the turn clock.
 pub(crate) const ASK_PERIOD_US: u64 = 10_000;
@@ -73,8 +76,9 @@ pub(crate) const ASKED: &str = "asked";
 pub(crate) enum Instant {
     /// The volume's report reads more payload writes submitted than done and failed.
     PayloadWrite,
-    /// The journal's persisted prefix lies below its head, no sealed block waits for its write and the report reads
-    /// a metadata command outstanding.
+    /// The journal's persisted prefix lies below its head, the log reads no block as pending (a sealed block that
+    /// waits for its write while no block's write is outstanding) and the report reads a metadata command
+    /// outstanding.
     SuffixWrite,
     /// The fill refills its filled keys behind the pattern's last act until it is ended.
     Streaming,
@@ -182,7 +186,9 @@ impl Given {
         }
         let number = |short: &str, unset: u64, values: &str| match set(short)? {
             None => Ok(unset),
-            Some(_) => reader.number(short).map_err(|_| admits(short, values)),
+            // The number's reader takes the text this read returned, so each variable is read once.
+            Some(text) => (Reader(&|_| Some(text.clone().into())).number(short))
+                .map_err(|_| admits(short, values)),
         };
         let rounds = number(ROUNDS, DEFAULT_ROUNDS, "a whole number above 0")?;
         let paces = format!("a whole number of at most {MAX_PACE_MS}");
@@ -330,8 +336,9 @@ pub(crate) fn earlier(
 
 /// `same_stream` holds the start that comes next in `dir` to the stream of the start it stands behind. It accepts
 /// `given` where [`earlier`] finds no such start, and where `given` streams the rounds that start's armed record
-/// states: none where that start holds no armed record or the record of a held instant. It compares the rounds
-/// alone: they size a tenure, and a held word and a pace size none.
+/// states: none where that start holds no armed record or the record of a held instant. An accepted start that
+/// was given an instant holds its armed record, since its owner's command lodges the record ahead of its tenure.
+/// It compares the rounds alone: they size a tenure, and a held word and a pace size none.
 ///
 /// # Errors
 ///
@@ -394,8 +401,7 @@ impl Armed {
     }
 
     /// `read` returns the armed record of start `ordinal`, as [`recorded`] reads it, and `None` where no armed
-    /// record stands: the start was given no instant, its launch returned another status than 0, or the start
-    /// could not publish the record.
+    /// record stands: the start was given no instant, or its owner's command ended ahead of the record.
     ///
     /// # Errors
     ///
@@ -426,6 +432,42 @@ impl Armed {
         let stream = (Some(given.rounds), Some(given.pace_ms));
         Some(self.instant) == given.instant
             && (self.instant != Instant::Streaming || (self.rounds, self.pace_ms) == stream)
+    }
+
+    /// `lodged` publishes the armed record of start `ordinal` that was given `given`, and none for a start that
+    /// was given no instant. It is the record's first write: an entry that stands at the record's name stays, and
+    /// counts as written only where it reads as the record this start writes. The owner's command lodges the
+    /// record ahead of its tenure, so an accepted open of a start with an instant stands beside its armed record,
+    /// and the start lodges it again behind its launch.
+    ///
+    /// # Errors
+    ///
+    /// `lodged` returns an error that names the record: for a stream outside the domain that [`Given::streams`]
+    /// holds, with nothing written; for an entry that reads as another record than this start's; and the kind of
+    /// the publication's failure.
+    pub(crate) fn lodged(
+        dir: &Path,
+        base: &Base,
+        ordinal: u64,
+        given: &Given,
+    ) -> Result<(), String> {
+        let Some(record) = Self::of((base, ordinal), given) else {
+            return Ok(());
+        };
+        let name = record_name("armed", ordinal);
+        if let Err(why) = given.streams() {
+            return Err(format!(
+                "{name} is not written for a stream that no start admits: {why}"
+            ));
+        }
+        match state::lodged_first(dir, &name, line(&record).as_bytes()) {
+            Ok(()) => Ok(()),
+            Err(error) if state::replaced(&error) => match Self::read(dir, base, ordinal) {
+                Ok(Some(standing)) if standing == record => Ok(()),
+                _ => Err(format!("{name} holds another record than this start's")),
+            },
+            Err(error) => Err(format!("{name}: {:?}", error.kind())),
+        }
     }
 }
 
@@ -609,7 +651,8 @@ impl Record {
     ///
     /// `read` returns [`recorded`]'s error, and an error for a record whose word and ask do not pair: an answer
     /// states [`ASKED`] with its ask's number, which is above 0, and a hold states a held instant's word with no
-    /// number.
+    /// number. It returns an error for a hold's record that states what no hold writes, as [`Record::held`]
+    /// reads it.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let record: Option<Self> = recorded(dir, "instant", ordinal, base)?;
         let paired = |record: &Self| match record.ask {
@@ -621,8 +664,27 @@ impl Record {
                 "{} states a word that its ask's number does not pair with",
                 record_name("instant", ordinal)
             )),
+            Some(record) if record.ask.is_none() && !record.held() => Err(format!(
+                "{} states a hold that no hold writes",
+                record_name("instant", ordinal)
+            )),
             record => Ok(record),
         }
+    }
+
+    /// Whether the record states what a hold at its word writes: no reuse, since a tenure behind an earlier start
+    /// arms no hold; an operation of the instant's kind outstanding; beside `suffix-write-outstanding` a persisted
+    /// prefix below the head; and no range without a fill in flight.
+    fn held(&self) -> bool {
+        let Some(instant) = Instant::parse(&self.instant).filter(|instant| instant.held()) else {
+            return false;
+        };
+        let filling = (self.in_flight.as_ref()).is_some_and(|flight| flight.op == Op::Fill.word());
+        let written = instant != Instant::SuffixWrite || self.journal.persisted < self.journal.head;
+        self.reuse.is_none()
+            && (self.outstanding.of_kind(instant)).is_some_and(|count| count > 0)
+            && written
+            && (self.ranges.is_empty() || filling)
     }
 }
 
@@ -733,7 +795,8 @@ impl Watch {
     /// `of` builds the watch of start `ordinal` over a pattern of `keys` keys. Where [`earlier`] finds a start the
     /// tenure stands behind, the watch arms no hold and takes the ranges that start's record of a hold names; an
     /// answer to an ask is a snapshot of a tenure that served on and shows nothing of how its fill in flight
-    /// ended, so the watch takes no range from one. `park` runs once, behind the record of a hold, and does not
+    /// ended, so the watch takes no range from one. `park` runs once, behind the hold's attempt to publish its
+    /// record, whether or not a record stands, and does not
     /// return while the tenure serves: the unit's hook returns only with the process's end, and a case's raises
     /// the tenure's stop before it returns.
     ///
@@ -843,18 +906,19 @@ impl Watch {
     /// instant's device operation is outstanding and the journal's words are read. It takes one try of the
     /// capture mutex on such a turn, and none on a turn whose report reads no operation of the instant's kind
     /// outstanding; where the try finds the mutex held, the hold waits for the next such turn whose try succeeds,
-    /// which can be the turn of a later write. It parks no owner whose stop its own read has seen. It holds
-    /// nothing on a turn that saw the tenure ending, and as its last step ahead of the record it reads the
-    /// tenure's stop, the unit's live stop with it, and the host loop's exit predicate, which names an exit for a
-    /// lost volume. So a write submitted under a drain parks no owner that a stop would end. A stop behind that
-    /// read meets a parked owner.
+    /// which can be the turn of a later write. It parks no owner whose stop its own read has seen: as its last
+    /// step ahead of the record it reads the tenure's stop, the unit's live stop first, and the host loop's exit
+    /// predicate, which names an exit for a lost volume, and it holds nothing where that read or the turn itself
+    /// saw the tenure ending. So a write submitted under a drain parks no owner that a stop would end. A stop
+    /// behind that read meets a parked owner.
     ///
     /// The owner parks behind a publication that failed too. A publication can fail behind its rename, with the
     /// record at its name, and an owner that served on would end the write its record names outstanding. Where
-    /// no record stands, the command that waits for it ends at its limit. Behind a publication that failed
-    /// earlier in the tenure, the hold parks with no further publication tried.
+    /// no record stands, the command that waits for it ends at its limit: that command is the crash exercise's
+    /// `fill`, which the exercise's cases add. Behind a publication that failed earlier in the tenure, the hold
+    /// parks with no further publication tried and writes at once that its record is not written.
     fn hold(&mut self, turn: &Turn<'_>) -> bool {
-        let armed = self.armed(turn.acts.acked) && !turn.ending;
+        let armed = self.armed(turn.acts.acked);
         let Some(instant) = self.instant.filter(|_| armed) else {
             return false;
         };
@@ -869,7 +933,8 @@ impl Watch {
         if instant == Instant::SuffixWrite && !write_outstanding {
             return false;
         }
-        if (turn.stopped)() {
+        let stopped = (turn.stopped)();
+        if stopped || turn.ending {
             return false;
         }
         // The record's refusal is written by `published`; the park follows it either way.
@@ -913,11 +978,18 @@ impl Watch {
     /// `published` writes the record of this turn and returns whether the publication succeeded; it tells a
     /// failure, and writes the refusal of a hold's record to the error stream at once, ahead of the park. Behind
     /// a failure of any kind the watch tries no publication from then on, so an ask that stands
-    /// gets no answer. A failed publication can leave another writer's entry at the record's name or at its
+    /// gets no answer, and a hold writes at once that its record is not written. A failed publication can leave
+    /// another writer's entry at the record's name or at its
     /// staging name: the writer's failed write or sync returns its own error where another entry took the
     /// staging name meanwhile, and a further publication would begin by unlinking that entry.
     fn published(&mut self, turn: &Turn<'_>, cause: Cause, journal: Journal) -> bool {
         if self.failed {
+            if let Cause::Held(_) = cause {
+                let name = record_name("instant", self.ordinal);
+                // The refusal of the earlier publication stays with the owner's deferred lines.
+                let unwritten = "is not written behind an earlier failed publication";
+                said::written(&format_args!("cell: {name} {unwritten}"));
+            }
             return false;
         }
         let (word, ask) = match cause {
@@ -1014,7 +1086,8 @@ pub(super) fn owed(ends: &[u64], persisted: u64) -> u64 {
     ends.iter().filter(|end| **end <= persisted).count() as u64
 }
 
-/// `journal` reads the journal's words, and whether a sealed block waits for its write, under one try of the
+/// `journal` reads the journal's words, and whether the log reads a block as pending (a sealed block waits for its
+/// write and no block's write is outstanding), under one try of the
 /// capture mutex. `None` where the try finds the mutex held or the storage closed.
 fn journal(storage: &Storage<TestPlatform>) -> Option<(Journal, bool)> {
     let read = storage.with_suffix(|log| {

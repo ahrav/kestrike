@@ -262,11 +262,11 @@ pub(crate) struct Gated<'g> {
 }
 
 impl Gated<'_> {
-    /// Whether a stop of the tenure is requested or raised at the call, or the unit's stop is asked.
+    /// Whether the unit's stop is asked, or a stop of the tenure is requested or raised, at the call. It reads
+    /// the unit's live stop first, so that read is taken at every call.
     pub(super) fn stopped(&self) -> bool {
-        self.requested.load(Ordering::Acquire)
-            || self.stop.load(Ordering::Acquire)
-            || (self.stop_asked)()
+        let asked = (self.stop_asked)();
+        asked || self.requested.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire)
     }
 }
 
