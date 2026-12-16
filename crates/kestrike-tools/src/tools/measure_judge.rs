@@ -1693,13 +1693,19 @@ pub fn published(
     let left = |reason: String| unwritten(format!("{reason}; {part:?} is left as it is"));
     match staged.metadata() {
         Ok(made) if made.is_file() => {
-            let offset = staged
-                .stream_position()
-                .map_err(|error| left(format!("the staged file's offset is unread: {error}")))?;
-            if made.len() != 0 || offset != 0 {
+            let offset = match staged.stream_position() {
+                Ok(offset) => Some(offset),
+                Err(error) if error.kind() == io::ErrorKind::NotSeekable => None,
+                Err(error) => {
+                    let unread = format!("the staged file's offset is unread: {error}");
+                    return Err(left(unread));
+                }
+            };
+            if made.len() != 0 || offset.is_some_and(|offset| offset != 0) {
+                let at = offset.map_or(String::new(), |offset| format!(" at offset {offset}"));
                 return Err(left(format!(
-                    "the staged file holds {} bytes at offset {offset}, and the receipt is \
-                     written only to an empty staged file at offset 0",
+                    "the staged file holds {} bytes{at}, and the receipt is written only to an \
+                     empty staged file at offset 0",
                     made.len()
                 )));
             }

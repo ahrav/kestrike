@@ -6581,6 +6581,79 @@ fn a_stage_that_holds_bytes_or_stands_past_offset_0_is_refused_with_both_names_l
 }
 
 #[test]
+fn a_regular_stage_that_takes_no_seek_reaches_its_write_and_another_unread_offset_is_refused() {
+    use kestrike_tools::tools::measure_judge::published;
+    use std::io::{Seek, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_PATH: i32 = 0o10000000;
+    let scratch = Scratch::new();
+    let gone = Some(std::io::ErrorKind::NotFound);
+    let (path, part) = (
+        scratch.0.join("r.receipt"),
+        scratch.0.join("r.receipt.part"),
+    );
+    let empty_regular = |staged: &fs::File| {
+        let made = staged.metadata().expect("the handle's attributes read");
+        assert!(made.is_file() && made.len() == 0, "{made:?}");
+    };
+    let staged = fs::File::open("/proc/self/ns/mnt").expect("the namespace file opens");
+    empty_regular(&staged);
+    let unsought = (&staged)
+        .stream_position()
+        .expect_err("the namespace file's handle takes no seek");
+    let no_seek = std::io::ErrorKind::NotSeekable;
+    assert_eq!(unsought.kind(), no_seek, "{unsought}");
+    let unwritten = (&staged)
+        .write_all(WROTE)
+        .expect_err("the namespace file's handle takes no write");
+    let refusal = published(&path, &part, staged, WROTE, before_link());
+    let stated = format!(
+        "{path:?}: the receipt is not written: {unwritten}; {path:?} is absent; {part:?} is \
+         absent, and fio-run removes nothing there"
+    );
+    assert_eq!(
+        refusal,
+        Err(stated),
+        "a regular stage that takes no seek is refused by its write, behind the entry check"
+    );
+    assert_eq!(lookup_error(&path), gone, "no receipt is linked");
+    assert_eq!(lookup_error(&part), gone, "no staging name is made");
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .expect("the staging file is made");
+    let staged = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_PATH)
+        .open(&part)
+        .expect("the staging file opens path-only");
+    empty_regular(&staged);
+    let unread = (&staged)
+        .stream_position()
+        .expect_err("a path-only handle reads no offset");
+    assert_ne!(unread.kind(), no_seek, "{unread}");
+    let untouched = Publication {
+        link: linked_ahead,
+        directory_sync: synced_ahead,
+        unlink: unlinked_ahead,
+        staged_sync: staged_ahead,
+    };
+    let refusal = published(&path, &part, staged, WROTE, untouched);
+    let stated = format!(
+        "{path:?}: the receipt is not written: the staged file's offset is unread: {unread}; \
+         {part:?} is left as it is"
+    );
+    assert_eq!(
+        refusal,
+        Err(stated),
+        "an offset unread for another reason than a handle that takes no seek is refused"
+    );
+    assert_eq!(read(&part), b"", "the stage stays empty");
+    assert_eq!(lookup_error(&path), gone, "no receipt is linked");
+}
+
+#[test]
 fn each_arm_of_the_publication_states_both_names_as_it_leaves_them() {
     use kestrike_tools::tools::measure_judge::published;
     use std::os::unix::fs::PermissionsExt;
