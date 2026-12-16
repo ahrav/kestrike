@@ -348,8 +348,9 @@ fn under_mdts(fields: Fields, mdts: u8) -> Fields {
 /// command. The pages are the reserving EBS fixture's, which report the extended host IDs and the reservations an
 /// owner's attach of a shared volume requires ahead of the derivation. MDTS 1 admits 8,192 bytes, below the
 /// fixture's unit of 32 blocks of 512 bytes. Under MDTS 9 the command is the driver's 256 KiB, below a unit of
-/// 1,024 blocks that both sources report. A unit equal to the command derives: MDTS 2 admits the fixture's 16,384
-/// bytes.
+/// 1,024 blocks that both sources report. The bound is the unit's bytes against the command's: MDTS 2 admits
+/// 16,384 bytes, so a unit of 33 blocks refuses by its one block above them, and the fixture's unit, equal to the
+/// command, derives.
 #[test]
 fn a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_command() {
     let wide = Fields {
@@ -358,7 +359,13 @@ fn a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_comm
         vendor: Some((1023, 7, 1023)),
         ..RESERVING_EBS
     };
-    for fields in [RESERVING_EBS, wide] {
+    let block_above = Fields {
+        nawupf: 32,
+        nabspf: 32,
+        vendor: Some((32, 7, 32)),
+        ..RESERVING_EBS
+    };
+    for fields in [RESERVING_EBS, wide, block_above] {
         let facts = facts(fields);
         let pages = facts.identify.decoded().unwrap();
         assert_eq!(
@@ -370,7 +377,8 @@ fn a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_comm
     assert_eq!(
         [
             derive(under_mdts(RESERVING_EBS, 1)),
-            derive(under_mdts(wide, 9))
+            derive(under_mdts(wide, 9)),
+            derive(under_mdts(block_above, 2))
         ],
         [
             atomics(AtomicsRefusal::UnitExceedsCommand {
@@ -380,6 +388,10 @@ fn a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_comm
             atomics(AtomicsRefusal::UnitExceedsCommand {
                 unit_bytes: 524_288,
                 command: 262_144
+            }),
+            atomics(AtomicsRefusal::UnitExceedsCommand {
+                unit_bytes: 16_896,
+                command: 16_384
             })
         ]
     );

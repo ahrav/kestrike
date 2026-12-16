@@ -489,6 +489,14 @@ fn step_one_rows() -> Vec<Case> {
             ..case("E = 0 awaits the fresh path", 0, Check::Fresh)
         },
         Case {
+            shard: ShardRecord {
+                active: VolumeId::new("vol-0c").unwrap(),
+                ..shard_record(0)
+            },
+            flip: Flip::None,
+            ..case("another active volume at E = 0", 0, Check::Deposed)
+        },
+        Case {
             arms: vec![Arm::Unavailable],
             flip: Flip::None,
             ..case(
@@ -1213,15 +1221,17 @@ fn negative_control_a_restart_that_commands_the_device_after_its_refusal() {
 /// One client reads the role of an owned record at `E > 0`. A raw store write then raises the generation at `E = 0`
 /// under the same owner and active volume, and the restart on that client refuses at its step 1 with no flip, no
 /// recovery hint, no device command and no store write. The raised record stands above the mark the role read left
-/// in the client's log, so the restart's read raises that mark and the client stays in service. The raw write
-/// stands for a writer outside the code, since no writer in it leaves that record. The store client raises a
-/// generation by its flip and its supersession alone. The flip writes
+/// in the client's log, so the restart's read raises that mark and the client stays in service. A second raw write
+/// sets that record to `E = 1`, and the restart on the same client then issues every device command of `FULL`: the
+/// check refuses `E = 0` alone. The first raw write stands for a writer outside the code, since no writer in it
+/// leaves that record. The store client raises a generation by its flip and its supersession alone. The flip writes
 /// `flip::flipped`'s record, which names the spare, a volume other than the active one, as the next generation's
 /// active volume, and the supersession refuses a shared reach. Step 1 refuses a record that names another active
-/// volume as `Deposed`, and no later flip returns to this volume: the reconciler raises a displaced volume's record
-/// to at least active ahead of its flip, and names or activates a spare only while that spare's record reads
-/// unused (ONE-TENURE-PER-VOLUME in `failover::reconcile`). The client's create writes only where no record stands,
-/// and each of its other writes keeps the generation and keeps or raises `E`.
+/// volume as `Deposed` ahead of this check, which the row `another active volume at E = 0` of
+/// `refuse_at_each_check` holds, and no later flip returns to this volume: the reconciler raises a displaced
+/// volume's record to at least active ahead of its flip, and names or activates a spare only while that spare's
+/// record reads unused (ONE-TENURE-PER-VOLUME in `failover::reconcile`). The client's create writes only where no
+/// record stands, and each of its other writes keeps the generation and keeps or raises `E`.
 #[test]
 fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_device_command() {
     let store = store(shard_record(4), volume_record());
@@ -1265,6 +1275,14 @@ fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_d
         received,
         "the store received no write"
     );
+    crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+        attempts: 1,
+        ..record
+    });
+    restart()
+        .run(&mut restarting, &sample(), &mut card)
+        .expect("the raised record at E = 1 restarts");
+    assert_eq!(card.log, FULL, "the check refuses E = 0 alone");
 }
 
 /// Every `Check` falls in exactly one class: the flip on observed evidence or exhausted counters, the hold with a

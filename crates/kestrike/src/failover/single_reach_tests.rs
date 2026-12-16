@@ -2120,6 +2120,8 @@ fn single_reach_check_persist_on_a_failed_local_write() {
 
 /// A volume record that pins another pair than the local record's for the live attach refuses
 /// `EnrollRefused(Altered)` behind the local record and its hold, with no device call and no write to the store.
+/// [`Script`] logs no admission, so the case reads one through the double's hook: the refusal precedes the attach's
+/// admission as it precedes every device command.
 /// The pinned pair carries the own key under another host ID, so the enrollment key the sequence hands `persist`
 /// is the own key. [`Locals`] checks no key and keeps the one it was handed, so the case reads it there, and a
 /// writer that checks the key passes as the double does.
@@ -2148,7 +2150,9 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
         fresh_fixture::store(shared, volume.clone())
     });
     let received = store.0.borrow().received();
-    let mut script = fresh_script();
+    let admitted = std::rc::Rc::new(Cell::new(false));
+    let seen = std::rc::Rc::clone(&admitted);
+    let mut script = fresh_script().on("admit", move || seen.set(true));
     let mut local = Locals::default();
     let run = activated(&store, &mut local, &mut script);
     assert_eq!(
@@ -2159,6 +2163,17 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
         })
     );
     assert!(script.calls().is_empty());
+    assert!(
+        !admitted.get(),
+        "the refusal precedes the attach's admission"
+    );
+    script
+        .admit(instance())
+        .expect("the double's admission passes");
+    assert!(
+        admitted.get(),
+        "premise: the hook reads an admission of the double"
+    );
     assert_eq!(shard_now(&store), record);
     assert_eq!(
         (local.persists, local.key, local.held.get(), local.markers),
