@@ -531,6 +531,31 @@ fn module_keyword(ident: &Ident) -> bool {
     ident == "self" || ident == "crate" || ident == "super"
 }
 
+/// The names an import binds, with `*` for a glob. A `self` leaf binds
+/// the name of its parent path segment.
+fn bound_names(tree: &syn::UseTree, parent: Option<&Ident>, out: &mut Vec<String>) {
+    use syn::UseTree;
+    match tree {
+        UseTree::Path(path) => bound_names(&path.tree, Some(&path.ident), out),
+        UseTree::Group(group) => {
+            for tree in &group.items {
+                bound_names(tree, parent, out);
+            }
+        }
+        UseTree::Name(leaf) if leaf.ident == "self" => out.extend(parent.map(name)),
+        UseTree::Name(leaf) => out.push(name(&leaf.ident)),
+        UseTree::Rename(alias) if alias.rename != "_" => out.push(name(&alias.rename)),
+        UseTree::Rename(_) => {}
+        UseTree::Glob(_) => out.push("*".to_owned()),
+    }
+}
+
+/// `{name}@?` marks an undetermined module binding. Paths through that
+/// binding remain unresolved.
+fn undetermined_module(name: &str) -> String {
+    format!("{name}@?")
+}
+
 /// The rule-named names an import binds by a rename of another spelling.
 /// In a macro's input, where the expansion decides what the import binds,
 /// a same-spelling rename and a plain import count as well.
@@ -715,14 +740,20 @@ impl Index {
     }
 
     fn module_path(&self, mut parts: Vec<String>) -> Vec<String> {
-        if let Some(first) = parts.first()
-            && let Some(identity) = self
-                .scopes
-                .iter()
-                .rev()
-                .find_map(|scope| scope.modules.get(first))
-        {
-            parts[0] = identity.clone();
+        let Some(first) = parts.first() else {
+            return parts;
+        };
+        let mut glob = false;
+        for scope in self.scopes.iter().rev() {
+            if let Some(identity) = scope.modules.get(first) {
+                parts[0] = if glob {
+                    undetermined_module(first)
+                } else {
+                    identity.clone()
+                };
+                return parts;
+            }
+            glob |= scope.modules.contains_key("*");
         }
         parts
     }
@@ -2209,7 +2240,11 @@ impl Index {
         self.scopes.push(Scope::default());
         let block_values = self.block_values(block);
         // A block's inline modules and types are private to the block, so
-        // a path through one names the block's own item.
+        // a path through one names the block's own item. A block import
+        // binds its names nearer than an outer block's, under their own
+        // spelling, and a glob can bind any name. The scan treats the
+        // module identity of a declaration or import under an undecided
+        // `cfg` as undetermined.
         for stmt in &block.stmts {
             let (ident, attrs) = match stmt {
                 Stmt::Item(Item::Mod(item)) if item.content.is_some() => (&item.ident, &item.attrs),
@@ -2218,10 +2253,32 @@ impl Index {
                 Stmt::Item(Item::Union(item)) => (&item.ident, &item.attrs),
                 Stmt::Item(Item::Trait(item)) => (&item.ident, &item.attrs),
                 Stmt::Item(Item::Type(item)) => (&item.ident, &item.attrs),
+                Stmt::Item(Item::Use(item)) => {
+                    if !disabled(&item.attrs) {
+                        let mut names = Vec::new();
+                        bound_names(&item.tree, None, &mut names);
+                        let undecided = conditional(&item.attrs);
+                        if let Some(scope) = self.scopes.last_mut() {
+                            for bound in names {
+                                let identity = if undecided || bound == "*" {
+                                    undetermined_module(&bound)
+                                } else {
+                                    bound.clone()
+                                };
+                                scope.modules.insert(bound, identity);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             if !disabled(attrs) {
-                let identity = self.module_identity(ident);
+                let identity = if conditional(attrs) {
+                    undetermined_module(&name(ident))
+                } else {
+                    self.module_identity(ident)
+                };
                 if let Some(scope) = self.scopes.last_mut() {
                     scope.modules.insert(name(ident), identity);
                 }

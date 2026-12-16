@@ -4719,6 +4719,38 @@ fn block_types_and_block_globs_stand_nearer_than_the_module() {
     }
 }
 
+/// A block import names its own target over an outer block's module of
+/// the same name, and a nearer glob or an undecided `cfg` leaves the
+/// qualifier's module undetermined, so each read fails the scan.
+#[test]
+fn a_qualified_read_takes_the_nearest_binding_of_its_first_segment() {
+    let provider = (
+        "provider.rs",
+        "pub mod m { pub const RULE_TEXT: &str = \"actual\"; }",
+    );
+    for (source, ending) in [
+        (
+            "mod other { pub const RULE_TEXT: &str = \"uncataloged\"; }\npub fn run() { mod m { pub const RULE_TEXT: &str = \"cataloged\"; } { use self::other as m; Failure::Violation(0, m::RULE_TEXT); } }",
+            "cannot resolve rule constant path m::RULE_TEXT",
+        ),
+        (
+            "mod m { pub const RULE_TEXT: &str = \"actual\"; }\npub fn run() { #[cfg(unix)] mod m { pub const RULE_TEXT: &str = \"decoy\"; } Failure::Violation(0, m::RULE_TEXT); }",
+            "no string constant RULE_TEXT",
+        ),
+        (
+            "pub fn run() { mod m { pub const RULE_TEXT: &str = \"decoy\"; } { use crate::provider::*; Failure::Violation(0, m::RULE_TEXT); } }",
+            "no string constant RULE_TEXT",
+        ),
+    ] {
+        assert_ast_refusal(
+            &ast_fixture(&[("fixture.rs", source), provider], false).scan(),
+            ending,
+        );
+    }
+    let block = "pub fn run() { mod m { pub const RULE_TEXT: &str = \"cataloged\"; } { Failure::Violation(0, m::RULE_TEXT); } }";
+    assert_ast_rules(ast_scan(block), &["cataloged"]);
+}
+
 /// A file under `bin/` that no declaration owns is a binary's crate root,
 /// so its `crate::` path names none of the library's items. A forwarding
 /// entry names one function, so a second function it matches fails the
