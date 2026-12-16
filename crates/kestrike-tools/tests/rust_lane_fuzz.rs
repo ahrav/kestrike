@@ -111,7 +111,7 @@ case " $* " in
     echo "units=[${{CARGO_PROFILE_RELEASE_CODEGEN_UNITS-unset}}]" >> "$STUB_BUILD_ENV"
     echo '{{"reason": "compiler-artifact", "target": {{"name": "sim_worker"}}, "executable": {path}}}'; exit {} ;;
   *" fuzz run "*" frame "*) [ -z "${{STUB_FRAME_ARGS:-}}" ] || printf '%s\n' "$@" > "$STUB_FRAME_ARGS"; cat "$STUB_RUN"; exit {} ;;
-  *" --doc "*) [ -z "${{STUB_DOCTESTS:-}}" ] || echo "$*" > "$STUB_DOCTESTS"; exit {} ;;
+  *" --doc "*) [ -z "${{STUB_DOCTESTS:-}}" ] || printf '%s\n' "$@" > "$STUB_DOCTESTS"; exit {} ;;
   *) cat "$STUB_RUN"; exit 0 ;;
 esac
 "#,
@@ -207,9 +207,9 @@ fn a_worker_target_credits_only_with_a_generated_pass() {
 /// The pinned nightly's rustdoc fails a `compile_fail` block whose stated error code the compiler
 /// does not give, and the pinned stable's checks only that the block fails. Each fuzz lane
 /// therefore hands the doctests of the crates that hold such blocks to the Cargo of its
-/// `NIGHTLY` pin, under the step's 6-minute deadline, and a failing run ends the lane ahead of the
-/// frame run. A pull request runs `fuzz-smoke` and the schedule runs `fuzz`, so the case holds the
-/// step in both.
+/// `NIGHTLY` pin, one argument a word, under the step's 6-minute deadline, and a failing run ends
+/// the lane ahead of the frame run, behind the pins' record and the seeds-only `fuzz.json`. A pull
+/// request runs `fuzz-smoke` and the schedule runs `fuzz`, so the case holds the step in both.
 #[test]
 fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run() {
     for smoke in [false, true] {
@@ -241,13 +241,20 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
         );
         assert_eq!(
             newlines(lane.read("doctests-call.txt")),
-            "+nightly-2026-07-27 test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler\n",
+            "+nightly-2026-07-27\ntest\n--locked\n--doc\n-p\nkestrike\n-p\ncampaign-supervisor\n-p\nkestrike-reconciler\n",
             "smoke={smoke}"
         );
         assert_eq!(
             newlines(lane.read("evidence/failure.txt")),
             "doctests failed; see doctests.txt in the evidence\n",
             "smoke={smoke}"
+        );
+        let pins = lane.read("evidence/pins.txt");
+        assert!(pins.contains("cargo-fuzz 0.13.2"), "smoke={smoke}: {pins}");
+        let record = newlines(lane.read("evidence/fuzz.json"));
+        assert!(
+            record.starts_with("{\"seeds\": ") && !record.contains("runs"),
+            "smoke={smoke}: {record}"
         );
         assert!(
             !lane.path("frame-args.txt").exists(),
@@ -265,6 +272,41 @@ fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_t
             "smoke={smoke}, doctests_exit=0: {step:?}"
         );
     }
+}
+
+/// A fuzz lane's receipt reads `fuzz.json` and `exit.txt` of the evidence. The doctest step stands
+/// behind the lane's seeds-only `fuzz.json` and behind the removal of a former `exit.txt`, so a
+/// failing doctest run in an evidence directory that an earlier attempt filled leaves neither that
+/// attempt's runs nor its exit status.
+#[test]
+fn a_failing_doctest_run_leaves_no_runs_and_no_exit_of_an_earlier_attempt_in_the_evidence() {
+    let lane = Lane::new();
+    let (first, _) = campaign(&lane, Answers::default(), &[]);
+    let earlier = newlines(lane.read("evidence/fuzz.json"));
+    assert!(earlier.contains("\"runs\": "), "{earlier}: {first:?}");
+    assert!(lane.path("evidence/exit.txt").exists(), "{first:?}");
+    let (step, _) = campaign(
+        &lane,
+        Answers {
+            doctests_exit: 101,
+            ..Default::default()
+        },
+        &[],
+    );
+    assert_eq!(step.code, Some(1), "{step:?}");
+    assert_eq!(
+        newlines(lane.read("evidence/failure.txt")),
+        "doctests failed; see doctests.txt in the evidence\n"
+    );
+    let record = newlines(lane.read("evidence/fuzz.json"));
+    assert!(
+        record.starts_with("{\"seeds\": ") && !record.contains("runs"),
+        "{record}: {step:?}"
+    );
+    assert!(
+        !lane.path("evidence/exit.txt").exists(),
+        "the evidence keeps the exit of the earlier attempt: {step:?}"
+    );
 }
 
 #[test]
