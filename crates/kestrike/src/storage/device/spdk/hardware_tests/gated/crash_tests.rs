@@ -2086,3 +2086,73 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         "no identity record and no live unit: the standing stop's exit 2, with no release and no line"
     );
 }
+
+struct Trailed<F> {
+    units: Signalled,
+    signalled: bool,
+    trail: F,
+}
+
+impl<F: FnMut()> Units for Trailed<F> {
+    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        if self.signalled {
+            (self.trail)();
+        }
+        self.units.active(prefix, limit_us)
+    }
+
+    fn stop(
+        &mut self,
+        unit: &str,
+        limit_us: u64,
+    ) -> Result<super::super::cell::units::Stopped, String> {
+        self.units.stop(unit, limit_us)
+    }
+}
+
+impl<F: FnMut()> Signals for Trailed<F> {
+    fn kill(&mut self, unit: &str, limit_us: u64) -> Result<(), String> {
+        self.signalled = true;
+        self.units.kill(unit, limit_us)
+    }
+}
+
+#[test]
+fn kill_exits_1_behind_a_wait_the_standing_stop_refused_as_late_or_a_final_scan_it_refused() {
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let now = Cell::new(0_u64);
+    let run = |trail: &mut dyn FnMut()| {
+        let units = Trailed {
+            units: Signalled(vec![unit.clone()], true),
+            signalled: false,
+            trail,
+        };
+        let (asked, mut out) = (Cell::new(false), Vec::new());
+        let release = |_: &str, _: u64| {
+            asked.set(true);
+            true
+        };
+        let custody = (Some(FIRST_BOOT), false);
+        let mut clock = || Some(now.get());
+        let exit = kill_run(base, units, &mut clock, release, custody, &mut out);
+        let line = tagged(&String::from_utf8(out).unwrap(), "KILL");
+        (exit, asked.get(), line.is_some())
+    };
+    let limit_us = base.limit_s * 1_000_000;
+    let rows = [
+        run(&mut || ()),
+        run(&mut || now.set(now.get() + limit_us)),
+        run(&mut || std::fs::write(dir.join("cell-start.x"), b"").unwrap()),
+    ];
+    assert_eq!(
+        rows,
+        [(0, true, true), (1, true, true), (1, true, true)],
+        "each row signals a unit that ends and releases the device: the first inside the limit over a start \
+         history that scans, the second with the listing behind the signal answered at the wait's limit, the \
+         third with an entry of no ordinal under the start records' prefix behind the signal"
+    );
+}

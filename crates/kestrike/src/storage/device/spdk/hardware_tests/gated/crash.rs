@@ -1269,6 +1269,25 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     kill_run(&base, units, &mut clock_us, release, custody, &mut Printed)
 }
 
+/// `stood` holds the lifecycle lock from the identity read through [`commands::stopped`] and returns it.
+///
+/// # Errors
+///
+/// `stood` propagates lock acquisition, identity read, unit wait, and final scan errors.
+fn stood(
+    base: &Base,
+    units: &mut dyn Units,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    release: impl FnOnce(&str, u64) -> bool,
+) -> Result<std::fs::File, String> {
+    let (cycle, before) = commands::alone(base, units, clock)?;
+    let serial = super::super::cell::exercise::identity_serial(&base.state, base)?;
+    commands::stopped(base, units, (clock, before), |limit| {
+        release(&serial, limit)
+    })?;
+    Ok(cycle)
+}
+
 /// `kill_run` is the standing stop's run over units that kill, so the stop's lifecycle lock, its wait for each
 /// unit's end, its release with the `RELEASE` line and its order are the standing ones. The standing stop exits
 /// 1 behind a start that left no clean end record, as every killed start does, so `kill_run` reads its own exit:
@@ -1287,6 +1306,7 @@ pub(crate) fn kill_run<S: Signals>(
     (boot, no_iommu): (Option<&str>, bool),
     out: &mut dyn Write,
 ) -> i32 {
+    let _said = super::super::cell::said::Deferred::begin();
     let (killed, out) = (RefCell::new(Killed::default()), RefCell::new(out));
     let freed = Cell::new(false);
     let noting = |serial: &str, limit: u64| {
@@ -1298,19 +1318,28 @@ pub(crate) fn kill_run<S: Signals>(
         killed: &killed,
         out: &out,
     };
-    if commands::stop_run(base, &mut killing, clock, noting, (boot, no_iommu)) == 2 {
-        return 2;
-    }
-    let (killed, mut out) = (killed.into_inner(), out.into_inner());
-    let mark = match marked(&base.state, boot.unwrap_or("")) {
-        Err(mark) => Some(mark),
-        Ok(()) if boot.is_none() && no_iommu => Some("the host's boot id is unreadable".to_owned()),
-        Ok(()) => None,
+    let stood = match super::super::cell::exercise::identity_serial(&base.state, base) {
+        Ok(_) => stood(base, &mut killing, clock, noting).map(Some),
+        Err(_) => match commands::stop_run(base, &mut killing, clock, noting, (boot, no_iommu)) {
+            2 => return 2,
+            _ => Ok(None),
+        },
     };
+    let (cycle, unstood) = match stood {
+        Ok(cycle) => (cycle, None),
+        Err(why) => (None, Some(why)),
+    };
+    let (killed, mut out) = (killed.into_inner(), out.into_inner());
+    let held = commands::custody_exit(0, &base.state, boot, no_iommu) != 0;
+    let mark = held.then(|| match marked(&base.state, boot.unwrap_or("")) {
+        Err(mark) => mark,
+        Ok(()) => "the host's boot id is unreadable".to_owned(),
+    });
     let own = boot.filter(|_| no_iommu).is_some_and(|boot| {
         let standing = state::read_bounded(&base.state, STOP_MARK, boot.len() + 1);
         standing.is_ok_and(|standing| standing.as_deref() == Some(boot.as_bytes()))
     });
+    drop(cycle);
     let untold = own.then(|| {
         let line = json!({
             "stop_mark": "this boot",
@@ -1330,6 +1359,7 @@ pub(crate) fn kill_run<S: Signals>(
         ],
     };
     let cuts = [
+        unstood,
         (killed.units.is_empty()).then(|| "kill found no unit of the cycle to signal".to_owned()),
         (killed.live != Some(0)).then(|| "a unit stayed live behind the signal".to_owned()),
     ];
