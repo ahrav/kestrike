@@ -407,6 +407,25 @@ fn macro_callables(tokens: &TokenStream) -> BTreeSet<String> {
     names
 }
 
+fn macro_glob(tokens: &TokenStream) -> bool {
+    let mut in_use = false;
+    for token in tokens.clone() {
+        match token {
+            TokenTree::Ident(ident) => in_use |= ident == "use",
+            TokenTree::Punct(punct) if punct.as_char() == '*' && in_use => return true,
+            TokenTree::Punct(punct) if punct.as_char() == ';' => in_use = false,
+            TokenTree::Group(group)
+                if macro_glob(&group.stream())
+                    || in_use && group.stream().to_string().contains('*') =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 fn macro_modules(tokens: &TokenStream, names: &mut BTreeSet<String>) {
     let mut after_mod = false;
     for token in tokens.clone() {
@@ -2389,6 +2408,22 @@ impl Index {
                         for module in modules {
                             let identity = undetermined_module(&module);
                             scope.modules.entry(module).or_insert(identity);
+                        }
+                    }
+                    // The scan treats a possible glob import in the macro
+                    // expansion as a potential source for any name in the
+                    // block.
+                    if macro_glob(&node.mac.tokens) {
+                        self.path_import(
+                            node.mac.path.span(),
+                            "*".to_owned(),
+                            vec![String::new()],
+                            false,
+                        );
+                        if let Some(scope) = self.scopes.last_mut() {
+                            scope
+                                .modules
+                                .insert("*".to_owned(), undetermined_module("*"));
                         }
                     }
                 }

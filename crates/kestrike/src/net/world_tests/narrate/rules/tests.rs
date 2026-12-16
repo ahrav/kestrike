@@ -4790,6 +4790,34 @@ fn block_macros_and_block_globs_stand_over_enclosing_bindings() {
     }
     let own = "mod other { pub const RULE_TEXT: &str = \"other\"; }\npub fn run() { { use other::*; const RULE_TEXT: &str = \"own block\"; Failure::Violation(0, RULE_TEXT); } }";
     assert_ast_rules(ast_scan(own), &["own block"]);
+    let provider = (
+        "provider.rs",
+        "pub const RULE_TEXT: &str = \"provider\";\npub fn send(_: &str) {}",
+    );
+    for (source, ending) in [
+        (
+            "const RULE_TEXT: &str = \"module\";\npub fn run() { pass! { use crate::provider::*; } Failure::Violation(0, RULE_TEXT); }",
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+        (
+            "const RULE_TEXT: &str = \"module\";\npub fn run() { pass! { [tag] use crate::provider::*; } Failure::Violation(0, RULE_TEXT); }",
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+        (
+            "fn send(rule: &'static str) { Failure::Violation(0, rule); }\npub fn run() { pass! { use crate::provider::*; } send(\"decoy\"); }",
+            "a block glob import can rebind send",
+        ),
+    ] {
+        assert_ast_refusal(
+            &ast_fixture(&[("fixture.rs", source), provider], false).scan(),
+            ending,
+        );
+    }
+    let module = "const RULE_TEXT: &str = \"module\";\npass! { use crate::provider::*; }\npub fn run() { Failure::Violation(0, RULE_TEXT); }";
+    assert_ast_rules(
+        ast_fixture(&[("fixture.rs", module), provider], false).scan(),
+        &["module"],
+    );
 }
 
 /// A file under `bin/` that no declaration owns is a binary's crate root,
