@@ -58,7 +58,7 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     std::fs::create_dir(&state).unwrap();
     let inputs = inputs(&state);
     let mappings = Record::sample();
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let pair = mappings.pair();
     let host = made_host(scratch.path(), pair.0, pair.1);
     let lock = OwnerLock::acquire(&state).unwrap();
@@ -689,7 +689,7 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
         ] {
             let typed = Scratch::new();
             let dir = typed.path();
-            state::publish(dir, "record", b"one\n").unwrap();
+            state::publish(&typed.anchored(), "record", b"one\n").unwrap();
             let staging = dir.join("record.tmp");
             let (calls, name) = (Cell::new(0), staging.clone());
             let planting = |line: &[u8]| {
@@ -1216,7 +1216,7 @@ fn a_stale_mappings_file_is_discarded_and_every_other_step_leaves_the_file() {
     let scratch = Scratch::new();
     let path = super::binding::mappings_path(scratch.path());
     let mappings = Record::sample();
-    mappings.write(scratch.path());
+    mappings.write(&scratch.anchored());
     let lock =
         freed(|| OwnerLock::acquire(scratch.path()).map_err(|_| "the owner lock".to_owned()));
     let lock = lock.unwrap();
@@ -1237,12 +1237,12 @@ fn a_stale_mappings_file_is_discarded_in_the_locked_directory_behind_a_re_pointe
     let scratch = Scratch::new();
     let (state, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
     std::fs::create_dir(&state).unwrap();
-    Record::sample().write(&state);
+    Record::sample().write(&scratch.held_at(&state));
     let lock = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
     let lock = lock.unwrap();
     std::fs::rename(&state, &aside).unwrap();
     std::fs::create_dir(&state).unwrap();
-    Record::sample().write(&state);
+    Record::sample().write(&scratch.held_at(&state));
     let stand_in = std::fs::read(super::binding::mappings_path(&state)).unwrap();
     assert_eq!(cleared(Binding::RemoveThenBind, &lock), Ok(()));
     assert!(!super::binding::mappings_path(&aside).exists());
@@ -2894,7 +2894,7 @@ fn a_stale_record_is_removed_by_the_named_controllers_driver_and_serial_alone() 
         if let Some(name) = driver_name {
             symlink(format!("../../../../bus/pci/drivers/{name}"), &driver).unwrap();
         }
-        record.write(&state);
+        record.write(&scratch.held_at(&state));
         probed(&inputs.base(), &host, &lock).map(|device| (device.step, device.bound))
     };
     let stale = Some(recorded.clone());
@@ -2978,7 +2978,7 @@ fn a_refused_bind_reports_the_mappings_file_that_stands_and_releases_none_of_the
         standing
     };
     assert_eq!(read(&current), Standing::None);
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     assert_eq!(read(&current), Standing::Published);
     assert_eq!(read(&later), Standing::Stale);
     let other = OwnerLock::acquire(&state).unwrap();
@@ -3205,7 +3205,7 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
         std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
         let driver = host.sys().join("bus/pci/devices").join(renumbered);
         symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
-        mappings.write(&state);
+        mappings.write(&scratch.held_at(&state));
         let lock = OwnerLock::acquire(&state).unwrap();
         let device = probed(&inputs.base(), &host, &lock).unwrap();
         assert_eq!(device.step, Binding::RemoveThenBind);
@@ -3257,7 +3257,7 @@ fn a_bind_is_refused_where_the_state_path_was_re_pointed_behind_the_stale_record
     std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
     let driver = host.sys().join("bus/pci/devices").join(renumbered);
     symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let lock = OwnerLock::acquire(&state).unwrap();
     let device = probed(&inputs.base(), &host, &lock).unwrap();
     assert_eq!(device.step, Binding::RemoveThenBind);
@@ -3318,7 +3318,7 @@ fn a_bind_refused_at_its_own_clock_reading_finds_no_record_and_the_owner_lock_fr
             let driver = host.sys().join("bus/pci/devices").join(renumbered);
             symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
             if step == Binding::RemoveThenBind {
-                mappings.write(&state);
+                mappings.write(&scratch.held_at(&state));
             }
             let path = mappings_path(&state);
             let taken = || OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned());
@@ -3354,7 +3354,7 @@ fn a_stale_record_whose_controller_is_off_its_kernel_driver_is_refused_at_the_bi
     let (recorded, _) = mappings.standing(Check::Boot).unwrap();
     let host = made_host(scratch.path(), mappings.pair().0, BOOT);
     planted(&host, "nvme1", "0000:00:1e.0", recorded.serial(), EBS);
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let path = mappings_path(&state);
     let lock = OwnerLock::acquire(&state).unwrap();
     let device = probed(&inputs.base(), &host, &lock).unwrap();
@@ -3928,7 +3928,7 @@ fn the_ebs_binder_checks_reads_and_resolves_through_the_binding_file_s_items() {
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let pair = mappings.pair();
     let host = made_host(scratch.path(), pair.0, pair.1);
     let (recorded, _) = mappings.standing(Check::Current).unwrap();
@@ -4172,7 +4172,7 @@ fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
         .join(renumbered)
         .join("driver");
     symlink("../../../../bus/pci/drivers/nvme", &driver).unwrap();
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let told = |held| Told { host: &host, held };
 
     let lock = OwnerLock::acquire(&state).unwrap();

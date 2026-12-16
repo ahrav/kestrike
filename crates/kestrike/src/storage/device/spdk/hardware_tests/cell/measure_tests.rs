@@ -2422,7 +2422,7 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         &body[..body.find("\n}\n").unwrap()]
     };
     let driven = body_of("\nfn driven<T>(");
-    let handed = "\n    let ran = run(&mut bench);\n    reported(&mut bench.started);\n    *io = bench.io.take();\n    let idle = !bench.unstopped;\n    drop(bench);\n    drop(guard);\n    if !idle {\n";
+    let handed = "\n    let ran = run(&mut bench);\n    reported(&mut bench.started);\n    *io = bench.io.take();\n    let idle = !bench.unstopped;\n    drop(bench);\n    drop(unwound);\n    drop(guard);\n    if !idle {\n";
     at(driven, handed);
     let kept = "\n        std::mem::forget((env, arena));\n        *custody = Some(lock);\n        let unproven = \"a driver's stop is unproven\".to_owned();\n        return (None, Ok((ran, Stopped::Unproven(unproven))));\n    }\n    let last = last(&ran);\n";
     at(driven, kept);
