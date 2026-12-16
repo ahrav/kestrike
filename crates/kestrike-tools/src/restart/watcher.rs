@@ -13,23 +13,6 @@
 //!   opener gives it.
 //! - It starts a watcher process in a session of its own, which holds a process descriptor of
 //!   this process.
-//! - It registers fork handlers. The handlers act on a child that this process forks through the
-//!   C library's `fork`, as the standard library forks a `Command` that carries a `pre_exec`
-//!   hook. The child requests SIGKILL at the exit of the thread that forked it. The kernel sends
-//!   SIGKILL to the child when the forking thread exits, provided the thread still lives when the
-//!   child requests the signal; `Command::spawn` returns after the child's `exec`, so its
-//!   children meet that condition. The child then opens a process descriptor of itself and sends
-//!   it to the watcher on the record socket. The child continues once the watcher acknowledges
-//!   that it holds the descriptor. If the handoff fails or the acknowledgment deadline of
-//!   [`ANSWER_MS`] expires, the child requests SIGKILL for itself before `exec`. If the
-//!   child survives its SIGKILL request, it exits with status [`UNSIGNALLED`]. The child
-//!   requests SIGKILL in either case and attempts the descriptor handoff only if the watcher
-//!   answered at startup.
-//!
-//!   The kernel clears the child's request to receive SIGKILL if the child changes its effective
-//!   user or group ID after the fork handler runs. The kernel also clears the request when the
-//!   child's `exec` starts a set-user-ID program, a set-group-ID program or a program with file
-//!   capabilities.
 //!
 //! After this process ends, by any exit, the watcher sends SIGKILL to each child it holds and to
 //! the process group that child leads (`PIDFD_SIGNAL_PROCESS_GROUP`, Linux 6.9). The group signal
@@ -51,7 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use rustix::io::fcntl_dupfd_cloexec;
-use rustix::process::{Signal, set_parent_process_death_signal};
+use rustix::process::{Signal, parent_process_death_signal, set_parent_process_death_signal};
 
 use crate::process::{self, pidfd};
 
@@ -71,6 +54,9 @@ static GROUPS: AtomicBool = AtomicBool::new(false);
 static WITHHELD: AtomicBool = AtomicBool::new(false);
 /// Whether `pthread_atfork` registered the fork handlers.
 static HANDLED: AtomicBool = AtomicBool::new(false);
+/// [`arrange`] records the calling thread's parent-death signal: 0 for none, -1 before the read
+/// or on error.
+static INHERITED: AtomicI32 = AtomicI32::new(-1);
 
 thread_local! {
     /// Whether the thread runs inside [`exempt`]. The constant initializer and `Cell<bool>`'s
@@ -88,12 +74,14 @@ const GO: u8 = b's';
 const WATCHED: u8 = b'w';
 /// The watcher's startup answer when its group-signal probe succeeds.
 const GROUPED: u8 = b'g';
+/// The byte of a handoff record. [`acknowledge`] queues [`ACK`] with this value.
 const HANDED: u8 = b'h';
 /// The forked child exits with this status if it survives its SIGKILL request.
 const UNSIGNALLED: libc::c_int = 127;
 /// `raised` and `watched` place each descriptor copy at or above `FLOOR`, above the standard
 /// streams.
 const FLOOR: RawFd = 3;
+const NULL_DEVICE: libc::dev_t = libc::makedev(1, 3);
 
 const UNREQUESTED: &[u8] = b"kestrike-tools: a forked child of the test process ends before its \
     program: the kernel refused its request for SIGKILL at the exit of the forking thread\n";
@@ -151,7 +139,13 @@ pub(crate) fn exempt<T>(start: impl FnOnce() -> T) -> T {
     start()
 }
 
+pub(crate) fn inherited_death_signal() -> libc::c_int {
+    INHERITED.load(Ordering::SeqCst)
+}
+
 extern "C" fn arrange() {
+    let inherited = parent_process_death_signal().map(|signal| signal.map_or(0, Signal::as_raw));
+    INHERITED.store(inherited.unwrap_or(-1), Ordering::SeqCst);
     // SAFETY: `getpid` takes no operand and reads no memory of the caller.
     let own = unsafe { libc::getpid() };
     OWNER.store(own, Ordering::SeqCst);
@@ -365,8 +359,9 @@ extern "C" fn forked() {
     let (report, spare) = (REPORT.load(Ordering::SeqCst), SPARE.load(Ordering::SeqCst));
     let requested = set_parent_process_death_signal(Some(Signal::KILL)).is_ok();
     // SAFETY: the post-fork handler requires async-signal-safe implementations of `close`,
-    // `getpid`, `getppid`, `write`, `kill`, `_exit` and every call in `handed`. `write` reads
-    // the bytes of one constant line.
+    // `getpid`, `getppid`, `sigemptyset`, `sigaddset`, `sigprocmask`, `kill`, `_exit` and every
+    // call in `handed`, in `told` and in `tests::before_the_line`. `piped` is a valid signal set
+    // that outlives the calls that write and read it.
     unsafe {
         if spare >= 0 {
             libc::close(spare);
@@ -383,17 +378,81 @@ extern "C" fn forked() {
             None
         };
         if let Some(line) = failed {
-            let mut out = libc::pollfd {
-                fd: libc::STDERR_FILENO,
-                events: libc::POLLOUT,
-                revents: 0,
-            };
-            if libc::poll(&raw mut out, 1, 0) == 1 && out.revents == libc::POLLOUT {
-                libc::write(libc::STDERR_FILENO, line.as_ptr().cast(), line.len());
-            }
+            tests::before_the_line();
+            // Blocking `SIGPIPE` and `SIGXFSZ` lets the child continue to its `SIGKILL` request if
+            // the line's write fails with `EPIPE` or `EFBIG`.
+            let mut piped: libc::sigset_t = std::mem::zeroed();
+            let blocked = libc::sigemptyset(&raw mut piped) == 0
+                && libc::sigaddset(&raw mut piped, libc::SIGPIPE) == 0
+                && libc::sigaddset(&raw mut piped, libc::SIGXFSZ) == 0
+                && libc::sigprocmask(libc::SIG_BLOCK, &raw const piped, std::ptr::null_mut()) == 0;
+            let _a_line_left_out_ends_the_child_alike = blocked && told(libc::STDERR_FILENO, line);
             libc::kill(libc::getpid(), libc::SIGKILL);
             libc::_exit(UNSIGNALLED);
         }
+    }
+}
+
+/// `told` attempts at most one write of `line` to `descriptor` and returns true only for a full
+/// write. For a regular file or the null device, `told` calls `write`. For a pipe, a FIFO or a
+/// socket, it calls [`unwaited`]. For any other character device, terminals included, for any
+/// other type, or when `fstat` fails, `told` returns false before attempting a write.
+///
+/// [`unwaited`] fails with `EAGAIN` or returns a short count when a pipe buffer or connected
+/// Unix stream socket buffer lacks
+/// room for `line`. [`unwaited`] can wait for the pipe's mutex or the socket's lock, which a
+/// reader or another writer of the same stream holds. A file system freeze can block the `write`
+/// to a regular file until thaw. On a network or userspace file system, `fstat` or `write` can
+/// block while waiting for a server reply.
+///
+/// Post-fork use of `told` requires async-signal-safe implementations of `fstat`, `write` and
+/// `libc::syscall`.
+fn told(descriptor: RawFd, line: &[u8]) -> bool {
+    // SAFETY: all-zero bytes are a valid `stat`, which `fstat` writes and which outlives the
+    // call. `line` provides `line.len()` readable bytes for the duration of `write`.
+    let wrote = unsafe {
+        let mut found: libc::stat = std::mem::zeroed();
+        if libc::fstat(descriptor, &raw mut found) != 0 {
+            return false;
+        }
+        match found.st_mode & libc::S_IFMT {
+            libc::S_IFCHR if found.st_rdev != NULL_DEVICE => return false,
+            libc::S_IFREG | libc::S_IFCHR => {
+                usize::try_from(libc::write(descriptor, line.as_ptr().cast(), line.len()))
+            }
+            libc::S_IFIFO | libc::S_IFSOCK => usize::try_from(unwaited(descriptor, line)),
+            _ => return false,
+        }
+    };
+    wrote.is_ok_and(|wrote| wrote == line.len())
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "32"))]
+compile_error!("`unwaited` passes the offset of `pwritev2` as two words, which x32 takes as one");
+
+/// `unwaited` makes one `pwritev2` call of `bytes` to `descriptor` at its current offset with
+/// `RWF_NOWAIT`. When a pipe buffer or a connected Unix stream socket buffer lacks room for
+/// `bytes`, the call fails with `EAGAIN`
+/// or returns a short count. The call takes the pipe's mutex or the socket's lock and can wait
+/// for it. On success, `unwaited` returns the byte count; on error, `libc::syscall` sets `errno`
+/// and returns -1.
+fn unwaited(descriptor: RawFd, bytes: &[u8]) -> Word {
+    let part = libc::iovec {
+        iov_base: bytes.as_ptr().cast_mut().cast(),
+        iov_len: bytes.len(),
+    };
+    // SAFETY: `part` and the bytes it names remain valid until `pwritev2` returns, and the call
+    // only reads them. An offset of -1 in both halves selects the current offset.
+    unsafe {
+        libc::syscall(
+            libc::SYS_pwritev2,
+            Word::from(descriptor),
+            (&raw const part) as Word,
+            Word::from(1_u8),
+            Word::from(-1_i8),
+            Word::from(-1_i8),
+            Word::from(libc::RWF_NOWAIT),
+        )
     }
 }
 
@@ -416,7 +475,9 @@ union Control {
 
 /// `handed` registers the calling process with the watcher behind `report`. It blocks [`ACK`],
 /// sends one record that carries a process descriptor of the caller, waits for [`ACK`] and
-/// restores the signal mask. The send retries and the acknowledgment wait share a budget of
+/// returns true only after restoring the caller's signal mask. If `handed` blocks `ACK` and
+/// `acknowledged` never reaches `Some(true)`, `ACK` stays blocked and a late acknowledgment
+/// stays pending. The send retries and the acknowledgment wait share a budget of
 /// `wait / SLICE_MS` tries. `handed` allocates nothing and calls async-signal-safe functions,
 /// so a fork handler may call it.
 fn handed(report: RawFd, wait: libc::c_int) -> bool {
@@ -766,7 +827,8 @@ fn polled(looks: &mut [libc::pollfd], pause: libc::c_int) -> io::Result<()> {
 }
 
 /// What one read of the record socket gave. `Handed` carries the process descriptor of a child.
-/// `record` accepts exactly one [`HANDED`] byte with one descriptor. On a format mismatch,
+/// `record` returns `Handed` for an untruncated message containing exactly one [`HANDED`] byte
+/// and one descriptor for which [`names_a_process`] returns true. On a format mismatch,
 /// `record` closes the descriptors it receives and returns `Refused`. `Empty` is a socket with
 /// nothing queued, and `Closed` is the end of the socket or a failed read.
 ///

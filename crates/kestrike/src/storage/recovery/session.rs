@@ -34,17 +34,20 @@ use crate::storage::store::Bumped;
 ///
 /// A raw integer, a struct literal or a root's generation read from the medium does not:
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail,E0308
 /// let _ = kestrike::storage::Session::from(5u64);
 /// ```
 ///
 /// ```compile_fail,E0451
 /// use kestrike::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
-/// let _ = kestrike::storage::Session {
-///     generation: ShardGeneration::new(1).unwrap(),
-///     epoch: ActivatedEpoch::new(2).unwrap(),
-///     shard: Shard::new(7).unwrap(),
-/// };
+/// fn forged(session: kestrike::storage::Session) {
+///     let _ = kestrike::storage::Session {
+///         generation: ShardGeneration::new(1).unwrap(),
+///         epoch: ActivatedEpoch::new(2).unwrap(),
+///         shard: Shard::new(7).unwrap(),
+///         ..session
+///     };
+/// }
 /// ```
 ///
 /// ```compile_fail,E0308

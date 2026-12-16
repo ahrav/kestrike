@@ -82,8 +82,8 @@ file than the one the first walk opened, is refused there. The second walk reads
 keeps the directory of its admission open to its end, and holds to that directory's device and inode the
 directory of each lock it takes behind the admission by the state path's name: the tenure's and the one it
 publishes under. Where another directory took the state path behind the admission, the tenure is refused
-under KESTRIKE_CELL_STATE behind its lock, ahead of the frame's custody mark and of every act of the run in
-that directory, the command exits 1, and no record is published there. Two limits
+behind its lock, in the words of the cell's measure command, ahead of the frame's custody mark and of every act
+of the run in that directory, the command exits 1, and no record is published there. Two limits
 remain: a manifest that is replaced and put back between the two walks is not seen, and a file that another
 writer moves into the held directory between the second walk and a removal is not seen.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU, as the cell's measure command reads it.
@@ -91,9 +91,13 @@ Exit 0: the batch ran whole, both lines were printed, every teardown step ended,
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
 behind the inputs, with no record published; a publication that fails is said and removes the file it installed
 and no other: a file that stood at the record's name ahead of it, or that another writer put there, stays.
-Exit 2: this text, with no act on the device. A refusal of the inputs leaves nothing. A refusal of the state
+Exit 2: this text, with no act on the device. A refusal of the inputs leaves nothing. Behind the state
+directory's creation the command takes the directory's lifecycle lock, cell-lifecycle.lock, without waiting, as
+the cell's measure command does, and keeps it until its tenure holds the owner lock, or until it has handed the
+device back where no tenure does. While a start, a fill, a check, a stop or a measure command of the state
+directory holds that lock, the command exits 2 ahead of the owner lock and binds nothing. A refusal of the state
 directory, of the admission or of an input walked again against the admitted directory can leave the state
-directory made with its lock file and its identity record, and leaves cell-record, cell-samples and the record
+directory made with its lock files and its identity record, and leaves cell-record, cell-samples and the record
 of an earlier run of this run and cycle as they stood: the checker then still reads that earlier record. So
 does a retirement of that earlier record that is refused ahead of its unlink, as at an entry that is no regular
 file. A retirement that fails behind its unlink, at the directory's sync, is the one refusal with exit 2 behind
