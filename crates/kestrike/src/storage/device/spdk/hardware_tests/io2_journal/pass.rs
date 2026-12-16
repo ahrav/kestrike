@@ -18,8 +18,8 @@ use crate::storage::checkpoint::{self, Checkpoint, PossiblyNamed, StagedCheckpoi
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{
-    CaptureConfig, CaptureError, CapturePolicy, Disk, EngineBudget, ReadEvent, ServingAuthority,
-    Storage, UnitDone, UnitRefused,
+    CaptureConfig, CaptureError, CapturePolicy, Disk, EngineBudget, MetadataOutcome, ReadEvent,
+    ServingAuthority, Storage, UnitDone, UnitRefused,
 };
 
 enum Stage {
@@ -305,7 +305,7 @@ impl<'s, 'p> Pass<'s, 'p> {
         }
     }
 
-    /// Stages or adopts one unit command: a write the pass paces, then its read-back. A busy journal cell, an unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a later step. Every other refusal, a failed command and a unit that reads back unequal end the pass early, at a unit with no command outstanding.
+    /// Stages or adopts one unit command: a write the pass paces, then its read-back. A busy journal cell, an unavailable buffer, a command the volume does not admit now and a busy capture mutex keep the command for a later step. At a write or a read-back, with no command outstanding, a volume that is lost or whose metadata ended admits no unit command again, so the pass ends early there, ahead of its pace. Every other refusal, a failed command and a unit that reads back unequal end the pass early, at a unit with no command outstanding.
     fn unit<D: Disk>(
         &mut self,
         volume: &mut RigVolume<'_, '_, D>,
@@ -317,6 +317,12 @@ impl<'s, 'p> Pass<'s, 'p> {
             use UnitRefused::{Buffer, Busy, Unadmitted};
             matches!(refused, Busy | Buffer | Unadmitted)
         };
+        if let Unit::Write(at) | Unit::Read(at) = unit
+            && (volume.is_lost() || volume.metadata_outcome() != MetadataOutcome::Open)
+        {
+            let why = format!("capture-unit {at}: the volume admits no unit command");
+            return self.early(why, Some(staged));
+        }
         let next = match unit {
             Unit::Write(_) if self.paced && now_us < self.due_us => Ok(unit),
             Unit::Write(at) => {

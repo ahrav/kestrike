@@ -5,14 +5,15 @@
 use std::cell::{Cell, RefCell};
 
 use super::super::cell::ops::{Ops, Outcome};
-use super::super::cell::owner::Shape;
+use super::super::cell::owner::{Cut, Shape};
 use super::super::cell::sim::Sim;
 use super::super::io2::pass::{Flight, Turn, Unit, Word, pace_us};
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::ops_tests::{SEED, fill, get, over, sent, until};
 use super::pass::{Paced, Pass};
-use super::tenure_tests::shape;
+use super::tenure::tenured;
+use super::tenure_tests::{Dir, shape};
 use crate::storage::checkpoint::PossiblyNamed;
 use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::owner_fixture::TestPlatform;
@@ -545,4 +546,57 @@ fn a_failed_unit_command_and_an_unequal_read_back_each_end_the_pass_early() {
             assert_eq!(set.quarantined(), &[slot][..], "{at:?} {why}");
         });
     }
+}
+
+/// A sealed block whose write fails past its retries ends the volume's metadata while the pass waits at a paced unit write, and the volume admits no unit command again. The pass ends early at that write, ahead of its pace and with no proof, and its slot is free in the tenure's set, since no unit write was staged. The frame cuts the run that returned.
+#[test]
+fn a_pass_that_waits_at_a_write_ends_early_once_the_volume_s_metadata_ended() {
+    let (dir, plan) = (Dir::new(), planned(8));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        &plan,
+        &mut || Ok(()),
+        |rig, tenure| {
+            let control = rig.control().expect("the tenure's driver").clone();
+            let now = Cell::new(FIRST_US);
+            let (volume, set) = tenure.parts().expect("the log is open");
+            let storage = volume.storage();
+            let pass = RefCell::new(Pass::new(volume, set, u64::MAX / 2).unwrap());
+            let mut paced = Paced {
+                rig,
+                pass: &pass,
+                read_us: &now,
+            };
+            let classes = &plan.shape.classes;
+            let mut ops = Journaled::over(&mut paced, volume, SEED, classes).unwrap();
+            pass.borrow_mut().start(now.get()).unwrap();
+            let waiting = Turn::Unit(Unit::Write(0));
+            ticked(&mut ops, &now, || pass.borrow().turn() == waiting);
+            assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
+            storage.with_suffix(|log| log.seal_cut()).unwrap();
+            let fail = |write| control.fault(write, Fault::Status(DeviceStatus::Kernel(-5)));
+            let mut turns = vec![waiting];
+            ticked(&mut ops, &now, || {
+                control.ready(Stage::Execute).into_iter().for_each(&fail);
+                seen(&pass, &mut turns) == Turn::Ended
+            });
+            assert_eq!(turns, [waiting, Turn::Finish, Turn::Ended]);
+            drop(ops);
+            let pass = pass.into_inner();
+            let cut = pass.ended_early().map(|cut| cut.what.as_str());
+            let admits = Some("capture-unit 0: the volume admits no unit command");
+            assert_eq!((cut, pass.intact()), (admits, false));
+            let slot = pass.slot().expect("the pass encoded its stage");
+            drop(pass);
+            let (_, set) = tenure.parts().expect("the log is open");
+            assert_eq!((set.quarantined(), set.free_slot()), (&[][..], Some(slot)));
+            Ok(())
+        },
+    );
+    let cut = Cut::new("volume lost false, metadata MetadataFailed");
+    assert_eq!((ended.exit(), ended.cut, ended.ran), (1, Some(cut), None));
 }
