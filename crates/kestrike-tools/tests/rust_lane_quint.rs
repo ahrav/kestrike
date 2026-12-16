@@ -78,6 +78,7 @@ case "$1 $2 $3" in
   "scripts/tool.sh judge-quint judge")
     echo judge >> "$STUB_CALLS"
     [ -z "${STUB_JUDGED:-}" ] || printf '%s\n' "${@:4}" > "$STUB_JUDGED"
+    [ -z "${STUB_REPORT:-}" ] || printf '%s\n' "$STUB_REPORT" > "$5/report.json"
     exit "${STUB_JUDGE:-0}" ;;
 esac
 case "$1 $2" in
@@ -1644,6 +1645,35 @@ fn a_join_that_ends_ahead_of_its_report_leaves_no_record_of_an_earlier_join() {
             assert_eq!(kept, "an earlier join's\n", "{arm}: {name}");
         }
     }
+}
+
+#[test]
+fn a_join_whose_judge_writes_a_report_ends_with_its_reason_or_keeps_the_new_report() {
+    let lane = Lane::new();
+    let root = rooted(&lane, false);
+    let evidence = lane.path("evidence");
+    directory(&evidence.join("shards"), 0o700);
+    written(&evidence.join("report.json"), "an earlier join's\n");
+    let mut refused = quint(&lane, &root, &["quint", "join"]);
+    refused
+        .env("STUB_JUDGE", "1")
+        .env("STUB_REPORT", r#"{"reason": "a shard is refused"}"#);
+    let step = lane.run(refused);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "judge\n");
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "the Quint judgment refused: a shard is refused\n"
+    );
+    assert_eq!(lane.read("evidence/exit.txt"), "1\n");
+    let mut passed = quint(&lane, &root, &["quint", "join"]);
+    passed.env("STUB_REPORT", r#"{"code": 0}"#);
+    let step = lane.run(passed);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), "judge\njudge\n");
+    assert_eq!(lane.read("evidence/report.json"), "{\"code\": 0}\n");
+    assert_eq!(lane.read("evidence/exit.txt"), "0\n");
+    assert!(absent(&evidence.join("failure.txt")));
 }
 
 #[test]
