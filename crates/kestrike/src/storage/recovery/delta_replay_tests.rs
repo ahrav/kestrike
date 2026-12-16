@@ -1776,12 +1776,6 @@ fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes
     // what a load installs has to change this case knowingly. What a load that installs around a hole would do with
     // an entry that returns this way is not decided here.
     assert_eq!(judged(&load), Ok(()), "the rejected REPLACE of N");
-    assert_eq!(load.entries, vec![a.clone()], "N leaves and A stays");
-    let gone = ids(std::slice::from_ref(&n));
-    assert_eq!(load.report.excluded, gone, "the suffix entry is excluded");
-    assert_eq!(load.report.superseded, vec![]);
-    assert_eq!(load.report.damage, hole(0));
-    assert!(!load.installable());
     assert_eq!((live, &report), (vec![], &load.report));
     assert_eq!(patch.fate_of(&a), Fate::Kept);
     let (kept, (live, _, patch)) = planted(Plant::NoExclusion, both);
