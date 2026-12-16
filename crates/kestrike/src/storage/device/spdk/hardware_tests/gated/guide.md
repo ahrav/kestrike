@@ -184,8 +184,11 @@ A reader takes the record by these rules.
   states an intention: the wrapper syncs it ahead of the call that passes the write on and records no return
   of that call. So the record does not state that the device took the write, nor that the wrapper submitted
   it: the device may hold the write's bytes or not.
-- A `completed` line whose `ok` is false states a write the device failed or cut short. It says nothing of
-  which of the write's bytes the device holds.
+- A `completed` line whose `ok` is false states a write the device failed or cut short. For a write the
+  profile does not qualify it says nothing of which of the write's bytes the device holds. For a qualified
+  write the cache's landing rule, stated at the head of `crates/kestrike/src/storage/device/profile.rs`,
+  covers an error status as it covers a crash and a reset: such a write leaves all old or all new bytes in
+  its range, and the reading holds its pieces to both images.
 - A `read` line states a submission, not that the device took the read. The gated attach starts the driver
   under the medium gate and makes no read of its own ahead of the cache, so each read of the cache's that
   starts in the root area has a line.
