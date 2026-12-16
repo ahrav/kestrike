@@ -15,6 +15,23 @@ fn golden_workload() -> Workload {
     Workload::read(&read(&golden("workload.json"))).expect("the made workload reads")
 }
 
+fn flushed_mixed_text() -> String {
+    let mut text = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    for (from, to) in [
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 12288",
+        ),
+        ("[4096, 1048576]", "[8192, 12288]"),
+        ("[0, 1]", "[1, 1]"),
+        ("\"raw_flush\": false", "\"raw_flush\": true"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replacen(from, to, 1);
+    }
+    text
+}
+
 fn phase(samples: &Samples, name: PhaseName) -> &Phase {
     samples
         .phase(name)
@@ -190,20 +207,7 @@ fn the_made_fio_output_gives_the_seven_golden_raw_lines() {
 #[test]
 fn a_flushed_fio_run_of_a_mixed_split_gives_its_seven_raw_lines() {
     let scratch = Scratch::new();
-    let mut flushed = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
-    for (from, to) in [
-        (
-            "\"large_object_bytes\": 1048576",
-            "\"large_object_bytes\": 12288",
-        ),
-        ("[4096, 1048576]", "[8192, 12288]"),
-        ("[0, 1]", "[1, 1]"),
-        ("\"raw_flush\": false", "\"raw_flush\": true"),
-    ] {
-        assert_eq!(flushed.matches(from).count(), 1, "{from}");
-        flushed = flushed.replacen(from, to, 1);
-    }
-    let workload = scratch.file("flush-mixed.json", flushed.as_bytes());
+    let workload = scratch.file("flush-mixed.json", flushed_mixed_text().as_bytes());
     let output = path("fio-flush-mixed.out");
     let run = judge(&["fio", "--workload", &workload, "--output", &output]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
@@ -238,10 +242,8 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     assert_eq!(run.stdout, read(&golden("job-flush.fio")));
     let plain = String::from_utf8(read(&golden("job.fio"))).expect("UTF-8");
     let with = String::from_utf8(run.stdout).expect("UTF-8");
-    let rated = "rate=1048576\niodepth=1\nruntime=2\ntime_based=1\nsync=dsync\n\n[read-rate]\n";
-    assert_eq!(with.matches(rated).count(), 1, "the rated write job");
-    assert!(with.ends_with("iodepth=1\nruntime=1\ntime_based=1\nfsync=1\nend_fsync=1\n"));
-    assert_eq!(with.matches("sync=").count(), 3);
+    let syncs: Vec<&str> = with.lines().filter(|line| line.contains("sync=")).collect();
+    assert_eq!(syncs, ["sync=dsync", "fsync=1", "end_fsync=1"]);
     assert_eq!(with.matches("iodepth=1\n").count(), 2);
     let digest = |text: &str| {
         let workload = Workload::read(text.as_bytes()).expect("the workload reads");
@@ -271,19 +273,10 @@ fn no_job_of_a_flushed_job_file_holds_a_rate_together_with_an_option_that_issues
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
     let flushed = made.replacen("\"raw_flush\": false", "\"raw_flush\": true", 1);
     assert_ne!(made, flushed);
-    let mut mixed = flushed.clone();
-    for (from, to) in [
-        (
-            "\"large_object_bytes\": 1048576",
-            "\"large_object_bytes\": 12288",
-        ),
-        ("[4096, 1048576]", "[8192, 12288]"),
-        ("[0, 1]", "[1, 1]"),
+    for (name, text) in [
+        ("one-size.json", flushed),
+        ("mixed.json", flushed_mixed_text()),
     ] {
-        assert_eq!(mixed.matches(from).count(), 1, "{from}");
-        mixed = mixed.replacen(from, to, 1);
-    }
-    for (name, text) in [("one-size.json", flushed), ("mixed.json", mixed)] {
         let workload = scratch.file(name, text.as_bytes());
         let run = tool(&["fio-job", "--workload", &workload]);
         assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
@@ -3076,19 +3069,7 @@ fn a_directory_that_takes_no_sync_refuses_the_run_ahead_of_every_create() {
 fn a_receipt_binds_an_output_behind_the_notice_lines_of_an_unaligned_split() {
     let scratch = Scratch::new();
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
-    let mut flushed = made.clone();
-    for (from, to) in [
-        (
-            "\"large_object_bytes\": 1048576",
-            "\"large_object_bytes\": 12288",
-        ),
-        ("[4096, 1048576]", "[8192, 12288]"),
-        ("[0, 1]", "[1, 1]"),
-        ("\"raw_flush\": false", "\"raw_flush\": true"),
-    ] {
-        assert_eq!(flushed.matches(from).count(), 1, "{from}");
-        flushed = flushed.replacen(from, to, 1);
-    }
+    let flushed = flushed_mixed_text();
     let workload = scratch.file("flush-mixed.json", flushed.as_bytes());
     let job = tool(&["fio-job", "--workload", &workload]);
     assert_eq!(job.status.code(), Some(0), "{}", stderr(&job));

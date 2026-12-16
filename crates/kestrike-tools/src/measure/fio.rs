@@ -248,8 +248,8 @@ fn jobs(workload: &Workload) -> Vec<Job> {
                     *value = "1".to_owned();
                 }
             }
-            let rated = options.iter().any(|(key, _)| RATES.contains(key));
-            options.extend(flushed(rated));
+            let flush = flushed(&options);
+            options.extend(flush);
         }
         let name = name.to_owned();
         Job { name, options }
@@ -297,8 +297,8 @@ pub fn job_file(workload: &Workload) -> Result<String, Refusal> {
 
 type Pairs = Vec<(&'static str, String)>;
 
-fn flushed(rated: bool) -> Pairs {
-    match rated {
+fn flushed(options: &[(&'static str, String)]) -> Pairs {
+    match options.iter().any(|(key, _)| RATES.contains(key)) {
         true => vec![("sync", "dsync".to_owned())],
         false => vec![("fsync", "1".to_owned()), ("end_fsync", "1".to_owned())],
     }
@@ -864,6 +864,10 @@ fn stripped<'o>(expected: &[Job], output: &'o [u8]) -> &'o [u8] {
     output.strip_prefix(notices.as_bytes()).unwrap_or(output)
 }
 
+fn syncing(job: &Job) -> bool {
+    job.options.iter().any(|(key, _)| *key == "fsync")
+}
+
 fn judged(
     workload: &Workload,
     expected: &[Job],
@@ -984,10 +988,9 @@ fn judged(
             }
         }
         let (sync, path) = side(&job.name, "sync")?;
-        let flushed = job.options.iter().any(|(key, _)| *key == "fsync");
         let (latency, at) = child(sync, "lat_ns", &path)?;
         let synced = integer(sync, "total_ios", &path)? + integer(latency, "N", &at)?;
-        if !flushed && synced != 0 {
+        if !syncing(job) && synced != 0 {
             return Err(Refusal::Idle(job.name.clone()));
         }
     }
@@ -1064,7 +1067,7 @@ fn judged(
             }
         };
         let mut grace = longest(driven(job))? + seconds * 10_000_000;
-        if option("fsync").is_some() {
+        if syncing(job) {
             grace += longest("sync")?;
         }
         if total * 1_000_000 > seconds * 1_000_000_000 + grace {
@@ -1076,7 +1079,7 @@ fn judged(
         if requests == 0 {
             return Err(Refusal::NoBytes(job.name.clone()));
         }
-        if option("fsync").is_some() {
+        if syncing(job) {
             let (sync, path) = side(&job.name, "sync")?;
             let syncs = integer(sync, "total_ios", &path)?;
             let (latency, path) = child(sync, "lat_ns", &path)?;
