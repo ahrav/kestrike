@@ -26,16 +26,19 @@
 //!   stated block and transfer.
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
 //!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
-//!   gives it: a read or a hit for a key of the population, a write or a fill for a key above it.
+//!   gives it: a read or a hit for a key of the population, a write or a fill for a key above it. On the wire at
+//!   most [`SLOTS`] of its rows are in flight at a row's start, the exchanges a pinger holds at once. The
+//!   volume's open part is held to no such count: the header names no queue that the driver granted.
 //! - The rate parts have the depths 1 and `concurrency`, run for `saturation_s` or longer, and hold their one
 //!   operation over the classes of their tape section in order, from its first row again behind its last; each
 //!   row is intended at its start, and at most the part's depth of rows are in flight at a row's start, a row
-//!   from its start up to its end.
+//!   from its start up to its end. The reader holds the depth from above alone: that a part kept its depth of
+//!   rows in flight over `saturation_s` is its raw case's rule.
 //! - Parts follow each other in time, the rows of a part stand in the order they started, and each row satisfies
 //!   `begin_us <= intended_us <= start_us <= end_us <= part.end_us`.
-//! - A row of the volume ends at most [`SPAN_MAX_US`] behind its start, the longest row the raw volume case
-//!   writes. A row of the wire is `ok` where it ends less than [`LOST_US`] behind its start and `lost` where it
-//!   ends that long or longer behind it, the wire case's rule of a lost exchange.
+//! - A row ends at most [`SPAN_MAX_US`] behind its start, the longest row a raw case's stamp holds. A row of the
+//!   wire is `ok` where it ends less than [`LOST_US`] behind its start and `lost` where it ends that long or
+//!   longer behind it, the wire case's rule of a lost exchange.
 //!
 //! A row's latency runs from its intended send to its end, so it holds the wait ahead of a late start. A part
 //! keeps the longest such wait of its rows, a row's start less its intended send, which the record states for an
@@ -64,6 +67,9 @@ const COMMAND_MAX_BYTES: u64 = 256 << 10;
 /// The most DATA datagrams an object of the wire takes: one stripe of the transport, the raw wire case's
 /// `STRIPE`. The case refuses a plan with a longer object.
 pub const STRIPE_DATAGRAMS: u64 = 64;
+/// The most exchanges a pinger holds in flight, in any part: the raw wire case's `SLOTS`, which is the bound of
+/// its plan's `concurrency`. The case starts an exchange only on a free slot.
+pub const SLOTS: u64 = 1024;
 /// The most commands an object of the volume takes: the raw volume case counts a row's outstanding commands in
 /// a `u8` and refuses a plan with an object of more.
 pub const COMMANDS_MAX: u64 = 255;
@@ -77,8 +83,8 @@ const _: () = assert!(STRIPE_DATAGRAMS * DATA_BYTES <= u32::MAX as u64);
 /// How long behind its send an exchange of the wire that is not complete is a row `lost`, in microseconds: the
 /// raw wire case's `LOST_US`.
 pub const LOST_US: u64 = 1_000_000;
-/// The longest a row of the volume lasts from its start, in microseconds: what the `u32` of the raw volume
-/// case's stamp holds. The case ends where a row lasts longer.
+/// The longest a row lasts from its start, in microseconds: what the `u32` of a raw case's stamp holds. No raw
+/// case writes a longer row.
 pub const SPAN_MAX_US: u64 = u32::MAX as u64;
 
 /// Which half of the ceiling run a file holds.
@@ -96,8 +102,9 @@ impl Which {
         }
     }
 
-    /// The parts in the file's order: the open part, then the rate parts of the operation on a key of the
-    /// population at depth 1 and at the concurrency, then those of the operation on a key above it.
+    /// The parts in the file's order: the open part, then the rate parts of the read or the hit at depth 1 and
+    /// at the concurrency, then those of the write or the fill. Every rate part runs over keys of the
+    /// population.
     pub fn parts(self) -> [&'static str; 5] {
         match self {
             Which::Volume => ["open", "read-1", "read", "write-1", "write"],
@@ -105,7 +112,9 @@ impl Which {
         }
     }
 
-    /// The operation on a key of the population and the operation on a key above it.
+    /// The read or the hit, and the write or the fill. In the open part a key of the population takes the first
+    /// and a key at or above the population's count the second; a rate part holds one of the two over keys of
+    /// the population.
     pub fn ops(self) -> [&'static str; 2] {
         match self {
             Which::Volume => ["read", "write"],
@@ -134,6 +143,8 @@ impl fmt::Display for Refused {
         write!(f, "line {}: {}", self.line, self.reason)
     }
 }
+
+impl std::error::Error for Refused {}
 
 /// One row: its end, its latency from its intended send, its class, its operation and whether its outcome is
 /// `ok`. `above` names the operation: `false` for a read or a hit, `true` for a write or a fill. In the open
@@ -241,14 +252,14 @@ impl Raw {
         &self.parts[0]
     }
 
-    /// The rate part at depth `concurrency` of the operation for a key above the population, as `above` says,
-    /// or below it.
+    /// The rate part at depth `concurrency` of one operation: of the write or the fill where `above` is set, of
+    /// the read or the hit where it is not. Both run over keys of the population.
     pub fn rate(&self, above: bool) -> &Part {
         &self.parts[if above { 4 } else { 2 }]
     }
 }
 
-/// The span in which a rate part holds its depth, in microseconds: the workload's `saturation_s`.
+/// The span in which a rate part starts its rows, in microseconds: the workload's `saturation_s`.
 pub fn saturation_us(workload: &Workload) -> u64 {
     workload.saturation_s() * 1_000_000
 }
@@ -602,7 +613,8 @@ impl<R: BufRead> Opened<R> {
     /// Reads the rows of the part `name`, which begins at `begin_us` and has the depth `depth`, up to its
     /// closing line, and returns them with the part's end and the largest start of a row behind its intended
     /// send. Each row is held to what `schedule` gives it and
-    /// starts at or behind the row before it, a rate part holds at most `depth` rows in flight, and a part holds
+    /// starts at or behind the row before it, a rate part holds at most `depth` rows in flight and the wire's
+    /// open part at most [`SLOTS`], and a part holds
     /// at most `cap` rows.
     fn rows(
         &mut self,
@@ -613,10 +625,21 @@ impl<R: BufRead> Opened<R> {
     ) -> Result<(Vec<Sample>, u64, u64), Refused> {
         let (mut samples, mut last_us, mut started_us) = (Vec::new(), begin_us, begin_us);
         let mut lag_us = 0;
+        // The rows in flight at the most: a rate part's depth. The open part has the depth 0: on the wire its
+        // rows take the pinger's slots, and on the volume no count holds them.
+        let ceiling = match (depth, self.which) {
+            (0, Which::Wire) => Some(SLOTS),
+            (0, Which::Volume) => None,
+            _ => Some(depth),
+        };
         let mut flight = Flight {
-            depth,
+            ceiling,
             ends: BinaryHeap::new(),
         };
+        if follows == Follows::Open {
+            // The open part holds the schedule's count of rows, so their room is taken once.
+            samples.reserve_exact(schedule.open().len());
+        }
         loop {
             let value = self.lines.value()?;
             let value = value
@@ -637,7 +660,8 @@ impl<R: BufRead> Opened<R> {
                 return Err(self.lines.refused("starts ahead of the row before it"));
             }
             if !flight.takes(start_us, sample.end_us) {
-                let fault = format!("starts with the {depth} rows of the part {name} in flight");
+                let held = ceiling.unwrap_or(depth);
+                let fault = format!("starts with the {held} rows of the part {name} in flight");
                 return Err(self.lines.refused(fault));
             }
             started_us = start_us;
@@ -675,8 +699,8 @@ impl<R: BufRead> Opened<R> {
     }
 }
 
-/// Reads `value` as the closing line of the part `name`, which began at `begin_us` and whose last row ended at
-/// `last_us`, or at `begin_us` where it holds no row, and returns the part's end.
+/// Reads `value` as the closing line of the part `name`, which began at `begin_us` and whose rows' latest end is
+/// `last_us`, or `begin_us` where it holds no row, and returns the part's end.
 fn closing(value: &Value, name: &str, (begin_us, last_us): (u64, u64)) -> Result<u64, String> {
     let closed = members(value, ["part", "end_us"]);
     match closed.map(|[part, end]| (word(part), integer(end))) {
@@ -692,20 +716,21 @@ fn closing(value: &Value, name: &str, (begin_us, last_us): (u64, u64)) -> Result
 }
 
 /// The rows of a part that are in flight, by their ends: a row is in flight from its start up to its end.
+/// `ceiling` is the most rows in flight at a row's start, and `None` holds the rows to no count.
 struct Flight {
-    depth: u64,
+    ceiling: Option<u64>,
     ends: BinaryHeap<Reverse<u64>>,
 }
 
 impl Flight {
     /// Takes a row that starts at `start_us`, at or behind the start of each row taken before it, and ends at
-    /// `end_us`, and returns whether fewer than `depth` rows were in flight at its start. A row that ended at or
-    /// ahead of `start_us` is in flight no longer: a case reads the clock for an end ahead of the clock for the
-    /// start that takes its place. The open part, at depth 0, holds its rows to no count.
+    /// `end_us`, and returns whether fewer than the ceiling's rows were in flight at its start. A row that ended
+    /// at or ahead of `start_us` is in flight no longer: a case reads the clock for an end ahead of the clock
+    /// for the start that takes its place. With no ceiling every row is taken.
     fn takes(&mut self, start_us: u64, end_us: u64) -> bool {
-        if self.depth == 0 {
+        let Some(ceiling) = self.ceiling else {
             return true;
-        }
+        };
         while self
             .ends
             .peek()
@@ -713,7 +738,7 @@ impl Flight {
         {
             self.ends.pop();
         }
-        let room = (self.ends.len() as u64) < self.depth;
+        let room = (self.ends.len() as u64) < ceiling;
         self.ends.push(Reverse(end_us));
         room
     }
@@ -795,8 +820,12 @@ fn sample(
     }
     let operation = which.ops()[usize::from(expected.above)];
     if op != operation {
+        let held = match expected.offset_us {
+            Some(_) => "its tape row's key gives",
+            None => "its part holds",
+        };
         return Err(format!(
-            "holds the operation {op:?}, and the tape gives {operation:?}"
+            "holds the operation {op:?}, and {held} {operation:?}"
         ));
     }
     if class != u64::from(expected.class) {
@@ -811,19 +840,17 @@ fn sample(
         _ => return Err(format!("holds the outcome {outcome:?}")),
     };
     let span_us = end - start;
-    match which {
-        Which::Volume if span_us > SPAN_MAX_US => {
-            return Err(format!(
-                "ends {span_us} microseconds behind its start, and the volume's row lasts {SPAN_MAX_US} at most"
-            ));
-        }
-        Which::Wire if ok != (span_us < LOST_US) => {
-            let ruled = if ok { which.failed() } else { "ok" };
-            return Err(format!(
-                "holds the outcome {outcome:?} {span_us} microseconds behind its start, where the wire's row is {ruled:?}"
-            ));
-        }
-        _ => {}
+    if span_us > SPAN_MAX_US {
+        let half = which.word();
+        return Err(format!(
+            "ends {span_us} microseconds behind its start, and the {half}'s row lasts {SPAN_MAX_US} at most"
+        ));
+    }
+    if which == Which::Wire && ok != (span_us < LOST_US) {
+        let ruled = if ok { which.failed() } else { "ok" };
+        return Err(format!(
+            "holds the outcome {outcome:?} {span_us} microseconds behind its start, where the wire's row is {ruled:?}"
+        ));
     }
     let sample = Sample {
         end_us: end,

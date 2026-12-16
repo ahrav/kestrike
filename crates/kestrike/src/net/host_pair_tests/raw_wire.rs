@@ -4,21 +4,31 @@
 //! [`the_owner_answers_prepared_datagrams`] runs on the owner host and [`the_client_times_prepared_datagrams`] on
 //! the client host, each as root and alone in its process with `KESTRIKE_MAPPINGS` and `KESTRIKE_PEER`, the other
 //! host's ENI address, as the port cases of `ena_hardware_tests` run. `KESTRIKE_MAPPINGS` names the `mappings`
-//! file of the binder's state directory. A case writes each of its lines to standard error itself, past the test
-//! harness's capture of a case's output, so a launcher reads them under the harness's own options. The responder
+//! file of the binder's state directory. A case writes its own lines, the readiness line, its two closing lines
+//! and the pinger's last line, to standard error itself, past the test harness's capture of a case's output, so
+//! a launcher reads them under the harness's own options; what the shared bring-up prints, the startup report
+//! among it, goes through the print macros and shows for a failing case or without the capture. The responder
 //! writes the line [`READY`] once its port is started and serves until a SIGTERM or until
 //! `KESTRIKE_SERVE_SECONDS` pass (3,600 by default). The pinger starts behind that line and reads four more
 //! environment values: `KESTRIKE_RAW_PLAN`, the file `measure-raw-pair plan` printed for the workload;
 //! `KESTRIKE_RAW_TAPE`, the tape of the workload and the run's seed; `KESTRIKE_RAW_COMMIT`, the 40 lowercase
 //! hexadecimal digits of the commit the executable was built from; and `KESTRIKE_RAW_SAMPLES`, an
-//! absolute path that holds no entry and whose every directory, from the root down, root or the running user
-//! owns and no other user can write (a directory under a shared `/tmp` is none), where the pinger creates the
-//! raw samples file. A case fails, behind its port's teardown, where its transport started a recovery of the
+//! absolute path that holds no entry, where the pinger creates the raw samples file. The file's directory and
+//! every directory above it, on the path as given and on its canonical form, is owned by root or the running
+//! user and writable by neither its group nor others, as [`private_state_dir`] checks it, so a private
+//! directory below a shared one, a sticky `/tmp` among them, is refused. A link on the way is taken where root
+//! or the running user owns it, and every entry its target leads through is held to the same rule. The plan and
+//! the tape are read only in the bytes their writers write, one line feed behind each line and each number
+//! without a sign or a leading zero, since the samples header states the digest of each text and the tool holds
+//! it to the text it writes for the workload. Each case reads `KESTRIKE_PEER` and the peer's next hop before it
+//! brings its port up. A case fails, behind its port's teardown, where its transport started a recovery of the
 //! port: the restart's pause stood inside the run's spans, the responder's as much as the pinger's. The pinger
 //! writes `observe: raw-wire samples written` behind that check. So a samples file is a run's result only where
 //! the pinger wrote that line and both cases passed, the responder closed behind the pinger. Each case writes at
 //! its close its transport's report and the port's allowance counters as they stood before its first turn and
-//! behind its last, both read outside every span.
+//! behind its last, both read outside every span, the last ones while the port still runs. A transport that
+//! fails a send or a receive panics inside the turn, ahead of the ordered teardown: the case fails, and the
+//! port's drop stops the port on the unwind.
 //!
 //! The rules the cases keep:
 //!
@@ -29,8 +39,11 @@
 //!   A request, a reply and an acknowledgment are [`HEADER_LEN`] bytes. An object of `body + metadata` bytes is
 //!   `ceil((body + metadata) / 8192)` DATA datagrams, each the header and at most 8,192 bytes, the last one the
 //!   rest. A DATA datagram's header names its place among its object's DATA datagrams, and an end counts each
-//!   place once, at its place's length alone, and reads no order among them: an exchange is whole when every
-//!   DATA datagram of its object arrived, and a datagram the path doubled or cut counts for nothing. The
+//!   place once, at its place's length alone, and reads no order among them: an object's DATA datagrams are
+//!   whole when every one of them arrived, which ends a hit at the pinger and makes the responder send a fill's
+//!   acknowledgment, and a fill ends at the pinger when that acknowledgment arrives. A datagram the path doubled
+//!   or cut counts for nothing, and neither does one that names other object bytes than its exchange's or that
+//!   arrives while its end has still to send a datagram the awaited one answers. The
 //!   responder holds one exchange a slot and takes a request only where it is newer than the last one its slot
 //!   took: of a later sequence of the same pinger, or of another pinger, which a request names by a word of
 //!   eight bytes its pinger drew from the system's randomness at its start. So a second copy of a request and a
@@ -39,30 +52,37 @@
 //!   orders none: a request of an earlier pinger that the path delivers into a later pinger's run replaces its
 //!   slot's exchange, which then ends as a row `lost` unless the responder had sent its last datagram. A
 //!   pinger's sequences rise from one and do not wrap: each of a run's five parts holds [`PART_ROWS`] rows at
-//!   most. The responder drops a request whose object is empty or longer than [`STRIPE`] DATA datagrams. The
-//!   pinger takes a datagram only under its own word, its slot's sequence and the kind its slot awaits.
+//!   most. The responder drops a request that is no header alone, one whose sequence is zero or above the rows
+//!   of a run's five parts, and one whose object is empty or longer than [`STRIPE`] DATA datagrams. The
+//!   pinger takes a datagram only under its own word, its slot's sequence and object bytes and the kind its
+//!   slot awaits.
 //! - PREPARED: every datagram leaves a header buffer that stood before the part: a request its slot's own, and
 //!   a datagram of a queued run one of the end's [`BATCH`] batch headers, a copy of its slot's header that takes
 //!   a DATA datagram's place at the send. A DATA datagram carries a range of one arena buffer filled before the
 //!   part. A request's header takes its exchange's kind, sequence and object bytes at the send and holds its
-//!   pinger's word from before the first part, and the responder answers under the header it received, with the
-//!   answer's kind.
+//!   pinger's word from before the first part, and the responder answers under a header it writes from the
+//!   request's slot, sequence, object bytes and word, with the answer's kind and every other byte zero.
 //! - FLOW: a header also holds its slot where the transport reads a request's wire slot, so an exchange's
 //!   datagrams leave from the source port the transport gives that slot, in both directions. An exchange takes
 //!   the lowest free slot, as a request of the cache does, so a rate part at depth `d` runs on the slots below
 //!   `d`, the open part on the slots below its largest count in flight, and a part's exchanges leave over the
 //!   source ports the transport gives the cache's requests at that depth. The match is by slot alone: each raw
 //!   request is a datagram of its own, where the cache packs the GETs of one turn into datagrams that leave from
-//!   their first GET's port. An exchange stays on one flow. So does a PUT of the cache, and a GET of the cache
-//!   whose response is at most [`STRIPE`] DATA datagrams; the response of a longer GET changes its port from
-//!   stripe to stripe, and the pinger refuses a plan with a longer object.
+//!   their first GET's port. Each direction of an exchange stays on one flow: the pinger's datagrams leave its
+//!   base port plus the slot's offset for the responder's base port, and the responder's leave its own base port
+//!   plus that offset for the pinger's. So does a PUT of the cache, and a GET of the cache that leaves in a
+//!   datagram of its own and whose response is at most [`STRIPE`] DATA datagrams; the response of a longer GET
+//!   changes its port from stripe to stripe, and the pinger refuses a plan with a longer object.
 //! - SPAN: a row's `start_us` is the clock read at the send of its request, and its `end_us` the clock read
 //!   behind the receive that returned the exchange's last datagram. A request the transport or the slots cannot
 //!   take waits and keeps its intended send. Where [`PATIENCE_US`] pass in the open part with no exchange in
 //!   flight and the due request still not taken, the run ends with that reason, behind its header line alone.
 //!   An exchange that is not complete [`LOST_US`] after its send is a row `lost`: it ends at the turn that found
-//!   it so, or at the datagram that arrives [`LOST_US`] or more behind the send, its last one or a fill's reply,
-//!   behind which the pinger sends none of the fill's DATA datagrams. The slots, the batch headers and the rows'
+//!   it so, by its loss scan or ahead of a send of the fill's queued DATA datagrams, or at the datagram that
+//!   arrives [`LOST_US`] or more behind the send, its last one or a fill's reply, behind which the pinger sends
+//!   none of the fill's DATA datagrams. A row that ends more than `u32::MAX` microseconds behind its send, which
+//!   a row's stamp does not hold, ends the run with its part's name once the part ended, so no row is written
+//!   with an earlier end than the clock read that ended it. The slots, the batch headers and the rows'
 //!   storage are reserved and touched before a part starts, the rows' storage before the port is brought up, and
 //!   a part runs inside that memory.
 //!
@@ -86,16 +106,21 @@
 //!
 //! One storage holds a part's rows: the rows of `saturation_s` at [`ROWS_PER_SECOND`] or the open part's rows,
 //! whichever are more, and [`PART_ROWS`] rows at most, the most rows the tool `measure-raw-pair` reads of a
-//! part, which are 512 MiB at the 16 bytes of a row. The pinger refuses, before it brings its port up, a tape
-//! whose open section holds more rows inside `steady_s`, and refuses a rate part that fills the storage once the
-//! part ends. Above a `saturation_s` of 111 seconds the [`PART_ROWS`] rows of a part, and not the reserve of
-//! [`ROWS_PER_SECOND`], bound the rate a rate part can hold: [`PART_ROWS`] rows divided by `saturation_s`.
+//! part, which are 512 MiB at the 16 bytes of a row. The pinger refuses, before it brings its port up and at the
+//! open section's opening line, ahead of its rows, a tape whose open section holds more rows inside `steady_s`.
+//! A rate part that fills the storage starts no further exchange and ends once its last exchange ended, and the
+//! pinger refuses it by its name. Above a `saturation_s` of 111 seconds the [`PART_ROWS`] rows of a part, and not
+//! the reserve of [`ROWS_PER_SECOND`], bound the rate a rate part can hold: [`PART_ROWS`] rows divided by
+//! `saturation_s`. The samples file is flushed and synced behind its header line and behind each part, ahead of
+//! the next part's begin, so no part is timed while the file's own bytes are written back.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
+use std::fmt::Write as _;
 use std::io::{Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -121,7 +146,8 @@ use crate::storage::{Buffer, EngineBudget, PoolKind};
 
 /// The line the responder writes to standard error once its port answers.
 const READY: &str = "observe: raw-wire responder ready";
-/// The exchanges one end holds in flight at most, and the slots a request names.
+/// The exchanges one end holds in flight at most, and the slots a request names: the workload form's greatest
+/// `concurrency`, so the wire refuses no plan the form admits.
 const SLOTS: u32 = 1024;
 /// How long behind its send an exchange that is not complete is lost.
 const LOST_US: u64 = 1_000_000;
@@ -143,6 +169,8 @@ const ROWS_PER_SECOND: u64 = 300_000;
 const PART_ROWS: u64 = 1 << 25;
 /// The longest `steady_s` and `saturation_s` of a plan, the longest duration of the workload's form.
 const DURATION_MAX_S: u64 = 86_400;
+/// The classes a plan names at most.
+const CLASSES: usize = 255;
 // A row's stamp is 16 bytes, the figure the module's text states the storage of a part by.
 const _: () = assert!(size_of::<Stamp>() == 16);
 // A pinger's sequence is a `u32` that rises by one for each row of a run's five parts.
@@ -181,8 +209,9 @@ const PLAN: [&str; 8] = [
 
 /// The figures of the plan the wire runs by: each class's object and metadata bytes, the population, the depth of
 /// the rate parts and the parts' seconds. The plan is one line for each name of [`PLAN`], the name and its values
-/// separated by single spaces. `sha256` is the SHA-256 of the plan's text as the reader was handed it, in 64
-/// lowercase hexadecimal digits, which the samples header states.
+/// separated by single spaces. The `concurrency` is 1 to [`SLOTS`], and `steady_s` and `saturation_s` are 1 to
+/// [`DURATION_MAX_S`] each, the workload form's ranges. `sha256` is the SHA-256 of the plan's text as the reader
+/// was handed it, in 64 lowercase hexadecimal digits, which the samples header states.
 #[derive(Debug, PartialEq, Eq)]
 struct Plan {
     object_bytes: Vec<u64>,
@@ -195,15 +224,21 @@ struct Plan {
 }
 
 impl Plan {
+    /// Reads a plan only where writing its figures again, as `measure-raw-pair plan` writes them, gives the text's
+    /// bytes: each line ended by one line feed, each number without a sign or a leading zero. The reader holds
+    /// `volume_gib` and `raw_flush` to that form and keeps neither.
+    ///
     /// # Errors
     ///
     /// The first line that carries another name than its place's or a value of another form, a plan of another
     /// count of lines, a plan whose sizes name no class, more than 255 classes or another count of metadata
-    /// sizes, or whose concurrency is zero, a plan whose concurrency is above [`SLOTS`], with that bound, and a
-    /// plan whose `steady_s` or `saturation_s` lies outside 1 to [`DURATION_MAX_S`], with its name.
-    /// The reader checks the form of `volume_gib` and `raw_flush` and keeps neither.
+    /// sizes, a concurrency outside 1 to [`SLOTS`], a `steady_s` or a `saturation_s` outside 1 to
+    /// [`DURATION_MAX_S`], and a text of other bytes than the plan's lines written again, as one with a carriage
+    /// return, without its last line feed or with a number written `+2` or `02`. The reader takes of a text one
+    /// line more than a plan's lines and of a line one value more than a plan's classes, so a text of more lines
+    /// or values is refused with none of the further ones read or kept.
     fn read(text: &str) -> Result<Self, String> {
-        let lines: Vec<&str> = text.lines().collect();
+        let lines: Vec<&str> = text.lines().take(PLAN.len() + 1).collect();
         let value = |at: usize| {
             let line = lines.get(at).copied().unwrap_or("");
             let rest = line
@@ -218,52 +253,73 @@ impl Plan {
             })
         };
         let numbers = |at: usize| {
-            let parsed: Result<Vec<u64>, _> = value(at)?.split(' ').map(str::parse).collect();
+            let values = value(at)?.split(' ').take(CLASSES + 1);
+            let parsed: Result<Vec<u64>, _> = values.map(str::parse).collect();
             parsed.map_err(|_| format!("the plan's {} holds a value that is no number", PLAN[at]))
         };
         let number = |at: usize| match numbers(at)?[..] {
             [value] => Ok(value),
             _ => Err(format!("the plan's {} is not one number", PLAN[at])),
         };
+        let (object_bytes, metadata_bytes) = (numbers(0)?, numbers(1)?);
+        let (population_objects, volume_gib) = (number(2)?, number(3)?);
         let plan = Self {
-            object_bytes: numbers(0)?,
-            metadata_bytes: numbers(1)?,
-            population_objects: number(2)?,
-            concurrency: {
-                // Line 4, `volume_gib`, is read for its form alone.
-                number(3)?;
-                number(4)?
-            },
+            object_bytes,
+            metadata_bytes,
+            population_objects,
+            concurrency: number(4)?,
             steady_s: number(5)?,
             saturation_s: number(6)?,
-            sha256: {
-                let digest = Sha256::digest(text.as_bytes());
-                digest.iter().map(|byte| format!("{byte:02x}")).collect()
-            },
+            sha256: sha256(text),
         };
-        if !matches!(value(7)?, "true" | "false") {
+        let raw_flush = value(7)?;
+        if !matches!(raw_flush, "true" | "false") {
             return Err("the plan's raw_flush is neither true nor false".to_owned());
         }
         let classes = plan.object_bytes.len();
-        let formed = lines.len() == PLAN.len()
-            && (1..=255).contains(&classes)
-            && plan.metadata_bytes.len() == classes
-            && plan.concurrency > 0;
-        if !formed {
-            return Err("the plan's lines, classes or concurrency are outside its form".to_owned());
+        if lines.len() != PLAN.len()
+            || !(1..=CLASSES).contains(&classes)
+            || plan.metadata_bytes.len() != classes
+        {
+            return Err("the plan's lines or classes are outside its form".to_owned());
         }
-        if plan.concurrency > u64::from(SLOTS) {
-            return Err(format!(
-                "the plan's concurrency is above the {SLOTS} slots of the raw wire"
-            ));
+        if !(1..=u64::from(SLOTS)).contains(&plan.concurrency) {
+            return Err(format!("the plan's concurrency is outside 1 to {SLOTS}"));
         }
-        for (at, seconds) in [(5, plan.steady_s), (6, plan.saturation_s)] {
+        for (name, seconds) in [
+            ("steady_s", plan.steady_s),
+            ("saturation_s", plan.saturation_s),
+        ] {
             if !(1..=DURATION_MAX_S).contains(&seconds) {
                 return Err(format!(
-                    "the plan's {} is outside 1 to {DURATION_MAX_S} seconds",
-                    PLAN[at]
+                    "the plan's {name} is outside 1 to {DURATION_MAX_S}"
                 ));
             }
+        }
+        let spaced = |values: &[u64]| {
+            let written: Vec<String> = values.iter().map(u64::to_string).collect();
+            written.join(" ")
+        };
+        let figures = [
+            spaced(&plan.object_bytes),
+            spaced(&plan.metadata_bytes),
+            plan.population_objects.to_string(),
+            volume_gib.to_string(),
+            plan.concurrency.to_string(),
+            plan.steady_s.to_string(),
+            plan.saturation_s.to_string(),
+            raw_flush.to_owned(),
+        ];
+        let lines = PLAN.iter().zip(&figures);
+        let written: String = lines
+            .map(|(name, figure)| format!("{name} {figure}\n"))
+            .collect();
+        // The header's digest is of these bytes, and the tool's reader holds it to the plan it prints.
+        if written != text {
+            return Err(
+                "the plan's bytes are not the lines measure-raw-pair plan writes for its figures"
+                    .to_owned(),
+            );
         }
         Ok(plan)
     }
@@ -291,38 +347,79 @@ struct Tape {
 }
 
 impl Tape {
-    /// Reads a tape of form 1 and keeps, of its open section, the rows whose offset lies below `steady_us`.
+    /// Reads the tape a plan runs: of its open section, the rows inside the plan's `steady_s`, at most
+    /// [`PART_ROWS`] of them.
     ///
     /// # Errors
     ///
-    /// A first line that does not open with `{"form":1,` and close with a brace, whose members between the two
-    /// the reader keeps as they stand; a section that does not open in the tape's order; a row of another form
-    /// than its section's, or another count of rows than its section states; and a line behind the last
-    /// section's rows.
-    fn read(text: &str, steady_us: u64) -> Result<Self, String> {
-        let mut lines = text.lines();
-        let header = lines.next().unwrap_or("");
-        let members = header
-            .strip_prefix("{\"form\":1,")
-            .and_then(|rest| rest.strip_suffix('}'))
-            .ok_or("line 1 of the tape is no header of form 1")?;
+    /// As for [`read`](Self::read).
+    fn of(text: &str, plan: &Plan) -> Result<Self, String> {
+        let steady_us = plan.steady_s.saturating_mul(1_000_000);
+        Self::read(text, steady_us, PART_ROWS as usize)
+    }
+
+    /// Reads a tape of form 1 and keeps, of its open section, the rows whose offset lies below `steady_us`. A line
+    /// is read only where writing its values again, as the tape's writer writes them, gives the line's bytes, and
+    /// each line ends with one line feed.
+    ///
+    /// # Errors
+    ///
+    /// A text that does not end with a line feed; a first line that is no header of form 1; a section that does
+    /// not open in the tape's order with its count of rows and, for `open`, its positive rate; a saturation
+    /// section of another count of rows than the load section's; an open section whose opening puts more than
+    /// `rows_max` rows below `steady_us`, refused at that line, ahead of the section's rows; a section whose kept
+    /// rows have no memory; a row that is missing or is not the row of its place, as [`request`] reads it; and a
+    /// line behind the last section's rows.
+    fn read(text: &str, steady_us: u64, rows_max: usize) -> Result<Self, String> {
+        let ended = text.strip_suffix('\n');
+        let ended = ended.ok_or("the tape does not end with a line feed")?;
+        let mut lines = ended.split('\n');
+        let members = lines.next().and_then(identity);
+        let members = members.ok_or("line 1 of the tape is no header of form 1")?;
         let mut sections = [Vec::new(), Vec::new(), Vec::new()];
+        let (mut population, mut written) = (0, String::new());
         for (name, rows) in ["load", "open", "saturation"]
             .into_iter()
             .zip(&mut sections)
         {
-            let opening = format!("{{\"section\":\"{name}\",\"rows\":");
-            let count = lines
-                .next()
-                .and_then(|line| line.strip_prefix(&opening))
-                .and_then(|rest| rest.split([',', '}']).next())
-                .and_then(|digits| digits.parse::<usize>().ok())
-                .ok_or_else(|| format!("the tape's section {name} does not open"))?;
-            for _ in 0..count {
-                let row = lines.next().and_then(|line| request(line, name));
-                let row =
-                    row.ok_or_else(|| format!("a row of the tape's section {name} does not read"))?;
-                if name != "open" || row.offset_us < steady_us {
+            let opening = lines.next().and_then(|line| opened(line, name));
+            let (count, rate) =
+                opening.ok_or_else(|| format!("the tape's section {name} does not open"))?;
+            if name == "load" {
+                population = count;
+            } else if name == "saturation" && count != population {
+                return Err(format!(
+                    "the tape's section saturation holds {count} rows, and its load section {population}"
+                ));
+            }
+            // The rows the section keeps: all of them outside `open`, and of `open` the rows whose offset,
+            // `floor(index * 1,000,000 / rate)`, lies below `steady_us`: its first
+            // `ceil(steady_us * rate / 1,000,000)` rows. The opening line fixes the count, so a section of more
+            // rows than a part holds is refused here, with none of its rows read or stored.
+            let inside = (u128::from(steady_us) * u128::from(rate)).div_ceil(1_000_000);
+            let kept = match name {
+                "open" => u128::from(count).min(inside),
+                _ => u128::from(count),
+            };
+            if name == "open" && kept > rows_max as u128 {
+                return Err(format!(
+                    "the tape's open section holds more than {rows_max} rows inside steady_s"
+                ));
+            }
+            let room = usize::try_from(kept).ok();
+            let room = room.and_then(|kept| rows.try_reserve_exact(kept).ok());
+            room.ok_or_else(|| {
+                format!("no memory for the {kept} rows of the tape's section {name}")
+            })?;
+            for index in 0..count {
+                let place = (name, index, rate, population);
+                let row = lines
+                    .next()
+                    .and_then(|line| request(line, place, &mut written));
+                let row = row.ok_or_else(|| {
+                    format!("row {index} of the tape's section {name} does not read")
+                })?;
+                if u128::from(index) < kept {
                     rows.push(row);
                 }
             }
@@ -331,50 +428,107 @@ impl Tape {
             return Err("a line stands behind the tape's last section".to_owned());
         }
         let [load, open, saturation] = sections;
-        let digest = Sha256::digest(text.as_bytes());
         Ok(Self {
             members: members.to_owned(),
             load,
             open,
             saturation,
-            sha256: digest.iter().map(|byte| format!("{byte:02x}")).collect(),
+            sha256: sha256(text),
         })
     }
 }
 
-/// Reads a row of the tape's section `section` in form 1: `[null,"fill",key,class,1]` in `load`,
-/// `[offset,"get",key,class,1]` in `open` and `[null,"get",key,class,1]` in `saturation`, each number in
-/// digits alone. A row of another count of members, another operation, another last member or an offset of
-/// the other form reads as none.
-fn request(line: &str, section: &str) -> Option<Request> {
+/// The SHA-256 of `text`'s bytes, in 64 lowercase hexadecimal digits.
+fn sha256(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Whether `text` is `digits` lowercase hexadecimal digits.
+fn hexadecimal(text: &str, digits: usize) -> bool {
+    let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+    text.len() == digits && text.bytes().all(digit)
+}
+
+/// Reads a tape's header of form 1, `{"form":1,"kind":K,"seed":S,"workload_sha256":H}`, and returns its text
+/// between `"form":1,` and the closing brace: a kind of 1 to 32 lowercase letters, digits and hyphens, a seed and
+/// a digest of 64 lowercase hexadecimal digits, each written as the tape's writer writes it and nothing beside
+/// them.
+fn identity(header: &str) -> Option<&str> {
+    let members = header.strip_prefix("{\"form\":1,")?.strip_suffix('}')?;
+    let rest = members.strip_prefix("\"kind\":\"")?;
+    let (kind, rest) = rest.split_once("\",\"seed\":")?;
+    let (seed, rest) = rest.split_once(",\"workload_sha256\":\"")?;
+    let digest = rest.strip_suffix('"')?;
+    let seed: u64 = seed.parse().ok()?;
+    let named = |byte: u8| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-');
+    let formed = (1..=32).contains(&kind.len()) && kind.bytes().all(named);
+    let written = format!("\"kind\":\"{kind}\",\"seed\":{seed},\"workload_sha256\":\"{digest}\"");
+    (formed && hexadecimal(digest, 64) && written == members).then_some(members)
+}
+
+/// Reads the opening line of the tape's section `name`: its count of rows and its rate, which is zero outside
+/// `open`. The line is `{"section":NAME,"rows":N}`, and `{"section":"open","rows":N,"rate":R}` with a positive
+/// rate for `open`.
+fn opened(line: &str, name: &str) -> Option<(u64, u64)> {
+    let rest = line.strip_prefix("{\"section\":\"")?.strip_prefix(name)?;
+    let rest = rest.strip_prefix("\",\"rows\":")?.strip_suffix('}')?;
+    let (rows, rate) = match name {
+        "open" => rest.split_once(",\"rate\":")?,
+        _ => (rest, "0"),
+    };
+    let (rows, rate): (u64, u64) = (rows.parse().ok()?, rate.parse().ok()?);
+    let written = match name {
+        "open" => format!("{{\"section\":\"open\",\"rows\":{rows},\"rate\":{rate}}}"),
+        _ => format!("{{\"section\":\"{name}\",\"rows\":{rows}}}"),
+    };
+    ((name == "open") == (rate > 0) && written == line).then_some((rows, rate))
+}
+
+/// Reads the tape row at `index` of the section `name`, whose open section states `rate` and whose load section
+/// holds `population` rows: `[null,"fill",KEY,CLASS,1]` with the key `index` in `load`,
+/// `[OFFSET,"get",KEY,CLASS,1]` with the offset `floor(index * 1,000,000 / rate)` in `open`, and
+/// `[null,"get",KEY,CLASS,1]` with a key below `population` in `saturation`. `written` is the buffer the row is
+/// written into again; a line of other bytes than that writing is no row.
+fn request(
+    line: &str,
+    (name, index, rate, population): (&str, u64, u64, u64),
+    written: &mut String,
+) -> Option<Request> {
     let mut fields = line.strip_prefix('[')?.strip_suffix(']')?.split(',');
-    let (offset, op, key, class, one) = (
-        fields.next()?,
+    let (_offset, _op, key, class) = (
         fields.next()?,
         fields.next()?,
         fields.next()?,
         fields.next()?,
     );
-    let operation = if section == "load" {
-        "\"fill\""
-    } else {
-        "\"get\""
+    let (key, class): (u64, usize) = (key.parse().ok()?, class.parse().ok()?);
+    let offset_us = match name {
+        "open" => {
+            let due = (u128::from(index) * 1_000_000).checked_div(u128::from(rate))?;
+            u64::try_from(due).ok()?
+        }
+        _ => 0,
     };
-    if op != operation || one != "1" || fields.next().is_some() {
-        return None;
-    }
-    let number = |text: &str| {
-        let digits = text.bytes().all(|byte| byte.is_ascii_digit());
-        digits.then(|| text.parse::<u64>().ok()).flatten()
+    written.clear();
+    let (keyed, rewritten) = match name {
+        "load" => (
+            key == index,
+            write!(written, "[null,\"fill\",{key},{class},1]"),
+        ),
+        "open" => (
+            true,
+            write!(written, "[{offset_us},\"get\",{key},{class},1]"),
+        ),
+        _ => (
+            key < population,
+            write!(written, "[null,\"get\",{key},{class},1]"),
+        ),
     };
-    Some(Request {
-        offset_us: match (section == "open", offset) {
-            (true, digits) => number(digits)?,
-            (false, "null") => 0,
-            (false, _) => return None,
-        },
-        key: number(key)?,
-        class: usize::try_from(number(class)?).ok()?,
+    (keyed && rewritten.is_ok() && written == line).then_some(Request {
+        offset_us,
+        key,
+        class,
     })
 }
 
@@ -455,8 +609,14 @@ impl Slot {
     /// whole. A datagram counts at its own length alone: a reply and an acknowledgment at a header's, a DATA
     /// datagram at the header and its place's payload, [`DATA_LEN`] bytes or the object's rest. A DATA datagram
     /// counts once for its place: a second one of a place, and one of a place past the run's datagrams, counts
-    /// for nothing. The awaited DATA datagrams are [`STRIPE`] at most, one bit of `seen` each.
+    /// for nothing. The awaited DATA datagrams are [`STRIPE`] at most, one bit of `seen` each. A slot that has
+    /// still to send a datagram of its own run counts none: the awaited run answers that run, a fill's
+    /// acknowledgment its DATA datagrams and a fill's DATA datagrams its reply, so a datagram ahead of the
+    /// run's last send is none of the exchange.
     fn arrived(&mut self, place: u8, len: usize) -> bool {
+        if self.out > 0 {
+            return false;
+        }
         let mut payload = 0;
         if self.awaits == DATA {
             let places = (self.awaited + self.seen.count_ones()).min(u64::BITS);
@@ -619,13 +779,16 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
     }
 
     /// One turn of the responder: it receives a batch, queues the answer of each datagram and sends what the
-    /// transport takes. A hit request is answered with the object's DATA datagrams under the request's header; a
-    /// fill request with a reply, and with an acknowledgment once the slot has received every DATA datagram of
-    /// the object under the request's sequence, each place once. A request whose object is empty or longer than
-    /// [`STRIPE`] DATA datagrams is dropped, and so is a request that is no newer than the last one its slot
-    /// took: one of the same pinger under that sequence or an earlier one, a second copy and a request the path
-    /// delivered late among them. A slot that took none takes any, a pinger's first sequence being one. Any
-    /// other datagram is dropped.
+    /// transport takes. A hit request is answered with the object's DATA datagrams; a fill request with a reply,
+    /// and with an acknowledgment once the slot has received every DATA datagram of the object under the
+    /// request's word, sequence and object bytes, each place once. An answer leaves under a header the responder
+    /// writes from the request's slot, sequence, object bytes and word, every other byte zero, so the wire slot
+    /// the transport reads is the slot the responder serves. A request is dropped where it is no header alone,
+    /// where its sequence is none a pinger sends, zero or above the rows of a run's five parts, where its
+    /// object is empty or longer than [`STRIPE`] DATA datagrams, and where it is no newer than the last one its
+    /// slot took: one of the same pinger under that sequence or an earlier one, a second copy and a request the
+    /// path delivered late among them. A slot that took none takes any, a pinger's first sequence being one. A
+    /// datagram the transport cut, one of another peer than the pinger's and any other datagram is dropped.
     ///
     /// # Panics
     ///
@@ -636,8 +799,11 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
         let mut meta = [Received::default(); BATCH];
         let got = self.link.receive(self.pool, &mut into, &mut meta);
         let got = got.unwrap_or_else(|error| panic!("the transport failed a receive: {error:?}"));
-        for lease in into.iter_mut().take(got) {
+        for (lease, meta) in into.iter_mut().zip(&meta).take(got) {
             let Some(lease) = lease.take() else { continue };
+            if meta.truncated || meta.peer != Some(PeerId(0)) {
+                continue;
+            }
             let Some(read) = stamped(lease.bytes()) else {
                 continue;
             };
@@ -647,11 +813,23 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
             match read.kind {
                 HIT | FILL => {
                     let data = datagrams(read.total);
+                    let formed = lease.bytes().len() == HEADER_LEN
+                        && (1..=5 * PART_ROWS).contains(&u64::from(read.sequence))
+                        && (1..=STRIPE).contains(&data);
                     let stale = read.pinger == run.pinger && read.sequence <= run.sequence;
-                    if data == 0 || data > STRIPE || stale {
+                    if !formed || stale {
                         continue;
                     }
-                    run.header.copy_from_slice(&lease.bytes()[..HEADER_LEN]);
+                    run.header = [0; HEADER_LEN];
+                    stamp(
+                        &mut run.header,
+                        read.kind,
+                        read.slot,
+                        read.sequence,
+                        read.total,
+                    );
+                    run.header[PINGER_AT..PINGER_AT + 8]
+                        .copy_from_slice(&read.pinger.to_le_bytes());
                     (run.pinger, run.sequence, run.total) =
                         (read.pinger, read.sequence, read.total);
                     if read.kind == HIT {
@@ -662,7 +840,8 @@ impl<'p, 'a, D: Datagrams<'a>> End<'p, 'a, D> {
                         self.queue(read.slot, REPLY, 1, 0);
                     }
                 }
-                DATA if (run.pinger, run.sequence) == (read.pinger, read.sequence)
+                DATA if (run.pinger, run.sequence, run.total)
+                    == (read.pinger, read.sequence, read.total)
                     && run.awaits == DATA
                     && run.awaited > 0
                     && run.arrived(read.place, lease.bytes().len()) =>
@@ -705,6 +884,8 @@ struct Pinger<'e, 'p, 'a, D> {
     sequence: u32,
     /// The exchanges in flight.
     live: usize,
+    /// Whether a row of the part ended more than `u32::MAX` microseconds behind its send, which no stamp holds.
+    outlasted: bool,
 }
 
 impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
@@ -723,13 +904,16 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             rows,
             sequence: 0,
             live: 0,
+            outlasted: false,
         }
     }
 
     /// Sends the request of one exchange from the lowest free slot and opens its row, or returns `false` with
-    /// nothing sent while no slot is free, the transport takes no datagram or the rows' storage is full. The
-    /// clock is read at the send. A request the transport did not take is followed by the transport's own turn,
-    /// so no send stands between a post the device left uncertain and the turn that settles it.
+    /// no row opened and no sequence, slot or row taken while no slot is free, the transport takes no datagram
+    /// or the rows' storage is full. A transport that took no datagram may have left its post uncertain, so
+    /// `false` says what the pinger holds and not that no datagram left. The clock is read at the send. A
+    /// request the transport did not take is followed by the transport's own turn, so no send stands between a
+    /// post the device left uncertain and the turn that settles it.
     ///
     /// # Panics
     ///
@@ -780,7 +964,9 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     }
 
     /// Ends the exchange of `slot` at `end_us`, lost or complete, takes what is left of its run out of the
-    /// sending order and frees the slot.
+    /// sending order and frees the slot. A stamp holds a span of `u32::MAX` microseconds at the most: a row that
+    /// ends further behind its send is marked on the pinger, and [`run`] refuses its part, so no row is written
+    /// with an earlier end than the clock read that ended it.
     fn close(&mut self, slot: u32, end_us: u64, lost: bool) {
         let run = &mut self.end.slots[slot as usize];
         run.await_run(0, 0);
@@ -789,10 +975,36 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             self.end.sending.retain(|queued| *queued != slot);
         }
         let row = &mut self.rows[run.row];
-        row.span_us = u32::try_from(end_us - row.start_us).unwrap_or(u32::MAX);
+        let span_us = u32::try_from(end_us.saturating_sub(row.start_us));
+        self.outlasted |= span_us.is_err();
+        row.span_us = span_us.unwrap_or(u32::MAX);
         row.lost = lost;
         self.free.push(Reverse(slot));
         self.live -= 1;
+    }
+
+    /// Ends as lost each fill whose queued DATA datagrams the next batch would offer and whose send stands
+    /// [`LOST_US`] or more behind `now_us`, then hands the transport the batch of the runs that are left, so no
+    /// datagram of an exchange that can no longer count takes a place of a batch.
+    ///
+    /// # Panics
+    ///
+    /// When the transport fails the send.
+    fn flush(&mut self, now_us: u64) {
+        let (mut at, mut offered) = (0, 0);
+        while offered < BATCH as u32 {
+            let Some(&slot) = self.end.sending.get(at) else {
+                break;
+            };
+            let run = &self.end.slots[slot as usize];
+            if now_us.saturating_sub(self.rows[run.row].start_us) >= LOST_US {
+                self.close(slot, now_us, true);
+            } else {
+                offered += run.out;
+                at += 1;
+            }
+        }
+        self.end.flush();
     }
 
     /// Ends as lost each exchange, of up to [`SCAN`] slots read in turn over the taken slots, that is in flight
@@ -813,7 +1025,9 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// once, and the acknowledgment of a fill. A fill's reply queues the object's DATA datagrams. Where the
     /// reading stands [`LOST_US`] or more behind the exchange's send, the exchange is lost at that reading,
     /// at its last datagram or at a fill's reply, which then queues nothing. A datagram of no exchange in flight
-    /// is dropped, and so is one of another pinger's word or of another length than its kind's and place's.
+    /// is dropped, and so is one the transport cut, one of another peer than the responder's, one of another
+    /// pinger's word or of other object bytes than its exchange's, and one of another length than its kind's
+    /// and place's.
     ///
     /// # Panics
     ///
@@ -828,16 +1042,20 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             return;
         }
         let end_us = clock();
-        for lease in into.iter_mut().take(got) {
+        for (lease, meta) in into.iter_mut().zip(&meta).take(got) {
             let Some(lease) = lease.take() else { continue };
+            if meta.truncated || meta.peer != Some(PeerId(0)) {
+                continue;
+            }
             let Some(read) = stamped(lease.bytes()) else {
                 continue;
             };
             let Some(run) = self.end.slots.get_mut(read.slot as usize) else {
                 continue;
             };
-            let stood = (run.pinger, run.sequence, run.awaits);
-            if stood != (read.pinger, read.sequence, read.kind) || run.awaited == 0 {
+            let stood = (run.pinger, run.sequence, run.total, run.awaits);
+            let named = (read.pinger, read.sequence, read.total, read.kind);
+            if stood != named || run.awaited == 0 {
                 continue;
             }
             if !run.arrived(read.place, lease.bytes().len()) {
@@ -869,7 +1087,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         clock: &impl Fn() -> u64,
     ) -> Result<(u64, u64), String> {
         self.rows.clear();
-        (self.used, self.scan) = (0, 0);
+        (self.used, self.scan, self.outlasted) = (0, 0, false);
         let begin_us = clock();
         let mut next = 0;
         let mut idle_since = None;
@@ -895,7 +1113,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             } else {
                 idle_since = None;
             }
-            self.end.flush();
+            self.flush(now_us);
             self.receive(clock);
         }
         Ok((begin_us, clock()))
@@ -904,7 +1122,7 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// Runs a rate part: `depth` exchanges stay in flight for `duration_us`, each started as one before it ends,
     /// over the keys of `section` in order and from its first key again behind its last. Returns the part's
     /// begin and end, with the rows in `self.rows` in the order they started. A part that fills the rows' storage
-    /// starts no further exchange.
+    /// starts no further exchange and returns once its last exchange ended, with the storage full.
     fn closed(
         &mut self,
         section: &[Request],
@@ -914,12 +1132,13 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         clock: &impl Fn() -> u64,
     ) -> (u64, u64) {
         self.rows.clear();
-        (self.used, self.scan) = (0, 0);
+        (self.used, self.scan, self.outlasted) = (0, 0, false);
         let begin_us = clock();
         loop {
             let now_us = clock();
             self.expire(now_us);
-            let running = now_us - begin_us < duration_us;
+            let full = self.rows.len() >= self.room;
+            let running = now_us - begin_us < duration_us && !full;
             if !running && self.live == 0 {
                 break;
             }
@@ -929,15 +1148,16 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
                     break;
                 }
             }
-            self.end.flush();
+            self.flush(now_us);
             self.receive(clock);
         }
         (begin_us, clock())
     }
 }
 
-/// Writes one part: its opening line, one row for each stamp and its closing line. A row of the open part is
-/// intended at the part's begin plus its tape row's offset, a row of a rate part at its start.
+/// Writes one part: its opening line, one row for each stamp and its closing line, and flushes `out` behind them.
+/// A row of the open part is intended at the part's begin plus its tape row's offset, a row of a rate part at its
+/// start.
 fn part(
     out: &mut impl Write,
     (name, depth): (&str, u64),
@@ -960,7 +1180,8 @@ fn part(
             "[{intended_us},{start_us},{ended_us},\"{op}\",{class},\"{outcome}\"]"
         )?;
     }
-    writeln!(out, "{{\"part\":\"{name}\",\"end_us\":{end_us}}}")
+    writeln!(out, "{{\"part\":\"{name}\",\"end_us\":{end_us}}}")?;
+    out.flush()
 }
 
 /// Each class's object bytes, body and metadata, of a plan the tape's rows fit.
@@ -1035,13 +1256,15 @@ fn reserved(plan: &Plan, tape: &Tape) -> Result<Vec<Stamp>, String> {
 }
 
 /// Runs the five parts in the file's order from `end`, each part's rows in the storage of `rows`, and writes
-/// the samples file to `out`, each part's rows behind the part.
+/// the samples file to `out`, each part's rows behind the part. `out` is flushed behind the header and behind
+/// each part, ahead of the next part's begin.
 ///
 /// # Errors
 ///
 /// What [`totals`] refuses, a storage shorter than the open part, an open part whose due request the transport
-/// did not take for [`PATIENCE_US`], a rate part that filled the storage of its rows, and a failed write to
-/// `out`. Only the first two stand ahead of the header line.
+/// did not take for [`PATIENCE_US`], a rate part that filled the storage of its rows, a part with a row that
+/// ended more than `u32::MAX` microseconds behind its send, refused once the part ended with none of its rows
+/// written, and a failed write to `out`. Only the first two stand ahead of the header line.
 fn run<'a, D: Datagrams<'a>>(
     end: &mut End<'_, 'a, D>,
     (plan, tape, commit): (&Plan, &Tape, &str),
@@ -1069,8 +1292,15 @@ fn run<'a, D: Datagrams<'a>>(
         ));
     }
     let unwritten = |error: std::io::Error| format!("the samples file is not written: {error}");
-    writeln!(out, "{header}").map_err(unwritten)?;
+    let headed = writeln!(out, "{header}").and_then(|()| out.flush());
+    headed.map_err(unwritten)?;
     let steady = pinger.open(plan.population_objects, &tape.open, clock)?;
+    let outlasted = |name: &str| {
+        format!("a row of the part {name} lasted longer than the microseconds its stamp holds")
+    };
+    if pinger.outlasted {
+        return Err(outlasted("open"));
+    }
     part(out, ("open", 0), steady, &pinger.rows, Some(&tape.open)).map_err(unwritten)?;
     let duration_us = plan.saturation_s.saturating_mul(1_000_000);
     for (name, section, fill, depth) in [
@@ -1086,9 +1316,29 @@ fn run<'a, D: Datagrams<'a>>(
                 pinger.room
             ));
         }
+        if pinger.outlasted {
+            return Err(outlasted(name));
+        }
         part(out, (name, depth), span, &pinger.rows, None).map_err(unwritten)?;
     }
-    out.flush().map_err(unwritten)
+    Ok(())
+}
+
+/// What the pinger reads, checks and reserves ahead of its port, apart from the samples path: the plan, the tape
+/// the plan runs and the rows' storage [`reserved`] for them.
+///
+/// # Errors
+///
+/// In this order: what [`Plan::read`] refuses of `plan` and [`Tape::of`] of `tape`, a `commit` that is not 40
+/// lowercase hexadecimal digits, and what [`reserved`] refuses.
+fn admitted(plan: &str, tape: &str, commit: &str) -> Result<(Plan, Tape, Vec<Stamp>), String> {
+    let plan = Plan::read(plan)?;
+    let tape = Tape::of(tape, &plan)?;
+    if !hexadecimal(commit, 40) {
+        return Err("KESTRIKE_RAW_COMMIT is not 40 lowercase hexadecimal digits".to_owned());
+    }
+    let rows = reserved(&plan, &tape)?;
+    Ok((plan, tape, rows))
 }
 
 /// Refuses a run whose transport started a recovery of its port: the restart's pause, and the memory it takes,
@@ -1102,27 +1352,57 @@ fn unrecovered(resets: u64) -> Result<(), String> {
     }
 }
 
-/// Whether `commit` is the 40 lowercase hexadecimal digits of a commit.
-fn names_a_commit(commit: &str) -> bool {
-    let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
-    commit.len() == 40 && commit.bytes().all(digit)
-}
-
-/// Checks the samples path ahead of the port's start: an absolute path with no entry, whose every directory,
-/// from the root down, root or the running user owns and no other user can write, so no other user can replace
-/// an entry on the path before the file's creation.
+/// A case's verdict behind its teardown, from what its run returned, the recoveries its transport started and
+/// whether its earlier lines reached standard error. `last` writes the case's last line, and is called only
+/// where the run ended whole, no recovery was started and every earlier line was written.
 ///
 /// # Errors
 ///
-/// The sentence of the first check the path fails.
+/// In this order: the run's own refusal, what [`unrecovered`] refuses, and a line that did not reach standard
+/// error, the last one among them.
+fn verdict(
+    ran: Result<(), String>,
+    resets: u64,
+    told: std::io::Result<()>,
+    last: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), String> {
+    ran?;
+    unrecovered(resets)?;
+    let told = told.and_then(|()| last());
+    told.map_err(|error| format!("a line of the case did not reach standard error: {error}"))
+}
+
+/// Checks the samples path ahead of the port's start: an absolute path with no entry, whose directory and every
+/// directory above it root and the running user alone own and can write, as [`private_state_dir`] checks them, so
+/// no other user can replace an entry on the path before the file's creation. That check takes a link on the way
+/// where root or the running user owns it and holds every entry the link's target leads through to the same
+/// rule. The creation refuses an entry that stands at the path all the same.
+///
+/// # Errors
+///
+/// The sentence of the first check the path fails: a relative path, a directory on the path that is unread or
+/// that another user owns or can write, and what [`vacant`] refuses.
 fn placed(samples: &Path) -> Result<(), String> {
+    // SAFETY: reads the effective user ID.
+    let user = unsafe { libc::geteuid() };
+    placed_below(samples, |parent| private_state_dir(parent, user))
+}
+
+/// [`placed`] by the check `private` makes of the path's directory, which names the first directory it refuses:
+/// the path is absolute, its directory passes `private`, and then the path's own reading, [`vacant`], decides.
+///
+/// # Errors
+///
+/// As for [`placed`], in that order.
+fn placed_below(
+    samples: &Path,
+    private: impl FnOnce(&Path) -> Result<(), PathBuf>,
+) -> Result<(), String> {
     if !samples.is_absolute() {
         return Err("KESTRIKE_RAW_SAMPLES is no absolute path".to_owned());
     }
     let parent = samples.parent().unwrap_or(samples);
-    // SAFETY: reads the effective user ID.
-    let private = private_state_dir(parent, unsafe { libc::geteuid() });
-    if let Err(shared) = private {
+    if let Err(shared) = private(parent) {
         return Err(format!(
             "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
         ));
@@ -1130,24 +1410,30 @@ fn placed(samples: &Path) -> Result<(), String> {
     vacant(samples)
 }
 
-/// Whether the samples path holds no entry: its lookup, which follows no link at the name, finds nothing there.
+/// Whether no entry stands at `samples`, read without following a link there. A path that goes on behind its
+/// file's name, by a separator or a `.`, is refused first: an lstat of such a path follows a link at the name.
 ///
 /// # Errors
 ///
-/// An entry at the path, and a lookup that fails for another reason than a missing entry, a parent that is no
-/// directory or a name too long among them, which the file's creation behind the port's start would fail on.
+/// A path that does not end in the name of a file, an entry at the path, a link without a target among them, and
+/// a path that is read as neither an entry nor the lack of one, as a path below a file is.
 fn vacant(samples: &Path) -> Result<(), String> {
+    let path = samples.as_os_str().as_encoded_bytes();
+    let named = samples.file_name();
+    if !named.is_some_and(|name| path.ends_with(name.as_encoded_bytes())) {
+        return Err("KESTRIKE_RAW_SAMPLES does not end in the name of a file".to_owned());
+    }
     match samples.symlink_metadata() {
         Ok(_) => Err("KESTRIKE_RAW_SAMPLES names a path that holds an entry".to_owned()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(format!(
-            "KESTRIKE_RAW_SAMPLES names a path that does not read: {error}"
+        Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(unread) => Err(format!(
+            "KESTRIKE_RAW_SAMPLES names a path that is not read: {unread}"
         )),
     }
 }
 
 /// Creates the samples file at `path` for its owner alone. The open fails for an existing entry, a link at the
-/// path included, so no earlier run's file is truncated and no link is followed.
+/// path included, so an earlier run's file keeps its bytes.
 fn created(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .write(true)
@@ -1155,6 +1441,21 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
+}
+
+/// The samples file behind a buffer. A flush hands the buffered bytes to the file and returns once the file's
+/// device holds them, so none of them is left to be written back while a later part is timed.
+struct Settled(std::io::BufWriter<std::fs::File>);
+
+impl Write for Settled {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()?;
+        self.0.get_ref().sync_data()
+    }
 }
 
 /// The word a pinger names itself by: eight bytes of the system's randomness, so two pingers share it only where
@@ -1166,26 +1467,46 @@ fn pinger_word() -> std::io::Result<u64> {
 }
 
 /// Writes `line` to standard error itself, past the test harness's capture of what a case prints through the
-/// print macros, so a launcher reads the line while the case runs and behind a case that passed. A write that
-/// fails is returned and unwinds nothing, so it stands in no teardown's way.
+/// print macros, so a launcher reads the line while the case runs and behind a case that passed. The line is
+/// handed over in one write to a second descriptor of standard error, so a descriptor that takes no write
+/// fails the call, where the standard library's own handle reports such a write as done. A write that fails is
+/// returned and unwinds nothing, so it stands in no teardown's way.
 fn observe(line: std::fmt::Arguments<'_>) -> std::io::Result<()> {
-    writeln!(std::io::stderr().lock(), "{line}")
+    let line = format!("{line}\n");
+    let descriptor = std::io::stderr().as_fd().try_clone_to_owned()?;
+    std::fs::File::from(descriptor).write_all(line.as_bytes())
+}
+
+/// Writes a case's two closing lines: its transport's report, and the port's allowance counters as they stood
+/// before the case's first turn and behind its last.
+fn closing(
+    report: &impl std::fmt::Debug,
+    before: &impl std::fmt::Debug,
+    after: &impl std::fmt::Debug,
+) -> std::io::Result<()> {
+    observe(format_args!("observe: raw-wire transport {report:?}"))?;
+    observe(format_args!(
+        "observe: raw-wire allowances before {before:?} after {after:?}"
+    ))
 }
 
 /// The responder of the raw wire: it brings the owner host's port up, writes [`READY`] to standard error and
 /// answers each request of the pinger from prepared buffers until a SIGTERM or the serving time ends it, then
-/// stops the port with its proof and tears down in order. Behind the teardown it fails where one of its lines
-/// did not reach standard error, having served no turn and written no further line where the readiness line did
-/// not, and where its transport started a recovery of the port.
+/// stops the port with its proof and tears down in order. It reads `KESTRIKE_PEER` and the peer's next hop
+/// ahead of the port's start, and reads the allowance counters behind its last turn while the port still runs.
+/// Behind the teardown it fails, as [`verdict`] decides, where its transport started a recovery of the port and
+/// where one of its lines did not reach standard error, having served no turn and written no further line where
+/// the readiness line did not. A transport that fails a send or a receive panics inside the turn, ahead of the
+/// ordered teardown, and the port's drop stops the port on the unwind.
 #[test]
 #[ignore = "needs a cell: root, the owner host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, and KESTRIKE_PEER"]
 fn the_owner_answers_prepared_datagrams() {
     let seconds: u64 =
         std::env::var("KESTRIKE_SERVE_SECONDS").map_or(3600, |text| text.parse().unwrap());
     let (mappings, _lock) = mappings();
+    let stations = route(&mappings, OWNER_PORT, &[(peer(), CLIENT_PORT)]);
     dataplane!(mappings, env, arena, registration, view, pools, port);
     let before = port.allowances();
-    let stations = route(&mappings, OWNER_PORT, &[(peer(), CLIENT_PORT)]);
     let burst = over(port, stations, &pools, &registration);
     let source = arena.acquire(PoolKind::ReadResponse);
     let mut end = End::new(
@@ -1202,34 +1523,28 @@ fn the_owner_answers_prepared_datagrams() {
     let (link, source) = end.into_parts();
     drop(source);
     let report = link.report();
+    let after = link.port().allowances();
     let port = link.into_port();
-    let after = port.allowances();
-    let told = match ready {
-        Ok(()) => observe(format_args!("observe: raw-wire transport {report:?}")).and_then(|()| {
-            observe(format_args!(
-                "observe: raw-wire allowances before {before:?} after {after:?}"
-            ))
-        }),
-        Err(_) => Ok(()),
-    };
+    let told = ready.and_then(|()| closing(&report, &before, &after));
     let _undone = teardown(port, pools, registration, &arena);
     finish(env);
     drop(view);
     release(arena);
-    ready
-        .and(told)
-        .expect("the case's lines reach standard error");
-    unrecovered(report.resets).unwrap_or_else(|reason| panic!("{reason}"));
+    let ended = verdict(Ok(()), report.resets, told, || Ok(()));
+    ended.unwrap_or_else(|reason| panic!("{reason}"));
 }
 
 /// The pinger of the raw wire: against the responder, the tape's open section and the four rate parts run from
 /// prepared buffers, and the samples file holds a row for each exchange. Before it brings its port up, the case
-/// reads its inputs, checks the samples path, a path with no entry whose every directory no other user can
-/// write, and reserves the rows' storage, which refuses a plan and a tape [`totals`] or [`part_rows`] refuses.
-/// It creates the samples file once the port is started. What ends the run behind that, a file that is not
-/// created or not written, an open part whose due request the transport does not take and a rate part that
-/// fills the rows' storage, fails the case behind the port's teardown, as a recovery of the port inside the run
-/// does, and the case writes its last line, `observe: raw-wire samples written`, only where none of them did.
+/// checks the samples path, a path with no entry below directories no other user owns or can write, reads its
+/// inputs and reserves the rows' storage, as [`admitted`] does, draws its word, and reads `KESTRIKE_PEER` and
+/// the peer's next hop. It creates the samples file once the port is started. What ends the run behind that, a
+/// file that is not created or not written, an open part whose due request the transport does not take and a
+/// rate part that fills the rows' storage, is written to standard error ahead of the teardown and fails the
+/// case behind it, as a recovery of the port inside the run does, and the case writes its last line,
+/// `observe: raw-wire samples written`, only where none of them did, as [`verdict`] decides. The allowance
+/// counters are read behind the last turn while the port still runs. A transport that fails a send or a receive
+/// panics inside the turn, ahead of the ordered teardown, and the port's drop stops the port on the unwind.
 #[test]
 #[ignore = "needs a cell: root, the client host's dataplane ENI bound by kestrike-bind and named by KESTRIKE_MAPPINGS, KESTRIKE_PEER, the responder's readiness line and the KESTRIKE_RAW_* values of the module's text"]
 fn the_client_times_prepared_datagrams() {
@@ -1239,24 +1554,22 @@ fn the_client_times_prepared_datagrams() {
     let text = |name: &str| {
         std::fs::read_to_string(var(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
     };
-    let plan = Plan::read(&text("KESTRIKE_RAW_PLAN")).unwrap_or_else(|reason| panic!("{reason}"));
-    let steady_us = plan.steady_s.saturating_mul(1_000_000);
-    let tape = Tape::read(&text("KESTRIKE_RAW_TAPE"), steady_us);
-    let tape = tape.unwrap_or_else(|reason| panic!("{reason}"));
-    let commit = var("KESTRIKE_RAW_COMMIT");
-    assert!(
-        names_a_commit(&commit),
-        "KESTRIKE_RAW_COMMIT is 40 lowercase hexadecimal digits"
-    );
     let samples = var("KESTRIKE_RAW_SAMPLES");
     let samples = Path::new(&samples);
     placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
-    let rows = reserved(&plan, &tape).unwrap_or_else(|reason| panic!("{reason}"));
+    let commit = var("KESTRIKE_RAW_COMMIT");
+    // The texts are dropped where this statement ends, ahead of the port's start.
+    let inputs = admitted(
+        &text("KESTRIKE_RAW_PLAN"),
+        &text("KESTRIKE_RAW_TAPE"),
+        &commit,
+    );
+    let (plan, tape, rows) = inputs.unwrap_or_else(|reason| panic!("{reason}"));
     let word = pinger_word().unwrap_or_else(|error| panic!("/dev/urandom: {error}"));
     let (mappings, _lock) = mappings();
+    let stations = route(&mappings, CLIENT_PORT, &[(peer(), OWNER_PORT)]);
     dataplane!(mappings, env, arena, registration, view, pools, port);
     let before = port.allowances();
-    let stations = route(&mappings, CLIENT_PORT, &[(peer(), OWNER_PORT)]);
     let burst = over(port, stations, &pools, &registration);
     let source = arena.acquire(PoolKind::ReadResponse);
     let mut end = End::new(
@@ -1271,31 +1584,31 @@ fn the_client_times_prepared_datagrams() {
         .and_then(|file| {
             let start = Instant::now();
             let clock = || start.elapsed().as_micros() as u64;
-            let mut out = std::io::BufWriter::new(file);
+            let mut out = Settled(std::io::BufWriter::new(file));
             run(&mut end, (&plan, &tape, &commit), rows, &clock, &mut out)?;
-            let file = out.into_inner();
-            let file = file.map_err(|error| format!("the samples file is not flushed: {error}"))?;
-            file.sync_all()
-                .map_err(|error| format!("the samples file is not synced: {error}"))
+            // The run's last flush settled every byte and the file's length; this sync also settles the metadata
+            // a sync of the data may leave, once, behind the last timed part.
+            let synced = out.0.get_ref().sync_all();
+            synced.map_err(|error| format!("the samples file is not synced: {error}"))
         });
     let (link, source) = end.into_parts();
     drop(source);
     let report = link.report();
+    let after = link.port().allowances();
     let port = link.into_port();
-    let after = port.allowances();
-    let told = observe(format_args!("observe: raw-wire transport {report:?}")).and_then(|()| {
-        observe(format_args!(
-            "observe: raw-wire allowances before {before:?} after {after:?}"
-        ))
-    });
+    // The run's refusal is written first, since a teardown that fails panics ahead of the verdict below, and
+    // written without a panic of its own.
+    if let Err(reason) = &written {
+        let _ = observe(format_args!("the raw wire case ends: {reason}"));
+    }
+    let told = closing(&report, &before, &after);
     let _undone = teardown(port, pools, registration, &arena);
     finish(env);
     drop(view);
     release(arena);
-    written.unwrap_or_else(|reason| panic!("{reason}"));
-    unrecovered(report.resets).unwrap_or_else(|reason| panic!("{reason}"));
-    told.and_then(|()| observe(format_args!("observe: raw-wire samples written")))
-        .expect("the case's lines reach standard error");
+    let last = || observe(format_args!("observe: raw-wire samples written"));
+    let ended = verdict(written, report.resets, told, last);
+    ended.unwrap_or_else(|reason| panic!("{reason}"));
 }
 
 #[path = "raw_wire_tests.rs"]

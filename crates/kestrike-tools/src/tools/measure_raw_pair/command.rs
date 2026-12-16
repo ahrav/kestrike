@@ -42,9 +42,10 @@ plan or by another tape is refused; the workload asks for no flush, which the ra
 case refuses, and holds no object of more than 64 DATA datagrams or of more than 255 commands at the
 volume's stated block and transfer, which the raw cases refuse as well, also where the header's facts are
 those the sizes give; its open part holds the open section's first rate * steady_s rows with their offsets,
-operations and classes; its rate parts hold the depths 1 and concurrency, span saturation_s or longer, hold
+operations and classes, and on the wire no more than 1024 rows in flight, a pinger's slots; its rate parts
+hold the depths 1 and concurrency, span saturation_s or longer, hold
 their section's classes in order and hold no more rows in flight than their depth; the rows of a part stand
-in the order they started; a row of the volume ends at most 4294967295 microseconds behind its start; and a
+in the order they started; a row of either file ends at most 4294967295 microseconds behind its start; and a
 row of the wire is ok where it ends less than a second behind its start and lost from a second on. A line
 of a file holds at most 4096 bytes and a part at most 33554432 rows, and the rows of both files are kept in
 memory, 24 bytes a row, in lists that can hold up to twice their rows while they grow.
@@ -98,7 +99,12 @@ line's low and high, and none of the counts by record size that the bound on a t
 line that the bound withholds is named with them on standard error alone. FILE is synced ahead of the
 lines.
 A workload file is read up to 1 MiB, and one whose open part, requests_per_second times steady_s, holds more
-than 33554432 rows is refused: a part of a raw samples file holds no more. Exit 0 once the output is written
+than 33554432 rows is refused: a part of a raw samples file holds no more. A workload whose tape holds more
+than 33554432 rows in a section is refused as well: requests_per_second times the longer of steady_s and
+restart_span_s in its open section, or population_objects in each of its two others. The tool holds the
+tape's text whole where it builds the tape again, and at that count the text of the rows is under 3 GB:
+33554432 rows of at most 28, 34 and 27 bytes in the load, the open and the saturation section, in a buffer
+that grows by doubling. Exit 0 once the output is written
 whole. Exit 1 for an input refused or unread and for a record that is not created, a path that holds an
 entry among the causes, with standard output empty and no record created. Exit 2 for a usage fault or a
 target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3 where the duplication of
@@ -114,6 +120,20 @@ pub enum Word {
         wire: PathBuf,
         record: Option<PathBuf>,
     },
+}
+
+/// The workload `bytes` hold, where a raw case's file of it would be read: the workload reader takes the bytes,
+/// the open part holds no more rows than a part of a raw samples file may, and no section of the workload's
+/// tape holds more rows than that.
+///
+/// # Errors
+///
+/// The workload reader's refusal, the count of an open part above a part's rows and the count of a section of
+/// the tape above them, each as its sentence.
+fn admitted(bytes: &[u8]) -> Result<Workload, String> {
+    let workload = Workload::read(bytes).map_err(|refusal| refusal.to_string())?;
+    schedule::open_rows(&workload).map_err(|unbuilt| unbuilt.to_string())?;
+    Ok(workload)
 }
 
 pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
@@ -220,10 +240,8 @@ pub type Written = (String, Vec<String>, Option<(PathBuf, String)>);
 /// a workload whose open part holds more rows than a part may among them.
 pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, String)> {
     let (word, path) = input::admit(os, arch, args, arguments).map_err(|reason| (2, reason))?;
-    let workload = input::file(&path, FILE_MAX_BYTES)
-        .and_then(|bytes| Workload::read(&bytes).map_err(|refusal| refusal.to_string()));
+    let workload = input::file(&path, FILE_MAX_BYTES).and_then(|bytes| admitted(&bytes));
     let workload = workload.map_err(|reason| (1, format!("{path:?}: {reason}")))?;
-    schedule::open_rows(&workload).map_err(|unbuilt| (1, format!("{path:?}: {unbuilt}")))?;
     match word {
         Word::Plan => Ok((plan::text(&workload), Vec::new(), None)),
         Word::Lines {
