@@ -19,7 +19,7 @@
 # link, `.`, `..` and repeated slash resolved.
 # `build` needs rustup and the pinned stable toolchain, with which
 # scripts/tool.sh builds the tool under target/tools as the user who runs
-# `build`.
+# `build`. `record` starts the same tool, so it needs both as well.
 #
 # `build` clones SPDK_URL (default https://github.com/spdk/spdk) into a fresh
 # tree and checks out SPDK_COMMIT with its dpdk submodule at DPDK_COMMIT and
@@ -55,10 +55,14 @@
 # of its libdpdk metadata, and the record's is its include root without the
 # final `/include`; where the install's include root is another path than its
 # prefix and `/include`, or the record's does not end in `/include`, the
-# digest is taken of the raw bytes. regenerate.sh rewrites a record without its
-# lineage, so run it before `record` when the headers change; `record` refuses
-# a record whose header digest is other than the install's. An install without
-# build.txt carries no controlled build, and `record` refuses it.
+# digest is taken of the raw bytes. The word `digest-prefixes` of the tool
+# `native-install` holds that rule: `record` starts it through
+# scripts/tool.sh behind its checks of the install's flags and target line,
+# and stops at a nonzero exit with that exit code. regenerate.sh rewrites a
+# record without its lineage, so run it before `record` when the headers
+# change; `record` refuses a record whose header digest is other than the
+# install's. An install without build.txt carries no controlled build, and
+# `record` refuses it.
 #
 # `measure` writes DIR/native-archives.txt, the `sha256sum` listing of
 # LIBDIR's libspdk_*.a and librte_*.a in the C locale, and
@@ -79,8 +83,8 @@
 # record; `record` and the lanes use it to compare target lines.
 set -euo pipefail
 # A shell that inherits BASHOPTS can start with `nocasematch` on, and each `[[ ]]` match below would then be blind
-# to case where select.rs compares bytes: a record's root that ends in `/INCLUDE` would give `record` a prefix. With
-# the option off, every match of this script reads the bytes it names.
+# to case where select.rs compares bytes: `normalize` would take the `-include` of a target line for an include
+# root. With the option off, every match of this script reads the bytes it names.
 shopt -u nocasematch
 cd "$(dirname "$0")/.."
 
@@ -178,17 +182,11 @@ measure() (
   printf 'Archive: %s\n' "${sums[@]}"
 )
 
-# Tells whether TOKEN of a target line names an include root other than the crate's own `-Inative`. The first such
-# token of a line is the install's include root, as select.rs (names_include_root) reads it.
-names_include_root() {
-  [[ $1 == -I* && $1 != -Inative ]]
-}
-
 normalize_include_root() {
   local token tokens out=() replaced=
   read -r -a tokens <<<"$1"
   for token in "${tokens[@]}"; do
-    if [ -z "$replaced" ] && names_include_root "$token"; then
+    if [ -z "$replaced" ] && [[ $token == -I* && $token != -Inative ]]; then
       out+=("-I<includedir>")
       replaced=1
     else
@@ -198,22 +196,10 @@ normalize_include_root() {
   printf '%s' "${out[*]}"
 }
 
-# Prints the install's include root as the target LINE names it, without the `-I`.
-include_root_of() {
-  local token tokens
-  read -r -a tokens <<<"$1"
-  for token in "${tokens[@]}"; do
-    if names_include_root "$token"; then
-      printf '%s' "${token#-I}"
-      return
-    fi
-  done
-}
-
 # `record` and `build` run in subshells, so each one's EXIT trap removes its own scratch tree on every exit.
 record() (
   local prefix=$1 pc target cflags core includedir roots libs sanitizer install line recorded scratch lineage
-  local sources source headers root configured digest=(native/header-digest.sh)
+  local sources source headers answer configured digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
   [ -f "$build" ] || die "$prefix holds no $build; only the controlled build writes a lineage"
   # The one Source line select.rs (lineage) requires of a record.
@@ -241,13 +227,12 @@ record() (
   recorded=$(grep -m1 '^Target: ' "$install")
   [ "$(normalize_include_root "$recorded")" = "$(normalize_include_root "$line")" ] \
     || die "$install records \`$recorded\`, not this install's \`$line\`"
-  # The prefix rule select.rs (prefixes) applies: the digest is taken with the install's prefix, which its DPDK
-  # metadata names, replaced by the record's, where each of the two include roots is its prefix and `/include`.
-  root=$(include_root_of "$recorded")
+  # The word `digest-prefixes` of the tool `native-install` holds the prefix rule, as select.rs (prefixes) holds it
+  # for the build. It answers `record` and the record's prefix where the digest is taken with the install's prefix,
+  # which its DPDK metadata names, replaced by the record's, and `raw` where it is taken of the raw bytes.
   configured=$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --variable=prefix libdpdk)
-  if [ "$includedir" = "$configured/include" ] && [[ $root == */include ]]; then
-    digest+=(--prefixes "$configured" "${root%/include}")
-  fi
+  answer=$(bash ../../scripts/tool.sh native-install digest-prefixes "$includedir" "$configured" "$recorded") || exit
+  [ "$answer" = raw ] || digest+=(--prefixes "$configured" "${answer#record }")
   # regenerate.sh rewrites a record whose headers changed, and drops its lineage, so the lineage lands on a record
   # whose Header digest is this install's.
   headers=$("${digest[@]}" "$includedir" "${cflags[@]}")

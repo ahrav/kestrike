@@ -298,8 +298,8 @@ fn the_install_s_flags_open_with_its_include_root_once() {
 /// root and keep every other token as written. A second include root behind the first stays, so
 /// two lines that differ in it stay apart, an `-Inative` ahead of the include root is no include
 /// root, and a line that names no include root stays whole. The script's `record` and the lane
-/// compare target lines in this form, and `record` reads a record's include root by the same
-/// test of a token.
+/// compare target lines in this form, and the word `digest-prefixes` of the tool `native-install`
+/// reads a record's include root for `record` by the same test of a word.
 #[test]
 fn the_build_and_the_install_script_normalize_one_target_line_alike() {
     let rows = [
@@ -350,10 +350,11 @@ fn the_build_and_the_install_script_normalize_one_target_line_alike() {
 /// carriage return at either end, or with a line feed ahead of it, is another path than the
 /// include root's parent, and text that
 /// is no UTF-8 names no prefix, also where its lossy reading would equal the include root's
-/// parent. `native/install.sh record` holds the same rule for the text it reads, which it
-/// compares as bytes, and two cases of the tools crate hold rows of it there:
-/// `rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest`, a
-/// record's root and an install's prefix that give none, and
+/// parent. The word `digest-prefixes` of the tool `native-install` holds the same rule for
+/// `native/install.sh record`, on the bytes `record` hands it; the case below gives one table of
+/// rows to both holders, and cases of the tools crate hold `record` itself over stand-in
+/// installs: `rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest`,
+/// a record's root and an install's prefix that give none, and
 /// `rust_lane_native::a_record_line_of_several_include_roots_gives_its_first_to_record`. Text
 /// that is no UTF-8 is held by this case alone.
 #[test]
@@ -443,6 +444,138 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
     let (local, asan) = ("/usr/local", "/opt/spdk-v25.05.1-asan");
     let portable = "/opt/spdk-v25.05.1-x86-64-v2";
     assert_eq!(taken, [local, local, local, asan, portable, asan]);
+}
+
+/// What the word `digest-prefixes` of the tool `native-install` prints for an include root, a
+/// prefix and a record's target line, started through the checkout's launcher as
+/// `native/install.sh record` starts it.
+fn answered(includedir: &str, prefix: &str, recorded: &str) -> String {
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    let output = Command::new("bash")
+        .arg(launcher)
+        .args([
+            "native-install",
+            "digest-prefixes",
+            includedir,
+            prefix,
+            recorded,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "native-install digest-prefixes {includedir:?} {prefix:?} {recorded:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The prefix rule has two holders: [`prefixes`] for the build script, and the word
+/// `digest-prefixes` of the tool `native-install` for `native/install.sh record`. Each row gives
+/// one prefix, include root and target line to both, with the record's prefix the rule gives for
+/// them or `None`: [`prefixes`] returns the install's prefix and that one, and the word prints
+/// `record ` and that one, or `raw`. The rows that give a prefix: an install under another prefix
+/// than the record's, one at the record's own, a record taken at the root, whose prefix is the
+/// empty one, an install at the root, a line whose `-Inative` stands ahead of two include roots,
+/// a record's root and an install's that hold `/include` ahead of their last name, a record's
+/// root with `-I` inside a name, and one with a `*` in the place of a name. The rows that give
+/// none: an install whose prefix is the directory above its include root's parent, that
+/// directory and `/*`, a directory under the parent, the parent with a slash or a space behind
+/// it or a space or a line feed ahead of it, the include root itself, or empty; an include root
+/// that a slash ends; and a record whose root ends in another name, in another case of `include`
+/// or in a slash, is absent, stands behind a first root that gives none, or has a tab and a
+/// further word behind it, which both holders read as part of the root.
+#[test]
+fn the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule() {
+    let line = |root: &str| flags_line(ARM, None, &flags(root, "-mcpu=neoverse-v2"));
+    let local = line("-I/usr/local/include");
+    let install = "/opt/spdk/include";
+    let rows: [(&str, &str, String, Option<&str>); 26] = [
+        ("/opt/spdk", install, local.clone(), Some("/usr/local")),
+        (
+            "/usr/local",
+            "/usr/local/include",
+            local.clone(),
+            Some("/usr/local"),
+        ),
+        ("/opt/spdk", install, line("-I/include"), Some("")),
+        ("", "/include", local.clone(), Some("/usr/local")),
+        (
+            "/opt/spdk",
+            install,
+            "Target: x. Flags: -Inative -I/a/include -I/b/include".to_string(),
+            Some("/a"),
+        ),
+        (
+            "/opt/spdk",
+            install,
+            line("-I/srv/include/spdk/include"),
+            Some("/srv/include/spdk"),
+        ),
+        (
+            "/opt/include/spdk",
+            "/opt/include/spdk/include",
+            local.clone(),
+            Some("/usr/local"),
+        ),
+        (
+            "/opt/spdk",
+            install,
+            line("-I/srv/dpdk-Inc/include"),
+            Some("/srv/dpdk-Inc"),
+        ),
+        (
+            "/opt/spdk",
+            install,
+            line("-I/srv/*/include"),
+            Some("/srv/*"),
+        ),
+        ("/opt", install, local.clone(), None),
+        ("/opt/*", install, local.clone(), None),
+        ("/opt/spdk/usr", install, local.clone(), None),
+        ("\n/opt/spdk", install, local.clone(), None),
+        ("/opt/spdk/", install, local.clone(), None),
+        ("/opt/spdk ", install, local.clone(), None),
+        (" /opt/spdk", install, local.clone(), None),
+        ("/opt/spdk/include", install, local.clone(), None),
+        ("", install, local.clone(), None),
+        ("/opt/spdk", "/opt/spdk/include/", local.clone(), None),
+        ("/opt/spdk", install, line("-I/usr/local/headers"), None),
+        ("/opt/spdk", install, line("-I/usr/local/xinclude"), None),
+        ("/opt/spdk", install, line("-I/usr/local/INCLUDE"), None),
+        ("/opt/spdk", install, line("-I/usr/local/include/"), None),
+        (
+            "/opt/spdk",
+            install,
+            "Target: x. Flags: -Inative".to_string(),
+            None,
+        ),
+        (
+            "/opt/spdk",
+            install,
+            "Target: x. Flags: -I/a/xinclude -I/b/include".to_string(),
+            None,
+        ),
+        (
+            "/opt/spdk",
+            install,
+            "Target: x. Flags: -I/a/include\t-mrtm -Inative".to_string(),
+            None,
+        ),
+    ];
+    for (prefix, includedir, recorded, record) in rows {
+        let row = std::format!("{prefix:?} {includedir:?} {recorded:?}");
+        assert_eq!(
+            prefixes(prefix, includedir, &recorded),
+            record.map(|record| [prefix, record]),
+            "{row}"
+        );
+        let printed = match record {
+            Some(record) => std::format!("record {record}\n"),
+            None => "raw\n".to_string(),
+        };
+        assert_eq!(answered(includedir, prefix, &recorded), printed, "{row}");
+    }
 }
 
 /// An install's libdpdk links `-lasan` where that word stands between two spaces or at an end of

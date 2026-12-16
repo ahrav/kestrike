@@ -262,8 +262,9 @@ pub fn include_root(cflags: &[String], includedir: &str) -> Result<(), String> {
 /// is the include root of its target line `recorded` without [`INCLUDE`]. An
 /// install whose include root is another path than its prefix and
 /// [`INCLUDE`], and a record whose line names no include root or one that
-/// does not end in [`INCLUDE`], give `None`. `native/install.sh record`
-/// holds the same rule.
+/// does not end in [`INCLUDE`], give `None`. The word `digest-prefixes` of
+/// the tool `native-install` holds the same rule for
+/// `native/install.sh record`.
 pub fn prefixes<'a>(prefix: &'a str, includedir: &str, recorded: &'a str) -> Option<[&'a str; 2]> {
     let root = recorded
         .split(' ')
@@ -280,7 +281,8 @@ pub fn prefixes<'a>(prefix: &'a str, includedir: &str, recorded: &'a str) -> Opt
 /// is what `pkg-config` printed for the `prefix` variable of the install's
 /// libdpdk metadata. The install's prefix is that text without its final
 /// line feeds and otherwise byte for byte, as the command substitution of
-/// `native/install.sh record` reads it, so both callers compare one value
+/// `native/install.sh record` reads it for the word `digest-prefixes` of the
+/// tool `native-install`, so both callers compare one value
 /// with the include root: a prefix that a space ends is another path than
 /// the parent of an include root without that space, and both then take the
 /// digest of the raw bytes. Text that is no UTF-8 names no prefix.

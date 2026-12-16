@@ -1605,15 +1605,17 @@ fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
     }
 }
 
-/// `install.sh record` reads a record's include root by its bytes under a shell option it
-/// inherits. `BASHOPTS` in the environment turns `nocasematch` on in each `bash` that starts with
-/// it, as the first run shows, and under that option a `[[ ]]` match reads `/INCLUDE` as
-/// `/include`. The record's root is the first install's prefix and `/INCLUDE`, which gives no
-/// prefix, so the second install is compared by its raw digest, computed here from its files:
-/// `record` accepts the record that holds that value and refuses the one that holds the first's
-/// digest, naming the raw one as the install's. A `record` that read the root under the option
-/// would take the digest with the second's prefix replaced by that whole root, which is neither
-/// value.
+/// `install.sh` reads a target line by its bytes under a shell option it inherits. `BASHOPTS` in
+/// the environment turns `nocasematch` on in each `bash` that starts with it, as the first run
+/// shows, and under that option a `[[ ]]` match reads `/INCLUDE` as `/include` and `-include` as
+/// a word that starts with `-I`. The record's root is the first install's prefix and `/INCLUDE`,
+/// which gives no prefix, so the second install is compared by its raw digest, computed here from
+/// its files: `record` accepts the record that holds that value and refuses the one that holds
+/// the first's digest, naming the raw one as the install's. A reading of the root that was blind
+/// to case would take the digest with the second's prefix replaced by that whole root, which is
+/// neither value. Under the same option `normalize` replaces the include root of a line whose
+/// `-include` stands ahead of it and keeps that word, where a match blind to case would replace
+/// the `-include`.
 #[test]
 fn a_record_root_that_ends_in_another_case_of_include_gives_no_prefix_under_nocasematch() {
     let lane = Lane::new();
@@ -1642,6 +1644,18 @@ fn a_record_root_that_ends_in_another_case_of_include_gives_no_prefix_under_noca
         pair.digest
     );
     refused(&step, &reason);
+    let ahead = |root: &str| {
+        format!("Target: {machine}-unknown-linux-gnu. Flags: -include rte_config.h {root} -Inative")
+    };
+    let mut normalize = lane.command("bash");
+    normalize
+        .env("BASHOPTS", "nocasematch")
+        .arg(pair.krate.join("native/install.sh"))
+        .arg("normalize")
+        .arg(ahead(&format!("-I{root}")));
+    let step = lane.run(normalize);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(step.stdout, format!("{}\n", ahead("-I<includedir>")));
 }
 
 /// `install.sh record` reads the install's flags as the words of the first line `pkg-config`
@@ -1766,6 +1780,111 @@ fn record_takes_an_install_s_prefix_from_its_metadata_and_not_from_the_path_it_i
         pair.digest
     );
     refused(&step, &reason);
+}
+
+/// A record taken at the root names the include root `/include`, whose prefix is the empty one.
+/// `record` takes the second install's digest with its prefix replaced by that empty prefix,
+/// computed here from the install's files: it accepts the record that holds that value and
+/// refuses the one that holds the raw digest, naming the first as the install's. A `record` that
+/// read the empty prefix as no prefix would accept the raw digest's record instead.
+#[test]
+fn a_record_root_of_include_alone_gives_record_the_empty_prefix() {
+    let lane = Lane::new();
+    let pair = relocated(&lane, digest_crate(&lane));
+    let machine = machine();
+    let second = shown(&pair.second);
+    let raw = summed(&pair.second, None);
+    let rootless = summed(&pair.second, Some([&second, ""]));
+    assert_ne!(rootless, raw, "the header names no prefix");
+    written(
+        &pair.record,
+        relocatable_head(&machine, "/include", &rootless),
+    );
+    let step = recorded(&lane, &pair.krate, &pair.second, None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    written(&pair.record, relocatable_head(&machine, "/include", &raw));
+    let step = recorded(&lane, &pair.krate, &pair.second, None);
+    let reason =
+        format!("records headers with digest {raw}, and this install's headers digest {rootless};");
+    refused(&step, &reason);
+}
+
+/// The stand-in launcher of the case below. It writes its words, each behind a NUL byte, to the
+/// file `STUB_WORDS` names, prints the line `STUB_ANSWER` holds where that variable is set, and
+/// exits with `STUB_EXIT`, or 0 where that one is unset.
+const LAUNCHER: &str = concat!(
+    "#!/usr/bin/env bash\n",
+    "printf '%s\\0' \"$@\" > \"$STUB_WORDS\"\n",
+    "[ -z \"${STUB_ANSWER+set}\" ] || printf '%s\\n' \"$STUB_ANSWER\"\n",
+    "exit \"${STUB_EXIT:-0}\"\n",
+);
+
+/// `install.sh record` holds no copy of the prefix rule: it starts the word `digest-prefixes` of
+/// the tool `native-install` through the launcher, with the install's include root, the prefix
+/// its DPDK metadata names and the record's target line, and takes the digest as the word
+/// answers. A stand-in launcher answers against the rule for the pair, whose roots give
+/// prefixes. On `raw`, `record` accepts the record that holds the second install's raw digest and
+/// refuses the one that holds the first's. On `record /elsewhere` and on `record ` with nothing
+/// behind its space, it accepts the record that holds the digest with the second's prefix
+/// replaced by `/elsewhere` and by the empty prefix. Each expected digest is computed here from
+/// the install's files. Where the launcher exits 3, `record` exits 3 and leaves the record's
+/// bytes, with an answer on its standard output and without one.
+#[test]
+fn record_takes_the_digest_s_prefixes_from_the_tool_and_stops_where_the_launcher_fails() {
+    let lane = Lane::new();
+    let pair = relocated(&lane, digest_crate(&lane));
+    let launcher = lane.path("scripts/tool.sh");
+    fs::remove_file(&launcher).unwrap_or_else(|error| panic!("{}: {error}", launcher.display()));
+    executable(&launcher, LAUNCHER);
+    let machine = machine();
+    let (first, second) = (shown(&pair.first), shown(&pair.second));
+    let root = format!("{first}/include");
+    let raw = summed(&pair.second, None);
+    let moved = summed(&pair.second, Some([&second, "/elsewhere"]));
+    let rootless = summed(&pair.second, Some([&second, ""]));
+    let digests = BTreeSet::from([&raw, &moved, &rootless, &pair.digest]);
+    assert_eq!(digests.len(), 4, "the header names no prefix");
+    let words = lane.path("words");
+    let answered = |answer: Option<&str>, exit: Option<&str>, digest: &str| {
+        written(&pair.record, relocatable_head(&machine, &root, digest));
+        let mut command = record_command(&lane, &pair.krate, &pair.second);
+        command.env("STUB_WORDS", &words);
+        if let Some(answer) = answer {
+            command.env("STUB_ANSWER", answer);
+        }
+        if let Some(exit) = exit {
+            command.env("STUB_EXIT", exit);
+        }
+        lane.run(command)
+    };
+    let step = answered(Some("raw"), None, &raw);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let line = relocatable_head(&machine, &root, &raw);
+    let line = line
+        .lines()
+        .next()
+        .expect("the head opens with the target line");
+    let started = format!("native-install\0digest-prefixes\0{second}/include\0{second}\0{line}\0");
+    assert_eq!(read(&words), started);
+    let step = answered(Some("raw"), None, &pair.digest);
+    let reason = format!(
+        "records headers with digest {}, and this install's headers digest {raw};",
+        pair.digest
+    );
+    refused(&step, &reason);
+    for (answer, digest) in [("record /elsewhere", &moved), ("record ", &rootless)] {
+        let step = answered(Some(answer), None, digest);
+        assert_eq!(step.code, Some(0), "{answer:?}: {}", step.stderr);
+    }
+    for answer in [None, Some("raw")] {
+        let step = answered(answer, Some("3"), &raw);
+        assert_eq!(step.code, Some(3), "{answer:?}: {}", step.stderr);
+        assert_eq!(
+            read(&pair.record),
+            relocatable_head(&machine, &root, &raw),
+            "{answer:?}"
+        );
+    }
 }
 
 /// The digest script takes `--prefixes` only with both prefixes ahead of an include root and
