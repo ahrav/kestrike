@@ -131,8 +131,8 @@ Optional:
                              under the fixture owner a successor's event arm reads check:6 wherever its
                              check reaches rule 6, until a runner supplies the takeover boundary; under
                              the gated owner a successor is an unsupported input until the gated
-                             successor is built, the work of milestone M16: the gated cases, and fill
-                             and check behind a gated open record, exit 2 with
+                             successor is built: the gated cases, and fill and check behind a gated
+                             open record, exit 2 with
                              `KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner`,
                              the gated start ahead of its launch, the gated owner ahead of its tenure
                              record and every custody step, and fill and check ahead of any connect
