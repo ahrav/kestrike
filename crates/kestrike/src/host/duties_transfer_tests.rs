@@ -4694,12 +4694,13 @@ fn premise<T: PartialEq + std::fmt::Debug>(name: &str, read: T, wanted: T) -> Re
 /// what the successor serves fails by that serve. Three failures stand around the serve: an outgoing tenure whose
 /// record does not name the standby owner landed no transfer and runs no successor, one that admitted no INVALIDATE
 /// held none and runs no successor, and a successor that ended before every GET was answered fails by the count of
-/// its answers once those it gave were judged. `Err` holds the first failure.
+/// its answers once those it gave were judged. `Err` holds the first failure, and `Ok` the successor's answers once
+/// the serve and every reading passed, for a caller that judges the same answers against another expected set.
 fn held_invalidate_cell(
     committed: bool,
     excluding: bool,
     expected: &super::step_tests::Held,
-) -> Result<(), String> {
+) -> Result<Vec<(u8, crate::net::Outcome, Vec<u8>)>, String> {
     let standby = crate::failover::takeover::tests::c_host();
     let (left, after) = crate::host::serve::tests::inline(|| {
         let left = held_at_the_stop(committed);
@@ -4723,7 +4724,7 @@ fn held_invalidate_cell(
         Ok((left, after))
     })?;
     let (answered, asked) = (after.served.len(), super::step_tests::KEYS.count());
-    (after.served.into_iter()).try_for_each(|get| super::step_tests::judged(expected, get))?;
+    (after.served.iter().cloned()).try_for_each(|get| super::step_tests::judged(expected, get))?;
     if answered != asked {
         let exit = after.exit;
         return Err(format!(
@@ -4807,7 +4808,8 @@ fn held_invalidate_cell(
         "the load installed the expected set and, with the replay's exclusion off, the fenced coverage omitted",
         (warm.installed, by_coverage(warm.omitted)),
         (expected.len() as u64, by_coverage(u64::from(committed))),
-    )
+    )?;
+    Ok(after.served)
 }
 
 /// `HandoffCutIsExact` for an INVALIDATE that is held for its coverage write when the drain stops mutations and is
@@ -4848,13 +4850,20 @@ fn a_successor_answers_missing_for_an_invalidate_held_at_the_stop_of_mutations_b
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// Control for the cells' judge of the successor's serve: the dropped arm with the replay's exclusion off, judged
-/// with the key expected missing, as the dropped arm under production's replay is judged, fails by the successor's
-/// serve of the key. The failure names the object, the bytes served, which are the earlier version's, and the
-/// absent expectation.
+/// Control for the cells' judge of the successor's serve, over one run of the dropped arm with the replay's
+/// exclusion off. The run is first judged in full against its own expected set and must hold, its serve and every
+/// reading of both tenures, so it is the dropped arm the control names: an INVALIDATE admitted, held and dropped at
+/// the stop of mutations, a page write issued and not committed, and a load that read the named checkpoint alone.
+/// The same answers, judged with the key expected missing, as the dropped arm under production's replay is judged,
+/// then fail by the successor's serve of the key. The failure names the object, the bytes served, which are the
+/// earlier version's, and the absent expectation.
 #[test]
 fn control_a_dropped_coverage_write_with_the_replay_s_exclusion_off_serves_the_earlier_version() {
-    let failure = held_invalidate_cell(false, false, &warm_after_the_invalidate())
+    let answers = held_invalidate_cell(false, false, &super::step_tests::warm_objects())
+        .expect("the dropped arm with the replay's exclusion off holds in full");
+    let missing = warm_after_the_invalidate();
+    let failure = (answers.into_iter())
+        .try_for_each(|get| super::step_tests::judged(&missing, get))
         .expect_err("the successor served the invalidated key's earlier version");
     let earlier = super::capture_tests::replaced(INVALIDATED);
     assert_eq!(
