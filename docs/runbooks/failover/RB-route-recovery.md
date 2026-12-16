@@ -307,18 +307,20 @@ A C1 record is the record that step C1 keeps for an entry in `{evidence_store}`,
 shard, volume, `entries.tenure`). It holds the claim that created it; each alarm record and handoff record attached to
 it, with the fields read for the entry and their classification; each naming of a handler that completes it, with its
 time; one current reference at most; each other reference as evidence, with what it is: a follow-up's, a send's beside
-a current reference, a reference marked unverified, or the reference of an escalation of the entry that is no
-escalation of this record; and each note that the outcome of a send is unknown. Each reference and each such note that
-the handler of a send writes names that handler and, where it sent under a naming, the time of that naming. A record
-under the key that reads but holds no claim, a naming with no handler or no time, or more than one current reference
-is a record that cannot be read. Step C1's Precondition, Action and Deviation state which act writes each of them and
+a current reference or beside the same reference marked unverified, a reference marked unverified, or the reference
+of an escalation of the entry that is no escalation of this record; and each note that the outcome of a send is
+unknown. Each reference and each such note that the handler of a send writes names that handler and, where it sent
+under a naming, the time of that naming. A record under the key that reads but holds no claim, a naming with no
+handler or no time, more than one current reference, or a current reference that it also holds marked unverified is
+a record that cannot be read. Step C1's Precondition, Action and Deviation state which act writes each of them and
 when. A write that attaches a record or adds evidence to a C1 record adds an item and changes no other; each write
 that changes an item is a conditional write, and the act that makes it states its condition. A refusal of a write
 that does not say that the write's own condition was unmet reads as a refusal for another cause. This step's own
 record is the Evidence of one execution outside every C1 record. That execution alone writes it. A write of it waits
-for `{evidence_store}` up to `{answer_wait}` and holds back no act and no send: where the store takes no write, the
-handler holds the record, the execution's next send carries it, and behind the execution's last send the handler
-records it on the arrival's ticket that the Deviation names, which stays open with `{oncall}` until it is recorded.
+for `{evidence_store}` up to `{answer_wait}` and holds back no act and no send: where the store refuses a write of it
+or gives the write no answer, the handler holds the record, the execution's next send carries it, and at the end of
+the execution the handler records it on the arrival's ticket, which stays open with `{oncall}` until it is recorded,
+or, for an arrival with no ticket, at the place the Deviation names for such an arrival's record.
 
 ### Step C1: Record the clock's observations on the refusing host
 
@@ -363,14 +365,15 @@ records it on the arrival's ticket that the Deviation names, which stays open wi
   4. Where the search answers that no C1 record of the entry stands, claim the entry ahead of every read of this step:
      write the C1 record that claims the entry, names its handler as the handler that completes it, with the time, and
      holds this arrival's alarm record or handoff record attached, then run this step. The claim is one write that
-     creates the record only where none stands under the key, so a handler whose claim finds a record has written none
-     and searches again as act 3 does. A handler sends the claim one time. A claim that `{evidence_store}` refuses for
-     another cause, or that has no answer at the Timeout's bound for it, may have written the record: behind either,
-     the handler searches again as act 3 does. Where that search answers with one C1 record under the key that can be
-     read, the handler joins it, as a handler does whose first search found one, unless the record is its own claim.
-     Behind either, a record that names this handler with the time of that claim and holds this arrival's record is
-     the handler's own claim: the handler joins nothing and runs this step as the handler that claimed the entry. Any
-     other answer, that none stands included, leaves the lookup unread, and the handler takes act 3's branch for it.
+     creates the record only where none stands under the key, and a handler sends it one time. Behind a claim that
+     finds a record, that `{evidence_store}` refuses for another cause or that has no answer at the Timeout's bound for
+     it, the handler searches again as act 3 does, one time: a claim that finds a record has written none, and a claim
+     refused for another cause or with no answer may have written the record. Where that search answers with one C1
+     record under the key that can be read, the handler joins it, as a handler does whose first search found one,
+     unless the record is its own claim: behind a claim refused for another cause or with no answer, a record that
+     names this handler with the time of that claim and holds this arrival's record is the handler's own claim, and
+     the handler joins nothing and runs this step as the handler that claimed the entry. Any other answer, that none
+     stands included, leaves the lookup unread, and the handler takes act 3's branch for it.
   5. A handler that joins a C1 record attaches its alarm's or handoff's record to it, beside each record the C1 record
      holds and in place of none, and classifies the new record's fields against it under the Action's inconsistency
      rule first, ahead of acts 6 to 8 and of the choice of how the escalation is delivered.
@@ -385,13 +388,15 @@ records it on the arrival's ticket that the Deviation names, which stays open wi
      time, and holds back no send. Where the C1 record holds no current reference and a naming of another handler
      stands, the joining handler sends no escalation of its own and waits while that naming stands: the handler the
      record names completes its reads and sends its escalation, whose reference the Deviation writes at the send.
-     Inside that wait the joining handler reads the record once each `{answer_wait}`, and once more at the end of the
-     wait. Where the record holds a current reference, at the join or inside that wait, go to act 7. Where the record
-     holds no current reference and no naming of another handler stands, at the join or at the end of that wait, the
-     record leaves unknown whether an escalation was sent: go to act 8 with no further wait. Where the Timeout's bound
-     for a joining handler's wait ends that wait while the record still holds that naming standing, the handler writes
-     no more to the C1 record, completes this step's reads for the entry and sends an escalation of its own, as a send
-     behind an unread record. Each read of the record in acts 6 to 8, the reads of that wait, the read at act 8's
+     Inside that wait the joining handler reads the record at least once each `{answer_wait}`, each read ending before
+     the next starts, and once more at the end of the wait. Where the record holds a current reference, at the join or
+     inside that wait, go to act 7. Where the record holds no current reference and no naming of another handler
+     stands, at the join or at the end of that wait, the record leaves unknown whether an escalation was sent: go to act
+     8 with no further wait. Where the Timeout's bound for a joining handler's wait ends that wait while the record
+     still holds that naming standing, the handler writes no more to the C1 record, completes this step's reads for the
+     entry and sends an escalation of its own as a send behind an unread record does, with the words that another
+     handler's naming stood at this handler's bound, with that handler and the naming's time, in place of the words
+     that the record was unread and what left it unread. Each read of the record in acts 6 to 8, the reads of that wait, the read at act 8's
      question and the read of a return to acts 6 to 8 included, takes the Deviation's rule for a read of the record: a
      read that leaves the record unread ends the acts, and the execution sends as behind an unread record.
   7. Where the C1 record holds a current reference, verify it before it holds back an escalation: it is verified where
@@ -423,8 +428,8 @@ records it on the arrival's ticket that the Deviation names, which stays open wi
      no reference that was written behind the question it answers. An answer that acknowledges as this record's
      escalation another reference than the record's current one, or that none stands, denies that current reference:
      it stays in the record marked unverified and is its current reference no longer. Where `{escalation_owner}`
-     acknowledges one, write its reference into the record as the current reference, remove the unverified mark where
-     that reference carries one, and go on as behind a verified reference. Behind every other answer, and behind no
+     acknowledges one, write its reference into the record as the current reference, removing in the same write the
+     unverified mark where that reference carries one, and go on as behind a verified reference. Behind every other answer, and behind no
      answer, the handler sends for the record only once the record names it: ahead of the reads it writes into the
      record that this handler completes it, with the time. That write names this handler only where, beside this act's
      condition, no naming of another handler stands. Where the answer is that none stands, the handler so named
@@ -438,8 +443,8 @@ records it on the arrival's ticket that the Deviation names, which stays open wi
      marks unverified and the words that an earlier escalation may stand. The follow-up asks `{escalation_owner}` to
      attach it to the escalation of this C1 record that stands under that key, or to take it as the record's
      escalation where none stands. The Deviation states where the reference of each of these sends is written. A
-     handler whose write of this act finds its condition unmet has changed nothing and sends nothing: it waits while a
-     naming of another handler stands and then takes acts 6 to 8 again, from the record as it stands. An execution
+     handler whose write of this act finds its condition unmet has changed nothing and sends nothing: it takes acts 6
+     to 8 again at once, from the record as it stands, and waits only where act 6 waits. An execution
      returns to acts 6 to 8 one time, from a write of this act whose condition is unmet or from the Deviation's read
      ahead of a send. Where either would send it back again, it writes no more to the C1 record, completes this step's
      reads for the entry and sends an escalation of its own, which says that another handler held or changed the
@@ -562,11 +567,13 @@ records it on the arrival's ticket that the Deviation names, which stays open wi
   no mark either. A naming stands for one bound from its recorded time, `{completion_wait}`, which is set at or above
   read 3's bound and five times `{answer_wait}` together, so that it covers the bounded waits on the named handler's
   path to the write that ends its naming: the answer to the write that names it, one search behind a claim refused for
-  another cause or with no answer, its reads, its read ahead of the send, the send, and the write of the send's
-  reference or of its unknown outcome. That sum leaves out the handler's own time between those waits and any
-  difference between two handlers' clocks, so a naming can end at its bound while its handler still works: the read
-  ahead of a send then holds back a send behind a current reference or a standing naming of another handler, and the
-  conditional write of a send's reference puts a second escalation's reference beside the first. A joining handler
+  another cause or with no answer, read 3, its read ahead of the send, the send, and the write of the send's reference
+  or of its unknown outcome. That sum leaves out the host reads other than read 3 and the read of the deployment's
+  records, the handler's own time between those waits and any difference between two handlers' clocks, so a naming can
+  end at its bound while its handler still works: the read ahead of a send then holds back a send as the Deviation
+  states, the follow-up behind a send with no reference and act 7's follow-up, which take no such read, can go out
+  beside another handler's naming or current reference, and the conditional write of a send's reference puts a second
+  escalation's reference beside the first. A joining handler
   waits for a current reference only while a naming of another handler stands, and no longer than `{completion_wait}`
   from its own first read of that naming. Each read of the C1 record, the Deviation's read ahead of a send and each
   read of the Precondition's acts 6 to 8 included, waits for its answer up to `{answer_wait}`, and a read unanswered
@@ -584,9 +591,10 @@ records it on the arrival's ticket that the Deviation names, which stays open wi
   key, with more than one record under the key or with a record that cannot be read: write nothing more to the C1
   record, complete this step's reads for the entry and send an escalation of this execution's own, which carries this
   arrival's own alarm record or handoff record in place of the records the C1 record holds. Where the record is read
-  and holds a standing naming of another handler, or a current reference that this execution has not put to
-  `{escalation_owner}`, send nothing and take the Precondition's acts 6 to 8 as a joining handler does, one time as
-  act 8 states. A naming that stands no longer holds back no send. A follow-up of act 7, or of a send that returns no
+  and holds a standing naming of another handler, a current reference that this execution has not put to
+  `{escalation_owner}`, or a note that the outcome of a send is unknown that another handler wrote behind this
+  execution's claim or act 8's question, send nothing and take the Precondition's acts 6 to 8 as a joining handler
+  does, one time as act 8 states. A naming that stands no longer holds back no send. A follow-up of act 7, or of a send that returns no
   reference, takes no such read. A write to a C1 record that `{evidence_store}` refuses for another cause than the
   write's own condition, or that has no answer at the Timeout's bound for it, is sent no second time and leaves the
   record unread for this execution from then on. The execution writes no more to the C1 record and keeps what the
@@ -594,14 +602,16 @@ records it on the arrival's ticket that the Deviation names, which stays open wi
   from then on is a send behind an unread record and carries what the write held with those words: where it has sent
   nothing yet, it takes no further act of the Precondition, completes this step's reads for the entry and sends an
   escalation of its own, and where the follow-up of a send that returned no reference is due, it sends that follow-up
-  as an escalation of its own, as stated below. Where the execution is the record's named handler, its naming stands
-  to the Timeout's bound for a naming, and each joining handler waits while it stands. The claim of act 4 takes that
-  act's branch instead. Each send for a C1 record names the record's key and asks `{escalation_owner}` to attach the
+  as an escalation of its own, as stated below. Where the execution is the record's named handler, it neither ends nor
+  extends its naming: the naming stands as act 6 states, a write of the send's reference or unknown outcome that had
+  no answer ends it where that write applied, and each joining handler waits while it stands. The claim of act 4 takes
+  that act's branch instead. Each send for a C1 record names the record's key and asks `{escalation_owner}` to attach the
   send to the escalation of that record that stands under the key, or to take it as the record's escalation where none
   stands. The request is what the handler asks: this guide holds no record that `{escalation_owner}` applies it and
   promises no single escalation under a key. A send behind an unread lookup names the entry's key as evidence, with
   the words that the lookup is unread, what left it unread and that it is the escalation of no C1 record, and asks for
-  no attachment. A send behind an unread record does the same, with the words that the record was unread and that an
+  no attachment. A send behind an unread record does the same, with the words that the record was unread, what left it
+  unread and that an
   earlier escalation may stand. So does the send that act 8 states for a second return, with that act's words. At the
   send, write the reference of the escalation into the C1 record that this execution claimed or joined, and the
   reference of a follow-up into that record as evidence of that send, beside the current reference where the record
@@ -646,9 +656,10 @@ records it on the arrival's ticket that the Deviation names, which stays open wi
   gives no key.
 - **Retry or reconcile:** none, beside the one search that act 4 states behind a claim that finds a record under the
   key, that `{evidence_store}` refuses for another cause or that has no answer, the one return to the Precondition's
-  acts 6 to 8 that act 8 states, the one follow-up that act 7 states behind an attachment that `{escalation_owner}`
-  refuses or does not confirm, and the one follow-up that the Deviation states behind a send that returns no
-  reference.
+  acts 6 to 8 that act 8 states, the follow-up that act 8 sends in place of a second escalation where whether an
+  earlier escalation went out stays unknown, the one follow-up that act 7 states behind an attachment that
+  `{escalation_owner}` refuses or does not confirm, and the one follow-up that the Deviation states behind a send that
+  returns no reference.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
   `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
@@ -673,11 +684,12 @@ records it on the arrival's ticket that the Deviation names, which stays open wi
   act 8's follow-up with the words that an earlier escalation may stand; each reference of an escalation that a send
   of this execution wrote beside a current reference another handler had written, or beside the same reference marked
   unverified; each write to the C1 record that was refused or had no answer, with its time and what it held; each
-  write to this step's own record that `{evidence_store}` did not take, with what it held and the send or the ticket
-  that carried it; each send that returned no reference, with its time, the words that its outcome is unknown and the
-  reference of its follow-up, with the time of the send it follows and the words that that send returned no reference
-  and may stand, and, where its follow-up returned none either, the words that the escalation stays owed, with the
-  arrival's ticket that stays open; where
+  write to this step's own record that `{evidence_store}` refused or left with no answer, with what it held and the
+  send, the ticket or the place that carried it; each send that returned no reference, with its time, the words that its
+  outcome is unknown and the reference of its follow-up, with the time of the send it follows and the words that that
+  send returned no reference and may stand, and, where its follow-up returned none either, the words that the
+  escalation stays owed, with the arrival's ticket that stays open or, for an arrival with no ticket, the words that
+  the place the Deviation names for its record is blocked; where
   this execution claimed or joined no C1 record, or sent an escalation of its own behind an unread record or a second
   return, the reference of the escalation it sent; each return of this execution to acts 6 to 8, with its time and
   what sent it back: a write of act 8 whose condition was unmet or the read ahead of a send; each escalation of the
@@ -692,5 +704,5 @@ records it on the arrival's ticket that the Deviation names, which stays open wi
   with its time and the answer of the search behind it; where a read of the C1 record, ahead of a send or in the
   Precondition's acts 6 to 8, left the record unread, or the bound of a joining handler's wait ended that wait while
   another handler's naming stood, that read or that bound with its time and what it gave, the words that the record
-  was unread and that an earlier escalation may stand, and the entry's key; and the held bring-up's line recorded as
-  unread, or as missing, partial or ambiguous with its join.
+  was unread or that the naming stood at the bound, the words that an earlier escalation may stand, and the entry's
+  key; and the held bring-up's line recorded as unread, or as missing, partial or ambiguous with its join.
