@@ -720,3 +720,106 @@ fn a_landing_on_a_unit_no_tenure_names_changes_no_load_and_no_answer() {
         }
     }
 }
+
+struct ClosedTail;
+
+impl ClosedTail {
+    fn set() -> Self {
+        crate::storage::DELTA_REPLAY_CLOSED_TAIL.with(|closed| closed.set(true));
+        Self
+    }
+}
+
+impl Drop for ClosedTail {
+    fn drop(&mut self) {
+        crate::storage::DELTA_REPLAY_CLOSED_TAIL.with(|closed| closed.set(false));
+    }
+}
+
+#[test]
+fn a_checkpoint_the_successor_published_ends_the_replay_of_the_landed_block() {
+    for root in PINNED {
+        let row = Row {
+            capture: true,
+            ..Row::of(Kind::Journal, Point::Behind)
+        };
+        let (name, shown) = seen(root, row);
+        assert!(
+            shown
+                .named
+                .is_some_and(|named| named.session != shown.session),
+            "premise: the record names a checkpoint D published: {name}"
+        );
+        let again = restarted(&name, &shown);
+        assert_eq!(
+            (
+                &again.sweeps[0].hits,
+                &again.sweeps[0].missed,
+                &shown.judged
+            ),
+            (&kept(root), &lost_fills(root).to_vec(), &Ok(3)),
+            "D's restart loads D's checkpoint and leaves the landed block unread: {name}"
+        );
+    }
+}
+
+#[test]
+fn a_replay_closed_at_the_certified_end_leaves_the_landed_block_unread() {
+    let _closed = ClosedTail::set();
+    for root in PINNED {
+        let fills: &'static [u8] = &[8];
+        for row in [
+            Row::of(Kind::Journal, Point::Behind),
+            Row {
+                invalidate: Some(7),
+                ..Row::of(Kind::Journal, Point::Behind)
+            },
+            Row {
+                fills,
+                ..Row::of(Kind::Journal, Point::Behind)
+            },
+        ] {
+            let (name, shown) = seen(root, row);
+            let again = restarted(&name, &shown);
+            let served = sorted(kept(root).into_iter().chain(row.fills.iter().copied()));
+            assert_eq!(
+                (
+                    &again.sweeps[0].hits,
+                    &again.sweeps[0].missed,
+                    again.report.warm.omitted,
+                    &shown.judged
+                ),
+                (&served, &lost_fills(root).to_vec(), 0, &Ok(3)),
+                "D's restart serves what D served and the history passes: {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_replay_closed_at_an_end_the_successor_left_uncertified_loses_the_blocks_its_load_read() {
+    let _closed = ClosedTail::set();
+    for root in PINNED {
+        let row = Row {
+            certify: false,
+            ..Row::of(Kind::Journal, Point::Behind)
+        };
+        let (name, shown) = seen(root, row);
+        assert_eq!(
+            shown.d.sweeps[1].hits,
+            kept(root),
+            "premise: D serves the fills of C's durable blocks: {name}"
+        );
+        let again = restarted(&name, &shown);
+        let judged = if kept(root).len() > 4 {
+            Err(LOST.to_string())
+        } else {
+            Ok(3)
+        };
+        assert_eq!(
+            (&again.sweeps[0].hits, &shown.judged),
+            (&vec![1, 2, 3, 4], &judged),
+            "D's restart reads C's suffix to the end C certified, its start: {name}"
+        );
+    }
+}
