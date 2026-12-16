@@ -593,7 +593,7 @@ pub(crate) struct Appended {
 }
 
 /// The owner the shard record names records a suffix of `records.len()` blocks from `start` through
-/// `checkpoint::reserve_suffix`, opens its `SuffixLog` over the record's floor, and appends each record as one sealed
+/// `checkpoint::reserve_unbound`, opens its `SuffixLog` over the record's floor, and appends each record as one sealed
 /// block, stopping at the first the log refuses. With `certify` it then takes every block as written and certifies the suffix to its durable end through
 /// `checkpoint::certify`. The caller lands the blocks' bytes on the media.
 pub(crate) fn append_suffix(
@@ -626,7 +626,7 @@ pub(crate) fn append_suffix_to(
     certified: Option<u64>,
 ) -> Appended {
     use super::super::super::checkpoint::{
-        certify as certify_suffix, reserve_suffix, settled_floor,
+        certify as certify_suffix, reserve_unbound, settled_floor,
     };
     use super::super::super::recovery::suffix::{SuffixLimits, SuffixLog};
     use crate::failover::records::Suffix;
@@ -650,7 +650,7 @@ pub(crate) fn append_suffix_to(
         unreserved: None,
         blocks: Vec::new(),
     };
-    let reserved = match reserve_suffix(&mut client, &mut possible, (&read, own), suffix) {
+    let reserved = match reserve_unbound(&mut client, &mut possible, (&read, own), suffix) {
         Ok(reserved) => reserved,
         Err(refused) => {
             appended.unreserved = Some(refused);

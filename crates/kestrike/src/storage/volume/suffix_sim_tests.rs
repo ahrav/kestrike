@@ -3404,9 +3404,10 @@ fn a_store_step_whose_extension_is_due_under_a_layout_that_fails_its_floor_recor
                 storage.with_suffix(|log| log.recorded()).unwrap(),
                 records.0.borrow().requests(&shard_key) - sent,
             );
-            assert!(
+            assert_eq!(
                 due.is_some(),
-                "{write:?} {refused}: the held step's signals"
+                !refused,
+                "{write:?} {refused}: the held step's signals, and none where it refuses before it samples the log"
             );
             if refused {
                 assert_eq!(stepped, Err(WriteRefused::Layout), "{write:?}");
@@ -3619,6 +3620,8 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
         if let Some(pair) = pair {
             storage.set_attached_pair(pair).unwrap();
         }
+        // Each arm binds the set's layout, so the pair and the verdict alone decide what the step does.
+        storage.set_attached_layout(layout()).unwrap();
         if let Some(write) = verdict {
             storage.set_block_write(write).unwrap();
         }
@@ -3750,6 +3753,8 @@ fn a_store_step_refused_for_its_pair_leaves_an_unused_logs_packer_as_it_found_it
         if let Some(pair) = pair {
             storage.set_attached_pair(pair).unwrap();
         }
+        // Each arm binds the set's layout, so the pair alone decides what the step does.
+        storage.set_attached_layout(layout()).unwrap();
         storage.set_block_write(BlockWrite::Sealed).unwrap();
         // The capture mutex's own guard reads the log with no change of its packer.
         let state = || {

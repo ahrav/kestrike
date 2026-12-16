@@ -3528,7 +3528,7 @@ fn record_overlong_own_suffix(
     pair: (crate::net::ownership::Shard, u64),
 ) {
     use crate::failover::records::{Layout, ShardRecord};
-    use crate::storage::checkpoint::{required_history, reserve_suffix, suffix_start};
+    use crate::storage::checkpoint::{required_history, reserve_unbound, suffix_start};
     let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
     let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     let (required, region) = required_history(read.value(), &layout());
@@ -3544,7 +3544,7 @@ fn record_overlong_own_suffix(
         end: start + region + 1,
     };
     let mut set = PossiblyNamed::new(pair, wide, read.value().checkpoint);
-    reserve_suffix(&mut client, &mut set, (&read, own), long)
+    reserve_unbound(&mut client, &mut set, (&read, own), long)
         .expect("premise: the wider layout's region holds the suffix");
 }
 

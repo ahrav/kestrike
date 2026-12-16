@@ -3399,7 +3399,7 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     let session = SESSION;
     let mut possible = suffix_set(1);
     let current = read(&mut host);
-    reserve_suffix(
+    reserve_unbound(
         &mut host,
         &mut possible,
         (&current, own),
@@ -3407,7 +3407,7 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     )
     .unwrap();
     let current = read(&mut host);
-    reserve_suffix(
+    reserve_unbound(
         &mut host,
         &mut possible,
         (&current, own),
@@ -3419,7 +3419,7 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     assert_eq!(
         stored(&store).1.ancestry.as_slice(),
         &[suffix(session, 0, 6, 14)],
-        "reserve_suffix extends the tenure's own last suffix and certify raises its certified end"
+        "reserve_unbound extends the tenure's own last suffix and certify raises its certified end"
     );
     let mut proof = walked_at(1);
     proof.cut_at(8);
@@ -3634,7 +3634,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     let fifth = suffix((3 << 32) | 10, 40, 40, 50);
     let before = stored(&store);
     assert_eq!(
-        reserve_suffix(&mut host, &mut possible, (&current, own), fifth).map(|_| ()),
+        reserve_unbound(&mut host, &mut possible, (&current, own), fifth).map(|_| ()),
         Err(WriteRefused::Chain),
         "a suffix of another session than the set's tenure refuses below the cap, before any request"
     );
@@ -3650,7 +3650,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     let bare_read = read(&mut bare_host);
     let bare_before = stored(&bare);
     assert_eq!(
-        reserve_suffix(
+        reserve_unbound(
             &mut bare_host,
             &mut suffix_set(1),
             (&bare_read, Target::of(bare_read.value())),
@@ -3662,7 +3662,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     );
     assert_eq!(stored(&bare), bare_before);
     let own_suffix = suffix((3 << 32) | 8, 30, 33, 40);
-    reserve_suffix(&mut host, &mut possible, (&current, own), own_suffix).unwrap();
+    reserve_unbound(&mut host, &mut possible, (&current, own), own_suffix).unwrap();
     assert_eq!(
         stored(&store).1.ancestry.as_slice()[3],
         suffix((3 << 32) | 8, 30, 30, 40),
@@ -3677,7 +3677,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     let (full_store, mut full_host, full_own) = tenure(5, &four);
     let full = read(&mut full_host);
     assert_eq!(
-        reserve_suffix(&mut full_host, &mut suffix_set(5), (&full, full_own), fifth).map(|_| ()),
+        reserve_unbound(&mut full_host, &mut suffix_set(5), (&full, full_own), fifth).map(|_| ()),
         Err(WriteRefused::Chain),
         "a full chain refuses the tenure's own suffix before any request"
     );
@@ -3705,7 +3705,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
         (&mut possible, (&current, other_tenure), "another tenure"),
     ] {
         assert_eq!(
-            reserve_suffix(&mut host, possible, tenure, fifth).map(|_| ()),
+            reserve_unbound(&mut host, possible, tenure, fifth).map(|_| ()),
             Err(WriteRefused::Tenure),
             "{write}"
         );
@@ -3717,7 +3717,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     }
     assert_eq!(stored(&store), before, "a tenure refusal changes nothing");
     assert_eq!(
-        reserve_suffix(
+        reserve_unbound(
             &mut host,
             &mut possible,
             (&current, own),
@@ -3728,7 +3728,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
         "a suffix longer than the delta region refuses"
     );
     assert_eq!(
-        reserve_suffix(
+        reserve_unbound(
             &mut host,
             &mut possible,
             (&current, own),
@@ -3740,7 +3740,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     );
     let (exact_store, mut exact_host, exact_own) = tenure(1, &[]);
     let exact = read(&mut exact_host);
-    reserve_suffix(
+    reserve_unbound(
         &mut exact_host,
         &mut suffix_set(1),
         (&exact, exact_own),
@@ -3758,7 +3758,7 @@ fn a_full_chain_or_store_outage_refuses_the_suffix_write_and_keeps_history() {
     let own_session = (3 << 32) | 4;
     for end in [12, 15] {
         let current = read(&mut behind_host);
-        reserve_suffix(
+        reserve_unbound(
             &mut behind_host,
             &mut behind,
             (&current, behind_own),
@@ -5896,7 +5896,7 @@ fn a_reservation_under_a_layout_that_fails_its_floor_is_refused_before_any_reque
             let mut possible = PossiblyNamed::new((shard(), SESSION), layout, Some(prior()));
             let current = read(&mut host);
             let before = record_state(&store, shard());
-            let outcome = reserve_suffix(&mut host, &mut possible, (&current, own), reserved)
+            let outcome = reserve_unbound(&mut host, &mut possible, (&current, own), reserved)
                 .map(|read| read.value().ancestry.as_slice().to_vec());
             let after = record_state(&store, shard());
             observed.push((row, kind, outcome, after.0 == before.0, after.1 - before.1));

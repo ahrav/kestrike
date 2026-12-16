@@ -803,6 +803,187 @@ fn a_takeover_over_a_record_that_names_no_checkpoint_binds_its_volume_records_la
     }
 }
 
+/// A store step's inputs: the layout the storage's words bound, the layout of the step's set, and the layout the
+/// tenure's log opened over, `None` for a log that never opened.
+type StepRow = (&'static str, Option<Layout>, Layout, Option<Layout>);
+
+/// The store's record is replayed under the layout the attach bound, and the log bounds the reserved end a step
+/// asks the store to record by the delta region of the layout it opened over. A store step therefore certifies
+/// and reserves only where the attach, the set and an opened log name one layout. Under a set of another layout,
+/// over a log opened over another, where the set and the log agree and the attach bound another, and on a storage
+/// whose words bound none, the step is refused `Layout` with no signal, no request for the shard record, the
+/// stored record at its version and the log as it stood, the packer of a log that never opened included. Each
+/// refused row has a certification due and an extension due past the bound layout's delta region. The control
+/// steps under the bound layout: it certifies the durable prefix and extends to the region's last block.
+#[test]
+fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_leaves_the_log() {
+    use super::{Cause, Own, Record, key, named, restart_tests, take};
+    use crate::failover::records::Ancestry;
+    use crate::storage::checkpoint::{SuffixBounds, SuffixDue, suffix_step};
+    use crate::storage::device::BlockWrite;
+    use crate::storage::recovery::delta::Identity;
+    use crate::storage::volume::warm::sim_tests::{SUFFIX_LIMITS, predecessor_session};
+    let (bound, other) = layouts();
+    let (region, wider) = (blocks(&bound), blocks(&other));
+    assert!(
+        region < wider,
+        "premise: the other layout's delta region holds more blocks"
+    );
+    let session = predecessor_session().get();
+    let tenure = (shard(), session);
+    let mine = Suffix {
+        session,
+        start: 4,
+        certified: 4,
+        end: 9,
+    };
+    // One block is durable past the certified end, and the head stands within the margin of the reserved end, so
+    // a certification and an extension are due. The step asks for `wider` blocks past the head, which the log caps
+    // at its capacity: the floor's 4 and the delta region of the layout it opened over.
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: wider,
+        margin: 8,
+    };
+    let rows: [StepRow; 7] = [
+        ("the control", Some(bound), bound, Some(bound)),
+        ("a set of another layout", Some(bound), other, Some(bound)),
+        (
+            "a log opened over another layout",
+            Some(bound),
+            bound,
+            Some(other),
+        ),
+        (
+            "a set and a log that agree, under another attach",
+            Some(bound),
+            other,
+            Some(other),
+        ),
+        ("an attach that bound no layout", None, bound, Some(bound)),
+        (
+            "the control over a log that never opened",
+            Some(bound),
+            bound,
+            None,
+        ),
+        (
+            "a set of another layout over a log that never opened",
+            Some(bound),
+            other,
+            None,
+        ),
+    ];
+    let record = StoreKey::Shard(shard());
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        for (name, attached, set, logged) in rows {
+            let arm = format!("{write:?}, {name}");
+            let refused = attached != Some(set) || logged.is_some_and(|logged| logged != set);
+            let storage = storage(1);
+            storage.set_attached_pair(tenure).unwrap();
+            if let Some(attached) = attached {
+                storage.set_attached_layout(attached).unwrap();
+            }
+            storage.set_block_write(write).unwrap();
+            let records = restart_tests::store(
+                ShardRecord {
+                    checkpoint: Some(named()),
+                    cut: 4,
+                    ancestry: Ancestry::new(&[mine]).unwrap(),
+                    ..restart_tests::shard_record(4)
+                },
+                restart_tests::volume_record(),
+            );
+            if let Some(logged) = logged {
+                let remove = Record::Remove {
+                    identity: Identity {
+                        key: key(1),
+                        allocation: 1,
+                        session,
+                        version: 1,
+                    },
+                    cause: Cause::Evict,
+                };
+                let durable = storage.with_suffix(|log| {
+                    let identity = (Crc32c::detect(), shard());
+                    assert!(log.open(identity, (SUFFIX_LIMITS, &logged), mine, 0));
+                    log.inherits(true);
+                    log.append(1, &remove).unwrap();
+                    log.seal_cut();
+                    let (lsn, _) = take(log).unwrap();
+                    log.written(lsn);
+                    log.durable()
+                });
+                assert_eq!(durable, Ok(mine.certified + 1), "{arm}: premise");
+            }
+            // The capture mutex's own guard reads the log with no change of an unused log's packer.
+            let whole = || format!("{:?}", storage.pool().capture_lock().unwrap().suffix);
+            let packer = || storage.pool().capture_lock().unwrap().suffix.block_write();
+            let mut host = client(&records);
+            let stored = |host: &mut _| {
+                let read =
+                    crate::storage::store::Client::read::<ShardRecord>(host, record).unwrap();
+                (read.version(), *read.value())
+            };
+            let mut possible = PossiblyNamed::new(tenure, set, Some(named()));
+            let read = host.read::<ShardRecord>(record).unwrap();
+            let own = Own::of(read.value());
+            let requests = || records.0.borrow().requests(&record);
+            let before = (whole(), packer(), stored(&mut host), requests());
+            let (stepped, due) = suffix_step(
+                &mut host,
+                &mut possible,
+                (read.clone(), own),
+                &storage,
+                bounds,
+            );
+            let stepped =
+                stepped.map(|read| (read.version(), read.value().ancestry.as_slice().to_vec()));
+            let sent = requests() - before.3;
+            if refused {
+                assert_eq!(stepped, Err(WriteRefused::Layout), "{arm}");
+                assert_eq!(due, None, "{arm}: a refused step returns no signal");
+                assert_eq!(sent, 0, "{arm}: no request for the shard record");
+                assert_eq!(
+                    (whole(), packer(), stored(&mut host)),
+                    (before.0, before.1, before.2),
+                    "{arm}: the log, its packer and the stored record stay"
+                );
+                continue;
+            }
+            let Some(_) = logged else {
+                assert_eq!(
+                    (stepped, due, sent, packer()),
+                    (
+                        Ok((read.version(), vec![mine])),
+                        Some(SuffixDue::default()),
+                        0,
+                        write
+                    ),
+                    "{arm}: the step samples the unused log, sets its packer and writes nothing"
+                );
+                continue;
+            };
+            let extended = Suffix {
+                certified: mine.certified + 1,
+                end: mine.start + region,
+                ..mine
+            };
+            assert_eq!(
+                stepped.map(|(_, chain)| chain),
+                Ok(vec![extended]),
+                "{arm}: the step certifies the durable block and extends to the bound region's last block"
+            );
+            assert_eq!(
+                (due.is_some(), sent),
+                (true, 2),
+                "{arm}: the signals and the two requests"
+            );
+            assert_eq!(stored(&mut host).1.ancestry.as_slice(), [extended], "{arm}");
+        }
+    }
+}
+
 /// What a reader of the words reads behind their verdict: the verdict with the attached pair, and whether the words
 /// admit each of the two layouts.
 fn words_read(
