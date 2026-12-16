@@ -10,7 +10,7 @@
 //! its payload for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal,
 //! which the persistence profile makes the block's persistence, advances the log's durable prefix, which the tick
 //! then publishes to the journal words' prefix word (HOLD-UNTIL-DURABLE).
-//! `stage_delta` gives a block's result and its next stage to a log whose `tenure()` is `None` or the volume's `tenure_pair()` and whose `layout()` is `None` or a layout the volume admits; for a log opened under a different pair or over another layout it ends the metadata `MetadataFailed` ahead of both.
+//! `stage_delta` tests the log's pair once, ahead of every use of the log: it gives a block's result and its next stage to a log whose `tenure()` is the volume's `tenure_pair()`, or `None` with no record held, and whose `layout()` is `None` or a layout the volume admits. For a log opened under a different pair or over another layout, and for a log that holds a record and no pair, it ends the metadata `MetadataFailed` ahead of both and ahead of the cleanup of a poisoned capture mutex, which closes the log.
 //!
 //! Prefix unit `u` lies at byte `u * UNIT_LEN` of the metadata area, and the possibly-named set's recorded layout
 //! maps unit `j` of slot `k` to prefix unit `9 + k * S + j` (`FIRST_SLOT_UNIT + k * S + j`). A unit command and a
@@ -423,19 +423,27 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let Some(pool) = self.storage.live_pool() else {
             return;
         };
-        let Ok(mut capture) = pool.capture_membership_lock() else {
+        let Ok((mut capture, poisoned)) = pool.capture_membership_lock() else {
             return;
         };
         #[cfg(test)]
         DELTA_TRIES.with(|tries| tries.set(tries.get() + 1));
+        // The one test of the log's pair, ahead of every use of the log, the cleanup of a poisoned mutex included.
         // A log opened under another pair, or over a layout the volume does not admit, maps its blocks for another
-        // volume: the metadata ends before a block's result reaches the log or a block is taken.
-        let foreign = (capture.suffix.tenure()).is_some_and(|pair| pair != self.tenure_pair())
-            || (capture.suffix.layout()).is_some_and(|layout| !self.admits_layout(&layout));
-        if foreign {
+        // volume. A log with no pair never opened, so it holds no record; one that holds a record maps it for no
+        // tenure. The metadata ends before the log is closed, a block's result reaches it or a block is taken.
+        let of_another = match capture.suffix.tenure() {
+            Some(pair) => pair != self.tenure_pair(),
+            None => !capture.suffix.idle(),
+        };
+        let layout = capture.suffix.layout();
+        if of_another || layout.is_some_and(|layout| !self.admits_layout(&layout)) {
             drop(capture);
             self.end(super::super::recovery::MetadataOutcome::MetadataFailed);
             return;
+        }
+        if poisoned {
+            capture.settle_poisoned();
         }
         let log = &mut capture.suffix;
         let mut failures = self.metadata.delta_retry.1;
@@ -460,10 +468,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             None => self.metadata.delta_retry.0,
         };
-        let attached = Some(self.tenure_pair());
-        // A block past its retries is not taken again, so the end below drops no outstanding write.
-        let mismatched = log.pending()
-            && (log.block_write() != self.metadata.area.block_write() || log.tenure() != attached);
+        // A block past its retries is not taken again, so the end below drops no outstanding write. The pair was
+        // tested above, so a pending block is of the volume's own log, and its encoding alone is compared here.
+        let mismatched = log.pending() && log.block_write() != self.metadata.area.block_write();
         let mut fatal = failures > u64::from(self.metadata.retries) || mismatched;
         let staging =
             now.filter(|_| !fatal && self.metadata.commands[JOURNAL].is_none() && log.pending());

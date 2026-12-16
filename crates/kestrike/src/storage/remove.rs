@@ -782,7 +782,7 @@ fn clear_member(
         return clear(tables, found, step, joint, budget, || Ok(()));
     };
     let slot = id.slot_index();
-    let mut capture = pool.capture_membership_lock().map_err(Refusal::from)?;
+    let mut capture = pool.capture_membership_guard().map_err(Refusal::from)?;
     let saving = capture.needs_save(pool.capture_step(&capture, slot), slot);
     let cause = step.cause().filter(|_| capture.suffix.required());
     // Every returning path below ends the pool hold through `release`, so the hold's drop is a panic under it, in the identity read, the commit or the entry copy, and that drop poisons the gate also when a thread that was already unwinding took it.

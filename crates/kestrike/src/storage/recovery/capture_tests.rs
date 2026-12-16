@@ -2108,7 +2108,7 @@ fn a_poisoned_capture_closes_the_suffix_and_keeps_its_sealed_blocks_draining() {
         pool.capture_lock().err(),
         Some(super::super::gate::GateError::Poisoned)
     );
-    let mut capture = pool.capture_membership_lock().unwrap();
+    let mut capture = pool.capture_membership_guard().unwrap();
     assert_eq!(capture.suffix.durable(), 6, "the durable prefix stays");
     assert_eq!(
         capture.suffix.append(0, &insert(3)),

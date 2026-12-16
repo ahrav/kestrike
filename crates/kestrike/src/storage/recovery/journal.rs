@@ -26,6 +26,10 @@ pub(crate) fn epoch_of(position: u64) -> Option<u64> {
         .map(|epoch| epoch as u64)
 }
 
+/// What an attach published, as a reader behind the verdict reads it: the block-write verdict, and the attached
+/// shard and session, which read `None` while either is zero.
+pub(crate) type Attachment = (BlockWrite, Option<(Shard, u64)>);
+
 /// The words readable without the gate; they start all zero.
 #[derive(Debug, Default)]
 pub(crate) struct JournalWords {
@@ -98,7 +102,7 @@ impl JournalWords {
     /// A write verdict remains available when the shard or session is unset.
     /// [`publish`](Self::publish) stores the pair and the bound layout ahead of the verdict.
     /// `attachment` returns `None` until `set_block_write` stores a verdict.
-    pub(crate) fn attachment(&self) -> Option<(BlockWrite, Option<(Shard, u64)>)> {
+    pub(crate) fn attachment(&self) -> Option<Attachment> {
         let write = self.block_write()?;
         Some((write, self.attached()))
     }

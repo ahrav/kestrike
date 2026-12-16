@@ -258,6 +258,12 @@ impl Capture {
     pub(crate) fn poisoned(&self) -> bool {
         self.poisoned
     }
+    /// Settles the guard of a poisoned capture mutex for a holder that goes on: the in-flight pass is abandoned, that pass's hold of the suffix log ended and the log closed, with its open block dropped and its sealed blocks kept for the delta writer. No pass starts or proves under a poisoned mutex, so no cut can omit a change the ended hold lets through.
+    pub(crate) fn settle_poisoned(&mut self) {
+        self.abandon();
+        self.suffix.close();
+        self.suffix.hold(false);
+    }
     /// Records that the close's drain ended a mapping, under the guard of the removal that ended it: every later
     /// [`start`](Self::start) refuses `Drained`. A pass in flight whose snapshot holds the mapping is released by the
     /// same removal through [`left`](Self::left).

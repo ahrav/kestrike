@@ -366,7 +366,7 @@ pub(crate) const DECLINED: [Candidate; 41] = [
                   at once, or `BudgetExhausted` when the budget cannot pay a try",
         disposition: Disposition::Declined(
             "runs the closure its caller passes as `try_lock`: the gate try of `take_gate`, \
-             and `Pool::capture_membership_lock` and `Pool::try_lock_quiet` for a fill's \
+             and `Pool::capture_membership_guard` and `Pool::try_lock_quiet` for a fill's \
              publication; each is a cataloged attempt or calls one",
         ),
     },

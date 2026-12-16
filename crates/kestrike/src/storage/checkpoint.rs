@@ -1096,7 +1096,9 @@ struct Sampled {
 /// mutex or a storage in finalization, samples nothing: it writes nothing and returns `read` with `None` for the
 /// signals. A log that never opened, on a storage attached under the set's tenure, is sampled: the step writes nothing
 /// and returns `read` with the log's signals. On a storage attached under another tenure, or over a log opened under
-/// another, the step writes nothing and returns `read` with `None` for the signals.
+/// another, the step writes nothing and returns `read` with `None` for the signals, and the log keeps every field it
+/// had, the verdict its packer packs under included: the step sets an unused log's packer to the storage's verdict
+/// only behind that test of the pair.
 pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
@@ -1111,13 +1113,16 @@ pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
         let floor = settled_floor(possible, read.value());
         (inherited(read.value(), tenure.1), floor)
     });
-    let state = storage.with_suffix_attached(|log, attached| {
+    let state = storage.with_suffix_attached(|log, attachment| {
         // The storage's attached pair and an opened log's pair must each equal `possible.tenure`; on a mismatch the
-        // step returns `read` with `None` for the signals.
+        // step returns `read` with `None` for the signals and leaves the log as it found it.
+        let (write, attached) = attachment?;
         let logged = log.tenure().is_none_or(|pair| pair == tenure);
         if !logged || attached != Some(tenure) {
             return None;
         }
+        // Behind the pair test, an unused log packs under the verdict of the storage its tenure is attached to.
+        log.seals(write);
         if let Some((inherited, floor)) = update {
             log.inherits(inherited);
             if let Some(floor) = floor {

@@ -1889,7 +1889,7 @@ pub(crate) fn cold_tenure() -> (Shared, Media, u64) {
     assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
     let recorded = {
         let live = storage.live_pool().unwrap();
-        let capture = live.capture_membership_lock().unwrap();
+        let capture = live.capture_membership_guard().unwrap();
         capture.suffix.recorded()
     };
     let predecessor = Suffix {

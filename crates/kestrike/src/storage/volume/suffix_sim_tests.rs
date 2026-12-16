@@ -1466,6 +1466,91 @@ fn a_poisoned_capture_drains_its_blocks_and_then_admits_checkpoint_units() {
     );
 }
 
+/// The drain tests the log's pair ahead of its cleanup of a poisoned capture mutex, which closes the log. Over a
+/// poisoned mutex a log of a later session of the shard, whose open block holds one record, keeps its admission,
+/// that record, its place and its requirement, and the metadata ends `MetadataFailed` with no block written. The
+/// control runs the volume's own log over the same poisoned mutex: the cleanup closes it and drops its open block,
+/// and the metadata stays open.
+#[test]
+fn a_poisoned_capture_leaves_a_log_of_another_pair_as_the_drain_found_it() {
+    let own = predecessor_session().get();
+    let later = super::super::super::recovery::session_at(3, 4).get();
+    for session in [later, own] {
+        let arm = format!("the log of session {session:#x}");
+        let storage = storage(1);
+        let buffers = arena_with(4, 9);
+        let mut dev = cold(&storage, &buffers);
+        let suffix = Suffix {
+            session,
+            start: 0,
+            certified: 0,
+            end: 16,
+        };
+        let open = (SUFFIX_LIMITS, &layout());
+        let opened =
+            storage.with_suffix(|log| log.open((Crc32c::detect(), shard()), open, suffix, 0));
+        assert_eq!(opened, Ok(true), "{arm}: premise: the log opens");
+        drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+        // The log's state as the raw try of the mutex reads it, which a poisoned mutex still yields.
+        let read = |storage: &Storage<TestPlatform>| {
+            let (capture, poisoned) = (storage.pool().capture_membership_lock())
+                .expect("premise: no other holder has the mutex");
+            let log = &capture.suffix;
+            let held = (log.is_open(), log.queued(), log.head(), log.required());
+            (poisoned, log.tenure(), held)
+        };
+        let before = read(&storage);
+        assert!(
+            !before.0 && before.1 == Some((shard(), session)),
+            "{arm}: premise: a free mutex and the log's pair, {before:?}"
+        );
+        let (open, (blocks, bytes), head, required) = before.2;
+        assert!(
+            open && blocks == 1 && bytes > 0 && head == 0 && required,
+            "{arm}: premise: an open, required log whose open block holds the fill's record, {before:?}"
+        );
+        let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = storage.pool().capture_lock().unwrap();
+            panic!("a panic under the capture mutex");
+        }));
+        assert!(poisoned.is_err());
+        dev.control.clear_capture();
+        for _ in 0..16 {
+            tick(&mut dev.volume, &dev.control);
+        }
+        let after = read(&storage);
+        if session == own {
+            assert_eq!(
+                after,
+                (true, before.1, (false, (0, 0), 0, true)),
+                "{arm}: the control: the cleanup closes the volume's own log and drops its open block"
+            );
+            assert_eq!(
+                dev.volume.metadata_outcome(),
+                MetadataOutcome::Open,
+                "{arm}"
+            );
+            continue;
+        }
+        assert_eq!(
+            after,
+            (true, before.1, before.2),
+            "{arm}: the log keeps its admission, its record, its head and its requirement"
+        );
+        assert_eq!(
+            dev.volume.metadata_outcome(),
+            MetadataOutcome::MetadataFailed,
+            "{arm}"
+        );
+        assert_eq!(
+            delta_units(&dev.control),
+            Vec::<u64>::new(),
+            "{arm}: no block is written"
+        );
+        assert!(storage.is_closed(), "{arm}: admission closes");
+    }
+}
+
 /// Ticks a volume whose capture mutex is poisoned until its sealed blocks drained.
 fn settle_poisoned(storage: &Storage<TestPlatform>, dev: &mut Device<'_, '_>) {
     for _ in 0..64 {
@@ -2024,6 +2109,115 @@ fn a_delta_terminal_that_lands_under_a_later_tenure_fails_the_metadata_and_moves
             submitted(&dev.control, Operation::Write).len(),
             writes,
             "written {written}: no further write"
+        );
+    }
+}
+
+/// The drain tests the log's pair once, ahead of every use of the log, and reads a log that holds a record and no
+/// pair as it reads a log of another pair. The case drops the pair of a log whose one block is outstanding, a state
+/// no production path builds, before the block's terminal lands: one poll ends the metadata `MetadataFailed` with
+/// the terminal parked, the block outstanding, the durable prefix and the prefix word where they were, the retry
+/// state kept, nothing staged and no clock sampled. The control keeps the pair: the same poll adopts a written
+/// terminal, the prefix moves and the metadata stays open.
+#[test]
+fn a_delta_terminal_that_lands_on_a_log_with_a_block_and_no_pair_fails_the_metadata_and_moves_no_prefix()
+ {
+    for (paired, written) in [(false, true), (false, false), (true, true)] {
+        let arm = format!("paired {paired}, written {written}");
+        let storage = storage(1);
+        let buffers = arena_with(4, 9);
+        let mut dev = tenure(&storage, &buffers, 16);
+        drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+        let lsn = storage.with_suffix(|log| log.head()).unwrap();
+        storage.with_suffix(SuffixLog::seal_cut).unwrap();
+        let staged = |dev: &Device<'_, '_>| {
+            (dev.volume.metadata.commands[JOURNAL].as_ref()).map(|command| command.target)
+        };
+        for _ in 0..8 {
+            if staged(&dev) == Some(Target::Delta(lsn)) {
+                break;
+            }
+            tick(&mut dev.volume, &dev.control);
+        }
+        assert_eq!(
+            (staged(&dev), dev.volume.metadata.delta),
+            (Some(Target::Delta(lsn)), None),
+            "{arm}: premise: the block is in the journal cell and no terminal is parked"
+        );
+        if !written {
+            let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
+            dev.control
+                .fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+        }
+        let kept = || {
+            storage
+                .with_suffix(|log| (log.pending(), log.queued(), log.durable(), log.is_open()))
+                .unwrap()
+        };
+        let prefix =
+            || (dev.volume.journal_words.prefix).load(std::sync::atomic::Ordering::Acquire);
+        if !paired {
+            storage.with_suffix(SuffixLog::drop_pair).unwrap();
+        }
+        let own = (dev.volume.tenure().shard(), dev.volume.tenure().get());
+        assert_eq!(
+            storage.with_suffix(|log| log.tenure()),
+            Ok(paired.then_some(own)),
+            "{arm}: premise: the log's pair"
+        );
+        let before = (kept(), prefix());
+        assert_eq!(
+            before,
+            ((false, (1, 0), lsn, true), lsn),
+            "{arm}: premise: the one sealed block is outstanding at the durable prefix"
+        );
+        let writes = submitted(&dev.control, Operation::Write).len();
+        dev.volume.metadata.delta_retry = (u64::MAX - 1, 1);
+        let samples = storage.platform.samples_taken();
+        tick(&mut dev.volume, &dev.control);
+        if paired {
+            assert_eq!(
+                (kept(), prefix(), dev.volume.metadata.delta),
+                ((false, (0, 0), lsn + 1, true), lsn + 1, None),
+                "{arm}: the control adopts the terminal and the prefix moves"
+            );
+            assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
+            continue;
+        }
+        assert_eq!(
+            (kept(), prefix()),
+            before,
+            "{arm}: the outstanding block, the durable prefix and the prefix word stay"
+        );
+        assert_eq!(
+            dev.volume.metadata.delta,
+            Some((lsn, written)),
+            "{arm}: the terminal landed and stays parked"
+        );
+        assert_eq!(
+            dev.volume.metadata.delta_retry,
+            (u64::MAX - 1, 1),
+            "{arm}: the retry time and count stay"
+        );
+        assert!(
+            dev.volume.metadata.commands[JOURNAL].is_none(),
+            "{arm}: nothing is staged"
+        );
+        assert_eq!(
+            dev.volume.metadata_outcome(),
+            MetadataOutcome::MetadataFailed,
+            "{arm}"
+        );
+        assert!(storage.is_closed(), "{arm}: admission closes");
+        assert_eq!(
+            storage.platform.samples_taken(),
+            samples,
+            "{arm}: no clock is sampled"
+        );
+        assert_eq!(
+            submitted(&dev.control, Operation::Write).len(),
+            writes,
+            "{arm}: no further write"
         );
     }
 }
@@ -2949,9 +3143,14 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
             "{arm}: premise"
         );
         assert_eq!(
-            storage.with_suffix_attached(|log, attached| (log.block_write(), attached)),
-            Ok((verdict.unwrap_or(BlockWrite::Atomic), verdict.and(pair))),
-            "{arm}: the unused log packs under the verdict, and the pair reads `None` while the verdict does"
+            storage.with_suffix_attached(|log, attachment| (log.block_write(), attachment)),
+            Ok((BlockWrite::Atomic, verdict.map(|write| (write, pair)))),
+            "{arm}: the closure reads the unused log's packer as it stood, and the attachment reads `None` while the verdict does"
+        );
+        assert_eq!(
+            storage.with_suffix(|log| log.block_write()),
+            Ok(verdict.unwrap_or(BlockWrite::Atomic)),
+            "{arm}: under `with_suffix` the unused log packs under the verdict"
         );
         let (records, mut possible) = named_store();
         let mut host = client(&records);
@@ -3032,6 +3231,91 @@ fn a_store_step_over_a_log_that_never_opened_samples_it_only_on_a_storage_of_the
             (matching.then(SuffixDue::default), !matching),
             "{arm}: the signals and whether the log stays inherited"
         );
+    }
+}
+
+/// A store step sets an unused log's packer to the storage's verdict only behind its test of the pair. On a
+/// storage attached under another shard, a later or an earlier session, or no pair, each with the `Sealed` verdict,
+/// the step returns its read with no signal and no store request, and the unused log packs as it did, under the
+/// default `Atomic` encoding. The control runs the step on a storage of the set's pair: the log then packs under
+/// `Sealed`, and the step returns the clear signal.
+#[test]
+fn a_store_step_refused_for_its_pair_leaves_an_unused_logs_packer_as_it_found_it() {
+    use super::super::super::device::BlockWrite;
+    let session = predecessor_session().get();
+    let other = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
+    let tenure = (shard(), session);
+    let bounds = SuffixBounds {
+        limits: SUFFIX_LIMITS,
+        step: 2,
+        margin: 21,
+    };
+    let record = super::super::super::store::Key::Shard(shard());
+    let pairs = [
+        Some((other, session)),
+        Some((shard(), session + 2)),
+        Some((shard(), session - 2)),
+        None,
+        Some(tenure),
+    ];
+    for pair in pairs {
+        let arm = format!("the storage's pair {pair:?}");
+        let storage = storage(1);
+        if let Some(pair) = pair {
+            storage.set_attached_pair(pair).unwrap();
+        }
+        storage.set_block_write(BlockWrite::Sealed).unwrap();
+        // The capture mutex's own guard reads the log with no change of its packer.
+        let state = || {
+            let capture = storage.pool().capture_lock().unwrap();
+            let log = &capture.suffix;
+            (log.tenure(), log.block_write(), log.recorded())
+        };
+        let before = state();
+        assert_eq!(
+            before,
+            (None, BlockWrite::Atomic, Suffix::default()),
+            "{arm}: premise: an unused log under the default encoding"
+        );
+        let (records, mut possible) = named_store();
+        let mut host = client(&records);
+        let read = host.read::<ShardRecord>(record).unwrap();
+        let own = Own::of(read.value());
+        let sent = records.0.borrow().requests(&record);
+        let (stepped, due) = suffix_step(
+            &mut host,
+            &mut possible,
+            (read.clone(), own),
+            &storage,
+            bounds,
+        );
+        let stepped = stepped.unwrap_or_else(|refused| panic!("{arm}: {refused:?}"));
+        assert_eq!(
+            (stepped.version(), *stepped.value()),
+            (read.version(), *read.value()),
+            "{arm}: the step returns its read"
+        );
+        assert_eq!(
+            records.0.borrow().requests(&record),
+            sent,
+            "{arm}: no store request"
+        );
+        if pair == Some(tenure) {
+            assert_eq!(
+                (state(), due),
+                (
+                    (None, BlockWrite::Sealed, Suffix::default()),
+                    Some(SuffixDue::default())
+                ),
+                "{arm}: the control: the step of the storage's own pair sets the packer and samples the log"
+            );
+        } else {
+            assert_eq!(
+                (state(), due),
+                (before, None),
+                "{arm}: the refused step leaves the log, its packer included, and returns no signal"
+            );
+        }
     }
 }
 
