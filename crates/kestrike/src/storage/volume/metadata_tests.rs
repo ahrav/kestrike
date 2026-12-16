@@ -14,7 +14,7 @@ use super::Volume;
 use super::authority::ServingClock;
 use super::gate_fixture::{arena, attach_reserving, bounds_with, limits, medium, own, ticks};
 use super::metadata::{Phase, Target};
-use super::placement_tests::test_layout;
+use super::placement_tests::default_prefix_layout;
 use super::volume_tests::queue_full;
 use crate::failover::serving::Machine;
 
@@ -157,7 +157,7 @@ fn rechecks_its_own_reading<D: Disk>(
     ];
     // Each reading is the first one tried for two of the six command kinds.
     readings.rotate_left(match expect {
-        Target::Probe(_) | Target::Delta(_) => 0,
+        Target::Probe { .. } | Target::Delta(_) => 0,
         Target::Root | Target::UnitWrite { .. } => 1,
         Target::Slot | Target::UnitRead { .. } => 2,
     });
@@ -246,7 +246,10 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
         matches!(volume.metadata.phase, Phase::ProbeA)
     });
     if stage == Stage::ProbeA {
-        let expect = Target::Probe(super::super::recovery::Slot::A);
+        let expect = Target::Probe {
+            slot: super::super::recovery::Slot::A,
+            charged: false,
+        };
         return rechecks_its_own_reading(
             volume,
             &control,
@@ -259,7 +262,10 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
         matches!(volume.metadata.phase, Phase::ProbeB(_))
     });
     if stage == Stage::ProbeB {
-        let expect = Target::Probe(super::super::recovery::Slot::B);
+        let expect = Target::Probe {
+            slot: super::super::recovery::Slot::B,
+            charged: false,
+        };
         return rechecks_its_own_reading(
             volume,
             &control,
@@ -296,15 +302,15 @@ fn over_the_reserving_driver(stage: Stage, case: (Arrival, Admitted), clock: Clo
     );
 
     let (shard, session) = (volume.tenure().shard(), volume.tenure().get());
-    let mut possible = PossiblyNamed::new((shard, session), test_layout(), None);
+    let mut possible = PossiblyNamed::new((shard, session), default_prefix_layout(), None);
     let checkpoint = Checkpoint {
         shard,
         session,
         capture: 2,
     };
-    let units = vec![Box::new([0x5A; super::super::recovery::checkpoint::UNIT_LEN]); 4];
+    let units = vec![Box::new([0x5A; super::super::recovery::checkpoint::UNIT_LEN]); 2];
     let mut reserved = StagedCheckpoint::reserved_at(&mut possible, checkpoint, 1, units);
-    let (slot, unit) = (1, 2);
+    let (slot, unit) = (1, 1);
     if stage == Stage::UnitWrite {
         rechecks_its_own_reading(
             volume,

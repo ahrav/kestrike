@@ -396,8 +396,9 @@ fn the_directory_name_is_the_id() {
     );
     let (repository, _) = written("score.json");
     repository.commit();
-    let Outcome::Run(inputs) = repository.prepare(&repository.call(&[])) else {
-        panic!("a committed plant named score.json runs");
+    let outcome = repository.prepare(&repository.call(&[]));
+    let Outcome::Run(inputs) = outcome else {
+        panic!("a committed plant named score.json runs, and the checks returned {outcome:?}");
     };
     let ids: Vec<String> = inputs
         .plants()
