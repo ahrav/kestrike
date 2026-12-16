@@ -122,96 +122,57 @@ fi
 # build finishes. `mktemp` creates the output directory with mode 0700.
 messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
 
-# The held command inherits `held`'s standard input and output. The
-# coprocess gives `reach-measure hold` its stop end on descriptor 3 and its
-# status end on descriptor 4. While `running` is set, `signalled` saves the
-# first trapped signal's exit status in `caught` and closes the stop end if
-# `stop` is set. If the signal arrives before `held` assigns `stop`, `held`
-# closes the stop end after assignment. `held` uses status-line reads of at
-# most 0.1 seconds, so Bash runs a trap that it queued before a read's
-# `read(2)` when that read ends. `leave` ignores HUP, INT and TERM before its
-# `exit`, so the exit trap runs whole.
 answer=
-kept=
-running=
-caught=
 stop=
-leave() {
-  trap "" HUP INT TERM
-  exit "${kept:-${caught:-$1}}"
-}
-release() {
-  local end=$stop
-  stop=
-  if [[ -n $end ]]; then exec {end}>&-; fi
-}
-# `grant` writes one byte from a subshell, so the subshell receives SIGPIPE
-# if the holder exits and closes the pipe's last read end before the write.
-# `reach-measure hold` reads that byte before starting the command.
-grant() {
-  local end=$stop
-  if [[ -n $end ]]; then (builtin printf g >&"$end") 2> /dev/null || :; fi
-}
-signalled() {
-  if [[ -z $running ]]; then leave "$1"; fi
-  caught=${caught:-$1}
-  release
-}
-held() {
-  local group=() ends=() in out line= part= got=0
-  if [[ $1 == --group ]]; then
-    group=(--group)
-    shift
-  fi
-  exec {in}<&0 {out}>&1
-  running=1
-  coproc holder {
-    trap "" QUIT
-    exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold "${group[@]}" 3 4 "$@" \
-      3<&0 4>&1 0<&"$in" 1>&"$out" {in}<&- {out}>&-
-  }
-  # Bash unsets `holder` and closes both of its descriptors when it reaps a
-  # holder that has ended. `ends` preserves the descriptor numbers if Bash
-  # reaps the holder between the assignment and the move. After a failed
-  # move, the missing status line ends the script with 125.
-  ends=("${holder[@]-}")
-  if [[ ${#ends[@]} == 2 ]] &&
-    { exec {stop}>&"${ends[1]}"- {report}<&"${ends[0]}"-; } 2> /dev/null; then
-    if [[ -n $caught ]]; then release; else grant; fi
-    while :; do
-      got=0
-      IFS= builtin read -r -t 0.1 -u "$report" part || got=$?
-      line+=$part
-      ((got > 128)) || break
-    done
-    if ((got != 0)); then line=; fi
-    exec {report}<&-
-  fi
-  exec {in}<&- {out}>&-
-  release
-  if [[ ! $line =~ ^(0|[1-9][0-9]{0,2})$ ]] || ((line > 255)); then
-    echo "measure.sh: reach-measure hold gave no status" >&2
-    line=125
-  fi
-  if ((line == 125)); then kept=125; fi
-  running=
-  if [[ -n $caught ]]; then leave "$caught"; fi
-  if ((line != 0)); then leave "$line"; fi
-}
-trap 'caught=${caught:-129}; signalled 129' HUP
-trap 'caught=${caught:-130}; signalled 130' INT
-trap 'caught=${caught:-143}; signalled 143' TERM
+report=
+status=
+line=
+trap 'trap "" HUP INT TERM
+(builtin printf H >&"$stop") 2> /dev/null || :
+status=
+while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+exit "${status:-129}"' HUP
+trap 'trap "" HUP INT TERM
+(builtin printf I >&"$stop") 2> /dev/null || :
+status=
+while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+exit "${status:-130}"' INT
+trap 'trap "" HUP INT TERM
+(builtin printf T >&"$stop") 2> /dev/null || :
+status=
+while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+exit "${status:-143}"' TERM
 trap 'trap : HUP INT TERM
 [[ -z "$answer" ]] || rm -rf -- "$answer" || :' EXIT
 # `mktemp` runs with HUP, INT and TERM ignored, so a signal to the script's
 # group leaves it to print the name of the directory it made.
 answer=$(trap "" HUP INT TERM; mktemp -d --tmpdir measure.XXXXXXXXXX)
-held "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
-  "$bash" "$checkout/scripts/tool.sh" reach-measure campaign-executable \
-  <<< "$messages" > "$answer/campaign"
+coproc holder {
+  trap "" QUIT
+  exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold 3 4 \
+    "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+    "$bash" "$checkout/scripts/tool.sh" reach-measure campaign-executable \
+    3<&0 4>&1 <<< "$messages" > "$answer/campaign"
+}
+# Bash unsets `holder` and closes its descriptors when it reaps the
+# coprocess, so the descriptor move can fail. After a failed move, `stop` and
+# `report` name the null device, and the missing status line ends the script
+# with 125.
+{ exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
+  exec {stop}> /dev/null {report}< /dev/null
+while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
+exec {stop}>&- {report}<&-
+stop=
+report=
+[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2
+[[ $status == 0 ]] || {
+  trap "" HUP INT TERM
+  exit "${status:-125}"
+}
 if ! mapfile -t lines < "$answer/campaign" || ((${#lines[@]} != 1)) || [[ -z "${lines[0]}" ]]; then
   echo "measure.sh: the answer file of campaign-executable cannot be read or is empty" >&2
-  leave 125
+  trap "" HUP INT TERM
+  exit 125
 fi
 campaign=${lines[0]}
 rm -rf -- "$answer"
@@ -285,18 +246,63 @@ done > "$scratch/batches.list"
 # each worker in that group, so a signal sent to the group reaches every
 # batch. A worker that outlasts SIGTERM gets SIGKILL from its `timeout` 60
 # seconds later.
-trap 'caught=${caught:-129}; signalled 129' HUP
-trap 'caught=${caught:-130}; signalled 130' INT
-trap 'caught=${caught:-143}; signalled 143' TERM
-held --group "$xargs" -a "$scratch/batches.list" -P "$workers" -n 2 sh -c 'seq "$2" $(($2 + width - 1)) |
+trap 'trap "" HUP INT TERM
+(builtin printf H >&"$stop") 2> /dev/null || :
+status=
+while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+exit "${status:-129}"' HUP
+trap 'trap "" HUP INT TERM
+(builtin printf I >&"$stop") 2> /dev/null || :
+status=
+while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+exit "${status:-130}"' INT
+trap 'trap "" HUP INT TERM
+(builtin printf T >&"$stop") 2> /dev/null || :
+status=
+while IFS= builtin read -r -u "$report" line 2> /dev/null; do status=${line:-$status}; done
+exit "${status:-143}"' TERM
+exec {out}>&1
+coproc holder {
+  trap "" QUIT
+  exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold --group 3 4 \
+    "$xargs" -a "$scratch/batches.list" -P "$workers" -n 2 sh -c 'seq "$2" $(($2 + width - 1)) |
   LD_LIBRARY_PATH="$archive/lib" LLVM_PROFILE_FILE="$scratch/prof/$1-$2-%p.profraw" \
   timeout --foreground --kill-after=60 "$batch_seconds" \
   "$archive/worker" --sweep "$scratch/manifests/$1.manifest" > "$scratch/out/$1-$2.out" ||
-  { echo "measure.sh: the batch $1 $2 exited $?" >&2; exit 255; }' sh < /dev/null
-held "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
-  "$bash" "$checkout/scripts/tool.sh" reach-measure batches \
-  "$scratch" "$profiles" "$recovery" "$restarts" \
-  "$long_set" "$commit" "$flags" "$last" "$width" "$archive/build" < /dev/null
+  { echo "measure.sh: the batch $1 $2 exited $?" >&2; exit 255; }' sh \
+    3<&0 4>&1 < /dev/null >&"$out" {out}>&-
+}
+{ exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
+  exec {stop}> /dev/null {report}< /dev/null
+while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
+exec {stop}>&- {report}<&-
+stop=
+report=
+[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2
+[[ $status == 0 ]] || {
+  trap "" HUP INT TERM
+  exit "${status:-125}"
+}
+coproc holder {
+  trap "" QUIT
+  exec "$bash" "$checkout/scripts/tool.sh" reach-measure hold 3 4 \
+    "$bash" "$checkout/scripts/tool.sh" lane-supervise --drain "$tool_seconds" \
+    "$bash" "$checkout/scripts/tool.sh" reach-measure batches \
+    "$scratch" "$profiles" "$recovery" "$restarts" \
+    "$long_set" "$commit" "$flags" "$last" "$width" "$archive/build" \
+    3<&0 4>&1 < /dev/null >&"$out" {out}>&-
+}
+{ exec {stop}>&"${holder[1]-}"- {report}<&"${holder[0]-}"-; } 2> /dev/null ||
+  exec {stop}> /dev/null {report}< /dev/null
+while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
+exec {stop}>&- {report}<&- {out}>&-
+stop=
+report=
+[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2
+[[ $status == 0 ]] || {
+  trap "" HUP INT TERM
+  exit "${status:-125}"
+}
 trap - HUP INT TERM
 cat "$scratch/violations.txt" >&2
 

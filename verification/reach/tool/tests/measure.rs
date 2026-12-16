@@ -2642,7 +2642,11 @@ fn a_function_named_kill_leaves_the_stop_of_a_start_whole() {
 /// `set -T` makes Bash functions inherit the `DEBUG` trap so it can match `IFS= builtin read`
 /// before the command runs.
 const AT_THE_POOL: &str = "set -T\n\
-    trap 'if [[ ! -e $REACH_FIXTURE/sent && $BASH_COMMAND == \"IFS= builtin read\"* && ${1-} == */xargs ]]; then\n  \
+    reach_reads=0\n\
+    trap 'if [[ ! -e $REACH_FIXTURE/sent && $BASH_COMMAND == \"IFS= builtin read\"* && -n ${out-} ]]; then\n  \
+    reach_reads=$((reach_reads + 1))\n\
+    fi\n\
+    if [[ ! -e $REACH_FIXTURE/sent && $reach_reads == 2 ]]; then\n  \
     reach_until=$((SECONDS + 60))\n  \
     until [[ $(ls \"$REACH_FIXTURE/held\" | wc -l) -ge 2 || $SECONDS -ge $reach_until ]]; do sleep 0.05; done\n  \
     : > \"$REACH_FIXTURE/sent\"\n  \
@@ -3015,69 +3019,81 @@ fn an_inherited_tmout_leaves_the_status_read_whole() {
 }
 
 #[test]
-fn a_status_line_of_another_form_ends_the_script_with_125() {
-    for (leg, lines) in [
-        ("no line", "  exec 4>&-"),
-        ("a leading space", "  printf ' 0\\n' >&4"),
-        ("a trailing space", "  printf '0 \\n' >&4"),
-        ("256", "  printf '256\\n' >&4"),
-        ("no line feed", "  printf '0' >&4"),
-    ] {
-        let mut host = Host::new("form");
-        let stand_in = format!("{lines}\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0");
-        host.ahead_where("\"$1 $2 $3\" = 'reach-measure hold 3'", &stand_in);
-        let mut command = host.measure("count", None);
-        let (code, _, stderr) = within(&mut host, &mut command, 120);
-        assert!(
-            stderr.contains("measure.sh: reach-measure hold gave no status"),
-            "{leg}: {stderr}"
-        );
-        assert_eq!(code, Some(125), "{leg}: {stderr}");
-        assert!(!host.root.join("state").exists(), "{leg}");
-    }
+fn a_start_whose_tool_gives_no_status_line_ends_the_script_with_125() {
+    let mut host = Host::new("no-line");
+    let stand_in = "  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0";
+    host.ahead_where("\"$1 $2 $3\" = 'reach-measure hold 3'", stand_in);
+    let mut command = host.measure("count", None);
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    assert!(
+        stderr.contains("measure.sh: reach-measure hold gave no status"),
+        "{stderr}"
+    );
+    assert_eq!(code, Some(125), "{stderr}");
+    assert!(!host.root.join("state").exists());
 }
 
-/// `set -T` makes Bash functions inherit the `DEBUG` trap.
-const BEHIND_RUNNING: &str = "set -T\n\
-    trap 'if [[ ! -e $REACH_FIXTURE/sent && -z ${running-} && -n ${caught-} && $BASH_COMMAND == \"[[ -n \\$caught ]]\" ]]; then\n  \
-    : > \"$REACH_FIXTURE/sent\"\n  \
-    kill -s INT $$\n\
-    fi' DEBUG";
-
-/// `set -T` makes Bash functions inherit the `DEBUG` trap.
-const AT_SIGNALLED: &str = "set -T\n\
-    trap 'if [[ ! -e $REACH_FIXTURE/sent && ${FUNCNAME[0]-} == signalled ]]; then\n  \
-    : > \"$REACH_FIXTURE/sent\"\n  \
-    kill -s INT $$\n\
-    fi' DEBUG";
+#[test]
+fn the_script_ends_with_the_tool_s_status_line_as_the_tool_wrote_it() {
+    let mut host = Host::new("as-written");
+    let stand_in = "  printf '\\n07\\n' >&4\n  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0";
+    host.ahead_where("\"$1 $2 $3\" = 'reach-measure hold 3'", stand_in);
+    let mut command = host.measure("count", None);
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    assert_eq!(code, Some(7), "{stderr}");
+    assert!(!host.root.join("state").exists());
+}
 
 #[test]
-fn a_second_signal_keeps_the_code_of_the_first() {
-    for (label, lines) in [
-        ("behind-running", BEHIND_RUNNING),
-        ("at-signalled", AT_SIGNALLED),
-    ] {
-        let mut host = Host::new(label);
-        host.ahead_of("campaign-executable", HELD_120);
-        let mut command = host.measure_behind(lines);
-        let held = started(&mut host, &mut command, label);
-        let pid = host.script.as_ref().expect("the script").id();
-        assert!(
-            send_to_child(libc::SIGTERM, std::process::id(), pid),
-            "{label}"
-        );
-        let code = ended(&mut host, 60);
-        assert!(
-            host.root.join("sent").exists(),
-            "premise: {label}: the second signal went to the script"
-        );
-        assert_eq!(code, Some(143), "{label}");
+fn a_signal_to_the_script_s_group_that_ends_the_tool_s_launcher_ends_the_script_with_its_code() {
+    for (name, signal, code) in SIGNALS {
+        let mut host = Host::new(&format!("launcher-{name}"));
+        host.ahead_where("\"$1 $2\" = 'reach-measure hold'", HELD_120);
+        let held = started_at(&mut host, "hold", name);
+        let script = host.script.as_ref().expect("the script");
+        assert!(send_to_group(signal, script), "{name}");
+        assert_eq!(ended(&mut host, 60), Some(code), "{name}");
         assert_eq!(
             unended(&held),
             None,
-            "{label}: the start's child outlives the script"
+            "{name}: the launcher's child outlives the script"
         );
+        assert_eq!(host.temporary(), [] as [&str; 0], "{name}");
+        assert!(!host.root.join("state").exists(), "{name}");
     }
+}
+
+const BEHIND_THE_TRAP_S_FIRST_COMMAND: &str = "set -T\n\
+    reach_last=\n\
+    reach_repeats=0\n\
+    trap 'if [[ $BASH_COMMAND == \"$reach_last\" && $BASH_COMMAND == *\"builtin read -r \"* ]]; then\n  \
+    reach_repeats=$((reach_repeats + 1))\n  \
+    if [[ $reach_repeats == 2 && ! -e $REACH_FIXTURE/sent ]]; then\n    \
+    : > \"$REACH_FIXTURE/sent\"\n    \
+    kill -s INT $$\n  \
+    fi\n\
+    fi\n\
+    reach_last=$BASH_COMMAND' DEBUG";
+
+#[test]
+fn a_second_signal_keeps_the_code_of_the_first() {
+    let mut host = Host::new("second");
+    host.ahead_of("campaign-executable", HELD_120);
+    let mut command = host.measure_behind(BEHIND_THE_TRAP_S_FIRST_COMMAND);
+    let held = started(&mut host, &mut command, "second");
+    let pid = host.script.as_ref().expect("the script").id();
+    assert!(send_to_child(libc::SIGTERM, std::process::id(), pid));
+    let code = ended(&mut host, 60);
+    assert!(
+        host.root.join("sent").exists(),
+        "premise: the second signal went to the script behind its trap's first command"
+    );
+    assert_eq!(code, Some(143));
+    assert_eq!(
+        unended(&held),
+        None,
+        "the start's child outlives the script"
+    );
 }
 
 #[test]
@@ -3086,8 +3102,43 @@ fn a_function_named_exec_leaves_the_stop_of_a_start_whole() {
 }
 
 #[test]
-fn a_function_named_printf_leaves_the_grant_of_a_start_whole() {
+fn a_function_named_printf_leaves_the_stop_of_a_start_whole() {
     stopped_behind("printf() { :; }", "printf-function");
+}
+
+#[test]
+fn the_script_defines_no_function_beside_clean_freeze_and_reap_and_times_no_read() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../measure.sh");
+    let script = std::fs::read_to_string(path).expect("the script");
+    let code = || {
+        script
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim_start().starts_with('#'))
+    };
+    let name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let defined: Vec<(usize, &str)> = code()
+        .filter_map(|(at, line)| {
+            let line = line.trim_start();
+            let keyword = line.strip_prefix("function ").map(str::trim_start);
+            let text = keyword.unwrap_or(line);
+            let end = text.find(|c: char| !name(c)).unwrap_or(text.len());
+            let function =
+                end > 0 && (keyword.is_some() || text[end..].trim_start().starts_with("()"));
+            (function && !matches!(&text[..end], "clean" | "freeze" | "reap"))
+                .then_some((at + 1, &text[..end]))
+        })
+        .collect();
+    assert!(defined.is_empty(), "{defined:#?}");
+    let timed: Vec<(usize, &str)> = code()
+        .filter(|(_, line)| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let read = words.iter().position(|&word| word == "read");
+            read.is_some_and(|at| words[at..].contains(&"-t"))
+        })
+        .map(|(at, line)| (at + 1, line))
+        .collect();
+    assert!(timed.is_empty(), "{timed:#?}");
 }
 
 /// The trap kills the holder so Bash can reap it before the script moves its file descriptors.

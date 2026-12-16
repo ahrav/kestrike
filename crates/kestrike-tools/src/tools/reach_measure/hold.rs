@@ -1,7 +1,6 @@
 //! `verification/reach/measure.sh` uses `reach-measure hold [--group] STOP STATUS COMMAND
 //! [ARGUMENT ...]` to supervise one invocation of `COMMAND`. `STOP` and `STATUS` identify the
 //! read and write ends of separate pipes, respectively. The script holds the opposite ends.
-//! The tool starts the command after reading the script's one-byte grant.
 //!
 //! After the grant, closing the script's end of `STOP`, writing a further byte to that end, or
 //! sending SIGHUP, SIGINT or SIGTERM to the tool requests a stop. The tool blocks the three
@@ -59,6 +58,9 @@ const LOOK: Duration = Duration::from_millis(20);
 /// group.
 const SCAN: Duration = Duration::from_millis(100);
 
+/// `TICK` sets the interval between line feeds on `STATUS`.
+const TICK: Duration = Duration::from_millis(100);
+
 const ZERO: libc::c_long = 0;
 
 /// `ADOPTED` limits descriptor adoption to one attempt per process.
@@ -104,11 +106,16 @@ pub fn hold(args: &[OsString]) -> u8 {
     // SAFETY: The launcher must pass sole ownership of `status` to the tool. `commanded` checks
     // the invocation, `ADOPTED` limits adoption to one attempt per process, and `end` verified
     // that `status` is open. The returned value takes that ownership.
-    let status = unsafe { OwnedFd::from_raw_fd(status) };
-    let code = held(group, (stop, status.as_raw_fd()), program, arguments);
-    let delivered = reported(status, code);
-    let _ = blocked().and_then(|open| closed(stop, &open));
-    if delivered { code } else { UNREAD }
+    let status = Arc::new(File::from(unsafe { OwnedFd::from_raw_fd(status) }));
+    let signal = chosen();
+    let code = match &signal {
+        Ok(signal) => held(group, (stop, &status), *signal, program, arguments),
+        Err(error) => refused(
+            &program.to_string_lossy(),
+            &format!("the dispositions cannot be read: {error}"),
+        ),
+    };
+    answered(stop, status, code, signal.unwrap_or(libc::SIGTERM))
 }
 
 /// `number` reads a descriptor number of 3 or more, written as decimal digits with no leading
@@ -174,15 +181,12 @@ fn closing(number: RawFd) -> Result<(), String> {
 
 fn held(
     group: bool,
-    (stop, status): (RawFd, RawFd),
+    (stop, status): (RawFd, &Arc<File>),
+    signal: libc::c_int,
     program: &OsString,
     arguments: &[OsString],
 ) -> u8 {
     let name = program.to_string_lossy();
-    let signal = match chosen() {
-        Ok(signal) => signal,
-        Err(error) => return refused(&name, &format!("the dispositions cannot be read: {error}")),
-    };
     if let Err(error) = process::install_handlers() {
         return refused(&name, &format!("the handlers were not installed: {error}"));
     }
@@ -193,7 +197,12 @@ fn held(
     if let Err(sentence) = process::refuse_ignored_sigchld() {
         return refused(&name, &sentence);
     }
-    match granted(stop, &open) {
+    let ticker = match Ticker::started(Arc::clone(status)) {
+        Ok(ticker) => ticker,
+        Err(error) => return refused(&name, &format!("the status end gets no tick: {error}")),
+    };
+    let status = status.as_raw_fd();
+    match granted(stop, ticker.taken.as_raw_fd(), &open) {
         Ok(true) => {}
         Ok(false) => return by_signal(INTERRUPT.recorded().unwrap_or(signal)),
         Err(error) => return refused(&name, &format!("the stop end cannot be read: {error}")),
@@ -784,28 +793,69 @@ fn ready(
     Ok(polled.iter().map(|entry| entry.revents).collect())
 }
 
-/// `granted` waits for the script's grant, the first byte on `stop`, and returns `Ok(true)` when
-/// it reads that byte with no signal recorded. It returns `Ok(false)` for EOF on `stop` or for a
-/// signal that `INTERRUPT.recorded()` reports at the loop guard or at the check after the read.
-fn granted(stop: RawFd, open: &libc::sigset_t) -> io::Result<bool> {
-    let mut byte = 0_u8;
+struct Ticker {
+    done: Option<mpsc::Sender<()>>,
+    thread: Option<thread::JoinHandle<()>>,
+    taken: io::PipeReader,
+}
+
+impl Ticker {
+    fn started(status: Arc<File>) -> io::Result<Self> {
+        if unread(&status).is_none() {
+            return Err(io::Error::last_os_error());
+        }
+        let (taken, read) = io::pipe()?;
+        let (done, ended) = mpsc::channel();
+        let thread = thread::Builder::new().spawn(move || ticking(&status, read, &ended))?;
+        Ok(Self {
+            done: Some(done),
+            thread: Some(thread),
+            taken,
+        })
+    }
+}
+
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        drop(self.done.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn ticking(status: &File, read: io::PipeWriter, ended: &Receiver<()>) {
+    let mut read = Some(read);
+    let mut written = false;
+    loop {
+        if unread(status) == Some(0) {
+            if written {
+                read = None;
+            }
+            let mut end = status;
+            written |= matches!(end.write(b"\n"), Ok(1));
+        }
+        let pause = if read.is_some() { LOOK } else { TICK };
+        let waited = ended.recv_timeout(pause);
+        if !matches!(waited, Err(mpsc::RecvTimeoutError::Timeout)) {
+            return;
+        }
+    }
+}
+
+fn unread(end: &File) -> Option<libc::c_int> {
+    let mut count: libc::c_int = 0;
+    // SAFETY: `FIONREAD` writes one `c_int` into `count`, which outlives the call.
+    let read = unsafe { libc::ioctl(end.as_raw_fd(), libc::FIONREAD, &raw mut count) };
+    (read == 0).then_some(count)
+}
+
+fn granted(stop: RawFd, taken: RawFd, open: &libc::sigset_t) -> io::Result<bool> {
     while INTERRUPT.recorded().is_none() {
-        match ready(&[stop], open, None) {
-            Ok(events) if events.iter().any(|&event| event != 0) => {
-                // SAFETY: `read` writes at most one byte into `byte`, which outlives the call.
-                let count = unsafe { libc::read(stop, (&raw mut byte).cast(), 1) };
-                match count {
-                    1 => return Ok(INTERRUPT.recorded().is_none() && !ready_now(stop, open)),
-                    0 => return Ok(false),
-                    _ => {
-                        let error = io::Error::last_os_error();
-                        let again =
-                            matches!(error.raw_os_error(), Some(libc::EINTR | libc::EAGAIN));
-                        if !again {
-                            return Err(error);
-                        }
-                    }
-                }
+        match ready(&[stop, taken], open, None) {
+            Ok(events) if events.first().is_some_and(|&event| event != 0) => return Ok(false),
+            Ok(events) if events.get(1).is_some_and(|&event| event != 0) => {
+                return Ok(INTERRUPT.recorded().is_none() && !ready_now(stop, open));
             }
             Ok(_) => {}
             Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
@@ -815,32 +865,90 @@ fn granted(stop: RawFd, open: &libc::sigset_t) -> io::Result<bool> {
     Ok(false)
 }
 
-/// `closed` waits for the close of the script's end of `stop` and drops each byte it reads first.
-fn closed(stop: RawFd, open: &libc::sigset_t) -> io::Result<()> {
+#[derive(Default)]
+struct Asked {
+    named: Option<libc::c_int>,
+    byte: bool,
+    closed: bool,
+}
+
+fn heard(stop: RawFd, asked: &mut Asked) -> io::Result<()> {
     let mut bytes = [0_u8; 64];
     loop {
-        match ready(&[stop], open, None) {
-            Ok(events) if events.iter().any(|&event| event != 0) => {
-                // SAFETY: `read` writes at most `bytes.len()` bytes into `bytes`, which outlives
-                // the call.
-                let count = unsafe { libc::read(stop, bytes.as_mut_ptr().cast(), bytes.len()) };
-                if count == 0 {
-                    return Ok(());
-                }
-                if count < 0 {
-                    let error = io::Error::last_os_error();
-                    if error.kind() != io::ErrorKind::Interrupted {
-                        return Err(error);
-                    }
+        // SAFETY: `read` writes at most `bytes.len()` bytes into `bytes`, which outlives the call.
+        let count = unsafe { libc::read(stop, bytes.as_mut_ptr().cast(), bytes.len()) };
+        match usize::try_from(count) {
+            Ok(0) => {
+                asked.closed = true;
+                return Ok(());
+            }
+            Ok(count) => {
+                for byte in bytes.iter().take(count) {
+                    asked.byte = true;
+                    asked.named = asked.named.or(match byte {
+                        b'H' => Some(libc::SIGHUP),
+                        b'I' => Some(libc::SIGINT),
+                        b'T' => Some(libc::SIGTERM),
+                        _ => None,
+                    });
                 }
             }
-            Ok(_) => {}
-            Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
-            Err(error) => return Err(error),
+            Err(_) => {
+                let error = io::Error::last_os_error();
+                match error.raw_os_error() {
+                    Some(libc::EINTR) => {}
+                    Some(libc::EAGAIN) => return Ok(()),
+                    _ => return Err(error),
+                }
+            }
         }
     }
 }
 
+fn answered(stop: RawFd, status: Arc<File>, code: u8, signal: libc::c_int) -> u8 {
+    let stopped = |named: Option<libc::c_int>| {
+        let signal = named.or(INTERRUPT.recorded()).unwrap_or(signal);
+        if code == UNREAD {
+            UNREAD
+        } else {
+            by_signal(signal)
+        }
+    };
+    let mut asked = Asked::default();
+    let waits = blocked().and_then(|open| {
+        nonblocking(stop)?;
+        heard(stop, &mut asked)?;
+        Ok(open)
+    });
+    let requested = asked.byte || asked.closed || INTERRUPT.recorded().is_some();
+    let mut last = if requested {
+        stopped(asked.named)
+    } else {
+        code
+    };
+    let mut delivered = line(&status, last);
+    let mut status = (delivered && !requested).then_some(status);
+    if let Ok(open) = waits {
+        while !asked.closed {
+            match ready(&[stop], &open, None) {
+                Ok(_) if heard(stop, &mut asked).is_err() => break,
+                Ok(_) => {}
+                Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
+                Err(_) => break,
+            }
+            if let Some(named) = asked.named
+                && let Some(end) = status.take()
+            {
+                last = stopped(Some(named));
+                delivered = line(&end, last);
+            }
+        }
+    }
+    if delivered { last } else { UNREAD }
+}
+
+/// `by_id` signals the child `pid`, or with `group` the process group that `pid` leads. The caller
+/// holds the child `pid` unreaped, so `pid` names that child and the group ID names its group.
 fn by_id(pid: u32, group: bool, signal: libc::c_int) -> io::Result<()> {
     let id = libc::pid_t::try_from(pid).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
     let target = if group { -id } else { id };
@@ -852,31 +960,34 @@ fn by_id(pid: u32, group: bool, signal: libc::c_int) -> io::Result<()> {
     }
 }
 
-/// `reported` writes `code` and a line feed to `status` in one nonblocking write and closes
-/// `status`. It returns whether the write took the whole line.
-fn reported(status: OwnedFd, code: u8) -> bool {
-    let line = format!("{code}\n");
+fn nonblocking(fd: RawFd) -> io::Result<()> {
     // SAFETY: `F_GETFL` takes the descriptor number by value and reads its status flags. The
     // unused operand is a long word, the width that the C library reads.
-    let flags = unsafe { libc::fcntl(status.as_raw_fd(), libc::F_GETFL, ZERO) };
-    let nonblocking = libc::c_long::from(flags | libc::O_NONBLOCK);
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, ZERO) };
+    if flags == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let set = libc::c_long::from(flags | libc::O_NONBLOCK);
     // SAFETY: `F_SETFL` takes the descriptor number and the flag word by value.
-    let set =
-        flags != -1 && unsafe { libc::fcntl(status.as_raw_fd(), libc::F_SETFL, nonblocking) } != -1;
-    let mut status = File::from(status);
-    let written = if set {
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, set) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn line(status: &File, code: u8) -> bool {
+    let text = format!("{code}\n");
+    let written = nonblocking(status.as_raw_fd()).and_then(|()| {
+        let mut end = status;
         loop {
-            match status.write(line.as_bytes()) {
+            match end.write(text.as_bytes()) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 written => break written,
             }
         }
-    } else {
-        Err(io::Error::last_os_error())
-    };
-    drop(status);
+    });
     match written {
-        Ok(count) if count == line.len() => true,
+        Ok(count) if count == text.len() => true,
         Ok(count) => {
             say(&format!(
                 "reach-measure: the status {code} was written in part: {count} bytes"

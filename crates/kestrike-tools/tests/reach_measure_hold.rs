@@ -91,33 +91,50 @@ fn pipe() -> (OwnedFd, OwnedFd) {
 }
 
 fn fill(end: &OwnedFd) {
-    // SAFETY: `F_GETPIPE_SZ` uses the live descriptor from `end` and ignores the third argument.
-    let size = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_GETPIPE_SZ, WORD) };
-    let size = usize::try_from(size).expect("the pipe's capacity");
+    // SAFETY: `F_GETFL` and `F_SETFL` use the live descriptor from `end` and an integer.
+    let set = unsafe {
+        let flags = libc::fcntl(end.as_raw_fd(), libc::F_GETFL, WORD);
+        let nonblocking = libc::c_long::from(flags | libc::O_NONBLOCK);
+        flags != -1 && libc::fcntl(end.as_raw_fd(), libc::F_SETFL, nonblocking) != -1
+    };
+    assert!(set, "premise: the end writes without blocking");
     let mut file = File::from(end.try_clone().expect("a copy of the end"));
-    file.write_all(&vec![b'x'; size])
-        .expect("the pipe takes its capacity");
+    loop {
+        match file.write(&[b'x'; 4096]) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("premise: the pipe takes its capacity: {error}"),
+        }
+    }
 }
 
 struct Hold {
     tool: Child,
     stop: Option<File>,
     status: File,
+    writer: Option<OwnedFd>,
+    read: Vec<u8>,
+}
+
+fn answer(bytes: &[u8]) -> Option<&[u8]> {
+    let start = bytes.iter().position(|&byte| byte != b'\n')?;
+    let end = bytes[start..].iter().position(|&byte| byte == b'\n')?;
+    Some(&bytes[start..=start + end])
 }
 
 impl Hold {
-    fn started(case: &Case, words: &[&str], full: bool, err: Stdio) -> Self {
-        Self::started_with(case, words, full, err, |_| {})
+    fn started(case: &Case, words: &[&str], writer: bool, err: Stdio) -> Self {
+        Self::started_with(case, words, writer, err, |_| {})
     }
 
     fn started_with(
         case: &Case,
         words: &[&str],
-        full: bool,
+        writer: bool,
         err: Stdio,
         prepare: impl FnOnce(&mut Command),
     ) -> Self {
-        let mut hold = Self::ungranted(case, words, full, err, prepare);
+        let mut hold = Self::ungranted(case, words, writer, err, prepare);
         hold.grant();
         hold
     }
@@ -125,15 +142,12 @@ impl Hold {
     fn ungranted(
         case: &Case,
         words: &[&str],
-        full: bool,
+        writer: bool,
         err: Stdio,
         prepare: impl FnOnce(&mut Command),
     ) -> Self {
         let (stop_read, stop_write) = pipe();
         let (status_read, status_write) = pipe();
-        if full {
-            fill(&status_write);
-        }
         let mut command = Command::new(BINARY);
         command
             .args([".", "reach-measure", "hold"])
@@ -153,6 +167,8 @@ impl Hold {
             tool,
             stop: Some(File::from(stop_write)),
             status: File::from(status_read),
+            writer: writer.then_some(status_write),
+            read: Vec::new(),
         }
     }
 
@@ -161,8 +177,17 @@ impl Hold {
     }
 
     fn grant(&mut self) {
+        let tick = self.read_within(PROMPT, |bytes| !bytes.is_empty());
+        assert_eq!(
+            tick.as_deref(),
+            Some(&b"\n"[..]),
+            "premise: the tool's first line feed"
+        );
+    }
+
+    fn name(&mut self, bytes: &[u8]) {
         let stop = self.stop.as_mut().expect("the stop end");
-        stop.write_all(b"g").expect("the grant on the stop end");
+        stop.write_all(bytes).expect("a byte on the stop end");
     }
 
     fn signal(&mut self, signal: libc::c_int) {
@@ -189,8 +214,7 @@ impl Hold {
 
     fn read_within(&mut self, bound: Duration, done: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
         let began = Instant::now();
-        let mut bytes = Vec::new();
-        while !done(&bytes) {
+        while !done(&self.read) {
             let left = bound.checked_sub(began.elapsed())?;
             let mut polled = libc::pollfd {
                 fd: self.status.as_raw_fd(),
@@ -204,17 +228,41 @@ impl Hold {
             }
             let mut chunk = [0_u8; 4096];
             match self.status.read(&mut chunk) {
-                Ok(0) => return Some(bytes),
-                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Ok(0) => return Some(self.read.clone()),
+                Ok(count) => self.read.extend_from_slice(&chunk[..count]),
                 Err(error) => panic!("the status end cannot be read: {error}"),
             }
         }
-        Some(bytes)
+        Some(self.read.clone())
     }
 
     fn line_within(&mut self, bound: Duration) -> Option<String> {
-        let bytes = self.read_within(bound, |bytes| bytes.contains(&b'\n'))?;
-        Some(String::from_utf8_lossy(&bytes).into_owned())
+        let bytes = self.read_within(bound, |bytes| answer(bytes).is_some())?;
+        let ticks = bytes.iter().take_while(|&&byte| byte == b'\n').count();
+        let line = answer(&bytes).unwrap_or(&bytes[ticks..]).to_vec();
+        self.read.drain(..ticks + line.len());
+        Some(String::from_utf8_lossy(&line).into_owned())
+    }
+
+    fn answered_now(&mut self) -> bool {
+        loop {
+            let mut polled = libc::pollfd {
+                fd: self.status.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `polled` is one initialized `pollfd` that outlives the call.
+            if unsafe { libc::poll(&raw mut polled, 1, 0) } != 1 {
+                break;
+            }
+            let mut chunk = [0_u8; 4096];
+            match self.status.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(count) => self.read.extend_from_slice(&chunk[..count]),
+                Err(error) => panic!("the status end cannot be read: {error}"),
+            }
+        }
+        self.read.iter().any(|&byte| byte != b'\n')
     }
 
     fn exit_within(&mut self, bound: Duration) -> Option<ExitStatus> {
@@ -405,13 +453,13 @@ fn a_child_that_outlasts_its_stop_signal_gets_sigkill_at_the_tool_s_bound() {
     hold.stop();
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = began.elapsed();
-    assert_eq!(line.as_deref(), Some("137\n"), "{took:?}");
+    assert_eq!(line.as_deref(), Some("143\n"), "{took:?}");
     assert!(
         took >= ESCALATE - LOOK,
         "the SIGKILL came {took:?} after the stop"
     );
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
-    assert_eq!(code, Some(137));
+    assert_eq!(code, Some(143));
     let ended = within(PROMPT, || state(member).is_none_or(|state| state == b'Z'));
     assert!(ended, "the group's member {member} outlives the SIGKILL");
 }
@@ -419,7 +467,16 @@ fn a_child_that_outlasts_its_stop_signal_gets_sigkill_at_the_tool_s_bound() {
 #[test]
 fn a_status_write_that_fails_closes_the_status_end_and_ends_the_tool_with_125() {
     let case = Case::new();
-    let mut hold = Hold::started(&case, &["3", "4", "true"], true, Stdio::null());
+    let go = case.path("go");
+    let pid = case.path("pid");
+    let lines = "echo $$ > \"$2\"; until [ -e \"$1\" ]; do sleep 0.05; done";
+    let words = ["3", "4", "sh", "-c", lines, "sh", text(&go), text(&pid)];
+    let mut hold = Hold::started(&case, &words, true, Stdio::null());
+    case.written("pid");
+    let writer = hold.writer.take().expect("the status end's writer");
+    fill(&writer);
+    drop(writer);
+    File::create(&go).expect("the command's release");
     assert!(
         hold.hung_up_within(PROMPT),
         "the tool holds the status end of a full pipe"
@@ -427,7 +484,7 @@ fn a_status_write_that_fails_closes_the_status_end_and_ends_the_tool_with_125() 
     let read = hold.read_within(PROMPT, |_| false);
     let unread = read
         .as_ref()
-        .map(|bytes| bytes.iter().any(|&byte| byte != b'x'));
+        .map(|bytes| bytes.iter().any(|&byte| byte != b'x' && byte != b'\n'));
     assert_eq!(
         unread,
         Some(false),
@@ -666,9 +723,9 @@ fn a_tool_that_wakes_past_both_bounds_still_waits_the_reap_behind_its_sigkill() 
     thread::sleep(REAP + short + Duration::from_secs(1));
     hold.signal(libc::SIGCONT);
     let line = hold.line_within(short + REAP + PROMPT);
-    assert_eq!(line.as_deref(), Some("137\n"), "the child {child}");
+    assert_eq!(line.as_deref(), Some("143\n"), "the child {child}");
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
-    assert_eq!(code, Some(137));
+    assert_eq!(code, Some(143));
 }
 
 #[test]
@@ -680,7 +737,7 @@ fn a_direct_child_that_the_tool_s_sigkill_ends_reads_125() {
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
     let child = case.written("pid");
     let began = Instant::now();
-    hold.stop();
+    hold.name(b"I");
     let line = hold.line_within(ESCALATE + REAP + PROMPT);
     let took = began.elapsed();
     assert_eq!(
@@ -694,6 +751,7 @@ fn a_direct_child_that_the_tool_s_sigkill_ends_reads_125() {
     );
     let gone = state(child).is_none_or(|state| state == b'Z');
     assert!(gone, "the child {child} outlives the SIGKILL");
+    hold.stop();
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125));
 }
@@ -820,13 +878,7 @@ fn a_member_that_outlives_the_group_sigkill_of_a_cut_launch_ends_before_the_stat
     hold.stop();
     thread::sleep(Duration::from_secs(1));
     let held = state(init).is_some_and(|state| state != b'Z');
-    let mut polled = libc::pollfd {
-        fd: hold.status.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    // SAFETY: `polled` is one initialized `pollfd` that outlives the call.
-    let early = unsafe { libc::poll(&raw mut polled, 1, 0) } != 0;
+    let early = hold.answered_now();
     holder.signal(libc::SIGCONT);
     let line = hold.line_within(REAP + PROMPT);
     drop(lease);
@@ -991,4 +1043,91 @@ fn a_stop_during_a_launch_signals_the_child_through_its_descriptor_alone_until_t
     );
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(125), "{log}");
+}
+
+#[test]
+fn a_line_feed_comes_on_an_empty_status_end_and_one_alone_stands_unread() {
+    let case = Case::new();
+    let words = ["3", "4", "sleep", "30"];
+    let mut hold = Hold::started(&case, &words, false, Stdio::null());
+    let began = Instant::now();
+    let read = hold.read_within(Duration::from_secs(2), |bytes| bytes.len() >= 6);
+    let took = began.elapsed();
+    assert_eq!(
+        read.as_deref(),
+        Some(&b"\n\n\n\n\n\n"[..]),
+        "five line feeds behind the first, in {took:?}"
+    );
+    assert!(
+        took >= Duration::from_millis(300),
+        "five line feeds came in {took:?}"
+    );
+    thread::sleep(Duration::from_secs(1));
+    assert!(!hold.answered_now(), "an answer with no stop");
+    assert_eq!(hold.read.len(), 7, "the line feeds that stood unread");
+    hold.stop();
+    assert_eq!(hold.line_within(PROMPT).as_deref(), Some("143\n"));
+    let code = hold.exit_within(PROMPT).and_then(|status| status.code());
+    assert_eq!(code, Some(143));
+}
+
+#[test]
+fn a_byte_on_the_stop_end_names_the_signal_of_the_answer() {
+    own_proc();
+    let legs: [(&[u8], i32); 5] = [
+        (b"H", 129),
+        (b"I", 130),
+        (b"T", 143),
+        (b"TI", 143),
+        (b"xI", 130),
+    ];
+    for (bytes, code) in legs {
+        let case = Case::new();
+        let pid = case.path("pid");
+        let lines = "echo $$ > \"$1\"; exec sleep 30";
+        let words = ["3", "4", "sh", "-c", lines, "sh", text(&pid)];
+        let mut hold = Hold::started(&case, &words, false, Stdio::null());
+        let child = case.written("pid");
+        hold.name(bytes);
+        let line = hold.line_within(PROMPT);
+        assert_eq!(line, Some(format!("{code}\n")), "{bytes:?}");
+        let gone = state(child).is_none_or(|state| state == b'Z');
+        assert!(gone, "{bytes:?}: the child {child} runs at the answer");
+        assert!(
+            hold.hung_up_within(PROMPT),
+            "{bytes:?}: the status end stays open behind the answer to a stop"
+        );
+        hold.stop();
+        let status = hold.exit_within(PROMPT).and_then(|status| status.code());
+        assert_eq!(status, Some(code), "{bytes:?}");
+    }
+}
+
+#[test]
+fn a_signal_named_behind_a_command_s_own_status_gets_a_second_answer() {
+    for (lines, first, second) in [
+        ("exit 0", 0, 130),
+        ("exit 3", 3, 130),
+        ("exit 125", 125, 125),
+    ] {
+        let case = Case::new();
+        let words = ["3", "4", "sh", "-c", lines];
+        let mut hold = Hold::started(&case, &words, false, Stdio::null());
+        let line = hold.line_within(PROMPT);
+        assert_eq!(line, Some(format!("{first}\n")), "{lines}");
+        assert!(
+            !hold.hung_up_within(Duration::from_millis(300)),
+            "{lines}: the status end closed behind the command's own status"
+        );
+        hold.name(b"I");
+        let line = hold.line_within(PROMPT);
+        assert_eq!(line, Some(format!("{second}\n")), "{lines}");
+        assert!(
+            hold.hung_up_within(PROMPT),
+            "{lines}: the status end stays open behind the second answer"
+        );
+        hold.stop();
+        let status = hold.exit_within(PROMPT).and_then(|status| status.code());
+        assert_eq!(status, Some(second), "{lines}");
+    }
 }
