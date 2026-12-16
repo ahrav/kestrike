@@ -30,6 +30,9 @@ thread_local! {
     /// The seed, the cycle and the object of a control's flip: before that tenure [`handoff_cycles`] puts the object
     /// of its expected set back to the warm volume's.
     static FLIP_AT: Cell<Option<(u64, usize, u8)>> = const { Cell::new(None) };
+    /// The seed and the cycle of a control's planted record: at that tenure's withdrawal boundary
+    /// [`handoff_cycles`] rewrites the shard record so that its last suffix certifies one LSN more.
+    static CERTIFY_PAST: Cell<Option<(u64, usize)>> = const { Cell::new(None) };
     static ENROLLMENT_UNREAD: Cell<bool> = const { Cell::new(false) };
     static BOUNDARY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// A test's one-shot step at the withdrawal boundary, run after the emission sample.
@@ -1444,8 +1447,9 @@ fn a_running_roll_reads_roll_due_and_roll_active_and_the_restarted_tenure_clears
 /// objects the earlier tenures acknowledged and answers missing for every other key; a transfer leaves the record
 /// naming the target owner at `E + 1` with no standby, and a restart keeps the owner and the standby. A control's
 /// [`FLIP_AT`] puts one object of that expectation back to the warm volume's before the tenure it names: a warm
-/// object is kept with its warm bytes, and any other is dropped. Returns one line per seed and a summary line, or
-/// the first mismatch with its seed and cycle.
+/// object is kept with its warm bytes, and any other is dropped. A control's [`CERTIFY_PAST`] rewrites the shard
+/// record at the withdrawal boundary of the tenure it names. Returns one line per seed and a summary line, or the
+/// first mismatch with its seed and cycle.
 pub(crate) fn handoff_cycles(
     seeds: std::ops::RangeInclusive<u64>,
     cycles: usize,
@@ -1491,13 +1495,23 @@ pub(crate) fn handoff_cycles(
                     None => held.remove(&n),
                 };
             }
-            let (next, _, _) = run_cycle_as(
+            let certifies_past = CERTIFY_PAST.with(Cell::get) == Some((seed, at));
+            if certifies_past {
+                let store = volume.0.clone();
+                AT_BOUNDARY.with(|cell| {
+                    *cell.borrow_mut() = Some(Box::new(move || certify_past(&store)));
+                });
+            }
+            let cycled = run_cycle_as(
                 (owner, registry.clone()),
                 volume,
                 (&mut held, &mut choices, &mut reached),
                 trigger,
-            )
-            .map_err(failed)?;
+            );
+            if certifies_past {
+                AT_BOUNDARY.with(|cell| cell.borrow_mut().take());
+            }
+            let (next, _, _) = cycled.map_err(failed)?;
             let started = super::roll_tests::started_kind();
             let after = record_of(&next.0);
             let kept = |record: &ShardRecord| (record.generation, record.active);
@@ -1540,6 +1554,22 @@ pub(crate) fn handoff_cycles(
         totals[1],
     ));
     Ok(lines)
+}
+
+/// Rewrites the stored shard record so that its last suffix certifies one LSN more than it did, with its end raised
+/// to hold that LSN.
+fn certify_past(store: &crate::storage::store::sim::Shared) {
+    crate::failover::takeover::tests::rewrite(store, |record| {
+        let mut chain = record.ancestry.as_slice().to_vec();
+        let last = chain.last_mut().expect("the record holds a suffix");
+        last.certified += 1;
+        last.end = last.end.max(last.certified);
+        let ancestry = crate::failover::records::Ancestry::new(&chain);
+        ShardRecord {
+            ancestry: ancestry.expect("the chain keeps its length"),
+            ..record
+        }
+    });
 }
 
 #[test]
@@ -1615,7 +1645,9 @@ fn control_a_mutation_after_the_seal_fails_the_cycles_cut_check_at_the_first_tra
 /// does and the cycle function returns cycle 0 of that seed with the cut check's mismatch: the settled durable end
 /// the cycle reads on the turn the restart withdraws lies past the end the record certifies. That text names no exit
 /// kind, so the control also reads what the failed tenure started: one machine, for a requested restart. Without the
-/// switch the same call passes.
+/// switch the same call passes. With no switch and the record rewritten at that tenure's withdrawal boundary to
+/// certify one LSN more, the same call returns the mismatch in the other direction: the record certifies past the
+/// durable end.
 #[test]
 fn control_a_withdrawal_before_the_certify_fails_the_cycles_cut_check_at_a_requested_restart() {
     use crate::failover::planned::ExitKind;
@@ -1629,6 +1661,14 @@ fn control_a_withdrawal_before_the_certify_fails_the_cycles_cut_check_at_a_reque
     assert_eq!(
         failure,
         "seed 4 cycle 0: the roll withdrew at durable end 29 over a record certifying 28"
+    );
+    let failure = with_cell(&CERTIFY_PAST, Some((4, 0)), cycles)
+        .expect_err("the planted record certifies past the durable end");
+    assert_eq!(super::roll_tests::started_kind(), Some(ExitKind::Restart));
+    assert_eq!(super::roll_tests::starts(), 1);
+    assert_eq!(
+        failure,
+        "seed 4 cycle 0: the roll withdrew at durable end 29 over a record certifying 30"
     );
 }
 
