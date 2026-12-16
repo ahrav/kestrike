@@ -480,7 +480,7 @@ impl Arenas {
         [sources, second_sources]: [u32; 2],
     ) -> Self {
         Self {
-            // `BUFFERS_PER_READ` read-response buffers a request slot, which an owner over a volume that reads no command ahead needs, and at least sixteen. Two receive-write buffers for each fill the storage admits at once, so each upload stages a segment while another is at the device; at least the count attach requires, which is the greater where the lease limit caps the fills below the fill records; and at least the four of `arena`.
+            // `BUFFERS_PER_READ` read-response buffers a request slot, which an owner over a volume that reads no command ahead needs, and at least sixteen. Two receive-write buffers for each fill the storage admits at once, so each upload stages a segment while another is at the device; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
             buffers: crate::storage::volume_fixture::arena_with(
                 (super::BUFFERS_PER_READ * config.request_slots).max(16),
                 (2 * storage.fill_capacity() as u32)
@@ -12472,6 +12472,22 @@ fn a_control_kept_past_its_scene_holds_no_pending_command() {
     scene(&PRINCIPALS, |mut scene| {
         kept = Some(pending_at_the_scenes_end(&mut scene));
     });
+    assert_eq!(kept.unwrap().pending(), 0);
+}
+
+/// A control kept past a builder whose body unwound holds no pending
+/// command either: the builder drops the device's pending commands as its
+/// frame unwinds, ahead of the arenas.
+#[test]
+fn a_control_kept_past_an_unwound_builder_holds_no_pending_command() {
+    let mut kept = None;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        scene(&PRINCIPALS, |mut scene| {
+            kept = Some(pending_at_the_scenes_end(&mut scene));
+            panic!("a body that unwinds with a command pending at its device");
+        });
+    }));
+    assert!(unwound.is_err(), "the body unwound through its builder");
     assert_eq!(kept.unwrap().pending(), 0);
 }
 
