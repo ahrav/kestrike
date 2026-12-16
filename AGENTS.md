@@ -88,14 +88,21 @@ block device.
   its check at a commit the head reaches, a held property one of whose
   compared items differs from that commit's, a ledger the base holds and the
   head lacks, and a line the base's list holds and the head's lacks. Against
-  the merge base it also refuses a change under a standing credit that
-  neither resets the status nor brings a new credit: a changed item under a
-  `credited` row or a held property, a row that reads `credited` where a
-  tracked file under the base's `frozen_paths` differs, an entry that enters
-  above `open` or `unchecked`, and a status that rises beside another edit
-  of its ledger; a verification ledger is read with the `project.yaml`
-  beside it, whose `frozen_paths` both of the list's readers must give
-  alike. The hosted admission step runs `admit` with a base and no
+  the merge base it also refuses a change under a standing credit: a changed
+  item under a `credited` row, its `witness` and `mutant` among them, unless
+  the head's row reads `open`; a changed item under a `held-bounded` property
+  that links its record, unless the head resets it to `unchecked` or brings a
+  check at another commit; a row that reads `credited` where a file under the
+  base's `frozen_paths` is not held as the base holds it (a tracked file that
+  differs, a file Git does not track, a file the index marks as unchanged or
+  skipped) or where the head's list lacks an entry of the base's as it is
+  written; a ledger that comes to hold the other kind of entries over an
+  entry under a credit; a row or a lane-backed property that enters above
+  `open` or `unchecked`; and a status that rises beside another edit of an
+  entry of a ledger the run reads. A property with no link is the formal
+  validator's. A verification ledger is read with the `project.yaml` beside
+  it, whose `frozen_paths` both of the list's readers must give alike. The
+  hosted admission step runs `admit` with a base and no
   `--ledger` on every pull request of this repository and every push to
   `main`, so it reads the listed ledgers. The pre-push hook starts the
   admission for no change to a ledger or to the list alone, so run it
