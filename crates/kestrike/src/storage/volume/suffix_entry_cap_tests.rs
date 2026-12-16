@@ -106,13 +106,13 @@ use crate::storage::{
 
 thread_local! {
     /// The entry cap of the layout of the history that runs: 41 unless a test sets another.
-    static ENTRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(UNIT_ENTRIES as u32) };
+    pub(super) static ENTRIES: std::cell::Cell<u32> = const { std::cell::Cell::new(UNIT_ENTRIES as u32) };
 }
 
 /// The records layout of the volume: three checkpoint slots over the fixture's prefix, each of the units its entry
 /// cap needs, so under the cap of 41 a slot holds the entries of one data unit; the rest of the prefix is the delta
 /// region.
-fn layout() -> Layout {
+pub(super) fn layout() -> Layout {
     let entries = ENTRIES.with(std::cell::Cell::get);
     Layout {
         units: PREFIX,
@@ -124,7 +124,7 @@ fn layout() -> Layout {
 
 /// The suffix bounds of every tenure: a block seals at the next delta stage, and a tenure reserves eight blocks, so
 /// its recorded changes meet the entry cap and not the reservation.
-const BOUNDS: SuffixBounds = SuffixBounds {
+pub(super) const BOUNDS: SuffixBounds = SuffixBounds {
     limits: SuffixLimits {
         flush_ns: 0,
         queue_blocks: 8,
@@ -195,7 +195,12 @@ fn replaced(storage: &Storage<TestPlatform>, counter: u32) -> u32 {
 /// Publishes pass `counter` as a checkpoint of the tenure of `session` and `possible` over the record `read`, whose named
 /// checkpoint is `known`: walks the pass, stages the checkpoint, writes and reads back each unit, publishes and
 /// ends the pass. Returns the committed record.
-fn publish_pass<'s, S: Store, L: WatermarkLog>(
+///
+/// The helper stages its first unit write before any tick, so the caller settles the suffix first: while a sealed
+/// or outstanding suffix block waits, the unit write refuses `Busy` and the helper panics at its premise. The
+/// helper stages the checkpoint under the `Atomic` block-write verdict, so the volume's metadata area holds that
+/// verdict; under another the unit write refuses.
+pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, '_>,
     (host, possible): (&mut Client<S, L>, &mut PossiblyNamed),
@@ -291,7 +296,7 @@ fn fresh_records() -> Shared {
 
 /// The first tenure executes these steps in field order around its checkpoint of keys `1..=before`.
 #[derive(Clone, Copy, Default)]
-struct First {
+pub(super) struct First {
     /// While the first capture pass is in flight, the tenure acknowledges fills for this many keys following
     /// `before`. Their insertions are unrecorded and release the pass, so the tenure ends it and publishes a
     /// replacement pass, whose checkpoint holds them.
@@ -307,7 +312,7 @@ struct First {
 }
 
 /// The returned keys are every key whose fill the tenure acknowledged and that no invalidation removed.
-fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) {
+pub(super) fn first_tenure(before: u8, plan: First) -> (Shared, Media, Vec<u8>) {
     let storage = storage(1);
     let buffers = arena_with(4, 9);
     let medium = media(MEDIA);
