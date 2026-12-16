@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock};
 use super::super::cell::inputs::{CLASSES, Inputs, Workload};
 use super::super::cell::measure::{
-    Admitted, Device, Kind, Standing, Steps, admit, approved, clock_us,
+    Admitted, Device, Kind, Standing, Steps, admit, approved, clock_us, sealing_inputs,
 };
 use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::owner::{Opened, cpus_of};
@@ -23,10 +23,10 @@ use super::admission::Io2;
 use super::cell_form::published;
 use super::measure::{
     AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, IDENTITY_ELSEWHERE,
-    Judging, Metered, TARGETS_BYTES, admitted_held, class_admitted, colliding_input, gate,
-    identified, published_as, published_capture, relayed, reread, resealed, reserved,
-    reserved_input, retired_earlier, saturated, sealed, shed_capture, stale, standing_of, stepped,
-    targets_read,
+    Judging, Metered, TARGETS_BYTES, admitted_held, class_admitted, colliding_input,
+    finished_sealed, gate, identified, published_as, published_capture, relayed, reread, resealed,
+    reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture, stale, standing_of,
+    stepped, targets_read,
 };
 use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted, identity};
@@ -902,6 +902,56 @@ fn an_earlier_run_s_capture_samples_go_only_behind_the_cell_s_retirement() {
         left(&state),
         [true; 3],
         "a refused capture entry leaves the record and the samples"
+    );
+}
+
+/// The run's final seal leaves an entry at the record's name that the retirement refused. A link or a directory at that name refuses the retirement of an earlier run's files with nothing removed; the run then ends through its final seal, under the owner lock, and the seal writes nothing and removes nothing: the entry stays, the file a link leads to keeps its bytes, and the printed record states the end as unsynced. A regular earlier record is replaced by the run's record, as before.
+#[test]
+fn the_final_seal_leaves_an_entry_at_the_record_s_name_that_the_retirement_refused() {
+    use super::super::cell::record::RECORD;
+    const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    let failed = Ended {
+        exit: 1,
+        measures: Vec::new(),
+        record: json!({"cut": format!("{RECORD}: no regular file"), "exit": 1}),
+    };
+    let sealed = |state: &Dir| {
+        let lock = OwnerLock::acquire(state.path()).unwrap();
+        let sealed_in = sealing_inputs(&inputs(state.path(), false), Some(&lock));
+        let before = entries(state.path());
+        let mut out = Vec::new();
+        let exit = finished_sealed(&sealed_in, failed.clone(), true, &mut out, || ());
+        let kept = entries(state.path()) == before;
+        (exit, String::from_utf8(out).unwrap(), kept)
+    };
+    for kind in ["a link", "a directory"] {
+        let (state, elsewhere) = (Dir::new(), Dir::new());
+        let (named, target) = (state.path().join(RECORD), elsewhere.path().join("kept"));
+        std::fs::write(&target, "another writer's\n").unwrap();
+        match kind {
+            "a link" => std::os::unix::fs::symlink(&target, &named).unwrap(),
+            _ => std::fs::create_dir(&named).unwrap(),
+        }
+        let refused = retired_earlier(state.path(), BOOT, None, Standing::None);
+        let no_file = format!("{RECORD}: no regular file");
+        assert_eq!(refused, Err((no_file, Standing::None)), "{kind}");
+        let (exit, printed, kept) = sealed(&state);
+        assert!(kept, "{kind}: the entry and every other stay");
+        assert_eq!(exit, 1, "{kind}");
+        assert!(printed.contains("\"unsynced\":\"WouldBlock\""), "{printed}");
+        let bytes = std::fs::read_to_string(&target).unwrap();
+        assert_eq!(bytes, "another writer's\n", "{kind}");
+    }
+
+    let state = Dir::new();
+    let named = state.path().join(RECORD);
+    std::fs::write(&named, "an earlier run's\n").unwrap();
+    let (exit, printed, kept) = sealed(&state);
+    let line = format!("{}\n", failed.record);
+    assert_eq!(std::fs::read_to_string(&named).unwrap(), line);
+    assert!(
+        !kept && exit == 1 && !printed.contains("unsynced"),
+        "{printed}"
     );
 }
 

@@ -1003,9 +1003,22 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
             mark_written(&sealed_in.state, boot, || std::thread::sleep(MARK_PAUSE));
         }
     };
-    let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);
+    let exit = finished_sealed(&sealed_in, ended, locked, &mut Printed, hold);
     parted(sealing, unstopped);
     exit
+}
+
+/// The run's end through the cell's `finished_held`, with the final seal kept off an entry at the record's name that is no regular file. The cell's seal publishes the record under the owner lock and, where its publications fail, removes the entry at the record's name. Its publication refuses an entry there that is no regular file ahead of any write, so that removal would unlink an entry the seal never wrote: one that the retirement of an earlier run's files refused and left for its writer. Where such an entry stands at the name in `sealed_in`'s state directory, the seal runs as one that holds no lock: it writes nothing and removes nothing, and the printed record states the end as unsynced. A regular earlier record is replaced by the run's record, as the cell's seal replaces it.
+pub(super) fn finished_sealed(
+    sealed_in: &Inputs,
+    ended: Ended,
+    locked: bool,
+    out: &mut impl std::io::Write,
+    hold: impl FnOnce(),
+) -> i32 {
+    let named = std::fs::symlink_metadata(sealed_in.state.join(record::RECORD));
+    let foreign = named.is_ok_and(|entry| !entry.is_file());
+    finished_held(sealed_in, ended, locked && !foreign, out, hold)
 }
 
 /// The standing that a refusal ahead of the bind leaves, by the step the mappings file asks of the bind.
