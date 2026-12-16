@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -12,7 +12,7 @@ use crate::paths::pure;
 use crate::text::Text;
 
 use super::declarations::{Declaration, Scan, declarations};
-use super::roots::{crate_roots, open_source_with, source_text};
+use super::roots::{LIMIT, crate_roots, open_source_with, source_text};
 
 /// The root distinguishes scopes from a package's library and binary even when their text agrees.
 #[derive(Debug, PartialEq, Eq)]
@@ -127,6 +127,9 @@ pub(crate) enum Input {
 ///
 /// Reaching module depth 128 returns `InvalidData` with the file containing that scope; an
 /// unrecognized path override reached as component 128 contributes its empty text.
+/// One root's walk counts the text of each module file it reads, once for each declaration that
+/// names the file, and returns `FileTooLarge` with the file whose text takes the count past
+/// 8 MiB.
 /// If a listed entry's joined path exceeds 4,095 bytes, `module_scopes` returns the status
 /// lookup error for that path.
 /// A directory `top` requires `*` or one literal name; other selectors yield `InvalidInput`.
@@ -220,6 +223,24 @@ impl Declared {
     }
 }
 
+/// `total` measures the module text one walk has read. A walk reads a target once for each
+/// declaration that names it, so each read counts toward the walk's byte limit.
+///
+/// # Errors
+///
+/// `module_text` returns the fault of [`source_text`], and `FileTooLarge` with `target` for the
+/// text that takes `total` past [`LIMIT`].
+fn module_text(file: File, target: &Path, total: &mut u64) -> Result<String, PathError> {
+    let text = source_text(file, target)?;
+    *total = total.saturating_add(text.len() as u64);
+    if *total > LIMIT {
+        let words = format!("the walk's module files hold more than {LIMIT} bytes");
+        let error = io::Error::new(io::ErrorKind::FileTooLarge, words);
+        return Err(PathError::new(target, error));
+    }
+    Ok(text)
+}
+
 pub(crate) fn walk(
     first: Input,
     names: &[&str],
@@ -239,6 +260,7 @@ pub(super) fn walk_with(
     let total = names.len();
     let mut pending = vec![(first, names)];
     let mut found = Vec::new();
+    let mut read = 0;
     while let Some((input, names)) = pending.pop() {
         let (body, directory, attr_dir, source) = match input {
             Input::Unknown => {
@@ -250,7 +272,7 @@ pub(super) fn walk_with(
                 let Some(file) = opened(&target)? else {
                     continue;
                 };
-                let text = source_text(file, &target)?;
+                let text = module_text(file, &target, &mut read)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
             }
@@ -264,7 +286,7 @@ pub(super) fn walk_with(
                     (None, Some(file)) => (file, nested),
                     (None, None) => continue,
                 };
-                let text = source_text(file, &target)?;
+                let text = module_text(file, &target, &mut read)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)
             }
