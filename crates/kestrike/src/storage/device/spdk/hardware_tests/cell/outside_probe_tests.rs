@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use super::measure::PATTERN_BYTES;
 use super::ops::{Class, Local, Op, Ops, Outcome, Pattern, Request, content};
-use super::owner::{Shape, Storages, open};
+use super::owner::{Opened, Shape, Storages, open};
 use super::owner_tests::Scratch;
 use super::shape::Record;
 use super::sim::Sim;
@@ -846,6 +846,98 @@ fn outside_probe_both_compares_agree_on_every_split_and_changed_byte() {
                 assert_eq!(by_words, by_slices, "{first} {second} {changed:?}");
                 assert_eq!(by_words, changed.is_none(), "{first} {second} {changed:?}");
             }
+        }
+    }
+}
+
+/// A clean stop and the warm open behind it, by population: the device commands each issues, read from the device's counts, with the open's read bytes where the capture holds every command. The case runs where `OUTSIDE_PROBE` is set.
+#[test]
+fn outside_probe_counts_the_stop_and_the_warm_open() {
+    if !asked() {
+        return;
+    }
+    let populations = [
+        number("OUTSIDE_PROBE_KEYS", 1000),
+        2 * number("OUTSIDE_PROBE_KEYS", 1000),
+        4 * number("OUTSIDE_PROBE_KEYS", 1000),
+    ];
+    for (name, record) in shapes() {
+        if !matches!(name, "cell" | "buf256k") {
+            continue;
+        }
+        for keys in populations {
+            let shape = shaped(keys, record);
+            let scratch = Scratch::new();
+            let arena = shape.arena(TestPlatform::heap(4096));
+            let mut rig = Sim::shaped(&arena, &shape);
+            super::owner::zero(&mut rig, scratch.path(), &shape, &mut || Ok(())).unwrap();
+            let storages = Storages::default();
+            let (record, tenure) =
+                open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+            let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+            let loaded = rig.control().cloned().expect("an attached disk");
+            let classes = shape.classes.clone();
+            {
+                let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+                let origin = Instant::now();
+                let mut clock = move || Some(origin.elapsed().as_micros() as u64);
+                let load: Vec<Row> = (0..keys)
+                    .map(|key| Row {
+                        offset_us: None,
+                        request: request(Op::Fill, key),
+                    })
+                    .collect();
+                run(
+                    &mut ops,
+                    &mut clock,
+                    (&load, &classes),
+                    Mode::Closed,
+                    bounds("load", true),
+                    &mut |sample: Sample| {
+                        assert_eq!(sample.outcome, Outcome::Acked);
+                        Ok(())
+                    },
+                )
+                .unwrap_or_else(|cut| panic!("{}", cut.what));
+            }
+            let before = (
+                loaded.accepted(Operation::Read),
+                loaded.accepted(Operation::Write),
+            );
+            super::owner::clean_stop(&mut rig, tenure, &mut || Ok(()))
+                .unwrap_or_else(|cut| panic!("{}", cut.what));
+            let stop = (
+                loaded.accepted(Operation::Read) - before.0,
+                loaded.accepted(Operation::Write) - before.1,
+            );
+            let storages = Storages::default();
+            let (record, tenure) =
+                open(&mut rig, scratch.path(), &shape, &storages, &mut || Ok(()));
+            let mut tenure = tenure.unwrap_or_else(|| panic!("{record:?}"));
+            assert_eq!(record.open, Opened::Warm, "{record:?}");
+            let opened = rig.control().cloned().expect("an attached disk");
+            let reads = opened.accepted(Operation::Read);
+            let writes = opened.accepted(Operation::Write);
+            let capture = opened.capture();
+            let read_bytes: u64 = capture
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    Captured::Submitted {
+                        operation: Operation::Read,
+                        device,
+                        ..
+                    } => Some(device.end() - device.start()),
+                    _ => None,
+                })
+                .sum();
+            let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+            let (outcome, _) = one(&mut ops, &opened, 0, request(Op::Get, 2));
+            assert_eq!(outcome, Outcome::Hit);
+            println!(
+                "PROBE shape={name} keys={keys} stop_reads={} stop_writes={} open_reads={reads} open_writes={writes} open_read_bytes={read_bytes} capture_whole={}",
+                stop.0, stop.1, !capture.overflow
+            );
         }
     }
 }
