@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use proc_macro2::{Delimiter, Group, Ident, LineColumn, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Ident, LineColumn, Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::visit::{self, Visit};
@@ -28,6 +28,10 @@ const HELPER: &str = "spawn_quiet";
 const SPAWNER: [&str; 3] = ["crate", "exact_child", "ExactChild"];
 const SPAWNS: &str = "spawn spawn_under";
 const ENTRY: &str = "run";
+const HEAD_FORM: &str = "head_form";
+const INNER: &str = "head_form! with an inner attribute";
+const NAMED: &str = "head_form! with a name";
+const SHEBANG: &str = "the text opens with `#!` and not `#![`, which rustc can drop as a shebang";
 const BINDINGS: &str = "mod as type struct enum union";
 /// `MARK` equals the argument tokens of the close-on-exec call in `cloexec_above_stderr` of the
 /// cell's `tools.rs`. The scanner skips a `libc::syscall` call whose argument tokens equal `MARK`.
@@ -71,15 +75,26 @@ pub fn starts(text: &str) -> Result<Vec<Start>, String> {
         let at = error.span().start();
         format!("{}:{}: {error}", at.line, at.column + 1)
     };
-    let tokens: TokenStream = text.parse().map_err(syn::Error::from).map_err(refused)?;
+    let (tokens, file) = parsed(text).map_err(refused)?;
     let mut scan = Scan::default();
-    scan.level(tokens.clone(), false, false);
-    let file = syn::parse2(tokens).map_err(refused)?;
+    scan.level(tokens, false, false, false);
     scan.visit_file(&file);
     scan.strict = true;
     let left: Vec<Ident> = scan.places.values().map(|place| place.2.clone()).collect();
     left.iter().for_each(|ident| scan.visit_ident(ident));
     Ok(scan.found.into_values().collect())
+}
+
+/// `parsed` refuses a text that, after one optional byte-order mark, opens with `#!` and not
+/// `#![`, because rustc can discard such a first line as a shebang.
+pub fn parsed(text: &str) -> syn::Result<(TokenStream, syn::File)> {
+    let opening = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if opening.starts_with("#!") && !opening.starts_with("#![") {
+        return Err(syn::Error::new(Span::call_site(), SHEBANG));
+    }
+    let tokens: TokenStream = text.parse().map_err(syn::Error::from)?;
+    let file = syn::parse2(tokens.clone())?;
+    Ok((tokens, file))
 }
 
 /// Each record pairs a guard's name with the flag that lets the guard credit a start, and a record
@@ -306,6 +321,18 @@ fn dropped(stmt: &Stmt) -> Option<String> {
     ends(called, &["drop"], false).then(|| name(named))
 }
 
+/// `wrapped` accepts any delimiter. It returns `Some(file)` when the call has no outer attribute,
+/// its final path segment is [`HEAD_FORM`] and its tokens parse as a file, and `None` otherwise.
+/// `wrapped` interprets the call's tokens as the macro's expansion and matches the macro by its
+/// final path segment alone, so a call that resolves to another macro of that name reads the same.
+fn wrapped(item: &syn::ItemMacro) -> Option<syn::File> {
+    let last = item.mac.path.segments.last()?;
+    let named = item.attrs.is_empty() && name(&last.ident) == HEAD_FORM;
+    named
+        .then(|| syn::parse2(item.mac.tokens.clone()).ok())
+        .flatten()
+}
+
 #[derive(Default)]
 struct Names(BTreeSet<String>);
 
@@ -452,14 +479,14 @@ struct Scan {
     attributed: Vec<LineColumn>,
     /// Inside an `extern` block, the visitor treats the identifier after `fn` as a name token when
     /// `shape` returns `None`.
-    foreign: bool,
+    foreign: BTreeSet<usize>,
     /// `own` holds inside an `impl` block whose self type [`Scan::spawner`] accepts, where `Self`
     /// names the spawner's type.
     own: bool,
 }
 
 impl Scan {
-    fn level(&mut self, tokens: TokenStream, tree: bool, attribute: bool) {
+    fn level(&mut self, tokens: TokenStream, tree: bool, attribute: bool, foreign: bool) {
         let trees: Vec<TokenTree> = tokens.into_iter().collect();
         let level = self.levels.len();
         let words: Vec<String> = trees.iter().map(word).collect();
@@ -468,8 +495,12 @@ impl Scan {
         self.globbed |= (0..words.len()).any(|at| words[at] == "*" && member(at));
         let hash = |at: usize| at > 0 && words[at - 1] == "#";
         let marked = |at: usize| hash(at) || at > 0 && words[at - 1] == "!" && hash(at - 1);
-        let behind = (0..words.len()).map(|at| (member(at), marked(at), words[at] == "(#"));
-        let behind: Vec<(bool, bool, bool)> = behind.collect();
+        let keyword = |at: usize| matches!(&trees[at], TokenTree::Ident(word) if word == "extern");
+        let abi = |at: usize| at > 1 && matches!(trees[at - 1], TokenTree::Literal(_));
+        let block = |at: usize| at > 0 && keyword(at - 1) || abi(at) && keyword(at - 2);
+        let argument = |at: usize| words[at] == "(#";
+        let behind = (0..words.len()).map(|at| (member(at), marked(at), argument(at), block(at)));
+        let behind: Vec<(bool, bool, bool, bool)> = behind.collect();
         for at in (0..words.len()).filter(|at| words[*at] == SPAWNER[2]) {
             let typed = words[..at]
                 .iter()
@@ -481,19 +512,24 @@ impl Scan {
                 .extend(alias.and_then(|at| words.get(at)).cloned());
         }
         self.levels.push((words, attribute));
+        if foreign {
+            self.foreign.insert(level);
+        }
         for (place, tree) in trees.into_iter().enumerate() {
             match tree {
                 TokenTree::Ident(ident) => {
                     drop(self.places.insert(at(&ident), (level, place, ident)))
                 }
                 TokenTree::Group(group) => {
-                    let (member, marked, attributed) = behind[place];
+                    let (member, marked, attributed, block) = behind[place];
                     let tree = member && group.delimiter() == Delimiter::Brace;
                     let bracketed = marked && group.delimiter() == Delimiter::Bracket;
+                    let declares = block && group.delimiter() == Delimiter::Brace;
                     if attributed {
                         self.attributed.push(group.span_open().start());
                     }
-                    self.level(group.stream(), tree, attribute || bracketed);
+                    let (attribute, foreign) = (attribute || bracketed, foreign || declares);
+                    self.level(group.stream(), tree, attribute, foreign);
                 }
                 TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
@@ -582,6 +618,29 @@ impl Scan {
 }
 
 impl<'ast> Visit<'ast> for Scan {
+    fn visit_file(&mut self, file: &'ast syn::File) {
+        if let [syn::Item::Macro(call)] = file.items.as_slice()
+            && let Some(named) = call.mac.path.segments.last()
+            && let Some(items) = wrapped(call)
+        {
+            let report = match &call.ident {
+                Some(_) => NAMED,
+                None if !items.attrs.is_empty() => INNER,
+                None => {
+                    // The outer file's inner attributes apply to the module that holds the parsed
+                    // items.
+                    for attr in &file.attrs {
+                        self.visit_attribute(attr);
+                    }
+                    return self.visit_file(&items);
+                }
+            };
+            drop(items);
+            self.record(&named.ident, report.to_owned(), false);
+        }
+        visit::visit_file(self, file);
+    }
+
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
         let forward = match item.block.stmts.as_slice() {
             [Stmt::Expr(expr, None)] => helper(expr, &["bind", "fixture", HELPER], true),
@@ -779,7 +838,7 @@ impl<'ast> Visit<'ast> for Scan {
             return;
         };
         let (words, attribute) = &self.levels[level];
-        let declared = self.foreign && place > 0 && words[place - 1] == "fn";
+        let declared = self.foreign.contains(&level) && place > 0 && words[place - 1] == "fn";
         let token = shape(words, place, self.strict, *attribute);
         let (token, attribute) = (token.or_else(|| declared.then(|| name(ident))), *attribute);
         if let Some(token) = token {
@@ -848,12 +907,11 @@ impl<'ast> Visit<'ast> for Scan {
                 }
             }
         }
-        let (outer, foreign, own) = (self.strict, self.foreign, self.own);
+        let (outer, own) = (self.strict, self.own);
         self.strict |= matches!(item, Use(_) | ExternCrate(_) | Type(_) | ForeignMod(_));
-        self.foreign = matches!(item, ForeignMod(_));
         self.own = matches!(item, Impl(item) if self.spawner(&item.self_ty));
         visit::visit_item(self, item);
-        (self.strict, self.foreign, self.own) = (outer, foreign, own);
+        (self.strict, self.own) = (outer, own);
     }
 
     fn visit_foreign_item(&mut self, item: &'ast syn::ForeignItem) {

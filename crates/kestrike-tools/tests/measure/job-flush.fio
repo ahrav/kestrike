@@ -66,8 +66,7 @@ rate=1048576
 iodepth=1
 runtime=2
 time_based=1
-fsync=1
-end_fsync=1
+sync=dsync
 
 [read-rate]
 stonewall=1
