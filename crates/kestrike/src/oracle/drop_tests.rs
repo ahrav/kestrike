@@ -6334,3 +6334,49 @@ fn a_capture_carried_by_one_retry_and_a_removal_supplied_by_another_are_not_cred
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
+
+fn captured_behind_a_dated_retry(deadline: u64) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let retry = s.begin_publish(K, A, BODY, Some(deadline));
+    s.close_custody(retry, timed_out);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// The capturing tenure records no sample, so the retry's deadline alone decides whether the retry holds the
+/// member at the capture.
+#[test]
+fn a_retry_whose_deadline_has_passed_at_second_0_holds_no_member_at_the_capture() {
+    let behind = |deadline: u64| {
+        let (served, hit) = captured_behind_a_dated_retry(deadline);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's retry");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        assert!(retry.pending_effect() && retry.deadline == Some(deadline));
+        assert_eq!((log.tag(retry), log.tag(capture)), (T1_SECOND, T1_SECOND));
+        assert!(retry.custody_end < capture.responded);
+        let sampled = (rows.iter()).any(|row| log.tag(row) == T1_SECOND && row.sample().is_some());
+        assert!(!sampled, "a sample in the capturing tenure");
+        (served, hit)
+    };
+    let (lapsed, hit) = behind(0);
+    assert!(revived_at(&lapsed, hit), "{:?}", check(&lapsed));
+    let dated = check(&behind(1).0);
+    assert!(matches!(dated, Verdict::Pass(_)), "{dated:?}");
+}
