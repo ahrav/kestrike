@@ -476,12 +476,13 @@ struct Warm {
     arena: bool,
 }
 
-/// How a warm tenure ended: the outcome of its load, the keys it does not serve, the entries its load installed,
-/// and whether its invalidation removed an entry and its fill was acknowledged.
+/// How a warm tenure ended: the outcome of its load, the keys it does not serve, those of them its lookup did not
+/// find, the entries its load installed, and whether its invalidation removed an entry and its fill was acknowledged.
 #[derive(Debug)]
 struct Tenure {
     outcome: MetadataOutcome,
     lost: Vec<u8>,
+    missing: Vec<u8>,
     installed: u64,
     removed: bool,
     published: bool,
@@ -495,8 +496,9 @@ fn first_block() -> u32 {
 /// A warm tenure of session `(3, e)`, whose fenced coverage holds version 0 of each key of `covered`: it bumps `E`
 /// and attaches a fresh storage over `medium` with the warm source of the stored record, under the read fault of
 /// `plan`. `lost` is each of `keys` that misses or serves other bytes than its fill published when the load ended
-/// `Open`, every key otherwise. A tenure whose load ended `Open` then runs the steps of `plan` in the order of its
-/// fields and lets every write land.
+/// `Open`, every key otherwise, and `missing` is each key of `lost` that no lookup found: one whose lookup ended
+/// `Missing`, and every key of a load that did not end `Open`. A tenure whose load ended `Open` then runs the steps
+/// of `plan` in the order of its fields and lets every write land.
 fn warm_tenure(
     records: &Shared,
     medium: &Media,
@@ -581,6 +583,7 @@ fn warm_tenure(
     let mut tenure = Tenure {
         outcome,
         lost: keys.to_vec(),
+        missing: keys.to_vec(),
         installed: report.installed,
         removed: false,
         published: false,
@@ -591,6 +594,7 @@ fn warm_tenure(
     live(&storage, &mut volume);
     let mut reader = storage.register().expect("premise: a reader registers");
     tenure.lost.clear();
+    tenure.missing.clear();
     for &n in keys {
         let expected: Vec<u8> = key(n)[..4].iter().chain(&body(n)).copied().collect();
         let served = match lookup(&mut reader, &key(n), 4) {
@@ -598,7 +602,10 @@ fn warm_tenure(
                 let delivered = read_back(&mut volume, &control, &lease);
                 (delivered.status == ReadStatus::Complete).then_some(delivered.bytes)
             }
-            Err(LookupError::Missing) => None,
+            Err(LookupError::Missing) => {
+                tenure.missing.push(n);
+                None
+            }
             Err(other) => panic!("premise: the lookup of key {n} ends {other:?}"),
         };
         if served != Some(expected) {
@@ -1620,7 +1627,7 @@ struct Placement {
     /// Step 6: how the shard hold answered the placement, `Ok` for a grant, whose fill the history aborts.
     hold: Result<(), FillReserveError>,
     /// Step 8: the successor's tenure over the entry and the bystander: how its load ended, the entries it
-    /// installed, and the keys it does not serve with their published bytes.
+    /// installed, the keys it does not serve with their published bytes, and those of them its lookup did not find.
     successor: Tenure,
 }
 
@@ -1747,15 +1754,16 @@ fn placement_behind_a_close(plant: bool) -> Placement {
         .expect("premise: the object of two extents is promised");
     let (head, idle) = queue();
     let removed = storage.remove(&key(ENTRY), entry, TRIES, &mut budget());
-    let (_, queued) = queue();
+    let (open, queued) = queue();
     let position = slot_position(&storage, entry.slot_index());
     let tail = storage.pool().suffix_tail.load(Ordering::Relaxed);
     let block = position >> 32;
     assert_eq!(
-        (idle, queued.0, queued.1 > 0, block),
-        ((0, 0), 1, true, head),
+        (idle, queued.0, queued.1 > 0, open, block),
+        ((0, 0), 1, true, head, open),
         "premise: the suffix log holds no record ahead of the removal and one block with a record behind it, \
-         its open block, whose LSN the position word of the entry's slot names: queued {queued:?}"
+         its open block, the one open ahead of the removal, whose LSN the position word of the entry's slot \
+         names: queued {queued:?}"
     );
     let before = free_units();
     serve(&storage);
@@ -1871,8 +1879,9 @@ fn placement_behind_a_close(plant: bool) -> Placement {
 /// submit no command, so the device's count cannot move from there whatever the storage does: its two comparisons
 /// pin that schedule and show that the REMOVE's block reached no device. The first comparison starts at the
 /// suffix's open, so it also fails for a write command the device accepts during the wait for the suffix's blocks.
-/// Step 8 judges the bystander's bytes ahead of the entry's, so the control, which expects the entry's message,
-/// passes only where the bystander is served.
+/// Step 8 judges the bystander's bytes ahead of the entry's, and that the successor's lookup found the entry's key
+/// ahead of the entry's bytes, so the control, which expects the message of the entry's bytes, passes only where
+/// the bystander is served and the successor's index holds the entry.
 fn judge_placement(seen: &Placement) {
     let (start, units) = seen.extent;
     let [free_before, free_after] = seen.free;
@@ -1911,6 +1920,10 @@ fn judge_placement(seen: &Placement) {
         "the successor's load serves the bystander's exact published bytes: {seen:?}"
     );
     assert!(
+        !seen.successor.missing.contains(&ENTRY),
+        "the successor's lookup finds the removed entry's key: {seen:?}"
+    );
+    assert!(
         !seen.successor.lost.contains(&ENTRY),
         "the successor's load serves the removed entry's exact published bytes: {seen:?}"
     );
@@ -1927,8 +1940,9 @@ fn a_placement_behind_a_close_takes_units_of_a_closed_return_and_no_write_of_the
 }
 
 /// Planted defect: a valid record of the promised key lies on the entry's extent, a unit the refused owner's
-/// placement took. Every premise holds, the judgments of steps 4 to 7, of the load and of the bystander's bytes
-/// pass, and the successor does not serve the entry its published bytes, which fails the judgment of the entry.
+/// placement took. Every premise holds, the judgments of steps 4 to 7, of the load, of the bystander's bytes and of
+/// the lookup of the entry's key pass, and the successor does not serve the entry its published bytes, which fails
+/// the judgment of the entry's bytes.
 #[test]
 #[should_panic(expected = "the successor's load serves the removed entry's exact published bytes")]
 fn negative_control_a_record_of_the_promised_key_on_the_returned_extent_fails_the_successors_read()
