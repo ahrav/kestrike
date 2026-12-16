@@ -1,9 +1,9 @@
 //! The cases hold the registry rules to `registry_recorded.json`, whose member `recorded` names the
 //! commit, the interpreter's release, the recorder's command and the blob of each file the recorder
-//! loaded, and whose member `appended` names the control rows written by hand since, with the file
-//! and the item each of their values was read from. Each row names its function, its input's
-//! source, its edits of the recorded registry or case list, and what the function returned or
-//! raised.
+//! loaded, and holds a member `appended` that names the control rows written by hand since, with
+//! the file and the item each of their values was read from. Each row names its function, its
+//! input's source, its edits of the recorded registry or case list, and what the function returned
+//! or raised.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -479,10 +479,10 @@ fn unequal<'c>(entries: &Value, controls: &'c [Value]) -> Vec<&'c str> {
 /// Each control that an obligation record of the Quint job cites has one recorded row. The tree's
 /// registry states for that control the text the row recorded from the receipt verifier's
 /// `control_text`, which equals [`outcome`] for the case built from the row's `case` field. The
-/// rows the document's member `appended` names are no recording of the verifier: they were written
-/// by hand from the tree's registry and the runner's tables, so for them the comparison with the
-/// registry holds a copy to its source, and the case built from the row and its shard are what the
-/// test adds.
+/// rows that `appended`, a member of the document's `recorded`, names are no recording of the
+/// verifier: they were written by hand from the tree's registry and the runner's tables, so for
+/// them the comparison with the registry holds a copy to its source, and the case built from the
+/// row and its shard are what the test adds.
 #[test]
 fn each_cited_control_entry_is_its_control_text() {
     let obligations = tree_json("verification/obligations.json");
