@@ -5,7 +5,7 @@
 use std::io::{self, BufRead, BufReader, Read};
 
 use super::{
-    COMMANDS_MAX, LINE_MAX_BYTES, LOST_US, Opened, Part, Raw, Refused, SPAN_MAX_US,
+    COMMANDS_MAX, LINE_MAX_BYTES, LOST_US, Opened, Part, Raw, Refused, SLOTS, SPAN_MAX_US,
     STRIPE_DATAGRAMS, Sample, Which,
 };
 use crate::measure::reader::{Value, parse};
@@ -1174,6 +1174,68 @@ fn a_rate_part_holds_at_most_its_depth_of_rows_in_flight() {
             (3264, reason),
             "four slow rows in flight, each started behind a row that ended"
         );
+    }
+}
+
+/// The wire's open part holds at most 1,024 rows in flight at a row's start, the exchanges a pinger holds at
+/// once, and the volume's open part is held to no count. The fixture's first open rows are made to end two
+/// seconds behind the start of the 1,025th, lost on the wire by that length, and each row behind them ends as
+/// the next starts. With the first 1,023 rows made so, the 1,024th starts with 1,023 in flight, and the file
+/// is read. With the first 1,024 made so, the 1,025th, at line 1,027, starts with 1,024 in flight: the wire's
+/// file is refused at that line, and the volume's is read.
+#[test]
+fn the_wire_s_open_part_holds_at_most_a_pinger_s_slots_of_rows_in_flight() {
+    assert_eq!(SLOTS, 1024);
+    for which in [Which::Wire, Which::Volume] {
+        let text = samples(which, 3);
+        let start = |at: usize| stamps(line(&text, at))[1];
+        let far = start(1027) + 2_000_000;
+        let outcome = match which {
+            Which::Wire => "\"lost\"",
+            Which::Volume => "\"ok\"",
+        };
+        // The file with its first `rows` open rows, from line 3, ended at `far`, and each open row behind
+        // them that starts ahead of `far` ended at the next row's start.
+        let held = |rows: usize| {
+            let rewritten = |(index, row): (usize, &str)| {
+                let at = index + 1;
+                if (3..3 + rows).contains(&at) {
+                    let [intended, started, _] = stamps(row);
+                    let row = with_stamps(row, [intended, started, far]).expect("a row");
+                    row.replace("\"ok\"", outcome) + "\n"
+                } else if (3 + rows..3002).contains(&at) && start(at) < far {
+                    let [intended, started, _] = stamps(row);
+                    with_stamps(row, [intended, started, start(at + 1)]).expect("a row") + "\n"
+                } else {
+                    format!("{row}\n")
+                }
+            };
+            text.lines().enumerate().map(rewritten).collect::<String>()
+        };
+        let taken = |text: &str| {
+            let read = read(which, text).map(|_| ());
+            read.map_err(|refused| (refused.line, refused.reason))
+        };
+        assert_eq!(
+            taken(&held(1023)),
+            Ok(()),
+            "1,023 rows in flight at the start of the row behind them"
+        );
+        let above = held(1024);
+        match which {
+            Which::Wire => assert_eq!(
+                refusal(which, &above),
+                (
+                    1027,
+                    "starts with the 1024 rows of the part open in flight".to_owned()
+                )
+            ),
+            Which::Volume => assert_eq!(
+                taken(&above),
+                Ok(()),
+                "the volume's open part is held to no count"
+            ),
+        }
     }
 }
 
