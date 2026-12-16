@@ -241,7 +241,11 @@ impl<'a> Solver<'a> {
                 Event::Error(error) => self.error(file, site, error),
                 Event::Opaque {
                     name, words, sink, ..
-                } if *sink || words.contains("mod") && words.contains("path") => {
+                } if *sink
+                    || words.contains("Failure")
+                        && (words.contains("Violation") || words.contains("type"))
+                    || words.contains("mod") && words.contains("path") =>
+                {
                     self.error(
                         file,
                         site,
@@ -320,15 +324,7 @@ impl<'a> Solver<'a> {
         }
         matches.sort_unstable_by_key(|(rank, _)| *rank);
         let here = (0, false);
-        // Inline modules of one name in different blocks share a group, so a possible
-        // declaration in an inline module of this file and group ties with a twin's constant.
-        let twin = hidden.iter().any(|(other, at, _)| {
-            *other == file
-                && !at.inline.is_empty()
-                && self.corpus.group(*other, &at.inline) == group
-        });
-        let selected_here = !twin
-            && matches.first().is_some_and(|(rank, _)| *rank == here)
+        let selected_here = matches.first().is_some_and(|(rank, _)| *rank == here)
             && matches.get(1).is_none_or(|(rank, _)| *rank != here);
         if !selected_here && !hidden.is_empty() {
             for (other, at, macro_name) in hidden {
@@ -442,6 +438,10 @@ impl<'a> Solver<'a> {
             match event {
                 Event::Call(call) if !call.shadowed && is_target(&call.path, call.local) => {
                     let name = &function.name;
+                    if call.undetermined {
+                        self.error(file, site, &format!("{name} may name a block import"));
+                        continue;
+                    }
                     if function.method != call.method {
                         if function.method && call.path.len() > 1 {
                             self.error(
@@ -458,10 +458,16 @@ impl<'a> Solver<'a> {
                             site,
                             &format!("{name} uses explicit generic arguments"),
                         );
-                    } else if let Some(value) = call.args.get(arg) {
-                        self.resolve(file, site, value);
+                    } else if call.args.len() != function.arity {
+                        self.error(
+                            file,
+                            site,
+                            &format!("{name} expects {} arguments", function.arity),
+                        );
                     } else {
-                        self.error(file, site, &format!("{name} without its rule argument"));
+                        // A rule parameter's index is below its function's
+                        // arity, and this call passes that many arguments.
+                        self.resolve(file, site, &call.args[arg]);
                     }
                 }
                 Event::Reference(path, local) if is_target(path, *local) => {
@@ -504,7 +510,18 @@ fn path_group_matches(group: &str, path: &[String], target: &str) -> bool {
             }
         }
         _ => {
+            // Relative paths match group segments by module name, the part
+            // ahead of a block module's `@` offset.
             let name = prefix.collect::<Vec<_>>().join("/");
+            let target: String = target
+                .split_terminator('/')
+                .map(|segment| {
+                    let module = segment
+                        .split_once('@')
+                        .map_or(segment, |(module, _)| module);
+                    format!("{module}/")
+                })
+                .collect();
             return target == format!("{name}/") || target.ends_with(&format!("/{name}/"));
         }
     }

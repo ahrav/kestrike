@@ -79,6 +79,7 @@ struct Function {
     site: Site,
     visible: bool,
     method: bool,
+    arity: usize,
     local: bool,
     changed: bool,
     returns: Vec<(Site, Value)>,
@@ -92,6 +93,7 @@ struct Call {
     method: bool,
     local: Option<usize>,
     shadowed: bool,
+    undetermined: bool,
 }
 
 /// One fact of a source file that rule attribution reads.
