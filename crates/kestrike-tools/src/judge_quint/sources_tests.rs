@@ -517,6 +517,44 @@ fn an_unborn_head_whose_branch_name_is_no_utf_8_passes_an_empty_revision() {
         .expect("an unborn HEAD passes an empty revision");
 }
 
+/// `git show-ref --verify --hash HEAD` prints the ID of the object that HEAD's ref names. For a
+/// symbolic ref to an annotated tag that object is the tag, and `git cat-file -t` prints `tag`.
+#[test]
+fn a_head_that_names_another_object_than_a_commit_is_a_refusal() {
+    let lead = "git show-ref could not read the checkout's commit";
+    let checkout = committed();
+    let commit = checkout.head();
+    checkout.git(&["tag", "-a", "-m", "annotated", "held"]);
+    let tag = checkout.git(&["rev-parse", "refs/tags/held"]);
+    assert_ne!(tag, commit);
+    checkout.git(&["symbolic-ref", "HEAD", "refs/tags/held"]);
+    let refused = format!("{lead}: HEAD names the tag {tag}, and the Quint lane reads a commit");
+    let read = head(&checkout.top, &checkout.environ).map(drop);
+    assert_eq!(refusal(read), refused);
+    assert_eq!(refusal(checkout.checked(&tag)), refused);
+    assert_eq!(refusal(checkout.checked(&commit)), refused);
+    let rows = [
+        (
+            "echo broken >&2; exit 3",
+            "the type of the object could not be read: git exited 3: broken",
+        ),
+        (
+            "kill -KILL $$",
+            "the type of the object could not be read: git died with signal 9: ",
+        ),
+    ];
+    for (body, end) in rows {
+        let mut checkout = committed();
+        let commit = checkout.head();
+        checkout.stand_in("cat-file", body);
+        assert_eq!(
+            refusal(checkout.checked(&commit)),
+            format!("{lead}: {end}"),
+            "{body}"
+        );
+    }
+}
+
 /// Git's stat cache makes `git status` report `scripts/tool.sh` as clean despite its changed
 /// contents. The stand-in writes one line for each read of HEAD.
 #[test]

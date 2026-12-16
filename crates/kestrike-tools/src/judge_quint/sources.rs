@@ -382,9 +382,25 @@ impl<'a> Git<'a> {
             return Err(refused(self.above().unwrap_or_else(|| ended(&output))));
         }
         let printed = String::from_utf8_lossy(&output.stdout);
-        match printed.strip_suffix('\n') {
-            Some(id) if is_object_id(id) => Ok(id.to_owned()),
-            _ => Err(refused(format!("git printed {printed:?}"))),
+        let Some(id) = printed.strip_suffix('\n').filter(|id| is_object_id(id)) else {
+            return Err(refused(format!("git printed {printed:?}")));
+        };
+        // A ref can name a tag, a tree or a blob, and `show-ref` prints that object's ID.
+        let typed = self
+            .ran(&[], &["cat-file", "-t", id], &[])
+            .map_err(refused)?;
+        if !typed.status.success() {
+            let end = ended(&typed);
+            return Err(refused(format!(
+                "the type of the object could not be read: {end}"
+            )));
+        }
+        match typed.stdout.as_slice() {
+            b"commit\n" => Ok(id.to_owned()),
+            kind => Err(refused(format!(
+                "HEAD names the {} {id}, and the Quint lane reads a commit",
+                shown(kind)
+            ))),
         }
     }
 
