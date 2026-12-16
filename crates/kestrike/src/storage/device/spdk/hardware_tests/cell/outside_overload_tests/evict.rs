@@ -8,11 +8,14 @@ const DIP_LIMIT: u64 = 4096;
 
 const QUIET_POLLS: u64 = 4096;
 
+const SCATTER: u64 = 48_271;
+
 #[derive(Debug, Clone, Copy)]
 enum Hit {
     PerThousand(u64),
     EveryKey(u64),
     AnyKey,
+    Skewed(u64),
 }
 
 impl Hit {
@@ -20,8 +23,12 @@ impl Hit {
         match self {
             Self::PerThousand(share) => SplitMix64::new(SEED ^ key).next_u64() % 1000 < share,
             Self::EveryKey(step) => key.is_multiple_of(step),
-            Self::AnyKey => false,
+            Self::AnyKey | Self::Skewed(_) => false,
         }
+    }
+
+    fn fresh_fills(self) -> bool {
+        !matches!(self, Self::Skewed(_))
     }
 }
 
@@ -104,6 +111,11 @@ impl Picker {
     fn pick(&mut self, scene: &Scene, filled: u64) -> Option<u64> {
         if matches!(scene.hit, Hit::AnyKey) {
             return Some(self.draws.below(filled));
+        }
+        if let Hit::Skewed(population) = scene.hit {
+            let unit = (self.draws.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+            let rank = ((population as f64).powf(unit) as u64).clamp(1, population) - 1;
+            return Some(rank * SCATTER % population);
         }
         let key = self.hot.get(self.turn % self.hot.len().max(1)).copied();
         self.turn += 1;
@@ -213,8 +225,11 @@ fn churn_rows(scene: &Scene, picker: &mut Picker, (first, count): (u64, u64)) ->
     let fill_us = 1_000_000 / SEALED_FILLS_PER_S;
     for at in 0..count {
         let begin = at * fill_us;
-        rows.push(scene.fill(first + at, Some(begin)));
-        for get in 0..GETS_A_FILL {
+        let fresh = scene.hit.fresh_fills();
+        if fresh {
+            rows.push(scene.fill(first + at, Some(begin)));
+        }
+        for get in 0..GETS_A_FILL + u64::from(!fresh) {
             let offset = begin + (get + 1) * fill_us / (GETS_A_FILL + 1);
             let key = picker.pick(scene, first + at);
             rows.extend(key.map(|key| scene.get(key, Some(offset))));
@@ -359,6 +374,18 @@ fn scenes() -> Vec<Scene> {
             admitted: Admitted::SmallClass,
             ..scene("long-small-h300-cap-small", small, 1024, third, 60_000)
         },
+        scene("skew-small", small, 1024, Hit::Skewed(80_000), 60_000),
+        Scene {
+            admitted: Admitted::SmallClass,
+            ..scene(
+                "skew-small-cap-small",
+                small,
+                1024,
+                Hit::Skewed(80_000),
+                60_000,
+            )
+        },
+        scene("skew-mix", mix, 1024, Hit::Skewed(16_000), 60_000),
         Scene {
             churn_classes: LARGE,
             ..scene("large-on-small-h0", small, 1024, none, 600)
