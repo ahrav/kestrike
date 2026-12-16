@@ -57,7 +57,7 @@ use super::recover::{
     survey,
 };
 use super::serve::{
-    Attachment, Custody, Endpoint, Handover, Served, Teardown, Unbrought, bring_up, serve,
+    Attachment, Custody, Endpoint, Handover, Served, Teardown, Unbrought, bring_up, ended, serve,
     teardown, wait,
 };
 use crate::failover::attachments::{ControlPlane, InstanceId};
@@ -647,7 +647,9 @@ pub enum Incarnated<S, L, Z, T> {
 /// blocks, and a caller whose report can block hands the outcome to a buffer or to another thread. `hook` runs on
 /// the owner's thread in each serving turn behind the duties' turn, bounded as [`serve`] states for its duties;
 /// between the two the turn's exit is the duties', or else the hook's, behind the exit the owner's state names
-/// and ahead of the stop flag, as [`turn`] orders them.
+/// and ahead of the stop flag, as [`turn`] orders them. A turn the hook ended, by its exit or by the state it
+/// left the owner in, publishes its ending status behind the hook ([`Duties::end_turn`]), so a park behind it
+/// carries that turn's entry; a tenure that ends on the stop flag alone keeps the turn's own last status.
 /// `stop` is the caller's proven stop of the custody the incarnation leaves (STOP-BEFORE-WAIT): it runs exactly
 /// once on each path that took a custody or that parks, ahead of the lane's end and of a park, and on no path
 /// that took none and does not park. A path that parks with no custody of a disk hands the stop its transport
@@ -869,6 +871,12 @@ where
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
             let duty = duties.turn(owner, now);
             let hooked = hook(owner, &duties, now);
+            // A turn that the hook ended, by its exit or by the state it left the owner in, publishes its
+            // ending status from the owner as the hook left it. A turn the duties ended published theirs, and a
+            // turn that ends on the stop flag alone keeps the turn's own last status: `Stopped` does not park.
+            if duty.is_none() && (hooked.is_some() || ended(owner).is_some()) {
+                duties.end_turn(owner, now);
+            }
             duty.or(hooked)
         };
         let served = serve(

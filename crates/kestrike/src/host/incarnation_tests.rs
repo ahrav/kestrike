@@ -17,7 +17,7 @@ use crate::failover::records::{EXECUTION, Execution, ShardRecord, VolumeRecord, 
 use crate::failover::report::{Ended as Label, Phase, RecoveryStatus};
 use crate::failover::restart;
 use crate::failover::restart::tests::{own, shard_now};
-use crate::failover::serving::State;
+use crate::failover::serving::{Cause as Withdrawal, Event, State};
 use crate::failover::takeover::tests::{c_host, c_pair, rewrite};
 use crate::host::cause::Cause;
 use crate::host::duties::tests::periods;
@@ -34,6 +34,8 @@ use crate::host::serve::tests::{
 };
 use crate::host::serve::{bring_up, teardown};
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
+use crate::net::Owner;
+use crate::net::owner_tests::Mux;
 use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Media, SimControl};
 use crate::storage::gate_fixture::{Control, Reserving, Ticking, ZeroClock, arena_with};
@@ -139,6 +141,12 @@ struct Drive<'d> {
     /// What the caller's hook returns in each turn, from the state of the duties' open, in place of `exit`: it
     /// sets no stop, so the duties, the owner's state or this hook end the tenure.
     hooked: Option<Box<dyn FnMut(Open) -> Option<Exit>>>,
+    /// The hook of the first serving turn withdraws the authority for a recorded force detach, returns no exit
+    /// and sets no stop: the state it leaves the owner in ends the tenure with a request to retire.
+    detached: bool,
+    /// Holds the hook back until the owner has an entry to report: its turns return no exit and set no stop
+    /// before the first serving turn whose owner holds a recorded view.
+    entered: bool,
     start: Start,
     /// Runs in the connect, the sequence's first device step.
     connecting: Box<dyn FnMut()>,
@@ -170,6 +178,8 @@ impl Drive<'_> {
             exit: None,
             halted: false,
             hooked: None,
+            detached: false,
+            entered: false,
             start: Start::Starts,
             connecting: Box::new(|| {}),
             started: Box::new(|| {}),
@@ -211,6 +221,18 @@ impl Drop for Planted {
     }
 }
 
+/// Gives a closure the signature of an incarnation's hook, so its owner's lifetimes are the incarnation's.
+fn as_hook<'s, 'a, 'm, 'l, F>(hook: F) -> F
+where
+    F: FnMut(
+        &mut Owner<'s, 'a, 'm, TestPlatform, Reserving, Mux<'a>>,
+        &Duties<'l, Recorder, MemLog, TestPlatform>,
+        u64,
+    ) -> Option<Exit>,
+{
+    hook
+}
+
 /// One incarnation over `world` that publishes to `link`, through [`incarnate`], with the recovery helpers and
 /// the store lane inline. The caller's stop takes a driver as stopped and refuses every other custody. Every
 /// incarnation is held to [`paired`].
@@ -219,6 +241,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         exit,
         halted,
         mut hooked,
+        detached,
+        entered,
         start,
         mut connecting,
         mut started,
@@ -356,19 +380,26 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let incarnated = inline(|| {
         let gates = (&gate, StandbyGate::qualified());
         let turned = Cell::new(0_u32);
-        let hook = |_: &mut _, duties: &Duties<'_, Recorder, MemLog, TestPlatform>, _| {
+        let hook = as_hook(|owner, duties, now| {
             note("turn");
             turned.set(turned.get() + 1);
+            let ran_on = turned.get() == 100_000;
+            let never = ran_on.then(|| Exit::Fault("the tenure never ended".to_owned()));
+            if entered && owner.report_entry(now, &duties.observed()).is_none() {
+                return never;
+            }
+            if detached {
+                owner.authority_event(Event::Withdraw(Withdrawal::ForceDetach), now);
+                return never;
+            }
             if let Some(hooked) = hooked.as_mut() {
-                let ran_on = turned.get() == 100_000;
-                let never = ran_on.then(|| Exit::Fault("the tenure never ended".to_owned()));
                 return hooked(duties.open()).or(never);
             }
             if exit.is_none() || halted {
                 stop.store(true, Ordering::Release);
             }
             exit.clone()
-        };
+        });
         let mut ticks = turns(&control);
         let now = || {
             let mut opening = opening.borrow_mut();
@@ -698,7 +729,8 @@ fn one_exit(row: &Row) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// An incarnation over the warm volume whose first serving turn returns `exit`. A park's first period moves the
+/// An incarnation over the warm volume whose hook returns `exit` from the first serving turn at which the owner
+/// has an entry to report; the turns ahead of it count as one. A park's first period moves the
 /// shard record to another owner, so its next role read ends it. With `again`, the caller runs a second restart
 /// behind an exit that parks.
 fn row(exit: Exit, again: bool) -> Row {
@@ -716,10 +748,12 @@ fn row(exit: Exit, again: bool) -> Row {
     };
     let drive = Drive {
         exit: Some(exit.clone()),
+        entered: true,
         park: &mut park,
         ..Drive::plain()
     };
     let mut ran = incarnation(&world, &link, drive);
+    ran.events.dedup();
     let ending = ran.ending.expect("a restart role runs its sequence");
     if again && exit.parks() {
         let (disk, _control) = world.driver();
@@ -770,6 +804,11 @@ fn each_kind_of_exit_ends_its_incarnation_once_and_only_a_parking_exit_waits_for
                 assert_eq!(row.left, Some(Exit::Rerun(Rerun::RoleChanged)), "{exit:?}");
                 let label = parked.and_then(|status| status.ended);
                 assert_eq!(label, Some(Label::from(&exit)), "{exit:?}");
+                let entry = parked.and_then(|status| status.entry);
+                assert!(
+                    entry.is_some(),
+                    "{exit:?}: the parked status keeps the entry of the turn the hook ended"
+                );
                 let order = ["told", "turn", "stop", "lane", "park"];
                 assert_eq!(row.events, order, "{exit:?}: the stop precedes the park");
             }
@@ -1504,12 +1543,68 @@ fn a_tenure_its_duties_retire_parks_on_the_status_of_its_last_turn() {
     assert_eq!((entry.serving, entry.flip), (Some(State::Withdrawn), true));
 }
 
+/// The link side's hold of a status cell, which refuses every publication until it drops.
+type Hold = Box<dyn std::ops::Deref<Target = Option<Status>>>;
+
+/// A tenure the caller's hook ends parks on the status of that turn, built behind the hook: its parked status
+/// carries the turn's entry, as the owner's state stood when the hook returned. The hook ends the tenure with an
+/// exit of its own, or it withdraws the authority and returns none, so the owner's state names the request to
+/// retire. The cell takes the parked status, or the link side holds the cell from the lane's start and the parked
+/// status returns unpublished with the same entry.
+#[test]
+fn a_tenure_its_hook_ends_parks_on_the_status_of_that_turn_behind_the_hook() {
+    for (detached, held) in [(false, false), (false, true), (true, false), (true, true)] {
+        let world = World::warm(false);
+        let link: &'static Link = Box::leak(Box::default());
+        let hold: Rc<RefCell<Option<Hold>>> = Rc::default();
+        let holding = Rc::clone(&hold);
+        let drive = Drive {
+            exit: (!detached).then_some(Exit::Retired),
+            detached,
+            entered: true,
+            started: Box::new(move || {
+                if held {
+                    *holding.borrow_mut() = Some(Box::new(link.status.hold()));
+                }
+            }),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        drop(hold.borrow_mut().take());
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let row = (detached, held);
+        match detached {
+            true => assert!(matches!(ending.exit, Exit::Retire(_)), "{row:?}"),
+            false => assert_eq!(ending.exit, Exit::Retired, "{row:?}"),
+        }
+        assert_eq!(ending.left, Some(Exit::Stopped), "{row:?}");
+        let parked = match held {
+            true => *(ending.unpublished).expect("the parked status returns unpublished"),
+            false => {
+                assert!(ending.unpublished.is_none(), "{row:?}");
+                link.status.take().expect("the cell took the parked status")
+            }
+        };
+        assert_eq!(
+            (parked.phase, parked.ended),
+            (Phase::Parked, Some(Label::from(&ending.exit))),
+            "{row:?}"
+        );
+        let entry =
+            (parked.entry).expect("the parked status keeps the entry of the turn the hook ended");
+        let behind = match detached {
+            true => (Some(State::Withdrawn), true),
+            false => (Some(State::Serving), false),
+        };
+        assert_eq!((entry.serving, entry.flip), behind, "{row:?}");
+    }
+}
+
 /// A tenure whose last status the held cell refused returns it unpublished, unless the cell takes the parked
 /// status of its park, which is built on that status. The link side holds the cell from the lane's start, and
 /// lets it go in the caller's stop or never.
 #[test]
 fn a_parked_status_the_cell_takes_leaves_no_final_status_unpublished() {
-    type Hold = Box<dyn std::ops::Deref<Target = Option<Status>>>;
     for released in [true, false] {
         let world = World::warm(false);
         let link: &'static Link = Box::leak(Box::default());
