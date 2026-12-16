@@ -27,10 +27,24 @@ fn free() -> io::Result<()> {
     Ok(())
 }
 
+/// `kept_at` fails the unlink of `aside` with `EIO` and passes each other name to the kernel.
+fn kept_at(aside: &str, held: &File, name: &str) -> io::Result<()> {
+    match name == aside {
+        true => Err(io::Error::from_raw_os_error(libc::EIO)),
+        false => removed(held, name),
+    }
+}
+
 impl State {
     /// `publish` is `published` with the kernel's sync of the directory.
     fn publish(&self, name: &str, bytes: &[u8], go: Go<'_>) -> Result<(), String> {
         self.published(name, bytes, &File::sync_all, go)
+    }
+
+    /// `keep_the_withdrawn_record` makes the unlink of `cell-record.withdrawn` fail with `EIO`
+    /// from here on.
+    pub(in super::super) fn keep_the_withdrawn_record(&mut self) {
+        self.unlink = |held, name| kept_at("cell-record.withdrawn", held, name);
     }
 }
 
@@ -642,6 +656,99 @@ fn the_record_s_names_read_as_vacant_where_neither_holds_an_entry() {
         .expect_err("the record is withdrawn");
     assert!(reason.contains("its removal is not synced"), "{reason}");
     assert!(vacant(), "a withdrawal leaves neither name");
+}
+
+#[test]
+fn a_file_whose_unlink_fails_behind_its_move_keeps_the_record_s_names_from_reading_vacant() {
+    let scratch = Scratch::new("measure-raw-state-vacant-withdrawn");
+    let path = directory(&scratch, "state", 0o700);
+    let mut state = State::admitted(&path, &free).expect("the directory is admitted");
+    let vacant = |state: &State| state.vacant(RECORD).expect("each name's status reads");
+    let unsynced = |_: &File| Err(io::Error::from_raw_os_error(libc::EIO));
+    let exit_0 = b"{\"exit\": 0}\n";
+
+    state.keep_the_withdrawn_record();
+    let withdrawn = state.published(RECORD, exit_0, &unsynced, &free);
+    assert!(withdrawn.is_err(), "the directory sync fails");
+    assert_eq!(names(&path), ["cell-record.withdrawn"]);
+    let aside = path.join("cell-record.withdrawn");
+    let stands = fs::read(&aside).expect("the withdrawn record reads");
+    assert_eq!(stands, exit_0);
+    assert!(
+        !vacant(&state),
+        "the record of exit 0 stands at cell-record.withdrawn, so no second record takes its name"
+    );
+    fs::remove_file(&aside).expect("the entry is removed");
+    assert!(vacant(&state), "none of the four names holds an entry");
+
+    state.unlink = |held, name| kept_at("cell-record.tmp.withdrawn", held, name);
+    let unstaged = state.publish(RECORD, exit_0, &free);
+    assert!(unstaged.is_err(), "the staged file's unlink fails");
+    assert_eq!(names(&path), ["cell-record.tmp.withdrawn"]);
+    assert!(
+        !vacant(&state),
+        "the staged file stands at cell-record.tmp.withdrawn, where a second record's would go"
+    );
+    fs::remove_file(path.join("cell-record.tmp.withdrawn")).expect("the entry is removed");
+    assert!(vacant(&state), "none of the four names holds an entry");
+}
+
+#[test]
+fn a_removal_whose_unlink_fails_names_the_withdrawn_name_as_the_one_that_may_stand() {
+    let scratch = Scratch::new("measure-raw-state-unlink-named");
+    let path = directory(&scratch, "state", 0o700);
+    let mut state = State::admitted(&path, &free).expect("the directory is admitted");
+    let failed = io::Error::from_raw_os_error(libc::EIO);
+    let unsynced = |_: &File| Err(io::Error::from_raw_os_error(libc::EIO));
+
+    state.keep_the_withdrawn_record();
+    let reason = state
+        .published(RECORD, b"own\n", &unsynced, &free)
+        .expect_err("the directory sync fails");
+    assert_eq!(
+        reason,
+        format!(
+            "cell-record: {failed}; the installed entry is not removed for certain: \
+             cell-record.withdrawn is not unlinked: {failed}, so cell-record.withdrawn may stand"
+        )
+    );
+    assert_eq!(names(&path), ["cell-record.withdrawn"]);
+    fs::remove_file(path.join("cell-record.withdrawn")).expect("the entry is removed");
+
+    state.unlink = |held, name| kept_at("cell-record.tmp.withdrawn", held, name);
+    let reason = state
+        .publish(RECORD, b"own\n", &free)
+        .expect_err("the staged file's unlink fails");
+    assert_eq!(
+        reason,
+        format!(
+            "cell-record: cell-record.tmp.withdrawn is not unlinked: {failed}; the installed \
+             entry is removed again"
+        )
+    );
+    assert_eq!(names(&path), ["cell-record.tmp.withdrawn"]);
+    fs::remove_file(path.join("cell-record.tmp.withdrawn")).expect("the entry is removed");
+
+    state.unlink = |held, name| kept_at("cell-workload.withdrawn", held, name);
+    let calls = std::cell::Cell::new(0_u32);
+    let go = || {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            3.. => Err(io::Error::other("left at its bound")),
+            _ => Ok(()),
+        }
+    };
+    let reason = state
+        .copy(WORKLOAD, b"bytes\n", &go)
+        .expect_err("the copy is refused behind its creation");
+    assert_eq!(
+        reason,
+        format!(
+            "cell-workload: left at its bound; the copy is not removed: cell-workload.withdrawn \
+             is not unlinked: {failed}"
+        )
+    );
+    assert_eq!(names(&path), ["cell-workload.withdrawn"]);
 }
 
 #[test]

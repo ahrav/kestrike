@@ -127,6 +127,35 @@ fn a_refused_record_of_exit_0_that_leaves_an_entry_at_its_names_gets_no_second_r
     assert_eq!(record, b"{\"exit\": 0}\n");
 }
 
+fn unsynced(_: &File) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::EIO))
+}
+
+#[test]
+fn a_record_of_exit_0_left_at_its_withdrawn_name_by_a_failed_unlink_gets_no_second_record() {
+    let scratch = Scratch::new("measure-raw-run-withdrawn-kept");
+    let far = Duration::from_secs(600);
+    let mut run = admitted_in(&scratch, far, far);
+    run.synced = unsynced;
+    let admitted = Arc::get_mut(&mut run.admitted).expect("the case alone holds the admission");
+    admitted.state.keep_the_withdrawn_record();
+    let state = scratch.0.join("state");
+    let exit_0 = "{\"exit\": 0}\n";
+    let text = exit_0.to_owned();
+    let code = run.recorded(text, Collected::default(), ungiven(), quiet());
+    assert_eq!(code, Some(1), "the run is refused");
+    let entry = |name: String| {
+        let text = fs::read_to_string(state.join(&name)).expect("an entry reads");
+        (name, text)
+    };
+    let held: Vec<(String, String)> = listed(&state).into_iter().map(entry).collect();
+    assert_eq!(
+        held,
+        [("cell-record.withdrawn".to_owned(), exit_0.to_owned())],
+        "no record of exit 1 stands beside the record of exit 0"
+    );
+}
+
 static UNREAD: std::sync::OnceLock<(io::PipeReader, OwnedFd)> = std::sync::OnceLock::new();
 
 fn unread() -> io::Result<OwnedFd> {

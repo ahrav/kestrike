@@ -142,7 +142,9 @@ there. A copy that fails behind its creation is removed again where it is the fi
 made. Each removal of a file the command made, a copy, cell-record.tmp or a cell-record it
 withdraws, moves the name to <name>.withdrawn, reads the entry there and unlinks it where it is
 the command's file: that reading and the unlink are two steps, and the unlink removes an entry
-that another writer puts at <name>.withdrawn between them. Both steps read the two copies. The
+that another writer puts at <name>.withdrawn between them. Where that unlink fails, the file
+stays at <name>.withdrawn, and the command's diagnostic names that name as not unlinked.
+Both steps read the two copies. The
 command's own working directory stays as it was: it
 gives each step's supervisor the state directory as that child's working directory, under the
 name of the descriptor it holds (/proc/self/fd/<n>), which the kernel resolves at the child's
@@ -261,7 +263,8 @@ still that file. Whatever that removal returns, it removes its own file at cell-
 same way. Behind both removals it syncs the directory, says that the installed entry is removed
 again, and exits 1. Where a removal or that sync fails in turn, or the withdrawal stops ahead of
 that sync, it says that cell-record may stand, and it names cell-record.tmp where that file's
-removal failed. It reads the identity of the entry at cell-record ahead of the
+removal failed. Where the unlink of cell-record.withdrawn fails, the name it says may stand is
+cell-record.withdrawn. It reads the identity of the entry at cell-record ahead of the
 directory sync and once more behind it. An entry at cell-record or at cell-record.tmp that the
 command reads as another writer's stays as it is: the command says that the name holds another
 file and exits 1. An entry that takes a name between that reading and the command's move of
@@ -269,10 +272,12 @@ the name to its .withdrawn name is read as another file there and moved back.
 The publication of a record of exit 0 reads the recorded signals ahead of each of its steps,
 the link included. A signal it reads there removes the file it staged or installed, and the
 command publishes the record of exit 1 in its place. Where that publication is refused with no
-signal recorded, its thread reads the names cell-record and cell-record.tmp once more: where
-neither holds an entry, as behind a withdrawal, the command publishes the record of exit 1 in
-its place, once and inside the publication's bound. Where either name holds an entry or does
-not read, or the publication has not returned, it publishes no second record.
+signal recorded, its thread reads four names once more, cell-record, cell-record.tmp,
+cell-record.withdrawn and cell-record.tmp.withdrawn: where none holds an entry, as behind a
+withdrawal, the command publishes the record of exit 1 in its place, once and inside the
+publication's bound. Where one of them holds an entry, as a file whose unlink failed holds its
+.withdrawn name, or does not read, or the publication has not returned, it publishes no second
+record.
 Behind a record of exit 0 the command writes the judge's MEASURE lines to standard output, as
 the judge printed them, and waits for a standard output that takes no byte until the limit's
 last second. A signal recorded behind the record refuses the lines where the command reads it
@@ -364,8 +369,8 @@ enum Left {
 
 enum Unpublished {
     Refused(String),
-    /// The publication is refused, and its thread then read no entry at the record's name and
-    /// none at the staging name.
+    /// The publication is refused, and its thread then read no entry at the record's name, at
+    /// the staging name and at the `.withdrawn` name of each.
     Vacant(String),
     Unsure(String),
 }
@@ -1063,8 +1068,9 @@ impl Run {
 
     /// `recorded` publishes `text`, the record of exit 0, and returns `None` once it stands.
     /// Where that publication is refused behind a signal recorded on `heard`, or with no entry
-    /// left at the record's name and at the staging name, `recorded` publishes the record of
-    /// exit 1 in its place. Every refusal returns the command's exit.
+    /// left at the record's name, at the staging name and at the `.withdrawn` name of each,
+    /// `recorded` publishes the record of exit 1 in its place. Every refusal returns the
+    /// command's exit.
     fn recorded(
         &self,
         text: String,

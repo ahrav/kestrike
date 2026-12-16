@@ -10,6 +10,7 @@
 //! The command reopens the verified file through its descriptor, reads it, and syncs it.
 
 use std::ffi::CString;
+use std::fmt;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -39,11 +40,29 @@ const NOREPLACE: Word = libc::RENAME_NOREPLACE as Word;
 pub(super) struct State {
     path: PathBuf,
     held: File,
+    /// The unlink of a file at its `.withdrawn` name, the last step of `retire`.
+    unlink: Unlink,
+}
+
+/// `Unretired` is the refusal of `retire`, stated by `error`. `aside` is the `.withdrawn` name
+/// where the unlink failed behind the move: the file stands there unless that unlink took
+/// effect. Every other refusal leaves `aside` empty.
+struct Unretired {
+    aside: Option<String>,
+    error: io::Error,
+}
+
+impl fmt::Display for Unretired {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(text)
+    }
 }
 
 pub(super) type Synced<'s> = &'s dyn Fn(&File) -> io::Result<()>;
 
 type Rename<'r> = &'r dyn Fn(&File, &str, &str) -> io::Result<()>;
+
+type Unlink = fn(&File, &str) -> io::Result<()>;
 
 pub(super) type Go<'g> = &'g dyn Fn() -> io::Result<()>;
 
@@ -266,6 +285,7 @@ impl State {
         let state = State {
             path: path.to_owned(),
             held,
+            unlink: removed,
         };
         state.stands()?;
         state.probed(go, rename)?;
@@ -397,37 +417,52 @@ impl State {
     /// `retire` removes `name` where it holds `file`: it moves the name to `<name>.withdrawn`,
     /// reads the entry there and unlinks that name where the entry is `file`. The reading and
     /// the unlink are two steps, so the unlink removes an entry that another writer puts at
-    /// `<name>.withdrawn` between them. An entry that reads as another file ahead of the move
-    /// stays at `name`. One that reads so at `<name>.withdrawn` goes back to `name` where the
-    /// move back succeeds and stays at `<name>.withdrawn` where it fails.
-    fn retire(&self, name: &str, file: &File) -> io::Result<()> {
+    /// `<name>.withdrawn` between them. Where the unlink fails, `file` stays at
+    /// `<name>.withdrawn` and the refusal names that name. An entry that reads as another file
+    /// ahead of the move stays at `name`. One that reads so at `<name>.withdrawn` goes back to
+    /// `name` where the move back succeeds and stays at `<name>.withdrawn` where it fails.
+    fn retire(&self, name: &str, file: &File) -> Result<(), Unretired> {
+        let aside = format!("{name}.withdrawn");
+        let unmoved = |error: io::Error| Unretired { aside: None, error };
+        self.set_aside(name, &aside, file).map_err(unmoved)?;
+        (self.unlink)(&self.held, &aside).map_err(|error| Unretired {
+            error: io::Error::other(format!("{aside} is not unlinked: {error}")),
+            aside: Some(aside),
+        })
+    }
+
+    /// `set_aside` is the move of `retire`: it returns `Ok` once `aside` reads as `file`.
+    fn set_aside(&self, name: &str, aside: &str, file: &File) -> io::Result<()> {
         if !own(&self.held, name, file)? {
             return Err(io::Error::other(format!(
                 "{name} holds another file than the one written, and that entry stays as it is"
             )));
         }
-        let aside = format!("{name}.withdrawn");
-        renamed(&self.held, name, &aside)?;
-        let taken = match own(&self.held, &aside, file) {
-            Ok(true) => return removed(&self.held, &aside),
+        renamed(&self.held, name, aside)?;
+        let taken = match own(&self.held, aside, file) {
+            Ok(true) => return Ok(()),
             Ok(false) => "the name holds another file than the one written".to_owned(),
             Err(error) => error.to_string(),
         };
-        Err(io::Error::other(match renamed(&self.held, &aside, name) {
+        Err(io::Error::other(match renamed(&self.held, aside, name) {
             Ok(()) => format!("{taken}; that entry stands at {name} again"),
             Err(error) => format!("{taken}; that entry now stands at {aside}: {error}"),
         }))
     }
 
-    /// `vacant` holds where neither `name` nor its staging name holds an entry. A name whose
-    /// status does not read is an error.
+    /// `vacant` holds where none of four names holds an entry: `name`, its staging name
+    /// `<name>.tmp`, and `<name>.withdrawn` and `<name>.tmp.withdrawn`, where `retire` leaves
+    /// the file of each whose unlink fails. A name whose status does not read is an error.
     pub(super) fn vacant(&self, name: &str) -> io::Result<bool> {
         let absent = |name: &str| match identity(&self.held, name) {
             Ok(_) => Ok(false),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
             Err(error) => Err(error),
         };
-        Ok(absent(name)? && absent(&format!("{name}.tmp"))?)
+        let unused = |name: &str| -> io::Result<bool> {
+            Ok(absent(name)? && absent(&format!("{name}.withdrawn"))?)
+        };
+        Ok(unused(name)? && unused(&format!("{name}.tmp"))?)
     }
 
     /// `published` installs `bytes` at `name` and syncs the directory with `synced`, behind the
@@ -469,8 +504,9 @@ impl State {
         let foreign = || {
             format!("{name} holds another file than the one written, and that entry stays as it is")
         };
+        let stated = |left: Unretired| left.error;
         let cleared = || match own(held, &staging, &file) {
-            Ok(true) => self.retire(&staging, &file),
+            Ok(true) => self.retire(&staging, &file).map_err(stated),
             Ok(false) => Ok(()),
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error),
@@ -485,6 +521,7 @@ impl State {
         let confirmed = match (moved, read) {
             (Ok(()), Ok(true)) => self
                 .retire(&staging, &file)
+                .map_err(stated)
                 .and_then(|()| go())
                 .and_then(|()| synced(held))
                 .and_then(|()| go())
@@ -517,9 +554,12 @@ impl State {
         let unsynced =
             |error: io::Error| io::Error::other(format!("its removal is not synced: {error}"));
         let retired = self.retire(name, &file);
+        // The installed entry may stand at the `.withdrawn` name behind an unlink that fails.
+        let aside = retired.as_ref().err().and_then(|left| left.aside.clone());
+        let place = aside.as_deref().unwrap_or(name);
         let staged =
             cleared().map_err(|left| io::Error::other(format!("{staging} is not removed: {left}")));
-        let withdrawn = match (retired, staged) {
+        let withdrawn = match (retired.map_err(stated), staged) {
             (Ok(()), Ok(())) => go().and_then(|()| synced(held)).map_err(unsynced),
             (Err(first), Ok(())) | (Ok(()), Err(first)) => Err(first),
             (Err(first), Err(second)) => Err(io::Error::other(format!("{first}; {second}"))),
@@ -528,7 +568,7 @@ impl State {
             Ok(()) => format!("{name}: {error}; the installed entry is removed again"),
             Err(left) => format!(
                 "{name}: {error}; the installed entry is not removed for certain: {left}, so \
-                 {name} may stand"
+                 {place} may stand"
             ),
         })
     }
