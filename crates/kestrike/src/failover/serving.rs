@@ -403,6 +403,10 @@ pub struct Machine {
     /// `superseded`.
     successor: bool,
     withhold: Withhold,
+    /// SUCCESSOR-WAIT sets a lower bound on admission: the first record-basis renewal after arming fixes the bound at
+    /// `submitted_at.saturating_add(self.bounds.window())`.
+    settles: bool,
+    settled: Option<u64>,
 }
 
 impl Machine {
@@ -424,7 +428,15 @@ impl Machine {
             superseded: false,
             successor: false,
             withhold: Withhold::default(),
+            settles: false,
+            settled: None,
         }
+    }
+
+    /// Call `settle` while `window_start` is `None` to arm SUCCESSOR-WAIT. Repeated calls preserve an existing wait.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn settle(&mut self) {
+        self.settles |= self.window_start.is_none();
     }
 
     pub fn gated(bounds: Bounds, session: &Session, pair: Pair) -> Self {
@@ -793,10 +805,14 @@ impl Machine {
     /// The gate's inputs at `now`: the five fields the gate reads and the withhold evaluated at the same `now`.
     #[inline]
     fn standing(&self, now: u64) -> Standing {
+        let window_start = match (self.window_start, self.settled) {
+            (Some(start), Some(settled)) => Some(start.max(settled)),
+            (start, _) => start,
+        };
         Standing {
             state: self.state,
             token: self.token,
-            window_start: self.window_start,
+            window_start,
             window_end: self.window_end,
             fills: self.fills,
             withheld: self.withhold.withholds(now),
@@ -827,6 +843,9 @@ impl Machine {
     /// Advances the start to the latest submission and extends the end to `submitted_at + delta`; a Report submitted earlier than the one that set the window leaves it, and a sum past `u64::MAX` saturates at the latest representable instant.
     fn renew(&mut self, submitted_at: u64) -> u64 {
         let until = submitted_at.saturating_add(self.bounds.window());
+        if self.settles && self.settled.is_none() && self.basis == Some(Basis::Record) {
+            self.settled = Some(until);
+        }
         let until = self.window_end.map_or(until, |end| end.max(until));
         self.window_start = Some(
             self.window_start

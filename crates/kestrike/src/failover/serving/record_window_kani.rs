@@ -230,6 +230,8 @@ mod verification {
             superseded: false,
             successor: false,
             withhold: Withhold::default(),
+            settles: false,
+            settled: None,
         }
     }
 

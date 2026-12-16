@@ -24,12 +24,11 @@ use crate::host::serve::tests::{Wire, attachment, endpoint};
 use crate::host::serve::{Rising, start_up, turn_up};
 use crate::host::{HostGate, Inputs};
 use crate::storage::device::sim::{SimControl, media};
-use crate::storage::gate_fixture::{OwnerClock, Strategy, arena_with, bounds_with, limits};
-use crate::storage::page_coverage::Progress;
+use crate::storage::gate_fixture::{arena_with, bounds_with, limits};
 use crate::storage::store_tests::{client, shard};
 use crate::storage::volume_fixture::MEDIA;
 use crate::storage::warm_sim::storage;
-use crate::storage::{EngineBudget, Readiness};
+use crate::storage::{EngineBudget, Readiness, WorkBudget};
 
 /// `Reads` models the old owner's store reads after the successor write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,12 +41,33 @@ enum Reads {
     Unavailable,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    Present,
+    Settled,
+    Short,
+}
+
+struct Fast {
+    now: Rc<Cell<u64>>,
+    per_mille: u64,
+}
+
+impl crate::storage::ServingClock for Fast {
+    fn now_us(&self) -> Option<u64> {
+        let elapsed = self.now.get();
+        Some(OFFSET + elapsed + elapsed * self.per_mille / 1000)
+    }
+}
+
 /// Each time field counts serving-clock microseconds from the successor write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Overlap {
     window_left: u64,
     successor_admits: u64,
+    successor_acknowledges: u64,
     old_stops: u64,
+    old_admits_after_acknowledgment: u64,
     both: u64,
     /// `last_both` records the last time both GET gates admit, or `None` for zero overlap.
     last_both: Option<u64>,
@@ -82,7 +102,7 @@ fn beside(world: &World) -> World {
     }
 }
 
-fn overlap(gap: u64, pace: u64, reads: Reads) -> Overlap {
+fn overlap(gap: u64, pace: u64, reads: Reads, (wait, fast): (Wait, u64)) -> Overlap {
     assert!(gap.is_multiple_of(STEP) && gap + 3 * STEP < VIEW, "{gap}");
     let measured = Cell::new(None);
     live_with_duties(|world, owner, duties, control, _| {
@@ -112,12 +132,9 @@ fn overlap(gap: u64, pace: u64, reads: Reads) -> Overlap {
         }
 
         let other = beside(world);
-        let clock = OwnerClock {
-            strategy: Strategy::Honest {
-                offset_us: OFFSET,
-                error_us: 0,
-            },
+        let clock = Fast {
             now: Rc::clone(&world.clock),
+            per_mille: fast,
         };
         let arena = arena_with(16, 9);
         let blank = media(MEDIA);
@@ -126,10 +143,14 @@ fn overlap(gap: u64, pace: u64, reads: Reads) -> Overlap {
             volume: successor_volume(),
             ..*crate::host::recover_tests::inputs().holder()
         };
+        let window = match wait {
+            Wait::Short => DELTA / 2,
+            Wait::Present | Wait::Settled => DELTA,
+        };
         let inputs = Inputs::new(
             shard(),
             holder,
-            bounds_with(limits(), DELTA, 0),
+            bounds_with(limits(), window, 0),
             limits(),
             4,
         )
@@ -146,13 +167,9 @@ fn overlap(gap: u64, pace: u64, reads: Reads) -> Overlap {
             owned.authority.session().generation().get(),
             held.generation.get() + 1
         );
-        assert_eq!(
-            owned
-                .fencing
-                .cover_page(&mut client(&world.store), &[entry(3, 5)]),
-            Ok(Progress::Done),
-            "the successor acknowledges an invalidation"
-        );
+        if wait != Wait::Present {
+            owned.authority = crate::storage::gate_fixture::settling(owned.authority);
+        }
         let mut records = other.client();
         let mut renewal = Renewal::new(&mut records);
         let pool = storage(1);
@@ -200,6 +217,9 @@ fn stepped(
 ) -> Overlap {
     let (mut live, mut both, mut last_both) = (false, 0, None);
     let (mut successor_admits, mut old_stops) = (None, None);
+    let (mut held, mut acknowledged, mut successor_acknowledges) = (false, Vec::new(), None);
+    let mut old_admits_after_acknowledgment = 0;
+    let mut pages = client(&world.store);
     for _ in 0..400_000 {
         world.clock.set(world.now() + pace);
         let now = world.now();
@@ -222,8 +242,24 @@ fn stepped(
             }
         }
         let at = world.serving() - written;
+        if !held {
+            let (key, interval) = entry(3, 5);
+            let mut work = WorkBudget::new(1024);
+            held = next
+                .invalidate_interval(&key, interval, 2, &mut work)
+                .is_ok();
+        }
+        if held && successor_acknowledges.is_none() {
+            let _ = next.cover_pending(&mut pages, &mut acknowledged, now);
+            if !acknowledged.is_empty() {
+                successor_acknowledges = Some(at);
+            }
+        }
         let new = live && next.readiness() == Readiness::Live && admits(next);
         let old = admits(owner);
+        if old && successor_acknowledges.is_some() {
+            old_admits_after_acknowledgment += 1;
+        }
         if new && successor_admits.is_none() {
             successor_admits = Some(at);
         }
@@ -234,14 +270,17 @@ fn stepped(
             both += 1;
             last_both = Some(at);
         }
-        if successor_admits.is_some() && world.serving() >= end + 2 * STEP {
+        let settled = successor_admits.is_some() && successor_acknowledges.is_some();
+        if settled && world.serving() >= end + 2 * STEP {
             break;
         }
     }
     Overlap {
         window_left: end - written,
         successor_admits: successor_admits.expect("the successor reaches Live and admits"),
+        successor_acknowledges: successor_acknowledges.expect("the successor's INVALIDATE"),
         old_stops: old_stops.expect("the old owner stops admitting"),
+        old_admits_after_acknowledgment,
         both,
         last_both,
     }
@@ -254,8 +293,8 @@ const PACES: [u64; 4] = [1, 2, 5, 10];
 fn a_successor_on_another_device_admits_gets_inside_the_old_owner_s_record_window() {
     for gap in GAPS {
         for pace in PACES {
-            let held = overlap(gap, pace, Reads::Held);
-            println!("OVERLAP reads=Held gap={gap} pace={pace} {held:?}");
+            let held = overlap(gap, pace, Reads::Held, (Wait::Present, 0));
+            println!("OVERLAP wait=Present reads=Held gap={gap} pace={pace} {held:?}");
             assert_eq!(
                 held.old_stops, held.window_left,
                 "the old owner admits GETs to the end of its window"
@@ -266,9 +305,13 @@ fn a_successor_on_another_device_admits_gets_inside_the_old_owner_s_record_windo
                 Some((held.window_left - 1) / pace * pace),
                 "both owners admit GETs at the last step inside the old owner's window"
             );
+            assert!(
+                held.old_admits_after_acknowledgment > 0,
+                "the old owner admits a GET behind the successor's acknowledged INVALIDATE"
+            );
             for reads in [Reads::Answered, Reads::Unavailable] {
-                let viewed = overlap(gap, pace, reads);
-                println!("OVERLAP reads={reads:?} gap={gap} pace={pace} {viewed:?}");
+                let viewed = overlap(gap, pace, reads, (Wait::Present, 0));
+                println!("OVERLAP wait=Present reads={reads:?} gap={gap} pace={pace} {viewed:?}");
                 assert_eq!(viewed.successor_admits, held.successor_admits);
                 assert!(
                     viewed.old_stops + gap <= VIEW + pace,
@@ -279,4 +322,56 @@ fn a_successor_on_another_device_admits_gets_inside_the_old_owner_s_record_windo
             }
         }
     }
+}
+
+#[test]
+fn a_successor_that_waits_one_window_admits_and_acknowledges_behind_the_old_owner_s_window() {
+    for reads in [Reads::Held, Reads::Answered, Reads::Unavailable] {
+        for gap in GAPS {
+            for pace in PACES {
+                let waited = overlap(gap, pace, reads, (Wait::Settled, 0));
+                println!("OVERLAP wait=Settled reads={reads:?} gap={gap} pace={pace} {waited:?}");
+                assert_eq!(
+                    (waited.both, waited.old_admits_after_acknowledgment),
+                    (0, 0),
+                    "{waited:?}"
+                );
+                assert!(waited.successor_admits >= waited.window_left, "{waited:?}");
+                assert!(
+                    waited.successor_acknowledges >= waited.window_left,
+                    "{waited:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn control_a_successor_that_waits_half_a_window_admits_inside_the_old_owner_s_window() {
+    for gap in GAPS {
+        for pace in PACES {
+            let short = overlap(gap, pace, Reads::Held, (Wait::Short, 0));
+            println!("OVERLAP wait=Short reads=Held gap={gap} pace={pace} {short:?}");
+            assert!(short.both > 0, "{short:?}");
+            assert!(short.old_admits_after_acknowledgment > 0, "{short:?}");
+        }
+    }
+}
+
+#[test]
+fn a_successor_clock_that_runs_ahead_ends_the_wait_inside_the_old_owner_s_window() {
+    let mut first = None;
+    for fast in [0, 5, 10, 15, 20, 25, 30, 50, 100] {
+        let ahead = overlap(0, 1, Reads::Held, (Wait::Settled, fast));
+        println!("OVERLAP wait=Settled fast={fast} reads=Held gap=0 pace=1 {ahead:?}");
+        if ahead.both > 0 && first.is_none() {
+            first = Some(fast);
+        }
+        assert_eq!(ahead.both > 0, first.is_some(), "{fast}: {ahead:?}");
+    }
+    assert_eq!(
+        first,
+        Some(25),
+        "the wait holds while the successor's clock gains less than the slack of this case"
+    );
 }

@@ -88,6 +88,12 @@ pub(crate) fn bounds_with(
     .expect("a window above the Report period, the deadline and the clock error")
 }
 
+/// `settling` arms SUCCESSOR-WAIT when `window_start` is `None`. Repeated calls preserve an existing wait.
+pub(crate) fn settling(mut authority: super::ServingAuthority) -> super::ServingAuthority {
+    authority.machine.settle();
+    authority
+}
+
 /// Crosses `authority`'s serving machine into `Recovering` on `fenced`, or with `None` on the fencing-boundary value
 /// the authority carries, the call the attach gate's pass makes, and returns the token the machine then holds.
 /// `None` when there is no value to cross on or the machine refuses the crossing.
