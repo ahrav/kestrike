@@ -5937,7 +5937,8 @@ fn a_returning_restart_is_judged_by_the_rows_of_its_shard_and_the_bump_of_its_ge
 }
 
 #[test]
-fn a_returning_restart_whose_bump_names_another_owner_fails_the_zone_rule_with_no_bump() {
+fn a_returning_restart_whose_bump_or_recovery_names_another_host_fails_the_zone_rule_with_no_bump()
+{
     let script = lost_alone_then_h0_crashes(the_replacement_names_a_checkpoint, Some(2));
     let (report, _) = scripted_restoring(&Config::lost_alone(1), script, hosts::FAULTED);
     let shard = hosts::FAULTED as u32 + 1;
@@ -5953,7 +5954,14 @@ fn a_returning_restart_whose_bump_names_another_owner_fails_the_zone_rule_with_n
     assert_eq!(bump.owner.get(), H0);
     bump.owner = Host::new(H1).unwrap();
     let unbumped = Verdict::Fail(hosts::NO_BUMP, format!("shard {shard} host {H0}"));
-    assert_eq!(hosts::zone_outcome(&elsewhere), Some(unbumped));
+    assert_eq!(hosts::zone_outcome(&elsewhere), Some(unbumped.clone()));
+    let mut rehosted = report.clone();
+    let recoveries = rehosted.shards[hosts::FAULTED].recoveries.iter_mut();
+    let recovered = recoveries.rev().find(|r| r.tenure == restart);
+    let recovered = recovered.expect("the restart's recovery");
+    assert_eq!(recovered.host.get(), H0);
+    recovered.host = Host::new(H1).unwrap();
+    assert_eq!(hosts::zone_outcome(&rehosted), Some(unbumped));
 }
 
 /// A takeover over a replacement whose first tenure published loads that checkpoint warm. s3's volume is lost

@@ -1774,6 +1774,7 @@ pub(crate) const OTHER_ZONE: &str =
     "a zone loss changed another zone's shard record, volume record, census or tenure";
 pub(crate) const DEPOSED_SERVED: &str = "a deposed host served after its zone returned";
 pub(crate) const NO_BUMP: &str = "a returning owner restarted without an attempt bump";
+pub(crate) const RESTART_TWICE: &str = "a zone log holds one returning restart twice";
 pub(crate) const UNROWED: &str =
     "a zone restart, a lost volume or a stalled volume names a shard that holds no shard row";
 pub(crate) const COLD_RETURN: &str = "a returning owner did not serve its retained set warm";
@@ -1814,6 +1815,7 @@ pub(crate) fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
         );
         return Some(Verdict::Fail(OTHER_ZONE, at));
     }
+    let mut restarted = BTreeSet::new();
     for &(shard, host, tenure, from) in &zones.restarts {
         let rows = report.shards.iter();
         let named = |row: &super::ShardReport| row.placement.shard.get() == shard;
@@ -1821,8 +1823,13 @@ pub(crate) fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
             let at = format!("a zone restart of shard {shard} host {host}");
             return Some(Verdict::Fail(UNROWED, at));
         };
+        if !restarted.insert((shard, host, tenure.g, tenure.a)) {
+            let at = format!("shard {shard} host {host}");
+            return Some(Verdict::Fail(RESTART_TWICE, at));
+        }
         let recoveries = &report.shards[row].recoveries;
         let at = recoveries.iter().rposition(|r| r.tenure == tenure);
+        let at = at.filter(|&at| recoveries[at].host.get() == host);
         let bump = bump_of(report, shard, tenure).filter(|bump| bump.owner.get() == host);
         let (Some(at), Some(bump)) = (at, bump) else {
             return Some(Verdict::Fail(NO_BUMP, format!("shard {shard} host {host}")));

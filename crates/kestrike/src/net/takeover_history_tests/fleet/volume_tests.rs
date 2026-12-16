@@ -885,6 +885,18 @@ fn altered(report: &Report, edit: impl FnOnce(&mut Report)) -> Verdict {
     hosts::expected(&report)
 }
 
+#[test]
+fn a_copied_restart_row_fails_the_zone_rule_where_it_stands_in_for_another_restart() {
+    let zone = passing(&Config::zone_loss(1));
+    let (shard, host, ..) = zone.zones.restarts[0];
+    assert_ne!(zone.zones.restarts[0], zone.zones.restarts[1]);
+    let rows = zone.zones.restarts.len();
+    let copied = altered(&zone, |r| r.zones.restarts[1] = r.zones.restarts[0]);
+    assert_eq!(rows, 6);
+    let at = format!("shard {shard} host {host}");
+    assert_eq!(copied, Verdict::Fail(hosts::RESTART_TWICE, at));
+}
+
 /// `zones.restarts`, `volumes.lost` and `volumes.stalled` use one-based shard IDs to reference `report.shards`.
 #[test]
 fn a_shard_id_that_names_no_row_fails_the_unrowed_rule_from_each_log_that_names_it() {
