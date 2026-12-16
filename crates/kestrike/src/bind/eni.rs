@@ -1131,10 +1131,7 @@ impl Host {
             }
             // A name that holds a space outside ASCII whitespace is one word to `ip` and several to this
             // read. An address or route line with one refuses.
-            let spaced = !plain
-                && line
-                    .chars()
-                    .any(|c| c.is_whitespace() && !c.is_ascii_whitespace());
+            let spaced = !plain && spaced(line);
             // An address prints led by its device's index, `3: ens6    inet
             // 10.0.1.5/24 ...`, and a rule by its priority, `32765:\tfrom
             // 10.0.1.5 lookup 7`, whose words exclude `inet`.
@@ -1649,6 +1646,15 @@ fn priority(word: &str) -> bool {
     link_index(word).is_some()
 }
 
+/// Whether `line` holds whitespace that is no ASCII whitespace, the
+/// vertical tab among it. `ip` ends a word at ASCII whitespace alone, so a
+/// name that holds such a character is one word to `ip` and several to a
+/// reader that ends a word at any whitespace.
+fn spaced(line: &str) -> bool {
+    line.chars()
+        .any(|c| c.is_whitespace() && !c.is_ascii_whitespace())
+}
+
 /// Checks the output of `ip IP_SHOW6` for `netdev`, whose one link-local
 /// address is `link_local`, and returns the device's names: `netdev` and
 /// every `altname` its link line lists. Each IPv6 route of the device must
@@ -1667,7 +1673,9 @@ fn priority(word: &str) -> bool {
 /// `"routes"` for any other IPv6 route of the device, for a multipath route
 /// of the complete listing with a next hop on the device, for a route
 /// there that names no device and for one the reader marks as holding a
-/// program's annotation, and `"rules"` for a rule naming the device
+/// program's annotation, for a route's line of either listing with
+/// whitespace outside ASCII, which both readers here would split a word
+/// at, and `"rules"` for a rule naming the device
 /// or its link-local address.
 fn ipv6_state<'o>(
     output: &'o str,
@@ -1675,10 +1683,17 @@ fn ipv6_state<'o>(
     link_local: Option<Ipv6Addr>,
 ) -> Result<Vec<&'o str>, EniError> {
     let (body, link, complete) = split_link(output, netdev)?;
+    // Both readers below end a word at any whitespace, and `ip` ends one at ASCII whitespace alone: a
+    // route's line with whitespace outside it refuses before either reader splits it.
+    let plain = output.is_ascii() && !output.as_bytes().contains(&0x0b);
+    let spaced = |line: &str| !plain && spaced(line);
     // The listing by device leaves out, before `ip` 6.10, a route that names the device only in a next hop
     // or a nexthop object. The bind removes such a route, which the complete listing shows as a multipath
     // route with a next hop on the device or as a route that names no device.
     for line in complete.lines().filter(|line| !line.trim().is_empty()) {
+        if spaced(line) {
+            return Err(EniError::Unverifiable("routes"));
+        }
         let words: Vec<&str> = line.split_whitespace().collect();
         let route = RouteWords::read(&words, false).ok_or(EniError::Unverifiable("routes"))?;
         // No word behind a program's annotation can be told from the route's own.
@@ -1705,6 +1720,9 @@ fn ipv6_state<'o>(
         if line.split_whitespace().next().is_some_and(priority) {
             rules.push(line);
             continue;
+        }
+        if spaced(line) {
+            return Err(EniError::Unverifiable("routes"));
         }
         let words: Vec<&str> = line
             .split_whitespace()

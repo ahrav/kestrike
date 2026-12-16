@@ -1098,6 +1098,61 @@ fn an_ipv6_seg6local_route_keeps_its_device_behind_a_table_named_as_a_word() {
     );
 }
 
+/// `ip` ends a word at ASCII whitespace alone, so a name with a space
+/// outside it is one word to `ip` and several to a reader that ends a word
+/// at any whitespace. Here a table named `blue`, a no-break space and
+/// `metric` stands behind `vrftable` in a next hop: read as several words,
+/// `vrftable` takes `blue`, `metric` takes the hop's `dev`, and the hop's
+/// device is lost, so a multipath route with that hop on the device reads
+/// as a route of other devices. The capture refuses a route's line of the
+/// IPv6 listings that holds such a space, whatever the line reads as, as
+/// it refuses one of the IPv4 listings: the route with that hop on the
+/// device, the route with it on another device, and a line of the device's
+/// own listing that would else read as the kernel's entry. The control,
+/// the route with a table of an ASCII name and both next hops on other
+/// devices, leaves the capture unchanged.
+#[test]
+fn an_ipv6_route_line_with_a_space_outside_ascii_whitespace_refuses_the_capture() {
+    const COMPLETE: &str = "ip -6 -o route show table all";
+    const OWN: &str = "ip -6 -o route show table all dev ens6";
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fixture.file(
+        "proc/thread-self/net/if_inet6",
+        "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
+    );
+    let captured = |command: &str, output: &str| {
+        let mut outputs = kernel.outputs.borrow_mut();
+        let before = outputs.insert(command.to_owned(), Some(output.to_owned()));
+        drop(outputs);
+        let state = fixture.host.net_state(&kernel, "ens6");
+        let mut outputs = kernel.outputs.borrow_mut();
+        match before {
+            Some(before) => outputs.insert(command.to_owned(), before),
+            None => outputs.remove(command),
+        };
+        state
+    };
+    let multipath = |table: &str, device: &str| {
+        format!(
+            "2001:db8:5::/64 metric 1024 pref medium \\\tnexthop encap seg6local action End.DT4 vrftable {table} dev {device} weight 1 \\\tnexthop via fe80::1 dev d1 weight 1\n"
+        )
+    };
+    let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
+    let refused = Err(EniError::Unverifiable("routes"));
+    assert_eq!(
+        [
+            captured(COMPLETE, &multipath("blue_metric", "d2")),
+            captured(COMPLETE, &multipath("blue\u{a0}metric", "ens6")),
+            captured(COMPLETE, &multipath("blue\u{a0}metric", "d2")),
+            captured(OWN, "fe80::/64 proto kernel\u{a0}metric 256 pref medium\n"),
+        ],
+        [Ok(alone), refused.clone(), refused.clone(), refused],
+        "(an ASCII name, the no-break space ahead of a next hop on the device, ahead of one on another \
+         device, a line of the device's own listing)"
+    );
+}
+
 /// A route of the complete IPv6 listing with a program's annotation
 /// refuses the capture, whatever its other words read as: the annotation
 /// prints as it stands. A multipath route, where the annotation's words
