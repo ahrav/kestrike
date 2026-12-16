@@ -1,6 +1,6 @@
 //! The checker of one run of `measure`: it reads the run's record and prints the cell's result line from it.
 //!
-//! `RESULT` holds the six members of the cell's `check`, written in its order. The run measures no recovery, so `first_hit_ms` and `refill_s` are null. `ok` is false under `judged:lines` where the record lacks one of the two printed lines, its `BATCH` line is no single line with an object that states the record's row, seed and concurrency and that row's own count (the record's fills for row `fill`, its hits for row `hit`) or its `WORK` line holds no digest of eight hexadecimal digits, and under `judged:open` where row `hit` opened otherwise than warm or row `fill` otherwise than cold. Where no readable record of the run and cycle stands the checker prints no line, says `judged:cut` and exits 1.
+//! `RESULT` holds the six members of the cell's `check`, written in its order. The run measures no recovery, so `first_hit_ms` and `refill_s` are null. `ok` is false under `judged:lines` where the record lacks one of the two printed lines, its `BATCH` line is no single line with an object that states the record's row, seed and concurrency and that row's own count (the record's fills for row `fill`, its hits for row `hit`), that count is no count of a batch the measure sends, from 1 to 16777216, or its `WORK` line holds no digest of eight lowercase hexadecimal digits, and under `judged:open` where row `hit` opened otherwise than warm or row `fill` otherwise than cold. Where no readable record of the run and cycle stands the checker prints no line, says `judged:cut` and exits 1.
 
 use std::io::Write;
 use std::path::Path;
@@ -15,6 +15,7 @@ use super::super::cell::owner::Opened;
 use super::super::cell::said::{entered, said};
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, limits_as_errors};
+use super::given::COUNT_MAX;
 use super::record::{self, Read};
 use super::requests::Row;
 
@@ -34,7 +35,8 @@ exited 0.
 Exit 0: RESULT was printed, an object of ok, open, reason_code, format_version, first_hit_ms and refill_s. ok is
 false with the reason code judged:lines where the record lacks a printed line, its BATCH line is no single line
 with an object that states, each once, the record's row, seed and concurrency and that row's own count (the
-record's fills for row fill, its hits for row hit), or its WORK line holds no digest of eight lowercase
+record's fills for row fill, its hits for row hit), that count is no whole number from 1 to 16777216, or its
+WORK line holds no digest of eight lowercase
 hexadecimal digits, and with judged:open where row hit opened
 otherwise than warm or row fill otherwise than cold; else reason_code is the open's. Exit 1: no readable record
 cell-batch.<run>.<cycle> stands (judged:cut, with the kind of the read's error where the read failed), or standard
@@ -75,9 +77,10 @@ fn work_of(line: &str) -> bool {
     digest.is_some_and(|digest| digest.len() == 8 && digest.bytes().all(digit))
 }
 
-/// The result object of `read`, with the members of the cell's `check` in the order it writes them. The `BATCH` line is held to the record's seed and concurrency and to the count of the record's own row, and a record that holds no number for one of the three reads as one that lacks the line.
+/// The result object of `read`, with the members of the cell's `check` in the order it writes them. The `BATCH` line is held to the record's seed and concurrency and to the count of the record's own row, and a record that holds no number for one of the three reads as one that lacks the line. So does a record whose count of its own row is 0 or above [`COUNT_MAX`], the most requests a batch counts: the measure sends no such batch, so no whole run left that record.
 pub(super) fn result(read: &Read) -> Value {
-    let numbers = (read.seed.zip(read.count)).zip(read.concurrency);
+    let count = read.count.filter(|count| (1..=COUNT_MAX).contains(count));
+    let numbers = (read.seed.zip(count)).zip(read.concurrency);
     let stated = read.batch.as_deref().zip(numbers);
     let batch = stated.is_some_and(|(line, ((seed, count), concurrency))| {
         batch_of(line, read.row, (seed, count, concurrency))
@@ -108,6 +111,17 @@ pub(super) fn stood(dir: &Path, name: &str) -> Result<Read, String> {
     text.as_deref().and_then(record::read).ok_or(cut)
 }
 
+thread_local! {
+    /// The words the calling thread's last run of the checker said beside a status other than 0, for a case that holds them: the cut, or the output's refusal.
+    pub(super) static SAID: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Says `words` as the checker's reason for a status other than 0, and keeps them for the calling thread's case.
+fn refused(words: String) {
+    said(format_args!("{words}"));
+    SAID.set(Some(words));
+}
+
 /// `judging` reads the run, the cycle and the state directory from `var`, and prints `RESULT` to `out` from the record `measure` published for them. It returns the command's status.
 pub(super) fn judging(var: Var<'_>, out: &mut impl Write) -> i32 {
     let reader = Reader(var);
@@ -123,7 +137,7 @@ pub(super) fn judging(var: Var<'_>, out: &mut impl Write) -> i32 {
     let read = match stood(&dir, &record::name(&run, cycle)) {
         Ok(read) => read,
         Err(cut) => {
-            said(format_args!("{cut}"));
+            refused(cut);
             return 1;
         }
     };
@@ -131,7 +145,7 @@ pub(super) fn judging(var: Var<'_>, out: &mut impl Write) -> i32 {
         Ok(()) => 0,
         Err(error) => {
             let kind = error.kind();
-            said(format_args!("judged: standard output: {kind:?}"));
+            refused(format!("judged: standard output: {kind:?}"));
             1
         }
     }

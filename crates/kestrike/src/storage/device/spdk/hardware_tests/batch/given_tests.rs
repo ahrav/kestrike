@@ -904,7 +904,6 @@ fn a_missing_or_refused_variable_is_named() {
         ("SEED", "1.5"),
         ("SEED", "18446744073709551616"),
         ("FILLS", "0"),
-        ("FILLS", "16777217"),
         ("FILLS", "9"),
         ("HITS", "0"),
         ("HITS", "16777217"),
@@ -917,6 +916,20 @@ fn a_missing_or_refused_variable_is_named() {
     }
     let most = given_of(Inputs::new("ebs").with("HITS", "16777216")).unwrap();
     assert_eq!(most.hits, 1 << 24);
+
+    // The fills' own bound, over a workload whose population is past it, so the population's rule refuses no such count: one fill above the most keys of a pattern is refused by the count's rule alone.
+    let inputs = Inputs::new("ebs");
+    let (narrow, wide) = (
+        "\"population_objects\": 8,",
+        "\"population_objects\": 16777217,",
+    );
+    let fixture = WORKLOAD.replace("made-warm", "ebs");
+    assert_eq!(fixture.matches(narrow).count(), 1, "premise: the fixture");
+    let peopled = inputs.dir().join("peopled.json");
+    std::fs::write(&peopled, fixture.replace(narrow, wide)).unwrap();
+    let inputs = inputs.with("WORKLOAD", &peopled).with("FILLS", "16777217");
+    let refused = given_of(inputs);
+    assert_eq!(refused.err(), Some(named("FILLS")), "the count's own bound");
 
     // Each spelling names the state directory of the inputs, which stands, and the cell's own reader takes it: the refusal is this module's check of the spelling and no other's.
     for tail in ["sub/../state", "state/", "/state", "./state", "state/."] {

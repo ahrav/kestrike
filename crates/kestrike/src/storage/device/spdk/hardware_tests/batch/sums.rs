@@ -112,6 +112,11 @@ impl Sums {
     pub(super) fn untaken(&self) -> bool {
         !self.ended.is_empty()
     }
+
+    /// The count of the reads whose sums run: each returned a chunk and has not ended. A read's end takes its sum out of them whatever its status.
+    pub(super) fn running(&self) -> usize {
+        self.running.len()
+    }
 }
 
 /// A rig that hands every call on to `rig` and feeds the read events of each step to `sums`.

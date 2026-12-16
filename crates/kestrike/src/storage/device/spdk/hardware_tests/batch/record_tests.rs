@@ -3,18 +3,18 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
 use super::super::cell::owner::Opened;
 use super::super::cell::state;
-use super::judged::judging;
+use super::judged::{SAID, judging};
 use super::judged_tests::{given, lines, opened};
 use super::record::{self, published, retired};
 use super::requests::Row;
 use super::run_tests::Scratch;
-use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
 const RUN: &str = "batch-7";
 
-/// Runs `act` under a script of the record's filesystem steps: `outcomes` fail their steps and `observe` runs as each step is reached. Returns what `act` returned and the steps reached.
+/// Runs `act` under a script of the record's filesystem steps: `outcomes` fail their steps and `observe` runs as each step is reached. Every scripted outcome must be taken: one that `act` never reached fails the case. Returns what `act` returned and the steps reached.
 fn scripted<T>(
     outcomes: Vec<(RecordStep, Scripted)>,
     observe: Box<dyn FnMut(RecordStep)>,
@@ -28,8 +28,16 @@ fn scripted<T>(
     SCRIPT.with(|slot| *slot.borrow_mut() = Some(script));
     let value = act();
     let script = SCRIPT.with(|slot| slot.borrow_mut().take());
-    let reached = script.expect("the script this call set").reached;
-    (value, reached.into_iter().map(|(at, _)| at).collect())
+    let script = script.expect("the script this call set");
+    let untaken: Vec<RecordStep> = script.outcomes.iter().map(|(at, _)| *at).collect();
+    assert!(
+        untaken.is_empty(),
+        "a scripted outcome was not taken: {untaken:?}"
+    );
+    (
+        value,
+        script.reached.into_iter().map(|(at, _)| at).collect(),
+    )
 }
 
 /// The record's name is `cell-batch.<run>.<cycle>`, the name the usage texts state.
@@ -39,8 +47,8 @@ fn the_record_is_named_for_its_run_and_cycle() {
     assert_eq!(record::name("a.b", 0), "cell-batch.a.b.0");
 }
 
-/// The checker's status for cycle 4 of the run in `dir`.
-fn judged(dir: &Path) -> i32 {
+/// What the checker gives for cycle 4 of the run in `dir`: at status 0 the `ok` member of the `RESULT` line it printed, with no reason said, and at any other status the words it said, with no line printed.
+fn judged(dir: &Path) -> Result<bool, String> {
     let var = |name: &str| -> Option<OsString> {
         match name {
             "KESTRIKE_CELL_RUN" => Some(RUN.into()),
@@ -49,7 +57,23 @@ fn judged(dir: &Path) -> i32 {
             _ => None,
         }
     };
-    judging(&var, &mut Vec::new())
+    SAID.set(None);
+    let mut out = Vec::new();
+    let status = judging(&var, &mut out);
+    let (out, said) = (String::from_utf8(out).unwrap(), SAID.take());
+    if status != 0 {
+        assert_eq!(out, "", "no line beside the status {status}");
+        return Err(said.expect("the checker's words beside its status"));
+    }
+    assert_eq!(said, None, "no reason beside the status 0");
+    let line = out.strip_prefix("\nRESULT ").expect("one RESULT line");
+    let result: serde_json::Value = serde_json::from_str(line.trim_end()).unwrap();
+    Ok(result["ok"] == true)
+}
+
+/// The words of `judged:cut` for the record `name` where none stands.
+fn cut_of(name: &str) -> String {
+    format!("judged:cut: no readable {name} stands")
 }
 
 /// An admitted run retires the record an earlier run of its run and cycle left, so a run that is cut leaves no record for the checker. A published record is gone behind `retired` and the checker then finds none, another cycle's record stays, an absent name is no refusal, and an entry that is no regular file is refused and stays.
@@ -57,6 +81,7 @@ fn judged(dir: &Path) -> i32 {
 fn an_earlier_record_is_retired_and_an_entry_that_is_no_file_is_refused() {
     let scratch = Scratch::new();
     let (dir, name) = (scratch.path(), record::name(RUN, 4));
+    let cut = cut_of(&name);
     assert_eq!(retired(dir, &name), Ok(()), "no record stands");
     let whole = given(Row::Hit, dir);
     let (batch, work) = lines(Row::Hit);
@@ -65,10 +90,14 @@ fn an_earlier_record_is_retired_and_an_entry_that_is_no_file_is_refused() {
     assert_eq!(published(dir, &name, &line), Ok(()));
     assert_eq!(published(dir, &other, &line), Ok(()));
     assert_eq!(state::read(dir, &name).unwrap().as_ref(), Some(&line));
-    assert_eq!(judged(dir), 0, "the earlier run's record reads ok");
+    assert_eq!(judged(dir), Ok(true), "the earlier run's record reads ok");
     assert_eq!(retired(dir, &name), Ok(()));
     assert_eq!(state::read(dir, &name).unwrap(), None, "the record is gone");
-    assert_eq!(judged(dir), 1, "no record of the cycle stands");
+    assert_eq!(
+        judged(dir),
+        Err(cut.clone()),
+        "no record of the cycle stands"
+    );
     assert_eq!(state::read(dir, &other).unwrap().as_ref(), Some(&line));
     std::fs::create_dir(dir.join(&name)).unwrap();
     let refused = format!("{name}: no regular file");
@@ -99,7 +128,7 @@ fn a_publication_refused_ahead_of_its_rename_removes_no_entry() {
     assert_eq!(state::read(dir, &name).unwrap().as_deref(), Some("[]\n"));
     let line = line_of(dir);
     assert_eq!(published(dir, &name, &line), Ok(()));
-    assert_eq!(judged(dir), 0);
+    assert_eq!(judged(dir), Ok(true));
     let earlier = inode(&dir.join(&name));
     std::fs::create_dir(dir.join(format!("{name}.tmp"))).unwrap();
     let refused = published(dir, &name, &line).unwrap_err();
@@ -107,7 +136,7 @@ fn a_publication_refused_ahead_of_its_rename_removes_no_entry() {
     let stands = state::read(dir, &name).unwrap();
     assert_eq!(stands.as_ref(), Some(&line), "the earlier record stays");
     assert_eq!(inode(&dir.join(&name)), earlier, "as the file it was");
-    assert_eq!(judged(dir), 0);
+    assert_eq!(judged(dir), Ok(true));
     let other = record::name(RUN, 5);
     std::fs::create_dir(dir.join(&other)).unwrap();
     assert!(!state::staged(dir, &other), "no staging entry is left over");
@@ -122,6 +151,7 @@ fn a_publication_refused_ahead_of_its_rename_removes_no_entry() {
 fn a_link_at_the_record_s_name_is_written_and_read_through_by_no_step() {
     let scratch = Scratch::new();
     let (dir, name) = (scratch.path(), record::name(RUN, 4));
+    let cut = cut_of(&name);
     let line = line_of(dir);
     let (batch, work) = lines(Row::Fill);
     let fill = given(Row::Fill, dir);
@@ -130,7 +160,7 @@ fn a_link_at_the_record_s_name_is_written_and_read_through_by_no_step() {
     let aside = dir.join("aside");
     std::fs::write(&aside, &theirs).unwrap();
     std::fs::write(dir.join(&name), &theirs).unwrap();
-    assert_eq!(judged(dir), 0, "premise: the target's bytes read ok");
+    assert_eq!(judged(dir), Ok(true), "premise: the target's bytes read ok");
     std::fs::remove_file(dir.join(&name)).unwrap();
     std::os::unix::fs::symlink(&aside, dir.join(&name)).unwrap();
     let refused = published(dir, &name, &line).unwrap_err();
@@ -139,7 +169,11 @@ fn a_link_at_the_record_s_name_is_written_and_read_through_by_no_step() {
     let entry = std::fs::symlink_metadata(dir.join(&name)).unwrap();
     assert!(entry.file_type().is_symlink(), "the link stays");
     assert_eq!(std::fs::read_to_string(&aside).unwrap(), theirs);
-    assert_eq!(judged(dir), 1, "the checker reads nothing through the link");
+    assert_eq!(
+        judged(dir),
+        Err(format!("{cut}: FilesystemLoop")),
+        "the checker reads nothing through the link, and says the read's error"
+    );
 }
 
 /// Another writer's regular file at the record's name stays where a directory stands at the staging name. The publication is refused ahead of any rename, at its staging name, so it installed nothing: `published` returns that refusal alone and reaches no unlink, and the other writer's file stays as the inode it was with its bytes, whether those are another text or the line the publication would write.
@@ -240,6 +274,7 @@ fn another_writer_s_file_at_the_name_stays_behind_a_refused_publication() {
 fn a_publication_that_fails_behind_its_rename_leaves_no_record() {
     let scratch = Scratch::new();
     let (dir, name) = (scratch.path(), record::name(RUN, 4));
+    let cut = cut_of(&name);
     let whole = given(Row::Hit, dir);
     let (batch, work) = lines(Row::Hit);
     let line = record::line(&whole, &opened(Opened::Warm), (&batch, work), false);
@@ -263,7 +298,7 @@ fn a_publication_that_fails_behind_its_rename_leaves_no_record() {
     let refused = refused.unwrap_err();
     assert!(!refused.contains("the entry's removal"), "{refused}");
     assert_eq!(state::read(dir, &name).unwrap(), None, "no record stands");
-    assert_eq!(judged(dir), 1);
+    assert_eq!(judged(dir), Err(cut.clone()));
     assert_eq!(published(dir, &name, &line), Ok(()));
     let kept = vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))];
     let unmoved = Box::new(|_: RecordStep| {});
@@ -278,15 +313,20 @@ fn a_publication_that_fails_behind_its_rename_leaves_no_record() {
 fn a_retirement_that_fails_behind_its_unlink_leaves_no_record() {
     let scratch = Scratch::new();
     let (dir, name) = (scratch.path(), record::name(RUN, 4));
+    let cut = cut_of(&name);
     let line = line_of(dir);
     let observe = || Box::new(|_: RecordStep| {});
     assert_eq!(published(dir, &name, &line), Ok(()));
-    assert_eq!(judged(dir), 0, "the earlier record reads ok");
+    assert_eq!(judged(dir), Ok(true), "the earlier record reads ok");
     let kept = vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))];
     let (refused, reached) = scripted(kept, observe(), || retired(dir, &name));
     assert!(!reached.contains(&RecordStep::DirectorySync), "{reached:?}");
     assert_eq!(refused, Err(format!("{name}: PermissionDenied")));
-    assert_eq!(judged(dir), 0, "refused ahead of the unlink: it stands");
+    assert_eq!(
+        judged(dir),
+        Ok(true),
+        "refused ahead of the unlink: it stands"
+    );
     let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
     let (refused, reached) = scripted(unsynced, observe(), || retired(dir, &name));
     let unlinked = reached.iter().position(|at| *at == RecordStep::Unlink);
@@ -297,7 +337,7 @@ fn a_retirement_that_fails_behind_its_unlink_leaves_no_record() {
     let failed = std::io::Error::from_raw_os_error(libc::EIO).kind();
     assert_eq!(refused, Err(format!("{name}: {failed:?}")));
     assert_eq!(state::read(dir, &name).unwrap(), None, "the record is gone");
-    assert_eq!(judged(dir), 1, "the checker reads no record");
+    assert_eq!(judged(dir), Err(cut.clone()), "the checker reads no record");
 }
 
 /// An observer that runs `act` the first time the script reaches `at`, and nothing at any other step.
@@ -325,6 +365,7 @@ fn theirs(dir: &Path) -> (std::path::PathBuf, u64) {
 fn a_file_another_writer_renames_to_the_name_at_the_failed_sync_stays() {
     let scratch = Scratch::new();
     let (dir, name) = (scratch.path().to_owned(), record::name(RUN, 4));
+    let cut = cut_of(&name);
     let line = line_of(&dir);
     let (from, file) = theirs(&dir);
     let to = dir.join(&name);
@@ -339,7 +380,7 @@ fn a_file_another_writer_renames_to_the_name_at_the_failed_sync_stays() {
     let stands = state::read(&dir, &name).unwrap();
     assert_eq!(stands.as_deref(), Some("another writer's\n"));
     assert_eq!(inode(&dir.join(&name)), file, "the other writer's file");
-    assert_eq!(judged(&dir), 1, "no record of the run");
+    assert_eq!(judged(&dir), Err(cut.clone()), "no record of the run");
 }
 
 /// An entry that takes the name while the rollback runs stays. The publication's directory sync fails behind its rename, and the rollback takes the record that the rename installed aside; as the rollback's unlink is reached, another writer renames a file of its own to the name. The unlink acts at the name aside, so the other writer's file stays at the record's name as the inode it was, and the publication's file is gone with the name aside.

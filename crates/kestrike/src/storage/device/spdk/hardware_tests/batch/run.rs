@@ -24,7 +24,7 @@ pub(super) enum Stretch {
     Hit,
 }
 
-/// A bench carries a batch's stretches over its device and draws the sessions of its opens, as the cell's bench does for the five phases. An open takes its session through [`CellRig::authority`] of the rig its stretch runs over: a store-backed bench hands out there the sessions its draw brought, and the simulated rig makes one at each open.
+/// A bench carries a batch's stretches over its device and draws the sessions of its opens, as the cell's bench does for the five phases. An open takes its session through [`CellRig::authority`] of the rig its stretch runs over: a store-backed bench hands out there the sessions its draw brought. The simulated rig as it is made makes a session at each open; one that is given drawn sessions hands those out, one whose store refuses gives none, and one over a reach takes the session its reach draws.
 pub(super) trait Bench<'a> {
     /// The directory the runner works in. A store-backed bench refuses `dir` where it resolves to another directory than its session store's.
     fn admits(&mut self, dir: &Path) -> Result<PathBuf, Cut> {
@@ -229,7 +229,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         Room::reserved(rows.len(), self.slots.get())
     }
 
-    /// The cold open and the fills. Row `fill` counts the fills and ends the tenure with the owner's stop; row `hit` ends it with a clean stop, which leaves the owner file for the warm open. The rows are made and their room is reserved ahead of the open, so the tenure stands for its requests alone and a reservation that is refused cuts the run with no tenure standing.
+    /// The cold open and the fills. Row `fill` counts the fills and ends the tenure with the owner's stop; row `hit` ends it with a clean stop, which leaves the owner file for the warm open. The rows are made and their room is reserved ahead of the open, so no reservation is made while the tenure stands, and one that is refused cuts the run with no tenure standing. Beside the requests the tenure holds its open, the two lines of a row `fill` with the pass that folds the digest, and its stop.
     fn filled<'a, R: CellRig<'a>>(&mut self, rig: &mut R) -> Result<(), Cut> {
         let batch = self.batch;
         let storages = Storages::default();
@@ -321,7 +321,7 @@ fn fitted(batch: &Batch) -> Result<NonZeroUsize, Cut> {
     Ok(slots)
 }
 
-/// `sent` runs `batch` over `bench` in the state directory `dir`, reads the limit on `clock` and prints the two lines to `out`. `Ran.cut` names the step that ended the run early. A batch that does not fit is cut ahead of any act on the bench.
+/// `sent` runs `batch` over `bench`, reads the limit on `clock` and prints the two lines to `out`. `dir` is the state directory the caller names: the run works in the directory the bench admits for it, and by the path the bench holds where it holds one. `Ran.cut` names the step that ended the run early. A batch that does not fit is cut ahead of any act on the bench.
 pub(super) fn sent<'a, B: Bench<'a>>(
     bench: &mut B,
     dir: &Path,

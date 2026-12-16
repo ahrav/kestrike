@@ -12,13 +12,15 @@ use super::super::cell::ledger::{Book, Header, Ledger};
 use super::super::cell::owner::{OpenRecord, Opened};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Composition, Event, Opening};
+use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tools::children_awaited;
 use super::given::Given;
-use super::judged::{judging, result, stood};
+use super::judged::{SAID, judging, result, stood};
 use super::record;
 use super::requests::Row;
 use super::run_tests::{Scratch, batch, shape};
+use crate::storage::owner_fixture::TestPlatform;
 
 const RUN: &str = "batch-7";
 const CYCLE: u64 = 4;
@@ -183,6 +185,8 @@ fn an_output_that_refuses_the_result_line_exits_1() {
         found.map(|(_, value)| value.clone())
     };
     assert_eq!(judging(&var, &mut Shut), 1);
+    let refused = "judged: standard output: BrokenPipe".to_owned();
+    assert_eq!(SAID.take(), Some(refused), "the words said");
 }
 
 /// The reason `judged:lines`: a record that lacks a printed line, whose `BATCH` line holds no object of the record's row, or whose `WORK` line holds another text than eight lowercase hexadecimal digits reads not ok at exit 0, and that reason stands ahead of the open's. Each refused `BATCH` text that holds an object states the record's own count of 64 hits, so its row or its form alone refuses it. A digest of eight zeros is a digest.
@@ -214,6 +218,9 @@ fn a_record_with_a_line_absent_or_an_empty_work_digest_reads_judged_lines() {
         ("batch", broken("8}", "8}\n")),
         ("batch", broken("8}", "8}\r\n")),
         ("batch", broken("8}", "8\n}")),
+        ("batch", broken("BATCH ", "BATCHES ")),
+        ("batch", broken("BATCH ", "batch ")),
+        ("batch", broken("BATCH ", "WORK ")),
         ("work", Value::Null),
         ("work", "WORK ".into()),
         ("work", "WORK".into()),
@@ -240,6 +247,11 @@ fn a_record_with_a_line_absent_or_an_empty_work_digest_reads_judged_lines() {
     zero["work"] = "WORK 00000000".into();
     let (_scratch, status, out) = judged(Some(&format!("{zero}\n")));
     assert_eq!((status, &printed(&out)["ok"]), (0, &true.into()), "zeros");
+    let mut high = written(Row::Hit, Opened::Warm);
+    high["work"] = "WORK 89abcdef".into();
+    let (_scratch, status, out) = judged(Some(&format!("{high}\n")));
+    let read = (status, &printed(&out)["ok"]);
+    assert_eq!(read, (0, &true.into()), "each digit from 8 to f");
     let mut gone = written(Row::Fill, Opened::Cold);
     gone.as_object_mut().unwrap().remove("work");
     let (_scratch, status, out) = judged(Some(&format!("{gone}\n")));
@@ -289,6 +301,7 @@ fn a_batch_line_of_another_count_than_the_record_s_own_reads_judged_lines() {
             format!("-{own}"),
             format!("[{own}]"),
             "null".to_owned(),
+            "18446744073709551616".to_owned(),
         ];
         for count in &refused {
             let mut record = whole.clone();
@@ -312,6 +325,13 @@ fn a_batch_line_of_another_count_than_the_record_s_own_reads_judged_lines() {
         assert_eq!(judged_of(&short), ok, "{row:?}: 8 and its line");
         short["batch"] = stating(row, "9999").into();
         assert_eq!(judged_of(&short), lines, "{row:?}: 8 beside 9999");
+        // The counts no batch of the measure holds, each beside a line that states it: 0, and one above the most.
+        for (count, read) in [(0u64, &lines), (1 << 24, &ok), ((1 << 24) + 1, &lines)] {
+            let mut record = whole.clone();
+            record[counted] = count.into();
+            record["batch"] = stating(row, &count.to_string()).into();
+            assert_eq!(&judged_of(&record), read, "{row:?}: {count} and its line");
+        }
     }
 }
 
@@ -337,6 +357,13 @@ fn a_record_with_no_count_of_its_own_row_reads_judged_lines() {
         assert_eq!(judged_of(&uncounted), lines, "{row:?}: no {counted}");
         uncounted["batch"] = countless(row).into();
         assert_eq!(judged_of(&uncounted), lines, "{row:?}: no count at all");
+        // A count that is a whole number past 64 bits is no count: the record is read, and no cut.
+        let (text, member) = (whole.to_string(), format!("\"{counted}\":{own}"));
+        assert_eq!(text.matches(&member).count(), 1, "{member}");
+        let wide = format!("\"{counted}\":18446744073709551616");
+        let (_scratch, status, out) = judged(Some(&text.replace(&member, &wide)));
+        let read = (status, printed(&out)["reason_code"].clone());
+        assert_eq!(read, (0, "judged:lines".into()), "{row:?}: {wide}");
     }
 }
 
@@ -475,7 +502,8 @@ fn no_readable_record_of_the_cycle_exits_1_with_no_line() {
     assert_eq!((status, out.as_str()), (1, ""), "no record");
     let name = record::name(RUN, CYCLE);
     let cut = format!("judged:cut: no readable {name} stands");
-    assert_eq!(stood(scratch.path(), &name), Err(cut));
+    assert_eq!(SAID.take(), Some(cut.clone()), "the words said");
+    assert_eq!(stood(scratch.path(), &name), Err(cut.clone()));
     let whole = written(Row::Hit, Opened::Warm);
     let mut unknown = whole.clone();
     unknown["row"] = "load".into();
@@ -494,6 +522,7 @@ fn no_readable_record_of_the_cycle_exits_1_with_no_line() {
     for text in texts {
         let (_scratch, status, out) = judged(Some(&text));
         assert_eq!((status, out.as_str()), (1, ""), "{text}");
+        assert_eq!(SAID.take(), Some(cut.clone()), "the words said: {text}");
     }
     let scratch = Scratch::new();
     let pairs = |cycle: u64| {
@@ -510,7 +539,10 @@ fn no_readable_record_of_the_cycle_exits_1_with_no_line() {
         (1, String::new()),
         "another cycle's record"
     );
+    assert_eq!(SAID.take(), Some(cut), "the words said of the cycle asked");
+    SAID.set(None);
     assert_eq!(judged_in(&pairs(CYCLE + 1)).0, 0);
+    assert_eq!(SAID.take(), None, "a record that reads says no reason");
     std::fs::create_dir(scratch.path().join(record::name(RUN, CYCLE))).unwrap();
     assert_eq!(
         judged_in(&pairs(CYCLE)),
@@ -519,6 +551,11 @@ fn no_readable_record_of_the_cycle_exits_1_with_no_line() {
     );
     let name = record::name(RUN, CYCLE);
     let failed = format!("judged:cut: no readable {name} stands: InvalidData");
+    assert_eq!(
+        SAID.take(),
+        Some(failed.clone()),
+        "the read's error, as said"
+    );
     assert_eq!(
         stood(scratch.path(), &name),
         Err(failed),
@@ -685,5 +722,46 @@ fn the_result_holds_the_six_members_of_the_cell_s_check_in_its_order() {
             stated(&cell.to_string()),
             "{row:?}: the printed order"
         );
+    }
+}
+
+/// The lines a run prints pass through its record to the checker. A run of each row over the simulated rig prints its two lines; the record made of the run's last open and of those lines as the run printed them reads ok at exit 0, with that open's word. The same record with the `BATCH` line in its `WORK` line's place reads `judged:lines`.
+#[test]
+fn the_lines_a_run_prints_read_ok_through_its_record() {
+    for row in [Row::Fill, Row::Hit] {
+        let (state, dir) = (Scratch::new(), Scratch::new());
+        let given = given(row, state.path());
+        let arena = given.batch.shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &given.batch.shape);
+        let mut now = 0u64;
+        let clock = move || {
+            now += 1;
+            Some(now)
+        };
+        let mut out = Vec::new();
+        let ran = super::run::sent(&mut sim, dir.path(), &given.batch, clock, &mut out);
+        assert_eq!(ran.cut, None, "{row:?}");
+        let [batch, work] = &ran.lines[..] else {
+            panic!("{row:?}: two lines: {:?}", ran.lines);
+        };
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(
+            text,
+            format!("\n{batch}\n\n{work}\n"),
+            "{row:?}: as printed"
+        );
+        let open = ran
+            .opens
+            .last()
+            .expect("the open ahead of the counted work");
+        let line = record::line(&given, open, (batch, work), false);
+        let (_scratch, status, out) = judged(Some(&line));
+        let result = printed(&out);
+        let read = (status, &result["ok"], &result["open"]);
+        let word = Value::from(open.open.word());
+        assert_eq!(read, (0, &true.into(), &word), "{row:?}: {result}");
+        let mut other = serde_json::from_str::<Value>(line.trim_end()).unwrap();
+        other["work"] = batch.as_str().into();
+        assert_eq!(judged_of(&other).2, "judged:lines", "{row:?}: its lines");
     }
 }

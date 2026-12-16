@@ -104,7 +104,7 @@ Behind a driver stop that is unproven the command holds, past its limit, until t
 state directory, as the cell's measure command does.";
 
 /// The largest count of fills or of hits one batch takes. The cell's pattern holds at most this many keys, which bounds the fills; the hits take the same bound, which bounds the rows a batch holds in memory.
-const COUNT_MAX: u64 = 1 << 24;
+pub(super) const COUNT_MAX: u64 = 1 << 24;
 
 /// The inputs of one run: the cell's base, the batch, the workload file's path, the kind word and the SHA-256 of that file, which the batch's sizes were read from, and the device and inode of the manifest and of the workload file, each from the descriptor that `given` opened the file by. The workload file's bytes were read by that descriptor.
 #[derive(Debug, Clone)]
