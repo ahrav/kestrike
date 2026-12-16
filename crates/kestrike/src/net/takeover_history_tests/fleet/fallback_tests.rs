@@ -1091,6 +1091,7 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
         if matches!(then, Then::DelayedLast) {
             assert_eq!((fleet.attempts.len(), fleet.drops.len()), (1, 0));
             assert_eq!(fleet.store.0.borrow().parked().len(), 1, "the parked drop");
+            // The store applies the held drop write on the next request that holds nothing.
             fleet.store.0.borrow_mut().delay_parked();
             assert!(fleet.store.0.borrow().parked().is_empty());
             fleet.settle_attempts();
