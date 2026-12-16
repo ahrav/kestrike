@@ -3792,6 +3792,8 @@ fn a_local_release_behind_a_re_pointed_state_path_stays_in_the_locked_directory(
     let scratch = state.parent().unwrap().to_owned();
     let (aside, planted) = (scratch.join("aside"), scratch.join("planted"));
     std::fs::create_dir_all(planted.join(HANDOFF)).unwrap();
+    let clearable = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(planted.join(HANDOFF), clearable).unwrap();
     std::fs::write(planted.join(HANDOFF).join("mappings"), "kept").unwrap();
     std::fs::write(planted.join("cell-unstopped"), &handed.boot).unwrap();
     let (path, moved_to) = (state.clone(), aside.clone());
