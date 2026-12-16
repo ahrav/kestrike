@@ -20,12 +20,17 @@ use crate::kani::top::{CEILING, ceiling};
 use crate::readiness::{Reached, open_beneath};
 use crate::research_artifacts::tree_entries;
 
+/// The most bytes of a path the rule walks: past them the system opens no file, so a longer
+/// path names none, and no walk of the rule costs more than this.
+const PATH_MOST: usize = 4096;
+
 /// `below` holds for a path that names a file of the tree below the checkout's top: parts joined
 /// by `/`, none of them empty, `.`, `..` or the repository's own directory `.git` in any case of
-/// its letters, and no control character.
+/// its letters, no control character, and no more than [`PATH_MOST`] bytes.
 pub(super) fn below(path: &str) -> bool {
     let part = |part: &str| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git");
-    !path.is_empty() && !path.contains(char::is_control) && path.split('/').all(part)
+    let sized = !path.is_empty() && path.len() <= PATH_MOST;
+    sized && !path.contains(char::is_control) && path.split('/').all(part)
 }
 
 /// `plain` holds for a [`below`] path that is one word, so a judge, a line of the list and an

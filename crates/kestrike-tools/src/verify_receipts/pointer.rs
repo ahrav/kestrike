@@ -12,7 +12,7 @@ use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::admit::{CATALOG, quint_blocks};
+use super::admit::{CATALOG, admitted, quint_blocks};
 use super::checker::QUINT;
 use super::fault::Fault;
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read};
@@ -46,7 +46,7 @@ const JOINS: &str = "joins";
 /// The most bytes a file's name holds, which bounds a property id by its record file's name.
 const NAME_MOST: usize = 255;
 /// The most characters of a path that a refusal shows.
-const SHOWN: usize = 256;
+pub(super) const SHOWN: usize = 256;
 
 /// What the rule found: its refusals, its notice lines and the paths of the ledgers it read.
 #[derive(Default)]
@@ -68,12 +68,15 @@ struct Head<'a> {
 
 impl Head<'_> {
     /// `blocked` is the mapping of the blocked cases of the Quint record `id` to their gates,
-    /// by [`quint_blocks`], and `None` for a record with no blocked case.
+    /// by [`quint_blocks`], and `None` for a record with no blocked case. That reader is handed
+    /// the records of the catalog's shape alone, which it reads without a fault: a record of
+    /// another shape is the admission's to refuse by name, and it ends no run here.
     fn blocked(&self, id: &str) -> Result<Option<&Object>, Fault> {
         let blocks = match self.blocks.get() {
             Some(blocks) => blocks,
             None => {
-                let read = quint_blocks(self.tree.top(), self.catalog)?;
+                let shaped = admitted(self.catalog, &[]);
+                let read = quint_blocks(self.tree.top(), &shaped)?;
                 self.blocks.get_or_init(|| read)
             }
         };
@@ -135,8 +138,12 @@ fn row_gap(catalog: &Value, ledger: &Ledger, id: &str, row: &Object) -> Result<O
 
 /// `record_models` is the model file of each family that a case of `record` belongs to, by the
 /// Quint runner's listing of its cases: `quint/<family>.qnt`, and the one file of the joined
-/// model for the family of its projections. A case the runner does not list names no model.
-fn record_models(quint: &Runner, record: &Object) -> Result<Vec<String>, Fault> {
+/// model for the family of its projections. A test or a control's test that the runner does not
+/// list names no model: the first of them, in the record's order, is the error.
+fn record_models<'a>(
+    quint: &Runner,
+    record: &'a Object,
+) -> Result<Result<Vec<String>, &'a str>, Fault> {
     let controls = match record.get("controls") {
         Some(Value::Array(controls)) => controls.as_slice(),
         _ => &[],
@@ -150,7 +157,7 @@ fn record_models(quint: &Runner, record: &Object) -> Result<Vec<String>, Fault> 
     let mut models = Vec::new();
     for case in tests.into_iter().chain(controls) {
         let Some(found) = listed.iter().find(|listed| listed.name == case) else {
-            continue;
+            return Ok(Err(case));
         };
         let stem = if found.family == JOIN {
             JOINS
@@ -162,7 +169,7 @@ fn record_models(quint: &Runner, record: &Object) -> Result<Vec<String>, Fault> 
             models.push(model);
         }
     }
-    Ok(models)
+    Ok(Ok(models))
 }
 
 /// `quint_target_gap` says why the target of a property that links the Quint record `record`
@@ -211,7 +218,15 @@ fn quint_target_gap(
             "its target's paths hold no .qnt model directly under {MODELS}/ beside a file under {QUINT_RUNNER}"
         ));
     }
-    let models = record_models(head.quint, record)?;
+    let models = match record_models(head.quint, record)? {
+        Ok(models) => models,
+        Err(case) => {
+            let case = shown(case);
+            return gap(format!(
+                "its record names the case {case}, which the Quint runner does not list"
+            ));
+        }
+    };
     if models.is_empty() {
         return gap("its record names no case that the Quint runner lists");
     }
@@ -281,10 +296,14 @@ fn held_gap(
         ));
     }
     if let Some(gates) = head.blocked(linked)? {
-        let cases: Vec<&str> = gates.iter().filter_map(|(case, _)| case.to_str()).collect();
+        let first = gates
+            .iter()
+            .next()
+            .map(|(case, _)| shown(&case.to_string()));
         return gap(format!(
-            "its record {linked} holds a blocked case, which the lane withholds from credit: {}",
-            cases.join(", ")
+            "its record {linked} holds a blocked case, which the lane withholds from credit: {} of {} such cases",
+            first.unwrap_or_default(),
+            gates.len()
         ));
     }
     let listed = head.quint.cases()?;

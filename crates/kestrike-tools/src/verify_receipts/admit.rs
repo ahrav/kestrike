@@ -106,7 +106,7 @@ fn bounded(file: &Path, bound: u64) -> Result<String, String> {
 /// `admitted` is `catalog` with the items of its `records` list that [`check_shape`] admits under
 /// the lanes of `fuzz`, in the catalog's order. A `records` object or text becomes an empty
 /// list: the rule fails each of its keys or code points.
-fn admitted(catalog: &Value, fuzz: &[Text]) -> Value {
+pub(super) fn admitted(catalog: &Value, fuzz: &[Text]) -> Value {
     let mut admitted = catalog.clone();
     if let Value::Object(top) = &mut admitted {
         match top.get_mut("records") {

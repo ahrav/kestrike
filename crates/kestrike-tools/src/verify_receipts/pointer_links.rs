@@ -4,6 +4,7 @@
 //! a catalog.
 
 use super::admit::CATALOG;
+use super::arguments::taken_as_values;
 use super::fault::Fault;
 use super::records::records_of;
 use crate::classes::is_word;
@@ -63,8 +64,9 @@ pub(super) fn words(written: &str) -> Vec<&str> {
 }
 
 /// `judge` reads the `judge` of `row` where it has [`JUDGE_FORM`], its words one space apart.
-/// Each of the four it names is a [`word`] that the command's reader takes as a value: none
-/// opens with `-`, which that reader takes as an option.
+/// Each of the four it names is a [`word`] that the command's own reader takes as a value, by
+/// [`taken_as_values`]: an option, an unknown option, a prefix of two options and the `--` that
+/// ends the options name nothing, and `-` or a negative number is a value.
 pub(super) fn judge(row: &Object) -> Option<Judge<'_>> {
     let [
         "scripts/tool.sh",
@@ -82,8 +84,8 @@ pub(super) fn judge(row: &Object) -> Option<Judge<'_>> {
     else {
         return None;
     };
-    let value = |named: &&str| word(named) && !named.starts_with('-');
-    let whole = [ledger, row, job, record].iter().all(value);
+    let named = [ledger, row, job, record];
+    let whole = named.iter().all(|named| word(named)) && taken_as_values(&named);
     whole.then_some(Judge {
         ledger,
         row,
@@ -112,26 +114,32 @@ pub(super) fn linked(property: &Object) -> Option<&str> {
 
 /// `names_catalog` holds where `named`, an `intent.ref` that [`linked`] does not read, holds the
 /// catalog's path as a path of its own: no part of a longer path stands ahead of it but a `./`
-/// that opens the path, and none of a longer name behind it, an extension among them. A text
-/// that names another file whose path only holds the catalog's, a file of another directory or
-/// of an address among them, is none of the rule's.
+/// that opens the path, and none of a longer name behind it, an extension, a `~` and a `+`
+/// among them. A text that names another file whose path only holds the catalog's, a file of
+/// another directory or of an address among them, is none of the rule's. The path is found in
+/// the text's bytes, and only the characters beside a place it stands at are read, so a long
+/// text costs no copy of it; a surrogate beside the path joins it to nothing.
 pub(super) fn names_catalog(named: &Text) -> bool {
-    let held: Vec<u32> = named.code_points().collect();
-    let path: Vec<u32> = CATALOG.chars().map(u32::from).collect();
-    let joined = |code: Option<&u32>, marks: &str| {
-        let read = code.and_then(|code| char::from_u32(*code));
-        read.is_some_and(|c| c.is_alphanumeric() || marks.contains(c))
-    };
+    let (held, path) = (named.as_bytes(), CATALOG.as_bytes());
+    let joined =
+        |c: Option<char>, marks: &str| c.is_some_and(|c| c.is_alphanumeric() || marks.contains(c));
     let stands = |at: usize| {
-        let behind = at + path.len();
-        let longer = joined(held.get(behind), "_-/")
-            || (held.get(behind) == Some(&u32::from('.')) && joined(held.get(behind + 1), "_-"));
-        let ahead = |back: usize| at.checked_sub(back).and_then(|before| held.get(before));
-        let is = |back: usize, c: char| ahead(back) == Some(&u32::from(c));
-        let opened = is(1, '/') && is(2, '.') && !joined(ahead(3), "._-/");
-        held[at..].starts_with(&path) && !longer && (opened || !joined(ahead(1), "._-/"))
+        let rest = &held[at + path.len()..];
+        let rest = &rest[..rest.len().min(8)];
+        let read = rest.utf8_chunks().next().map_or("", |chunk| chunk.valid());
+        let mut behind = read.chars();
+        let (next, second) = (behind.next(), behind.next());
+        let longer = joined(next, "_-/~+") || (next == Some('.') && joined(second, "_-~+"));
+        let front = &held[at.saturating_sub(12)..at];
+        let read = front.utf8_chunks().last();
+        let read = read.filter(|chunk| chunk.invalid().is_empty());
+        let mut ahead = read.map_or("", |chunk| chunk.valid()).chars().rev();
+        let (one, two, three) = (ahead.next(), ahead.next(), ahead.next());
+        let opened = one == Some('/') && two == Some('.') && !joined(three, "._-/~+");
+        !longer && (opened || !joined(one, "._-/~+"))
     };
-    (0..held.len()).any(stands)
+    let mut places = held.windows(path.len()).enumerate();
+    places.any(|(at, part)| part == path && stands(at))
 }
 
 /// What a held property's `check` names: `<job>:<record id>@<commit>`.

@@ -33,7 +33,9 @@ fn object(text: &str) -> Object {
 /// A judge names its ledger, row, job and record in the one form of words, one space apart: a
 /// form without the ledger, a further word, another order, an empty word, a word with a tab or
 /// a control character, a word the command's reader takes as an option and a value that is no
-/// text name nothing. The form a refusal states is the form the reader takes.
+/// text name nothing. The form a refusal states is the form the reader takes. An operand is a
+/// value where the command's own reader takes it as one: `-` and a negative number are values,
+/// and an option, a prefix of one, an unknown option and `--` are none.
 #[test]
 fn a_judge_is_read_in_its_one_form_alone() {
     let form =
@@ -68,6 +70,14 @@ fn a_judge_is_read_in_its_one_form_alone() {
         assert_eq!(read(other), None, "{other}");
     }
     assert_eq!(judge(&object(r#"{"judge": 7}"#)), None);
+    let named = |row: &str| form.replace("--row r", &format!("--row {row}"));
+    for value in ["-1", "-", "-0.5", "r-1"] {
+        let expected = format!("a/l.json {value} quint m");
+        assert_eq!(read(&named(value)), Some(expected), "{value}");
+    }
+    for option in ["--", "--base", "--ledger", "--l", "--unknown", "-x", "-h"] {
+        assert_eq!(read(&named(option)), None, "{option}");
+    }
 }
 
 /// A judge text of many spaces is cut into no more words than a judge holds and one, so its
@@ -144,7 +154,9 @@ fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
 
 /// A text names the catalog where it holds the catalog's path as a path of its own, with or
 /// without a `./` that opens it, and not where that path is a part of another file's path or
-/// name: a file of another directory, of a parent directory or of an address.
+/// name: a file of another directory, of a parent directory or of an address, an absolute path,
+/// and a name that goes on with a letter of any script, a `~` or a `+`. A surrogate beside the
+/// path joins it to nothing.
 #[test]
 fn a_text_names_the_catalog_by_its_whole_path_alone() {
     for named in [
@@ -157,8 +169,21 @@ fn a_text_names_the_catalog_by_its_whole_path_alone() {
         "./verification/obligations.json",
         "see ./verification/obligations.json, record a-record",
         "(./verification/obligations.json)",
+        "\u{e9} verification/obligations.json",
+        "\u{ab}verification/obligations.json\u{bb}",
+        "verification/obligations.json\u{2014}the catalog",
     ] {
         assert!(names_catalog(&Text::from(named)), "{named}");
+    }
+    for beside in [
+        r#""\ud800verification/obligations.json""#,
+        r#""verification/obligations.json\ud800""#,
+        r#""\ud800./verification/obligations.json""#,
+    ] {
+        let Value::String(named) = json::parse(beside).unwrap() else {
+            panic!("{beside} is a text");
+        };
+        assert!(names_catalog(&named), "{beside}");
     }
     for other in [
         "",
@@ -177,6 +202,17 @@ fn a_text_names_the_catalog_by_its_whole_path_alone() {
         "https://example.com/verification/obligations.json",
         "https://example.com/repository/blob/main/verification/obligations.json",
         "file:///srv/verification/obligations.json",
+        "/verification/obligations.json",
+        "/srv/verification/obligations.json",
+        "verification/obligations.json~",
+        "verification/obligations.json+old",
+        "verification/obligations.json.~1~",
+        "verification/obligations.json.+",
+        "~verification/obligations.json",
+        "a+verification/obligations.json",
+        "\u{e9}verification/obligations.json",
+        "verification/obligations.json\u{e9}",
+        "verification/obligations.json.\u{e9}",
     ] {
         assert!(!names_catalog(&Text::from(other)), "{other}");
     }

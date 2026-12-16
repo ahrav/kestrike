@@ -73,6 +73,15 @@ pub(super) fn refused(message: String) -> Output {
     }
 }
 
+/// `taken_as_values` tells whether the command's reader takes each of `words` as a value: not as
+/// an option of its table, an unknown option, a prefix of several options or the `--` that ends
+/// the options.
+pub(super) fn taken_as_values(words: &[&str]) -> bool {
+    let reader = Reader::new(TOOL, USAGE, HELP, Prefixes::Select, OPTIONS);
+    let value = |word: &&str| matches!(reader.reads(OsStr::new(word)), Ok(Reads::Value));
+    words.iter().all(value)
+}
+
 /// Finding the command before a later refusal can take one parse per argument.
 /// Classifying each growing prefix costs quadratic work in the supplied argument count.
 pub(super) fn parse(args: &[OsString]) -> Parsed<Values> {
