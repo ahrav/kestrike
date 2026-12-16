@@ -80,7 +80,7 @@ pub(super) struct Metadata<'a> {
     /// The finished load and coverage a test assumes for a warm bootstrap, staged at the root gate's pass.
     #[cfg(test)]
     pub(super) assumed: Option<Box<Assumed>>,
-    /// The verdicts `Volume::probed` took for each root slot over this attach: slot A's record, then slot B's.
+    /// Each attach stores [`Forwarded`] records in root-slot order (A, B).
     #[cfg(test)]
     pub(super) forwarded: [Forwarded; 2],
     /// Whether a probe read of each root slot's nominal block returned its bytes ahead of the slot's first forwarded verdict: slot A's flag, then slot B's.
@@ -1328,9 +1328,10 @@ pub(crate) enum Plant {
     InvalidAsOtherLayout,
 }
 
-/// `Forwarded` counts the verdicts `Volume::probed` takes for one root slot during one attach and keeps the first,
-/// as the bootstrap uses it behind any plant. A read that hands `Volume::probed` no verdict leaves the record as it
-/// is: a confirming read, a read that plans a wider one, and a failed read that ends the bootstrap.
+/// `Forwarded` tells whether `Volume::probed` took zero, one or several verdicts for one root slot during one
+/// attach. `Once` holds the slot's first verdict until a second verdict replaces `Once` with `Repeated`.
+/// Reads that supply no verdict to `Volume::probed` preserve the slot's record: confirming reads, reads that plan
+/// a wider read, and failed reads that end the bootstrap.
 #[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Forwarded {

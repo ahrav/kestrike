@@ -19,8 +19,9 @@
 //! relaunch and judges what the successor's own volume holds for it: the
 //! torn-root rule holds when the successor's bootstrap took one verdict for
 //! the slot, `root-invalid`, behind a read of the slot's block that returned
-//! its bytes. A cut that lands the root write whole, old or new, carries no
-//! slot, and the history then passes with no torn-root judgment; the pinned
+//! its bytes. When the cut leaves the old or new root intact, the relaunch
+//! step's preload, its [`ONE_RECORD`] premise, and the script's later steps
+//! determine the ending. The pinned
 //! roots of the family's tests each tear the slot, which those tests assert
 //! beside the ending.
 
