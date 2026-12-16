@@ -807,14 +807,6 @@ fn a_takeover_over_a_record_that_names_no_checkpoint_binds_its_volume_records_la
 /// tenure's log opened over, `None` for a log that never opened.
 type StepRow = (&'static str, Option<Layout>, Layout, Option<Layout>);
 
-/// The store's record is replayed under the layout the attach bound, and the log bounds the reserved end a step
-/// asks the store to record by the delta region of the layout it opened over. A store step therefore certifies
-/// and reserves only where the attach, the set and an opened log name one layout. Under a set of another layout,
-/// over a log opened over another, where the set and the log agree and the attach bound another, and on a storage
-/// whose words bound none, the step is refused `Layout` with no signal, no request for the shard record, the
-/// stored record at its version and the log as it stood, the packer of a log that never opened included. Each
-/// refused row has a certification due and an extension due past the bound layout's delta region. The control
-/// steps under the bound layout: it certifies the durable prefix and extends to the region's last block.
 #[test]
 fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_leaves_the_log() {
     use super::{Cause, Own, Record, key, named, restart_tests, take};
