@@ -72,6 +72,8 @@ pub trait Client {
     fn now_us(&self) -> u64;
 
     /// The client's wall clock, in microseconds since the Unix epoch, read at the call: the
-    /// driver reads it once, as the run starts, for the instant at which the sample clock reads 0.
+    /// driver reads it once, as the run starts, in the call directly behind the reading of
+    /// [`Client::now_us`] that is the sample clock's zero. The header's `zero_unix_us` is that
+    /// later reading, and not the wall clock at the instant the sample clock reads 0.
     fn unix_us(&self) -> u64;
 }

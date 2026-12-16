@@ -7,8 +7,8 @@
 //! of the load names the class of that key's fill. A key above the load's is the open section's
 //! alone, and each is new: the first is the load's count and each later one is one more. So the
 //! driver compares a hit with the sizes the key was put with, and a planned miss names a key the
-//! tape has not named before. Whether such a GET misses is the cache's to answer: it does where
-//! the cache behind the client held none of the tape's new keys as the run started.
+//! tape has not named before. Whether such a GET misses is the cache's to answer: the tape holds
+//! only that no row ahead of the GET names its key.
 
 use super::plan::Plan;
 
