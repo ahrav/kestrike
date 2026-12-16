@@ -10,7 +10,8 @@
 //! `red-green` installs handlers of its own that record into the same value. Each of these tools
 //! reads the record between its own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
 //! The tools `tla-check`, `reproduce-test`, `lane-supervise` and `chaos-run-scenario` also install these handlers and read the record between their own steps through [`Interrupt::check`] or [`Interrupt::recorded`].
-//! While a child runs, `tla-check` checks the record after each successful child poll in `Java::observe` of `tla_check::run`. The `lane-supervise` poll reads the record through its predicate.
+//! While a child runs, `tla_check::run::Java::observe` checks the record after each successful child poll.
+//! `lane-supervise` passes a record-reading predicate to its own poll while waiting for the command's launch and exit. Its post-exit drain passes the same predicate for the grace period between TERM and KILL.
 //! While `chaos-run-scenario` waits for a campaign command, `Stopper::followed` reads [`Interrupt::deliveries`] before each pause.
 //! While a child runs, the following waits check the record: [`capture`] in `weaken-orderings`;
 //! [`captured`] in `weaken-orderings`, `plant-runner`, `mutants-diff` and `red-green`;
@@ -56,7 +57,7 @@
 //! name goes through [`spawned`]: the starts of `git::spawned`, the measurement frame's runner, the
 //! Quint program of `fixtures::quint`, the startup probes of `quint_check`, the `java` of `tla_check`,
 //! the programs of the GenMC, Quint, TLC, RC11 and Verus identity checks and the `cargo` of `plants::roots`.
-//! The search follows [`candidates`] in order under the caller's [`Overlong`] rule, making one standard-library start attempt per path reached.
+//! `spawned` searches [`candidates`] in order under the caller's [`Overlong`] rule. The per-candidate search attempts one standard-library spawn per path reached. The hook path attempts one spawn; the child calls `execve` for each path it reaches under the same rule.
 //! The [`exec_last`] hook uses [`Overlong::Refused`]. With that rule, the hook and `spawned` try the same candidate path spellings on
 //! every C library, and where the library starts a command named by a path through `posix_spawn`
 //! the search makes no `fork`. The search and the hook were run on glibc alone; no lane builds a

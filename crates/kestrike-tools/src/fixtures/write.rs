@@ -681,7 +681,7 @@ pub(crate) fn drained(
     read.and(closed).map(|()| bytes)
 }
 
-/// The writer and `quint_check::traces` enforce the same 64 MiB limit on models and traces.
+/// `LIMIT` bounds each model and trace the writer reads. `quint_check::traces` reads under the same 64 MiB limit.
 /// `write.rs` defines `LIMIT` locally to keep its `crate::` dependencies within `CHAOS_FILES`. `the_writers_bound_is_the_judges_bound` checks that `LIMIT` equals `quint_check::FIXTURE_LIMIT`.
 pub(super) const LIMIT: u64 = 64 << 20;
 
@@ -689,7 +689,7 @@ pub(super) const LIMIT: u64 = 64 << 20;
 /// `O_NONBLOCK` lets a FIFO open for reading without waiting for a writer; on Linux it also makes the open fail at once with `EWOULDBLOCK` where another process holds a write lease on `file`.
 /// `O_NOFOLLOW` makes the open fail if the final path component is a symbolic link, with `ELOOP` on Linux.
 /// `O_NOCTTY` preserves the process's controlling-terminal status when `file` names a terminal.
-/// Before reading, `bounded` returns `InvalidInput` for a nonregular file or `FileTooLarge` for a regular file whose reported size exceeds [`LIMIT`].
+/// After opening the file and reading its status, `bounded` returns `InvalidInput` for a nonregular file or `FileTooLarge` for a regular file whose reported size exceeds [`LIMIT`]. Both checks precede reading file contents.
 /// `bounded` uses [`sized`] to require the byte count to match the file's pre-read size.
 /// Each successful open triggers one `close` call, even after a metadata or read error. `bounded` returns that error if `close` also fails.
 fn bounded(file: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<(Vec<u8>, u32)> {

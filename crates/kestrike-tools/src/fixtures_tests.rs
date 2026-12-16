@@ -1329,6 +1329,7 @@ fn recorded(file: &Path) -> Result<(crate::json::Object, u32), String> {
 
 /// Both readers open a regular file with `O_NONBLOCK` set, so the open of a FIFO with no writer returns at once.
 /// Each read-write peer supplies a writer so the reader can reach the file-type check even if it opens the FIFO in blocking mode.
+/// The rerun child opens each FIFO with no writer, so a blocking open runs into the `rerun` time limit and fails the case.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_fifo_at_a_trace_or_model_path_is_refused_with_no_block() {
