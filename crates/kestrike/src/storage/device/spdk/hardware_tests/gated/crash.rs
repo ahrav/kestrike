@@ -711,6 +711,15 @@ pub(crate) fn reusing<C: Call>(
                 "the ledger's rows are not the pattern's acts and refills of them".to_owned(),
             );
         }
+        // Before connecting, reuse requires every ledger line's session to be at or below the opening session.
+        if let (Some((ledger, _)), Some(session)) = (&ledger, opening.session)
+            && let Some(line) = ledger.lines.iter().find(|line| line.session > session)
+        {
+            return Err(format!(
+                "the ledger holds a row under session {}, above session {session} of start {last}'s open",
+                line.session
+            ));
+        }
         Ok((pattern, last, opening, interrupted, ledger))
     });
     let (pattern, last, opening, interrupted, ledger) = match taken {

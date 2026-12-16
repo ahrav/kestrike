@@ -1975,6 +1975,40 @@ fn a_reuse_exits_1_with_no_range_covered_behind_an_answer_that_counts_other_rang
     );
 }
 
+#[test]
+fn a_reuse_exits_2_ahead_of_its_connection_where_a_ledger_row_stands_under_a_session_above_the_open_s()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let (reused, connected, appended, record) = behind_a_kill(&cycle, || {
+        let (_, opening) = last_open(exercise, WORKLOAD).unwrap();
+        let above = opening.session.expect("the session of the last open") + (1 << 32);
+        let planted = {
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let (ledger, mut book) = held.expect("the cycle's ledger");
+            let (key, version) = filled(&ledger)[0];
+            book.append(Op::Fill, key, version, above).unwrap();
+            ledger.lines.len() + 1
+        };
+        let connected = Cell::new(false);
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            connected.set(true);
+            commands::remote(exercise, acts, opening)
+        };
+        let reused = reusing(exercise, own_euid(), connect, &mut clock_us);
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let rows = held.expect("the cycle's ledger").0.lines.len();
+        let record = state::read(dir, &record_name("reuse", 2)).unwrap();
+        (reused, connected.get(), rows - planted, record)
+    });
+    assert_eq!(
+        (reused, connected, appended, record),
+        (2, false, 0, None),
+        "a refill of a session above the last open's is a row of no tenure up to that open: the reuse \
+         connects to no owner, appends no row and leaves no record"
+    );
+}
+
 const SESSION: u64 = (1 << 32) | 2;
 /// A stream of one act and one refilled key, for the cases whose start was armed with no stream.
 const ONE: Stream = Stream {
