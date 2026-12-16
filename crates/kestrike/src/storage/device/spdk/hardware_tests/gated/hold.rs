@@ -506,10 +506,13 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
         // What the inner pick pushed is handed on, each write's completion behind its synced line, whether or not
         // the pick then unwound: a caller that catches the unwind finds in its sink what a bare driver left there.
         self.picked.extend(self.fresh.drain(..));
-        self.handed(sink);
-        if let Some(payload) = unwound {
-            std::panic::resume_unwind(payload);
-        }
+        let Some(payload) = unwound else {
+            return self.handed(sink);
+        };
+        // The caller is handed the inner pick's own unwind. A line that unwinds while that pick's pushes are handed
+        // on has latched the record and left its completion queued, and its payload gives way.
+        let _ = crate::storage::contain(|| self.handed(sink));
+        std::panic::resume_unwind(payload);
     }
 
     fn admit_medium(&mut self, gate: &Fenced) {

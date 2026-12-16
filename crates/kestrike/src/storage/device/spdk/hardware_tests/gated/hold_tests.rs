@@ -28,9 +28,9 @@ use crate::storage::device::sim::{
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena, arena_with, attached, config_for};
 use crate::storage::{
-    CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, DeviceStatus, Disk,
-    DmaRange, Fenced, IO_UNIT, Operation, PoolKind, QuiesceStatus, RefusalReason,
-    ReservationCommand, SubmitRefusal,
+    CommandTable, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange,
+    DeviceStatus, Disk, DmaRange, EngineBudget, Fenced, IO_UNIT, Operation, PoolKind,
+    QuiesceStatus, RefusalReason, ReservationCommand, SubmitRefusal, Terminal,
 };
 
 const UNIT: u64 = IO_UNIT as u64;
@@ -749,6 +749,9 @@ fn a_line_that_unwinds_latches_the_record_and_loses_no_completion() {
     assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
 }
 
+/// The payload of the unwind an armed [`Unwinding`] raises.
+const UNWOUND: &str = "a pick that unwinds behind its pushes";
+
 /// A driver that forwards to the simulated device inside it and, once armed, unwinds behind one pick the device
 /// answered, with that pick's pushes standing in the sink.
 struct Unwinding {
@@ -786,7 +789,7 @@ unsafe impl Disk for Unwinding {
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
         self.disk.pick_completions(sink);
         if self.armed.take() {
-            panic!("a pick that unwinds behind its pushes");
+            std::panic::panic_any(UNWOUND);
         }
     }
 
@@ -796,8 +799,9 @@ unsafe impl Disk for Unwinding {
 }
 
 /// One script over `disk`, whose inner driver is an [`Unwinding`] that `armed` arms: a write and a read the
-/// device completes, a pick that unwinds behind both pushes, and a second pick. It calls `caught` at the unwind
-/// and returns what the sink held there and what it held behind the second pick.
+/// device completes, a pick that unwinds behind both pushes, and a second pick. The unwind the caller catches
+/// is the inner driver's own. It calls `caught` at the unwind and returns what the sink held there and what it
+/// held behind the second pick.
 fn unwound<D: Disk>(
     disk: &mut D,
     control: &SimControl,
@@ -819,16 +823,49 @@ fn unwound<D: Disk>(
     let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         disk.pick_completions(&mut CompletionSink::new(&mut out, 4));
     }));
-    assert!(picked.is_err(), "the pick's unwind reaches the caller");
+    let payload = picked.expect_err("the pick's unwind reaches the caller");
+    let own = payload.downcast_ref::<&str>();
+    assert_eq!(own, Some(&UNWOUND), "the inner driver's own unwind");
     caught();
     let at_unwind = out.clone();
     disk.pick_completions(&mut CompletionSink::new(&mut out, 4));
     [at_unwind, out]
 }
 
+/// The terminals a command table over `disk` delivers from a poll whose pick unwinds behind its pushes: whether
+/// each is a write's, and its status.
+fn polled<D: Disk>(disk: D, control: &SimControl, armed: &Cell<bool>) -> Vec<(bool, DeviceStatus)> {
+    let arena = arena();
+    let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
+        .unwrap_or_else(|(error, _)| panic!("{error:?}"));
+    let write = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let read = arena.acquire(PoolKind::ReadResponse).unwrap();
+    assert!(table.submit_write(write, units(9, 1)).is_ok());
+    assert!(table.submit_read(read, units(ROOT_UNITS, 1)).is_ok());
+    control.tick(64);
+    armed.set(true);
+    let mut out = Vec::with_capacity(4);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        table.poll(&mut out);
+    }));
+    assert!(
+        unwound.is_err(),
+        "the pick's unwind reaches the table's caller"
+    );
+    (out.iter())
+        .filter_map(|terminal| match terminal {
+            Terminal::Written { status, .. } => Some((true, *status)),
+            Terminal::Read { status, .. } => Some((false, *status)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// PASS-THROUGH across an inner pick that unwinds behind its pushes. The caller that catches the unwind finds in
 /// its sink what the bare driver left there, the write's completion and the read's, in the device's order. The
-/// write's completion stands there behind its durable line, and the next pick hands neither on a second time.
+/// write's completion stands there behind its durable line, and the next pick hands neither on a second time. A
+/// command table's poll delivers the same two terminals ahead of the unwind over the wrapper as over the bare
+/// driver.
 #[test]
 fn a_pick_that_unwinds_behind_its_pushes_hands_them_on_ahead_of_the_unwind() {
     let driver = || {
@@ -858,6 +895,47 @@ fn a_pick_that_unwinds_behind_its_pushes_hands_them_on_ahead_of_the_unwind() {
     assert!(tokens.contains(&token(1)) && tokens.contains(&token(2)));
     assert_eq!(behind, at_unwind, "nothing is handed on twice");
     assert!(!held.lost());
+    let (bare, control, armed) = driver();
+    let plain = polled(bare, &control, &armed);
+    let (inner, control, armed) = driver();
+    let writes = Writes::over(Box::new(Journaled(Rc::new(Kept::default()))));
+    let held = HoldAt::new(inner, Rc::new(RefCell::new(writes)));
+    let recorded = polled(held, &control, &armed);
+    assert_eq!(recorded, plain, "the table's terminals ahead of the unwind");
+    assert_eq!(plain.len(), 2, "{plain:?}");
+}
+
+/// An inner pick's unwind stays the one its caller is handed where a line of that pick's pushes unwinds behind
+/// it. The record latches, the write's completion stays with the wrapper, and the next pick hands on the read's
+/// alone.
+#[test]
+fn an_inner_pick_s_unwind_reaches_the_caller_where_a_line_of_its_pushes_unwinds_too() {
+    let (disk, control) = attached(config_for(61));
+    let armed = Rc::new(Cell::new(false));
+    let inner = Unwinding {
+        disk,
+        armed: Rc::clone(&armed),
+    };
+    let kept = Rc::new(Kept::default());
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
+    let writes = Rc::new(RefCell::new(writes));
+    let mut held = HoldAt::new(inner, Rc::clone(&writes));
+    // The write's own line syncs; the sync of its completion's line, which finds that line durable, unwinds.
+    *kept.ahead.borrow_mut() = Some(Box::new(|durable| {
+        assert!(stated(durable, "write").is_empty(), "a sync that unwinds");
+    }));
+    let latched = || {
+        *kept.ahead.borrow_mut() = None;
+        assert!(writes.borrow().latched(), "the line that unwound");
+    };
+    let [at_unwind, behind] = unwound(&mut held, &control, &armed, &latched);
+    let read: Vec<_> = behind.iter().map(|done| done.token).collect();
+    assert_eq!(read, [token(2)], "the write's completion stays withheld");
+    assert!(behind.starts_with(&at_unwind), "{at_unwind:?}");
+    assert!(stated(&kept.durable(), "completed").is_empty());
+    assert!(held.lost());
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
 }
 
 /// What a wrapper holds when its driver is asked of it.
