@@ -77,7 +77,7 @@
     "failover::detect::window_kani::verification::an_observed_window_with_a_healthy_heartbeat_neither_sets_nor_keeps_a_declared_suspicion": 7,
     "net::client_namespace_kani::verification::a_refusal_keeps_the_generation_and_the_census_and_exhaustion_refuses_first": 4,
     "failover::rollout_kani::verification::an_admission_keeps_the_flight_within_both_caps_and_every_owner_apart_from_its_standby": 10,
-    "net::driver::policy::verification::one_decision_keeps_the_session_policys_bounds_over_every_record_signal_and_time": 9,
+    "net::driver::policy::verification::one_decision_keeps_the_session_policys_bounds_over_every_record_signal_and_time": 10,
     "net::driver::policy::verification::the_planted_decision_that_opens_on_an_unrouted_refusal_differs_from_the_rule": 1
   },
   "families": {

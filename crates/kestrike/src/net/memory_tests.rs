@@ -67,7 +67,7 @@ fn packet_arena(config: &ValidatedBufferConfig) -> BufferArena<TestPlatform> {
 /// The bytes a refused `initialize` may allocate beyond the same refusal on the pool alone. On a thread both have warmed, a refused call's panic allocates its message and the growth of the output the harness captures, under 100 KiB with a full backtrace. The table the case's refused call would build takes over 65 MiB, far above the allowance.
 const REFUSED_PANIC_ALLOWANCE: usize = 1 << 20;
 
-/// The arena charges the packet backing, its padding and tail, and the pool records once; a budget one byte short refuses with the budget unchanged. The endpoint then charges exactly its request table once, leaving descriptor memory to the payload pool that allocates it, and returns the validated shape: a table of its slots, peers and peer share, and a view that keeps its reserve, not its batch, from data use. A budget one byte short refuses with the budget unchanged, and each invalid shape is refused with its documented error.
+/// The arena charges the packet backing, its padding and tail, and the pool records once; a budget one byte short refuses with the budget unchanged. The endpoint then charges exactly its request table once, leaving descriptor memory to the payload pool that allocates it, and returns the validated shape: a table of its slots, peers and peer share, and a view that keeps its reserve, not its batch, from data use. A budget one byte short refuses with the budget unchanged, and each invalid shape the case builds is refused with its documented error: no peers; request slots of zero or one above the maximum; a peer share of zero or one whose sum over the peers exceeds the slots; a batch of zero or above the reserve; a reserve of the receive pool's count; a receive room shorter than one frame; and an arena with neither packet kind, refused for the receive kind.
 #[test]
 fn initialization_charges_the_computed_total_once_or_nothing() {
     let arena_config = packet_config(6, 16384);
@@ -152,14 +152,16 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     assert!(built < bound, "no table precedes the refusal");
     assert_eq!(fits, spent(1000 + wide.charge()), "a refused view");
     drop(memory);
-    // A batch below the reserve tells the two apart in the view a build returns.
+    // A reserve apart from the batch and from the peer share tells the three apart in the view and the table a build returns.
     let mut lean = config();
-    lean.batch = 1;
+    (lean.batch, lean.receive_reserve) = (1, 4);
     let lean = lean.validate::<u64>(&arena_config).expect("valid");
     let mut exact = EngineBudget::new(lean.charge());
     let memory = lean.initialize(&arena, &mut exact).expect("fits");
     let view = &memory.receive;
-    assert_eq!((view.control_reserve(), view.data_cap()), (2, 4));
+    assert_eq!((view.control_reserve(), view.data_cap()), (4, 2));
+    let table = &memory.requests;
+    assert_eq!((table.slots(), table.peers(), table.peer_cap()), (8, 3, 2));
     drop(memory);
 
     let refused = |change: fn(&mut EndpointConfig)| {
@@ -1079,6 +1081,43 @@ fn request_slots_admit_n_minus_one_and_n_and_refuse_n_plus_one() {
     }
 }
 
+/// The two raw constructors of `RequestTable` are `pub(super)` in `net::requests`, so no module outside `net` builds a table without its charge. The `compile_fail` examples of `request_table` call them from another crate and fail alike for `pub(crate)`; this case reads the two signatures from the source.
+#[test]
+fn the_raw_table_constructors_are_visible_inside_net_alone() {
+    let source = syn::parse_file(include_str!("requests.rs")).expect("`requests.rs` parses");
+    let constructors: Vec<(String, bool)> = source
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Impl(block) if block.trait_.is_none() => Some(block),
+            _ => None,
+        })
+        .filter(|block| {
+            matches!(&*block.self_ty, syn::Type::Path(ty)
+                if ty.path.segments.last().is_some_and(|last| last.ident == "RequestTable"))
+        })
+        .flat_map(|block| &block.items)
+        .filter_map(|item| match item {
+            syn::ImplItem::Fn(method) => Some(method),
+            _ => None,
+        })
+        .filter(|method| method.sig.ident == "new" || method.sig.ident == "with_generation_limit")
+        .map(|method| {
+            let to_super = matches!(&method.vis, syn::Visibility::Restricted(to)
+                if to.in_token.is_none() && to.path.is_ident("super"));
+            (method.sig.ident.to_string(), to_super)
+        })
+        .collect();
+    assert_eq!(
+        constructors,
+        [
+            ("new".to_owned(), true),
+            ("with_generation_limit".to_owned(), true)
+        ],
+        "each raw constructor is declared once, `pub(super)`"
+    );
+}
+
 /// Over seeded histories of admits, drains and releases, every peer's active and draining requests stay within its share, the totals equal the sum over peers and the live handles, a refusal names the share that was full, and the high-water mark stays one past the highest slot admitted, so every live request lies below it.
 #[test]
 fn the_census_is_conserved_across_seeded_histories() {
@@ -1475,6 +1514,8 @@ fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
     let three = std::hint::black_box(sources(&shared, 3, &mut few).unwrap());
     let built = crate::instrument::allocated_bytes().wrapping_sub(unbuilt);
     assert_eq!((built, few.used()), (sources_charge(3), sources_charge(3)));
+    let pool = shared.report(PoolKind::ReadResponse);
+    assert_eq!((three.len(), pool.free), (3, POOL - 3));
     drop(three);
     let unbuilt = crate::instrument::allocated_bytes();
     let slots = sources(&shared, POOL, &mut budget).unwrap();
@@ -1493,7 +1534,7 @@ fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
     assert_eq!(free_buffers(&shared), 0, "the refused count took no buffer");
 }
 
-/// A count of zero takes nothing: on an arena with no `ReadResponse` buffer and under a budget with no byte left, the call returns no slot, allocates nothing and leaves the budget as it was.
+/// A count of zero takes nothing: on an arena with no `ReadResponse` buffer and under a budget with no byte left, the call returns no slot, allocates nothing and leaves the budget as it was. A zero request on a populated pool does the same: under that spent budget on two buffers shorter than a fragment, where a count above zero refuses `Capacity`, and on two whole-fragment buffers under a budget with room, where no buffer leaves the free stack.
 #[test]
 fn a_count_of_zero_returns_no_slot_charges_nothing_and_allocates_nothing() {
     let arena = packet_arena(&packet_config(6, 16384));
@@ -1505,4 +1546,26 @@ fn a_count_of_zero_returns_no_slot_charges_nothing_and_allocates_nothing() {
     let slots = sources(&arena, 0, &mut budget).map(|slots| slots.len());
     assert_eq!(crate::instrument::allocations(), quiet);
     assert_eq!((slots, budget), (Ok(0), before));
+    let short = arena_sized(2, 4096);
+    let quiet = crate::instrument::allocations();
+    let slots = sources(&short, 0, &mut budget).map(|slots| slots.len());
+    assert_eq!(crate::instrument::allocations(), quiet);
+    assert_eq!((slots, budget), (Ok(0), before), "short buffers");
+    assert_eq!(
+        sources(&short, 1, &mut budget).err(),
+        Some(SourcesError::Capacity),
+        "premise: a count above zero finds those buffers short"
+    );
+    let whole = arena_sized(2, 8192);
+    let mut roomy = EngineBudget::new(1 << 20);
+    let quiet = crate::instrument::allocations();
+    let slots = sources(&whole, 0, &mut roomy).map(|slots| slots.len());
+    assert_eq!(crate::instrument::allocations(), quiet);
+    assert_eq!((slots, roomy), (Ok(0), EngineBudget::new(1 << 20)));
+    let pool = whole.report(PoolKind::ReadResponse);
+    assert_eq!(
+        (pool.free, pool.held_high_water),
+        (2, 0),
+        "a count of zero takes no buffer"
+    );
 }

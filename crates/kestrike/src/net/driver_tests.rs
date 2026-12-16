@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::sim::round::{Act, Actor, afresh, round};
 use crate::storage::owner_fixture::{
-    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_with_body,
+    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_with_body, set_clock,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Client as StoreClient;
@@ -18,6 +18,7 @@ use crate::storage::{CacheVersion, EngineBudget, Storage};
 
 use super::client::route::ShardRoutes;
 use super::client::{ClientError, SessionState};
+use super::datagram::PeerId;
 use super::driver::{
     Counters, Driver, DriverConfig, DriverError, DriverMemory, KeyFunction, Limits, Object,
     OperationId, Outcome, PLANT, Plant, Refusal, Request, SessionPolicy, Standing, Submit, Taken,
@@ -96,6 +97,8 @@ struct Scene<'s, 'm> {
     driver: Driver<'m, LinkEnd<'m>>,
     /// The owner; `None` between a kill and the launch behind it, while no process stands at the owner's address.
     owner: Option<TestOwner<'s, 'm, 'm>>,
+    /// The owner's storage, whose clock a case moves past an object's time to live.
+    storage: &'s Storage<TestPlatform>,
     control: SimControl,
     net: Rc<RefCell<Net<'m>>>,
     routes: Arc<ShardRoutes>,
@@ -114,6 +117,8 @@ struct Scene<'s, 'm> {
     turn: u64,
     /// The owner takes no turn.
     silent: bool,
+    /// The driver takes no turn, so what the owner sends stands on the link.
+    held: bool,
     /// The link loses every datagram: what the driver sent before the owner receives, and what the owner sent before the driver's next turn.
     lost: bool,
     /// Each distinct request field a PUT BEGIN toward the owner carried.
@@ -226,6 +231,7 @@ fn scene_built(
     let scene = Scene {
         driver,
         owner: Some(owner),
+        storage: &storage,
         control,
         net,
         routes,
@@ -237,6 +243,7 @@ fn scene_built(
         launched: 1,
         turn: 0,
         silent: false,
+        held: false,
         lost: false,
         begins: BTreeSet::new(),
         hellos: Vec::new(),
@@ -267,6 +274,7 @@ impl<'m> Scene<'_, 'm> {
             net,
             coverage,
             silent,
+            held,
             lost,
             begins,
             hellos,
@@ -278,6 +286,9 @@ impl<'m> Scene<'_, 'm> {
         let dark = owner.is_none();
         let mut advance = || net.borrow_mut().advance(turn);
         let mut drive = || {
+            if *held {
+                return;
+            }
             if *lost {
                 net.borrow_mut().clear(0);
             }
@@ -334,7 +345,7 @@ impl<'m> Scene<'_, 'm> {
         panic!("session generation {generation} is reached");
     }
 
-    /// Submits `request` for `key` at the next round's time with a deadline `wait_us` later, its buffer holding `bytes` followed by zeros up to both caps.
+    /// Submits `request` for `key` at the next round's time with a deadline `wait_us` later, its buffer holding `bytes` followed by zeros up to both caps. Its intended time stands two microseconds before the call and its attempt one, where the time allows, so a terminal that mixed its instants up reads wrong.
     fn submit(
         &mut self,
         key: [u8; 32],
@@ -348,8 +359,8 @@ impl<'m> Scene<'_, 'm> {
         let submit = Submit {
             key,
             request,
-            intended_us: now,
-            attempted_us: now,
+            intended_us: now.saturating_sub(2),
+            attempted_us: now.saturating_sub(1),
             deadline_us: now + wait_us,
             buffer: buffer.into(),
         };
@@ -370,6 +381,24 @@ impl<'m> Scene<'_, 'm> {
 
     fn take(&mut self, id: OperationId) -> Taken {
         self.counted(|driver| driver.take(id))
+    }
+
+    /// [`end`](Self::end), with the status of each frame of `kind` the owner sent toward the driver on the way, as the wire carried it.
+    fn end_seeing(&mut self, id: OperationId, rounds: u64, kind: Kind) -> (Terminal, Vec<u16>) {
+        let mut seen = Vec::new();
+        for _ in 0..rounds {
+            self.round();
+            // What the owner sent in this round is in flight toward the driver until the next round's turn.
+            self.net.borrow_mut().retain(0, |bytes| {
+                let header = Message::decode(0, 0, 0, bytes).header;
+                seen.extend(header.filter(|h| h.kind == kind).map(|h| h.status));
+                true
+            });
+            if let Taken::Done(terminal) = self.take(id) {
+                return (terminal, seen);
+            }
+        }
+        panic!("the operation ends within {rounds} rounds");
     }
 
     fn cancel(&mut self, id: OperationId) -> bool {
@@ -525,8 +554,8 @@ pub(crate) fn scenario(seed: u64) -> [Step; 4] {
     ]
 }
 
-/// Requires `terminal` to be the answer `step` expects, decided by the one endpoint's reply, with its instants in order. A complete get names the object's lengths and an allocation, and returns its exact bytes.
-fn judge(step: &Step, terminal: &Terminal) {
+/// Requires `terminal` to be the answer `step` expects, decided by the one endpoint's reply, with the instants of its submit at `submitted_us` and all four in order. A complete get names the object's lengths and an allocation, and returns its exact bytes.
+fn judge(step: &Step, terminal: &Terminal, submitted_us: u64) {
     assert_eq!(
         (terminal.outcome, terminal.status, terminal.endpoint),
         (step.outcome, None, Some(0)),
@@ -549,6 +578,11 @@ fn judge(step: &Step, terminal: &Terminal) {
         );
         assert!(got.allocation.is_some(), "a lease gave the allocation");
     }
+    assert_eq!(
+        (terminal.intended_us, terminal.attempted_us),
+        (submitted_us - 2, submitted_us - 1),
+        "the terminal carries its submit's own instants"
+    );
     let instants = (
         terminal.attempted_us,
         terminal.admitted_us,
@@ -580,7 +614,7 @@ fn run(seed: u64) -> Run {
             let id = scene.submit(step.key, step.request, sent, 5_000_000);
             let terminal = scene.end(id, 50_000);
             rounds.push(scene.turn - began);
-            judge(&step, &terminal);
+            judge(&step, &terminal, began * ROUND_US);
         }
         scene.drain();
         assert_eq!(scene.begins.len(), 1, "one BEGIN left for the put");
@@ -971,9 +1005,8 @@ fn negative_control_any_invalidated_acknowledging_the_oldest_invalidate() {
     the_named_invalidate_alone_is_acknowledged(0);
 }
 
-/// An INVALIDATED that names a pending invalidate's request field with another interval acknowledges nothing: it is dropped and counted, and the invalidate ends by its deadline. The link loses the first invalidate's frame, the owner answers the second, of a narrower interval, and the plant gives that INVALIDATED the first one's request field.
-#[test]
-fn an_invalidated_of_another_interval_acknowledges_nothing() {
+/// An INVALIDATED that names a pending invalidate's request field with another key or interval acknowledges nothing: it is dropped and counted, and the invalidate ends by its deadline. The link loses the first invalidate's frame, of key 1 and versions 0 to 9; the owner answers the second, of `other`; and the plant gives that INVALIDATED the first one's request field.
+fn an_invalidated_of_another_acknowledges_nothing(other: ([u8; 32], u64, u64)) {
     let _planted = plant(Plant::OldestAcknowledged);
     scene(0x1A8, |mut scene| {
         scene.open(1);
@@ -981,12 +1014,13 @@ fn an_invalidated_of_another_interval_acknowledges_nothing() {
         let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
         scene.net.borrow_mut().set_rules(chain);
         let lost = scene.submit(key(1), Request::Invalidate { low: 0, high: 9 }, &[], 20_000);
-        let narrower = scene.submit(key(1), Request::Invalidate { low: 0, high: 5 }, &[], 20_000);
-        let outcomes = [lost, narrower].map(|id| scene.end(id, 300).outcome);
+        let (name, low, high) = other;
+        let answered = scene.submit(name, Request::Invalidate { low, high }, &[], 20_000);
+        let outcomes = [lost, answered].map(|id| scene.end(id, 300).outcome);
         assert_eq!(
             outcomes,
             [Outcome::Expired; 2],
-            "an INVALIDATED of another interval acknowledged an invalidate"
+            "an INVALIDATED of {other:?} acknowledged an invalidate"
         );
         let late = scene.driver.counters().late_results;
         assert_eq!(late, 1, "the INVALIDATED that named no invalidate");
@@ -994,13 +1028,27 @@ fn an_invalidated_of_another_interval_acknowledges_nothing() {
     });
 }
 
-/// An INVALIDATED the engine accepted ahead of the READY that replaced its session, in one poll, still acknowledges its invalidate: the engine admits it under the session that stands at its frame. The link delivers the INVALIDATED two turns late, into the round whose poll takes the replacing READY. The invalidate ends `Acknowledged` in the turn that counts the new generation, and no result is dropped.
+/// An acknowledgment names its invalidate's key and its whole interval beside the request field: an INVALIDATED of another high bound, of another low bound and of another key each acknowledge nothing.
 #[test]
-fn an_invalidated_ahead_of_the_replacing_ready_in_one_poll_still_acknowledges() {
+fn an_invalidated_of_another_key_or_interval_acknowledges_nothing() {
+    for other in [(key(1), 0, 5), (key(1), 1, 9), (key(2), 0, 9)] {
+        an_invalidated_of_another_acknowledges_nothing(other);
+    }
+}
+
+/// One poll's batch holds an invalidate's INVALIDATED and the READY that replaces its session: the link delivers the INVALIDATED two turns late, into the round whose poll takes that READY, and puts the READY ahead of it where `ready_first`. Returns the invalidate's outcome, its endpoint and the late results, read behind the turn that counted the new generation, which ends the invalidate and leaves no datagram toward the driver in flight.
+fn an_invalidated_beside_the_replacing_ready(ready_first: bool) -> (Outcome, Option<u32>, u64) {
+    let mut read = None;
     scene(0x2A7, |mut scene| {
         scene.open(1);
-        let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Delay(2));
-        let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+        let mut rules = vec![Rule::new(
+            Selector::Kind(Kind::Invalidated),
+            Effect::Delay(2),
+        )];
+        if ready_first {
+            rules.push(Rule::new(Selector::Kind(Kind::Ready), Effect::Reorder));
+        }
+        let chain = Chain::new(rules, &[], &MANIFEST).expect("a chain within the manifest");
         scene.net.borrow_mut().set_rules(chain);
         let id = scene.submit(key(1), Request::Invalidate { low: 0, high: 9 }, &[], 20_000);
         scene.round();
@@ -1020,18 +1068,40 @@ fn an_invalidated_ahead_of_the_replacing_ready_in_one_poll_still_acknowledges() 
             scene.round();
         }
         assert_eq!(scene.driver.session_generation(), before + 1);
+        assert_eq!(
+            scene.net.borrow().pending(0),
+            0,
+            "the poll of the new generation took the INVALIDATED too"
+        );
         let Taken::Done(terminal) = scene.take(id) else {
             panic!("the turn of the new generation ends the invalidate");
         };
-        assert_eq!(
-            (terminal.outcome, terminal.endpoint, terminal.decided_us),
-            (Outcome::Acknowledged, Some(0), scene.now() - ROUND_US),
-            "an INVALIDATED accepted under its session was read as failed"
-        );
+        assert_eq!(terminal.decided_us, scene.now() - ROUND_US);
         let late = scene.driver.counters().late_results;
-        assert_eq!(late, 0, "the acknowledgment is no late result");
+        read = Some((terminal.outcome, terminal.endpoint, late));
         scene.drain();
     });
+    read.expect("the scene ran")
+}
+
+/// An INVALIDATED the engine accepted ahead of the READY that replaced its session, in one poll, still acknowledges its invalidate: the engine admits it under the session that stands at its frame. The invalidate ends `Acknowledged` in the turn that counts the new generation, and no result is dropped.
+#[test]
+fn an_invalidated_ahead_of_the_replacing_ready_in_one_poll_still_acknowledges() {
+    assert_eq!(
+        an_invalidated_beside_the_replacing_ready(false),
+        (Outcome::Acknowledged, Some(0), 0),
+        "an INVALIDATED accepted under its session was read as failed, or counted late"
+    );
+}
+
+/// The same batch with the READY first: the engine drops the INVALIDATED of the session that READY replaced, so the invalidate ends `Failed` in the turn that counts the new generation, by no endpoint, and nothing is counted late.
+#[test]
+fn an_invalidated_behind_the_replacing_ready_in_one_poll_ends_its_invalidate_failed() {
+    assert_eq!(
+        an_invalidated_beside_the_replacing_ready(true),
+        (Outcome::Failed, None, 0),
+        "the READY came first, so the engine admitted no INVALIDATED of the session it replaced"
+    );
 }
 
 /// A result behind a terminal is dropped and counted. A put and an invalidate are each submitted with a deadline at the time of the round whose poll brings the owner's result: that round's step ends the operation `Expired` first, with no endpoint, and counts the result. A get's reply in the poll of its deadline's turn is dropped inside the engine, so a get is cancelled just ahead of the round that brings its COMPLETE, ends `Cancelled`, and the engine's result is the dropped one. The round is taken from a first, undisturbed scene of the same seed.
@@ -1210,7 +1280,13 @@ fn a_refused_submit_changes_nothing_and_a_full_table_refuses_without_allocating(
 #[test]
 fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission_refuses_it() {
     let stored = payload(30_000, 7);
-    let to_second_slot = |key: &[u8; 32], _: u32| u32::from(key[0] == 9);
+    let to_second_slot = |key: &[u8; 32], slots: u32| {
+        assert_eq!(
+            slots, 1,
+            "the driver passes the count of the slots it serves"
+        );
+        u32::from(key[0] == 9)
+    };
     scene_with(
         0x4D,
         to_second_slot,
@@ -1288,6 +1364,53 @@ fn an_operation_waits_for_engine_room_and_ends_owner_unavailable_where_admission
     );
 }
 
+/// An operation still waiting for engine room at its deadline never starts: it ends `Expired` in its deadline's turn, never admitted, by no endpoint, and the driver sent no datagram for it. Under a silent owner four gets hold the engine's four request slots; a fifth waits behind them to its deadline five rounds out, refused by the engine once a turn and not in the turn of its deadline.
+#[test]
+fn an_operation_still_waiting_at_its_deadline_never_starts_and_ends_expired() {
+    scene(0x29, |mut scene| {
+        scene.open(1);
+        scene.silent = true;
+        let refused = |scene: &Scene<'_, '_>| {
+            let refusals = scene.driver.counters().refusals;
+            refusals.request_pressure + refusals.receive_pressure
+        };
+        let holding: Vec<_> = (0..SHAPE.request_slots)
+            .map(|_| scene.submit(key(1), Request::Get, &[], 400_000))
+            .collect();
+        // The first round admits the four, and the second's poll sends their GETs.
+        scene.round();
+        scene.round();
+        let (carried, before) = (scene.net.borrow().carried(), refused(&scene));
+        let deadline_us = scene.now() + 5 * ROUND_US;
+        let waiting = scene.submit(key(1), Request::Get, &[], 5 * ROUND_US);
+        while scene.now() < deadline_us {
+            scene.round();
+            assert_eq!(scene.take(waiting), Taken::Pending, "no engine room");
+        }
+        scene.round();
+        let Taken::Done(terminal) = scene.take(waiting) else {
+            panic!("the deadline's turn ends the waiting get");
+        };
+        assert_eq!(
+            (
+                terminal.outcome,
+                terminal.admitted_us,
+                terminal.endpoint,
+                terminal.decided_us
+            ),
+            (Outcome::Expired, None, None, deadline_us)
+        );
+        let carried = scene.net.borrow().carried() - carried;
+        assert_eq!(carried, 0, "no datagram left for the waiting get");
+        assert_eq!(refused(&scene) - before, 5, "one refusal a waiting turn");
+        for id in holding {
+            assert!(scene.cancel(id), "a pending get takes its cancel");
+            assert_eq!(scene.end(id, 1).outcome, Outcome::Cancelled);
+        }
+        scene.drain();
+    });
+}
+
 /// The session generation counts the activating READYs the engine accepted: none before the first session is active, one while it stands, none for an opening whose frames the link loses and which fails, and one more for each session that replaces the one before it: the one the policy opens by itself behind the failed opening's backoff, and one behind a lost session. An invalidate under the last session is acknowledged.
 #[test]
 fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_a_new_one() {
@@ -1329,6 +1452,102 @@ fn the_session_generation_counts_each_activation_across_a_session_that_ends_and_
         assert_eq!(counts(&scene), (3, 3, SessionState::Active));
         let id = scene.submit(key(1), Request::Invalidate { low: 0, high: 1 }, &[], 40_000);
         assert_eq!(scene.end(id, 100).outcome, Outcome::Acknowledged);
+        scene.drain();
+    });
+}
+
+/// At its last value the session generation stands, and the driver acknowledges no invalidate sent at it, since the sessions from there on read one generation. An invalidate under the generation before the last is acknowledged. The next session reads the last value: the owner's INVALIDATED of an invalidate sent under it is dropped and counted, and the invalidate ends `Expired` at its deadline. A further session leaves the count where it stands, and the turn that takes its READY ends a pending invalidate of the last value `Failed`.
+#[test]
+fn the_session_generation_stands_at_its_last_value_and_no_invalidate_sent_there_is_acknowledged() {
+    scene(0x6F, |mut scene| {
+        scene.open(1);
+        let asked = Request::Invalidate { low: 0, high: 1 };
+        let late = |scene: &Scene<'_, '_>| scene.driver.counters().late_results;
+        scene.driver.start_generation_at(u64::MAX - 1);
+        let below = scene.submit(key(1), asked, &[], 40_000);
+        assert_eq!(scene.end(below, 100).outcome, Outcome::Acknowledged);
+        let now = scene.now();
+        scene.driver.lose_session(now);
+        scene.open(u64::MAX);
+        let deadline_us = scene.now() + 2_000;
+        let unacknowledged = scene.submit(key(1), asked, &[], 2_000);
+        let terminal = scene.end(unacknowledged, 21);
+        assert_eq!(
+            (terminal.outcome, terminal.endpoint, terminal.decided_us),
+            (Outcome::Expired, None, deadline_us),
+            "an invalidate sent at the last generation was acknowledged"
+        );
+        assert_eq!(late(&scene), 1, "the INVALIDATED that named it");
+        let replaced = scene.submit(key(1), asked, &[], 40_000);
+        for _ in 0..10 {
+            scene.round();
+        }
+        assert_eq!((scene.take(replaced), late(&scene)), (Taken::Pending, 2));
+        let now = scene.now();
+        scene.driver.lose_session(now);
+        let terminal = scene.end(replaced, 100);
+        assert_eq!(
+            (terminal.outcome, terminal.endpoint),
+            (Outcome::Failed, None)
+        );
+        let client = scene.driver.client();
+        assert_eq!(
+            (
+                scene.driver.session_generation(),
+                client.session_report().activations,
+                client.state()
+            ),
+            (u64::MAX, 3, SessionState::Active),
+            "the third session reads the generation the second read"
+        );
+        scene.drain();
+    });
+}
+
+/// A session that ends with no activating READY behind it leaves its invalidate to the deadline. The session's send sequence is spent while an invalidate's INVALIDATED is on the link, five turns late: the engine deletes the session at its next send, which is the offer of a second invalidate, and its state still reads `Active`, so the driver counts no generation. The engine drops the INVALIDATED of the session it deleted. The second invalidate, which no session carries, ends `OwnerUnavailable`, and its refusal shows the session policy a lost session: the driver opens in that turn. The owner stays silent until the first invalidate's deadline has passed, so no READY comes ahead of it: the first invalidate ends `Expired` at its deadline, by no endpoint, with nothing counted late. The session the opening then brings is the next generation and acknowledges an invalidate.
+#[test]
+fn an_invalidate_whose_session_ends_with_no_successor_ends_expired_at_its_deadline() {
+    scene(0x3E, |mut scene| {
+        scene.open(1);
+        let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Delay(5)).window(0, 1);
+        let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let deadline_us = scene.now() + 3_000;
+        let sent = scene.submit(key(1), asked, &[], 3_000);
+        scene.round();
+        let sessions = scene.driver.client_mut().sessions_mut();
+        sessions.set_send(PeerId(0), u64::MAX);
+        // The owner has answered the first invalidate; from here it answers no HELLO.
+        scene.silent = true;
+        let unsent = scene.submit(key(1), asked, &[], 3_000);
+        let terminal = scene.end(unsent, 2);
+        assert_eq!(
+            (terminal.outcome, terminal.admitted_us, terminal.endpoint),
+            (Outcome::OwnerUnavailable, None, None),
+            "the spent sequence deleted the session"
+        );
+        let terminal = scene.end(sent, 30);
+        assert_eq!(
+            (terminal.outcome, terminal.endpoint, terminal.decided_us),
+            (Outcome::Expired, None, deadline_us),
+            "only the deadline ends an invalidate whose session ended with no successor"
+        );
+        let client = scene.driver.client();
+        assert_eq!(
+            (
+                scene.driver.session_generation(),
+                client.session_report().exhausted_sessions,
+                client.state(),
+                scene.driver.counters().late_results
+            ),
+            (1, 1, SessionState::Opening, 0),
+            "no READY came ahead of the deadline"
+        );
+        scene.silent = false;
+        scene.open(2);
+        let next = scene.submit(key(1), asked, &[], 40_000);
+        assert_eq!(scene.end(next, 100).outcome, Outcome::Acknowledged);
         scene.drain();
     });
 }
@@ -1415,16 +1634,189 @@ fn a_turn_returns_the_next_time_it_has_work() {
     });
 }
 
-/// An entry at its last generation retires with its operation: that operation ends as any other, its handle stays gone, the entry takes no later operation, and the table refuses a submit one entry earlier.
+/// One poll makes one receive call, so a turn that received a datagram returns its own time: the transport may hold more than the call returned, whether the call filled its batch or came back short. Five invalidates are sent, the link delivers each INVALIDATED twice, and the driver takes no turn for three rounds, so ten frames stand on the link against a batch of eight. The next turn reads the first four INVALIDATEDs with their copies, acknowledges four invalidates and returns its own time while the fifth's INVALIDATED stands in the transport. The turn behind it reads the two frames left, acknowledges the fifth and returns its own time again. The third receives nothing and has no further work.
 #[test]
-fn an_entry_at_its_last_generation_retires_with_its_operation() {
+fn a_turn_that_received_datagrams_returns_its_own_time() {
+    scene(0xBA7C, |mut scene| {
+        scene.open(1);
+        let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Duplicate);
+        let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let ids = [1, 2, 3, 4, 5].map(|high| {
+            let asked = Request::Invalidate { low: 0, high };
+            scene.submit(key(1), asked, &[], 400_000)
+        });
+        scene.round();
+        scene.held = true;
+        for _ in 0..3 {
+            scene.round();
+        }
+        scene.held = false;
+        let standing = scene.net.borrow().pending(0);
+        assert_eq!(
+            standing, 10,
+            "each INVALIDATED and its copy stand on the link"
+        );
+        let now = scene.now();
+        assert_eq!(
+            scene.round(),
+            Some(now),
+            "a turn that read a full batch returned another time than its own"
+        );
+        let taken = ids.map(|id| match scene.take(id) {
+            Taken::Done(terminal) => Some(terminal.outcome),
+            _ => None,
+        });
+        let acknowledged = Some(Outcome::Acknowledged);
+        assert_eq!(
+            taken,
+            [acknowledged, acknowledged, acknowledged, acknowledged, None],
+            "one batch holds four INVALIDATEDs and their copies"
+        );
+        let now = scene.now();
+        assert_eq!(
+            scene.round(),
+            Some(now),
+            "a turn that read a short batch returned another time than its own"
+        );
+        let Taken::Done(last) = scene.take(ids[4]) else {
+            panic!("the second turn reads the fifth's INVALIDATED");
+        };
+        assert_eq!(last.outcome, Outcome::Acknowledged);
+        assert_eq!(scene.round(), None, "a turn that received nothing");
+        scene.drain();
+    });
+}
+
+/// A `Missing` get names the endpoint and carries no status, whichever status the owner's reply gave: the engine's outcome keeps none. The owner answers a get of a key nothing published with ERROR `Missing`, and a get of an object past its time to live with ERROR `Expired`; both end `Missing`, decided by the endpoint, with no status and no object.
+#[test]
+fn a_missing_get_names_the_endpoint_and_no_status_under_either_wire_status() {
+    let sent = payload(100, 6);
+    scene(0x3155, |mut scene| {
+        scene.open(1);
+        let put = Request::Put {
+            version: CacheVersion(1),
+            metadata_len: 0,
+            body_len: sent.len() as u32,
+            ttl_ms: 1_000,
+        };
+        let published = scene.submit(key(2), put, &sent, 40_000);
+        assert_eq!(scene.end(published, 400).outcome, Outcome::Published);
+        // A record keeps its expiry in whole seconds of the storage's clock, which moves an hour on.
+        set_clock(scene.storage, &[Some(3_600_000_000_000)]);
+        for (name, status) in [(key(1), Status::Missing), (key(2), Status::Expired)] {
+            let id = scene.submit(name, Request::Get, &[], 40_000);
+            let (terminal, errors) = scene.end_seeing(id, 100, Kind::Error);
+            assert_eq!(errors, [status as u16], "the owner's reply on the wire");
+            assert_eq!(
+                (
+                    terminal.outcome,
+                    terminal.status,
+                    terminal.endpoint,
+                    terminal.object
+                ),
+                (Outcome::Missing, None, Some(0), None),
+                "a get the owner answered {status:?}"
+            );
+        }
+        scene.drain();
+    });
+}
+
+/// A put the owner's own PUT ERROR settled as unknown ends `Unknown` with no endpoint and no status: the engine's outcome names no reply there. The link loses the put's BEGIN, the caller cancels the put, and the owner, which holds no record of it, answers the engine's CANCEL with PUT ERROR `UnknownOutcome`. The put ends within a few rounds of that reply, long before the engine's own resends are spent.
+#[test]
+fn a_put_the_owner_settled_as_unknown_names_no_endpoint_and_no_status() {
+    let sent = payload(20_000, 4);
+    scene(0x0C8, |mut scene| {
+        scene.open(1);
+        let rule = Rule::new(Selector::Kind(Kind::PutBegin), Effect::Drop);
+        let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let put = Request::Put {
+            version: CacheVersion(1),
+            metadata_len: 0,
+            body_len: sent.len() as u32,
+            ttl_ms: 60_000,
+        };
+        let id = scene.submit(key(2), put, &sent, 40_000);
+        scene.round();
+        scene.round();
+        assert!(scene.cancel(id), "a pending put takes its cancel");
+        let (terminal, errors) = scene.end_seeing(id, 20, Kind::PutError);
+        assert_eq!(
+            errors,
+            [Status::UnknownOutcome as u16],
+            "the owner's own reply settled the put"
+        );
+        assert_eq!(
+            (terminal.outcome, terminal.status, terminal.endpoint),
+            (Outcome::Unknown, None, None)
+        );
+        scene.drain();
+    });
+}
+
+/// A poll whose transport failed is counted, with the failure its report named, so a failing transport does not read as an idle turn to the one who holds the driver. The link fails every receive of the driver's end for three rounds: each of those turns counts one failed poll and names the link's error number, and no turn before or behind them counts one. A get under way before the failure completes once the transport serves again.
+#[test]
+fn a_poll_whose_transport_failed_is_counted() {
+    let stored = payload(100, 6);
+    scene_with(0xFA11, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
+        scene.open(1);
+        let failed = |scene: &Scene<'_, '_>| {
+            let counters = scene.driver.counters();
+            (counters.failed_polls, counters.last_failure)
+        };
+        assert_eq!(failed(&scene), (0, None), "the transport served every poll");
+        let id = scene.submit(key(1), Request::Get, &[], 40_000);
+        scene.round();
+        let failing = super::link::Faults {
+            error: 100,
+            ..Default::default()
+        };
+        scene.net.borrow_mut().set_faults(0, failing);
+        for turns in 1..=3 {
+            scene.round();
+            let named = Some(Some(libc::EIO));
+            assert_eq!(failed(&scene), (turns, named), "one failed poll a turn");
+        }
+        scene.net.borrow_mut().set_faults(0, Default::default());
+        let terminal = scene.end(id, 100);
+        assert_eq!(terminal.outcome, Outcome::Complete);
+        assert!(terminal.bytes() == stored.as_slice(), "the exact bytes");
+        let kept = (3, Some(Some(libc::EIO)));
+        assert_eq!(
+            failed(&scene),
+            kept,
+            "a poll the transport served counts none"
+        );
+        scene.drain();
+    });
+}
+
+/// An entry at its last generation retires with its operation: that operation ends as any other, its handle stays gone, the entry takes no later operation, and the table refuses a submit one entry earlier. The entry retires where its release runs: in the take of an acknowledged invalidate, which leaves the engine nothing, and, where `retiring`, in the turn that retires the engine request of a cancelled get whose terminal was taken first.
+fn an_entry_at_its_last_generation_retires(retiring: bool) {
     scene(0x1A57, |mut scene| {
         scene.open(1);
         // The first submit takes entry 0.
         scene.driver.start_entry_at(0, u64::MAX);
         let asked = Request::Invalidate { low: 1, high: 1 };
-        let last = scene.submit(key(1), asked, &[], 5_000);
-        assert_eq!(scene.end(last, 60).outcome, Outcome::Acknowledged);
+        let last = if retiring {
+            // The owner stays silent, so the cancel finds the get undecided and its CANCEL is the engine's to send.
+            scene.silent = true;
+            let get = scene.submit(key(1), Request::Get, &[], 5_000);
+            scene.round();
+            scene.round();
+            assert!(scene.cancel(get), "a pending get takes its cancel");
+            assert_eq!(scene.end(get, 1).outcome, Outcome::Cancelled);
+            let held = scene.driver.counters().entries_in_use;
+            assert_eq!(held, 1, "the get's CANCEL has yet to leave");
+            scene.silent = false;
+            get
+        } else {
+            let invalidate = scene.submit(key(1), asked, &[], 5_000);
+            assert_eq!(scene.end(invalidate, 60).outcome, Outcome::Acknowledged);
+            invalidate
+        };
         scene.drain();
         assert_eq!((scene.take(last), scene.cancel(last)), (Taken::Gone, false));
         let ids: Vec<_> = (0..ENTRIES - 1)
@@ -1447,6 +1839,13 @@ fn an_entry_at_its_last_generation_retires_with_its_operation() {
         }
         scene.drain();
     });
+}
+
+/// [`an_entry_at_its_last_generation_retires`] for both places an entry is released: the take, and the turn.
+#[test]
+fn an_entry_at_its_last_generation_retires_with_its_operation() {
+    an_entry_at_its_last_generation_retires(false);
+    an_entry_at_its_last_generation_retires(true);
 }
 
 /// The configuration of a scene's driver under the fixtures' client, for a case to change a field of.

@@ -99,7 +99,7 @@ pub(in crate::net) enum Standing {
 /// The policy's record of one peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::net) struct Record {
-    /// The driver's count of activating READYs. A request counts toward a trigger only when it was admitted under this generation.
+    /// The driver's count of activating READYs, which stands at `u64::MAX`, its last value. A request counts toward a trigger only when it was admitted under this generation, and none admitted at the last value does, since sessions no longer differ by it there.
     pub(in crate::net) generation: u64,
     /// Openings that failed since the last activating READY: the exponent `k` of the next backoff.
     pub(in crate::net) failed: u32,
@@ -157,7 +157,7 @@ pub(in crate::net) enum Action {
 /// The policy's one decision: the record and the action that follow `record` on `signal` at `now_us`.
 ///
 /// - `Tick` opens from down at the next-open time and from up at the silence deadline, and abandons an opening in flight for twice the opening time, which counts as a failed one.
-/// - `Activated` starts the next generation: up, no silence deadline, `k` zero.
+/// - `Activated` starts the next generation: up, no silence deadline, `k` zero. At its last value the generation stands.
 /// - `Failed` ends the opening in flight as failed opening `k`: down until `now_us` plus the backoff of `k`, and `k` one more.
 /// - `Reopened` takes an opening the record does not hold as the one in flight, begun at `now_us`, so none starts beside it.
 /// - `Lost` opens at once from up, and `Unrouted` goes from up to down for the backoff of `k`, which from up is one opening time; neither changes a record that does not read up, so each acts once a generation.
@@ -195,9 +195,9 @@ pub(in crate::net) fn decide(
             },
         ) if now_us >= silence_us => (stand(opening), Some(Action::Open)),
         (Signal::Activated, _) => {
-            // The count of activations passes `u64` only behind 2^64 of them, which no client reaches.
+            // At its last value the count stands, as the driver's text has it.
             let activated = Record {
-                generation: record.generation + 1,
+                generation: record.generation.saturating_add(1),
                 failed: 0,
                 standing: Standing::Up { silence_us: None },
             };
@@ -241,7 +241,7 @@ pub(in crate::net) fn decide(
 
 /// Kani proofs of [`decide`], one decision over every record, signal and time.
 ///
-/// Bounds: the opening time, the ceiling and the floor are symbolic `u64`s with the opening time above zero and the ceiling at or above it, as [`Bounds::new`] leaves them. The record's generation is any `u64` below the last, its count of failed openings any `u32`, and its standing any of the three with any time and any silence deadline; a record that reads up behind a failed opening is among them, though no decision gives one. The signal is any of the eight with any admission time, and the passed time any `u64`. The proofs hold no loop. They cover one decision: what a run of decisions does, the driver's gathering of the signals and the engine's handshake are the link cases' to show.
+/// Bounds: the opening time, the ceiling and the floor are symbolic `u64`s with the opening time above zero and the ceiling at or above it, as [`Bounds::new`] leaves them. The record's generation is any `u64`, its count of failed openings any `u32`, and its standing any of the three with any time and any silence deadline; a record that reads up behind a failed opening is among them, though no decision gives one. The signal is any of the eight with any admission time, and the passed time any `u64`. The proofs hold no loop. They cover one decision: what a run of decisions does, the driver's gathering of the signals and the engine's handshake are the link cases' to show.
 #[cfg(kani)]
 mod verification {
     use super::{Action, Bounds, Record, Signal, Standing, decide};
@@ -266,14 +266,11 @@ mod verification {
                 silence_us: Some(time),
             },
         };
-        let record = Record {
+        Record {
             generation: kani::any(),
             failed: kani::any(),
             standing,
-        };
-        // The count of activations passes its type only behind 2^64 of them.
-        kani::assume(record.generation < u64::MAX);
-        record
+        }
     }
 
     fn signal() -> Signal {
@@ -337,7 +334,11 @@ mod verification {
         };
         if signal == Signal::Activated {
             let activated = Record {
-                generation: record.generation + 1,
+                generation: if record.generation == u64::MAX {
+                    u64::MAX
+                } else {
+                    record.generation + 1
+                },
                 failed: 0,
                 standing: Standing::Up { silence_us: None },
             };
@@ -401,7 +402,7 @@ mod verification {
     /// - The end at twice the opening time: `Abandon` is returned exactly on `Tick` for an opening that old, or at the last microsecond of `u64`, where the stopped sum stands.
     /// - The backoff without overflow: a record that goes down waits from the passed time the wait of [`backoff_us`], which lies between the opening time and the ceiling, the sum stopped at the end of `u64`; an opening that ends without a session, and nothing else, raises the count by one, stopped at the end of `u32`.
     /// - `Unrouted` into backoff: it returns no action and starts no opening.
-    /// - The generation: `Activated` gives the next generation, up, with no silence deadline and a count of zero, and no other signal changes the generation.
+    /// - The generation: `Activated` gives the next generation, or the last one where the record holds it, up, with no silence deadline and a count of zero, and no other signal changes the generation.
     #[kani::proof]
     fn one_decision_keeps_the_session_policys_bounds_over_every_record_signal_and_time() {
         let (bounds, record, signal) = (bounds(), record(), signal());
@@ -453,7 +454,7 @@ mod verification {
             assert!(next.generation == record.generation);
         } else {
             let activated = Record {
-                generation: record.generation + 1,
+                generation: record.generation.checked_add(1).unwrap_or(u64::MAX),
                 failed: 0,
                 standing: Standing::Up { silence_us: None },
             };
@@ -475,6 +476,7 @@ mod verification {
         kani::cover!(ended && until > u128::from(u64::MAX));
         kani::cover!(signal == Signal::Unrouted && up);
         kani::cover!(signal == Signal::Activated && record.failed > 0);
+        kani::cover!(signal == Signal::Activated && record.generation == u64::MAX);
     }
 
     /// The control: the planted decision reads an `Unrouted` refusal as a lost session, which sends it straight into an opening. It differs from the reference exactly from a record that reads up, where the reference returns no action and backs off.
