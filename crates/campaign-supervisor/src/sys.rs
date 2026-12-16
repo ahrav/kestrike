@@ -2103,14 +2103,13 @@ unsafe fn before_exec_forked(
     parent: fn() -> libc::pid_t,
     setup: impl FnOnce() -> io::Result<()>,
 ) {
-    let ready = arm(|| {
-        if parent_read(parent(), armed_by) == Parent::Adopter {
-            // SAFETY: as at the exit below. The request for the signal
-            // stands, and the child's parent is already an adopter, so
-            // the child makes none of `setup`'s calls.
-            unsafe { libc::_exit(ORPHANED) }
-        }
-        setup()
+    let ready = arm(|| match parent_read(parent(), armed_by) {
+        Parent::Spawner => setup(),
+        Parent::Outside => setup().and(Err(io::Error::from_raw_os_error(libc::ESRCH))),
+        // SAFETY: as at the exit below. The request for the signal
+        // stands, and the child's parent is already an adopter, so
+        // the child makes none of `setup`'s calls.
+        Parent::Adopter => unsafe { libc::_exit(ORPHANED) },
     });
     let ready = match parent_read(parent(), armed_by) {
         Parent::Spawner => ready,
@@ -4262,6 +4261,53 @@ pub(crate) mod tests {
         assert_eq!(failed.error.raw_os_error(), Some(libc::EPERM), "{failed:?}");
         assert_eq!(code(spawn(|| 1, || Ok(()))), Some(127));
         assert_eq!(code(spawn(super::parent_id, || Ok(()))), Some(7));
+    }
+
+    #[test]
+    fn a_forked_child_whose_first_parent_read_is_0_starts_no_program() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static READS: AtomicU32 = AtomicU32::new(0);
+        fn outside_then_spawner() -> libc::pid_t {
+            match READS.fetch_add(1, Ordering::SeqCst) {
+                0 => 0,
+                _ => super::parent_id(),
+            }
+        }
+        let _processes = processes();
+        let own = std::process::id();
+        let spawn = |setup: fn() -> io::Result<()>| {
+            // SAFETY: `outside_then_spawner` adds to an atomic and calls
+            // `getppid`, and each `setup` of this case returns a constant.
+            let spawned = unsafe {
+                super::spawn_armed(
+                    exits_7().into(),
+                    own,
+                    outside_then_spawner,
+                    setup,
+                    super::Spawn::Once,
+                    super::Reported::Reaped,
+                )
+            };
+            match spawned {
+                Ok(child) => Err(ended(child).status.code()),
+                Err(refused) => Ok((refused.error.raw_os_error(), refused.unreaped.is_none())),
+            }
+        };
+        assert_eq!(
+            spawn(|| Ok(())),
+            Ok((Some(libc::ESRCH), true)),
+            "a child that reads a parent of 0 and then its spawner runs its program"
+        );
+        assert_eq!(
+            spawn(|| Err(io::Error::from_raw_os_error(libc::EPERM))),
+            Ok((Some(libc::EPERM), true)),
+            "the child's failed setup call comes ahead of ESRCH"
+        );
+        assert_eq!(
+            READS.load(Ordering::SeqCst),
+            0,
+            "premise: each child counts its own reads from 0"
+        );
     }
 
     #[test]
