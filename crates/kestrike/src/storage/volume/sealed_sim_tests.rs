@@ -11,7 +11,7 @@ use super::super::record::Crc32c;
 use super::super::recovery::delta::{Block, BlockHole, open};
 use super::super::recovery::sealed_tests::{slot_images, unit_read};
 use super::super::recovery::{
-    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Probed, Root, Slot, TileRefusal,
+    Area, AreaRefusal, FormatId, Layout, MetadataOutcome, Probe, Root, Slot, TileRefusal,
     Undecodable, encode_in, probe, session_at,
 };
 use super::super::store_tests::shard;
@@ -1256,45 +1256,6 @@ fn a_whole_root_at_a_longer_layouts_slot_b_refuses_a_sealed_cold_reset_with_no_w
     }
 }
 
-/// A sealed cold attach over a blank device takes one verdict for slot A and four for slot B: its own block's and
-/// each longer layout's position's. Slot B's record reads `Repeated` behind its third verdict, once the last
-/// candidate's read is submitted, as it does behind its fourth.
-#[test]
-fn a_root_slot_with_more_than_one_forwarded_verdict_yields_no_single_one() {
-    use super::super::volume_fixture::{RootProbe, forwarded_root};
-    use super::metadata::Forwarded;
-    let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let store = media(MEDIA);
-    let (storage, arena) = (plain(2), root_arena());
-    let (disk, control) = over(&store);
-    let mut volume = attach(&storage, &arena, disk);
-    let unprobed = [Slot::A, Slot::B].map(|slot| volume.forwarded(slot) == &Forwarded::Unprobed);
-    assert_eq!(unprobed, [true, true], "ahead of the first verdict");
-    let blank = [&[0, 4096][..], &CANDIDATES[..]].concat();
-    for _ in 0..64 {
-        if read_starts(&control).len() == blank.len() {
-            break;
-        }
-        tick(&mut volume, &control);
-    }
-    assert_eq!(read_starts(&control), blank, "the last candidate's read");
-    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Bootstrapping);
-    assert_eq!(
-        volume.forwarded(Slot::B),
-        &Forwarded::Repeated,
-        "behind slot B's third verdict"
-    );
-    assert_eq!(forwarded_root(&volume, Slot::B), None);
-    assert_eq!(run(&mut volume, &control), MetadataOutcome::Unformatted);
-    assert_eq!(read_starts(&control), blank);
-    let invalid: Probed = Some(Err(Undecodable::Invalid));
-    assert_eq!(volume.forwarded(Slot::A), &Forwarded::Once(invalid));
-    assert_eq!(volume.forwarded(Slot::B), &Forwarded::Repeated);
-    let single = [Slot::A, Slot::B].map(|slot| forwarded_root(&volume, slot));
-    let invalid = RootProbe::Refused(Undecodable::Invalid);
-    assert_eq!(single, [Some(invalid), None]);
-}
-
 /// `planted` arms its plant for its body and puts back the plant the thread held before, when the body returns and
 /// when it unwinds. The reissue probe arms its own plant the same way, so an outer plant stands again behind it.
 #[test]
@@ -1829,15 +1790,14 @@ fn the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_
         slot: Slot::B,
         version: 0x8003,
     };
-    let unreadable = MetadataOutcome::SlotUnreadable { slot: Slot::B };
     let older = Undecodable::Foreign { version: 0x8003 };
     let other_role = Undecodable::Unsupported { version: 0x8003 };
     let probe = |valid: bool| {
-        if valid {
+        Some(if valid {
             valid_probe()
         } else {
             invalid_probe()
-        }
+        })
     };
     for (name, a, b) in [
         ("two valid roots", true, true),
@@ -1845,45 +1805,44 @@ fn the_scan_advances_for_an_invalid_candidate_alone_and_every_other_result_ends_
         ("two invalid slots", false, false),
     ] {
         let own = a || b;
-        let step = |candidate: Probed| scan_step(&(probe(a), probe(b)), candidate);
+        let step = |candidate| scan_step(&(probe(a), probe(b)), candidate);
         assert_eq!(step(invalid_probe()), None, "{name}: an invalid candidate");
-        assert_eq!(step(None), Some(unreadable), "{name}: an unread candidate");
         assert_eq!(
             step(valid_probe()),
             Some(MetadataOutcome::FormatMismatch),
             "{name}: a root that decodes at a candidate"
         );
         assert_eq!(
-            step(Some(Err(Undecodable::ForeignLayout))),
+            step(Err(Undecodable::ForeignLayout)),
             Some(MetadataOutcome::FormatMismatch),
             "{name}: a whole root of this version"
         );
         assert_eq!(
-            step(Some(Err(older))),
+            step(Err(older)),
             Some(if own { unsupported_at_b } else { foreign_at_b }),
             "{name}: a whole root of another version"
         );
         assert_eq!(
-            step(Some(Err(other_role))),
+            step(Err(other_role)),
             Some(unsupported_at_b),
             "{name}: a whole block of another version and another role"
         );
     }
 }
 
-fn valid_probe() -> Probed {
-    Some(Ok((
+fn valid_probe() -> Result<(FormatId, Root), Undecodable> {
+    Ok((
         FORMAT,
         Root::reset(
             3,
             crate::storage::TEST_CLOCK.encode(),
             crate::storage::TEST_FEED.encode(),
         ),
-    )))
+    ))
 }
 
-fn invalid_probe() -> Probed {
-    Some(Err(Undecodable::Invalid))
+fn invalid_probe() -> Result<(FormatId, Root), Undecodable> {
+    Err(Undecodable::Invalid)
 }
 
 #[test]
