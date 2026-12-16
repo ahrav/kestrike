@@ -60,7 +60,12 @@
 //! bound. Each wait for a tool with a confirmed descriptor goes through it
 //! (`waitid` with `P_PIDFD`, which needs Linux 5.4), and only an exit or a
 //! death report settles the tool. The drop's
-//! reap of a killed tool blocks in `waitid` until the exit. After a wait
+//! reap of a killed tool blocks in `waitid` until the exit. Behind a failed
+//! read of standard output, a tool the run killed by PID while the open of
+//! its descriptor stays refused is awaited by PID, in waits that do not
+//! block, a millisecond apart, until its exit or the cleanup bound: that
+//! run answers the read's error, which records no tool left unreaped.
+//! After a wait
 //! error other than `ECHILD`, the runner stops signaling and waiting for
 //! the tool. Subsequent wait calls return that error.
 //!
@@ -381,7 +386,9 @@ impl Running {
     /// was observed; a run that returns on a [`pidfd`], `poll` or `fcntl`
     /// error keeps an unsettled tool for the drop's kill and reap, and a
     /// run whose read of standard output fails kills the tool and awaits its
-    /// reap inside the cleanup bound, as a stop does, before it answers the
+    /// reap inside the cleanup bound, as a stop does, and by PID where the
+    /// kill went by PID and the descriptor stays refused
+    /// ([`settle_unread`](Self::settle_unread)), before it answers the
     /// read's error.
     /// Once its pipes close, a run whose tool a failed wait settled, at
     /// [`new`](Self::new) or later, returns that wait's error, and the tool
@@ -409,8 +416,8 @@ impl Running {
                 Err(Capture::Failed(error)) => return Err(error),
                 Err(Capture::Unread(error)) => {
                     // The tool may still run: it is killed and its reap awaited inside the cleanup
-                    // bound, as a stop's is, and the run answers the read's error.
-                    let _stopped = self.stop(Bound::Stdout);
+                    // bound, and the run answers the read's error.
+                    self.settle_unread();
                     return Err(error);
                 }
             };
@@ -461,6 +468,27 @@ impl Running {
             reaped: matches!(tool.process, Process::Reaped(_)),
         }
         .error()
+    }
+
+    /// Kills the tool behind a failed read of its standard output and
+    /// awaits its reap for the cleanup bound, as [`stop`](Self::stop) does,
+    /// and gives up the runner's handle. A stop's refusal records whether
+    /// the tool was reaped, and the read's error this run answers records
+    /// nothing of the tool. So where the kill went by PID and the open of
+    /// the descriptor is refused again, where a stop gives the tool up
+    /// behind one wait, the wait by PID is repeated until the exit or the
+    /// bound ([`Tool::reap_by_pid`]). A tool no signal reaches, and one a
+    /// failed wait settled, stay as they are.
+    fn settle_unread(&mut self) {
+        let Some(mut tool) = self.tool.take() else {
+            return;
+        };
+        if tool.settled() || tool.terminate().is_err() || tool.settled() {
+            return;
+        }
+        let until = Instant::now() + LIMITS.cleanup;
+        let _ended = tool.exit(until);
+        tool.reap_by_pid(until);
     }
 }
 
@@ -581,6 +609,31 @@ impl Tool {
             }
         }
     }
+
+    /// Waits by PID for the exit of a tool whose descriptor is
+    /// [`Process::Refused`] behind [`terminate`](Self::terminate), which
+    /// then sent its signal by PID: one wait that does not block each
+    /// millisecond, until a wait settles the tool or fails, or `deadline`
+    /// passes. It sends no signal. The signal went out only while the
+    /// `SIGCHLD` disposition kept exited children waitable, so the tool
+    /// stays a child of this process until one of these waits reaps it,
+    /// under the conditions [`kill_by_pid`] states. A tool in any other
+    /// state gets no wait.
+    fn reap_by_pid(&mut self, deadline: Instant) {
+        while let Process::Refused(_) = self.process {
+            match settled_by(wait(&self.child, None, false)) {
+                Ok(Some(settled)) => self.process = settled,
+                Err(error) => self.process = Process::Unwaited(error),
+                Ok(None) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return;
+                    }
+                    std::thread::sleep(left.min(Duration::from_millis(1)));
+                }
+            }
+        }
+    }
 }
 
 /// Why a capture ended before the tool's pipes closed.
@@ -653,8 +706,8 @@ fn capture(
 /// `Stopped(bound)` for a read that would carry the stream past `limit`
 /// bytes, and `Unread` with the error of a read of standard output that no
 /// retry clears: what the stream held behind it is unread, so the capture
-/// is no complete output, and a tool that had already written it all exits
-/// as it would behind a complete read.
+/// is no complete output, and [`Running::run`] kills the tool, which may
+/// still run, and awaits its reap before it answers that error.
 fn drain<T: Read>(
     ready: bool,
     pipe: &mut Pipe<T>,
