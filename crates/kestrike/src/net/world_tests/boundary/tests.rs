@@ -17,16 +17,16 @@ use super::super::super::owner_tests::{OWNER, client_config};
 use super::super::super::rules::Bound;
 use super::super::super::upload::UploadOutcome;
 use super::super::bundle::{
-    ACT, AUDIT, PUT, PutRecord, RULE, STOP, UPLOAD, UploadState, WITNESS, admit, failure_code,
-    named, traced,
+    ACT, AUDIT, Collected, PUT, PutRecord, RULE, STOP, UPLOAD, UploadState, WITNESS, admit,
+    failure_code, named, traced,
 };
 use super::super::histories::STAY;
 use super::super::histories::warm_loads::stranger_behind_restart;
 use super::super::nic_return_link;
 use super::super::replay::{Edit, Replayed, Stop, premise, reduce, replay};
 use super::super::{
-    LIMITS, Mixed, Plant, Ran, STRANGER, Step, WAIT_US, completed_step, key, mixed, mixed_run,
-    sites_for, upload_code,
+    LIMITS, Mixed, Plant, Ran, SCRIPT, STRANGER, Step, WAIT_US, candidate, completed_step, key,
+    mixed, mixed_run, sites_for, upload_code,
 };
 use super::{LARGE_LEN, collision_plan, mixed_size_plan};
 
@@ -321,17 +321,39 @@ fn restart_ran(
 /// The turns of `ran` on which the script advanced past the steps
 /// `relaunch`, `look-up` and `judge-warm` of `script`, in that order: the
 /// relaunch of the owner, the look-up that collected the resident key's GET
-/// and the restore judgment. A step that recorded a failure advances too,
-/// so a turn alone shows neither a started successor nor a passed
-/// judgment: [`tabled`] refuses a run with a first failure. A step that the
-/// script lacks or that never advanced gives `None`.
+/// and the restore judgment. The look-up's turn is given only where a turn
+/// of that step behind the relaunch's and ahead of the look-up's own, a
+/// turn on which the step stayed, collected client 0's GET as complete:
+/// the step collects a GET on one turn and advances on a later one. The
+/// warm-load state keeps its index of the next key across the relaunch:
+/// after an earlier step ran the look-up through every published key for
+/// the closed tenure, the `look-up` step behind the relaunch finds no key
+/// left and advances with no GET, and its turn is `None`. A step that
+/// recorded a failure advances too, so a turn alone shows neither a
+/// started successor nor a passed judgment: [`tabled`] refuses a run with
+/// a first failure. A step that the script lacks or that never advanced
+/// gives `None`.
 fn premise_turns(ran: &Ran, script: &[super::super::Step]) -> [Option<usize>; 3] {
-    ["relaunch", "look-up", "judge-warm"].map(|name| {
-        let step = script.iter().position(|step| step.name == name)? as u32;
-        let completed =
-            |turn: &crate::sim::turn::Turn| completed_step(&turn.event, turn.outcome) == Some(step);
-        ran.report.turns.iter().position(completed)
-    })
+    let turns = &ran.report.turns;
+    let step = |name: &str| Some(script.iter().position(|step| step.name == name)? as u32);
+    let advanced = |name: &str| {
+        let step = step(name)?;
+        turns
+            .iter()
+            .position(|turn| completed_step(&turn.event, turn.outcome) == Some(step))
+    };
+    let relaunched = advanced("relaunch");
+    let served = || {
+        let ended = advanced("look-up")?;
+        let look_up = candidate(SCRIPT, 0, step("look-up")?);
+        let complete = Collected::Get(0, 0, Outcome::Complete).code();
+        turns
+            .get(relaunched? + 1..ended)?
+            .iter()
+            .any(|turn| turn.event == look_up && turn.observation == complete)
+            .then_some(ended)
+    };
+    [relaunched, served(), advanced("judge-warm")]
 }
 
 /// The read of the stranger key that `ran` collected.
@@ -416,13 +438,17 @@ fn apart_line(roots: usize, plan: super::super::Plan) -> Result<String, String> 
 
 /// The lines of `roots`, in root order, once every root's standing run and
 /// restart run passed: `standing` returns a root's line and `restart`
-/// judges its restart run. The roots end once each form has failed.
+/// judges its restart run. The roots end once each form has failed. A form
+/// that panics on a root fails that root under the form's label
+/// ([`contained`]): `root {root}` for `standing` and
+/// `root {root} behind a restart` for `restart`.
 ///
 /// # Errors
 ///
-/// The first error `standing` returned, then the first error `restart`
-/// returned, each on a line of its own, so a failure of one form does not
-/// hide the other's.
+/// The first error of the standing run, then the first error of the
+/// restart run, each the one its closure returned or its contained panic's
+/// and each on a line of its own, so a failure of one form does not hide
+/// the other's.
 fn root_lines(
     roots: std::ops::RangeInclusive<u64>,
     standing: impl Fn(u64) -> Result<String, String>,
@@ -430,7 +456,9 @@ fn root_lines(
 ) -> Result<Vec<String>, String> {
     let (mut lines, mut stood, mut behind) = (Vec::new(), None, None);
     for root in roots {
-        match (standing(root), restart(root)) {
+        let line = contained(&format!("root {root}"), || standing(root));
+        let restarted = contained(&format!("root {root} behind a restart"), || restart(root));
+        match (line, restarted) {
             (Ok(line), Ok(())) => lines.push(line),
             (line, restarted) => {
                 stood = stood.or(line.err());
@@ -451,7 +479,10 @@ fn root_lines(
 
 /// `run`'s result, or for a panic that unwound out of it the error
 /// `{label}: panicked at {identity}`, with the panic's identity as
-/// [`crate::sim::unwind::caught`] gives it.
+/// [`crate::sim::unwind::caught`] gives it; that helper drops the payload
+/// outside its `catch_unwind`, so a panic of the payload's destructor
+/// escapes the containment, and the simulation worker's case then reports
+/// `panicked` alone.
 fn contained<T>(label: &str, run: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     crate::sim::unwind::caught(run)
         .unwrap_or_else(|panic| Err(format!("{label}: panicked at {panic}")))
@@ -463,18 +494,17 @@ fn contained<T>(label: &str, run: impl FnOnce() -> Result<T, String>) -> Result<
 /// ([`restart_run`]). An unplanted case runs the standing run under the
 /// catalog's own plan, which `collision_plan(true)` builds. A run that
 /// panics is its form's failure under that form's label ([`contained`]),
-/// so it hides no failure of the other form.
+/// so it hides no failure of the other form; a panic of the payload's
+/// destructor escapes the containment, and the simulation worker's case
+/// then reports `panicked` alone.
 fn case_lines(roots: std::ops::RangeInclusive<u64>, plant: Plant) -> Result<Vec<String>, String> {
     let planted = super::super::Plan {
         plant,
         ..collision_plan(true)
     };
     let plan = (plant != Plant::None).then_some(planted);
-    let standing = |root| contained(&format!("root {root}"), || root_line(root, plan));
-    let restart = |root| {
-        let label = format!("root {root} behind a restart");
-        contained(&label, || restart_run(root, true, plant))
-    };
+    let standing = |root| root_line(root, plan);
+    let restart = |root| restart_run(root, true, plant);
     root_lines(roots, standing, restart)
 }
 
@@ -491,7 +521,8 @@ fn case_lines(roots: std::ops::RangeInclusive<u64>, plant: Plant) -> Result<Vec<
 /// its own: the standing run's begins with `root {root}: ` and the restart
 /// run's with `root {root} behind a restart: `. A run that panicked errs
 /// as its form's failure, `panicked at` and the panic's identity behind
-/// its label.
+/// its label; a panic of the payload's destructor escapes the containment,
+/// and the simulation worker's case then reports `panicked` alone.
 #[allow(
     dead_code,
     reason = "its one caller, the simulation worker's case `a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16`, builds in the `sim_worker` target alone"
@@ -556,7 +587,13 @@ fn a_shared_fingerprint_behind_a_restart_is_counted_once_and_answers_missing() {
 /// the look-up's turn, a run with no look-up turn, a look-up on the
 /// relaunch's turn, a look-up ahead of the relaunch, a run with no relaunch
 /// turn, a count that rose on the turn before the issue and a run that
-/// collected no read of the stranger key each fail it.
+/// collected no read of the stranger key each fail it. The look-up has a
+/// turn only where a turn of its step behind the relaunch's and ahead of
+/// the look-up's own collected client 0's GET as complete: with that
+/// collection turned into a miss or into another client's, taken away, or
+/// moved to a turn of another event or to a turn of the step ahead of the
+/// relaunch's, or with the look-up's own turn ahead of the collection, the
+/// run has no look-up turn.
 #[test]
 fn a_run_edited_out_of_the_restart_turn_order_fails_the_witness() {
     let label = format!("root {ROOT} behind a restart");
@@ -601,6 +638,56 @@ fn a_run_edited_out_of_the_restart_turn_order_fails_the_witness() {
             order(unordered, issued)
         );
     }
+    // One turn of the look-up's step between the relaunch's and the
+    // look-up's own collected client 0's GET as complete: an edit of that
+    // collection leaves the run no look-up turn.
+    let kept = ran.report.turns.clone();
+    let look_up = script.iter().position(|step| step.name == "look-up");
+    let look_up = candidate(SCRIPT, 0, look_up.expect("the script's look-up") as u32);
+    let complete = Collected::Get(0, 0, Outcome::Complete).code();
+    let collecting: Vec<usize> = (0..kept.len())
+        .filter(|&at| kept[at].event == look_up && kept[at].observation == complete)
+        .collect();
+    let [collected] = collecting[..] else {
+        panic!("{collecting:?}: one turn collects the resident key's GET");
+    };
+    assert!(relaunched < Some(collected) && Some(collected) < served);
+    let uncredited = [relaunched, None, judged];
+    for observation in [
+        Collected::Get(0, 0, Outcome::Missing),
+        Collected::Get(1, 0, Outcome::Complete),
+        Collected::Absent,
+    ] {
+        ran.report.turns[collected].observation = observation.code();
+        assert_eq!(premise_turns(&ran, script), uncredited, "{observation:?}");
+    }
+    // The collection moved to a turn of another event between the
+    // relaunch's and the look-up's own.
+    let between = relaunched.expect("the owner relaunched") + 1..served.expect("the look-up ended");
+    let other = between.clone().find(|&at| kept[at].event != look_up);
+    let other = other.expect("a turn of another event between them");
+    ran.report.turns[other].observation = complete;
+    assert_eq!(premise_turns(&ran, script), uncredited);
+    ran.report.turns[other] = kept[other];
+    // The collection moved to a turn of the look-up's step ahead of the
+    // relaunch's, on which the step stayed.
+    let early = before.expect("a turn ahead of the relaunch's");
+    ran.report.turns[early] = crate::sim::turn::Turn {
+        event: look_up,
+        outcome: STAY,
+        observation: complete,
+        ..kept[early]
+    };
+    assert_eq!(premise_turns(&ran, script), uncredited);
+    // The step advanced on its opening turn, ahead of the collection.
+    ran.report.turns = kept.clone();
+    let opening = between.clone().find(|&at| kept[at].event == look_up);
+    let opening = opening.expect("a turn of the look-up's step");
+    assert!(opening < collected);
+    ran.report.turns[opening].outcome = 1;
+    assert_eq!(premise_turns(&ran, script), uncredited);
+    ran.report.turns = kept;
+    assert_eq!(premise_turns(&ran, script), premises);
     // A count that rises on the turn that issued the read keeps the witness.
     for seen in &mut ran.seen[at..] {
         seen.false_positives = 1;
@@ -649,8 +736,9 @@ fn the_restart_run_replays_its_tape_turn_for_turn() {
 /// reports the first failure of each form, so the standing run's failure
 /// does not hide the restart run's. Once each form has failed, no later
 /// root runs. A restart run that fails on a later root alone is reported
-/// with no line, and a form that panics is reported as failed under its
-/// own label beside the other form's failure.
+/// with no line, and a form that panics, the standing run or the restart
+/// run, is reported as failed under its own label beside the other form's
+/// failure.
 #[test]
 fn a_roots_line_needs_both_runs_and_each_forms_first_failure_is_reported() {
     let line = |root: u64| Ok(format!("line {root}"));
@@ -695,13 +783,10 @@ fn a_roots_line_needs_both_runs_and_each_forms_first_failure_is_reported() {
     );
     assert_eq!(restarts.take(), [1, 2, 3]);
     // A form that panics is reported as failed under its own label, and the
-    // other form's failure stands beside it.
-    let panicked = |root: u64| {
-        contained(&format!("root {root}"), || -> Result<String, String> {
-            panic!("standing")
-        })
-    };
-    let failed = root_lines(1..=3, panicked, restart).expect_err("both forms failed");
+    // other form's failure stands beside it: the closures panic unguarded,
+    // so the containment is the one `root_lines` gives each form.
+    let panicking = |_: u64| -> Result<String, String> { panic!("standing") };
+    let failed = root_lines(1..=3, panicking, restart).expect_err("both forms failed");
     let (stood, behind) = failed.split_once('\n').expect("a line a form");
     assert!(
         stood.starts_with("root 1: panicked at ") && stood.ends_with(": standing"),
@@ -709,6 +794,15 @@ fn a_roots_line_needs_both_runs_and_each_forms_first_failure_is_reported() {
     );
     assert_eq!(behind, "root 1 behind a restart: restarted");
     assert_eq!(restarts.take(), [1]);
+    let panicking = |_: u64| -> Result<(), String> { panic!("restarted") };
+    let failed = root_lines(1..=3, standing, panicking).expect_err("both forms failed");
+    let (stood, behind) = failed.split_once('\n').expect("a line a form");
+    assert_eq!(stood, "root 2: standing");
+    assert!(
+        behind.starts_with("root 1 behind a restart: panicked at ")
+            && behind.ends_with(": restarted"),
+        "{behind}"
+    );
 }
 
 /// A collision requires at least one zero before the first one, and a
@@ -731,6 +825,11 @@ fn a_false_positive_count_collides_only_by_one_rise_from_zero_to_one() {
     }
 }
 
+/// A hit of the stranger key that the harness plant hands out fails the
+/// standing run's root through the unpublished-hit rule. The harness
+/// reports that the plant acted (`Ran::acted`): a read that the owner
+/// itself completed would end in the same rule with the plant idle, and
+/// fails the control.
 #[test]
 fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_rule() {
     let rule = Failure::Violation(
@@ -742,6 +841,9 @@ fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_
         ..collision_plan(true)
     };
     for root in [1, ROOT] {
+        let (ran, first) = collision_ran(root, Some(planted)).expect("the catalog's scenario");
+        assert!(ran.acted, "root {root}: the plant acted");
+        assert_eq!(first.as_ref(), Some(&rule), "root {root}");
         assert_eq!(
             root_line(root, Some(planted)),
             Err(format!("root {root}: first failure {rule:?}"))
@@ -756,9 +858,11 @@ fn control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_
 /// the resident key's read in its own step, so the stranger's read is the
 /// one read the plant reaches, and it stands behind the relaunch, the
 /// look-up and the restore judgment. The run ends in the unpublished-hit
-/// rule, and the case over planted runs reports the restart run's failure
-/// under its own label beside the standing run's, each naming the root the
-/// case was given.
+/// rule with the harness's report that the plant acted (`Ran::acted`): a
+/// read that the successor itself completed would end in the same rule with
+/// the plant idle, and fails the control. The case over planted runs
+/// reports the restart run's failure under its own label beside the
+/// standing run's, each naming the root the case was given.
 #[test]
 fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublished_hit_rule() {
     let rule = Failure::Violation(
@@ -766,6 +870,7 @@ fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublis
         "a hit of a version no linearized fill published",
     );
     let (ran, first, [relaunched, served, judged]) = restart_ran(ROOT, true, Plant::UnpublishedHit);
+    assert!(ran.acted, "the plant acted on the stranger's read");
     assert_eq!(first.as_ref(), Some(&rule));
     let hit = stranger_read(&ran).expect("the run collected the stranger's read");
     assert_eq!(hit.outcome, Outcome::Complete);
