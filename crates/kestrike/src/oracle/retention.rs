@@ -1507,7 +1507,6 @@ impl Member<'_> {
                 waits[at] | (lapsing & all)
             })
             .collect();
-        let undated = dated == waits;
         let (absent, resident): (&[Residency], &[Residency]) = if published {
             (
                 &[Residency::Held, Residency::Unheld],
@@ -1520,11 +1519,11 @@ impl Member<'_> {
         let mut some =
             |steps: u128, goal: u128, starts: &[Residency]| -> Result<bool, Inconclusive> {
                 for &start in starts {
-                    let held = start == Residency::Held;
-                    if start == Residency::Start && undated && starts.contains(&Residency::Held) {
-                        continue;
-                    }
-                    let waits = if held { &dated } else { &waits };
+                    let waits = if start == Residency::Held {
+                        &dated
+                    } else {
+                        &waits
+                    };
                     if fits(&rows, (&before, waits), (steps, goal), start, &mut budget)? {
                         return Ok(true);
                     }
