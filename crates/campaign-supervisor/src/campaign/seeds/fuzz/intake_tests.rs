@@ -4464,3 +4464,35 @@ fn a_findings_list_whose_last_record_passes_its_bound_is_held_uncut() {
     );
     assert_eq!(std::fs::metadata(&list).unwrap().len(), length);
 }
+
+#[test]
+fn a_directory_put_at_the_corpus_name_behind_the_move_takes_no_restored_entry() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let (corpus, first) = (plan.root.join("corpus"), plan.root.join("first"));
+    std::fs::write(corpus.join("entry"), "the 1nput").unwrap();
+    let (root, from, to) = (plan.root.clone(), corpus.clone(), first.clone());
+    let mut swap = Some(move || {
+        std::fs::rename(&from, &to).unwrap();
+        std::fs::create_dir(&from).unwrap();
+    });
+    let observe = move |step| {
+        if step == Step::Read
+            && count(&root, "a claim").is_some()
+            && let Some(swap) = swap.take()
+        {
+            swap();
+        }
+    };
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let filed = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert_eq!(filed.unwrap().key, "a claim");
+    assert!(first.is_dir(), "premise: the corpus was moved aside");
+    assert_eq!(names(&first), ["entry"]);
+    assert_eq!(std::fs::read(first.join("entry")).unwrap(), b"the 1nput");
+    assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
+}
