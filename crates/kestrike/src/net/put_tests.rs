@@ -3721,8 +3721,8 @@ fn a_cancel_during_writes_keeps_the_fill_until_its_writes_end() {
 
 /// The disk runs both writes to their end ahead of the cancel, so the
 /// upload publishes and leaves the census before the cancel arrives, and
-/// the census reading that requires the fill live behind the cancel finds
-/// none.
+/// the census reading that requires one draining upload behind the cancel
+/// finds none.
 #[test]
 #[should_panic(expected = "the fill drains its writes")]
 fn negative_control_a_cancel_after_the_writes_ended_keeps_no_fill_live() {
@@ -3751,13 +3751,23 @@ fn cancel_after_both_fragments(writes_ended: bool) {
                 published,
                 "premise: the upload publishes ahead of the cancel"
             );
+            assert_eq!(
+                scene.live(),
+                0,
+                "premise: the published upload left the census ahead of the cancel"
+            );
         } else {
             scene.polls(2);
         }
         let stop = scene.frame(1, Kind::PutCancel, at, 5, cancel(serial));
         scene.inject(1, &stop);
         scene.polls(2);
-        assert_eq!(scene.live(), 1, "the fill drains its writes");
+        let census = scene.owner.census();
+        assert_eq!(
+            (census.active, census.draining),
+            (0, 1),
+            "the fill drains its writes"
+        );
         scene.turns(20);
         assert_eq!(scene.live(), 0);
         let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
