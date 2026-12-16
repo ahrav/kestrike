@@ -165,12 +165,11 @@ enum Mode<'a> {
 enum State<'a, D: Disk, C> {
     /// Before the connect, holding the connect closure; `ready` refuses.
     Unconnected(Option<C>),
-    /// The connect closure returned an attach error that [`Driver::of_attach`] leaves unclassified. The fencer keeps
-    /// the error for [`Fencer::refused_attach`]; a later start returns `Ok` and `ready` refuses.
+    /// The connect closure returned an attach error, which the fencer keeps for [`Fencer::refused_attach`]. Every
+    /// later start answers with it again and runs no second connect: with its driver condition where
+    /// [`Driver::of_attach`] names one, and with the error itself otherwise, which the reserving [`Fencer::start`]
+    /// reads as `Ok`, so `ready` refuses.
     Refused(SpdkAttachError),
-    /// The connect closure returned a driver condition, kept beside its attach error for
-    /// [`Fencer::refused_attach`]; every later start returns the condition again.
-    Barred(Driver, SpdkAttachError),
     /// The connect attached the driver and a readiness step failed; `ready` refuses and `release` returns the driver.
     Unready(D),
     Connected {
@@ -295,7 +294,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
 
     pub(super) fn holds_device(&self) -> bool {
         match &self.state {
-            State::Unconnected(_) | State::Refused(_) | State::Barred(..) => false,
+            State::Unconnected(_) | State::Refused(_) => false,
             State::Unready(_)
             | State::Connected { .. }
             | State::Ready { .. }
@@ -307,10 +306,12 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// A sequence whose check names the refusal keeps that check as its cause: the restart's and the takeover's
     /// `Check::Driver` for a driver condition, and the single-reach check that wraps the error. Every other step
     /// that refuses behind the failed connect names no cause of its own (`Check::Ready`, and the fresh path's
-    /// `Check::HostId` for any attach error), and this error is that refusal's cause.
+    /// `Check::HostId` for any attach error), and this error is that refusal's cause. A connect that attached and
+    /// then failed a readiness step keeps no reason: its sequence's `Check::Ready`, or the fresh path's
+    /// `Check::HostId`, is all the refusal carries.
     pub(super) fn refused_attach(&self) -> Option<&SpdkAttachError> {
         match &self.state {
-            State::Refused(error) | State::Barred(_, error) => Some(error),
+            State::Refused(error) => Some(error),
             _ => None,
         }
     }
@@ -319,7 +320,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// successful sequence permits volume attachment.
     pub fn release(self) -> Release<'a, D> {
         match self.state {
-            State::Unconnected(_) | State::Refused(_) | State::Barred(..) => Release::Unconnected,
+            State::Unconnected(_) | State::Refused(_) => Release::Unconnected,
             State::Unready(disk) | State::Connected { disk, .. } | State::Stated { disk, .. } => {
                 Release::Driver(disk)
             }
@@ -348,13 +349,14 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     }
 
     /// When [`Driver::of_attach`] returns `None` for the attach error, `connect` returns [`Start::Attach`] and
-    /// [`Fencer::start`] returns `Ok(())`.
+    /// [`Fencer::start`] returns `Ok(())`. A fencer whose connect returned an attach error answers each later call
+    /// with that error's start again ([`refused`]), so a single-reach sequence that starts it again refuses on the
+    /// attach and not on the ready step behind it.
     fn connect(&mut self) -> Result<(), Start> {
         let connect = match &mut self.state {
-            State::Barred(driver, _) => return Err(Start::Driver(*driver)),
+            State::Refused(error) => return Err(refused(error)),
             State::Unconnected(connect) => connect.take(),
-            State::Refused(_)
-            | State::Unready(_)
+            State::Unready(_)
             | State::Connected { .. }
             | State::Ready { .. }
             | State::Stated { .. } => None,
@@ -370,12 +372,9 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
                 self.state = State::Unready(*disk);
             }
             Err(ConnectError::Attach(error)) => {
-                if let Some(driver) = Driver::of_attach(&error) {
-                    self.state = State::Barred(driver, error);
-                    return Err(Start::Driver(driver));
-                }
-                self.state = State::Refused(error.clone());
-                return Err(Start::Attach(error));
+                let start = refused(&error);
+                self.state = State::Refused(error);
+                return Err(start);
             }
         }
         Ok(())
@@ -692,6 +691,15 @@ impl<P: Platform, D: Disk, C: Connect<D>> Fencer<'_, P, D, C> {
             )),
             _ => Ok(()),
         }
+    }
+}
+
+/// What a start answers for an attach error the connect closure returned: the error's driver condition where
+/// [`Driver::of_attach`] names one, and the error itself otherwise.
+fn refused(error: &SpdkAttachError) -> Start {
+    match Driver::of_attach(error) {
+        Some(driver) => Start::Driver(driver),
+        None => Start::Attach(error.clone()),
     }
 }
 

@@ -9,8 +9,13 @@
 //!   value a variant carries follows behind a space as ` field=value`, and a fault's text as it stands. A cause
 //!   holds a refusal: no step builds one over the three reasons of an accepted open
 //!   (`OpenReason::OpenedWarm`, `OpenedCold`, `OpenedFresh`), whose texts are two words.
-//! - CAUSE-KEPT: the cause is the value the refusing step returned. No step formats it into text before the
-//!   incarnation's result carries it.
+//! - CAUSE-KEPT: where a refusing step returns a typed value, the cause is that value, and no step formats it into
+//!   text before the incarnation's result carries it: a sequence's check, a single-reach check, the attach error
+//!   the connect returned, and the volume attach's error. Two kinds of refusal carry no value of their own. A
+//!   bring-up's other setup refusals (the facade's issue, its registration, the owner's start and the coverage's
+//!   install) reach the result as the text of their [`Exit::Fault`], which [`Cause::Exit`] holds; and a connect
+//!   that attached and then failed a readiness step leaves only its sequence's `Check::Ready`, or the fresh
+//!   path's `Check::HostId`.
 
 use std::fmt;
 
@@ -22,11 +27,11 @@ use crate::storage::OpenReason;
 /// Why an open was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cause {
-    /// The fresh first acquisition refused ahead of the attach.
+    /// The fresh first acquisition refused, ahead of the volume's attach.
     Fresh(fresh::Check),
-    /// The same-host restart refused ahead of the attach.
+    /// The same-host restart refused, ahead of the volume's attach.
     Restart(restart::Check),
-    /// The named standby's takeover refused ahead of the attach.
+    /// The named standby's takeover refused, ahead of the volume's attach.
     Takeover(takeover::Check),
     /// A refusal [`OpenReason`] codes: a driver attach error no check of the sequence names
     /// ([`OpenReason::Driver`]), a refused volume attach ([`OpenReason::Attach`]), a single-reach sequence's check,

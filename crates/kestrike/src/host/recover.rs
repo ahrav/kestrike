@@ -526,7 +526,9 @@ where
 /// built its table over, or the exit with whatever `fencer` releases. It ends the running attempt of `recovery` as
 /// STATUS-FOLLOWS-SEQUENCE states: completed with the tenure, through the lineage arm when the restart took it, or
 /// refused with the refusal the exit carries. A success whose fencer keeps a command, and an exit with no refusal,
-/// leave `recovery` as it is. The end's cause is the attach error the fencer kept, or else the sequence's check.
+/// leave `recovery` as it is. The end's cause is the sequence's check, except that the attach error the fencer
+/// kept stands for a check that refused behind the failed connect and names no cause of its own: the ready step of
+/// a restart or a takeover, and the fresh path's host-ID step. An end with no refusal has no cause.
 fn finish<'a, P, D, C>(
     acquired: Result<Taken, Unacquired>,
     fencer: Fencer<'a, P, D, C>,
@@ -576,17 +578,17 @@ where
             if let Some(refusal) = refusal {
                 recovery.refuse(refusal);
             }
-            // A check that names the attach's refusal stands; behind any other check, the attach error the fencer
-            // kept is the cause the check lacks.
-            let named = matches!(
+            // The sequence's check is the cause. The attach error the fencer kept stands in its place only behind
+            // the three checks that refuse behind a failed connect and name no cause of their own.
+            let unnamed = matches!(
                 check,
-                None | Some(
-                    Cause::Restart(restart::Check::Driver(_))
-                        | Cause::Takeover(crate::failover::takeover::Check::Driver(_))
-                        | Cause::Open(_)
+                Some(
+                    Cause::Restart(restart::Check::Ready(_))
+                        | Cause::Takeover(crate::failover::takeover::Check::Ready(_))
+                        | Cause::Fresh(fresh::Check::HostId(_))
                 )
             );
-            let attach = fencer.refused_attach().filter(|_| !named).cloned();
+            let attach = fencer.refused_attach().filter(|_| unnamed).cloned();
             let cause = attach.map(|error| Cause::Open(OpenReason::Driver(error)));
             (exit, fencer.release(), refusal, cause.or(check))
         }

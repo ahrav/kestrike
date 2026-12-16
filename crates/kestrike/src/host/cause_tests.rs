@@ -1,24 +1,24 @@
 use super::Cause;
 use crate::failover::fresh::tests::{self as fresh_tests, registrant};
 use crate::failover::fresh::{self, Refusals};
-use crate::failover::report::RecoveryStatus;
+use crate::failover::report::RecoveryRefusal;
 use crate::failover::restart::tests::own;
 use crate::failover::restart::{self, Driver, Failed};
 use crate::failover::takeover;
 use crate::failover::takeover::tests::c_pair;
 use crate::host::fencer::{Fencer, Release};
 use crate::host::fencer_tests::shared_table;
-use crate::host::recover::{Reached, Recovery, Role, Sources, recover};
-use crate::host::recover_tests::{fresh_own, inputs, own_holds, reached_over, recovered, tenure};
+use crate::host::recover::{Recovery, Role};
+use crate::host::recover_tests::{fresh_own, own_holds, recovered, tenure, traced_recovery};
 use crate::host::serve::tests::{
     Wire, attachment, endpoint, host_over, turns, unread, warm_volume_with,
 };
 use crate::host::serve::{Custody, bring_up};
 use crate::host::{Exit, HostGate, Refusal, Rerun};
 use crate::storage::device::connect::{ConnectError, Connected};
-use crate::storage::gate_fixture::{Reserving, Ticking, ZeroClock, arena_with, foreign, limits};
+use crate::storage::gate_fixture::{Reserving, Ticking, arena_with, foreign, limits};
 use crate::storage::store::StoreError;
-use crate::storage::store_tests::client;
+use crate::storage::store::sim::Shared;
 use crate::storage::warm_sim::storage;
 use crate::storage::{AttachError, EngineBudget, OpenReason, SpdkAttachError};
 
@@ -84,10 +84,14 @@ fn one_code(print: impl Fn(&Cause) -> String) -> Result<(), &'static str> {
             "Exit::Fault storage: the facade is already issued",
         ),
     ];
-    match table.iter().all(|(cause, text)| print(cause) == *text) {
-        true => Ok(()),
-        false => Err("a refusal prints another text than its code"),
+    for (cause, text) in &table {
+        let printed = print(cause);
+        if printed != *text {
+            eprintln!("{cause:?} prints {printed:?}, and its code is {text:?}");
+            return Err("a refusal prints another text than its code");
+        }
     }
+    Ok(())
 }
 
 /// ONE-CODE: each kind of refusal prints its exact text.
@@ -130,46 +134,70 @@ fn a_restart_its_sequence_refuses_ends_with_the_restart_s_check_as_its_cause() {
     assert!(ended.refusal.is_some());
 }
 
-/// A recovery of `role`'s owner whose connect returns `refused` in place of a driver, over the warm volume for a
-/// restart and over a record at `E = 0` for a fresh role: its exit, its cause and whether its fencer released
-/// unconnected.
-fn refused_at_the_connect(role: Role, refused: SpdkAttachError) -> (Exit, Option<Cause>, bool) {
+/// What a recovery whose connect returned an attach error ended with: its exit, its cause, the class of its
+/// refusal and whether its fencer released unconnected.
+type Refused = (Exit, Option<Cause>, Option<RecoveryRefusal>, bool);
+
+/// A recovery of `role`'s owner over `store` whose connect returns `refused` in place of a driver. With `ahead`
+/// the connect ran at a start ahead of the recovery, so the sequence meets a fencer that already kept the error.
+fn refused_over(role: Role, store: &Shared, refused: SpdkAttachError, ahead: bool) -> Refused {
     let log = fresh_tests::Log::default();
-    let (store, mut local) = match role {
-        Role::Fresh => {
-            let record = fresh_tests::shard_record(0);
-            let store = fresh_tests::store(record, fresh_tests::volume_record());
-            (store, fresh_tests::records(&log))
-        }
-        _ => {
-            let local = crate::failover::assignment_tests::record();
-            (warm_volume_with(false).0, fresh_tests::holding(&log, local))
-        }
+    let mut local = match role {
+        Role::Restart => fresh_tests::holding(&log, crate::failover::assignment_tests::record()),
+        _ => fresh_tests::records(&log),
     };
     let (arena, clock, gate) = (arena_with(16, 9), Ticking::default(), HostGate::qualified());
     let connect = move || -> Connected<Reserving> { Err(ConnectError::Attach(refused)) };
-    let fencer = Fencer::new(&gate, connect, limits(), &arena, &clock);
-    let mut status = RecoveryStatus::NO_ATTEMPT;
-    let reached: Reached = reached_over(&store);
-    let recovered = recover(
-        &gate,
-        (role, reached),
-        (&inputs(), &[]),
-        Sources {
-            client: &mut client(&store),
-            local: &mut local,
-            plane: &mut fresh_tests::plane(),
-            refusals: &mut Refusals::default(),
-        },
-        fencer,
-        Box::new(ZeroClock),
-        (&mut status, 0),
-    );
-    let Recovery::Ended(ended) = recovered else {
+    let mut fencer = Fencer::new(&gate, connect, limits(), &arena, &clock);
+    if ahead {
+        // The reserving start reads an attach error that names no driver condition as `Ok`.
+        let _ = restart::Device::start(&mut fencer);
+    }
+    let sources = (&mut local, &[][..], &mut Refusals::default());
+    let Recovery::Ended(ended) = traced_recovery(role, store, fencer, sources).0 else {
         panic!("the {role:?} sequence acquired a tenure or waits");
     };
     let unconnected = matches!(ended.device, Release::Unconnected);
-    (ended.exit, ended.cause, unconnected)
+    (ended.exit, ended.cause, ended.refusal, unconnected)
+}
+
+/// [`refused_over`] the warm volume for a restart and a record at `E = 0` for a fresh role, with the connect run
+/// by the sequence: its exit, its cause and whether its fencer released unconnected.
+fn refused_at_the_connect(role: Role, refused: SpdkAttachError) -> (Exit, Option<Cause>, bool) {
+    let store = match role {
+        Role::Fresh => {
+            fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record())
+        }
+        _ => warm_volume_with(false).0,
+    };
+    let (exit, cause, _, unconnected) = refused_over(role, &store, refused, false);
+    (exit, cause, unconnected)
+}
+
+/// A check that never reached the device stands over an attach error the fencer kept from an earlier start. The
+/// restart here runs over a record at `E = 0`, which it refuses at its record read, behind a start whose connect
+/// returned an attach error: the cause is the restart's check, and the kept error replaces only a check that
+/// refused behind the failed connect with no cause of its own.
+#[test]
+fn a_check_ahead_of_the_device_stands_over_an_attach_error_the_fencer_kept() {
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let (_, cause, refusal, unconnected) =
+        refused_over(Role::Restart, &store, SpdkAttachError::Connect, true);
+    assert_eq!(cause, Some(Cause::Restart(restart::Check::Fresh)));
+    assert!(refusal.is_some());
+    assert!(unconnected, "the connect left nothing to stop");
+}
+
+/// An end with no refusal carries no cause, whatever its fencer kept: a retired role runs no sequence, and the
+/// attach error of an earlier start is no cause of its exit.
+#[test]
+fn an_end_with_no_refusal_carries_no_cause_over_a_fencer_that_kept_an_attach_error() {
+    let store = fresh_tests::store(fresh_tests::shard_record(0), fresh_tests::volume_record());
+    let (exit, cause, refusal, unconnected) =
+        refused_over(Role::Retired, &store, SpdkAttachError::Connect, true);
+    assert_eq!(exit, Exit::Retired);
+    assert_eq!((cause, refusal), (None, None));
+    assert!(unconnected);
 }
 
 /// CAUSE-KEPT: an attach error that names no driver condition is the cause of the restart it holds, with its exact
@@ -199,14 +227,24 @@ fn an_attach_error_that_names_no_driver_condition_is_the_cause_of_the_restart_it
         cause.to_string(),
         "restart::Check::Driver driver=KernelBinding"
     );
+
+    // An error whose field neither a default nor a driver class rebuilds reaches the cause whole.
+    let locked = SpdkAttachError::DeviceLock(std::io::ErrorKind::PermissionDenied);
+    let (_, cause, _) = refused_at_the_connect(Role::Restart, locked.clone());
+    assert_eq!(cause, Some(Cause::Open(OpenReason::Driver(locked))));
 }
 
 /// CAUSE-KEPT on the fresh path, whose host-ID step refuses behind every failed connect with no cause of its own:
-/// the attach error is the cause, for a driver condition as for any other, of the acquisition that retires its
-/// spare behind its bump.
+/// the attach error is the cause, for a driver condition as for any other and with the field it carries, of the
+/// acquisition that ends `Exit::Retire` behind its bump.
 #[test]
 fn an_attach_error_is_the_cause_of_the_fresh_acquisition_whose_host_id_step_it_fails() {
-    for refused in [SpdkAttachError::Connect, SpdkAttachError::KernelBinding] {
+    let locked = SpdkAttachError::DeviceLock(std::io::ErrorKind::WouldBlock);
+    for refused in [
+        SpdkAttachError::Connect,
+        SpdkAttachError::KernelBinding,
+        locked,
+    ] {
         let (exit, cause, unconnected) = refused_at_the_connect(Role::Fresh, refused.clone());
         assert!(
             matches!(exit, Exit::Retire(target) if target.attempts == 1),
@@ -234,8 +272,13 @@ fn a_fresh_acquisition_its_sequence_refuses_ends_with_the_fresh_check_as_its_cau
         panic!("the fresh acquisition acquired a tenure or waits");
     };
     let cause = ended.cause.expect("a refused sequence names its cause");
-    assert!(matches!(cause, Cause::Fresh(_)), "{cause:?}");
-    assert!(first_word(&cause).starts_with("fresh::Check::"), "{cause}");
+    // The foreign holder refuses the Acquire with a reservation conflict, the device's status 262.
+    assert_eq!(
+        cause.to_string(),
+        "fresh::Check::Acquire failed=Failed(Some(Nvme(262)))"
+    );
+    assert!(matches!(cause, Cause::Fresh(fresh::Check::Acquire(_))));
+    assert_eq!(first_word(&cause), "fresh::Check::Acquire");
     assert!(ended.refusal.is_some());
 }
 

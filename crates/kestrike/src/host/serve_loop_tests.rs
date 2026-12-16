@@ -87,6 +87,10 @@ pub(crate) struct Rounds<'w> {
 enum Answer {
     Accept,
     Refuse,
+    /// Answers `Interrupted`, which `write_all` retries with no bound.
+    Interrupt,
+    /// Takes the first byte alone, which `write_all` follows with the rest.
+    Short,
     Unwind,
     /// Unwinds with a [`Bomb`] payload.
     Bomb,
@@ -98,9 +102,20 @@ struct Sink<'r, 'w>(&'r Rounds<'w>);
 impl std::io::Write for Sink<'_, '_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.0.writes.set(self.0.writes.get() + 1);
+        // A write that is offered again with no bound ends here, as an unwind of the turn.
+        assert!(
+            self.0.writes.get() <= 100,
+            "the sink was offered its line past a hundred times"
+        );
         match self.0.sink.get() {
             Answer::Accept => self.0.record.borrow_mut().extend_from_slice(bytes),
             Answer::Refuse => return Err(std::io::ErrorKind::BrokenPipe.into()),
+            Answer::Interrupt => return Err(std::io::ErrorKind::Interrupted.into()),
+            Answer::Short => {
+                let taken = bytes.len().min(1);
+                (self.0.record.borrow_mut()).extend_from_slice(&bytes[..taken]);
+                return Ok(taken);
+            }
             Answer::Unwind => panic!("a sink that unwinds"),
             Answer::Bomb => std::panic::panic_any(Bomb(self.0.dropped.clone())),
         }
@@ -1614,11 +1629,20 @@ fn an_owner_poisoned_before_its_serving_turn_reruns() {
 }
 
 /// A record sink that refuses the line takes one write attempt for the tenure: a second completed GET adds none,
-/// and the refusal changes neither the exit nor the teardown.
+/// and the refusal changes neither the exit nor the teardown. A sink that answers `Interrupted`, and one that
+/// takes a part of the line, are offered the line once too: the write is one `write` call, where `write_all`
+/// would offer the line again for as long as the sink answers so. The sink of this stage fails the tenure's
+/// rounds where a write goes on past a hundred calls.
 #[test]
 fn a_refused_recovery_line_is_attempted_once() {
+    for answer in [Answer::Refuse, Answer::Interrupt, Answer::Short] {
+        attempted_once(answer);
+    }
+}
+
+fn attempted_once(answer: Answer) {
     staged(|mut stage| {
-        stage.rounds.sink.set(Answer::Refuse);
+        stage.rounds.sink.set(answer);
         let mut gets: Vec<RequestId> = Vec::new();
         let mut done = 0;
         let served = stage.serve(
@@ -1641,7 +1665,8 @@ fn a_refused_recovery_line_is_attempted_once() {
         assert_eq!(served.exit, Exit::Stopped);
         assert!(served.teardown.is_ok());
         assert_eq!(stage.rounds.writes.get(), 1, "one attempt, with no retry");
-        assert!(stage.rounds.lines().is_empty());
+        let whole = stage.rounds.lines().iter().any(|line| line.len() > 1);
+        assert!(!whole, "the sink took no whole line");
     });
 }
 

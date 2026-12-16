@@ -2,9 +2,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::fencer::Release;
+use super::fencer::{Fencer, Release};
 use super::fencer_tests::{
-    commands, fencer_of, host as driver_of, shared_table, stop as stop_table,
+    commands, connected, host as driver_of, shared_table, stop as stop_table,
 };
 use super::recover::{Role, Signals, stand_by};
 use super::recover_tests::{UnwindsAfterSubmit, own_holds, reads_of, two_reads};
@@ -154,6 +154,8 @@ struct Standby<'t> {
     behind: Option<&'t dyn Fn() -> Option<Revalidated>>,
     /// The volume's recovery status as the run finds it; no attempt unless a case sets it.
     found: crate::failover::report::RecoveryStatus,
+    /// The attach error the fencer's connect returns in place of the driver.
+    refused: Option<crate::storage::SpdkAttachError>,
 }
 
 /// What a fencer holds before the arm's first view period.
@@ -189,6 +191,7 @@ fn standby<'t>(
         window_us: 2 * super::duties::STATUS_US,
         behind: None,
         found: crate::failover::report::RecoveryStatus::NO_ATTEMPT,
+        refused: None,
     }
 }
 
@@ -218,7 +221,14 @@ fn stood(
     let ticking = Ticking::default();
     let pair = run.local.pair();
     let (disk, control) = driver_of(run.registry, pair, 2);
-    let mut fencer = fencer_of(disk, pair, &arena, run.clock.unwrap_or(&ticking));
+    let reserved = crate::storage::Disk::reservation_limits(&disk).unwrap_or_else(limits);
+    let (attaches, refused) = (connected(disk, pair), run.refused.clone());
+    let connect = move || match refused {
+        Some(error) => Err(crate::storage::device::connect::ConnectError::Attach(error)),
+        None => attaches(),
+    };
+    let clock = run.clock.unwrap_or(&ticking);
+    let mut fencer = Fencer::new(&HostGate::qualified(), connect, reserved, &arena, clock);
     if run.fencer != Held::Nothing {
         restart::Device::start(&mut fencer).unwrap();
     }
@@ -571,6 +581,47 @@ fn a_refusal_after_the_acknowledged_takeover_write_reruns_with_the_driver() {
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
     let next = role(&mut client(&store), shard(), &holder_of(c_host()));
     assert_eq!(next, Ok(Role::Restart));
+}
+
+/// A takeover whose connect returns an attach error, behind its acknowledged compare-and-swap, ends the incarnation
+/// `Rerun(Takeover)` with nothing to stop and its cause kept. A driver condition is the takeover's own check,
+/// which names it; an error that names none is the cause in place of the ready step that failed behind it.
+#[test]
+fn a_takeover_s_attach_error_is_its_cause_where_its_check_names_none() {
+    use super::cause::Cause;
+    use crate::failover::restart::Driver;
+    use crate::failover::takeover::Check;
+    use crate::storage::{OpenReason, SpdkAttachError};
+    let named = Cause::Takeover(Check::Driver(Driver::KernelBinding));
+    let kept = Cause::Open(OpenReason::Driver(SpdkAttachError::Connect));
+    for (refused, cause, text) in [
+        (
+            SpdkAttachError::KernelBinding,
+            named,
+            "takeover::Check::Driver driver=KernelBinding",
+        ),
+        (SpdkAttachError::Connect, kept, "SpdkAttachError::Connect"),
+    ] {
+        let store = store(shard_record(), with_c());
+        let registry = own_holds();
+        let witness = witness_of(&store);
+        let now = Cell::new(0);
+        let run = Standby {
+            refused: Some(refused.clone()),
+            ..standby(c_host(), c_record(), &registry, &now)
+        };
+        let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
+        assert_eq!(
+            stood.exit,
+            Some(Exit::Rerun(Rerun::Takeover)),
+            "{refused:?}"
+        );
+        assert_eq!(stood.cause.as_ref(), Some(&cause), "{refused:?}");
+        assert_eq!(cause.to_string(), text);
+        assert_eq!(stood.device, "unconnected", "{refused:?}");
+        assert!(commands(&registry).is_empty(), "{refused:?}");
+        assert_eq!(writes(&stood.calls), [Key::Shard(shard())], "the one CAS");
+    }
 }
 
 /// A takeover whose compare-and-swap was acknowledged and whose first Report is accepted and never completes ends
@@ -2507,14 +2558,10 @@ fn a_refused_takeover_reads_refused_with_its_class_where_the_wait_goes_on_and_wh
         .cause
         .as_ref()
         .expect("a refused takeover names its cause");
-    assert!(
-        matches!(cause, super::cause::Cause::Takeover(_)),
-        "{cause:?}"
-    );
-    assert!(
-        cause.to_string().starts_with("takeover::Check::"),
-        "{cause}"
-    );
+    let unknown =
+        crate::failover::takeover::Check::TakeOver(crate::storage::store::StoreError::Unknown);
+    assert_eq!(*cause, super::cause::Cause::Takeover(unknown));
+    assert_eq!(cause.to_string(), "takeover::Check::TakeOver error=Unknown");
     let unknown = Some(StoreClass::Unknown);
     assert_eq!(
         ended.recovery,

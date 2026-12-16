@@ -620,6 +620,20 @@ fn no_two_codes_print_one_name() {
     assert_eq!(codes.len(), ROWS.len());
 }
 
+/// The checks of the three ownership sequences print with their module, since the enums share the name `Check`:
+/// no two of their codes print one name, among themselves or beside a code of an open reason.
+#[test]
+fn no_two_codes_print_one_name_beside_the_sequences_checks() {
+    use crate::failover::{fresh, restart, takeover};
+    let mut names = codes();
+    let open = names.len();
+    names.extend(listed::<restart::Check>());
+    names.extend(listed::<fresh::Check>());
+    names.extend(listed::<takeover::Check>());
+    assert!(names.len() > open + 60, "the three tables list their codes");
+    assert_unique(&names);
+}
+
 mod planted {
     use super::super::{Coded, Listed};
     use std::fmt;
