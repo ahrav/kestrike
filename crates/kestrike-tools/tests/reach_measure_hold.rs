@@ -7,6 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,8 @@ const REAP: Duration = Duration::from_secs(10);
 const PROMPT: Duration = Duration::from_secs(5);
 
 const LOOK: Duration = Duration::from_millis(10);
+
+const HELD: Duration = Duration::from_millis(300);
 
 const WORD: libc::c_long = 0;
 
@@ -646,7 +649,7 @@ fn catches(pid: u32, signal: libc::c_int) -> bool {
 
 #[test]
 fn a_stop_before_the_grant_ends_the_tool_with_the_command_unstarted() {
-    for leg in ["close", "signal"] {
+    for leg in ["close", "copy", "signal"] {
         let case = Case::new();
         let pid = case.path("pid");
         let words = [
@@ -666,17 +669,40 @@ fn a_stop_before_the_grant_ends_the_tool_with_the_command_unstarted() {
         );
         thread::sleep(Duration::from_millis(500));
         assert!(!pid.exists(), "{leg}: the command started with no grant");
-        if leg == "signal" {
+        let held = if leg == "signal" {
             hold.signal(libc::SIGTERM);
+            None
         } else {
+            let copy = (leg == "copy").then(|| {
+                let stop = hold.stop.as_ref().expect("the stop end");
+                let copy = stop.try_clone().expect("a copy of the stop end");
+                let (closed, heard) = mpsc::channel::<()>();
+                let holder = thread::spawn(move || {
+                    let _ = heard.recv();
+                    thread::sleep(HELD);
+                    drop(copy);
+                });
+                (holder, closed)
+            });
             hold.stop();
-        }
+            if let Some((_, closed)) = &copy {
+                closed.send(()).expect("the copy's thread takes the close");
+            }
+            assert!(
+                hold.hung_up_within(PROMPT + HELD),
+                "{leg}: the tool gave no answer to the close ahead of the grant"
+            );
+            copy.map(|(holder, _)| holder)
+        };
         let line = hold.line_within(PROMPT);
         assert_eq!(line.as_deref(), Some("143\n"), "{leg}");
         hold.stop();
         let code = hold.exit_within(PROMPT).and_then(|status| status.code());
         assert_eq!(code, Some(143), "{leg}");
         assert!(!pid.exists(), "{leg}: the command started after the stop");
+        if let Some(holder) = held {
+            holder.join().expect("the copy of the stop end is closed");
+        }
     }
 }
 
