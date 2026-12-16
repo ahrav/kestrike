@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 120] = [
+pub const KINDS: [(&str, &str); 132] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -816,7 +816,7 @@ pub const KINDS: [(&str, &str); 120] = [
     ),
     (
         "head_form! {\n#![allow(unused)]\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
-        "1|head_form! with an inner attribute",
+        "1|head_form! with an inner attribute, 4|_Fork",
     ),
     (
         "head_form! name {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
@@ -824,7 +824,7 @@ pub const KINDS: [(&str, &str); 120] = [
     ),
     (
         "super::binding::\nhead_form! {\n#![allow(unused)]\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
-        "2|head_form! with an inner attribute",
+        "2|head_form! with an inner attribute, 5|_Fork",
     ),
     (
         "head_form! {\n/*! The cases. */\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
@@ -832,15 +832,69 @@ pub const KINDS: [(&str, &str); 120] = [
     ),
     (
         "head_form! {\nhead_form! name {\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n}\n",
-        "2|head_form! with a name",
+        "2|head_form! with a name, 4|_Fork",
     ),
     (
         "super::binding::\nhead_form! name {\n#![allow(unused)]\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
-        "2|head_form! with a name",
+        "2|head_form! with a name, 5|_Fork",
     ),
     (
         "#![allow(unused)]\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n",
         "4|.status()|g",
+    ),
+    (
+        "#[cfg(test)]\nhead_form! {\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "4|_Fork",
+    ),
+    (
+        "#[cfg(test)]\nhead_form! {\n#![allow(unused)]\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "5|_Fork",
+    ),
+    (
+        "use super::*;\nhead_form! {\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "4|_Fork",
+    ),
+    (
+        "mod inner {\n    head_form! {\n        unsafe extern \"C\" {\n            fn _Fork() -> libc::pid_t;\n        }\n        fn case() {\n            unsafe { _Fork() };\n        }\n    }\n}\n",
+        "4|_Fork",
+    ),
+    (
+        "fn case() {\n    let g = spawn_quiet();\n    super::binding::head_form! {\n        unsafe extern \"C\" {\n            fn _Fork() -> libc::pid_t;\n        }\n        unsafe { _Fork() };\n    }\n}\n",
+        "5|_Fork",
+    ),
+    (
+        "head_form! {\n@held\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "4|_Fork",
+    ),
+    (
+        "m! {\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "3|_Fork",
+    ),
+    (
+        "m! {\nunsafe extern {\n    fn _Fork() -> libc::pid_t;\n}\n}\n",
+        "3|_Fork",
+    ),
+    (
+        "macro_rules! declare {\n    () => {\n        unsafe extern \"C\" {\n            fn _Fork() -> libc::pid_t;\n        }\n    };\n}\n",
+        "4|_Fork",
+    ),
+    (
+        "unsafe extern \"C\" {\n    m! { fn _Fork() -> libc::pid_t; }\n}\n",
+        "2|_Fork",
+    ),
+    (
+        "#[wrap(extern \"C\" { fn _Fork() -> libc::pid_t; })]\nfn case() {}\n",
+        "1|_Fork",
+    ),
+    (
+        concat!(
+            "extern \"C\" fn tells(_: *mut c_void) -> *mut c_void {\n    fn inner() {}\n    null_mut()\n}\n",
+            "m! {\nextern \"C\" fn noted(_signal: c_int) {\n    fn inner() {}\n}\n}\n",
+            "impl Tells for extern \"C\" fn() {\n    fn tell(&self) {}\n}\n",
+            "impl r#extern {\n    fn tell(&self) {}\n}\nm! {\nimpl r#extern {\n    fn tell(&self) {}\n}\n}\n",
+            "m! {\nextern \"C\" (fn tell);\nextern crate {\n    fn tell() {}\n}\n}\n",
+        ),
+        "",
     ),
 ];
 

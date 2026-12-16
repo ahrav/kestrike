@@ -2805,8 +2805,11 @@ name on an item-position call of any macro but `macro_rules!` and an inner
 attribute at the head of an item-position expansion, so the head form's macro
 cannot expand either call. A macro that places its tokens in a module can
 expand the second, and a macro that takes the first among its own call's
-tokens can expand it to any items; the token reading lacks the rules that read
-parsed items, as the one that fails on a function an `extern` block declares.
+tokens can expand it to any items; the token reading fails, as the reading of
+parsed items does, on the name that follows `fn` inside the braces of an
+`extern` block (a brace group behind `extern`, or behind `extern` and one
+literal), and it lacks the rules that read parsed items alone, as the one that
+fails on a `use` item that imports the name `libc` (`use other::libc;`).
 The head form's `head_form!`, in the
 directory's `binding.rs`, expands to its tokens, and the start form's, in
 `binding_start.rs`, to nothing. The case
