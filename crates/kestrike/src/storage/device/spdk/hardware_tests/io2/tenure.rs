@@ -60,7 +60,7 @@ pub(crate) trait Stand<'a> {
 ///
 /// `dir` first passes the cell's admission for the lock, and its name must still lead to the directory the lock holds: a name that leads to another is refused with the cell's words and nothing changed. The path returned leads through the descriptor and not through the name. The zeroing and the open resolve the path they are handed again at each of their steps: the zeroing at its admission of the store, its retirement of the owner file and its removal of the store, the open at its read and its retirement of the owner file. Through this path each of those steps acts in the directory the lock holds, whatever takes that directory's name behind this call. Its closing `.` makes the directory itself the path's last component, so the owner's check of the entry at the path reads the directory and not the descriptor's link.
 ///
-/// The path leads to that directory while `lock` lives, on a thread that holds the lock's descriptor at its number. It rests on the cell's `held_state` being the path of that descriptor, as it is in the binding file of both trees this module builds on.
+/// The path leads to that directory while `lock` lives, on a thread that holds the lock's descriptor at its number. It rests on the cell's `held_state` being the path of that descriptor, as the binding file's head form, `cell/binding.rs`, gives it. Its start form, `cell/binding_start.rs`, gives the lock's state path, a name, and this module is built in no tree that takes the start form.
 pub(crate) fn held_form(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
     let named = held_dir(lock, dir)?;
     binding::state_held(Some(lock), &named).map_err(Cut::new)?;
