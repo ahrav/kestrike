@@ -1488,7 +1488,7 @@ Prepare the host once, as root unless a step says otherwise:
      .github/workflows/agent-checks.yml)
    NIGHTLY=$(sed -n 's/^ *NIGHTLY: "\(.*\)"$/\1/p' \
      .github/workflows/agent-checks.yml)
-   RUSTUP_TOOLCHAIN="${STABLE:?}" cargo build --release -p campaign-supervisor
+   RUSTUP_TOOLCHAIN="${STABLE:?}" cargo build --locked --release -p campaign-supervisor
    FLAGS="-Zsanitizer=address -Cpasses=sancov-module"
    FLAGS="$FLAGS -Cllvm-args=-sanitizer-coverage-level=4"
    FLAGS="$FLAGS -Cllvm-args=-sanitizer-coverage-inline-8bit-counters"

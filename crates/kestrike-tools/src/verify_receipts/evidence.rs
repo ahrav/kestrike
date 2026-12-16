@@ -4,8 +4,11 @@
 //! are those of that one read, and the file stands inside the root's tree while no writer renames
 //! a directory of that tree during the read: the caller keeps every other writer out of the tree.
 //! A component that is a symbolic link is a fault that names it.
+//!
+//! [`read_committed`] follows symbolic links when reading checkout files.
 
 use std::fs::File;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use super::fault::Fault;
@@ -119,4 +122,20 @@ pub(super) fn read_once_with(
     let name = name.as_ref();
     let file = open(root, name, status).map_err(|unopened| fault(root, name, unopened))?;
     read_open(file, &spelled(&root.join(name)), limit)
+}
+
+/// `read_committed` reads a file of the checkout at `path` once and follows symbolic links. It
+/// opens the file with `O_NONBLOCK` and `O_NOCTTY`, as [`open`] does, so the open of a FIFO
+/// waits for no writer and [`read_open`] refuses the FIFO as a file that is not regular.
+///
+/// # Errors
+///
+/// `read_committed` returns a system fault if the open fails and the fault of [`read_open`].
+pub(super) fn read_committed(path: &Path, limit: u64) -> Result<Vec<u8>, Fault> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|error| Fault::system(path, &error))?;
+    read_open(file, path, limit)
 }
