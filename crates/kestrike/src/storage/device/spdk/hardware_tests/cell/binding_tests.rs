@@ -517,6 +517,41 @@ fn the_crate_s_seccomp_module_is_named_in_the_binding_file_alone() {
 }
 
 #[test]
+fn the_fixture_s_volume_on_a_cpu_set_is_named_in_the_binding_file_alone() {
+    let entry = concat!("test_volume", "_on");
+    let cell = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/storage/device/spdk/hardware_tests/cell");
+    let mut tree = Vec::new();
+    crate::oracle::guard_tests::sources(&cell, &cell, &mut tree);
+    for read in ["binding_start.rs", "owner.rs", "binding_tests.rs"] {
+        let found = tree.iter().filter(|(path, _)| path == read).count();
+        assert_eq!(found, 1, "premise: the scan reads {read}");
+    }
+    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
+    let forwards = include_str!("binding.rs").contains(entry);
+    assert_eq!(forwards, !start_form, "the head form alone forwards to it");
+    let naming = tree
+        .iter()
+        .filter(|(path, text)| path != "binding.rs" && text.contains(entry));
+    let naming: Vec<&str> = naming.map(|(path, _)| path.as_str()).collect();
+    assert_eq!(naming, Vec::<&str>::new());
+}
+
+/// In both binding forms, `volume_on` matches `test_volume_with` when `cpus` is the calling thread's affinity mask.
+#[test]
+fn the_volume_on_the_thread_s_own_cpus_is_the_fixture_s_volume() {
+    let cpus = crate::storage::CpuSet::current().unwrap();
+    for (payload, units, slots) in [(1 << 20, 64, 4), (1 << 30, 4096, 1025)] {
+        let on = super::binding::volume_on(cpus, payload, units, slots);
+        let fixture = crate::storage::test_volume_with(payload, units, slots);
+        assert_eq!(on, fixture, "{payload} {units} {slots}");
+    }
+    let spare = crate::storage::CpuSet::from_cpus(&[3, 200]).unwrap();
+    let placed = super::binding::volume_on(spare, 1 << 20, 64, 4);
+    assert_eq!(placed.recovery.cpus, spare);
+}
+
+#[test]
 fn the_shim_s_log_functions_and_the_environment_s_latch_are_named_in_the_hold_s_two_files_alone() {
     let shim = concat!("spdk_sys", "_log_");
     let latch = [
@@ -600,6 +635,7 @@ const REFUSAL: &str = "refusal";
 const VERDICT: &str = "verdict";
 const SOAK: &str = "soak";
 const INSTALL: &str = "install";
+const FIXTURE: &str = "fixture";
 const HELD: &str = "held";
 
 /// The start form supplies stand-ins for the soak items the head form re-exports.
@@ -691,8 +727,43 @@ const INSTALL_START: &str = concat!(
     "    );\n",
 );
 
-/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 52] = [
+const FIXTURE_START: &str = concat!(
+    "    use crate::storage::{HostShare, IO_UNIT, NodeMask, RecordConfig, RecoveryLimits};\n",
+    "    crate::storage::VolumeConfig {\n",
+    "        raw_bytes: payload + units as usize * IO_UNIT,\n",
+    "        metadata_units: units,\n",
+    "        slot_count: slots,\n",
+    "        alloc_search_words: crate::storage::work_bound((payload / IO_UNIT) as u64, slots, 1),\n",
+    "        read_ops: 2,\n",
+    "        read_commands: 2,\n",
+    "        read_ahead: 0,\n",
+    "        metadata_commands: 1,\n",
+    "        metadata_retries: 2,\n",
+    "        clock: crate::storage::TEST_CLOCK,\n",
+    "        feed: crate::storage::TEST_FEED,\n",
+    "        block_roots: 0,\n",
+    "        reserve_units: 1,\n",
+    "        record: RecordConfig { chunk_len: 8192 },\n",
+    "        nodes: NodeMask::from_nodes(&[0]).expect(\"node zero fits\"),\n",
+    "        maintenance: None,\n",
+    "        recovery: RecoveryLimits {\n",
+    "            cpus,\n",
+    "            helpers: 2,\n",
+    "            jobs: 4,\n",
+    "            input_bytes: 4 * 4096,\n",
+    "            output_bytes: 4 * 4096 * 24,\n",
+    "            adopt: 4,\n",
+    "            io: HostShare {\n",
+    "                bytes: 1 << 40,\n",
+    "                interval: 1,\n",
+    "                owners: 1,\n",
+    "            },\n",
+    "        },\n",
+    "    }\n",
+);
+
+/// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
+const REPLACEMENTS: [(&str, &str, &str); 53] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -1463,6 +1534,14 @@ const REPLACEMENTS: [(&str, &str, &str); 52] = [
         INSTALL,
         concat!("    crate::", "seccomp", "::install(filter, 0);\n"),
         INSTALL_START,
+    ),
+    (
+        FIXTURE,
+        concat!(
+            "    crate::storage::test_volume",
+            "_on(cpus, payload, units, slots)\n",
+        ),
+        FIXTURE_START,
     ),
     (
         SOAK,

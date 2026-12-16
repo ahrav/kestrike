@@ -156,7 +156,7 @@ const CREDITED: [&str; 28] = [
     "tools_tests.rs a_child_keeps_its_number_until_the_wait_behind_the_default_disposition .spawn() quiet",
     "tools_tests.rs the_wait_for_a_result_and_a_child_s_pause_each_last_their_bound .spawn() quiet",
     "tools_tests.rs a_tool_s_output_is_staged_while_the_command_s_thread_reads_its_clock .spawn() quiet",
-    "tools_tests.rs a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys spawn crate::exact_child",
+    "tools_tests.rs ended_by spawn crate::exact_child",
     "units.rs ran .spawn() quiet",
 ];
 

@@ -955,7 +955,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         commands,
         "\npub(crate) fn owner_by(",
         &[
-            "let (word, _, mut shape) = exercise.kinded(&workload)?;",
+            "let (word, _, shape) = exercise.kinded(&workload, Some(pair))?;",
             "let binder = kind(binder(&exercise.base), Some(&word))?;",
             "let serial = identity_serial(&exercise.base.state, &exercise.base)?;",
             "let serial = serial_named(serial, binder.recorded_serial()?)?;",
