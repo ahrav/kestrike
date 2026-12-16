@@ -127,6 +127,9 @@ pub(super) enum Event {
         source: Vec<String>,
         block: Option<(Place, Place)>,
         type_only: bool,
+        /// Whether the import stands under a `cfg` predicate the scan
+        /// cannot decide.
+        conditional: bool,
     },
     HistoryName(String),
     Text(String),

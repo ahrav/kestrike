@@ -3994,3 +3994,72 @@ fn a_block_glob_import_stands_nearer_than_the_module() {
         assert_ast_rules(ast_scan(source), &["own"]);
     }
 }
+
+/// A known-false item or member of a macro's input is a possible
+/// declaration of each name it holds, since the expansion decides which
+/// attributes it keeps: a member of an impl, a trait or an extern block, an
+/// impl, a function body, a nested macro, a `#[path]` module and an
+/// unparsed member of a disabled trait.
+#[test]
+fn a_known_false_part_of_macro_input_is_a_possible_declaration() {
+    let remote = ("remote.rs", "pub const RULE_TEXT: &str = \"remote\";");
+    let sink = "pub fn raise() { Failure::Violation(0, RULE_TEXT); }";
+    for input in [
+        "wrap! { impl X { #[cfg(any())] const RULE_TEXT: &str = \"hidden\"; } }",
+        "wrap! { #[cfg(any())] impl X { const RULE_TEXT: &str = \"hidden\"; } }",
+        "wrap! { #[cfg(any())] fn f() { static RULE_TEXT: &str = \"hidden\"; } }",
+        "wrap! { unsafe extern \"C\" { #[cfg(any())] static RULE_TEXT: &'static str; } }",
+        "wrap! { trait T { #[cfg(any())] const RULE_TEXT: &str = \"x\"; } }",
+        "wrap! { #[cfg(any())] inner!(const RULE_TEXT: &str = \"x\";); }",
+        "wrap! { #[cfg(any())] trait Kind { pub const RULE_TEXT: &str = \"x\"; } }",
+    ] {
+        let source = format!("{input}\n{sink}");
+        let report = ast_fixture(&[("fixture.rs", &source), remote], false).scan();
+        assert_ast_refusal(&report, "opaque wrap can declare rule constant RULE_TEXT");
+    }
+    assert_ast_refusal(
+        &ast_scan("wrap! { #[cfg(any())] #[path = \"x.rs\"] mod hidden; }"),
+        "opaque wrap can hide a module declaration",
+    );
+}
+
+/// A known-false receiver leaves a function free, so a qualified call
+/// reaches it.
+#[test]
+fn a_known_false_receiver_leaves_a_free_function() {
+    let source = "struct S; impl S { fn emit(#[cfg(any())] &self, rule: &'static str) { Failure::Violation(0, rule); } pub fn run() { Self::emit(\"actual\"); } }";
+    assert_ast_rules(ast_scan(source), &["actual"]);
+}
+
+/// An import under an undecided `cfg` binds the name in some builds alone,
+/// so a rule read or a helper call through the name fails the scan.
+#[test]
+fn a_conditional_import_fails_a_read_of_its_name() {
+    let modules =
+        "const RULE_TEXT: &str = \"own\";\nmod other { pub const RULE_TEXT: &str = \"other\"; }";
+    for (source, ending) in [
+        (
+            format!("{modules}\n#[cfg(feature = \"x\")] use other::RULE_TEXT;\npub fn run() {{ Failure::Violation(0, RULE_TEXT); }}"),
+            "conditional rule import RULE_TEXT",
+        ),
+        (
+            format!("{modules}\npub fn run() {{ #[cfg(feature = \"x\")] use other::RULE_TEXT; Failure::Violation(0, RULE_TEXT); }}"),
+            "conditional rule import RULE_TEXT",
+        ),
+        (
+            format!("{modules}\n#[cfg(feature = \"x\")] use other::*;\npub fn run() {{ Failure::Violation(0, RULE_TEXT); }}"),
+            "conditional rule import RULE_TEXT",
+        ),
+        (
+            "fn send(rule: &'static str) { Failure::Violation(0, rule); }\nmod wire { pub fn send(_: &'static str) {} }\n#[cfg(feature = \"x\")] use wire::send;\npub fn run() { send(\"outer\"); }".to_owned(),
+            "conditional import of send",
+        ),
+    ] {
+        assert_ast_refusal(&ast_scan(&source), ending);
+    }
+    let known = format!(
+        "{modules}\n#[cfg(all())] use other::RULE_TEXT;\npub fn run() {{ Failure::Violation(0, RULE_TEXT); }}"
+    );
+    let report = ast_scan(&known);
+    assert!(!report.rules.contains("own"), "{report:?}");
+}

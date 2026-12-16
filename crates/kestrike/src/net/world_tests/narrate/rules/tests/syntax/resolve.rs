@@ -305,6 +305,7 @@ impl Corpus {
                     source,
                     block,
                     type_only,
+                    ..
                 } if imported == name
                     && (!values || !type_only)
                     && at.inline == site.inline
@@ -323,6 +324,18 @@ impl Corpus {
         scoped
             .filter(move |(_, _, start)| name == "*" || *start == innermost)
             .map(|(at, source, _)| (at, source))
+    }
+
+    /// Whether an import of the name, or a glob, under an undecided `cfg`
+    /// is in scope: the builds without it read another binding.
+    fn conditional_import(&self, file: usize, site: &Site, name: &str) -> bool {
+        self.files[file].found.iter().any(|(at, event)| {
+            matches!(event, Event::PathImport { name: imported, block, type_only, conditional: true, .. }
+                if (imported == name && !type_only || imported == "*")
+                    && at.inline == site.inline
+                    && !self.pruned[file][at.owner]
+                    && block.is_none_or(|(start, end)| (start..=end).contains(&site.place)))
+        })
     }
 
     /// Whether a glob import of a block that holds the site is in scope.
@@ -509,6 +522,9 @@ impl<'a> Solver<'a> {
         // A block's glob import stands nearer than the module's items and an
         // outer named import, so its module's declaration ties the module's
         // own, and a named import beside it fails the scan.
+        if prefix.is_empty() && self.corpus.conditional_import(file, site, name) {
+            return self.error(file, site, &format!("conditional rule import {name}"));
+        }
         let block_glob = prefix.is_empty() && self.corpus.block_glob(file, site);
         if block_glob && imported {
             return self.error(
@@ -789,6 +805,10 @@ impl<'a> Solver<'a> {
                 false
             } else if prefix.is_empty() {
                 let method = call.is_some_and(|call| call.method);
+                if !method && in_group && self.corpus.conditional_import(file, site, last) {
+                    self.error(file, site, &format!("conditional import of {last}"));
+                    continue;
+                }
                 let mut imports = self
                     .corpus
                     .imports(file, site, last, true, true)

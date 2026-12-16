@@ -188,6 +188,8 @@ struct Index {
     /// that `inline_name` joins.
     inline: Vec<(modules::Part, String)>,
     history_ending: bool,
+    /// Whether the `use` item being read stands under an undecided `cfg`.
+    conditional_import: bool,
     is_failure_impl: bool,
     /// Whether the nearest impl, trait or inline module that encloses the
     /// visited node is a trait or a trait impl. The scan treats the methods
@@ -223,6 +225,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         attribute_owners: BTreeMap::new(),
         inline: Vec::new(),
         history_ending: false,
+        conditional_import: false,
         is_failure_impl: false,
         is_trait_impl: false,
         impl_owner: None,
@@ -251,6 +254,64 @@ fn rule_name(word: &str) -> bool {
         && word
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The names a known-false part of a macro's input can declare.
+#[derive(Default)]
+struct Declared {
+    names: Vec<Ident>,
+    streams: Vec<TokenStream>,
+    modules: Vec<Span>,
+}
+
+impl<'ast> Visit<'ast> for Declared {
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        self.names.push(item.ident.clone());
+        visit::visit_item_const(self, item);
+    }
+
+    fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
+        self.names.push(item.ident.clone());
+        visit::visit_item_static(self, item);
+    }
+
+    fn visit_foreign_item_static(&mut self, item: &'ast syn::ForeignItemStatic) {
+        self.names.push(item.ident.clone());
+    }
+
+    fn visit_trait_item_const(&mut self, item: &'ast syn::TraitItemConst) {
+        self.names.push(item.ident.clone());
+        visit::visit_trait_item_const(self, item);
+    }
+
+    fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+        self.names.push(item.ident.clone());
+        visit::visit_impl_item_const(self, item);
+    }
+
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        let mut renames = Vec::new();
+        rule_renames(&item.tree, true, &mut renames);
+        self.names.extend(renames.into_iter().cloned());
+    }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if Attributes::read(&item.attrs)
+            .and_then(Attributes::module_path)
+            .map_or(true, |path| path.is_some())
+        {
+            self.modules.push(item.ident.span());
+        }
+        visit::visit_item_mod(self, item);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.streams.push(mac.tokens.clone());
+    }
+
+    fn visit_token_stream(&mut self, tokens: &'ast TokenStream) {
+        self.streams.push(tokens.clone());
+    }
 }
 
 /// Whether verbatim tokens hold a `use` item, which the parser keeps as
@@ -517,7 +578,10 @@ impl Index {
             name: name(&sig.ident),
             site,
             visible,
-            method: sig.receiver().is_some(),
+            // A known-false receiver leaves the function a free one.
+            method: sig
+                .receiver()
+                .is_some_and(|receiver| !disabled(&receiver.attrs)),
             associated,
             arity,
             min_arity,
@@ -676,7 +740,7 @@ impl Index {
     /// through its nested inline modules, as a route the build never takes.
     fn inactive_item(&mut self, item: &Item) {
         if !self.macro_names.is_empty() {
-            return self.quoted_declarations(item);
+            return self.disabled_input(|declared| declared.visit_item(item));
         }
         let Item::Mod(item) = item else {
             return;
@@ -704,55 +768,28 @@ impl Index {
         }
     }
 
-    /// Records the names a known-false item of a macro's input declares as
-    /// possible declarations: the expansion decides which attributes the
-    /// item keeps.
-    fn quoted_declarations(&mut self, item: &Item) {
-        match item {
-            Item::Const(item) => self.quoted(&item.ident),
-            Item::Static(item) => self.quoted(&item.ident),
-            Item::Use(item) => {
-                let mut renames = Vec::new();
-                rule_renames(&item.tree, true, &mut renames);
-                for ident in renames {
-                    self.quoted(ident);
-                }
-            }
-            Item::ForeignMod(item) => {
-                for foreign in &item.items {
-                    match foreign {
-                        syn::ForeignItem::Static(foreign) => self.quoted(&foreign.ident),
-                        syn::ForeignItem::Verbatim(tokens) => {
-                            if let Some((_, ident)) = verbatim_static(tokens) {
-                                self.quoted(&ident);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Item::Trait(item) => {
-                for member in &item.items {
-                    if let syn::TraitItem::Const(member) = member {
-                        self.quoted(&member.ident);
-                    }
-                }
-            }
-            Item::Mod(item) => {
-                if let Some((_, items)) = &item.content {
-                    let identity = self.module_identity(&item.ident);
-                    let part = modules::Part {
-                        name: name(&item.ident),
-                        path: None,
-                    };
-                    self.inline.push((part, identity));
-                    for item in items {
-                        self.quoted_declarations(item);
-                    }
-                    self.inline.pop();
-                }
-            }
-            _ => {}
+    /// A known-false item or member of a macro's input is a possible
+    /// declaration of each name it holds, since the expansion decides which
+    /// attributes the item keeps: its constants, statics and imports, the
+    /// tokens of its macros and unparsed syntax, and its `#[path]` modules.
+    /// Its sinks and literals stay out of the evidence.
+    fn disabled_input(&mut self, walk: impl FnOnce(&mut Declared)) {
+        let Some(origin) = self.macro_names.last().cloned() else {
+            return;
+        };
+        let mut declared = Declared::default();
+        walk(&mut declared);
+        for ident in &declared.names {
+            self.quoted(ident);
+        }
+        for tokens in &declared.streams {
+            self.opaque_at(tokens.span(), &origin, tokens, OpaqueSource::Syntax);
+        }
+        for span in declared.modules {
+            self.error(
+                span,
+                format!("opaque {origin} can hide a module declaration"),
+            );
         }
     }
 
@@ -893,6 +930,8 @@ impl<'ast> Visit<'ast> for Index {
         use syn::ImplItem;
         if self.active(attrs!(node, ImplItem, Const, Fn, Type, Macro)) {
             visit::visit_impl_item(self, node);
+        } else {
+            self.disabled_input(|declared| declared.visit_impl_item(node));
         }
     }
 
@@ -900,6 +939,8 @@ impl<'ast> Visit<'ast> for Index {
         use syn::TraitItem;
         if self.active(attrs!(node, TraitItem, Const, Fn, Type, Macro)) {
             visit::visit_trait_item(self, node);
+        } else {
+            self.disabled_input(|declared| declared.visit_trait_item(node));
         }
     }
 
@@ -907,6 +948,8 @@ impl<'ast> Visit<'ast> for Index {
         use syn::ForeignItem;
         if self.active(attrs!(node, ForeignItem, Fn, Static, Type, Macro)) {
             visit::visit_foreign_item(self, node);
+        } else {
+            self.disabled_input(|declared| declared.visit_foreign_item(node));
         }
     }
 
@@ -1071,7 +1114,10 @@ impl<'ast> Visit<'ast> for Index {
             .then(String::new)
             .into_iter()
             .collect();
+        let conditional = Attributes::read(&item.attrs).is_ok_and(|attrs| attrs.conditional);
+        let saved = std::mem::replace(&mut self.conditional_import, conditional);
         self.import(&item.tree, &mut prefix);
+        self.conditional_import = saved;
         visit::visit_item_use(self, item);
     }
 
@@ -1695,6 +1741,7 @@ impl Index {
                 source,
                 block: self.block,
                 type_only,
+                conditional: self.conditional_import,
             },
         );
     }
