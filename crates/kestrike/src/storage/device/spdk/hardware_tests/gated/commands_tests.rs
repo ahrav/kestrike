@@ -101,11 +101,13 @@ pub(super) struct Held {
     pub(super) killed: Rc<Cell<bool>>,
     /// Once raised, each service sets the tenure's driver gone; a command the hook holds stays outstanding.
     pub(super) gone: Rc<Cell<bool>>,
+    /// The control of the simulated device the rig attached, once it attached one.
+    pub(super) control: Rc<RefCell<Option<SimControl>>>,
 }
 
 impl Held {
     pub(super) fn hook(&self, rig: &mut Sim<'_>, region: std::ops::Range<u64>) {
-        let attached = Rc::new(RefCell::new(None::<SimControl>));
+        let attached = Rc::clone(&self.control);
         let watched = Rc::clone(&attached);
         rig.watch = Some(Box::new(move |control| {
             *watched.borrow_mut() = control.cloned();
@@ -2491,8 +2493,13 @@ fn a_gated_start_given_an_unknown_instant_exits_2_ahead_of_its_launch() {
     cycle.vars.insert(name, "payload-write".to_owned());
     let host = super::super::cell::binding::Host::system();
     let (var, launched) = (cycle.var(), Cell::new(0));
+    let read = RefCell::new(Vec::new());
+    let looked = |name: &str| {
+        read.borrow_mut().push(name.to_owned());
+        var(name)
+    };
     let started = super::commands::start_under(
-        &var,
+        &looked,
         (super::super::cell::commands::own_euid(), (0, &host)),
         |_| -> Lingering { panic!("a refused instant makes no units") },
         |_, _, _, _, _, _| {
@@ -2501,6 +2508,11 @@ fn a_gated_start_given_an_unknown_instant_exits_2_ahead_of_its_launch() {
         },
     );
     assert_eq!((started, launched.get()), (2, 0));
+    assert_eq!(
+        *read.borrow(),
+        ["KESTRIKE_CELL_INSTANT"],
+        "the word's refusal ends the start ahead of the read of every other variable"
+    );
 }
 
 #[test]
@@ -2546,18 +2558,68 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
     };
     let refused = carried(&many).unwrap_err();
     assert!(refused.starts_with("the sizing: "), "{refused}");
+    let read = || Armed::read(&cycle.state, &exercise.base, 1).unwrap();
+    let behind = |exit: i32, crash: &Given| super::commands::behind_launch(exit, &exercise, crash);
     assert_eq!(
-        super::commands::armed(&exercise, (Instant::Streaming, &given)),
-        0
+        (behind(1, &given), read()),
+        (1, None),
+        "a launch that failed"
     );
-    let armed = Armed::read(&cycle.state, &exercise.base, 1)
-        .unwrap()
-        .unwrap();
+    assert_eq!((behind(0, &Given::default()), read()), (0, None));
+    assert_eq!(behind(0, &given), 0);
+    let armed = read().unwrap();
     assert_eq!(
         (armed.instant, armed.rounds, armed.pace_ms),
         (Instant::Streaming, Some(2), Some(5))
     );
     assert!(armed.holds(&given) && !armed.holds(&many) && !armed.holds(&Given::default()));
+    assert_eq!(
+        super::commands::armed(&exercise, &given),
+        0,
+        "the record that stands is the record this start writes"
+    );
+    assert_eq!(
+        (super::commands::armed(&exercise, &many), read()),
+        (1, Some(armed)),
+        "a record of another stream stands and stays"
+    );
+}
+
+#[test]
+fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure() {
+    let source = include_str!("commands.rs");
+    let (_, served) = source.split_once("pub(crate) fn served(").unwrap();
+    let (served, _) = served.split_once("\n}\n").unwrap();
+    let steps = [
+        "carried(exercise, loaded.1, crash)",
+        "let (base, of) = (&exercise.base, (ordinal, exercise.keys));",
+        "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
+        "let watching = instants::watching(watch);",
+        "commands::owned(&exercise.base, ordinal, |lock| {",
+        "drop(watching);",
+    ];
+    let places = steps.map(|step| served.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the watch stands from ahead of the tenure to behind it: {places:?}"
+    );
+    let (_, owner) = source.split_once("pub(crate) fn owner_under(").unwrap();
+    let (owner, _) = owner.split_once("\n}\n").unwrap();
+    assert!(owner.contains("Given::read(var)") && owner.contains("(records, &crash)"));
+    let (_, start) = source.split_once("pub(crate) fn start_under<").unwrap();
+    let (start, _) = start.split_once("\n}\n").unwrap();
+    let steps = [
+        "Given::read(var)",
+        "Cased(binder, crash)",
+        "carried(exercise, workload_sha256, &crash)",
+        "launch(exercise, held, manifest, units, binder, workload_sha256)",
+        "behind_launch(exit, exercise, &crash)",
+    ];
+    let places = steps.map(|step| start.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the start sizes with the stream ahead of its launch: {places:?}"
+    );
 }
 
 #[test]
