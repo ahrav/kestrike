@@ -18,6 +18,7 @@ use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
 use super::requests::{Batch, Row, fills, hits};
 use super::run::{Bench, Ran, Runner, Stretch, refused, sent, served};
+use super::sums::Room;
 use crate::storage::device::sim::{Captured, Media, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, Crc32c, DeviceRange, Operation};
@@ -208,8 +209,8 @@ fn the_work_line_follows_the_seed_the_row_and_the_counts_and_no_completion_order
 #[test]
 fn the_fills_are_the_keys_in_order_and_the_hits_are_the_seed_s_draws_of_filled_keys() {
     let batch = batch(Row::Hit, 11, (24, 500), 8);
-    let filled = fills(&batch.pattern, batch.fills);
-    let read = hits(&batch.pattern, batch.fills, batch.hits);
+    let filled = fills(&batch.pattern, batch.fills).unwrap();
+    let read = hits(&batch.pattern, batch.fills, batch.hits).unwrap();
     let mut draws = crate::storage::seeded::SplitMix64::new(11);
     let drawn: Vec<u64> = (0..500).map(|_| draws.below(24)).collect();
     for (rows, op, keys) in [
@@ -1088,6 +1089,24 @@ fn a_batch_that_does_not_fit_starts_no_stretch() {
     let (ran, out) = ran(&batch(Row::Fill, 7, (24, 0), 8));
     assert_eq!(ran.cut, None, "{out}");
     assert_eq!(ran.lines.len(), 2, "{out}");
+}
+
+/// A reservation that is refused is the cut `memory`, which a stretch returns ahead of its open: the rows of the fills, the rows of the hits, the slots and the flights of a count whose room passes the address space are each refused with nothing allocated, and a count that fits is given room for every row. The allocator's own refusal takes the same arm; no case can make it refuse.
+#[test]
+fn a_count_whose_room_passes_the_address_space_is_the_cut_memory() {
+    let batch = batch(Row::Hit, 7, (24, 8), 8);
+    let memory = Some(Cut::new("memory"));
+    assert_eq!(fills(&batch.pattern, u64::MAX).err(), memory);
+    assert_eq!(hits(&batch.pattern, 24, u64::MAX).err(), memory);
+    assert_eq!(Room::reserved(usize::MAX, 8).err(), memory, "the slots");
+    assert_eq!(Room::reserved(8, usize::MAX).err(), memory, "the flights");
+    let rows = hits(&batch.pattern, 24, 500).unwrap();
+    assert_eq!(rows.len(), 500);
+    let Ok(room) = Room::reserved(500, 8) else {
+        panic!("room for 500 starts");
+    };
+    assert!(room.slots.capacity() >= 500 && room.flights.capacity() >= 8);
+    assert!(room.slots.is_empty() && room.flights.is_empty());
 }
 
 /// One entry below a directory: its path from there, its inode number, its mode and, for a file, its bytes.

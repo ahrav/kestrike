@@ -5,6 +5,8 @@
 use std::cell::RefCell;
 
 use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, key_bytes};
+use super::super::cell::owner::Cut;
+use super::requests::room;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::RunningCrc;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -41,10 +43,14 @@ impl Sums {
         }
     }
 
-    /// Makes room for the sums of `reads` reads in flight together.
-    fn reserve(&mut self, reads: usize) {
-        self.running.reserve_exact(reads);
-        self.ended.reserve_exact(reads);
+    /// Sums with room for `reads` reads in flight together, or the cut `memory` where a reservation is refused.
+    fn reserved(reads: usize) -> Result<Self, Cut> {
+        let reads = reads as u64;
+        Ok(Self {
+            crc: Crc32c::detect(),
+            running: room(reads)?,
+            ended: room(reads)?,
+        })
     }
 
     /// `fed` folds each chunk of `events` into the sum of its read operation, under the key and the version of the chunk's verified header, and ends a read's sum at its `Done`.
@@ -142,37 +148,61 @@ impl<'a, R: Rig<'a>> Rig<'a> for Summed<'_, R> {
     }
 }
 
+/// A request in flight: its id, its slot and the request.
+type Flight = (u64, usize, Request);
+
+/// The room of one stretch's requests: the sums of its reads, the slots of its starts and its flights. A run reserves it ahead of the stretch's open, so a reservation that is refused cuts the run with no tenure standing, and the requests allocate none of it as they start and end.
+pub(super) struct Room {
+    pub(super) sums: RefCell<Sums>,
+    pub(super) slots: Vec<Option<Slot>>,
+    pub(super) flights: Vec<Flight>,
+}
+
+impl Room {
+    /// Room for `starts` requests, of which `flights` are in flight together, and for their reads' sums, or the cut `memory` where a reservation is refused.
+    pub(super) fn reserved(starts: usize, flights: usize) -> Result<Self, Cut> {
+        Ok(Self {
+            sums: RefCell::new(Sums::reserved(flights)?),
+            slots: room(starts as u64)?,
+            flights: room(flights as u64)?,
+        })
+    }
+}
+
 /// Operations that hand every call on to `ops`. `slots` holds one place for each start, in the order of the starts. A place holds `Some` once its request ended with its work in hand: an acknowledged fill whose class `classes` holds, or a hit with the sum of a complete read of its key at its version. Every other place holds `None`: a request in flight, a request that ended otherwise, and an acknowledged fill or a hit whose work is missing.
 pub(super) struct Slotted<'o, O> {
     ops: O,
     sums: &'o RefCell<Sums>,
     classes: &'o [Class],
-    flights: Vec<(u64, usize, Request)>,
+    flights: Vec<Flight>,
     slots: Vec<Option<Slot>>,
 }
 
 impl<'o, O: Ops> Slotted<'o, O> {
     /// `sums` is the value that the rig under `ops` feeds, and `classes` the classes `ops` reads a request's class in.
     pub(super) fn over(ops: O, sums: &'o RefCell<Sums>, classes: &'o [Class]) -> Self {
+        Self::roomed(ops, sums, classes, (Vec::new(), Vec::new()))
+    }
+
+    /// [`Slotted::over`] with the slots and the flights of a [`Room`], whose `sums` the rig under `ops` feeds.
+    pub(super) fn roomed(
+        ops: O,
+        sums: &'o RefCell<Sums>,
+        classes: &'o [Class],
+        (slots, flights): (Vec<Option<Slot>>, Vec<Flight>),
+    ) -> Self {
         Self {
             ops,
             sums,
             classes,
-            flights: Vec::new(),
-            slots: Vec::new(),
+            flights,
+            slots,
         }
     }
 
     /// The slots of every request started so far, in the order of the starts.
     pub(super) fn slots(&self) -> &[Option<Slot>] {
         &self.slots
-    }
-
-    /// Makes room for the slots of `starts` requests, of which `flights` are in flight together, and for their reads' sums, so that the requests allocate none of it as they start and end.
-    pub(super) fn reserve(&mut self, starts: usize, flights: usize) {
-        self.slots.reserve_exact(starts);
-        self.flights.reserve_exact(flights);
-        self.sums.borrow_mut().reserve(flights);
     }
 
     fn moved(&mut self, request: Request, outcome: Outcome) -> Option<Slot> {
