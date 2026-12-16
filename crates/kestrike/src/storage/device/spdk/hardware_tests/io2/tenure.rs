@@ -108,7 +108,7 @@ pub(crate) struct Captured {
     pub(crate) spans: Vec<Spanned>,
     pub(crate) units: u32,
     pub(crate) pace_us: u64,
-    /// The microseconds of the poll that encoded the cut: from that poll's clock reading to the next poll's.
+    /// The microseconds of the poll that encoded the cut: from that poll's clock reading to the clock's first reading behind it.
     pub(crate) encode_us: Option<u64>,
     /// The pass ran to its end with its cut proven intact.
     pub(crate) intact: bool,
@@ -146,11 +146,12 @@ pub(crate) fn thread_cpu_us() -> Option<u64> {
     })
 }
 
-/// The rig of the tenure while its pass runs, in a capture span and at the pass's unpaced end: each step makes one step of the pass over the volume, at the tenure clock's last reading, and then runs the stand's rig. The pass's step stands ahead of the rig's, so the loop's reading behind a step follows the device's poll with no work of the pass between the two, and the reading behind the step that encodes the cut closes that poll's interval.
+/// The rig of the tenure while its pass runs, in a capture span and at the pass's unpaced end: each step makes one step of the pass over the volume, at the tenure clock's last reading, and then runs the stand's rig. The pass's step stands ahead of the rig's, so the loop's reading behind a step follows the device's poll with no work of the pass between the two, and the reading behind the step that encodes the cut closes that poll's interval: `behind_us` keeps the clock's first reading behind a step, and the next step hands it to the pass ahead of its own transition.
 pub(super) struct Paced<'p, 's, R> {
     pub(super) rig: &'p mut R,
     pub(super) pass: &'p RefCell<Pass<'s>>,
     pub(super) read_us: &'p Cell<u64>,
+    pub(super) behind_us: &'p Cell<Option<u64>>,
 }
 
 impl<'a, R: Rig<'a>> Rig<'a> for Paced<'_, '_, R> {
@@ -167,7 +168,12 @@ impl<'a, R: Rig<'a>> Rig<'a> for Paced<'_, '_, R> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
-        self.pass.borrow_mut().step(volume, self.read_us.get());
+        let mut pass = self.pass.borrow_mut();
+        if let Some(behind_us) = self.behind_us.take() {
+            pass.polled(behind_us);
+        }
+        pass.step(volume, self.read_us.get());
+        drop(pass);
         self.rig.step(volume, out);
     }
 
@@ -184,7 +190,7 @@ impl<'a, R: Rig<'a>> Rig<'a> for Paced<'_, '_, R> {
     }
 }
 
-/// What the capture tenure holds across its stretches: the clock, whose every reading `read_us` keeps for the pass's next step, and what the tenure leaves. `left.cut` holds what ended the pass early until the tenure's own end is known.
+/// What the capture tenure holds across its stretches: the clock, whose every reading `read_us` keeps for the pass's next step and whose first reading behind a step of the paced rig `behind_us` keeps for the step after it, and what the tenure leaves. `left.cut` holds what ended the pass early until the tenure's own end is known.
 pub(crate) struct Arm<'r, C: FnMut() -> Option<u64>> {
     dir: PathBuf,
     plan: &'r Plan,
@@ -192,6 +198,7 @@ pub(crate) struct Arm<'r, C: FnMut() -> Option<u64>> {
     slots: NonZeroUsize,
     clock: C,
     read_us: &'r Cell<u64>,
+    behind_us: &'r Cell<Option<u64>>,
     left: Captured,
 }
 
@@ -408,6 +415,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
             rig,
             pass,
             read_us: self.read_us,
+            behind_us: self.behind_us,
         };
         let (end_us, completed) = self.timed(&mut paced, tenure, rows, phase)?;
         let cpu_us = (cpu_begin.zip(thread_cpu_us())).map(|(begin, end)| end.saturating_sub(begin));
@@ -433,8 +441,13 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
     ) -> Result<(), Cut> {
         pass.borrow_mut().unpace();
         let until_us = after(closed_us, GAP_S)?;
-        let (plan, read_us) = (self.plan, self.read_us);
-        let mut paced = Paced { rig, pass, read_us };
+        let (plan, read_us, behind_us) = (self.plan, self.read_us, self.behind_us);
+        let mut paced = Paced {
+            rig,
+            pass,
+            read_us,
+            behind_us,
+        };
         let seed = self.tape.header().seed;
         let mut ops = Local::new(&mut paced, tenure, seed, &plan.shape.classes)
             .ok_or_else(|| Cut::new("reader"))?;
@@ -507,16 +520,22 @@ pub(crate) fn captured<'a, S: Stand<'a>>(
     tape: &Tape,
     clock: impl FnMut() -> Option<u64>,
 ) -> Captured {
-    let read_us = Cell::new(0);
-    let (mut clock, read) = (forward(clock), &read_us);
+    let (read_us, behind_us) = (Cell::new(0), Cell::new(None));
+    let (mut clock, read, behind) = (forward(clock), &read_us, &behind_us);
     let slots = NonZeroUsize::new(plan.shape.concurrency as usize);
     let mut arm = Arm {
         dir: dir.to_owned(),
         plan,
         tape,
         slots: slots.unwrap_or(NonZeroUsize::MIN),
-        clock: move || clock().inspect(|&at| read.set(at)),
+        clock: move || {
+            clock().inspect(|&at| {
+                read.set(at);
+                behind.set(behind.get().or(Some(at)));
+            })
+        },
         read_us: read,
+        behind_us: behind,
         left: Captured {
             samples: Samples::bounded(plan.samples_limit),
             open: None,
