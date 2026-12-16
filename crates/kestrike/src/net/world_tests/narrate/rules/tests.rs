@@ -2606,13 +2606,14 @@ fn a_block_import_hides_the_outer_binding_of_each_name_it_brings_in() {
             "{source}: {report:?}"
         );
     }
-    // A call through an import of another path names that path's item and
-    // never the module's helper of the same name.
+    // A call through an import of another path names that path's item, or
+    // the module's helper where the import binds a module or a type, so
+    // the call fails the scan.
     for source in [
         "fn send(rule: &str) { Violation { rule }; } fn run() { { use crate::wire::send; send(\"decoy\"); } }",
         "fn send(rule: &str) { Violation { rule }; } use crate::wire::send as sender; fn run() { use crate::wire::send; send(\"decoy\"); }",
     ] {
-        assert_ast_rules(ast_scan(source), &[]);
+        assert_ast_refusal(&ast_scan(source), "an import can rebind send");
     }
 }
 
@@ -4169,5 +4170,77 @@ fn a_possible_declaration_of_macro_input_survives_pruning_and_its_module() {
             let report = ast_fixture(&files, prune).scan();
             assert_ast_refusal(&report, ending);
         }
+    }
+}
+
+/// The helper resolver reads each call where Rust places it: a block's own
+/// declaration shadows an imported bare constant, a function of the call
+/// site's own module stands over an ancestor's helper, an import of
+/// another path leaves the call to fail the scan, a qualified call the
+/// scan cannot place fails it, and a bare call beside a receiver method of
+/// the same name reaches no method. A captured constant read through a
+/// block import, a value use of a masked helper and a block import of the
+/// module's own constant fail the scan.
+#[test]
+fn helper_and_constant_reads_resolve_where_rust_places_them() {
+    for (source, ending) in [
+        (
+            "mod provider { pub const RULE_TEXT: &str = \"provider\"; }\nuse provider::RULE_TEXT;\npub fn run() { wrap! { const RULE_TEXT: &str = \"actual\"; } Failure::Violation(0, RULE_TEXT); }",
+            "opaque wrap can declare rule constant RULE_TEXT",
+        ),
+        (
+            "mod provider { pub const RULE_TEXT: &str = \"provider\"; }\nuse provider::RULE_TEXT;\npub fn run() { declare!(RULE_TEXT); Failure::Violation(0, RULE_TEXT); }",
+            "opaque declare can declare rule constant RULE_TEXT",
+        ),
+        (
+            "fn send(rule: &'static str) { Violation { rule }; }\nmod wire { pub mod send {} }\nuse crate::wire::send;\npub fn run() { send(\"decoy\"); }",
+            "an import can rebind send",
+        ),
+        (
+            "struct Checker<T>(T); impl<T> Checker<T> { fn send(&self, rule: &'static str) { Failure::Violation(0, rule); } pub fn run(&self) { Self::send(self, \"r\"); } }",
+            "send used as a qualified method call",
+        ),
+        (
+            "struct Checker; impl Checker { fn emit(rule: &'static str) { Failure::Violation(0, rule); } } pub fn run() { <Checker>::emit(\"r\"); }",
+            "cannot resolve helper path ::emit",
+        ),
+        (
+            "mod wire { pub mod send {} }\npub fn run() { fn send(rule: &'static str) { Violation { rule }; } { use crate::wire::send; let f = send; f(\"real\"); } }",
+            "send used other than as a call",
+        ),
+        (
+            "mod wire { pub mod send {} }\npub fn run() { fn send(rule: &'static str) { Violation { rule }; } { use crate::wire::send; [\"real\"].into_iter().for_each(send); } }",
+            "send used other than as a call",
+        ),
+        (
+            "const RULE_TEXT: &str = \"outer\";\nmod other { pub const RULE_TEXT: &str = \"inner\"; }\npub fn run() { let saved = RULE_TEXT; { use crate::other::RULE_TEXT; Failure::Violation(0, saved); } }",
+            "cannot resolve imported rule constant RULE_TEXT",
+        ),
+        (
+            "const RULE_TEXT: &str = \"actual\"; pub fn run() { use self::RULE_TEXT; Failure::Violation(0, RULE_TEXT); }",
+            "cannot resolve imported rule constant RULE_TEXT",
+        ),
+    ] {
+        assert_ast_refusal(&ast_scan(source), ending);
+    }
+    for (source, rules) in [
+        (
+            "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { fn emit(_: &'static str) {} pub fn run() { emit(\"decoy\"); } } }",
+            &[][..],
+        ),
+        (
+            "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { pub fn run() { emit(\"kept\"); } } }",
+            &["kept"],
+        ),
+        (
+            "struct Checker; impl Checker { fn emit(rule: &'static str) { Failure::Violation(0, rule); } pub fn run() { Self::emit(\"r\"); } }",
+            &["r"],
+        ),
+        (
+            "struct S; impl S { fn relay(&self, rule: &'static str) { Failure::Violation(0, rule); } } fn run(s: S) { s.relay(\"cataloged\"); let discard!(fn relay() {}) = (); relay(\"other\"); }",
+            &["cataloged"],
+        ),
+    ] {
+        assert_ast_rules(ast_scan(source), rules);
     }
 }

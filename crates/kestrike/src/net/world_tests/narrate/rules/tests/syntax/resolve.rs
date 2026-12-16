@@ -145,6 +145,19 @@ impl Corpus {
         a.is_empty() || b.is_empty() || !a.is_disjoint(b)
     }
 
+    /// Whether a module declares a free function of the name.
+    fn declares_function(&self, group: &str, name: &str) -> bool {
+        self.files.iter().enumerate().any(|(file, source)| {
+            source.functions.iter().any(|other| {
+                !other.local
+                    && !other.associated
+                    && other.name == name
+                    && !self.pruned[file][other.site.owner]
+                    && self.group(file, &other.site.inline) == group
+            })
+        })
+    }
+
     fn group(&self, file: usize, inline: &str) -> String {
         format!("{}{inline}", self.modules[&self.files[file].path])
     }
@@ -588,6 +601,10 @@ impl<'a> Solver<'a> {
                     // fallback reaches.
                     let opaque_group = self.corpus.group(other, &at.inline);
                     let (declares, names) = match &qualified {
+                        // A declaration of the read's own block shadows an
+                        // import of the bare name as it shadows a module
+                        // item.
+                        _ if shadows => (true, true),
                         Some(target) => {
                             let here = &opaque_group == target;
                             (here, here)
@@ -815,18 +832,30 @@ impl<'a> Solver<'a> {
                     .filter(|_| !method)
                     .peekable();
                 if imports.peek().is_none() {
-                    in_group && (!function.associated || method)
+                    // A function of the call site's own module stands over
+                    // an ancestor's helper of the same name.
+                    let site_group = self.corpus.group(file, &site.inline);
+                    let redeclared = !method
+                        && site_group != group
+                        && self.corpus.declares_function(&site_group, &function.name);
+                    in_group && !redeclared && (!function.associated || method)
                 } else {
                     // An import of the called name decides which item the
                     // call names, so the call reaches the helper only
-                    // through an import of the helper's own path.
-                    !function.associated
+                    // through an import of the helper's own path. An import
+                    // of another path can bind a module or a type and leave
+                    // the call on the helper, so such a call fails the scan.
+                    let through = !function.associated
                         && namespace.is_some()
                         && imports.all(|(at, source)| {
                             source.split_last().is_some_and(|(imported, path)| {
                                 imported == last && self.corpus.qualify(file, at, path) == namespace
                             })
-                        })
+                        });
+                    if !through && in_group && !function.associated {
+                        self.error(file, site, &format!("an import can rebind {last}"));
+                    }
+                    through
                 }
             } else {
                 let target = self.corpus.qualify(file, site, prefix);
@@ -848,7 +877,15 @@ impl<'a> Solver<'a> {
                         let ordinary =
                             !matches!(prefix[0].as_str(), "crate" | "self" | "super" | "Self");
                         let aliases = self.corpus.alias_targets(file, site, prefix);
-                        if namespace.is_some() && aliases.contains(&namespace) {
+                        // A qualified use the scan cannot place fails the
+                        // scan: a method helper with no namespace, a `Self`
+                        // prefix with no impl owner, and a qualified-self
+                        // path.
+                        let unplaced = in_group
+                            && (function.method && namespace.is_none()
+                                || prefix == ["Self"] && target.is_none()
+                                || matches!(prefix, [root] if root.is_empty()));
+                        if unplaced || namespace.is_some() && aliases.contains(&namespace) {
                             let reason = if function.method && call.is_some() {
                                 format!("{last} used as a qualified method call")
                             } else {
@@ -881,10 +918,6 @@ impl<'a> Solver<'a> {
             match call {
                 Some(call) => {
                     let name = &function.name;
-                    if let Some(hiding) = call.undetermined {
-                        self.error(file, site, &format!("{name} may name {hiding}"));
-                        continue;
-                    }
                     if function.method != call.method {
                         if function.method && call.path.len() > 1 {
                             self.error(
@@ -893,6 +926,12 @@ impl<'a> Solver<'a> {
                                 &format!("{name} used as a qualified method call"),
                             );
                         }
+                        continue;
+                    }
+                    // A method helper takes no bare call, so the call's
+                    // undetermined name is read after the dispatch test.
+                    if let Some(hiding) = call.undetermined {
+                        self.error(file, site, &format!("{name} may name {hiding}"));
                         continue;
                     }
                     if call.generic {
