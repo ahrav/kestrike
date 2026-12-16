@@ -12,7 +12,9 @@
 //!
 //! A latency is a sample's end less its intended send, a quantile the nearest rank
 //! `ceil(q * n)` of `measure::bounds` with the two ranks of its 95 percent interval as `low` and
-//! `high`, and a line the text `measure::judge` writes. A refused input prints no line.
+//! `high`, and a line the text `measure::judge` writes, with the run's members as its last
+//! member where the run names any. With `--targets` a line is printed only for a row the
+//! targets file holds, and each row left out gives a note. A refused input prints no line.
 //!
 //! The tool runs on Linux, where the hit gate's module is built.
 

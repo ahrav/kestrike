@@ -29,16 +29,23 @@ standard error. The first line of the samples file names its form: an object who
 measuring driver's file, which gives a line for each of seven rows, and an object with workload,
 records and rate is the file of the open-loop hit gate's client cell, which gives a line for each
 of the four hit-latency rows. A row with no counting sample, with no rank on one side of its
-interval or over a phase that spans no time gives a note and no line.
+interval or, for a driver's load phase, over a span of no time gives a note and no line.
 A driver's file is refused where its header, its rows or its counts differ from the tape of the
-workload file and the header's seed, where it holds no closing line, and where it ends in a
-failed line, which the refusal names. The hit gate's file is refused where its header differs
+workload file and the header's seed, where a closed loop holds more requests in flight than the
+workload file's concurrency, where the saturation phase spans less than its saturation_s, where
+it holds no closing line, and where it ends in a failed line, which the refusal names. Beside a
+driver's file a workload file whose restart_span_s is above its steady_s is refused. The hit
+gate's file is refused where its header differs
 from the workload file, where it holds another count of lines than its header plans, where a
 line's intended send or record is off the schedule its rate and seed give or its source is not
 the header's, and where more of its GETs stand between admission and end at one instant than its
 header's slots. Its header names no kind and no workload digest: its lines take their kind, and
 the large row its size, from the workload file given, and the record's workload_sha256 is that
 file's digest, which the samples file does not attest.
+A file of either form in which a latency row counts more than 33,554,432 samples is refused,
+whichever rows a targets file selects. The workload file and a targets file hold at most 1 MiB
+and the samples file at most 8 GiB, its first line at most 65,536 bytes and every other line at
+most 4,096.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the

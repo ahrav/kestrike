@@ -4,7 +4,7 @@
 
 use super::super::driven;
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, member, rows, text, with, workload,
+    Desk, SEED, WORKLOAD, counted, driver, driver_of, member, rows, text, with, workload,
 };
 use super::super::rows::lines;
 use super::super::run::in_flight;
@@ -23,6 +23,17 @@ const SHORT: &str = "the steady phase ends ahead of the open rows the tape gives
 const OVER: &str = "is a GET behind the last open row the tape gives the steady phase";
 const SPAN: &str = "the saturation phase spans less than the workload file's saturation_s";
 const COUNTS: &str = "the closing line holds other counts than the rows give";
+const SPARE: &str = "the workload file's restart_span_s is above its steady_s, so its tape would \
+                     hold open rows that no steady phase reads";
+
+/// The last load row of `lines`, at `last`, again, started behind the end of every other load
+/// row, so the phase holds no more requests in flight with it.
+fn spare_fill(lines: &[String], last: usize) -> String {
+    let stamps = [(0, 700), (1, 700), (2, 740), (8, 700)].into_iter();
+    stamps.fold(lines[last].clone(), |row, (place, stamp)| {
+        with(&row, place, stamp)
+    })
+}
 
 /// The place of the first steady hit of `lines` that was first tried behind its intended send,
 /// so its intended send moves a microsecond and its four times stay in order.
@@ -71,15 +82,18 @@ fn closed(mut lines: Vec<String>, changes: &[(&str, i64)]) -> Vec<String> {
 /// the header's kind and digest, a seed the workload file does not list, and the other seed it
 /// lists, whose tape gives the first load key another class; the order and the count of the load
 /// rows; a steady GET's key, its intended send and the count of the steady GETs, one short and
-/// one over; a fill's place behind its miss, its key, its intended send and its first attempt
+/// one over; a fill's key, its intended send and its first attempt
 /// against that miss's end, a fill behind a GET that did not miss and a second fill behind one
 /// miss; a miss
 /// with no fill row behind it, ahead of another GET and as the phase's last row; the order of
-/// the saturation rows in the section's second pass; a row's bytes in each phase and in a steady
-/// fill; the requests in flight in each closed loop; the saturation phase's span; a hit's
-/// compared bytes in `steady` and in `saturation`; each count of the closing line; and the
+/// the saturation rows in the section's second pass; a row's bytes in each phase, in a steady
+/// miss and in a steady fill; the requests in flight in each closed loop; the saturation phase's span; a hit's
+/// compared bytes in `steady` and in `saturation`; each count of the closing line, and a hit's
+/// compared bytes whose sum with the others passes a `u64`, under the closing count that a
+/// wrapped sum would give; and the
 /// closing line itself. A closed loop is also refused for a request that starts and ends at one
-/// stamp while `concurrency` others span that stamp. The command prints no line for it and exits
+/// stamp while `concurrency` others span that stamp, or while one fewer span it and one more
+/// starts at it on the row ahead. The command prints no line for it and exits
 /// 1 with the point's refusal, a row's with its line number.
 #[test]
 fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
@@ -94,38 +108,17 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         .clone()
         .find(|at| member(&base[*at], 4) != member(&base[at + 1], 4));
     let turn = turn.expect("two rows of two keys in the section's second pass");
-    let last = match base[steady.end - 1].contains("\"fill\"") {
-        true => steady.end - 2..steady.end,
-        false => steady.end - 1..steady.end,
-    };
     let unfilled = [("fills", -1), ("read_back", -1)];
     let compared = |at: usize| -> i64 { member(&base[at], 7).parse().expect("a hit's compared") };
-    // The counts the fixture's last steady GET holds in the closing line, with its fill's where
-    // it missed; and the fixture with a miss as its last steady row: its last fill left out, or
-    // its last hit read as a miss, with the closing counts of the rows that stay.
-    let (ended_by, ends_missed) = match last.len() {
-        2 => (
-            unfilled.to_vec(),
-            closed(
-                edited(&base, |lines| drop(lines.remove(steady.end - 1))),
-                &unfilled,
-            ),
-        ),
-        _ => {
-            let hit = steady.end - 1;
-            let counts = vec![("hits", -1), ("compared_bytes", -compared(hit))];
-            let missed = with(&with(&base[hit], 6, "\"miss\""), 7, "null");
-            let missed = edited(&base, |lines| lines[hit] = missed);
-            (counts.clone(), closed(missed, &counts))
-        }
-    };
-    let last_get = last.start;
-    // The last load row again, started behind the end of every other load row, so the phase
-    // holds no more requests in flight with it.
-    let extra = [(0, 700), (1, 700), (2, 740), (8, 700)].into_iter();
-    let extra = extra.fold(base[load.end - 1].clone(), |row, (place, stamp)| {
-        with(&row, place, stamp)
-    });
+    // The fixture's last steady row is a hit. The counts it holds in the closing line; and the
+    // fixture with that row read as a miss, which then stands with no fill behind it as the
+    // phase's last row, with the closing counts of the rows that stay.
+    let last_get = steady.end - 1;
+    assert!(base[last_get].contains("\"hit\""), "{}", base[last_get]);
+    let ended_by = [("hits", -1), ("compared_bytes", -compared(last_get))];
+    let missed = with(&with(&base[last_get], 6, "\"miss\""), 7, "null");
+    let ends_missed = closed(edited(&base, |lines| lines[last_get] = missed), &ended_by);
+    let extra = spare_fill(&base, load.end - 1);
     let headed = |from: &str, to: &str| {
         assert!(base[0].contains(from), "the header holds {from}");
         edited(&base, |lines| lines[0] = lines[0].replace(from, to))
@@ -181,7 +174,10 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (raised(&base, hit, 0, 1), row(hit, OFF_TIME)),
         (
-            closed(edited(&base, |lines| drop(lines.drain(last))), &ended_by),
+            closed(
+                edited(&base, |lines| drop(lines.remove(last_get))),
+                &ended_by,
+            ),
             whole(SHORT),
         ),
         (
@@ -190,10 +186,6 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
                 &[("hits", 1), ("compared_bytes", compared(hit))],
             ),
             row(steady.end, OVER),
-        ),
-        (
-            edited(&base, |lines| lines.swap(fill, fill + 1)),
-            row(miss, UNFILLED),
         ),
         (
             closed(edited(&base, |lines| drop(lines.remove(fill))), &unfilled),
@@ -225,6 +217,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (raised(&base, load.start, 5, 1), row(load.start, bytes)),
         (raised(&base, hit, 5, 1), row(hit, bytes)),
+        (raised(&base, miss, 5, 1), row(miss, bytes)),
         (raised(&base, fill, 5, 1), row(fill, bytes)),
         (
             raised(&base, saturation.start + 70, 5, 1),
@@ -238,6 +231,11 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         (instant(&base, load.start + 6, 55), flown("load")),
         (
             instant(&base, saturation.start + 6, spanned + 100),
+            flown("saturation"),
+        ),
+        (instant(&base, load.start + 7, 60), flown("load")),
+        (
+            instant(&base, saturation.start + 7, spanned + 2_500),
             flown("saturation"),
         ),
         (
@@ -256,6 +254,13 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
                 &[("compared_bytes", 1)],
             ),
             row(saturation.start + 70, uncompared),
+        ),
+        (
+            closed(
+                edited(&base, |lines| lines[hit] = with(&base[hit], 7, u64::MAX)),
+                &[("compared_bytes", -compared(hit) - 1)],
+            ),
+            whole(COUNTS),
         ),
         (
             base[..base.len() - 1].to_vec(),
@@ -278,7 +283,8 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
 /// A request that starts and ends at one stamp holds a slot at that stamp beside the requests
 /// that span it. One that starts where another ends takes that one's place, and requests of no
 /// length at one stamp count as one, since their stamps leave open that they ran one behind
-/// another.
+/// another. Beside a request that starts at its stamp, the order of the rows decides: a request
+/// of no length on the row behind it holds a second slot, and one on the row ahead of it none.
 #[test]
 fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
     let most = |spans: &[(u64, u64)]| in_flight(spans.iter().copied());
@@ -288,22 +294,30 @@ fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
     assert_eq!(most(&[(0, 50), (50, 50), (50, 100)]), 1);
     assert_eq!(most(&[(0, 100), (50, 50), (50, 50)]), 2);
     assert_eq!(most(&[(10, 10), (10, 10)]), 1);
+    assert_eq!(most(&[(50, 100), (50, 50)]), 2);
+    assert_eq!(most(&[(50, 50), (50, 100)]), 1);
+    assert_eq!(most(&[(0, 50), (50, 100), (50, 50)]), 2);
 }
 
-/// A point that reads no tape row is refused ahead of the tape's build. Against a workload of
-/// 1,048,576 keys, one of 800,000 steady GETs and one whose `restart_span_s` gives the open
-/// section 800,000 rows, the tape's text holds more than 16 MiB. A file with no load row and one
-/// with its load rows and no steady row are refused by their counts. The third workload's counts
-/// are the fixture's, and against it the fixture with one steady GET over, with a fifth request
-/// in flight in the load phase, with a saturation phase a microsecond short, and with one more
-/// hit in its closing line is refused by that point. The command exits 1 with no line for each,
-/// and the judgment asks the allocator for less than 4 KiB up to the count of the steady GETs,
-/// and for less than 64 KiB behind the sweeps of the requests in flight, which hold two edges a
-/// row of the fixture's closed loops.
+/// A point that reads no tape row is refused ahead of the tape's build, the judgment asking
+/// the allocator for less than the bound of its row.
 ///
-/// The control is the fixture unchanged against the third workload: every such point matches,
-/// the judgment builds the tape and passes, and the same measurement reads at least the bytes
-/// of the tape's text.
+/// Three workload files whose tape would hold more than 800,000 rows, a text of more than
+/// 16 MiB, refuse the fixture under their own digest: 1,048,576 keys by the count of the load
+/// rows, 800,000 steady GETs by the count of the steady GETs, and a `restart_span_s` of 2,000
+/// seconds by its place above `steady_s`, each for less than 4 KiB. A `restart_span_s` one
+/// second above `steady_s` is refused the same way.
+///
+/// Against the fixture's own workload file, whose tape's text holds more than 64 KiB, the
+/// fixture with one steady GET over, a saturation phase a microsecond short, one more hit in
+/// its closing line, a steady fill left out, a fill of another key, or a fifth request in
+/// flight in the load phase is refused for less than 4 KiB, and with a fifth request in
+/// flight in the saturation phase for less than 32 KiB, the two edges a row of the two sweeps.
+/// The command exits 1 with no line for each file.
+///
+/// The control is the fixture itself: every such point matches, the judgment builds the tape
+/// and passes, and the same measurement reads at least the bytes of the tape's text. The
+/// fixture is taken as well under a `restart_span_s` below `steady_s`.
 #[test]
 fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
     let base = driver();
@@ -311,6 +325,10 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
     let wide = |from: &str, to: &str| {
         assert!(WORKLOAD.contains(from), "the workload holds {from}");
         WORKLOAD.replace(from, to)
+    };
+    let restart = |seconds: u64| {
+        let span = format!("\"restart_span_s\": {seconds}");
+        wide("\"restart_span_s\": 8", &span)
     };
     let keys = wide(
         "\"population_objects\": 64",
@@ -320,8 +338,10 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         "\"requests_per_second\": 400",
         "\"requests_per_second\": 100000",
     );
-    let span = wide("\"restart_span_s\": 8", "\"restart_span_s\": 2000");
+    let (far, near, under) = (restart(2000), restart(9), restart(4));
     let hit = late_hit(&base);
+    let miss = steady.clone().find(|at| base[*at].contains("\"miss\""));
+    let (miss, fill) = (miss.expect("a miss"), miss.expect("a miss") + 1);
     let compared: i64 = member(&base[hit], 7).parse().expect("a hit's compared");
     let over = closed(
         edited(&base, |lines| lines.insert(steady.end, base[hit].clone())),
@@ -331,52 +351,62 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
     let brief = edited(&base, |lines| {
         lines[ended] = counted(&base[ended], "end_us", |end| end - 1)
     });
+    let unfilled = closed(
+        edited(&base, |lines| drop(lines.remove(fill))),
+        &[("fills", -1), ("read_back", -1)],
+    );
+    let row = |at: usize, what: &str| format!("line {}: {what}", at + 1);
+    let flown = |phase: &str| {
+        format!(
+            "the {phase} phase holds 5 requests in flight, above the workload file's concurrency of 4"
+        )
+    };
+    let loaded = "the load phase holds 64 rows, the tape's load section 1048576";
     let cases = [
+        (keys.as_str(), base.clone(), loaded.to_owned(), 1 << 12),
+        (rate.as_str(), base.clone(), SHORT.to_owned(), 1 << 12),
+        (far.as_str(), base.clone(), SPARE.to_owned(), 1 << 12),
+        (near.as_str(), base.clone(), SPARE.to_owned(), 1 << 12),
+        (WORKLOAD, over, row(steady.end, OVER), 1 << 12),
+        (WORKLOAD, brief, SPAN.to_owned(), 1 << 12),
         (
-            &keys,
-            edited(&base, |lines| drop(lines.drain(load.clone()))),
-            "the load phase holds 0 rows, the tape's load section 1048576".to_owned(),
-            1 << 12,
-        ),
-        (
-            &rate,
-            edited(&base, |lines| drop(lines.drain(steady.clone()))),
-            SHORT.to_owned(),
-            1 << 12,
-        ),
-        (
-            &span,
-            over,
-            format!("line {}: {OVER}", steady.end + 1),
-            1 << 12,
-        ),
-        (
-            &span,
-            raised(&base, load.start + 5, 2, 10),
-            "the load phase holds 5 requests in flight, above the workload file's concurrency of 4"
-                .to_owned(),
-            1 << 16,
-        ),
-        (&span, brief, SPAN.to_owned(), 1 << 16),
-        (
-            &span,
+            WORKLOAD,
             closed(base.clone(), &[("hits", 1)]),
             COUNTS.to_owned(),
-            1 << 16,
+            1 << 12,
+        ),
+        (WORKLOAD, unfilled, row(miss, UNFILLED), 1 << 12),
+        (
+            WORKLOAD,
+            raised(&base, fill, 4, 1),
+            row(fill, UNANSWERED),
+            1 << 12,
+        ),
+        (
+            WORKLOAD,
+            raised(&base, load.start + 5, 2, 10),
+            flown("load"),
+            1 << 12,
+        ),
+        (
+            WORKLOAD,
+            raised(&base, saturation.start + 5, 2, 2_500),
+            flown("saturation"),
+            1 << 15,
         ),
     ];
     let desk = Desk::new();
     let fixture = workload();
-    let against = |wide: &str, lines: &mut [String]| {
-        let wide = Workload::read(wide.as_bytes()).expect("a workload");
-        lines[0] = lines[0].replace(fixture.sha256(), wide.sha256());
-        let driven = driven::read(text(lines).as_bytes()).expect("the file is in form 2");
-        (wide, driven)
+    let against = |file: &str, mut lines: Vec<String>| {
+        desk.put("workload.json", file);
+        let file = Workload::read(file.as_bytes()).expect("a workload");
+        lines[0] = lines[0].replace(fixture.sha256(), file.sha256());
+        let driven = driven::read(text(&lines).as_bytes()).expect("the file is in form 2");
+        (file, driven, lines)
     };
-    for (wide, mut lines, refusal, limit) in cases {
-        desk.put("workload.json", wide);
-        let (wide, driven) = against(wide, &mut lines);
-        let (refused, bytes) = heap::asked(|| held(&wide, &driven));
+    for (file, lines, refusal, limit) in cases {
+        let (file, driven, lines) = against(file, lines);
+        let (refused, bytes) = heap::asked(|| held(&file, &driven));
         assert_eq!(refused, Err(refusal.clone()));
         assert!(bytes < limit, "{refusal}: {bytes} bytes asked");
         let ended = desk.lines(&lines, &[]);
@@ -388,41 +418,169 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         );
     }
 
-    let mut lines = base;
-    desk.put("workload.json", &span);
-    let (wide, driven) = against(&span, &mut lines);
+    let (own, driven, lines) = against(WORKLOAD, base.clone());
     let mut built = Vec::new();
-    tape::write(&wide, SEED, &mut built).expect("the tape is written");
+    tape::write(&own, SEED, &mut built).expect("the tape is written");
     assert!(
-        built.len() > 16 << 20,
+        built.len() > 1 << 16,
         "the tape holds {} bytes",
         built.len()
     );
-    let (passed, bytes) = heap::asked(|| held(&wide, &driven));
+    let (passed, bytes) = heap::asked(|| held(&own, &driven));
     assert_eq!(passed, Ok(()));
-    assert!(
-        bytes >= built.len(),
-        "{bytes} bytes asked for a tape of {}",
-        built.len()
-    );
+    let tape = built.len();
+    assert!(bytes >= tape, "{bytes} bytes asked for a tape of {tape}");
     let ended = desk.lines(&lines, &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     assert!(ended.out.starts_with("MEASURE "), "{}", ended.out);
+
+    let (under, driven, lines) = against(&under, base);
+    assert_eq!(held(&under, &driven), Ok(()));
+    assert_eq!(desk.lines(&lines, &[]).code, 0);
 }
 
-/// Fails unless `judged` gives no line for the fixture with one steady GET intended a
-/// microsecond behind its tape row's offset and every other point as the tape gives it.
+/// The files the schedule takes beside the fixture, each with exit 0 and its lines: the file
+/// made for the workload's second seed, held through every phase; a steady GET that was
+/// refused where the fixture's missed, with no fill behind it; a miss whose fill ended in an
+/// error; a saturation GET that missed, which gets no fill; and a load row intended ahead of
+/// its start, whose time from its intended send would hold a fifth request in flight and
+/// whose time from its start holds four.
+#[test]
+fn the_schedule_takes_each_file_the_form_allows() {
+    let base = driver();
+    let [load, steady, saturation] = ["load", "steady", "saturation"].map(|name| rows(&base, name));
+    let miss = steady.clone().find(|at| base[*at].contains("\"miss\""));
+    let (miss, fill) = (miss.expect("a miss"), miss.expect("a miss") + 1);
+    let unfilled = [("fills", -1), ("read_back", -1)];
+    let refused = edited(&base, |lines| {
+        lines[miss] = with(&base[miss], 6, "\"refused\"");
+        lines.remove(fill);
+    });
+    let failed = edited(&base, |lines| {
+        lines[fill] = with(&base[fill], 6, "\"error\"")
+    });
+    let lost = saturation.start + 70;
+    let compared: i64 = member(&base[lost], 7).parse().expect("a hit's compared");
+    let missed = with(&with(&base[lost], 6, "\"miss\""), 7, "null");
+    let missed = edited(&base, |lines| lines[lost] = missed);
+    let early = load.start + 7;
+    assert_eq!(member(&base[early], 1), "70", "the row starts at 70");
+    let early = edited(&base, |lines| lines[early] = with(&base[early], 0, 40));
+    let desk = Desk::new();
+    for (lines, what) in [
+        (driver_of(2), "the second seed's file"),
+        (closed(refused, &unfilled), "a refused GET with no fill"),
+        (closed(failed, &unfilled), "a fill that ended in an error"),
+        (
+            closed(missed, &[("hits", -1), ("compared_bytes", -compared)]),
+            "a saturation miss with no fill",
+        ),
+        (early, "a load row intended ahead of its start"),
+    ] {
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!(ended.code, 0, "{what}: {:?}", ended.err);
+        assert!(ended.out.starts_with("MEASURE "), "{what}: {}", ended.out);
+    }
+}
+
+/// The refusals stand in the order the judgment states: a file that differs in a point and in
+/// every point behind it is refused by that point. The points, each with every later one
+/// planted as well: a seed the workload file does not list; a load row over; a steady GET
+/// over; a saturation phase a microsecond short; one more hit in the closing line; a fill of
+/// another key; a fifth request in flight in the load phase; and a steady GET of another key
+/// than its tape row. A workload file whose `restart_span_s` is above its `steady_s` is
+/// refused ahead of the count of the load rows.
+#[test]
+fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
+    let base = driver();
+    let [load, steady, saturation] = ["load", "steady", "saturation"].map(|name| rows(&base, name));
+    let hit = late_hit(&base);
+    let miss = steady.clone().find(|at| base[*at].contains("\"miss\""));
+    let fill = miss.expect("a miss") + 1;
+    let number = |at: usize, place: usize| -> u64 {
+        let number = member(&base[at], place).parse();
+        number.expect("the member is a number")
+    };
+    let planted = |from: usize| {
+        let mut lines = base.clone();
+        let last = lines.len() - 1;
+        if from <= 4 {
+            lines[last] = counted(&base[last], "hits", |hits| hits + 1);
+        }
+        if from <= 3 {
+            lines[saturation.end] = counted(&base[saturation.end], "end_us", |end| end - 1);
+        }
+        if from <= 2 {
+            lines.insert(steady.end, base[hit].clone());
+        }
+        lines[hit] = with(&base[hit], 4, number(hit, 4) + 1);
+        if from <= 5 {
+            lines[fill] = with(&base[fill], 4, number(fill, 4) + 1);
+        }
+        if from <= 1 {
+            lines.insert(load.end, spare_fill(&base, load.end - 1));
+        }
+        if from <= 6 {
+            let crowding = load.start + 5;
+            lines[crowding] = with(&base[crowding], 2, number(crowding, 2) + 10);
+        }
+        if from == 0 {
+            lines[0] = lines[0].replace("\"seed\":1", "\"seed\":3");
+        }
+        lines
+    };
+    let row = |at: usize, what: &str| format!("line {}: {what}", at + 1);
+    let order = [
+        "the seed is none of the workload file's seeds".to_owned(),
+        "the load phase holds 65 rows, the tape's load section 64".to_owned(),
+        row(steady.end, OVER),
+        SPAN.to_owned(),
+        COUNTS.to_owned(),
+        row(fill, UNANSWERED),
+        "the load phase holds 5 requests in flight, above the workload file's concurrency of 4"
+            .to_owned(),
+        row(hit, "is not the tape's open row"),
+    ];
+    let desk = Desk::new();
+    for (from, refusal) in order.iter().enumerate() {
+        let ended = desk.lines(&planted(from), &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{refusal}");
+        assert!(
+            ended.err[0].ends_with(refusal),
+            "{refusal}: {:?}",
+            ended.err
+        );
+    }
+
+    let spare = WORKLOAD.replace("\"restart_span_s\": 8", "\"restart_span_s\": 9");
+    desk.put("workload.json", &spare);
+    let spare = Workload::read(spare.as_bytes()).expect("a workload");
+    let mut lines = planted(1);
+    lines[0] = lines[0].replace(workload().sha256(), spare.sha256());
+    let ended = desk.lines(&lines, &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (1, ""));
+    assert!(ended.err[0].ends_with(SPARE), "{:?}", ended.err);
+}
+
+/// Fails unless `judged` refuses the fixture with one steady GET intended a microsecond behind
+/// its tape row's offset, and every other point as the tape gives it, by that row's refusal.
+/// The failure names the count of `MEASURE` lines the judgment printed.
 fn off_time_prints_no_line(judged: fn(&Workload, &[u8]) -> Result<String, String>) {
     let base = driver();
-    let moved = raised(&base, late_hit(&base), 0, 1);
-    let printed = judged(&workload(), text(&moved).as_bytes());
-    assert!(
-        printed.is_err(),
-        "a row off its intended send printed lines: {printed:?}"
+    let moved = late_hit(&base);
+    let printed = judged(&workload(), text(&raised(&base, moved, 0, 1)).as_bytes());
+    let lines = printed.as_ref().map_or(0, |text| {
+        let lines = text.lines().filter(|line| line.starts_with("MEASURE {"));
+        lines.count()
+    });
+    assert_eq!(
+        printed,
+        Err(format!("line {}: {OFF_TIME}", moved + 1)),
+        "a row off its intended send printed lines: {lines} of MEASURE"
     );
 }
 
-/// The judgment of a driver's file refuses a row off its intended send.
+/// The judgment of a driver's file refuses a row off its intended send, by that row's refusal.
 #[test]
 fn a_row_off_its_intended_send_prints_no_line() {
     off_time_prints_no_line(|workload, bytes| {
@@ -434,10 +592,11 @@ fn a_row_off_its_intended_send_prints_no_line() {
 
 /// The planted mutation: the check of a steady row's intended send replaced by a constant
 /// false, so the refusal [`OFF_TIME`] never stands. The planted judgment passes over that
-/// refusal, which is the only one the moved row draws, prints the seven lines, and the
-/// assertion of [`off_time_prints_no_line`] fails on them.
+/// refusal as a whole, which is the only one the moved row draws and ends the judgment at its
+/// row; the rows behind it are the fixture's own. It prints the seven lines, and the assertion
+/// of [`off_time_prints_no_line`] fails on them with their count.
 #[test]
-#[should_panic(expected = "a row off its intended send printed lines: Ok(\"MEASURE ")]
+#[should_panic(expected = "a row off its intended send printed lines: 7 of MEASURE")]
 fn negative_control_an_intended_send_left_unchecked_prints_lines() {
     off_time_prints_no_line(|workload, bytes| {
         let driven = driven::read(bytes)?;

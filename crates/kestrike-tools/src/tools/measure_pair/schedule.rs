@@ -2,15 +2,17 @@
 //! no program between the driver and this command shapes a figure.
 //!
 //! The header's `kind` and `workload_sha256` are the workload file's and its `seed` one of the
-//! workload's. The `load` rows are the load section of the tape of that workload and seed, in
+//! workload's. The workload file's `restart_span_s` is at or under its `steady_s`, as the kind
+//! keeps it, so the tape holds no open row that the steady phase does not read. The `load` rows are the load section of the tape of that workload and seed, in
 //! order. The `steady` GET rows are the first `requests_per_second * steady_s` rows of the open
 //! section, each intended at the phase's `begin_us` plus its offset; a fill stands directly
 //! behind a miss of its key and intended time and is first tried at or behind that miss's end,
 //! and each miss holds a fill row directly behind it, acknowledged or not. The `saturation` rows
 //! follow the saturation section in order, from its start again where it ends. Every row's
 //! `bytes` is the body size of its key's class, and every hit's `compared` the metadata and body
-//! size of that class. Neither closed-loop phase holds more than `concurrency` requests in
-//! flight, the saturation phase spans `saturation_s` seconds or more, and the closing line holds
+//! size of that class. The stamps and the order of the rows of neither closed-loop phase force
+//! more than `concurrency` requests in flight, the saturation phase spans `saturation_s` seconds
+//! or more, and the closing line holds
 //! the counts the rows give: the hit rows, the sum of their `compared`, the acknowledged fill
 //! rows and, as `read_back`, the acknowledged fills of the steady phase.
 
@@ -38,20 +40,34 @@ const SHORT: &str = "the steady phase ends ahead of the open rows the tape gives
 /// The refusal of the first steady GET past the open rows the tape gives the phase.
 const OVER: &str = "is a GET behind the last open row the tape gives the steady phase";
 
-/// The header's kind, digest and seed are held first. Every point that reads no tape row
-/// follows, ahead of the tape's build: the count of the load rows, the count of the steady GET
-/// rows, the requests in flight of the two closed loops, the saturation phase's span and the
-/// closing line's counts. The workload file and the file's own rows fix each of them, so a file
-/// that differs in one is refused with no tape row made. The rows are held to the tape last,
-/// phase by phase.
+/// The refusal of a workload file whose tape would hold open rows that no steady phase reads.
+/// The tape's open section holds `requests_per_second` rows for each second of the longer of
+/// `steady_s` and `restart_span_s`, and a steady phase reads `steady_s` seconds of them, so the
+/// kind keeps `restart_span_s` at or under `steady_s`. With that held, the tape holds one row
+/// for each load row and each steady GET the file itself holds, and one saturation row for each
+/// load row.
+const SPARE: &str = "the workload file's restart_span_s is above its steady_s, so its tape \
+                     would hold open rows that no steady phase reads";
+
+/// Every point that reads no tape row is held ahead of the tape's build, the points that ask
+/// the allocator for nothing first: the header's kind, digest and seed; the workload file's
+/// `restart_span_s` against its `steady_s`; the count of the load rows; the count of the steady
+/// GET rows; the saturation phase's span; the closing line's counts; each steady fill against
+/// the miss directly ahead of it and each steady miss against the row directly behind it; and
+/// the requests in flight of the two closed loops. The workload file and the file's own rows fix
+/// each of them, so a file that differs in one is refused with no tape row made. The rows are
+/// held to the tape last, phase by phase, and that tape holds no more rows than twice the
+/// file's load rows and its steady GETs.
 ///
 /// # Errors
 ///
 /// The first point in which `driven` differs from the schedule, in this order: the header; the
-/// count of the load rows; a steady phase short of its GET rows, then the first GET past them;
-/// the requests in flight of the load phase, then of the saturation phase; the saturation
-/// phase's span; the closing line's counts; each phase's rows in the file's order, a row's
-/// place on the tape ahead of its sizes. A row's point holds the row's line number.
+/// workload file's `restart_span_s`; the count of the load rows; a steady phase short of its GET
+/// rows, then the first GET past them; the saturation phase's span; the closing line's counts;
+/// the steady rows in the file's order, a fill that answers no miss or a miss with no fill; the
+/// requests in flight of the load phase, then of the saturation phase; each phase's rows in
+/// the file's order, a row's place on the tape ahead of its sizes. A row's point holds the
+/// row's line number.
 pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
     if driven.kind != workload.kind() {
         return Err("the header names another kind than the workload file".to_owned());
@@ -61,6 +77,9 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
     }
     if !workload.seeds().contains(&driven.seed) {
         return Err(NO_SEED.to_owned());
+    }
+    if workload.restart_span_s() > workload.steady_s() {
+        return Err(SPARE.to_owned());
     }
     let [load, steady, saturation] = &driven.spans[..] else {
         unreachable!("the reader takes a closing line behind three closed phases alone");
@@ -74,25 +93,15 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
     let refuse =
         |span: &Span, at: usize, what: &str| format!("line {}: {what}", span.line + 1 + at);
     let planned = workload.requests_per_second() * workload.steady_s();
-    let gets = || (0..).zip(&steady.entries).filter(|(_, row)| !row.fill);
     let planned = usize::try_from(planned).ok();
-    let Some(planned) = planned.filter(|planned| gets().count() >= *planned) else {
+    let mut gets = (0..).zip(&steady.entries).filter(|(_, row)| !row.fill);
+    if planned.is_none_or(|planned| gets.by_ref().take(planned).count() < planned) {
         return Err(SHORT.to_owned());
-    };
-    if let Some((at, _)) = gets().nth(planned) {
+    }
+    if let Some((at, _)) = gets.next() {
         return Err(refuse(steady, at, OVER));
     }
 
-    let concurrency = workload.concurrency();
-    for (word, span) in [("load", load), ("saturation", saturation)] {
-        let most = in_flight(span.entries.iter().map(|row| (row.start_us, row.end_us)));
-        if most > concurrency {
-            return Err(format!(
-                "the {word} phase holds {most} requests in flight, above the workload file's \
-                 concurrency of {concurrency}"
-            ));
-        }
-    }
     let spanned = u128::from(saturation.end_us - saturation.begin_us);
     if spanned < u128::from(workload.saturation_s()) * 1_000_000 {
         return Err(
@@ -113,6 +122,38 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
     });
     if given != Some(driven.closing) {
         return Err("the closing line holds other counts than the rows give".to_owned());
+    }
+
+    let mut missed: Option<&Entry> = None;
+    for (at, row) in steady.entries.iter().enumerate() {
+        if row.fill {
+            let answers = |miss: &&Entry| {
+                miss.key == row.key
+                    && miss.intended_us == row.intended_us
+                    && miss.end_us <= row.attempted_us
+            };
+            if missed.take().filter(answers).is_none() {
+                return Err(refuse(steady, at, UNANSWERED));
+            }
+        } else if missed.is_some() {
+            return Err(refuse(steady, at - 1, UNFILLED));
+        } else {
+            missed = (row.outcome == Outcome::Miss).then_some(row);
+        }
+    }
+    if missed.is_some() {
+        return Err(refuse(steady, steady.entries.len() - 1, UNFILLED));
+    }
+
+    let concurrency = workload.concurrency();
+    for (word, span) in [("load", load), ("saturation", saturation)] {
+        let most = in_flight(span.entries.iter().map(|row| (row.start_us, row.end_us)));
+        if most > concurrency {
+            return Err(format!(
+                "the {word} phase holds {most} requests in flight, above the workload file's \
+                 concurrency of {concurrency}"
+            ));
+        }
     }
 
     let tape = Tape::of(workload, driven.seed)?;
@@ -137,23 +178,12 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
         sized(row, step.class).map_err(|what| refuse(load, at, what))?;
     }
 
-    // The counts above leave the steady phase as many GETs as the tape gives it open rows, so
-    // each GET takes the tape's next open row.
+    // Each steady GET takes the tape's next open row, and a fill the class of the GET directly
+    // ahead of it, the miss it answers: the pairing above leaves no fill without one.
     let mut steps = tape.open.iter();
-    let mut missed: Option<(&Entry, usize)> = None;
+    let mut class = 0;
     for (at, row) in steady.entries.iter().enumerate() {
-        let class = if row.fill {
-            let answers = |(miss, _): &(&Entry, usize)| {
-                miss.key == row.key
-                    && miss.intended_us == row.intended_us
-                    && miss.end_us <= row.attempted_us
-            };
-            let answered = missed.take().filter(answers);
-            answered.ok_or_else(|| refuse(steady, at, UNANSWERED))?.1
-        } else {
-            if missed.is_some() {
-                return Err(refuse(steady, at - 1, UNFILLED));
-            }
+        if !row.fill {
             let step = steps
                 .next()
                 .ok_or("the tape's open section is shorter than the steady phase")?;
@@ -163,13 +193,9 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
             if steady.begin_us.checked_add(step.offset_us) != Some(row.intended_us) {
                 return Err(refuse(steady, at, OFF_TIME));
             }
-            missed = (row.outcome == Outcome::Miss).then_some((row, step.class));
-            step.class
-        };
+            class = step.class;
+        }
         sized(row, class).map_err(|what| refuse(steady, at, what))?;
-    }
-    if missed.is_some() {
-        return Err(refuse(steady, steady.entries.len() - 1, UNFILLED));
     }
 
     let cycled = tape.saturation.iter().cycle();

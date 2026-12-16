@@ -1,5 +1,6 @@
 //! [`read`] reads a measuring driver's samples file, form 2, and refuses the whole file at the
-//! first fault it detects, with that fault's line number. A row that ends past its phase's
+//! first fault it detects. A fault in a line is reported with that line's number, and a file
+//! that ends ahead of its closing line without one. A row that ends past its phase's
 //! `end_us` is detected at the phase's closing line and reported at the row's line.
 //!
 //! Line 1 is `{"form":2,"kind":K,"seed":S,"workload_sha256":H,"run":RUN,"members":{NAME:NUMBER,
@@ -30,6 +31,18 @@
 //! A driver that stopped at a failed comparison writes `{"failed":{"phase":P,"key":K,"why":W,
 //! "offset":N}}` as its last line, in the closing line's place. [`read`] refuses such a file at
 //! that line and names the line's four members.
+//!
+//! Three members stand in the form for a reader of a later change, and no figure of a row reads
+//! them. `attempted_us` is the sample clock when the driver first tried to start the request,
+//! ahead of any wait for a slot; for a steady fill it is the first try of the fill behind its
+//! miss, and in `load` and `saturation` it equals `start_us`. `owner` is the index of the owner
+//! endpoint that answered, and `null` where none did. In the `failed` line `P` is `load`,
+//! `steady`, `saturation` or `read_back`, `W` is `differs`, `miss`, `refused` or `error`, and `N`
+//! is the first offset at which the returned metadata and body differ from the key's content, a
+//! missing or a surplus byte counting as a difference, and `null` where no bytes came back.
+//! [`read`] holds `attempted_us` to its place among the stamps, `owner` to `null` or a whole
+//! number, and the `failed` line to those words of `P` and `W` with a whole number or `null` as
+//! `N`; it holds no `N` to its cause.
 
 use super::run::{Form, Request, Run, Stage};
 use crate::measure::reader::{self, Value};
