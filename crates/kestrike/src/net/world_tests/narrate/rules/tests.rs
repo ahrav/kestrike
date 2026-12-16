@@ -418,6 +418,7 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
     for source in [
         "fn caller() {\n{\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n}\n{\nconst RULE_TEXT: &str = \"inner\";\nFailure::Violation(0, RULE_TEXT);\n}\n}",
         "fn caller() {\n{\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n}\nfn inner() {\nconst RULE_TEXT: &str = \"inner\";\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+        "fn caller() {\nconst rule_text: &str = \"inner\";\n{\ndeclare!(rule_text);\ntake(&mut rule_text);\n}\nFailure::Violation(0, rule_text);\n}",
     ] {
         let source = format!("const RULE_TEXT: &str = \"own\";\n{source}");
         let report = scan(&[("fixture.rs", &source)], false);
@@ -1321,6 +1322,14 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
         ),
         (
             r#"fn run() { let send = |rule| Violation { rule }; send("kept"); { wrap! { const send: u8 = 0; } send(unknown()); } }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { fn send(rule: &str) { Violation { rule }; } send("kept"); { wrap! { const send: u8 = 0; } send(unknown()); } }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let send = |rule| Violation { rule }; send("kept"); { macro_rules! hide { () => { const send: u8 = 0; }; } send(unknown()); } }"#,
             "send can be reassigned",
         ),
         (
