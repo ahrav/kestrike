@@ -4,12 +4,13 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use super::super::cell::binding::{Host, OwnerLock, RecordStep, SCRIPT, Script, Scripted};
-use super::super::cell::commands::own_euid;
-use super::super::cell::inputs::Reader;
+use super::super::cell::commands::{own_euid, ruled_by};
+use super::super::cell::inputs::{Reader, placed};
 use super::super::cell::owner::{Opened, Overlap};
 use super::super::cell::rules::OPENED_FRESH;
 use super::authority::{
-    ATTACHMENT, INSTANCE, Unlaid, VOLUME, inputs, laid, locked, prepared, record, stated, stated_by,
+    ATTACHMENT, INSTANCE, QUIET, Unlaid, VOLUME, based, held_by, inputs, laid, locked, prepared,
+    reason, record, stated, stated_by, unlocked,
 };
 use super::commands::local_records;
 use super::commands_tests::custody::Cycle;
@@ -330,6 +331,11 @@ fn words_of(record: &LocalRecord) -> ([&str; 3], Pair) {
     (words.map(String::as_str), record.pair())
 }
 
+/// Holds `state` as the command does behind the cell's rule, under the cell's own classifier.
+fn held(state: &Path) -> std::fs::File {
+    held_by(state, own_euid(), &placed).unwrap()
+}
+
 /// A writer that tries the owner lock of `state` at each write, as another command of the cell would while the
 /// case reports, and keeps what it is handed.
 struct Locking<'s> {
@@ -352,9 +358,10 @@ impl std::io::Write for Locking<'_> {
 
 /// A word the command cannot take ends the command with 2 and names its variable: a word that is unset or
 /// outside its variable's rule, a state path whose socket path has no room, and an overlap check that cannot
-/// read the device directory. So does a caller that is not root, and one that is root outside the host's PID
-/// namespace. Each leaves the state directory with no record and no lock file, and a refused word ends 2 beside
-/// a held owner lock as well. The words a cell hands the case give the demanded pair's record of them.
+/// read the device directory. So does a caller that is not root, and one that is root where the host's PID
+/// namespace does not read. Each leaves the state directory with no record and no lock file, and a refused word
+/// ends 2 beside a held owner lock as well. The words a cell hands the case give the demanded pair's record of
+/// them.
 #[test]
 fn prepare_refuses_a_word_it_cannot_take_ahead_of_the_owner_lock() {
     let _live = Live::enter();
@@ -473,19 +480,20 @@ fn the_admitted_command_lays_its_record_once_and_the_tenure_s_local_source_reads
     wiped(&mut cycle);
     let (state, lay) = stated(&cycle.var()).unwrap();
     let path = cycle.state.join("authority");
+    let dir = held(&state);
     let mut out = Locking {
         state: &state,
         took: Vec::new(),
         line: Vec::new(),
     };
-    let held = OwnerLock::acquire(&cycle.state).unwrap();
-    assert_eq!(locked(&state, &lay, &mut out), 1, "a held lock");
-    drop(held);
+    let holder = OwnerLock::acquire(&cycle.state).unwrap();
+    assert_eq!(locked(&dir, &lay, &mut out), 1, "a held lock");
+    drop(holder);
     std::fs::set_permissions(&cycle.state, std::fs::Permissions::from_mode(0o750)).unwrap();
-    assert_eq!(locked(&state, &lay, &mut out), 1, "a refused directory");
+    assert_eq!(locked(&dir, &lay, &mut out), 1, "a refused directory");
     std::fs::set_permissions(&cycle.state, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!path.exists() && out.line.is_empty(), "no record, no line");
-    assert_eq!(locked(&state, &lay, &mut out), 0);
+    assert_eq!(locked(&dir, &lay, &mut out), 0);
     assert_eq!(out.took, [true], "the lock is free while the line prints");
     assert!(!cycle.state.join("mappings").exists());
     let printed = out.line.clone();
@@ -503,7 +511,7 @@ fn the_admitted_command_lays_its_record_once_and_the_tenure_s_local_source_reads
     for later in ["attach-later", attachment] {
         worded(&mut cycle, &[(ATTACHMENT, Some(later))]);
         let (state, lay) = stated(&cycle.var()).unwrap();
-        assert_eq!(locked(&state, &lay, &mut out), 1, "{later}");
+        assert_eq!(locked(&held(&state), &lay, &mut out), 1, "{later}");
         assert_eq!(entry(&path), stood, "{later}");
     }
     assert_eq!(out.line, printed, "one line, of the one record laid");
@@ -521,17 +529,18 @@ fn a_failure_behind_the_write_ends_1_beside_the_record_and_a_later_prepare_ends_
         let mut cycle = Cycle::new();
         handed(&mut cycle, words);
         let (state, lay) = stated(&cycle.var()).unwrap();
+        let dir = held(&state);
         let mut out = Vec::new();
         if unsynced {
             scripted(RecordStep::DirectorySync);
-            assert_eq!(locked(&state, &lay, &mut out), 1);
+            assert_eq!(locked(&dir, &lay, &mut out), 1);
             assert!(taken_failure(), "the write reaches its directory sync");
         } else {
             let mut full: &mut [u8] = &mut [];
-            assert_eq!(locked(&state, &lay, &mut full), 1);
+            assert_eq!(locked(&dir, &lay, &mut full), 1);
         }
         assert_eq!(local(&cycle).as_ref(), Ok(&lay), "{unsynced}");
-        assert_eq!(locked(&state, &lay, &mut out), 1, "{unsynced}");
+        assert_eq!(locked(&dir, &lay, &mut out), 1, "{unsynced}");
         assert!(out.is_empty(), "{unsynced}");
     }
 }
@@ -552,8 +561,160 @@ fn a_record_laid_for_another_volume_or_instance_is_refused_by_the_tenure_s_local
         let mut cycle = Cycle::new();
         handed(&mut cycle, [instance, volume, attachment]);
         let (state, lay) = stated(&cycle.var()).unwrap();
-        assert_eq!(locked(&state, &lay, &mut Vec::new()), 0);
+        assert_eq!(locked(&held(&state), &lay, &mut Vec::new()), 0);
         assert_eq!(local(&cycle), Err(Local::Binding), "{instance} {volume}");
+    }
+}
+
+/// The command holds the state directory behind the cell's rule and takes its lock, writes and reads back
+/// inside that one. Here the rule admits the path and the hold opens it, and the path's last name then becomes
+/// a link to a second private directory, which a lock taken by the path's name would follow. The record and the
+/// lock file stand in the held directory, and the link's target holds no entry. The hold itself refuses the
+/// link and a directory of another owner or mode, and it hands the classifier the opened directory, whose
+/// refusal ends the hold.
+#[test]
+fn prepare_locks_and_lays_in_the_directory_it_holds_whatever_its_path_names_behind_the_rule() {
+    let _live = Live::enter();
+    let mut cycle = Cycle::new();
+    let words = taken();
+    handed(&mut cycle, words.each_ref().map(String::as_str));
+    wiped(&mut cycle);
+    let (state, lay) = stated(&cycle.var()).unwrap();
+    let admitted = ruled_by(&based(state.clone()), own_euid());
+    assert_eq!(admitted, Ok(()), "premise: the rule admits the path");
+    let dir = held(&state);
+    let room = state.parent().unwrap();
+    let (moved, other) = (room.join("moved"), room.join("other"));
+    std::fs::rename(&state, &moved).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(&other, &state).unwrap();
+    let mut out = Vec::new();
+    assert_eq!(locked(&dir, &lay, &mut out), 0);
+    assert!(out.starts_with(b"\nAUTHORITY "), "{out:?}");
+    let entries = |dir: &Path| {
+        let names = std::fs::read_dir(dir).unwrap();
+        let mut names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(entries(&moved), ["authority", "bind.lock"]);
+    assert!(
+        entries(&other).is_empty(),
+        "the link's target holds no entry"
+    );
+    drop(dir);
+    let stated_name = Reader::name("STATE");
+    let linked = held_by(&state, own_euid(), &placed).unwrap_err();
+    assert!(linked.starts_with(&stated_name), "a link: {linked}");
+    let owned = held_by(&moved, own_euid() + 1, &placed).unwrap_err();
+    assert!(owned.contains("the command's user owns"), "{owned}");
+    std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let moded = held_by(&moved, own_euid(), &placed).unwrap_err();
+    assert!(moded.contains("mode 0700"), "{moded}");
+    std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let asked = std::cell::RefCell::new(Vec::new());
+    let classified = |verdict: Overlap| {
+        let classifier = |path: &Path| {
+            asked
+                .borrow_mut()
+                .push(std::fs::canonicalize(path).unwrap());
+            verdict
+        };
+        held_by(&moved, own_euid(), &classifier).map(drop)
+    };
+    assert_eq!(classified(Overlap::Apart), Ok(()));
+    assert_eq!(classified(Overlap::Overlapping), Err(stated_name.clone()));
+    let unread = Overlap::StateUnread(std::io::ErrorKind::PermissionDenied);
+    assert_eq!(classified(unread), Err(stated_name));
+    let unread = Overlap::DeviceUnread(std::io::ErrorKind::PermissionDenied);
+    let view = "device-directory view PermissionDenied".to_owned();
+    assert_eq!(classified(unread), Err(view));
+    let opened = std::fs::canonicalize(&moved).unwrap();
+    assert_eq!(*asked.borrow(), vec![opened; 4], "the opened directory");
+}
+
+/// The hold reads the rule again from the directory it opened. Here the rule admits a path below a private
+/// directory, which then becomes a link to a directory that another user can write, so the open lands in a
+/// directory the rule never read. The hold refuses it by the opened directory's own path, ahead of the owner
+/// lock, and the directory the link leads to takes no lock file.
+#[test]
+fn the_hold_refuses_a_directory_that_a_retargeted_link_above_the_last_name_leads_to_outside_the_rule()
+ {
+    let cycle = Cycle::new();
+    let room = cycle.state.parent().unwrap();
+    let made = |dir: &Path, mode: u32| {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let (via, shared) = (room.join("via"), room.join("shared"));
+    let path = via.join("state");
+    made(&via, 0o700);
+    made(&path, 0o700);
+    let admitted = ruled_by(&based(path.clone()), own_euid());
+    assert_eq!(admitted, Ok(()), "premise: the rule admits the path");
+    drop(held(&path));
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::remove_dir(&via).unwrap();
+    made(&shared, 0o777);
+    made(&shared.join("state"), 0o700);
+    std::os::unix::fs::symlink(&shared, &via).unwrap();
+    let refused = held_by(&path, own_euid(), &placed).unwrap_err();
+    let writable = std::fs::canonicalize(&shared).unwrap();
+    let named = Reader::name("STATE");
+    assert_eq!(
+        refused,
+        format!(
+            "{named}: {} is writable by another user",
+            writable.display()
+        )
+    );
+    let left = std::fs::read_dir(shared.join("state")).unwrap().count();
+    assert_eq!(left, 0, "the opened directory takes no lock file");
+}
+
+/// An exit of 1 sends the cell to a wipe only with what the wipe waits for. The words for a held owner lock
+/// name the holder and tell the cell to wipe nothing while it holds; each reason of a refused lay that names a
+/// wipe ends with the precondition; and the guide states the precondition for the step `wipe` and again where
+/// it sends an exit of 1 to that step, beside the held lock's own rule.
+#[test]
+fn an_exit_of_1_names_a_wipe_only_with_what_the_wipe_waits_for_and_none_beside_a_held_lock() {
+    let holder = unlocked(std::io::ErrorKind::WouldBlock);
+    assert!(
+        holder.starts_with("the owner lock: WouldBlock: ")
+            && holder.contains("holds the state directory")
+            && holder.ends_with("wipe nothing while it holds"),
+        "{holder}"
+    );
+    let denied = unlocked(std::io::ErrorKind::PermissionDenied);
+    assert_eq!(denied, "the owner lock: PermissionDenied");
+    let causes = [
+        Unlaid::Directory,
+        Unlaid::Standing,
+        Unlaid::Unwritten,
+        Unlaid::Unread,
+    ];
+    let reasons = causes.map(|cause| reason(&cause("found".to_owned())));
+    let wiping: Vec<_> = (reasons.iter())
+        .filter(|reason| reason.contains("wipe"))
+        .collect();
+    assert_eq!(wiping.len(), 3, "{reasons:?}");
+    for reason in wiping {
+        assert!(reason.ends_with(QUIET), "{reason}");
+    }
+    let guide = include_str!("guide.md").split_whitespace();
+    let guide = guide.collect::<Vec<_>>().join(" ");
+    let sentences = [
+        format!("It runs only {QUIET}"),
+        format!(
+            "On an exit of 1 the cell cuts the cycle. It begins the next at `wipe` only {QUIET}"
+        ),
+        "`the owner lock: WouldBlock`, shows a command or an owner that holds the directory"
+            .to_owned(),
+        "wipes nothing while it holds".to_owned(),
+    ];
+    for sentence in sentences {
+        assert!(guide.contains(&sentence), "the guide states: {sentence}");
     }
 }
 
