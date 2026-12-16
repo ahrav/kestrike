@@ -2720,6 +2720,46 @@ fn the_build_keeps_the_mode_of_a_prefix_that_stands() {
     assert_eq!(mode_of(&prefix), 0o750, "{}", built.stderr);
 }
 
+/// The tool refuses a PREFIX that stands with a group or other write bit ahead of the clone, and
+/// `build` reads the mode of the directory it entered once more ahead of its copy. A judged
+/// directory of mode 0755 that gained such a bit during the build ends the build with no entry
+/// made in it.
+#[test]
+fn the_build_installs_nothing_into_a_judged_directory_whose_mode_gained_a_write_bit() {
+    let tree = Tree::new("install-opened");
+    let root = &tree.0;
+    let stub = root.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    build_stubs(&stub, HONORING_CONFIGURE, HONORING_MAKE);
+    for (case, opened) in [("a-group-bit", 0o775), ("an-other-bit", 0o757)] {
+        let dir = root.join(case);
+        let judged = dir.join("judged");
+        std::fs::create_dir_all(&judged).unwrap();
+        set_mode(&judged, 0o755);
+        let during = std::format!("chmod {opened:o} \"$TMPDIR/words/judged\"\n");
+        std::fs::write(dir.join("during"), during).unwrap();
+        let built = built_at(root, &dir, &judged, None);
+        if unlisted(root, &built.stderr) {
+            return;
+        }
+        assert!(
+            built.cloned,
+            "{case}: the tool refused the directory at mode 0755: {}",
+            built.stderr
+        );
+        assert_eq!(mode_of(&judged), opened, "{case}: {}", built.stderr);
+        let line = std::format!(
+            "install.sh: {} has a mode that lets its group or others write it",
+            judged.display()
+        );
+        assert!(!built.success, "{case}: the build exited 0");
+        assert!(built.stderr.contains(&line), "{case}: {}", built.stderr);
+        let held = entries(&judged);
+        assert!(held.is_empty(), "{case}: judged holds {held:?}");
+        assert_eq!(built.inputs, None, "{case}: the build recorded its inputs");
+    }
+}
+
 #[test]
 fn the_build_refuses_a_judged_directory_it_can_no_longer_list() {
     let tree = Tree::new("install-unlisted");
@@ -3008,8 +3048,8 @@ fn default_acl(directory: &Path) -> bool {
 /// last name that group can write, whatever the umask. `build` makes the name with the mode in
 /// the creating call, so the directory it installs into, and `share` and `share/spdk-sys` in it,
 /// give their group and others no write access. Under a `TMPDIR` with such a default ACL the
-/// stage holds directories the group can write, and `build` stops ahead of the copy with PREFIX
-/// not made.
+/// stand-in `make install` stages a `lib` and an archive that the group can write, and `build`
+/// stops ahead of the copy with PREFIX not made.
 #[test]
 fn the_build_installs_into_no_directory_its_group_can_write_under_a_default_acl() {
     let tree = Tree::new("install-default-acl");

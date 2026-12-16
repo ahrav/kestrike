@@ -3116,10 +3116,14 @@ component, `.` or `..`, which would name a place outside the stage. Ahead of the
 also reads the first line of the compiler's version, which `build-inputs.txt` records, and stops
 with `install.sh: the compiler CC prints no version, which build-inputs.txt records` where the
 probe fails, and with a line of its own where that first line is empty. Behind `make install`,
-`build` refuses a stage that holds an entry, other than a link, whose mode gives its group or
-others write access, since the copy keeps each mode:
+`build` refuses a stage that holds, below the prefix `configure` got, an entry other than a link
+whose mode gives its group or others write access, since the copy keeps each mode:
 `install.sh: the stage holds an entry whose mode lets its group or others write it, and the copy keeps each mode`.
-A default ACL of the scratch directory gives `make install` such entries under any umask. `build` then
+The read covers the entries the copy takes. A default ACL of the scratch directory gives
+`make install` such entries under any umask where it makes one with a plain `mkdir` or create; an
+entry staged with a mode of its own, as `install -m` sets one, keeps that mode. The same ACL
+gives the group write access to the directories `build` makes for the stage, from `DESTDIR` down
+to that prefix, which stay in the scratch tree. `build` then
 enters the printed path with `cd -P` and requires the device and inode
 of its working directory to be the numbers the word printed: for `directory` the directory itself,
 and for `parent` the parent, in which `build` makes PREFIX's last name with `mkdir -m 0755`, which
@@ -3177,7 +3181,10 @@ checkout's patches, it requires the `Patches` line of `build.txt` to be the dige
 and stops with `install.sh: DIRECTORY holds other patches than the build applied` where a patch
 changed in between. `measure` exits 1, with no lineage on its standard output, where the patch
 directory cannot be listed, a patch cannot be hashed, `build-inputs.txt` or the configure text
-cannot be read, or the sort of the compilers' names fails. It tells a name that is absent from a
+cannot be read, or the sort of the compilers' names fails. It exits 1 with
+`install.sh: measure has no scratch directory`, ahead of its first write, where the word `scratch`
+refuses its scratch directory or `mktemp -d` fails: `record` starts `measure` in a command
+substitution, where Bash clears `errexit`, so `measure` checks that step itself. It tells a name that is absent from a
 failed lookup by listing the directory that would hold it: `native/patches` reads as an empty
 patch set, and `build-inputs.txt` as `unrecorded`, only where the listing of the directory above
 holds no such name. A `patches` that is a file, a `share` the user cannot search and a
@@ -3278,7 +3285,7 @@ of a procfs under another mount point starts the binary in such a namespace behi
 with a line where the system gives the user none. The unit cases of the owner and the mode set a
 directory's mode themselves; the cases that expect an accepted PREFIX take the mode the test
 process's umask gives a new directory, 0755 under the umask 022 of the lanes. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
-`build` over stand-ins of `git`, `configure` and `make`, and the two build cases of
+`build` over stand-ins of `git`, `configure` and `make`, and the build and record cases of
 `crates/kestrike-tools/tests/rust_lane_native.rs`, start the tool through the launcher: they fail on a
 host without the pinned toolchain. The case of an answer of another form and the case of an entry
 made behind the emptiness check run a copy of the script
@@ -3291,9 +3298,12 @@ directory whose resolved path holds a byte outside the list, their accepting row
 refusal. `measure` and `regenerate.sh` start the word `scratch`, so the cases that run either
 start the launcher too: a copy of the crate stands under a directory whose `scripts/tool.sh` is a
 link to the checkout's launcher. The unit cases of `scratch_tests.rs` hold the guard of the
-pre-push cases that store a signal in the record the scratch rule reads. The case of the default
-ACL sets one with `setfacl` and is skipped with a line where that gives a new directory no group
-write access, as on a file system without ACLs. The cases that expect an admitted `TMPDIR` stand
+pre-push cases that store a signal in the record the scratch rule reads. The two cases of the
+default ACL, one of `select_tests.rs` and one of `rust_lane_native.rs`, set one with `setfacl` and
+are skipped with a line where that gives a new directory no group write access, as on a file
+system without ACLs. The two cases of `record`'s scratch steps in `rust_lane_native.rs` put a
+stand-in `mktemp` ahead of the one on `PATH`, which notes each start and then becomes that
+program. The cases that expect an admitted `TMPDIR` stand
 under the build directory and the test process's own `TMPDIR`: they fail where a directory on
 either path gives its group or others write access without the sticky bit, as a checkout made
 under a umask of 002 does.

@@ -187,7 +187,9 @@ build_inputs() {
 measure() (
   local libdir=$1 includedir=$2 dir=$3 scratch digests archives slice files jobs=() job i compilers sums=() line
   local spdk=() rte=() lines patched inputs configured
-  scratch=$(scratch_tree)
+  # Bash clears `errexit` in the command substitution `record` calls `measure` from, so `measure` checks its
+  # scratch step itself and stops ahead of its first write.
+  scratch=$(scratch_tree) || die "measure has no scratch directory"
   trap 'wait; rm -rf "$scratch"' EXIT
   (
     { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
@@ -390,8 +392,11 @@ build() (
     && "${TOOL[@]}" cleared -- make install "DESTDIR=$tree/stage")
   (
     # The copy keeps the mode of each staged entry, and under a default ACL of the scratch directory `make
-    # install` can stage an entry that its group can write.
-    shared=$(find "$tree/stage" ! -type l -perm /022 -printf x -quit) || die "the modes of the stage cannot be read"
+    # install` can stage an entry that its group can write. The read covers the entries below `stage`, the
+    # set the copy takes. `stage` and the directories above it, which `mkdir -p` made under that ACL, stay in
+    # the scratch tree.
+    shared=$(find "$stage/" -mindepth 1 ! -type l -perm /022 -printf x -quit) \
+      || die "the modes of the stage cannot be read"
     [ -z "$shared" ] \
       || die "the stage holds an entry whose mode lets its group or others write it, and the copy keeps each mode"
     if [ "$of" = parent ]; then
