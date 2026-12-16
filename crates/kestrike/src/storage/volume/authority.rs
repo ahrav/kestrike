@@ -1579,7 +1579,11 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             reclaim_plant::submitted(preempt.ended());
             let submitted = self.submit_ordered(|_| ReservationCommand::PreemptEnded(preempt));
             self.authority.preempt = submitted.as_ref().ok().copied();
-            Self::with_arm(&mut *self, |this| this.sent(submitted));
+            let armed = self.armed.replace(true);
+            let withdrawal = super::tick::WithdrawOnUnwind(&self.storage.readiness);
+            let _ = self.sent(submitted);
+            withdrawal.returned();
+            self.armed.set(armed);
             if self.lost {
                 return Vec::new();
             }
