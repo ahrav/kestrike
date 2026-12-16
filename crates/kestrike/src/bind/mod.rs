@@ -268,6 +268,8 @@ mod other_format_tests;
 #[cfg(test)]
 mod reading_order_tests;
 #[cfg(test)]
+mod reboot_tests;
+#[cfg(test)]
 mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
