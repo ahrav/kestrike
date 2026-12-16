@@ -1,17 +1,43 @@
 //! The nearest-rank property of the latency lines, with its control, and the throughput lines.
 
-use super::super::fixtures::{Desk, driver, errored, gate, latencies, number, rows};
+use super::super::fixtures::{
+    Desk, counted, driver, errored, gate, latencies, number, rows, with, workload,
+};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Unit, Verdict};
 
 /// A latency row: its name, its quantile, the quantile's fraction and its ascending samples.
 type Figure<'s> = (&'static str, Quantile, (u64, u64), &'s [u64]);
 
-/// The five latency rows of a driver fixture: its steady hits, those of the large object and its
-/// acknowledged steady fills.
+/// The five latency rows of a driver's file by the role the tape gives each request: the hits
+/// among the steady GETs of a key of the population, those of the large object, and the
+/// acknowledged fills directly behind a miss of a key outside the population.
 fn samples(lines: &[String]) -> [Vec<u64>; 3] {
     let steady = &lines[rows(lines, "steady")];
-    ["\"hit\"", ",241011,\"hit\"", "\"acked\""].map(|mark| latencies(steady, 2, mark))
+    let population = workload().population_objects();
+    let held = steady.iter().filter(|line| number(line, 4) < population);
+    let held: Vec<String> = held
+        .filter(|line| line.contains("\"get\""))
+        .cloned()
+        .collect();
+    let filled = steady
+        .windows(2)
+        .filter(|pair| number(&pair[0], 4) >= population && pair[0].contains("\"miss\""));
+    let filled: Vec<String> = filled.map(|pair| pair[1].clone()).collect();
+    [
+        latencies(&held, 2, "\"hit\""),
+        latencies(&held, 2, ",241011,\"hit\""),
+        latencies(&filled, 2, "\"acked\""),
+    ]
+}
+
+/// The place of the steady GET of `lines` that ended as `outcome` with the least latency, among
+/// the GETs of another object than the large one.
+fn quickest(lines: &[String], outcome: &str) -> usize {
+    let ended = rows(lines, "steady")
+        .filter(|at| lines[*at].contains(outcome) && !lines[*at].contains(",241011,"));
+    let quickest = ended.min_by_key(|at| number(&lines[*at], 2) - number(&lines[*at], 0));
+    quickest.expect("a GET of the outcome")
 }
 
 fn latency_rows(samples: &[Vec<u64>; 3]) -> [Figure<'_>; 5] {
@@ -80,6 +106,59 @@ fn each_latency_line_stands_at_the_nearest_rank_between_the_interval_s_ranks() {
     let hits = |mark: &str| latencies(&gate[1..], 3, mark);
     let hits = [hits("\"hit\""), hits(",2,\"hit\""), Vec::new()];
     nearest_rank_held(&ended.out, &latency_rows(&hits)[..4]);
+}
+
+/// A latency line stands on the requests its row expects by the tape's role, whatever ended
+/// as the row's outcome elsewhere. A GET of a key of the population that missed and was filled
+/// again, the quickest of the fixture's hits with a fill acknowledged a microsecond behind it,
+/// is a request of the hit rows that ended otherwise, and its fill is no sample of the fills'
+/// row, whose 799 fills it would lead. A GET of a key outside the population that ended as a
+/// hit, the quickest of the fixture's misses, is no sample of the hit rows, whose median it
+/// would move.
+#[test]
+fn each_latency_line_stands_on_the_requests_of_its_row_by_the_tape_s_role() {
+    let base = driver();
+    let last = base.len() - 1;
+    let hit = quickest(&base, "\"hit\"");
+    let compared = number(&base[hit], 7);
+    let ended = number(&base[hit], 2);
+    let mut refilled = base.clone();
+    refilled[hit] = with(&with(&base[hit], 6, "\"miss\""), 7, "null");
+    let stamps = [(1, ended), (2, ended + 1), (8, ended)].into_iter();
+    let fill = stamps.fold(
+        with(&refilled[hit], 3, "\"fill\""),
+        |row, (place, stamp)| with(&row, place, stamp),
+    );
+    refilled.insert(hit + 1, with(&fill, 6, "\"acked\""));
+    let closing = counted(&refilled[last + 1], "hits", |hits| hits - 1);
+    let closing = counted(&closing, "compared_bytes", |bytes| bytes - compared);
+    let closing = counted(&closing, "fills", |fills| fills + 1);
+    refilled[last + 1] = counted(&closing, "read_back", |read| read + 1);
+    let ended = Desk::new().lines(&refilled, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let rows = samples(&refilled);
+    assert_eq!((rows[0].len(), rows[2].len()), (2_400, 799));
+    nearest_rank_held(&ended.out, &latency_rows(&rows));
+
+    let miss = quickest(&base, "\"miss\"");
+    let body = number(&base[miss], 5);
+    let class = workload()
+        .object_bytes()
+        .iter()
+        .position(|size| *size == body);
+    let compared = body + workload().metadata_bytes()[class.expect("a class")];
+    let mut found = base.clone();
+    found[miss] = with(&with(&base[miss], 6, "\"hit\""), 7, compared);
+    found.remove(miss + 1);
+    let closing = counted(&found[last - 1], "hits", |hits| hits + 1);
+    let closing = counted(&closing, "compared_bytes", |bytes| bytes + compared);
+    let closing = counted(&closing, "fills", |fills| fills - 1);
+    found[last - 1] = counted(&closing, "read_back", |read| read - 1);
+    let ended = Desk::new().lines(&found, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let rows = samples(&found);
+    assert_eq!(rows[0].len(), 2_401);
+    nearest_rank_held(&ended.out, &latency_rows(&rows)[..4]);
 }
 
 /// The planted mutation: the nearest rank's ceiling division replaced by a floor division. The
