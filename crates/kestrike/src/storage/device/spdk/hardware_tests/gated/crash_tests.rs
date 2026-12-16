@@ -2467,6 +2467,12 @@ fn a_start_armed_with_loss_that_left_no_loss_record_is_no_result_behind_its_clea
         Ok(None),
         "premise: the armed start lost no device"
     );
+    cycle.ended(1);
+    assert_eq!(
+        super::super::cell::exercise::end_status(dir, 1, base),
+        Ok(Some(0)),
+        "premise: the armed start's end record reads a clean stop"
+    );
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     let (second, judged, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &unarmed), |_| {
@@ -2477,7 +2483,7 @@ fn a_start_armed_with_loss_that_left_no_loss_record_is_no_result_behind_its_clea
         let unwitnessed = (check(exercise), report());
         let name = record_name("loss", 1);
         state::publish(dir, &name, line(&loss_record(Some(4))).as_bytes()).unwrap();
-        let witnessed = check(exercise);
+        let witnessed = (check(exercise), report());
         std::fs::remove_file(dir.join(record_name("armed", 1))).unwrap();
         let unarmed = (check(exercise), report());
         (unwitnessed, witnessed, unarmed)
@@ -2487,12 +2493,13 @@ fn a_start_armed_with_loss_that_left_no_loss_record_is_no_result_behind_its_clea
         (Opened::Warm, &Stopped::Clean),
         "{second:?}"
     );
-    let (unwitnessed, (exit, out), unarmed) = judged;
+    let (unwitnessed, ((exit, out), passed), unarmed) = judged;
     let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
     assert_eq!(
-        (exit, &result["ok"]),
-        (0, &json!(true)),
-        "with its loss record the cleanly stopped start is no interruption, and the standing check judges: {out}"
+        (exit, &result["ok"], passed.get("interrupted")),
+        (0, &json!(true), None),
+        "with its loss record the cleanly stopped start is no interruption, and the standing check's report \
+         stands as it is: {out}"
     );
     let whys = [
         (
@@ -2683,7 +2690,7 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         1,
         "a stop that ends ahead of its release under a standing mark prints no further line and exits 1",
     );
-    let lingering = Signalled(vec![unit.clone()], false);
+    let lingering = Signalled(vec![unit], false);
     let (exit, lines) = lost(base, lingering, (&mut stepped, 60), FIRST_BOOT);
     assert_eq!(
         (exit, lines.first(), lines.last()),
@@ -2691,16 +2698,19 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         "a unit that stays live behind the record"
     );
     let later = start_record(base, 2, FIRST_BOOT, (2_000_000, None, None), true);
-    let advancing = Leaving {
-        unit,
-        left: 2,
-        ended: &|| state::publish(dir, &record_name("start", 2), later.as_bytes()).unwrap(),
+    let readings = Cell::new(0);
+    // The later start is published behind the record's watch, at the reading the stop's lock takes for its window.
+    let mut advancing = || {
+        readings.set(readings.get() + 1);
+        if readings.get() == 3 {
+            state::publish(dir, &record_name("start", 2), later.as_bytes()).unwrap();
+        }
+        clock_us()
     };
-    let (exit, lines) = lost(base, advancing, (&mut clock_us, 60), FIRST_BOOT);
     assert_eq!(
-        (exit, lines.first()),
-        (1, Some(&relayed)),
-        "a start that stands behind the one whose record is printed, once the wait has ended"
+        lost(base, ended(), (&mut advancing, 60), FIRST_BOOT),
+        (1, vec![relayed.clone()]),
+        "a start that stands behind the one whose record is printed gets no wait, no mark and no release"
     );
 }
 
@@ -2769,6 +2779,21 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
     held.record.as_mut().unwrap().ask = None;
     let unasked = unreached(&held, None, TWO, &ledger).unwrap_or_default();
     assert!(unasked.contains("states a count of owed acts"), "{unasked}");
+    let changed: [&dyn Fn(&mut Record); 3] = [
+        &|answer| answer.ask = Some(0),
+        &|answer| answer.acked = 3,
+        &|answer| answer.acked = 5,
+    ];
+    for change in changed {
+        let mut unwritable = behind(true, Some(loss_record(None)));
+        change(unwritable.record.as_mut().unwrap());
+        let refused = unreached(&unwritable, None, TWO, &ledger).unwrap_or_default();
+        assert!(
+            refused.contains("states a count of owed acts"),
+            "an answer numbered 0, or one whose acknowledged acts are not the loss record's, states no \
+             count: {refused}"
+        );
+    }
     let missed = BTreeSet::from([1]);
     let rule = |owed: Option<u64>| {
         let result = json!({"ok": true, "open": "warm", "reason_code": "opened warm"});
@@ -2836,5 +2861,35 @@ fn a_start_armed_with_loss_is_judged_by_its_loss_record_and_the_rule_reads_that_
                 .to_owned()
         ),
         "the rows are held to the loss record's count and not to the earlier answer's 2"
+    );
+    let owed = rows(&fills(3), true, Some(loss_record(Some(4)))).unwrap_err();
+    assert_eq!(
+        owed, "the ledger holds 3 rows of the session of start 1, whose loss counts 4 owed acts",
+        "a loss costs the ledger no row, so the rows cover what the loss owed"
+    );
+    // An older interrupted start whose loss states no count, behind a later one with no row and no arm.
+    let two = |older: Interrupted| {
+        let later = Interrupted {
+            ordinal: 2,
+            session: Some(SESSION + 1),
+            armed: None,
+            record: None,
+            loss: None,
+        };
+        let result = json!({"ok": true, "open": "warm", "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        let read = (&ledger, TWO, None);
+        ruled(&[older, later], None, read, &unmissed, (result, report)).1
+    };
+    let mut unknown = behind(true, Some(loss_record(None)));
+    unknown.record.as_mut().unwrap().owed = 3;
+    let older = two(unknown).unwrap_err();
+    assert!(
+        older.contains("start 1 acknowledged acts and left no record of what it owes"),
+        "an older loss with no count is no result and owes no 0 acts: {older}"
+    );
+    assert!(
+        two(behind(true, Some(loss_record(None)))).is_ok(),
+        "the same older loss beside an answer that counts its every act as owed is judged"
     );
 }

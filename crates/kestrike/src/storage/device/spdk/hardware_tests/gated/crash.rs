@@ -539,17 +539,21 @@ impl Interrupted {
 
     /// The count of the start's acknowledged acts that a recovery owes, and `None` where no record of the start
     /// states one. For a start that was armed with `loss` it is the loss record's count, of the turn of the
-    /// loss. Where that record states none, the owner's answer to an ask states it only where its `owed` equals
-    /// the loss record's `acked`: the answer is of the same session and of that turn or an earlier one, so every
-    /// act acknowledged at the loss was owed already and the count is the one at the loss. A lower answer is a
-    /// lower bound, under which a missed fill that the loss owed would pass, so it states no count. For every
-    /// other start it is the count of the owner's record of an instant or an ask.
+    /// loss. Where that record states none, the owner's answer to an ask states it only where the answer is
+    /// numbered above 0 and both of its counts equal the loss record's `acked`: the answer is of the same session
+    /// and of that turn or an earlier one, so every act acknowledged at the loss was owed already and the count
+    /// is the one at the loss. A lower answer is a lower bound, under which a missed fill that the loss owed
+    /// would pass, so it states no count. For every other start it is the count of the owner's record of an
+    /// instant or an ask.
     fn owed(&self) -> Option<u64> {
         let record = self.record.as_ref();
         match self.lost() {
             None => record.map(|record| record.owed),
             Some(loss) => loss.owed.or_else(|| {
-                let exact = |record: &&Record| record.ask.is_some() && record.owed == loss.acked;
+                let exact = |record: &&Record| {
+                    let numbered = record.ask.is_some_and(|ask| ask > 0);
+                    numbered && (record.acked, record.owed) == (loss.acked, loss.acked)
+                };
                 record.filter(exact).map(|record| record.owed)
             }),
         }
@@ -1032,7 +1036,7 @@ fn judged(
     witnessed(dir, base, last)?;
     let interrupted = Interrupted::all(dir, base, (last, &opening))?;
     let given = Armed::read(dir, base, last)?.map(|armed| armed.instant);
-    let Some(latest) = interrupted.last() else {
+    if interrupted.is_empty() {
         return match given {
             None => Ok(None),
             Some(instant) => Err(format!(
@@ -1040,12 +1044,20 @@ fn judged(
                 instant.word()
             )),
         };
-    };
-    if given == Some(Instant::Loss) && latest.instant() != Some(Instant::Loss) {
-        return Err(format!(
-            "start {last} was given loss and start {}, which it stands behind, was not armed with it",
-            latest.ordinal
-        ));
+    }
+    if given == Some(Instant::Loss) {
+        // The start the judged start itself stands behind, which an older interruption of the cycle is not.
+        let refused = match Interrupted::read(dir, base, last)? {
+            Some(behind) if behind.instant() == Some(Instant::Loss) => None,
+            Some(behind) => Some(format!(
+                "start {}, which it stands behind, was not armed with it",
+                behind.ordinal
+            )),
+            None => Some("stands behind a start whose tenure ended in a clean stop".to_owned()),
+        };
+        if let Some(refused) = refused {
+            return Err(format!("start {last} was given loss and {refused}"));
+        }
     }
     let line_of = |tag: &str| {
         let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);
@@ -1114,7 +1126,7 @@ pub(super) fn ruled(
     let (noted, counted) = (failing + passing, report["missed_fills"].as_u64());
     let unrecorded = interrupted.iter().find(|start| {
         let acted = |line: &Line| Some(line.session) == start.session;
-        start.acked().is_none() && ledger.lines.iter().any(acted)
+        start.owed().is_none() && ledger.lines.iter().any(acted)
     });
     let unrecorded = unrecorded.map(|start| {
         let ordinal = start.ordinal;
@@ -1128,6 +1140,14 @@ pub(super) fn ruled(
         let acted = |line: &&Line| Some(line.session) == start.session;
         let rows = ledger.lines.iter().filter(acted).count() as u64;
         let ordinal = start.ordinal;
+        // A loss costs the ledger no row: the fill ended ahead of it, so the rows cover what the loss owed.
+        let owed = start.lost().and_then(|_| start.owed()).unwrap_or(0);
+        if rows < owed {
+            return Some(format!(
+                "the ledger holds {rows} rows of the session of start {ordinal}, whose loss counts \
+                 {owed} owed acts"
+            ));
+        }
         (rows + 1 < acked).then(|| {
             format!(
                 "the ledger holds {rows} rows of the session of start {ordinal}, whose record counts \
@@ -1535,8 +1555,9 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
 /// history or the armed record is refused; 1 with no line where no loss record stands inside the limit or the
 /// record is refused; 0 where its own two lines, `LOSS` and `MARK`, are printed, the wait succeeded, the stop
 /// reached its release, which prints `RELEASE`, and the start whose record is printed is still the cycle's last
-/// under the stop's lock; and 1 otherwise, with each reason told: a wait that failed, a later start, a stop that
-/// ended ahead of its release, or one of its own two lines unprinted. A mark that stands and what the release
+/// under the stop's lock, read ahead of the wait; and 1 otherwise, with each reason told: a later start, which
+/// gets no wait, no `MARK` and no release, a wait that failed, a stop that ended ahead of its release, or one of
+/// its own two lines unprinted. A mark that stands and what the release
 /// answers leave exit 0 as it is: behind a device that is gone the driver's stop is unproven, so the owner parts
 /// with its mark standing and the release is refused. Where the cycle's device identity cannot be read,
 /// `loss_run` hands the rest to the standing stop's run, which refuses ahead of its release with exit 2, or 1
@@ -1592,21 +1613,26 @@ pub(crate) fn loss_run<U: Units>(
     let waited = {
         let _said = Deferred::begin();
         commands::alone(base, &mut waiting, clock).and_then(|(_cycle, before)| {
-            let release = |limit: u64| releasing(&serial, limit);
-            commands::stopped(base, &mut waiting, (&mut *clock, before), release)?;
-            // Under the lifecycle lock still: the units that ended are those of the start whose record is printed.
+            // Under the lifecycle lock and ahead of the wait: a later start gets no wait, no mark and no
+            // release of this command.
             match last_start(dir) {
-                Ok(later) if later == last => Ok(()),
-                _ => Err(format!(
-                    "another start stands behind start {last}, whose loss record is printed"
-                )),
+                Ok(later) if later == last => {}
+                Ok(later) => {
+                    return Err(format!(
+                        "start {later} stands behind start {last}, whose loss record is printed"
+                    ));
+                }
+                Err(error) => return Err(format!("the start history: {:?}", error.kind())),
             }
+            let release = |limit: u64| releasing(&serial, limit);
+            commands::stopped(base, &mut waiting, (&mut *clock, before), release).map(drop)
         })
     };
     let unprinted = !lined || marking.get() == Some(false);
+    let unreleased = waited.is_ok() && marking.get().is_none();
     let cuts = [
         waited.err(),
-        (marking.get().is_none()).then(|| "the stop ended ahead of its release".to_owned()),
+        unreleased.then(|| "the stop ended ahead of its release".to_owned()),
         unprinted.then(|| "a line of loss stayed unprinted".to_owned()),
     ];
     let cuts: Vec<String> = cuts.into_iter().flatten().collect();
