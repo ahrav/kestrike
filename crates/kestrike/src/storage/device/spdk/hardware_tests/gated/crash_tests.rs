@@ -1223,17 +1223,13 @@ fn a_check_refused_behind_a_later_start_voids_the_report_of_the_start_it_judged_
     // records the directory lists and walks no ordinal between the two.
     let far = 1 << 40;
     let later = record_name("check", far);
-    let standing = "{\"result\":{\"ok\":true}}\n";
     let ((exit, out), kept) = behind_a_kill(&cycle, || {
         let checked = check_behind(exercise, || {
             let start = start_record(base, far, FIRST_BOOT, (1_000_000, None, None), true);
             state::publish(dir, &record_name("start", far), start.as_bytes()).unwrap();
-            state::publish(dir, &later, standing.as_bytes()).unwrap();
         });
         let kept = state::read(dir, &later).unwrap();
-        for name in [&later, &record_name("start", far)] {
-            std::fs::remove_file(dir.join(name)).unwrap();
-        }
+        std::fs::remove_file(dir.join(record_name("start", far))).unwrap();
         (checked, kept)
     });
     assert_eq!(
@@ -1248,9 +1244,8 @@ fn a_check_refused_behind_a_later_start_voids_the_report_of_the_start_it_judged_
         "the report of the start the standing check judged is void: {report}"
     );
     assert_eq!(
-        kept.as_deref(),
-        Some(standing),
-        "the report of the later start, which this check never judged, stays as it stood"
+        kept, None,
+        "the void writes no report under the later start, which this check never judged"
     );
 }
 
@@ -1273,6 +1268,172 @@ fn a_check_whose_report_is_no_object_behind_the_standing_check_exits_1_and_leave
             (1, "", Some(planted)),
             "a report that is no object is refused and neither judged nor voided"
         );
+    }
+}
+
+/// `later` simulates start `ordinal` opening while the check of start 2 is pending.
+fn later(exercise: &Exercise, (ordinal, session): (u64, u64), report: bool) -> Vec<String> {
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
+    let begun = [("start", start), ("tenure", tenure_record(base, ordinal))];
+    let mut names = vec![record_name("ready", ordinal)];
+    for (kind, record) in begun {
+        names.push(record_name(kind, ordinal));
+        state::publish(dir, &record_name(kind, ordinal), record.as_bytes()).unwrap();
+    }
+    readied(base, ordinal, &sha256_of(WORKLOAD)).unwrap();
+    for kind in ["open", "gated"]
+        .into_iter()
+        .chain(report.then_some("check"))
+    {
+        let text = state::read(dir, &record_name(kind, 2)).unwrap();
+        let text = text.expect("a record of start 2");
+        let mut record: Value = serde_json::from_str(text.trim_end()).unwrap();
+        record["ordinal"] = ordinal.into();
+        if kind == "open" {
+            record["session"] = session.into();
+        }
+        names.push(record_name(kind, ordinal));
+        state::publish(
+            dir,
+            &record_name(kind, ordinal),
+            format!("{record}\n").as_bytes(),
+        )
+        .unwrap();
+    }
+    names
+}
+
+fn second_session(dir: &Path) -> u64 {
+    let open = state::read(dir, &record_name("open", 2)).unwrap();
+    let open: Value = serde_json::from_str(open.expect("the open record").trim_end()).unwrap();
+    open["session"].as_u64().expect("the session of start 2")
+}
+
+#[test]
+fn a_check_behind_a_later_start_voids_the_report_its_two_witnesses_name_and_none_where_they_differ()
+{
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let reports =
+        || [2, 3].map(|ordinal| state::read(dir, &record_name("check", ordinal)).unwrap());
+    let rows = [(2, false), (0, false), (0, true), (2, true)];
+    let checks = behind_a_kill(&cycle, || {
+        let session = second_session(dir);
+        rows.map(|(offset, report)| {
+            let stood = RefCell::new(None);
+            let checked = check_behind(exercise, || {
+                let planted = later(exercise, (3, session + offset), report);
+                *stood.borrow_mut() = Some((planted, reports()));
+            });
+            let (planted, before) = stood.into_inner().expect("the standing check connected");
+            let after = reports();
+            for name in &planted {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+            (checked, before, after)
+        })
+    });
+    let [named, twice, twice_reported, reported] = checks;
+    let ((exit, out), before, after) = named;
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "a later start is another start than the one the standing check judged"
+    );
+    let void: Value = serde_json::from_str(after[0].as_deref().unwrap().trim_end()).unwrap();
+    let why = void["no_result"].as_str().unwrap_or("");
+    assert_eq!(void["result"], Value::Null, "{void}");
+    assert!(
+        why.contains("start 3 is another start than start 2"),
+        "one open names the reply's session and the highest report is that start's: {why}"
+    );
+    assert_eq!(
+        (&before[1], &after[1]),
+        (&None, &None),
+        "the void writes no report under the later start"
+    );
+    let unknown = [
+        (twice, "two opens name the reply's session"),
+        (twice_reported, "two opens name the reply's session"),
+        (reported, "the highest report stands under another start"),
+    ];
+    for (((exit, out), before, after), row) in unknown {
+        assert_eq!((exit, out.as_str()), (1, ""), "{row}");
+        assert!(before[0].is_some(), "{row}: the standing check's report");
+        assert_eq!(before, after, "{row}: every report keeps its bytes");
+    }
+}
+
+#[test]
+fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a_witness_is_absent()
+{
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let name = record_name("check", 2);
+    let ((exit, out), rows) = behind_a_kill(&cycle, || {
+        let checked = check(exercise);
+        let session = second_session(dir);
+        let read = |session: Option<u64>| super::crash::read_start(exercise, 2, session).ok();
+        let mut rows = vec![
+            ("no later start and no reply", read(None), Some(2)),
+            (
+                "no later start and a session no open names",
+                read(Some(session + 4)),
+                Some(2),
+            ),
+        ];
+        let planted = later(exercise, (3, session + 2), false);
+        rows.extend([
+            (
+                "one open names the session and the highest report is its start's",
+                read(Some(session)),
+                Some(2),
+            ),
+            (
+                "the later open names the session and the highest report stands under start 2",
+                read(Some(session + 2)),
+                None,
+            ),
+            ("no open names the session", read(Some(session + 4)), None),
+            ("no reply behind a later start", read(None), None),
+        ]);
+        let report = state::read(dir, &name).unwrap().expect("the report");
+        let mut other: Value = serde_json::from_str(report.trim_end()).unwrap();
+        other["ordinal"] = 3.into();
+        let other = format!("{other}\n");
+        let reports = [
+            ("the report is no object", "[]\n"),
+            (
+                "the report states another ordinal than its name's",
+                other.as_str(),
+            ),
+        ];
+        for (row, text) in reports {
+            state::publish(dir, &name, text.as_bytes()).unwrap();
+            rows.push((row, read(Some(session)), None));
+        }
+        std::fs::remove_file(dir.join(&name)).unwrap();
+        rows.push((
+            "no report stands in the interval",
+            read(Some(session)),
+            None,
+        ));
+        state::publish(dir, &name, report.as_bytes()).unwrap();
+        state::publish(dir, &record_name("open", 3), b"{}\n").unwrap();
+        rows.push((
+            "an open of the interval is refused",
+            read(Some(session)),
+            None,
+        ));
+        for name in &planted {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        (checked, rows)
+    });
+    assert_eq!(exit, 0, "the check whose report the rows read: {out}");
+    for (row, read, judged) in rows {
+        assert_eq!(read, judged, "{row}");
     }
 }
 

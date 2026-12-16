@@ -868,44 +868,79 @@ pub(super) fn misses(
 /// no result, which its report holds already.
 type Verdict = Result<(Value, String), String>;
 
-/// `read_start` names the start the standing check judged: the latest start from `start` on, the start that
-/// stood last ahead of that check, whose open record names `session`, the session of the check's first reply. A
-/// check that read no reply judged `start` where no start has begun since.
+/// `read_start` returns the ordinal judged by the standing check. `start` is the last start before the check.
+/// If `start` is still the last start, `read_start` returns `start`. Otherwise it returns the ordinal of the
+/// one open record, listed from `start` to the last start, that names `session`, the session of the check's
+/// first reply. The report at the highest listed `check` ordinal in that interval is an object whose `ordinal`
+/// equals that listed ordinal and the matching `open` ordinal.
 ///
 /// # Errors
 ///
-/// `read_start` returns the refusal of the start history or of an open record, and an error where the start
-/// that check judged is unknown: no start's open names `session`, or the check read no reply and a later start
-/// has begun.
-fn read_start(exercise: &Exercise, start: u64, session: Option<u64>) -> Result<u64, String> {
+/// `read_start` returns an error if `last_start` fails. If a later start began, it returns an error if the
+/// check read no reply, if an open record in the interval is refused or absent, or if the count of opens that
+/// name `session` is not one. It returns an error if the highest listed `check` ordinal differs from the
+/// matching `open` ordinal, or if the report cannot be read as a JSON object with a `u64` `ordinal` equal to
+/// that listed ordinal.
+pub(super) fn read_start(
+    exercise: &Exercise,
+    start: u64,
+    session: Option<u64>,
+) -> Result<u64, String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
+    if last == start {
+        return Ok(start);
+    }
     let Some(session) = session else {
-        return match last == start {
-            true => Ok(start),
-            false => Err(format!(
-                "start {last} began while the standing check ran, and that check read no reply that names \
-                 its start"
-            )),
-        };
+        return Err(format!(
+            "start {last} began while the standing check ran, and that check read no reply that names \
+             its start"
+        ));
     };
     let any_launch = Base {
         launch: None,
         ..base.clone()
     };
-    let unlisted = |error: std::io::Error| format!("the open records: {:?}", error.kind());
-    let mut opens = ordinals(dir, "open").map_err(unlisted)?;
-    opens.retain(|ordinal| (start..=last).contains(ordinal));
-    opens.sort_unstable_by(|a, b| b.cmp(a));
-    for ordinal in opens {
+    let listed = |kind: &str| {
+        let unlisted = |error: std::io::Error| format!("the {kind} records: {:?}", error.kind());
+        let mut found = ordinals(dir, kind).map_err(unlisted)?;
+        found.retain(|ordinal| (start..=last).contains(ordinal));
+        found.sort_unstable();
+        Ok::<_, String>(found)
+    };
+    let mut named = Vec::new();
+    for ordinal in listed("open")? {
         let open = opened(dir, ordinal, &any_launch)?;
-        if open.is_some_and(|(opening, _)| opening.session == Some(session)) {
-            return Ok(ordinal);
+        let (open, _) =
+            open.ok_or_else(|| format!("{} left its name", record_name("open", ordinal)))?;
+        if open.session == Some(session) {
+            named.push(ordinal);
         }
     }
-    Err(format!(
-        "no start from start {start} on opened under session {session}, which the standing check read under"
-    ))
+    let [judged] = named[..] else {
+        return Err(format!(
+            "{} starts from start {start} to start {last} opened under session {session}, which the \
+             standing check read under",
+            named.len()
+        ));
+    };
+    let Some(highest) = listed("check")?.pop() else {
+        return Err(format!(
+            "no check report stands from start {start} to start {last}"
+        ));
+    };
+    let name = record_name("check", highest);
+    let text = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    let report = text.and_then(|text| serde_json::from_str::<Value>(text.trim_end()).ok());
+    let stated = (report.as_ref().and_then(Value::as_object))
+        .and_then(|report| report.get("ordinal")?.as_u64());
+    match stated == Some(highest) && highest == judged {
+        true => Ok(judged),
+        false => Err(format!(
+            "{name} is no report of start {judged}, the one start from start {start} to start {last} that \
+             opened under session {session}, which the standing check read under"
+        )),
+    }
 }
 
 /// `judged` judges the cycle behind the standing check's verdict, which `printed` holds as that check printed
@@ -933,7 +968,9 @@ fn judged(
     let workload = exercise.snapshot()?;
     let (pattern, _) = exercise.shaped(&workload)?;
     let (last, opening) = last_open(exercise, &workload)?;
-    let another = read != last || (reads.session.is_some() && reads.session != opening.session);
+    let accepted = matches!(opening.open, Opened::Warm | Opened::Cold);
+    let answered = reads.session.is_some() && reads.session != opening.session;
+    let another = read != last || (accepted && answered);
     if another {
         return Err(format!(
             "start {last} is another start than start {read}, which the standing check read"
