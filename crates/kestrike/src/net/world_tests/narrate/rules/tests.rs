@@ -455,9 +455,9 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
 /// invokes an enclosing macro that can declare the constant.
 #[test]
 fn macro_constants_reach_the_scopes_that_invoke_a_macro() {
-    let define = "macro_rules! define { ($m:ident, $c:ident) => { macro_rules! $m { () => { const $c: &str = \"hidden\"; }; } }; }";
+    let macros = "macro_rules! define { ($m:ident, $c:ident) => { macro_rules! $m { () => { const $c: &str = \"hidden\"; }; } }; } macro_rules! declare { ($c:ident) => { const $c: &str = \"hidden\"; }; } macro_rules! wrap { ($($t:tt)*) => { $($t)* }; }";
     let scan = |source: &str| {
-        let source = format!("const RULE_TEXT: &str = \"own\"; {define}\n{source}");
+        let source = format!("const RULE_TEXT: &str = \"own\"; {macros}\n{source}");
         ast_fixture(&[("fixture.rs", &source)], false).scan()
     };
     for (source, failure) in [
@@ -491,6 +491,14 @@ fn macro_constants_reach_the_scopes_that_invoke_a_macro() {
         ),
         (
             "fn caller() {\nmacro_rules! hide { () => { const rule: &str = \"hidden\"; }; }\nlet rule = \"old\";\n{\nhide!();\nViolation { rule };\n}\n}",
+            "7:13: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nmacro_rules! hide { () => { declare!(rule); }; }\nlet rule = \"old\";\n{\nhide!();\nViolation { rule };\n}\n}",
+            "7:13: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nwrap! { macro_rules! hide { () => { declare!(rule); }; } }\nlet rule = \"old\";\n{\nhide!();\nViolation { rule };\n}\n}",
             "7:13: a macro's input declares the rule constant",
         ),
         (

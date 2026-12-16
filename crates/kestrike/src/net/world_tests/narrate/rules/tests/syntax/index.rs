@@ -119,7 +119,8 @@ struct Index {
     /// The names of the macros whose parsed inputs enclose the visited
     /// node, outermost first.
     macro_names: Vec<String>,
-    /// Each set holds the constant names of one enclosing block's macro definitions.
+    /// Each set holds the constant names of one enclosing block's macros and each name in the
+    /// tokens of that block's macro definitions.
     macro_defined: Vec<BTreeSet<String>>,
 }
 
@@ -792,22 +793,23 @@ impl<'ast> Visit<'ast> for Index {
         }
         let mut declared = BTreeSet::new();
         let mut defined = BTreeSet::new();
+        let mut words = BTreeSet::new();
         let mut invokes = false;
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Item(Item::Macro(node)) if self.active(&node.attrs) => {
                     defined.extend(self.macro_constants(&node.mac.tokens));
+                    words.extend(token_names(&node.mac.tokens));
                 }
                 Stmt::Macro(node) if self.active(&node.attrs) => {
                     invokes = true;
-                    let names = self.macro_constants(&node.mac.tokens);
-                    if token_names(&node.mac.tokens)
-                        .iter()
-                        .any(|name| name == "macro_rules")
-                    {
-                        defined.extend(names);
+                    let constants = self.macro_constants(&node.mac.tokens);
+                    let names = token_names(&node.mac.tokens);
+                    if names.iter().any(|name| name == "macro_rules") {
+                        defined.extend(constants);
+                        words.extend(names);
                     } else {
-                        declared.extend(names);
+                        declared.extend(constants);
                     }
                 }
                 _ => {}
@@ -857,6 +859,9 @@ impl<'ast> Visit<'ast> for Index {
             }
         }
         defined.extend(declared);
+        // A macro invocation in a nested scope can declare a constant whose name comes from the
+        // tokens of a macro definition of this block.
+        defined.extend(words);
         self.macro_defined.push(defined);
         for stmt in &block.stmts {
             self.visit_stmt(stmt);
