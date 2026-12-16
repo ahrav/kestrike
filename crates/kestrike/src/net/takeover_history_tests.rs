@@ -410,11 +410,14 @@ struct World {
     /// The device units whose read a successor's bootstrap is lied about, each with its lie. [`serve`] arms each on
     /// the first read of a bootstrap that covers its unit ([`World::arm_lies`]) and requires the list empty behind
     /// that bootstrap. A history lists a lie for its last successor alone: the oracle reads the lie's damage row as
-    /// lasting damage of the unit, so the row would also excuse what a later tenure lost on it.
+    /// lasting damage of the unit, so the row would also excuse what a later tenure lost on it. [`activate`] refuses
+    /// a tenure behind the one whose bootstrap took a lie, and [`World::history`] a world that still lists one.
     lies: Vec<(u32, Lie)>,
     /// Each lie armed in the bootstrap that runs: its unit, the acceptance ordinal of its read on the tenure's
     /// device, and the unit's bytes on the media at the arming ([`World::lies_spent`]).
     lied: Vec<(u32, u64, Vec<u8>)>,
+    /// The tenure whose bootstrap took a listed lie.
+    lie_taken: Option<Tenure>,
 }
 
 /// How the device answers a successor's bootstrap read of a listed unit: with success and other bytes than the
@@ -689,6 +692,7 @@ impl World {
             landings: vec![(CUT, 0)],
             lies: Vec::new(),
             lied: Vec::new(),
+            lie_taken: None,
         }
     }
 
@@ -970,8 +974,9 @@ impl World {
     ///
     /// # Panics
     ///
-    /// When the read covers another unit beside the listed one, when a misdirected read's copy equals the unit, and
-    /// when the device refuses the fault.
+    /// When the read does not start at the listed unit or is not one unit long, when a tenure other than the one
+    /// that took a lie takes another, when a misdirected read's copy equals the unit, and when the device refuses
+    /// the fault.
     fn arm_lies(&mut self, serving: &Serving<'_>) {
         if self.lies.is_empty() {
             return;
@@ -985,13 +990,23 @@ impl World {
             let [.., op, long, short, high, mid, low] = candidate.0;
             let first = u32::from_be_bytes([0, high, mid, low]);
             let sectors = u32::from(u16::from_be_bytes([long, short]));
-            let units = first..first + sectors / (IO_UNIT / 512) as u32;
+            let per_unit = (IO_UNIT / 512) as u32;
+            let units = first..first + sectors.div_ceil(per_unit);
             let listed = |(unit, _): &(u32, Lie)| op == 0 && units.contains(unit);
             let Some(at) = self.lies.iter().position(listed) else {
                 continue;
             };
             let (unit, lie) = self.lies.remove(at);
-            assert_eq!(units, unit..unit + 1, "the lied read of unit {unit}");
+            assert_eq!(
+                (first, sectors),
+                (unit, per_unit),
+                "the lied read of unit {unit} starts at the unit and is one unit long"
+            );
+            assert!(
+                self.lie_taken.is_none_or(|taken| taken == serving.tenure),
+                "a lie is listed for a history's last successor alone"
+            );
+            self.lie_taken = Some(serving.tenure);
             let fault = match lie {
                 Lie::Corrupt => Fault::CorruptSuccess,
                 Lie::Misdirected { from } => {
@@ -1199,7 +1214,17 @@ impl World {
 
     /// The history of the objects of `group`, or of every object when `group` is `None`, beside the activations,
     /// the damage rows and the cut records.
+    ///
+    /// # Panics
+    ///
+    /// When the world still lists a lie or holds an armed lie that no bootstrap checked spent: a driver that arms
+    /// no lie would have the world judged as an honest run.
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
+        assert!(
+            self.lies.is_empty() && self.lied.is_empty(),
+            "a history is judged with a lie listed and unarmed, or armed and unchecked: {:?}",
+            self.lies
+        );
         let mut script = Script::new();
         for event in &self.events {
             if event
@@ -2410,6 +2435,10 @@ impl<'w> Serving<'w> {
 /// wrote nothing and did not open.
 fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> MetadataOutcome {
     let tenure = serving.tenure;
+    assert!(
+        world.lie_taken.is_none_or(|taken| taken == tenure),
+        "tenure {tenure:?} activates behind a lie its predecessor's bootstrap took"
+    );
     let outcome = serving.owner.volume_metadata_outcome();
     let warm = serving.control.accepted(Operation::Write) == 0;
     match source {
@@ -4913,6 +4942,10 @@ fn taken_over_under_lies(
         if let Some(copy) = copy {
             let past = u64::from(copy) * IO_UNIT as u64;
             let capture = serving.control.capture();
+            assert!(
+                !capture.overflow,
+                "{name}: the capture holds every command of the tenure"
+            );
             let named = capture.events.iter().any(|event| match event {
                 Captured::Submitted { device, .. } => device.end() > past,
                 Captured::Delivered { .. } => false,
@@ -5062,6 +5095,8 @@ fn lying_read(root: u64, arm: Lying) -> Option<(Obligation, &'static str)> {
 /// the second one also where it holds one row, and the block arm about either certified block. Each draws a byte of
 /// a row's cache version or deadline, which the row's own checks pass, so under each a unit decode without its
 /// chunk check, the stored plant `i4-unit-chunk-crc`, installs the lied row and fails the unit arm by its loss.
+/// One of them lies about the unit that holds the captured row of the replaced object 2, which the seeded test
+/// asserts, so the unit arm shows that object served from its replacement's record behind a lied captured row.
 const LYING_ROOTS: [u64; 3] = [9, 16, 73];
 
 /// A recovery read that the device answers with success and other bytes loses within its damage set or refuses the
@@ -5078,6 +5113,16 @@ fn a_lied_checkpoint_unit_loses_its_rows_alone_and_a_lied_certified_block_refuse
     });
     let pinned = [(46, 1, 54, 3), (44, 2, 52, 3), (42, 2, 56, 2)];
     assert_eq!(drawn, pinned, "the pinned draws");
+    let replaced_on_a_lied_unit = LYING_ROOTS.iter().any(|&root| {
+        let drawn = Drawn::of(root);
+        let (world, _) = suffixed_of(drawn.count, 1, Suffix::Certified, Chain::Short);
+        let unit = row_unit(world.a.named, 0) - 1 + drawn.data;
+        world.rows_on(unit).any(|object| object.n == 2)
+    });
+    assert!(
+        replaced_on_a_lied_unit,
+        "a pinned root lies about the unit that holds the captured row of the replaced object 2"
+    );
     for root in LYING_ROOTS {
         assert_eq!(lying_read(root, Lying::Honest), None, "root {root}");
         assert_eq!(lying_read(root, Lying::Unit), None, "root {root}");
@@ -5107,4 +5152,43 @@ fn a_listed_lie_that_no_read_of_the_bootstrap_covers_stops_the_history() {
     let (_, payload) = world.units(1);
     world.lies.push((payload, Lie::Corrupt));
     serve_taken(&mut world, c_host(), |_, _, _| {});
+}
+
+/// A world that still lists a lie is not judged, whichever driver ran it: the same world is judged before the lie
+/// is listed, and behind the listing its judgment stops, since no bootstrap armed the lie and the history would
+/// read as an honest run.
+#[test]
+#[should_panic(expected = "a history is judged with a lie listed and unarmed")]
+fn a_world_that_still_lists_a_lie_is_not_judged() {
+    let mut world = World::new(4, false);
+    let _ = world.judged_history();
+    let (_, payload) = world.units(1);
+    world.lies.push((payload, Lie::Corrupt));
+    let _ = world.judged_history();
+}
+
+/// No tenure activates behind a tenure whose bootstrap took a lie: the lie's damage row would excuse what the
+/// later tenure lost on a unit that its own reads found intact. The same two takeovers pass with no lie listed,
+/// and with a lie on the first successor's read of a checkpoint data unit the second successor's activation
+/// stops the history.
+#[test]
+#[should_panic(expected = "activates behind a lie its predecessor's bootstrap took")]
+fn a_later_tenure_does_not_activate_behind_a_lie_an_earlier_bootstrap_took() {
+    for lied in [false, true] {
+        let mut world = World::new(4, false);
+        if lied {
+            let unit = row_unit(world.a.named, 0);
+            world.lies.push((unit, Lie::Corrupt));
+        }
+        serve_taken(&mut world, c_host(), |_, _, _| {});
+        world.designate_fresh();
+        let served = serve_taken(&mut world, d_host(), |world, serving, _| {
+            serving.read_all(world).len()
+        });
+        assert_eq!(
+            (lied, served),
+            (false, 4),
+            "the second successor serves the cut"
+        );
+    }
 }
