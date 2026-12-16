@@ -176,7 +176,7 @@ fn run(others: u64, arrangement: u8) -> Seen {
             // A capture pass over the tenure's membership seals the tenure's suffix records, and the tenure
             // runs on until its device is quiet, as a tenure of the cycle histories does before its cut.
             serving.capture_pass();
-            serving.quiesce();
+            serving.run_until_quiet();
             // The fill joins the retained set on its payload unit.
             let joined = world.join_fill(serving, MEMBER);
             assert!(
