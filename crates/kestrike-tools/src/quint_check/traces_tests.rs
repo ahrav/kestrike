@@ -1272,3 +1272,30 @@ fn a_bound_replay_binds_the_traces_beside_its_source_and_then_reads_its_texts() 
     assert!(refused.starts_with(&format!("u{MALFORMED}")), "{refused}");
     assert_eq!(READS.get(), before + 2);
 }
+
+#[test]
+fn each_committed_trace_and_model_holds_at_most_a_hundredth_of_the_limit() {
+    let mut pending = vec![top().join("crates"), source()];
+    let (mut traces, mut models) = (0, 0);
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(&directory).unwrap() {
+            let entry = entry.unwrap();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(entry.path());
+                continue;
+            }
+            let count = match (name.ends_with(ENDING), name.ends_with(".qnt")) {
+                (true, _) => &mut traces,
+                (false, true) => &mut models,
+                (false, false) => continue,
+            };
+            *count += 1;
+            let size = entry.metadata().unwrap().len();
+            let path = entry.path();
+            assert!(size <= LIMIT / 100, "{}: {size} bytes", path.display());
+        }
+    }
+    assert!(traces > 0 && models > 0, "{traces} traces, {models} models");
+}
