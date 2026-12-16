@@ -230,18 +230,19 @@ impl<'a> Fixture<'a> {
 /// The lines a passing run of a case prints, in the order of its entry's items. An array `[first, end)` is that
 /// span of [`WITNESSES`], the recorded lines; a string is a literal line, taken as written. The literal form is for
 /// a case whose lines the recording does not hold: such a line is copied, byte for byte, from a credited run of the
-/// lane, and it is one line, so a string that holds a line break is refused.
-fn witness_lines(entry: &'static Value) -> Vec<&'static str> {
+/// lane, and it is one line as the judge splits a run's output, so a string that `Text::splitlines` does not give
+/// back whole as its one line is refused: an empty string, and one that holds a line terminator of that rule.
+pub(super) fn witness_lines(entry: &Value) -> Vec<&str> {
     let mut lines = Vec::new();
     for item in items(entry) {
         match item {
-            Value::String(line) => {
-                let line = line.to_str().expect("a literal witness line is UTF-8");
-                assert!(
-                    !line.contains(['\n', '\r']),
-                    "a literal witness line holds a line break: {line:?}"
+            Value::String(text) => {
+                assert_eq!(
+                    text.splitlines().as_slice(),
+                    std::slice::from_ref(text),
+                    "a literal witness line is one line as the judge splits lines: {text:?}"
                 );
-                lines.push(line);
+                lines.push(text.to_str().expect("a literal witness line is UTF-8"));
             }
             Value::Array(span) => {
                 let [Value::Integer(first), Value::Integer(end)] = span.as_slice() else {

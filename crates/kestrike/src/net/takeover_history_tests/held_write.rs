@@ -760,11 +760,11 @@ fn line(root: u64) -> String {
 /// A refused root list; a call on a thread whose write guard is armed, as a serving tenure's is, or holds a record
 /// that its caller has not taken; or, where a root's run panicked, one line for each root in the order of `roots`:
 /// a passing root's line as `Ok` returns it, and for a root whose run panicked the root, its ending, and the panic's
-/// location and text. The ending is `failed` with the write guard's record where the panicking tenure left a record
-/// that is not clean; otherwise `unsuccessful` where the panic's text holds `premise:`, the prefix of each premise
-/// this module states, and `failed` for any other panic. A refusal runs no root and leaves the thread's guard, its
-/// flag and its record, as the caller had it. Every root of an admitted list runs, whatever the roots before it
-/// did.
+/// location and text. The ending is `failed` with the write guard's record where the record taken from the thread
+/// behind the panic is not clean; otherwise `unsuccessful` where `premise:`, the prefix of each premise this module
+/// states, stands anywhere in the panic's report, its location and its text, and `failed` for any other panic. A
+/// refusal runs no root and leaves the thread's guard, its flag and its record, as the caller had it. Every root of
+/// an admitted list runs, whatever the roots before it did.
 fn on_roots(roots: &[u64]) -> Result<Vec<String>, String> {
     each_root(roots, line)
 }
