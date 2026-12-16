@@ -30,11 +30,34 @@
 //! A bind of a volume checks the volume twice, and each check reads the
 //! process table three times: once for open descriptors and, before and
 //! after that, for files registered with io_uring instances. Each of the
-//! three readings ends only once the host has started no process or thread
-//! through one further listing of the process table and the 100 ms behind
-//! it. On a host that keeps starting them the bind refuses with
-//! `Identity(Unverifiable("processes"))` before any driver write; run it
-//! again once the starts have stopped.
+//! second check's three readings answers only behind a quiet window: one
+//! further listing of the process table and the 100 ms behind it, through
+//! which the host has started no process or thread. A reading waits for
+//! such a window through 300 windows, so it can wait 30 seconds, with the
+//! time of its 300 listings on top, and the three readings together three
+//! times that: a bind of a volume on a host that keeps starting tasks can
+//! run more than 90 seconds before it answers, and it holds its device
+//! locks and its record that long.
+//! A reading that has no answer refuses the bind before any driver write,
+//! and the tool prints `identity: unverifiable what=<label>` with the
+//! label of the reading's cause. The list of labels is closed. The
+//! reading of open descriptors: `processes-moving`, the host started a
+//! task in every window; `processes-listing`, every listing of the process
+//! table the reading allows found a new process or followed a fall of the
+//! last task ID; `processes-threads` and `processes-descriptors`, a
+//! process's threads or a table's descriptors changed through every
+//! listing the reading allows of them; `processes-capability`, the tool
+//! lacks `CAP_SYS_PTRACE` or runs outside the initial user namespace;
+//! `processes-walker`, a thread of the reading failed to start or
+//! panicked; `processes-unread`, any other read failed. A reading of the
+//! rings: `rings-moving` and `rings-listing`, as for the descriptors;
+//! `rings-threads`, no two listings of a process's threads agreed within
+//! the reading's bound; `rings-reads` and `rings-passes`, a ring's table
+//! was listed short at every read, or a ring changed its number in every
+//! pass over a task's descriptors; `rings-unread`, any other read failed.
+//! Either reading: `processes-covered`, a mount covers an entry of `/proc`
+//! that the readings judge. Under a `moving`, `listing` or `threads`
+//! label, run the bind again once the starts have stopped.
 //!
 //! Behind the second check the kernel counts the open files of the
 //! namespace's block device and of its partitions. The bind sets the

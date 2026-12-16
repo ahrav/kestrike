@@ -289,7 +289,9 @@ fn a_namespace_held_only_by_a_process_entered_behind_a_closing_pass_s_listing_is
 /// The walk ends only on two equal counts of the tasks the host has
 /// entered. A process table whose `stat` cannot be read shows no count, so
 /// the walk over it has no answer and the check cannot show the namespace
-/// unused.
+/// unused. The check's first reading of the processes is a ring reading,
+/// which ends on the same count, so the check refuses under that reading's
+/// label for a failed read.
 #[test]
 fn a_walk_over_a_process_table_that_shows_no_count_of_entered_tasks_has_no_answer() {
     let fixture = Fixture::new(4096);
@@ -307,7 +309,7 @@ fn a_walk_over_a_process_table_that_shows_no_count_of_entered_tasks_has_no_answe
     assert_eq!(fixture.host.opened(|_| true), None);
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("rings-unread"))
     );
 }
 

@@ -913,7 +913,7 @@ fn a_walk_without_the_ptrace_capability_is_unverifiable() {
     assert_eq!(fixture.host.opened(|_| true), None);
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("processes-capability"))
     );
     fixture.file(
         "proc/self/status",
@@ -939,7 +939,7 @@ fn a_walk_outside_the_initial_user_namespace_is_unverifiable() {
     assert_eq!(fixture.host.opened(|_| true), None);
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("processes-capability"))
     );
     fs::remove_file(&user).unwrap();
     assert_eq!(fixture.host.opened(|_| true), None);
@@ -958,7 +958,8 @@ fn a_table_or_descriptor_that_cannot_be_read_fails_the_walk() {
     assert_eq!(table.host.opened(|_| true), None);
     assert_eq!(
         table.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("rings-unread")),
+        "the check's first reading, a ring reading, opens the same table"
     );
     let descriptor = Fixture::new(4096);
     descriptor.process(56);
@@ -997,7 +998,9 @@ fn a_thread_s_table_is_read_when_the_process_leader_s_is_empty() {
 /// processes under one ID, of which the walk read the first alone. The
 /// walk then has no answer and the check cannot show the namespace unused,
 /// whether the process table shows a start tick for other processes or for
-/// none.
+/// none. The check's first reading of the processes, a ring reading, lists
+/// the process twice as well, so the check refuses under that reading's
+/// label for a failed read.
 #[test]
 fn a_process_no_listing_reads_a_start_tick_for_leaves_the_walk_without_an_answer() {
     for others in [0, 3] {
@@ -1014,7 +1017,7 @@ fn a_process_no_listing_reads_a_start_tick_for_leaves_the_walk_without_an_answer
         assert_eq!(fixture.host.opened(|_| true), None, "{others} others");
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
-            Err(IdentityError::Unverifiable("processes")),
+            Err(IdentityError::Unverifiable("rings-unread")),
             "{others} others"
         );
     }
@@ -1503,7 +1506,8 @@ fn a_vanished_thread_is_skipped_and_an_unreadable_thread_table_fails_the_walk() 
     assert_eq!(unreadable.host.opened(|_| true), None);
     assert_eq!(
         unreadable.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes"))
+        Err(IdentityError::Unverifiable("rings-unread")),
+        "the check's first reading, a ring reading, opens the same table"
     );
 }
 
@@ -2396,12 +2400,10 @@ fn a_ring_pass_beside_exiting_threads_completes() {
         let every = |_: &str| true;
         let reads = || {
             let mut names = BTreeSet::new();
-            (fixture.host)
-                .ring_runs(kernel, &every, &mut names)
-                .is_some()
+            (fixture.host).ring_runs(kernel, &every, &mut names).is_ok()
                 && (fixture.host)
                     .ring_closing(kernel, &every, &mut names)
-                    .is_some()
+                    .is_ok()
         };
         let complete =
             (0..2000).all(|_| reads()) && (0..16).all(|_| fixture.host.registered(every).is_some());
@@ -2490,7 +2492,7 @@ fn a_ring_whose_table_is_not_listed_whole_is_unverifiable() {
         hold_ring(&fixture, "4242", 5, info);
         assert_eq!(
             fixture.host.check_unused("nvme1n1").map(drop),
-            Err(IdentityError::Unverifiable("processes")),
+            Err(IdentityError::Unverifiable("rings-reads")),
             "{info}"
         );
     }
@@ -5604,11 +5606,11 @@ fn an_entry_a_mount_covers_is_no_evidence_that_the_namespace_is_unused() {
         ),
         ("/sys/block/nvme1n1/holders", "holders"),
         ("/sys/class/nvme/nvme1/dev", "devices"),
-        ("/proc/loadavg", "processes"),
-        ("/proc/uptime", "processes"),
-        ("/proc/stat", "processes"),
-        ("/proc/sys/kernel/osrelease", "processes"),
-        ("/proc/sys", "processes"),
+        ("/proc/loadavg", "processes-covered"),
+        ("/proc/uptime", "processes-covered"),
+        ("/proc/stat", "processes-covered"),
+        ("/proc/sys/kernel/osrelease", "processes-covered"),
+        ("/proc/sys", "processes-covered"),
     ];
     let mut read = Vec::new();
     for (covered, label) in rows {
@@ -5793,7 +5795,8 @@ fn a_use_by_a_process_whose_proc_directory_a_mount_covers_is_not_read_as_ended()
     }
     let admitted: Vec<(bool, &str)> = cases()
         .filter(|&(ring, at)| {
-            checked(ring, Some(at), Some(at)) != Err(IdentityError::Unverifiable("processes"))
+            checked(ring, Some(at), Some(at))
+                != Err(IdentityError::Unverifiable("processes-covered"))
         })
         .collect();
     assert!(
@@ -5989,7 +5992,7 @@ fn read_beside_a_moving_ring(moves: bool, early_holds: bool) -> RingReading {
         let mut names = BTreeSet::new();
         let made = (fixture.host).ring_runs(kernel, &|_: &str| true, &mut names);
         seen = mover.join().unwrap();
-        made.map(|()| names.into_iter().collect())
+        made.ok().map(|()| names.into_iter().collect())
     });
     // SAFETY: `watch` is an open descriptor this function owns; the calls take no pointer.
     unsafe {
@@ -8265,7 +8268,7 @@ fn a_mount_in_a_process_directory_covers_where_path_lookup_reaches_it() {
         Ok(()),
         "premise: two whole procfs mounts at /proc"
     );
-    let covered = Err(IdentityError::Unverifiable("processes"));
+    let covered = Err(IdentityError::Unverifiable("processes-covered"));
     for (parent, expected) in [(23, covered.clone()), (22, Ok(()))] {
         let tmpfs = format!("24 {parent} 0:40 / /proc/4242/fd rw - tmpfs tmpfs rw\n");
         assert_eq!(check(&tmpfs), expected, "a tmpfs on procfs {parent}");
@@ -8652,7 +8655,7 @@ fn a_cover_recorded_at_the_resolved_path_of_a_linked_proc_base_is_seen() {
         );
         assert_eq!(
             check(linked, "tmpfs /proc/4242/fd tmpfs rw 0 0\n"),
-            Err(IdentityError::Unverifiable("processes")),
+            Err(IdentityError::Unverifiable("processes-covered")),
             "a mount inside a process's directory, proc linked: {linked}"
         );
     }

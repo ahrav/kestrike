@@ -3,8 +3,12 @@
 
 use std::ffi::CStr;
 use std::io;
+use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 
-use super::{Facts, Node, Os, Queue, Status, Walker};
+use super::super::identity::walk_label;
+use super::super::reading_label_tests::printed;
+use super::{Facts, Node, Os, Queue, Status, Unanswered, Walker, answer, keep};
 
 /// A descriptor table whose descriptor `n` answers `statx` with record `n`.
 struct Records(Vec<libc::statx>);
@@ -83,17 +87,79 @@ fn a_descriptor_whose_file_type_is_withheld_fails_the_walk() {
     };
     assert_eq!(
         read(statx_record(libc::STATX_TYPE, libc::S_IFBLK, (259, 3))),
-        (vec![device], false),
+        (vec![device], None),
         "premise: a block device's descriptor is found"
     );
     assert_eq!(
         read(statx_record(libc::STATX_TYPE, libc::S_IFREG, (0, 0))),
-        (vec![], false),
+        (vec![], None),
         "premise: a regular file of unknown inode is passed over"
     );
     assert_eq!(
         read(statx_record(0, libc::S_IFBLK, (259, 3))),
-        (vec![], true),
+        (vec![], Some(Unanswered::Unread)),
         "a descriptor of unknown type was passed over"
     );
+}
+
+/// A walker that panics fails the walk as a failed walker. The walk
+/// catches the panic, sets the queue aborted so that no other walker waits
+/// for the work it left, and has no answer, and the check prints that
+/// cause under the walk's walker label. The table here panics at its first
+/// read, the stat of the queued process's `task` directory.
+#[test]
+fn a_walker_that_panics_fails_the_walk_under_the_walker_label() {
+    let os = Records(Vec::new());
+    let queue = Queue::<()>::default();
+    queue.push(&queue.processes, &mut vec![7], true);
+    queue.listed.store(true, Ordering::Release);
+    let facts = Facts {
+        reports_count: true,
+        kcmp: true,
+        begun: None,
+        walkers: 1,
+    };
+    let found = Mutex::new(Ok(Vec::new()));
+    Walker::new(&os, &queue, &|_| true, facts).walk(&found);
+    assert!(
+        queue.aborted.load(Ordering::Acquire),
+        "premise: the walker panicked at the table's first read"
+    );
+    assert_eq!(answer(found, Ok(())), Err(Unanswered::Walker));
+    assert_eq!(
+        printed(walk_label(Unanswered::Walker)),
+        "kestrike-bind: identity: unverifiable what=processes-walker"
+    );
+}
+
+/// A walk returns the cause of the first walker that failed or could not
+/// start. A walker that fails later, a walker that finds nodes and rounds
+/// or closing passes that fail behind it leave that cause standing, and a
+/// walk whose walkers all read on returns the cause of its rounds or its
+/// closing passes.
+#[test]
+fn a_walk_returns_the_cause_of_its_first_failed_walker() {
+    let file = Node::File {
+        major: 8,
+        minor: 1,
+        inode: 12,
+    };
+    let found = Mutex::new(Ok(Vec::new()));
+    keep(&found, Ok(vec![file]));
+    keep(&found, Err(Unanswered::Descriptors));
+    keep(&found, Err(Unanswered::Threads));
+    keep(&found, Ok(vec![file]));
+    assert_eq!(
+        answer(found, Err(Unanswered::Moving)),
+        Err(Unanswered::Descriptors)
+    );
+    let found = Mutex::new(Ok(Vec::new()));
+    keep(&found, Ok(vec![file, file]));
+    assert_eq!(
+        answer(found, Err(Unanswered::Moving)),
+        Err(Unanswered::Moving)
+    );
+    let found = Mutex::new(Ok(Vec::new()));
+    keep(&found, Ok(vec![file, file]));
+    assert_eq!(answer(found, Ok(())), Ok(vec![file]));
 }

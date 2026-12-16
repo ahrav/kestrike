@@ -10,7 +10,7 @@ use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -18,8 +18,10 @@ use std::time::Duration;
 use super::fixture::{
     Fixture, RELEASE, Slots, TRACER, hold_ring, make_fifo, release, ring_info, ring_info_listing,
 };
-use super::identity::IdentityError;
+use super::identity::{IdentityError, ring_label};
+use super::reading_label_tests::printed;
 use super::rings::{Kernel, registered_files};
+use super::walk::Unanswered;
 use crate::exact_child;
 
 /// Bounds the case's fresh child, which runs two threads and three ring
@@ -211,7 +213,7 @@ fn a_release_a_mount_covers_does_not_show_a_count_alone_whole() {
     );
     assert_eq!(
         checked("tmpfs /proc/sys/kernel/osrelease tmpfs rw 0 0\n"),
-        Err(IdentityError::Unverifiable("processes")),
+        Err(IdentityError::Unverifiable("processes-covered")),
         "a covered release admitted"
     );
 }
@@ -264,7 +266,7 @@ fn a_round_keeps_each_matching_name_once_and_no_other_name() {
         &mut BTreeSet::new(),
         &mut kept,
     );
-    assert_eq!(round, Some(()));
+    assert_eq!(round, Ok(()));
     let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
     assert_eq!(kept, ["nvme1n1"]);
 }
@@ -447,8 +449,12 @@ fn a_ring_that_moves_during_every_pass_leaves_the_check_without_an_answer() {
     );
     assert_eq!(
         checked,
-        Err(IdentityError::Unverifiable("processes")),
+        Err(IdentityError::Unverifiable("rings-passes")),
         "a ring that moved during every pass, {moves} times"
+    );
+    assert_eq!(
+        printed(ring_label(Unanswered::Passes)),
+        "kestrike-bind: identity: unverifiable what=rings-passes"
     );
 }
 
@@ -584,7 +590,7 @@ fn a_table_whose_rings_change_numbers_in_every_pass_leaves_the_check_without_an_
     );
     assert_eq!(
         checked,
-        Err(IdentityError::Unverifiable("processes")),
+        Err(IdentityError::Unverifiable("rings-passes")),
         "a table whose rings changed numbers in each of {passes} passes"
     );
 }
@@ -605,7 +611,7 @@ fn a_ring_of_a_process_under_a_reused_id_is_read() {
     let first = fixture
         .host
         .ring_round(kernel, &namespace, &mut seen, &mut kept);
-    assert_eq!(first, Some(()));
+    assert_eq!(first, Ok(()));
     assert!(
         kept.is_empty(),
         "premise: the first process's ring is empty"
@@ -616,7 +622,7 @@ fn a_ring_of_a_process_under_a_reused_id_is_read() {
     let second = fixture
         .host
         .ring_round(kernel, &namespace, &mut seen, &mut kept);
-    assert_eq!(second, Some(()));
+    assert_eq!(second, Ok(()));
     let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
     assert_eq!(kept, ["nvme1n1"]);
 }
@@ -646,11 +652,88 @@ fn a_process_without_a_start_tick_under_an_id_listed_without_one_fails_the_pass(
     );
     fs::remove_file(fixture.host.proc.join("4242/task/4242/stat")).unwrap();
     let mut seen = BTreeSet::new();
-    assert_eq!(round(&mut seen), registered, "one listing without a tick");
-    assert_eq!(round(&mut seen), None, "a second listing without a tick");
+    assert_eq!(
+        round(&mut seen).ok(),
+        registered,
+        "one listing without a tick"
+    );
+    assert_eq!(
+        round(&mut seen),
+        Err(Unanswered::Unread),
+        "a second listing without a tick"
+    );
     assert_eq!(fixture.host.registered(namespace), None);
     fixture.thread_started(4242, 4242, 9);
-    assert_eq!(round(&mut seen), registered, "a process with a tick");
-    assert_eq!(round(&mut seen), Some(Vec::new()), "the same process");
+    assert_eq!(round(&mut seen).ok(), registered, "a process with a tick");
+    assert_eq!(round(&mut seen), Ok(Vec::new()), "the same process");
     assert_eq!(seen.len(), 2);
+}
+
+/// A ring whose `fdinfo` shows a count and no slot at every read may hide
+/// the namespace, so the ring pass reads it again up to its bound on the
+/// reads of one ring and then has no answer. The check prints that cause
+/// under the rings' reads label.
+#[test]
+fn a_ring_listed_short_at_every_read_refuses_under_the_reads_label() {
+    let fixture = Fixture::new(4096);
+    let unlisted = ring_info(&["a", "b"]).replace("    0: a\n    1: b\n", "");
+    assert_eq!(
+        registered_files(&unlisted, false),
+        None,
+        "premise: the text lists the table short"
+    );
+    hold_ring(&fixture, "4242", 5, &unlisted);
+    for closing in [false, true] {
+        assert_eq!(
+            fixture.host.registered_through(|_| true, closing),
+            Err(Unanswered::Reads),
+            "closing passes: {closing}"
+        );
+    }
+    assert_eq!(
+        printed(ring_label(Unanswered::Reads)),
+        "kestrike-bind: identity: unverifiable what=rings-reads"
+    );
+}
+
+/// A run of the ring pass whose every round lists a process no earlier
+/// round listed does not settle, so the pass fails once the run has made
+/// its sixteen listings, and the check prints that cause under the rings'
+/// listing label. The predicate here enters one more process, with a ring
+/// of its own, as the pass reads the ring of the newest one: the listing
+/// that named that process has ended by then, so the next round lists it.
+#[test]
+fn a_run_whose_every_round_lists_a_new_process_refuses_under_the_listing_label() {
+    let fixture = Fixture::new(4096);
+    let hold = |process: u32| {
+        let registered = format!("held-{process}");
+        hold_ring(
+            &fixture,
+            &(4242 + process).to_string(),
+            5,
+            &ring_info(&[&registered]),
+        );
+    };
+    hold(0);
+    let newest = AtomicU32::new(0);
+    let entering = |name: &str| {
+        let read: u32 = name.strip_prefix("held-").unwrap().parse().unwrap();
+        if (newest.compare_exchange(read, read + 1, Ordering::SeqCst, Ordering::SeqCst)).is_ok() {
+            hold(read + 1);
+        }
+        false
+    };
+    assert_eq!(
+        fixture.host.registered_through(entering, false),
+        Err(Unanswered::Listing)
+    );
+    assert_eq!(
+        newest.load(Ordering::SeqCst),
+        16,
+        "premise: each of the run's sixteen rounds read one new process"
+    );
+    assert_eq!(
+        printed(ring_label(Unanswered::Listing)),
+        "kestrike-bind: identity: unverifiable what=rings-listing"
+    );
 }

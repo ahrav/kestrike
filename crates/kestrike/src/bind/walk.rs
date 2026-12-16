@@ -102,7 +102,8 @@
 //! included, as it enters the task in the process table, and `stat`
 //! reports the count. The walk reads the count before a pass and again
 //! [`ENTRY`] after the pass's last read, and ends with the first pass
-//! whose two counts are equal. A pass starts no thread, since each start
+//! whose two counts are equal, a quiet window. A pass starts no thread,
+//! since each start
 //! would move the count. Between equal counts the host entered no task, so
 //! every task the process table holds at the later count was in it when
 //! the pass began, and the pass listed it. A
@@ -128,8 +129,9 @@
 //! entry, so only another task on the table the copy was taken from can
 //! close a descriptor there meanwhile: this limit bears on a descriptor
 //! that a thread closes while another thread of its table forks. A
-//! process table whose `stat` shows no count, and a host that enters a
-//! task across each of [`CLOSINGS`] passes, fail the walk.
+//! process table whose `stat` shows no count fails the walk, and so does a
+//! host that enters a task in each of [`CLOSINGS`] windows in a row, a
+//! window being one pass with the wait and the count behind it.
 //!
 //! A task that calls `unshare(CLONE_FILES)` moves onto a copy of its table,
 //! and every other task on that table keeps it. The host takes the copy,
@@ -606,10 +608,14 @@ const PER_READER: usize = 16;
 /// Listings of the process table one walk makes before it fails: each but
 /// the last found a process no earlier one listed.
 const ROUNDS: usize = 16;
-/// Closing passes one walk, or one ring pass, makes before it fails: each
-/// but the last was followed by a count of entered tasks that had moved
-/// since the count before it.
-const CLOSINGS: usize = 16;
+/// Waited windows one walk, or one ring pass, spends on its closing passes
+/// before it fails. A window is one closing pass, the wait of [`ENTRY`]
+/// behind it and the count of entered tasks behind that. The reading ends
+/// with the first window whose count equals the count before it, and fails
+/// once this many windows in a row each showed a moved count. The bound
+/// counts windows and reads no clock: the waits of 300 windows are 30 s,
+/// and the passes' own time comes on top.
+const CLOSINGS: usize = 300;
 /// The wait between a closing pass's last read and the count of entered
 /// tasks that follows it. Every walk and every ring pass relies on the host
 /// entering a task in the process table, and among its process's threads,
@@ -627,6 +633,43 @@ const LISTINGS: usize = 64;
 const KCMP_FILES: c_int = 2;
 /// The bit of `CAP_SYS_PTRACE` in a capability set, from `linux/capability.h`.
 const CAP_SYS_PTRACE: u32 = 19;
+
+/// Why a descriptor walk, or a ring pass, has no answer. The in-use check
+/// prints one label for each cause of each reading, and a cause a reading
+/// cannot give prints as that reading's [`Unread`](Self::Unread).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unanswered {
+    /// The count of entered tasks moved across each of the [`CLOSINGS`]
+    /// windows [`closed`] waits.
+    Moving,
+    /// Each of the [`ROUNDS`] listings of the process table [`settled`]
+    /// allows found a process no earlier one listed or, in a walk,
+    /// followed within two rounds a fall of the last task ID.
+    Listing,
+    /// The listings of one process's threads reached their bound. A walk:
+    /// none of [`LISTINGS`] listings agreed with the thread count, or each
+    /// of [`THREAD_RELISTS`] listings of a recheck named a new thread. A
+    /// ring pass: its listings held no exact pair.
+    Threads,
+    /// Each of [`RELISTS`] listings of one descriptor table returned a
+    /// number the walk had yet to read.
+    Descriptors,
+    /// Each read a ring pass allows of one ring's `fdinfo` listed the
+    /// ring's table short.
+    Reads,
+    /// Each pass a ring pass allows over one task's descriptor table showed
+    /// a sign of a moved ring.
+    Passes,
+    /// The thread that called the walk lacks `CAP_SYS_PTRACE`, or this
+    /// process runs outside the initial user namespace.
+    Capability,
+    /// A walker thread could not start, or panicked.
+    Walker,
+    /// Any other read failed or returned malformed data, the count of
+    /// entered tasks among them, or a listing found a process without a
+    /// start tick under an ID an earlier listing found without one.
+    Unread,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Node {
@@ -857,24 +900,39 @@ impl Host {
     /// lack one held only in the copy of a table whose task the host had
     /// yet to enter.
     ///
-    /// Returns `None` when the calling thread lacks `CAP_SYS_PTRACE` or this
-    /// process runs outside the initial user namespace, so `proc` may hide
-    /// processes from it and the walkers it starts, when `proc` cannot be
-    /// opened, a listing read fails or
-    /// yields a malformed record, a table or descriptor cannot be read for a
-    /// reason other than its process or descriptor vanishing, a table keeps
-    /// returning unread descriptor numbers through [`RELISTS`] listings, no
-    /// listing of a process's threads agrees with its thread count, a walker
-    /// thread fails to spawn, a walker panics, a listing finds a process
-    /// without a start tick under an ID an earlier listing found without
-    /// one, each of [`ROUNDS`] listings finds a process no earlier one
-    /// listed or follows, within two rounds, a fall of the last task ID
-    /// `proc` reports, or, with `closing`, `proc`'s `stat` shows no count of
-    /// entered tasks or
-    /// that count moved across each of [`CLOSINGS`] closing passes. Each
-    /// round joins the walkers it started, so every walker thread has
+    /// Each round joins the walkers it started, so every walker thread has
     /// exited before the calling thread reads on behind the round, and
     /// before the walk returns.
+    ///
+    /// # Errors
+    ///
+    /// Where a walker failed, the walk returns the cause of the first
+    /// walker that did, whatever its rounds or its closing passes return.
+    ///
+    /// - [`Unanswered::Capability`] when the calling thread lacks
+    ///   `CAP_SYS_PTRACE` or this process runs outside the initial user
+    ///   namespace, so `proc` may hide processes from it and the walkers it
+    ///   starts.
+    /// - [`Unanswered::Listing`] when each of [`ROUNDS`] listings finds a
+    ///   process no earlier one listed or follows, within two rounds, a
+    ///   fall of the last task ID `proc` reports.
+    /// - [`Unanswered::Threads`] when none of [`LISTINGS`] listings of a
+    ///   process's threads agrees with its thread count, or each of
+    ///   [`THREAD_RELISTS`] listings a recheck makes of them names a new
+    ///   thread.
+    /// - [`Unanswered::Descriptors`] when a table keeps returning unread
+    ///   descriptor numbers through [`RELISTS`] listings.
+    /// - [`Unanswered::Walker`] when a walker thread fails to spawn or a
+    ///   walker panics.
+    /// - [`Unanswered::Moving`] when, with `closing`, the count of entered
+    ///   tasks moved across each of [`CLOSINGS`] windows, each a closing
+    ///   pass with the wait and the count behind it.
+    /// - [`Unanswered::Unread`] when `proc` cannot be opened, a listing read
+    ///   fails or yields a malformed record, a table or descriptor cannot
+    ///   be read for a reason other than its process or descriptor
+    ///   vanishing, a listing finds a process without a start tick under an
+    ///   ID an earlier listing found without one, or, with `closing`,
+    ///   `proc`'s `stat` shows no count of entered tasks.
     ///
     /// # Panics
     ///
@@ -885,13 +943,14 @@ impl Host {
         &self,
         matches: impl Fn(Node) -> bool + Sync,
         closing: bool,
-    ) -> Option<Vec<Node>> {
+    ) -> Result<Vec<Node>, Unanswered> {
         if !traces_every_process(&self.proc) {
-            return None;
+            return Err(Unanswered::Capability);
         }
         let root = CString::new(self.proc.as_os_str().as_bytes())
             .ok()
-            .and_then(|path| Directory::open(libc::AT_FDCWD, &path).ok())?;
+            .and_then(|path| Directory::open(libc::AT_FDCWD, &path).ok())
+            .ok_or(Unanswered::Unread)?;
         let kcmp = numbers_tasks_as_kcmp(&self.proc);
         let os = Procfs {
             root,
@@ -914,13 +973,11 @@ impl Host {
             begun,
             walkers,
         };
-        let found = Mutex::new(Some(Vec::new()));
+        let found = Mutex::new(Ok(Vec::new()));
         let round = |seen: &mut BTreeSet<Listed>| {
             // A listing reads on from where the directory's last one ended,
             // so each round lists through a descriptor of its own.
-            let Ok(table) = os.open(c".") else {
-                return false;
-            };
+            let table = os.open(c".").map_err(|_| Unanswered::Unread)?;
             let queue = Queue::<ProcfsTable>::default();
             let walk = || {
                 // SAFETY: `unshare` takes no memory arguments. On success,
@@ -944,7 +1001,7 @@ impl Host {
                     for walker in &mut started[..walkers] {
                         *walker = thread::Builder::new().spawn_scoped(scope, walk).ok();
                         if walker.is_none() {
-                            keep(&found, None);
+                            keep(&found, Err(Unanswered::Walker));
                         }
                     }
                     // Each walker is joined before its handle goes, so the
@@ -979,10 +1036,11 @@ impl Host {
         answer(found, walked)
     }
 
-    /// [`opened_through`](Self::opened_through) with its closing passes.
+    /// [`opened_through`](Self::opened_through) with its closing passes,
+    /// and `None` where it has no answer.
     #[cfg(test)]
     pub(crate) fn opened(&self, matches: impl Fn(Node) -> bool + Sync) -> Option<Vec<Node>> {
-        self.opened_through(matches, true)
+        self.opened_through(matches, true).ok()
     }
 }
 
@@ -1004,8 +1062,12 @@ pub(super) type Listed = (u32, Option<u64>);
 /// between them. A reading at or above that one shows no turn only on the
 /// module's premise that a cursor which turned back still stands below the
 /// earlier reading. A failed reading shows nothing, so rounds that can read
-/// no ID end with the first round that lists no new process. Reports
-/// whether every round succeeded and one within [`ROUNDS`] ended them.
+/// no ID end with the first round that lists no new process.
+///
+/// # Errors
+///
+/// The cause of the first round that failed, and [`Unanswered::Listing`]
+/// when none of [`ROUNDS`] rounds ended them.
 ///
 /// A process the last listing passed over while its parent exited unread
 /// took an ID below its parent's, and that parent, which no earlier round
@@ -1021,9 +1083,9 @@ pub(super) type Listed = (u32, Option<u64>);
 /// walk and a ring pass each follow their rounds with the closing passes
 /// [`closed`] states, which read the tables of both.
 pub(super) fn settled<P: Ord>(
-    round: impl FnMut(&mut BTreeSet<P>) -> bool,
+    round: impl FnMut(&mut BTreeSet<P>) -> Result<(), Unanswered>,
     last: impl Fn() -> Option<u32>,
-) -> bool {
+) -> Result<(), Unanswered> {
     rounds(&mut BTreeSet::new(), round, last)
 }
 
@@ -1031,40 +1093,45 @@ pub(super) fn settled<P: Ord>(
 /// process the rounds took up once they end.
 fn rounds<P: Ord>(
     seen: &mut BTreeSet<P>,
-    mut round: impl FnMut(&mut BTreeSet<P>) -> bool,
+    mut round: impl FnMut(&mut BTreeSet<P>) -> Result<(), Unanswered>,
     last: impl Fn() -> Option<u32>,
-) -> bool {
+) -> Result<(), Unanswered> {
     let mut mark = last();
     // Rounds, up to this one, since a reading of the last ID fell.
     let mut ordered = 0;
     for _ in 0..ROUNDS {
         let before = seen.len();
-        if !round(seen) {
-            return false;
-        }
+        round(seen)?;
         let now = last();
         let fell = mark.zip(now).is_some_and(|(mark, now)| now < mark);
         ordered = if fell { 0 } else { ordered + 1 };
         mark = now.or(mark);
         if seen.len() == before && ordered >= 2 {
-            return true;
+            return Ok(());
         }
     }
-    false
+    Err(Unanswered::Listing)
 }
 
 /// Ends a walk whose rounds have ended, or fails it. Each closing `pass`
 /// lists the process table and every listed process's threads, reads each
-/// table the walk has yet to read, and reports whether its listing and
-/// every read succeeded. `count` reads the tasks the host has entered in
-/// the process table since boot, and `wait` waits [`ENTRY`]. `closed`
+/// table the walk has yet to read, and fails with the cause of a listing
+/// of its own that failed. `count` reads the tasks the host has entered
+/// in the process table since boot, and `wait` waits [`ENTRY`]. `closed`
 /// counts, runs a pass, waits and counts again, and ends the walk with the
 /// first pass whose two counts are equal; the later count of a pass that
-/// does not end the walk is the earlier count of the next. Reports whether
-/// every pass and count succeeded and one of [`CLOSINGS`] passes ended the
-/// walk. A ring pass ends its rounds through `closed` too, with a `pass`
-/// that reads the table of every listed task again; the paragraph below
+/// does not end the walk is the earlier count of the next. A ring pass
+/// ends its rounds through `closed` too, with a `pass` that reads the
+/// table of every listed task again and fails with the cause of a listing
+/// or a read that failed; the paragraph below
 /// then holds of the ring pass, with a ring as the descriptor.
+///
+/// # Errors
+///
+/// [`Unanswered::Unread`] at once for a count that cannot be read, the
+/// cause of a failed pass at once, ahead of its wait, and
+/// [`Unanswered::Moving`] when the count moved across each of [`CLOSINGS`]
+/// windows, each one pass with the wait and the count behind it.
 ///
 /// Between equal counts the host entered no task. Every task the process
 /// table holds at the later count was therefore in it before the pass
@@ -1079,27 +1146,21 @@ fn rounds<P: Ord>(
 /// before the walk until the later count, in a table the walk read while
 /// it was there.
 pub(super) fn closed(
-    mut pass: impl FnMut() -> bool,
+    mut pass: impl FnMut() -> Result<(), Unanswered>,
     count: impl Fn() -> Option<u64>,
     mut wait: impl FnMut(),
-) -> bool {
-    let Some(mut entered) = count() else {
-        return false;
-    };
+) -> Result<(), Unanswered> {
+    let mut entered = count().ok_or(Unanswered::Unread)?;
     for _ in 0..CLOSINGS {
-        if !pass() {
-            return false;
-        }
+        pass()?;
         wait();
-        let Some(now) = count() else {
-            return false;
-        };
+        let now = count().ok_or(Unanswered::Unread)?;
         if now == entered {
-            return true;
+            return Ok(());
         }
         entered = now;
     }
-    false
+    Err(Unanswered::Moving)
 }
 
 /// The count and the wait [`closed`] takes over the process table at
@@ -1116,29 +1177,34 @@ pub(super) fn entry_guard(proc: &Path) -> (impl Fn() -> Option<u64>, impl FnMut(
 /// made by `round`, and then, with a `guard`, the closing passes [`closed`]
 /// states, each made by [`closing`] over the processes the rounds took up,
 /// with the guard's count and wait as [`closed`] takes them. Without a
-/// guard the walk ends with its rounds. Reports whether the rounds ended
-/// and, with a guard, a closing pass then ended the walk.
+/// guard the walk ends with its rounds.
+///
+/// # Errors
+///
+/// As [`settled`] for the rounds and, with a guard, as [`closed`] for the
+/// closing passes behind them.
 fn ended<O: Os, M: Fn(Node) -> bool>(
     os: &O,
     matches: &M,
     facts: Facts,
-    found: &Mutex<Option<Vec<Node>>>,
-    round: impl FnMut(&mut BTreeSet<Listed>) -> bool,
+    found: &Found,
+    round: impl FnMut(&mut BTreeSet<Listed>) -> Result<(), Unanswered>,
     guard: Option<(impl Fn() -> Option<u64>, impl FnMut())>,
-) -> bool {
+) -> Result<(), Unanswered> {
     let mut seen = BTreeSet::new();
     let alone = Facts {
         walkers: 1,
         ..facts
     };
-    rounds(&mut seen, round, || os.last_task())
-        && guard.is_none_or(|(count, wait)| {
-            closed(
-                || closing(os, matches, alone, &mut seen, found),
-                count,
-                wait,
-            )
-        })
+    rounds(&mut seen, round, || os.last_task())?;
+    let Some((count, wait)) = guard else {
+        return Ok(());
+    };
+    closed(
+        || closing(os, matches, alone, &mut seen, found),
+        count,
+        wait,
+    )
 }
 
 /// One closing pass of a walk over `os`, made by the calling thread alone:
@@ -1159,19 +1225,21 @@ fn ended<O: Os, M: Fn(Node) -> bool>(
 /// process's ID again, since a thread that no listing of the walk named
 /// may have taken that ID by an exec, and the leader may have moved onto a
 /// table of its own. Adds the nodes the
-/// pass found to `found`, or clears `found` when a read failed, and
-/// reports whether the listing read every entry and identified every
-/// process, as [`unlisted`] states.
+/// pass found to `found`, or leaves a failed read's cause there.
+///
+/// # Errors
+///
+/// [`Unanswered::Unread`] when the process table cannot be opened, or when
+/// the listing did not read every entry or identify every process, as
+/// [`unlisted`] states.
 fn closing<O: Os, M: Fn(Node) -> bool>(
     os: &O,
     matches: &M,
     facts: Facts,
     seen: &mut BTreeSet<Listed>,
-    found: &Mutex<Option<Vec<Node>>>,
-) -> bool {
-    let Ok(table) = os.open(c".") else {
-        return false;
-    };
+    found: &Found,
+) -> Result<(), Unanswered> {
+    let table = os.open(c".").map_err(|_| Unanswered::Unread)?;
     let last = os.last_task();
     let mut pids = Vec::new();
     let mut records = vec![0u8; LISTING];
@@ -1200,7 +1268,9 @@ fn closing<O: Os, M: Fn(Node) -> bool>(
     let mut walker = Walker::new(os, &queue, matches, facts);
     walker.closing = true;
     walker.walk(found);
-    listed.is_ok() && identified
+    (listed.is_ok() && identified)
+        .then_some(())
+        .ok_or(Unanswered::Unread)
 }
 
 /// Adds each of `pids`, the processes one listing of a process table
@@ -1286,23 +1356,36 @@ fn started(tick: &(impl Fn(u32) -> Option<u64> + Sync), pids: &[u32]) -> Vec<Opt
     })
 }
 
+/// What the walkers of one walk have found: every node they kept, or the
+/// cause of the first walker that failed or could not start.
+type Found = Mutex<Result<Vec<Node>, Unanswered>>;
+
 /// The walk's answer once every walker has finished: every node the walkers
-/// kept, once each, in ascending order, or `None` when a walker failed or
-/// could not start, or `walked` is unset because a listing failed or the
-/// rounds did not settle.
-fn answer(found: Mutex<Option<Vec<Node>>>, walked: bool) -> Option<Vec<Node>> {
-    let mut found = found.into_inner().ok().flatten().filter(|_| walked)?;
+/// kept, once each, in ascending order.
+///
+/// # Errors
+///
+/// The cause `found` holds for the first walker that failed or could not
+/// start, and [`Unanswered::Walker`] for a `found` that a panic left
+/// poisoned, each whatever `walked` holds; otherwise the cause `walked`
+/// holds for a listing that failed, rounds that did not settle or closing
+/// passes that did not end the walk.
+fn answer(found: Found, walked: Result<(), Unanswered>) -> Result<Vec<Node>, Unanswered> {
+    let mut found = found.into_inner().unwrap_or(Err(Unanswered::Walker))?;
+    walked?;
     found.sort_unstable();
     found.dedup();
-    Some(found)
+    Ok(found)
 }
 
-/// Adds a walker's result to `found`, or clears it when the walker failed.
-fn keep(found: &Mutex<Option<Vec<Node>>>, walked: Option<Vec<Node>>) {
+/// Adds a walker's result to `found`, or leaves there the cause of the
+/// first walker that failed.
+fn keep(found: &Found, walked: Result<Vec<Node>, Unanswered>) {
     if let Ok(mut found) = found.lock() {
         match (found.as_mut(), walked) {
-            (Some(found), Some(mut walked)) => found.append(&mut walked),
-            _ => *found = None,
+            (Ok(found), Ok(mut walked)) => found.append(&mut walked),
+            (Ok(_), Err(cause)) => *found = Err(cause),
+            (Err(_), _) => {}
         }
     }
 }
@@ -1376,13 +1459,22 @@ impl<T, C: Count> Queue<T, C> {
     /// [`Os::own_process`] names it, is added to `seen` and left off the
     /// lane, for the caller to walk once the walkers have finished. The
     /// start ticks of the listed IDs are read once the listing ends, by
-    /// [`unlisted`]. Reports whether the listing read every entry and
-    /// identified every process, as [`unlisted`] states.
+    /// [`unlisted`].
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered::Unread`] when the listing did not read every entry or
+    /// identify every process, as [`unlisted`] states.
     ///
     /// # Panics
     ///
     /// As [`unlisted`].
-    fn list<O: Os<Table = T>>(&self, os: &O, root: &T, seen: &mut BTreeSet<Listed>) -> bool {
+    fn list<O: Os<Table = T>>(
+        &self,
+        os: &O,
+        root: &T,
+        seen: &mut BTreeSet<Listed>,
+    ) -> Result<(), Unanswered> {
         let mut pids = Vec::new();
         let mut records = vec![0u8; LISTING];
         let listed = os.entries(root, &mut records, |name| pids.extend(decimal(name)));
@@ -1399,7 +1491,9 @@ impl<T, C: Count> Queue<T, C> {
         }
         self.push(&self.processes, &mut batch, true);
         self.listed.store(true, Ordering::Release);
-        listed.is_ok() && identified
+        (listed.is_ok() && identified)
+            .then_some(())
+            .ok_or(Unanswered::Unread)
     }
 
     /// Queues `items` on `lane`, counting each as pending when `work` is set.
@@ -1542,9 +1636,10 @@ struct Walker<'w, M, O: Os, C> {
     facts: Facts,
     records: Vec<u8>,
     found: Vec<Node>,
-    /// Whether a table or descriptor this walker read failed with an error
-    /// other than `ENOENT`.
-    failed: bool,
+    /// The cause of the first failure among this walker's reads: a table or
+    /// descriptor that failed with an error other than `ENOENT`, or a bound
+    /// on listing a table or a process's threads again that was reached.
+    failed: Option<Unanswered>,
     /// Whether a descriptor read since this was last cleared had vanished.
     vanished: bool,
     /// Whether this walker makes a closing pass: its rechecks then read
@@ -1564,33 +1659,35 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
             facts,
             records: vec![0u8; RECORDS],
             found: Vec::new(),
-            failed: false,
+            failed: None,
             vanished: false,
             closing: false,
         }
     }
 
-    /// Runs this walker and adds its result to `found`, or clears `found`
-    /// when it failed. A walker that panicked leaves its work unfinished,
+    /// Runs this walker and adds its result to `found`, or leaves its cause
+    /// there when it failed: [`Unanswered::Walker`] for a panic. A walker
+    /// that panicked leaves its work unfinished,
     /// so it sets the queue aborted and the others stop instead of waiting
     /// for it.
-    fn walk(self, found: &Mutex<Option<Vec<Node>>>) {
+    fn walk(self, found: &Found) {
         let queue = self.queue;
         let walked = panic::catch_unwind(AssertUnwindSafe(|| self.run()));
         if walked.is_err() {
             queue.aborted.store(true, Ordering::Release);
         }
-        keep(found, walked.ok().flatten());
+        keep(found, walked.unwrap_or(Err(Unanswered::Walker)));
     }
 
     /// Reads queued shares, then the threads of processes whose leader's
     /// table is read, then threads' own tables, before taking new processes,
-    /// until all work is finished. `None` when a read failed.
-    fn run(mut self) -> Option<Vec<Node>> {
+    /// until all work is finished. Fails with the cause of its first read
+    /// that failed.
+    fn run(mut self) -> Result<Vec<Node>, Unanswered> {
         loop {
             if self.queue.queued.load(Ordering::Acquire) == 0 {
                 if self.queue.drained() {
-                    return (!self.failed).then_some(self.found);
+                    return self.failed.map_or(Ok(self.found), Err);
                 }
                 yield_now();
                 continue;
@@ -1688,8 +1785,8 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
         let pid = leader.pid;
         let mut failure = None;
         let tids = self.tids(pid, &mut failure);
-        if let Some(error) = failure {
-            self.note(&error);
+        if let Some(cause) = failure {
+            self.fail(cause);
         }
         let shared: Vec<bool> = tids
             .iter()
@@ -1855,8 +1952,8 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
         for _ in 0..THREAD_RELISTS {
             let mut failure = None;
             let tids = self.tids(pid, &mut failure);
-            if let Some(error) = failure {
-                self.note(&error);
+            if let Some(cause) = failure {
+                self.fail(cause);
             }
             let ticks: Vec<(u32, Option<u64>)> = tids
                 .into_iter()
@@ -1928,7 +2025,7 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
             reread = false;
             relisted.append(&mut started);
         }
-        self.failed = true;
+        self.fail(Unanswered::Threads);
     }
 
     /// Whether a thread from before the walk shows which table the ID of
@@ -2003,23 +2100,25 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
     }
 
     /// The IDs of `pid`'s threads other than its leader, empty when it has
-    /// one thread. A failure to stat or list `<pid>/task` is left in `failure`.
+    /// one thread. A failure to stat or list `<pid>/task` leaves in
+    /// `failure` the cause it fails the walk with, and none where the
+    /// error is the `ENOENT` of a process that vanished.
     ///
     /// The kernel resumes a listing by count once a thread it stood on has
     /// exited, and so passes over a thread that stays when threads exit
     /// during the listing. A listing is kept only when it names as many tasks
     /// as the directory's link count reports both before and after it, which
     /// no listing a single exit shortened does. The directory is listed
-    /// again otherwise, up to [`LISTINGS`] times, and `failure` then holds an
-    /// error that fails the walk.
-    fn tids(&mut self, pid: u32, failure: &mut Option<io::Error>) -> Vec<u32> {
+    /// again otherwise, up to [`LISTINGS`] times, and `failure` then holds
+    /// [`Unanswered::Threads`].
+    fn tids(&mut self, pid: u32, failure: &mut Option<Unanswered>) -> Vec<u32> {
         let Ok(task) = CString::new(format!("{pid}/task")) else {
             return Vec::new();
         };
         let mut links = match self.os.status(&task) {
             Ok(task) => task.links,
             Err(error) => {
-                *failure = Some(error);
+                *failure = unread(&error);
                 return Vec::new();
             }
         };
@@ -2030,7 +2129,7 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
             let threads = match self.os.open(&task) {
                 Ok(threads) => threads,
                 Err(error) => {
-                    *failure = Some(error);
+                    *failure = unread(&error);
                     return Vec::new();
                 }
             };
@@ -2045,13 +2144,13 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
             });
             self.records = records;
             if let Err(error) = listed {
-                *failure = Some(error);
+                *failure = unread(&error);
                 return tids;
             }
             let after = match self.os.status(&task) {
                 Ok(task) => task.links,
                 Err(error) => {
-                    *failure = Some(error);
+                    *failure = unread(&error);
                     return tids;
                 }
             };
@@ -2061,7 +2160,7 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
             links = after;
             yield_now();
         }
-        *failure = Some(io::Error::other("threads exited through every listing"));
+        *failure = Some(Unanswered::Threads);
         Vec::new()
     }
 
@@ -2250,7 +2349,7 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
         }
         self.records = records;
         if !settled {
-            self.failed = true;
+            self.fail(Unanswered::Descriptors);
         }
     }
 
@@ -2270,10 +2369,23 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
     /// Fails the walk for any error but `ENOENT`, which a process or
     /// descriptor that vanished during the walk reports.
     fn note(&mut self, error: &io::Error) {
-        if error.raw_os_error() != Some(libc::ENOENT) {
-            self.failed = true;
+        if let Some(cause) = unread(error) {
+            self.fail(cause);
         }
     }
+
+    /// Fails the walk with `cause`, unless an earlier failure of this
+    /// walker gave it one.
+    fn fail(&mut self, cause: Unanswered) {
+        self.failed.get_or_insert(cause);
+    }
+}
+
+/// The cause a failed read gives a walk: [`Unanswered::Unread`], and none
+/// for `ENOENT`, which a process or descriptor that vanished during the
+/// walk reports.
+fn unread(error: &io::Error) -> Option<Unanswered> {
+    (error.raw_os_error() != Some(libc::ENOENT)).then_some(Unanswered::Unread)
 }
 
 /// An open directory, read through its descriptor.

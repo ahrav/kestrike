@@ -134,7 +134,7 @@ impl Late {
             begun: Some(BEGUN),
             walkers: 1,
         };
-        let found = Mutex::new(Some(Vec::new()));
+        let found = Mutex::new(Ok(Vec::new()));
         let matches = |_| true;
         let round = |seen: &mut BTreeSet<Listed>| {
             let queue = Queue::<String>::default();
@@ -145,8 +145,8 @@ impl Late {
         let ended = settled(round, || tasks.last_task());
         let state = tasks.state.into_inner().unwrap();
         Walked {
-            answer: answer(found, ended),
-            settled: ended,
+            answer: answer(found, ended).ok(),
+            settled: ended.is_ok(),
             step: state.step,
             reads: state.reads,
         }

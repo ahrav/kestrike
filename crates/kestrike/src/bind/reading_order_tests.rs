@@ -164,7 +164,7 @@ fn a_built_in_layout_driver_refuses_before_a_later_reading_does() {
     fixture.mounts(COVERED);
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
-        Err(IdentityError::Unverifiable("processes")),
+        Err(IdentityError::Unverifiable("processes-covered")),
         "premise: the covered process directory alone refuses"
     );
     fixture.file(

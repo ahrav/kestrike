@@ -25,8 +25,10 @@ use std::time::{Duration, Instant};
 
 use super::entering_task_tests::{HOLDER, Step, played};
 use super::fixture::{Fixture, hold_ring, ring_info};
+use super::identity::ring_label;
+use super::reading_label_tests::printed;
 use super::rings::Kernel;
-use super::walk::ENTRY;
+use super::walk::{ENTRY, Unanswered};
 use crate::exact_child;
 
 /// Listings of the process table the rounds of one ring pass make over a
@@ -111,7 +113,8 @@ fn a_process_table_that_cannot_be_listed_behind_the_rounds_fails_the_ring_pass()
 
 /// The ring pass ends only on two equal counts of the tasks the host has
 /// entered. A process table whose `stat` cannot be read shows no count, so
-/// the pass over it has no answer.
+/// the pass over it has no answer: it fails as a failed read, which the
+/// check prints under the rings' unread label.
 #[test]
 fn a_ring_pass_over_a_process_table_that_shows_no_count_of_entered_tasks_has_no_answer() {
     let fixture = Fixture::new(4096);
@@ -122,6 +125,19 @@ fn a_ring_pass_over_a_process_table_that_shows_no_count_of_entered_tasks_has_no_
     );
     fs::remove_file(fixture.host.proc.join("stat")).unwrap();
     assert_eq!(fixture.host.registered(|_| true), None);
+    assert_eq!(
+        fixture.host.registered_through(|_| true, true),
+        Err(Unanswered::Unread)
+    );
+    assert_eq!(
+        fixture.host.registered_through(|_| true, false),
+        Ok(Vec::new()),
+        "a pass without closing passes reads no count"
+    );
+    assert_eq!(
+        printed(ring_label(Unanswered::Unread)),
+        "kestrike-bind: identity: unverifiable what=rings-unread"
+    );
 }
 
 /// `Host::registered` waits [`ENTRY`] by the clock behind each closing
@@ -177,11 +193,7 @@ fn a_closing_pass_reads_a_table_of_many_processes_on_the_calling_thread() {
     let before = threads();
     let mut names = BTreeSet::new();
     let closing = fixture.host.ring_closing(kernel, &counting, &mut names);
-    assert_eq!(
-        closing,
-        Some(()),
-        "premise: the closing pass read the table"
-    );
+    assert_eq!(closing, Ok(()), "premise: the closing pass read the table");
     assert_eq!(
         names, expected,
         "premise: the pass read every process's ring"
@@ -193,7 +205,7 @@ fn a_closing_pass_reads_a_table_of_many_processes_on_the_calling_thread() {
     );
     if thread::available_parallelism().is_ok_and(|cores| cores.get() > 1) {
         let round = (fixture.host).ring_round(kernel, &counting, &mut BTreeSet::new(), &mut names);
-        assert_eq!(round, Some(()), "control: the round read the table");
+        assert_eq!(round, Ok(()), "control: the round read the table");
         assert!(
             most.load(Ordering::SeqCst) > before,
             "control: a round over this table starts reader threads, and the predicate counts them"

@@ -35,7 +35,7 @@ use super::changes::{Changes, Pass};
 use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::tool::{Word, raw};
-use super::walk::{Directory, Node, RECORDS};
+use super::walk::{Directory, Node, RECORDS, Unanswered};
 use crate::failover::records::Reach;
 
 /// The EBS controller's PCI vendor and device.
@@ -277,7 +277,9 @@ pub enum IdentityError {
     /// [`recount`](super::count::recount) names. Resolution answers
     /// `Unverifiable("controllers")` when a mount covers the controller
     /// listing, its open fails with an error other than not found, or its
-    /// read fails to yield an entry.
+    /// read fails to yield an entry. A reading of the processes that has no
+    /// answer carries the label of its cause, as
+    /// [`Host::check_unused`] lists them.
     Unverifiable(&'static str),
     /// The descriptor the exclusive open returned is not the block device
     /// the namespace's sysfs entry names, or an open the count made is not
@@ -342,6 +344,44 @@ impl fmt::Display for IdentityError {
 }
 
 impl std::error::Error for IdentityError {}
+
+/// The label [`IdentityError::Unverifiable`] carries when a mount covers an
+/// entry of `proc` that the process readings judge.
+pub(super) const COVERED: &str = "processes-covered";
+
+/// The label [`IdentityError::Unverifiable`] carries for a descriptor walk
+/// that has no answer for `cause`. A walk reads no ring, so a cause of a
+/// ring's rereading bounds is none of its own and takes the label of its
+/// other failed reads.
+pub(super) const fn walk_label(cause: Unanswered) -> &'static str {
+    match cause {
+        Unanswered::Moving => "processes-moving",
+        Unanswered::Listing => "processes-listing",
+        Unanswered::Threads => "processes-threads",
+        Unanswered::Descriptors => "processes-descriptors",
+        Unanswered::Capability => "processes-capability",
+        Unanswered::Walker => "processes-walker",
+        Unanswered::Reads | Unanswered::Passes | Unanswered::Unread => "processes-unread",
+    }
+}
+
+/// The label [`IdentityError::Unverifiable`] carries for a ring pass that
+/// has no answer for `cause`. A ring pass makes no capability check, starts
+/// no walker and has no bound on a table's descriptors, so such a cause is
+/// none of its own and takes the label of its other failed reads.
+pub(super) const fn ring_label(cause: Unanswered) -> &'static str {
+    match cause {
+        Unanswered::Moving => "rings-moving",
+        Unanswered::Listing => "rings-listing",
+        Unanswered::Threads => "rings-threads",
+        Unanswered::Reads => "rings-reads",
+        Unanswered::Passes => "rings-passes",
+        Unanswered::Descriptors
+        | Unanswered::Capability
+        | Unanswered::Walker
+        | Unanswered::Unread => "rings-unread",
+    }
+}
 
 impl Host {
     /// The resolver selects the unique controller matching the stated serial
@@ -597,17 +637,43 @@ impl Host {
     /// unreadable where a mount of that table covers (`Host::shown`) it,
     /// and so are the host's last task ID and its uptime, which the walk
     /// reads, and its count of the tasks it has entered in the process
-    /// table, which the walk and each ring reading read (`"processes"`).
+    /// table, which the walk and each ring reading read
+    /// (`"processes-covered"`).
+    ///
+    /// A reading of the processes that has no answer refuses under the
+    /// label of its cause, and the list of labels is closed. The
+    /// descriptor walk (`Host::opened_through`): `"processes-moving"`
+    /// when the count of entered tasks moved across every window of its
+    /// closing passes' budget; `"processes-listing"` when every listing its
+    /// rounds allow found a process no earlier one listed, or followed a
+    /// fall of the last task ID; `"processes-threads"` and
+    /// `"processes-descriptors"` at its bounds on listing a process's
+    /// threads and a table's descriptors again; `"processes-capability"`
+    /// when the caller lacks `CAP_SYS_PTRACE` or runs outside the initial
+    /// user namespace; `"processes-walker"` when a walker thread failed to
+    /// start or panicked; `"processes-unread"` for any other failed or
+    /// malformed read, among them an unreadable count of entered tasks and
+    /// a process that a listing finds without a start tick under an ID an
+    /// earlier one found without one. Each ring reading
+    /// (`Host::registered_through`): `"rings-moving"` and
+    /// `"rings-listing"` as the walk's two; `"rings-threads"` when its
+    /// bound on listing a process's threads holds no exact pair of
+    /// listings; `"rings-reads"` and `"rings-passes"` at its bounds on
+    /// reading one ring and one task's table again; `"rings-unread"` for
+    /// any other failed read, a ring's registered-file listing among them.
+    /// `"processes-covered"` when the mount table names a mount at a
+    /// process's directory or inside it, or one that covers the kernel's
+    /// release, the host's last task ID, its uptime or its count of
+    /// entered tasks.
+    ///
     /// `Unverifiable` when the namespace's sysfs device number (`"dev"`)
     /// is missing or not `major:minor`, when the partition
     /// listing after the process walk holds a partition the listing before
     /// it lacks, or one whose node is not the node resolved before the walk
     /// (`"partitions"`), or when the namespace's
-    /// partition or holder listing, the mount, swap or process table, or a
-    /// process's directory under a mount the mount table names
-    /// (`"processes"`), the
-    /// block device listing or a loop device's backing file (`"loops"`), a
-    /// ring's registered-file listing (`"processes"`), the RNBD server's
+    /// partition or holder listing, the mount or swap table, the
+    /// block device listing or a loop device's backing file (`"loops"`),
+    /// the RNBD server's
     /// export listing, or one that changed across every pass (`"rnbd"`), an
     /// OCFS2 cluster or heartbeat region listing or a region's device entry,
     /// or a watch for changes to them, or a cluster changed under every pass
@@ -639,8 +705,7 @@ impl Host {
     /// server's export listing or the block layout driver's use count under
     /// `sys` (`"xen-backends"`, `"rnbd"`, `"layouts"`), or a mount
     /// covers (`Host::shown`) the kernel's symbol table on a host
-    /// without the module (`"layouts"`) or the kernel's release
-    /// (`"processes"`), or
+    /// without the module (`"layouts"`), or
     /// when a mass-storage LUN's backing file path ends with ` (deleted)` or
     /// resolves to no node or to a node other than the namespace's or a
     /// partition's, or a mount covers (`Host::shown`) the legacy
@@ -835,11 +900,11 @@ impl Host {
             let walked = ["sys/kernel/osrelease", "loadavg", "uptime", "stat"];
             if self.process_covered(&mounts)
                 || (walked.iter()).any(|read| {
-                    self.judged(&mounts, "processes", &self.proc.join(read))
+                    self.judged(&mounts, COVERED, &self.proc.join(read))
                         .is_err()
                 })
             {
-                return Err(IdentityError::Unverifiable("processes"));
+                return Err(IdentityError::Unverifiable(COVERED));
             }
             // A use handed between a descriptor and a ring's registered-file
             // table while the walk runs is in one of the two ring readings: a
@@ -857,7 +922,7 @@ impl Host {
                     },
                     closing,
                 )
-                .ok_or(IdentityError::Unverifiable("processes"))
+                .map_err(|cause| IdentityError::Unverifiable(ring_label(cause)))
             };
             let mut registered = rings()?;
             let open = self
@@ -865,7 +930,7 @@ impl Host {
                     |node| nodes.contains(&node) || characters.contains(&node),
                     closing,
                 )
-                .ok_or(IdentityError::Unverifiable("processes"))?;
+                .map_err(|cause| IdentityError::Unverifiable(walk_label(cause)))?;
             registered.extend(rings()?);
             image.settle()?;
             if !self.layout_module_idle(&mounts)? {
@@ -1819,7 +1884,7 @@ impl Host {
     /// [`aliased`](Self::aliased) returns false for a pin, or when
     /// [`configfs_chosen`](Self::configfs_chosen) refuses the table.
     /// `Unverifiable` with an entry's recorded label when the reread table
-    /// covers the entry, and `Unverifiable("processes")` when
+    /// covers the entry, and `Unverifiable("processes-covered")` when
     /// [`process_covered`](Self::process_covered) returns true for the
     /// reread table.
     fn configfs_kept(&self, first: &Mounts<'_>, pinned: &[Pinned]) -> Result<(), IdentityError> {
@@ -1834,7 +1899,7 @@ impl Host {
             (self.shown(&mounts, &entry)).map_err(|_| IdentityError::Unverifiable(what))?;
         }
         if self.process_covered(&mounts) {
-            return Err(IdentityError::Unverifiable("processes"));
+            return Err(IdentityError::Unverifiable(COVERED));
         }
         let aliased = pinned.iter().all(|pin| {
             let alias = (pin.id).map_or(pin.path.parent(), |_| Some(&pin.path));

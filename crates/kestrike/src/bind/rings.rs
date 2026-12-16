@@ -136,8 +136,8 @@
 //! with several gigabytes of memory in base pages does, is read by no
 //! closing pass while it stands so, and the pass answers without a ring
 //! held only in its copy. A process table whose `stat` shows no count,
-//! and a host that enters a task across every closing pass [`closed`]
-//! allows, fail the pass.
+//! and a host that enters a task in every window [`closed`] waits, each a
+//! closing pass with the wait and the count behind it, fail the pass.
 //!
 //! A task that calls `unshare(CLONE_FILES)` moves onto a copy of its table,
 //! and every other task on that table keeps it. The host takes the copy,
@@ -170,13 +170,14 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::panic;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use super::host::Host;
 use super::walk::{
-    Directory, Listed, RECORDS, TASK_LINKS, WALKERS, closed, entry_guard, leader_start_tick,
-    numbers_tasks_as_kcmp, settled, shares_leader_table, unlisted,
+    Directory, Listed, RECORDS, TASK_LINKS, Unanswered, WALKERS, closed, entry_guard,
+    leader_start_tick, numbers_tasks_as_kcmp, settled, shares_leader_table, unlisted,
 };
 
 /// The text the link of a descriptor open on a ring reads as.
@@ -219,20 +220,6 @@ impl Host {
     /// beside the `fdinfo` text it reads and one slice per slot of that
     /// text.
     ///
-    /// Returns `None` when `proc` cannot be listed, when a `task` or `fd`
-    /// directory, a descriptor's link or a ring's `fdinfo` cannot be read
-    /// while its task is [`present`], when [`READS`] reads of one ring's
-    /// `fdinfo` each fail [`registered_files`], when [`PASSES`] passes over
-    /// one task's table each showed a sign of a moved ring, when
-    /// [`TASK_LISTINGS`] listings of one process's `task` directory hold no
-    /// exact pair, as [`threads`] states, when a round lists a process
-    /// without a start tick under an ID an earlier round of its run listed
-    /// without one, when every round [`settled`] allows listed a process
-    /// no earlier round had, or, with `closing`, when `proc`'s `stat` shows
-    /// no count of entered tasks or when that count moved across every
-    /// closing pass [`closed`] allows. A closing pass fails on a listing or
-    /// a read as a round does.
-    ///
     /// With `closing` the pass answers only once the count of entered tasks
     /// stood from before a closing pass until
     /// [`ENTRY`](super::walk::ENTRY) after it, so such a pass lasts longer
@@ -249,6 +236,32 @@ impl Host {
     /// pass: its answer can lack a ring held only in the copy of a table
     /// whose task the host had yet to enter.
     ///
+    /// # Errors
+    ///
+    /// A closing pass fails on a listing or a read as a round does. The
+    /// pass makes no capability check, a reader thread of it that cannot
+    /// start leaves its share to the others, and a reader's panic is
+    /// resumed as the pass's own, so it returns neither
+    /// [`Unanswered::Capability`] nor [`Unanswered::Walker`].
+    ///
+    /// - [`Unanswered::Listing`] when every round [`settled`] allows listed
+    ///   a process no earlier round of its run had.
+    /// - [`Unanswered::Threads`] when [`TASK_LISTINGS`] listings of one
+    ///   process's `task` directory hold no exact pair, as [`threads`]
+    ///   states.
+    /// - [`Unanswered::Reads`] when [`READS`] reads of one ring's `fdinfo`
+    ///   each fail [`registered_files`].
+    /// - [`Unanswered::Passes`] when [`PASSES`] passes over one task's table
+    ///   each showed a sign of a moved ring.
+    /// - [`Unanswered::Moving`] when, with `closing`, the count of entered
+    ///   tasks moved across every window [`closed`] allows.
+    /// - [`Unanswered::Unread`] when `proc` cannot be listed, when a `task`
+    ///   or `fd` directory, a descriptor's link or a ring's `fdinfo` cannot
+    ///   be read while its task is [`present`], when a round lists a
+    ///   process without a start tick under an ID an earlier round of its
+    ///   run listed without one, or, with `closing`, when `proc`'s `stat`
+    ///   shows no count of entered tasks.
+    ///
     /// # Panics
     ///
     /// With the panic of a reader thread, once every reader of its round
@@ -257,31 +270,34 @@ impl Host {
         &self,
         matches: impl Fn(&str) -> bool + Sync,
         closing: bool,
-    ) -> Option<Vec<String>> {
+    ) -> Result<Vec<String>, Unanswered> {
         let kernel = Kernel::read(&self.proc);
         let mut names = BTreeSet::new();
         self.ring_runs(kernel, &matches, &mut names)?;
-        if !closing {
-            return Some(names.into_iter().collect());
+        if closing {
+            let pass = || self.ring_closing(kernel, &matches, &mut names);
+            let (count, wait) = entry_guard(&self.proc);
+            closed(pass, count, wait)?;
         }
-        let pass = || self.ring_closing(kernel, &matches, &mut names).is_some();
-        let (count, wait) = entry_guard(&self.proc);
-        closed(pass, count, wait).then(|| names.into_iter().collect())
+        Ok(names.into_iter().collect())
     }
 
     /// [`registered_through`](Self::registered_through) with its closing
-    /// passes.
+    /// passes, and `None` where it has no answer.
     #[cfg(test)]
     pub(crate) fn registered(&self, matches: impl Fn(&str) -> bool + Sync) -> Option<Vec<String>> {
-        self.registered_through(matches, true)
+        self.registered_through(matches, true).ok()
     }
 
     /// The runs of a ring pass, without its closing passes: [`LISTINGS`]
     /// runs, each of them rounds of [`ring_round`](Self::ring_round) over a
     /// set of its own until [`settled`] ends them, so every run reads each
-    /// process it lists. Adds to `names` what the rounds add. `None` as
-    /// [`Host::registered_through`] states for a failed round and for a run whose
-    /// rounds each listed a new process.
+    /// process it lists. Adds to `names` what the rounds add.
+    ///
+    /// # Errors
+    ///
+    /// As [`Host::registered_through`] states for a failed round and for a
+    /// run whose rounds each listed a new process.
     ///
     /// # Panics
     ///
@@ -291,18 +307,14 @@ impl Host {
         kernel: Kernel,
         matches: &(impl Fn(&str) -> bool + Sync),
         names: &mut BTreeSet<String>,
-    ) -> Option<()> {
+    ) -> Result<(), Unanswered> {
         for _ in 0..LISTINGS {
             // The ring pass reads no ID cursor, so a run ends with its first
             // round that lists no new process.
-            let round = |seen: &mut BTreeSet<Listed>| {
-                self.ring_round(kernel, matches, seen, names).is_some()
-            };
-            if !settled(round, || None) {
-                return None;
-            }
+            let round = |seen: &mut BTreeSet<Listed>| self.ring_round(kernel, matches, seen, names);
+            settled(round, || None)?;
         }
-        Some(())
+        Ok(())
     }
 
     /// Lists the process table once and adds to `names` the registered
@@ -311,10 +323,13 @@ impl Host {
     /// process under an ID `seen` holds with another start tick is absent
     /// from it. Those processes are read by one reader per [`PER_READER`]
     /// of them, at least one and at most the host's parallelism or
-    /// [`WALKERS`], as [`rings_of`](Self::rings_of) states. `None` as
-    /// [`Host::registered_through`] states for a failed listing or read, and
-    /// before any ring is read when the listing did not identify every
-    /// process.
+    /// [`WALKERS`], as [`rings_of`](Self::rings_of) states.
+    ///
+    /// # Errors
+    ///
+    /// As [`Host::registered_through`] states for a failed listing or read,
+    /// and [`Unanswered::Unread`] before any ring is read when the listing
+    /// did not identify every process.
     ///
     /// # Panics
     ///
@@ -325,11 +340,11 @@ impl Host {
         matches: &(impl Fn(&str) -> bool + Sync),
         seen: &mut BTreeSet<Listed>,
         names: &mut BTreeSet<String>,
-    ) -> Option<()> {
+    ) -> Result<(), Unanswered> {
         let pids = self.processes()?;
         let (listed, identified) = unlisted(|pid| leader_start_tick(&self.proc, pid), pids, seen);
         if !identified {
-            return None;
+            return Err(Unanswered::Unread);
         }
         let parallelism = thread::available_parallelism()
             .map_or(1, NonZero::get)
@@ -344,37 +359,49 @@ impl Host {
     /// once and adds to `names` the registered files that `matches` accepts
     /// from every ring of every listed process, whichever round read the
     /// process before: the pass lists each process's threads again, and
-    /// reads every table [`Reader::process`] names. `None` as
-    /// [`Host::registered_through`] states for a failed listing or read.
+    /// reads every table [`Reader::process`] names.
+    ///
+    /// # Errors
+    ///
+    /// As [`Host::registered_through`] states for a failed listing or read.
     pub(super) fn ring_closing(
         &self,
         kernel: Kernel,
         matches: &(impl Fn(&str) -> bool + Sync),
         names: &mut BTreeSet<String>,
-    ) -> Option<()> {
+    ) -> Result<(), Unanswered> {
         let listed = self.processes()?;
         self.rings_of(kernel, matches, &listed, 1, names)
     }
 
     /// The ID of every process one listing of the process table names, in
     /// listing order. A name of digits too long for a process ID names no
-    /// process and is skipped. `None` when the table cannot be listed.
-    fn processes(&self) -> Option<Vec<u32>> {
+    /// process and is skipped.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered::Unread`] when the table cannot be listed.
+    fn processes(&self) -> Result<Vec<u32>, Unanswered> {
+        let unread = |_| Unanswered::Unread;
         let mut pids = Vec::new();
-        for process in fs::read_dir(&self.proc).ok()? {
-            let name = process.ok()?.file_name();
+        for process in fs::read_dir(&self.proc).map_err(unread)? {
+            let name = process.map_err(unread)?.file_name();
             let pid = name.to_str().and_then(|pid| pid.parse::<u32>().ok());
             pids.extend(pid.filter(|_| numeric(&name)));
         }
-        Some(pids)
+        Ok(pids)
     }
 
     /// Adds to `names` the registered files that `matches` accepts from
     /// every ring of each process of `listed`, read by `readers` readers:
     /// the calling thread and the threads it starts, each taking the next
     /// of those processes until none is left or a read failed. A reader
-    /// that cannot start leaves its share to the others. `None` as
-    /// [`Host::registered_through`] states for a failed read.
+    /// that cannot start leaves its share to the others.
+    ///
+    /// # Errors
+    ///
+    /// The cause of the first read that failed, as
+    /// [`Host::registered_through`] states.
     ///
     /// # Panics
     ///
@@ -386,8 +413,8 @@ impl Host {
         listed: &[u32],
         readers: usize,
         names: &mut BTreeSet<String>,
-    ) -> Option<()> {
-        let (next, failed) = (AtomicUsize::new(0), AtomicBool::new(false));
+    ) -> Result<(), Unanswered> {
+        let (next, failed) = (AtomicUsize::new(0), OnceLock::new());
         let read = || {
             let mut reader = Reader {
                 kernel,
@@ -395,16 +422,17 @@ impl Host {
                 names: BTreeSet::new(),
                 records: vec![0u8; RECORDS],
             };
-            while !failed.load(Ordering::Acquire) {
+            while failed.get().is_none() {
                 let Some(&pid) = listed.get(next.fetch_add(1, Ordering::AcqRel)) else {
-                    return Some(reader.names);
+                    break;
                 };
                 let process = self.proc.join(pid.to_string());
-                if reader.process(pid, &process).is_none() {
-                    failed.store(true, Ordering::Release);
+                if let Err(cause) = reader.process(pid, &process) {
+                    // The cause of the first read that failed stands.
+                    let _ = failed.set(cause);
                 }
             }
-            None
+            reader.names
         };
         let mut found = thread::scope(|scope| {
             let started: Vec<_> = (1..readers)
@@ -412,18 +440,22 @@ impl Host {
                 .collect();
             let mut found = read();
             for reader in started {
-                let names = reader
+                let mut names = reader
                     .join()
                     .unwrap_or_else(|panic| panic::resume_unwind(panic));
-                found = found.zip(names).map(|(mut found, mut names)| {
-                    found.append(&mut names);
-                    found
-                });
+                found.append(&mut names);
             }
             found
-        })?;
-        names.append(&mut found);
-        Some(())
+        });
+        // A reader that met the failure of another stopped short, so the
+        // names of a failed pass are dropped.
+        match failed.into_inner() {
+            Some(cause) => Err(cause),
+            None => {
+                names.append(&mut found);
+                Ok(())
+            }
+        }
     }
 }
 
@@ -443,16 +475,20 @@ impl<M: Fn(&str) -> bool> Reader<'_, M> {
     /// under the process's ID, of the table of each of its other threads,
     /// and of the table under the process's ID again. With `kcmp` set, the
     /// table of a thread that `kcmp` reports on the table the process's ID
-    /// names is left to the reads of that table. `None` as
-    /// [`Host::registered_through`] states for a failed read or for want of an
-    /// exact pair of listings.
+    /// names is left to the reads of that table.
     ///
     /// Each thread is read as a first listing of `task` names it. Threads
     /// that exit during that listing can make it pass over a thread that
     /// stays, so each thread [`threads`] names is read next unless the
     /// first listing read it. A thread the process holds throughout the
     /// call is among those names, so the call reads it.
-    fn process(&mut self, pid: u32, process: &Path) -> Option<()> {
+    ///
+    /// # Errors
+    ///
+    /// As [`Host::registered_through`] states for a failed read, for a
+    /// table or a ring read past its bound and for want of an exact pair
+    /// of listings.
+    fn process(&mut self, pid: u32, process: &Path) -> Result<(), Unanswered> {
         self.files(process)?;
         let task = process.join("task");
         let mut read = HashSet::new();
@@ -474,24 +510,31 @@ impl<M: Fn(&str) -> bool> Reader<'_, M> {
     /// Reads the table of the thread `tid` of the process `pid`, whose
     /// `task` directory is `task`, unless `tid` is the process's ID or,
     /// with `kcmp` set, `kcmp` reports the thread on the table the
-    /// process's ID names. `None` as [`files`](Self::files) states.
-    fn thread(&mut self, pid: u32, process: &Path, task: &Path, tid: &OsStr) -> Option<()> {
+    /// process's ID names.
+    ///
+    /// # Errors
+    ///
+    /// As [`files`](Self::files).
+    fn thread(
+        &mut self,
+        pid: u32,
+        process: &Path,
+        task: &Path,
+        tid: &OsStr,
+    ) -> Result<(), Unanswered> {
         let shared = Some(tid) == process.file_name()
             || self.kernel.kcmp
                 && (tid.to_str())
                     .and_then(|tid| tid.parse().ok())
                     .is_some_and(|tid| shares_leader_table(pid, tid));
         if shared {
-            return Some(());
+            return Ok(());
         }
         self.files(&task.join(tid))
     }
 
     /// Adds to the reader's names the registered files of every ring in the
     /// descriptor table of the task whose procfs directory is `task`.
-    /// `None` when the table, a link or a ring's `fdinfo` is unreadable as
-    /// [`Host::registered_through`] states, or when [`PASSES`] passes over the
-    /// table each showed a sign of a moved ring.
     ///
     /// A process can move a ring to another number while a pass reads its
     /// table (`dup2` then `close`), away from the numbers the pass has yet
@@ -502,20 +545,26 @@ impl<M: Fn(&str) -> bool> Reader<'_, M> {
     /// them at. A number that vanishes again is no sign, so a process that
     /// opens and closes files at the same numbers throughout does not fail
     /// the pass.
-    fn files(&mut self, task: &Path) -> Option<()> {
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered::Passes`] when [`PASSES`] passes over the table each
+    /// showed a sign of a moved ring, and as [`pass`](Self::pass) states
+    /// for a table, a link or a ring's `fdinfo`.
+    fn files(&mut self, task: &Path) -> Result<(), Unanswered> {
         let mut gone = HashSet::new();
         let mut before: Option<Vec<OsString>> = None;
         for _ in 0..PASSES {
             let Some(pass) = self.pass(task, &mut gone)? else {
-                return Some(());
+                return Ok(());
             };
             let settled = !pass.moved && before.as_ref() == Some(&pass.rings);
             if settled {
-                return Some(());
+                return Ok(());
             }
             before = Some(pass.rings);
         }
-        None
+        Err(Unanswered::Passes)
     }
 
     /// Lists the descriptor table of the task whose procfs directory is
@@ -523,24 +572,34 @@ impl<M: Fn(&str) -> bool> Reader<'_, M> {
     /// reader's names the registered files of every ring it lists, and adds
     /// to `gone` each number whose link or ring `fdinfo` had vanished. Each
     /// link is read as the listing returns its name, relative to the open
-    /// directory. The inner `None` when the table itself vanished, the
-    /// outer `None` as [`files`](Self::files) states for an unreadable
-    /// table, link or `fdinfo`.
-    fn pass(&mut self, task: &Path, gone: &mut HashSet<OsString>) -> Option<Option<Pass>> {
+    /// directory. `None` when the table itself vanished.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered::Unread`] for a table or a link that cannot be read
+    /// while its task is [`present`], and as
+    /// [`ring_names`](Self::ring_names) states for a ring's `fdinfo`. Behind
+    /// a failed read the listing reads no further link, and the call
+    /// returns that read's cause once the listing has ended.
+    fn pass(
+        &mut self,
+        task: &Path,
+        gone: &mut HashSet<OsString>,
+    ) -> Result<Option<Pass>, Unanswered> {
         let opened = CString::new(task.join("fd").as_os_str().as_bytes())
             .map_err(io::Error::other)
             .and_then(|table| Directory::open(libc::AT_FDCWD, &table));
         let Some(table) = present(task, opened)? else {
-            return Some(None);
+            return Ok(None);
         };
         let mut pass = Pass {
             rings: Vec::new(),
             moved: false,
         };
-        let mut readable = true;
+        let mut failed = None;
         let mut records = std::mem::take(&mut self.records);
         let listed = table.rest(&mut records, |name| {
-            if !readable {
+            if failed.is_some() {
                 return;
             }
             let fd = OsStr::from_bytes(name.to_bytes());
@@ -555,12 +614,12 @@ impl<M: Fn(&str) -> bool> Reader<'_, M> {
                 .link(name, &mut target)
                 .map(|length| &target[..length] == RING.as_bytes());
             match present(task, ring) {
-                None => readable = false,
-                Some(None) => pass.moved |= gone.insert(fd.to_owned()),
-                Some(Some(false)) => {}
-                Some(Some(true)) => match self.ring_names(task, &task.join("fdinfo").join(fd)) {
-                    None => readable = false,
-                    Some(read) => {
+                Err(cause) => failed = Some(cause),
+                Ok(None) => pass.moved |= gone.insert(fd.to_owned()),
+                Ok(Some(false)) => {}
+                Ok(Some(true)) => match self.ring_names(task, &task.join("fdinfo").join(fd)) {
+                    Err(cause) => failed = Some(cause),
+                    Ok(read) => {
                         if read.is_none() {
                             pass.moved |= gone.insert(fd.to_owned());
                         }
@@ -570,25 +629,30 @@ impl<M: Fn(&str) -> bool> Reader<'_, M> {
             }
         });
         self.records = records;
-        if !readable {
-            return None;
+        if let Some(cause) = failed {
+            return Err(cause);
         }
         if present(task, listed)?.is_none() {
             pass.moved = true;
         }
         pass.rings.sort_unstable();
-        Some(Some(pass))
+        Ok(Some(pass))
     }
 
     /// Adds matching registered file names listed in the ring's `fdinfo` at
     /// `info`, copying names only when the reader has not kept them. `task`
-    /// identifies the task's procfs directory. Returns `Some(None)` if the
-    /// ring vanished, or `None` if the file is unreadable while the task is
-    /// [`present`] or all [`READS`] reads fail [`registered_files`].
-    fn ring_names(&mut self, task: &Path, info: &Path) -> Option<Option<()>> {
+    /// identifies the task's procfs directory. Returns `None` if the ring
+    /// vanished.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered::Unread`] if the file is unreadable while the task is
+    /// [`present`], and [`Unanswered::Reads`] if all [`READS`] reads fail
+    /// [`registered_files`].
+    fn ring_names(&mut self, task: &Path, info: &Path) -> Result<Option<()>, Unanswered> {
         for _ in 0..READS {
             let Some(text) = present(task, fs::read(info))? else {
-                return Some(None);
+                return Ok(None);
             };
             // A name is the kernel's copy of a path component and can hold any
             // bytes.
@@ -599,11 +663,11 @@ impl<M: Fn(&str) -> bool> Reader<'_, M> {
                         self.names.insert(file.to_owned());
                     }
                 }
-                return Some(Some(()));
+                return Ok(Some(()));
             }
             thread::yield_now();
         }
-        None
+        Err(Unanswered::Reads)
     }
 }
 
@@ -704,16 +768,18 @@ fn counts_under_lock(release: &str) -> bool {
 /// process or thread. `None` in its place when what was read vanished: the
 /// read failed with `ENOENT`, or it failed otherwise and `task` itself then
 /// reports `ENOENT`, as after procfs answered `EACCES` or `ESRCH` for a
-/// task released since the pass listed it. The outer `None` for a failure
-/// while `task` is present.
-fn present<T>(task: &Path, read: io::Result<T>) -> Option<Option<T>> {
+/// task released since the pass listed it.
+///
+/// # Errors
+///
+/// [`Unanswered::Unread`] for a failure while `task` is present.
+fn present<T>(task: &Path, read: io::Result<T>) -> Result<Option<T>, Unanswered> {
     let vanished = |error: &io::Error| error.raw_os_error() == Some(libc::ENOENT);
     match read {
-        Ok(value) => Some(Some(value)),
-        Err(error) if vanished(&error) => Some(None),
-        Err(_) => fs::metadata(task)
-            .is_err_and(|error| vanished(&error))
-            .then_some(None),
+        Ok(value) => Ok(Some(value)),
+        Err(error) if vanished(&error) => Ok(None),
+        Err(_) if fs::metadata(task).is_err_and(|error| vanished(&error)) => Ok(None),
+        Err(_) => Err(Unanswered::Unread),
     }
 }
 
@@ -737,24 +803,28 @@ fn present<T>(task: &Path, read: io::Result<T>) -> Option<Option<T>> {
 /// each leave the tasks fewer than the count. The second listing then
 /// stands as the first of the next pair. A file system that reports a link
 /// count under [`TASK_LINKS`] for a directory, as one that reports 1 for
-/// every directory does, gives no exact pair, so the call returns the outer
-/// `None` for a `task` directory on it.
+/// every directory does, gives no exact pair, so the call fails with
+/// [`Unanswered::Threads`] for a `task` directory on it.
 ///
-/// The inner `None` when the directory vanished, as its process has. The
-/// outer `None` when a read fails while `process` is [`present`], or when
-/// [`TASK_LISTINGS`] listings hold no exact pair.
-fn threads(process: &Path, task: &Path) -> Option<Option<BTreeSet<OsString>>> {
+/// `None` when the directory vanished, as its process has.
+///
+/// # Errors
+///
+/// [`Unanswered::Unread`] when a read fails while `process` is
+/// [`present`], and [`Unanswered::Threads`] when [`TASK_LISTINGS`]
+/// listings hold no exact pair.
+fn threads(process: &Path, task: &Path) -> Result<Option<BTreeSet<OsString>>, Unanswered> {
     let Some(links) = present(process, fs::metadata(task))? else {
-        return Some(None);
+        return Ok(None);
     };
     if holds(links.nlink(), 1) {
         let leader = process.file_name().map(OsString::from);
-        return Some(Some(leader.into_iter().collect()));
+        return Ok(Some(leader.into_iter().collect()));
     }
     let mut counted: Option<(BTreeSet<OsString>, u64)> = None;
     for _ in 0..TASK_LISTINGS {
         let Some(listing) = present(process, fs::read_dir(task))? else {
-            return Some(None);
+            return Ok(None);
         };
         let mut tids = BTreeSet::new();
         for tid in listing {
@@ -765,14 +835,14 @@ fn threads(process: &Path, task: &Path) -> Option<Option<BTreeSet<OsString>>> {
             && holds(*links, before.intersection(&tids).count())
         {
             tids.retain(|tid| before.contains(tid));
-            return Some(Some(tids));
+            return Ok(Some(tids));
         }
         let Some(links) = present(process, fs::metadata(task))? else {
-            return Some(None);
+            return Ok(None);
         };
         counted = Some((tids, links.nlink()));
     }
-    None
+    Err(Unanswered::Threads)
 }
 
 /// Whether `links`, the link count of a procfs `task` directory, is that of

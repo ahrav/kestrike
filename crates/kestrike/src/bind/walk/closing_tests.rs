@@ -40,7 +40,7 @@
 //! fixture host through `Host::opened`, which waits by the clock, and one
 //! reads the running host's own count on both sides of a thread's start.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
 use std::io;
@@ -50,9 +50,11 @@ use std::time::Instant;
 
 use super::super::fixture::Fixture;
 use super::super::host::Host;
+use super::super::identity::{ring_label, walk_label};
+use super::super::reading_label_tests::printed;
 use super::{
-    CLOSINGS, ENTRY, Facts, Listed, Node, Os, Queue, ROUNDS, Status, TASK_LINKS, Walker, answer,
-    closed, ended, entered, entry_guard,
+    CLOSINGS, ENTRY, Facts, Listed, Node, Os, Queue, ROUNDS, Status, TASK_LINKS, Unanswered,
+    Walker, answer, closed, ended, entered, entry_guard, settled,
 };
 
 /// The ID a scripted table lists a history's task number zero under, above
@@ -487,6 +489,8 @@ struct History {
 /// What one walk over a [`History`] did.
 struct Walked {
     answer: Option<Vec<Node>>,
+    /// The cause of a walk that has no answer.
+    unanswered: Option<Unanswered>,
     /// The listings, the opens of descriptor tables, the counts, the waits
     /// and the changes of tasks, in order.
     trace: Vec<String>,
@@ -529,7 +533,7 @@ impl History {
             begun: Some(BEGUN),
             walkers: 1,
         };
-        let found = Mutex::new(Some(Vec::new()));
+        let found = Mutex::new(Ok(Vec::new()));
         let matches = |_| true;
         let round = |seen: &mut BTreeSet<Listed>| {
             let queue = Queue::<Place>::default();
@@ -548,8 +552,10 @@ impl History {
             state.at(Read::Waited);
         };
         let walked = ended(&table, &matches, facts, &found, round, Some((count, wait)));
+        let answer = answer(found, walked);
         Walked {
-            answer: answer(found, walked),
+            unanswered: answer.as_ref().err().copied(),
+            answer: answer.ok(),
             trace: table.state.into_inner().unwrap().trace,
         }
     }
@@ -1525,6 +1531,7 @@ fn a_walk_whose_rounds_do_not_end_has_no_answer_where_a_closing_pass_would_end_i
         .filter(|entry| entry.starts_with("list"));
     assert_eq!(listings.count(), ROUNDS, "premise: {:?}", walked.trace);
     assert_eq!(walked.answer, None);
+    assert_eq!(walked.unanswered, Some(Unanswered::Listing));
     assert_eq!(walked.closing(), [""; 0], "the walk made a closing pass");
 }
 
@@ -1540,6 +1547,7 @@ fn a_closing_pass_whose_listing_fails_fails_the_walk() {
     .walk();
     assert_eq!(walked.rounds(), ["list [100]", "list [100]"], "premise");
     assert_eq!(walked.answer, None);
+    assert_eq!(walked.unanswered, Some(Unanswered::Unread));
     assert_eq!(walked.closing(), ["count"]);
 }
 
@@ -1557,6 +1565,7 @@ fn a_closing_pass_that_cannot_open_the_process_table_fails_the_walk() {
     .walk();
     assert_eq!(walked.rounds(), ["list [100]", "list [100]"], "premise");
     assert_eq!(walked.answer, None);
+    assert_eq!(walked.unanswered, Some(Unanswered::Unread));
     assert_eq!(walked.closing(), ["count"]);
 }
 
@@ -1603,13 +1612,21 @@ fn a_closing_pass_that_lists_a_process_without_a_start_tick_again_fails_the_walk
         walked.trace
     );
     assert_eq!(walked.answer, None);
+    assert_eq!(
+        walked.unanswered,
+        Some(Unanswered::Unread),
+        "a process no listing can identify is a cause the list does not name"
+    );
     assert_eq!(walked.closing(), listed_again, "the walk went on");
 }
 
 /// Runs [`closed`] over closures that record their calls. Each pass
-/// reports `pass`, and each count reads the next of `counts`, or nothing
-/// once they are used up.
-fn close(counts: &[Option<u64>], pass: bool) -> (bool, Vec<&'static str>) {
+/// returns `pass`, and each count reads the next of `counts`, or nothing
+/// once they are used up. Returns what `closed` returned and the calls.
+fn closed_over(
+    counts: &[Option<u64>],
+    pass: Result<(), Unanswered>,
+) -> (Result<(), Unanswered>, Vec<&'static str>) {
     let calls = RefCell::new(Vec::new());
     let count = || {
         let mut calls = calls.borrow_mut();
@@ -1626,6 +1643,15 @@ fn close(counts: &[Option<u64>], pass: bool) -> (bool, Vec<&'static str>) {
         || calls.borrow_mut().push("wait"),
     );
     (ended, calls.into_inner())
+}
+
+/// [`closed_over`] with passes that succeed when `pass` is set and fail as
+/// an unread table otherwise, and whether the walk ended in place of what
+/// `closed` returned.
+fn close(counts: &[Option<u64>], pass: bool) -> (bool, Vec<&'static str>) {
+    let pass = pass.then_some(()).ok_or(Unanswered::Unread);
+    let (ended, calls) = closed_over(counts, pass);
+    (ended.is_ok(), calls)
 }
 
 #[test]
@@ -1666,15 +1692,26 @@ fn a_failed_closing_pass_fails_the_walk_before_its_wait() {
     );
 }
 
-/// Each count is one above the count before it, so no pass ends the walk.
+/// Each count is one above the count before it, so no pass ends the walk:
+/// it fails once 300 windows have each shown a moved count, and the check
+/// prints that cause under the moving label of the reading that met it.
 #[test]
 fn a_count_that_moves_across_every_closing_pass_fails_the_walk_at_the_bound() {
-    let counts: Vec<Option<u64>> = (0..).map(Some).take(CLOSINGS + 8).collect();
-    let (ended, calls) = close(&counts, true);
+    let counts: Vec<Option<u64>> = (0..).map(Some).take(308).collect();
+    let (ended, calls) = closed_over(&counts, Ok(()));
     let made = |call: &str| calls.iter().filter(|made| **made == call).count();
     assert_eq!(
         (ended, made("pass"), made("wait"), made("count")),
-        (false, CLOSINGS, CLOSINGS, CLOSINGS + 1)
+        (Err(Unanswered::Moving), 300, 300, 301)
+    );
+    assert_eq!(CLOSINGS, 300, "the budget the walk's constant states");
+    assert_eq!(
+        printed(walk_label(Unanswered::Moving)),
+        "kestrike-bind: identity: unverifiable what=processes-moving"
+    );
+    assert_eq!(
+        printed(ring_label(Unanswered::Moving)),
+        "kestrike-bind: identity: unverifiable what=rings-moving"
     );
 }
 
@@ -1689,6 +1726,106 @@ fn a_count_that_moves_across_sixteen_passes_and_then_stands_ends_the_walk() {
     assert_eq!(
         (ended, made("pass"), made("wait"), made("count")),
         (true, 17, 17, 18)
+    );
+}
+
+/// The last window of the budget still ends the walk: the count moves
+/// across 299 windows and stands across the 300th.
+#[test]
+fn a_count_that_stands_across_the_last_window_of_the_budget_ends_the_walk() {
+    let counts: Vec<Option<u64>> = (0..=299).chain([299]).map(Some).collect();
+    let (ended, calls) = closed_over(&counts, Ok(()));
+    let made = |call: &str| calls.iter().filter(|made| **made == call).count();
+    assert_eq!(
+        (ended, made("pass"), made("wait"), made("count")),
+        (Ok(()), 300, 300, 301)
+    );
+}
+
+/// A count that cannot be read fails the reading as a failed read, ahead
+/// of the first pass and behind a pass alike, and a pass that fails gives
+/// the reading its own cause ahead of its wait. Neither spends a window of
+/// the budget, and the check prints the unread count under the label of
+/// the reading that met it.
+#[test]
+fn an_unread_count_and_a_failed_pass_fail_the_reading_at_once_with_their_cause() {
+    assert_eq!(
+        closed_over(&[None], Ok(())),
+        (Err(Unanswered::Unread), vec!["count"])
+    );
+    assert_eq!(
+        closed_over(&[Some(1), None], Ok(())),
+        (
+            Err(Unanswered::Unread),
+            vec!["count", "pass", "wait", "count"]
+        )
+    );
+    let failed = [
+        Unanswered::Threads,
+        Unanswered::Reads,
+        Unanswered::Passes,
+        Unanswered::Unread,
+    ];
+    for cause in failed {
+        assert_eq!(
+            closed_over(&[Some(1), Some(2)], Err(cause)),
+            (Err(cause), vec!["count", "pass"]),
+            "{cause:?}"
+        );
+    }
+    assert_eq!(
+        printed(walk_label(Unanswered::Unread)),
+        "kestrike-bind: identity: unverifiable what=processes-unread"
+    );
+    assert_eq!(
+        printed(ring_label(Unanswered::Unread)),
+        "kestrike-bind: identity: unverifiable what=rings-unread"
+    );
+}
+
+/// Rounds that each list a process no earlier round listed, and rounds
+/// that each follow a fall of the last task ID, do not settle: the reading
+/// fails once it has made its sixteen listings, and the check prints that
+/// cause under the listing label of the reading that met it. A round that
+/// fails gives the reading its own cause at once.
+#[test]
+fn rounds_that_do_not_settle_fail_the_reading_under_the_listing_label() {
+    let mut listings = 0u32;
+    let new_each = |seen: &mut BTreeSet<u32>| {
+        listings += 1;
+        seen.insert(listings);
+        Ok(())
+    };
+    assert_eq!(settled(new_each, || None), Err(Unanswered::Listing));
+    assert_eq!(listings, 16);
+
+    let (mut listings, last) = (0u32, Cell::new(1_000u32));
+    let falling = || {
+        last.set(last.get() - 1);
+        Some(last.get())
+    };
+    let none_new = |_: &mut BTreeSet<u32>| {
+        listings += 1;
+        Ok(())
+    };
+    assert_eq!(settled(none_new, falling), Err(Unanswered::Listing));
+    assert_eq!(listings, 16);
+
+    let mut listings = 0u32;
+    let failing = |_: &mut BTreeSet<u32>| {
+        listings += 1;
+        Err(Unanswered::Threads)
+    };
+    assert_eq!(settled(failing, || None), Err(Unanswered::Threads));
+    assert_eq!(listings, 1);
+
+    assert_eq!(
+        printed(walk_label(Unanswered::Listing)),
+        "kestrike-bind: identity: unverifiable what=processes-listing"
+    );
+    assert_eq!(
+        printed(ring_label(Unanswered::Listing)),
+        "kestrike-bind: identity: unverifiable what=rings-listing"
     );
 }
 

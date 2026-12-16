@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 8 |
+| Revision | 9 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host, a hardware lane's host included. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). Excludes a bind of kind `nvme` or `hdd`, which takes those options, the ENI's own conditions, which the tool's help text states, and a release. |
@@ -167,6 +167,11 @@ statements, and what does not:
   mapping, and one run of the walk a bind makes ahead of the driver move, over a fixture file. Beside a process
   that held the file by a shared mapping and no descriptor the walk answered that no process holds it, after it
   had reported the same file held by a descriptor. 0 cases ran on a block device.
+- The readings' budget and labels (step 3): the bound of 300 windows and the cause behind each label are the
+  check's code, which scripted cases of the bind tests hold with the count of started tasks and the wait
+  supplied by the case. 0 binds have run on a host that starts tasks through a reading, and no run has measured
+  a host's rate of task starts, so no run shows which label a loaded host prints or whether 300 windows hold a
+  quiet one there.
 - The count: the tool's own sequence (`recount` in `bind/count.rs`, through the kernel's block device requests)
   ran as root on one loop device of 64 MiB with 512-byte blocks and one partition, attached read-only, on one
   aarch64 host (Linux 6.18.62): 31 steps, each with its expected line written ahead of it, 31 as expected.
@@ -366,7 +371,11 @@ What the read does not see:
   parameter reads `Y`, with the option or without it (`Binder::vfio_ready` in `bind/binder.rs`).
 - **Expected invariant:** the tool prints `bound` with the mappings and exits 0, and
   `readlink /sys/bus/pci/devices/$bdf/driver` then ends in `/vfio-pci`.
-- **Timeout:** `{bind_wait}`.
+- **Timeout:** `{bind_wait}`, set above the time the tool can take to answer. Each of the second check's three
+  readings of the processes waits for a window in which the host starts no task, through 300 windows of one
+  listing of the process table and 100 ms each (`CLOSINGS` and `ENTRY` in `bind/walk.rs`): 30 seconds of
+  waiting for a reading and 90 seconds for the three, with the time of the listings on top. The tool holds its
+  device locks and its record that long.
 - **Deviation:** the tool prints `kestrike-bind: identity: in-use device=` and a device's name: it found a
   use, in its check or at the count's second exclusive open, and left the controller on `nvme`; run step 2
   again, and where it prints no line behind its headings the use is a kernel-side one or one the read does not
@@ -388,10 +397,40 @@ What the read does not see:
   as it does without `CAP_SYS_ADMIN`, and as a kernel that takes no block size above a page does for a
   namespace whose logical block size is the page size; nothing was set. Take the required access and run
   step 2 and this step again; where the refusal stays, escalate to
-  `{escalation_owner}` with the output. `kestrike-bind: identity: unverifiable what=processes`:
-  the check could
-  not finish its reading of the processes, as on a host that keeps starting tasks, and the controller is still
-  on `nvme`; run step 2 and this step again once the starts have stopped.
+  `{escalation_owner}` with the output. A line `kestrike-bind: identity: unverifiable what=` with a label that
+  starts with `processes-` or `rings-`: one of the check's readings of the processes had no answer, and the
+  controller is still on `nvme`. A `processes-` label names the reading of open descriptors or a cover of
+  `/proc`, a `rings-` label a reading of the files registered with rings, and the list of labels is closed.
+  `kestrike-bind: identity: unverifiable what=processes-moving` and
+  `kestrike-bind: identity: unverifiable what=rings-moving`: the host started a task in every one of the
+  reading's 300 windows. Run step 2 and this step again once the starts have stopped; where the host's
+  ordinary load keeps starting tasks, escalate to `{escalation_owner}` with the output and two readings of the
+  `processes` line of `/proc/stat` taken a stated time apart.
+  `kestrike-bind: identity: unverifiable what=processes-listing` and
+  `kestrike-bind: identity: unverifiable what=rings-listing`: every listing of the process table the reading
+  allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID;
+  run step 2 and this step again once the starts have stopped.
+  `kestrike-bind: identity: unverifiable what=processes-threads` and
+  `kestrike-bind: identity: unverifiable what=rings-threads`: one process started or ended threads through
+  every listing of its threads the reading allows; run step 2 and this step again once that process has
+  settled.
+  `kestrike-bind: identity: unverifiable what=processes-descriptors`,
+  `kestrike-bind: identity: unverifiable what=rings-reads` and
+  `kestrike-bind: identity: unverifiable what=rings-passes`: one process opened, closed or moved descriptors
+  through every listing of its table the reading allows, kept a ring busy through every read of the ring's
+  registered files, or moved a ring in every pass over its table; run step 2 and this step again once that
+  process has settled.
+  `kestrike-bind: identity: unverifiable what=processes-capability`: the tool lacks `CAP_SYS_PTRACE` or runs
+  outside the host's user namespace; take the required access and run step 2 and this step again.
+  `kestrike-bind: identity: unverifiable what=processes-covered`: the shell's mount table names a mount at or
+  inside a process's directory, or over an entry of `/proc` the readings judge; take the required access, a
+  shell with the host's own `/proc`, and run step 2 and this step again.
+  `kestrike-bind: identity: unverifiable what=processes-walker`: a thread of the reading failed to start or
+  panicked; escalate to `{escalation_owner}` with the output.
+  `kestrike-bind: identity: unverifiable what=processes-unread` and
+  `kestrike-bind: identity: unverifiable what=rings-unread`: another read of the process table failed, as an
+  unreadable count of entered tasks does; run step 2 and this step again. Under each of these labels, where
+  the refusal stays, escalate to `{escalation_owner}` with the output.
   `kestrike-bind: RecordChanged { state_dir: "<directory>" }`: a lookup of the mappings record of the other
   owner whose `--other-state-dir` is that directory found an entry and the tool's read of that record answered
   `NotFound`, as happens while that owner's bind or release runs, and the tool refused before any device write;
