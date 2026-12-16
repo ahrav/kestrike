@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 
+use super::super::super::covered_successors::COVERED_HIT;
 use super::super::super::tests::ended;
 use super::super::*;
 use super::ROOTS;
@@ -245,6 +246,60 @@ fn relaunch_cold(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     1
 }
 
+/// Resumes the halted device and closes the owner under the default
+/// quiesce, so the write of the removal record's block executes. The
+/// change counts as planted only where that write waited at the resume.
+fn close_resumed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |world| {
+        let waited = waiting_removal(world).is_some();
+        world.scene.control.set_halted(false);
+        waited
+    });
+    close_first(world, now)
+}
+
+/// Relaunches the successor under a coverage that holds no entry, as a
+/// successor that fenced no page of the tenure's store loads.
+fn relaunch_uncovered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let layout = warm_state(world).layout;
+    let Some((record, session)) = bumped(world) else {
+        return premised(world, false, RELAUNCHED);
+    };
+    plant_once(world, |_| true);
+    relaunched_covered(world, now, (&record, layout, session), (None, None))
+}
+
+/// Hands the judgment a run that marked no acknowledgment of key 2's
+/// INVALIDATE, so its rows hold no INVALIDATE.
+fn judge_covered_unacknowledged(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |world| {
+        let marks = &mut world.history.marks;
+        let held = marks.len();
+        marks.retain(|mark| *mark != KEY_2_INVALIDATED);
+        marks.len() < held
+    });
+    judge_covered(world, now)
+}
+
+/// Hands the judgment key 2 as a key the successor served its exact bytes.
+fn judge_covered_served(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |world| {
+        warm_state(world).served.push(2);
+        true
+    });
+    judge_covered(world, now)
+}
+
+/// Hands the judgment key 2 as a key the probe under the successor's
+/// coverage held at its load's end.
+fn judge_covered_probe_kept(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |world| {
+        let kept = warm_state(world).probe_kept.as_mut();
+        kept.map(|kept| kept.push(2)).is_some()
+    });
+    judge_covered(world, now)
+}
+
 static GET_CANCELLED: [Step; 12] = replaced(
     WL2_KEPT,
     "look-up",
@@ -410,6 +465,36 @@ static SUCCESSOR_HOLDS: [Step; 15] = replaced(
     step("judge-warm", always, judge_after_hold),
 );
 
+static REMOVAL_LANDED: [Step; 15] = replaced(
+    WL7_OMITTED,
+    "stop-proven",
+    step("close-resumed", stop_ready, close_resumed),
+);
+
+static SUCCESSOR_UNCOVERED: [Step; 15] = replaced(
+    WL7_OMITTED,
+    "relaunch-offered",
+    step("relaunch-uncovered", relaunchable, relaunch_uncovered),
+);
+
+static UNACKNOWLEDGED: [Step; 15] = replaced(
+    WL7_OMITTED,
+    "judge-covered",
+    step("judge-covered", always, judge_covered_unacknowledged),
+);
+
+static PROBE_KEPT: [Step; 15] = replaced(
+    WL7_OMITTED,
+    "judge-covered",
+    step("judge-covered", always, judge_covered_probe_kept),
+);
+
+static COVERED_SERVED: [Step; 15] = replaced(
+    WL7_OMITTED,
+    "judge-covered",
+    step("judge-covered", always, judge_covered_served),
+);
+
 static COLD_AFTER_WARM: [Step; 14] = [
     step("arm", always, arm_warm),
     step("fill-2", always, fill_2),
@@ -436,12 +521,24 @@ static COLD_AFTER_WARM: [Step; 14] = [
 /// reads it under `PASS_PUBLISHED` once the wait passes `BOUND_US`, and a
 /// relaunch over a record a planted bump moved under `RELAUNCHED`.
 /// A `wl5` burst containing only entries from key 2's page ends under
-/// `BURST_HELD`.
+/// `BURST_HELD`. A `wl7` tenure whose device resumes ahead of an ordinary
+/// close lands the removal record's block: the probe under no coverage
+/// ends `Open` without key 2, and the run ends under `KEY_2_LIVE`. A `wl7`
+/// successor that loads under no coverage restores key 2, and the judgment
+/// fails its restore row by the covered-restore rule. A `wl7` judgment
+/// with no acknowledgment marked holds no INVALIDATE row and fails the
+/// omitted entry by the loss rule. A `wl7` judgment handed key 2 as held
+/// by the probe under the successor's coverage, with the successor's slot
+/// gone and its read missing, fails by the covered-restore rule. A `wl7`
+/// judgment handed key 2 as served, with the load's omission witnessed,
+/// fails by the rule of a hit an acknowledged invalidation covered.
 #[test]
 fn each_planted_change_ends_under_its_named_premise_or_rule() {
     let lost = Expect::Violation(Obligation::Restart, LOST);
+    let covered = Expect::Violation(Obligation::History, COVERED_RESTORE);
+    let covered_hit = Expect::Violation(Obligation::History, COVERED_HIT);
     let looked: &[&str] = &[LOADED_OPEN, LOOKED_UP];
-    let cases: [(&str, &'static [Step], Expect, &'static [&str]); 7] = [
+    let cases: [(&str, &'static [Step], Expect, &'static [&str]); 12] = [
         (
             "get-cancelled",
             &GET_CANCELLED,
@@ -478,6 +575,26 @@ fn each_planted_change_ends_under_its_named_premise_or_rule() {
             &ONE_PAGE_BURST,
             Expect::Unsuccessful(BURST_HELD),
             &[],
+        ),
+        (
+            "removal-landed",
+            &REMOVAL_LANDED,
+            Expect::Unsuccessful(KEY_2_LIVE),
+            &[],
+        ),
+        (
+            "successor-uncovered",
+            &SUCCESSOR_UNCOVERED,
+            covered,
+            &[KEY_2_INVALIDATED, BLOCK_UNWRITTEN, LOADED_OPEN],
+        ),
+        ("unacknowledged", &UNACKNOWLEDGED, lost, &[KEY_2_OMITTED]),
+        ("probe-kept", &PROBE_KEPT, covered, &[KEY_2_MISSING]),
+        (
+            "covered-served",
+            &COVERED_SERVED,
+            covered_hit,
+            &[KEY_2_OMITTED],
         ),
     ];
     for (name, script, expect, premise) in cases {

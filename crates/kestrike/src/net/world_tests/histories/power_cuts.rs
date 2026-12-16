@@ -44,10 +44,10 @@ use crate::storage::{
 use super::warm_loads::{
     Advanced, BODY, CUT, KEPT, KEY_2, KEY_3, LOADED_OPEN, LOOKED_UP, LOST, OWNER_CLOSED,
     PAGES_FENCED, PASS_PUBLISHED, PASS_STARTED, PROBED, RELAUNCHED, SUFFIX_LANDED, SUFFIX_OPENED,
-    advance, arm_warm, bumped, close_first, fence_pages, fill_2, fill_3, hold as hold_entry,
-    judged as judged_restart, look_ready, look_up, mark_landed, one, open_tenure_suffix,
-    pass_ready, publish_2, publish_3, publish_pass, relaunch_warm, relaunchable, resident_unit,
-    start_pass, suffix_landed, warm_state, write,
+    advance, arm_warm, bumped, close_first, excluded, fence_pages, fill_2, fill_3, invalidate_at,
+    judged as judged_restart, look_ready, look_up, mark_landed, open_tenure_suffix, pass_ready,
+    publish_2, publish_3, publish_pass, relaunch_warm, relaunchable, resident_unit, start_pass,
+    suffix_landed, warm_state,
 };
 use super::*;
 
@@ -155,12 +155,11 @@ fn hide_cache(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 }
 
 fn invalidate_1(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
-    let entry = (key(1), one(0));
-    let acked = hold_entry(world, entry) && write(world, now).is_some_and(|acked| acked == [entry]);
+    let acked = invalidate_at(world, now, (1, 0));
     premised(world, acked, INVALIDATED)
 }
 
-fn halt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+pub(super) fn halt(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     world.scene.control.set_halted(true);
     1
 }
@@ -179,7 +178,7 @@ fn start_second(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 
 type Seen = (Vec<HeldCommand>, Capture);
 
-fn seen(control: &SimControl) -> Seen {
+pub(super) fn seen(control: &SimControl) -> Seen {
     (control.held(), control.capture())
 }
 
@@ -213,7 +212,7 @@ fn delta_unit(layout: &Layout, lsn: u64) -> Option<u64> {
     Some(layout.units - blocks + lsn.checked_rem(blocks)?)
 }
 
-fn waiting_metadata(seen: &Seen, layout: &Layout) -> Option<(CommandToken, u64)> {
+pub(super) fn waiting_metadata(seen: &Seen, layout: &Layout) -> Option<(CommandToken, u64)> {
     let delta = delta_unit(layout, 0)? * IO_UNIT as u64..layout.units * IO_UNIT as u64;
     let mut region = writes(&seen.1).filter(|(_, device)| delta.contains(&device.start()));
     region.find_map(|(token, device)| {
@@ -662,11 +661,6 @@ fn twin(world: &mut Mixed<'_, '_, '_>) -> Option<Twin> {
     })
 }
 
-fn excluded(fencing: Option<&Fencing>) -> bool {
-    let coverage = fencing.and_then(Fencing::coverage);
-    coverage.is_some_and(|coverage| coverage.excludes(&key(1), crate::storage::CacheVersion(0)))
-}
-
 fn resident_keys(storage: &Storage<TestPlatform>, keys: &[u8]) -> Vec<u8> {
     let held = |&&n: &&u8| resident_unit(storage, n).is_some();
     keys.iter().filter(held).copied().collect()
@@ -749,7 +743,7 @@ fn probe_hidden(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     let layout = warm.layout;
     let store = warm.records.clone();
     let fencing = super::covered_successors::fenced_pages(&store, &session);
-    if premised(world, excluded(fencing.as_ref()), COVERED) == 0 {
+    if premised(world, excluded(fencing.as_ref(), 1), COVERED) == 0 {
         return 0;
     }
     let coverage = fencing.as_ref().and_then(Fencing::coverage);
@@ -1022,7 +1016,7 @@ fn judge_cut_loaded(
     }
     let covered = reopen.probed || {
         let fencing = world.scene.owner.coverage_mut();
-        excluded(fencing.map(|fencing| &*fencing))
+        excluded(fencing.map(|fencing| &*fencing), 1)
     };
     if !reopen.probed && premised(world, covered, COVERED) == 0 {
         return 0;
