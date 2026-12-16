@@ -1186,6 +1186,179 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
     );
 }
 
+/// `stored` writes `members` to `archive` in the wheel container format: a ZIP with uncompressed entries.
+fn stored(archive: &Path, members: &[(&str, &str)]) {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = u32::MAX;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xEDB8_8320 & 0_u32.wrapping_sub(crc & 1));
+            }
+        }
+        !crc
+    }
+    let short = |value: usize| u16::try_from(value).unwrap().to_le_bytes();
+    let long = |value: usize| u32::try_from(value).unwrap().to_le_bytes();
+    let (mut file, mut directory) = (Vec::new(), Vec::new());
+    for (name, text) in members {
+        // Version 2.0 to extract, zero flags, method 0 (stored), DOS time 0 and DOS date 0x21.
+        let mut fields = std::vec![20_u8, 0, 0, 0, 0, 0, 0, 0, 0x21, 0];
+        fields.extend(crc32(text.as_bytes()).to_le_bytes());
+        fields.extend(long(text.len()));
+        fields.extend(long(text.len()));
+        fields.extend(short(name.len()));
+        fields.extend([0_u8; 2]);
+        let offset = long(file.len());
+        file.extend(*b"PK\x03\x04");
+        file.extend(&fields);
+        file.extend(name.bytes());
+        file.extend(text.bytes());
+        directory.extend(*b"PK\x01\x02");
+        directory.extend([20_u8, 0]);
+        directory.extend(&fields);
+        directory.extend([0_u8; 10]);
+        directory.extend(offset);
+        directory.extend(name.bytes());
+    }
+    let (start, count, size) = (
+        long(file.len()),
+        short(members.len()),
+        long(directory.len()),
+    );
+    file.extend(&directory);
+    file.extend(*b"PK\x05\x06");
+    file.extend([0_u8; 4]);
+    file.extend(count);
+    file.extend(count);
+    file.extend(size);
+    file.extend(start);
+    file.extend([0_u8; 2]);
+    std::fs::write(archive, file).unwrap();
+}
+
+const MODULE: &str = "kestrike_pip_row.py";
+
+fn wheel(dir: &Path) -> PathBuf {
+    let info = "kestrike_pip_row-1.0.dist-info";
+    let wheel = dir.join("kestrike_pip_row-1.0-py2.py3-none-any.whl");
+    stored(
+        &wheel,
+        &[
+            (MODULE, ""),
+            (
+                &std::format!("{info}/METADATA"),
+                "Metadata-Version: 2.1\nName: kestrike-pip-row\nVersion: 1.0\n",
+            ),
+            (
+                &std::format!("{info}/WHEEL"),
+                "Wheel-Version: 1.0\nGenerator: kestrike\nRoot-Is-Purelib: true\n\
+                 Tag: py2-none-any\nTag: py3-none-any\n",
+            ),
+            (
+                &std::format!("{info}/RECORD"),
+                &std::format!("{MODULE},,\n{info}/METADATA,,\n{info}/WHEEL,,\n{info}/RECORD,,\n"),
+            ),
+        ],
+    );
+    wheel
+}
+
+fn named(root: &Path, name: &str) -> Vec<PathBuf> {
+    let (mut found, mut pending) = (Vec::new(), std::vec![root.to_path_buf()]);
+    while let Some(dir) = pending.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if dir == root && error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => std::panic!("{}: {error}", dir.display()),
+        };
+        for entry in entries {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                pending.push(entry.path());
+            } else if entry.file_name() == name {
+                found.push(entry.path());
+            }
+        }
+    }
+    found
+}
+
+const PIP_MAKE: &str = concat!(
+    "[ \"${1:-}\" = install ] || exit 0\n",
+    "printf '%s\\n' \"${PIP_CONFIG_FILE-unset}\" > \"$STUB_WORDS/pip-config-file\"\n",
+    "[ -z \"${STUB_WHEEL:-}\" ] \\\n",
+    "  || pip-row \"$(sed -n 's/^--prefix=//p' \"$STUB_WORDS/configure\")\" \"$STUB_WHEEL\"\n",
+);
+const PIP_ROW: &str = concat!(
+    "exec pip install --prefix=\"$1\" --no-index --no-deps --disable-pip-version-check \"$2\" ",
+    ">&2\n",
+);
+
+#[test]
+fn the_build_s_make_install_gives_pip_no_configuration_file() {
+    let tree = Tree::new("install-pip");
+    let root = &tree.0;
+    let (stub, words) = (root.join("stub"), root.join("words"));
+    std::fs::create_dir(&stub).unwrap();
+    std::fs::create_dir(&words).unwrap();
+    build_stubs(&stub, CONFIGURE_STUB, PIP_MAKE);
+    executable(&stub, "pip-row", PIP_ROW);
+    let (xdg, elsewhere) = (root.join("xdg"), root.join("elsewhere"));
+    std::fs::create_dir_all(xdg.join("pip")).unwrap();
+    let conf = std::format!("[install]\nroot = {}\n", elsewhere.display());
+    std::fs::write(xdg.join("pip/pip.conf"), conf).unwrap();
+    let wheel = wheel(root);
+    let version = bash(&stub).args(["-c", "pip --version"]).output().unwrap();
+    let pip = version.status.success();
+    let prefix = root.join("prefix");
+    let mut build = bash(&stub);
+    build
+        .arg(script())
+        .arg("build")
+        .arg(&prefix)
+        .env("STUB_WORDS", &words)
+        .env("XDG_CONFIG_HOME", &xdg);
+    if pip {
+        build.env("STUB_WHEEL", &wheel);
+    }
+    let built = build.output().unwrap();
+    let stderr = String::from_utf8_lossy(&built.stderr);
+    if unlisted(root, &stderr) {
+        return;
+    }
+    let given = read_if_present(&words.join("pip-config-file"));
+    let installed = (named(&prefix, MODULE).len(), elsewhere.exists());
+    assert_eq!(
+        (given.as_deref(), installed),
+        (Some("/dev/null\n"), (usize::from(pip), false)),
+        "the value of PIP_CONFIG_FILE at `make install`, the modules under PREFIX and whether the \
+         configured root stands: {stderr}"
+    );
+    if !pip {
+        std::println!("the host has no pip, so no wheel was installed beside the pip.conf");
+        return;
+    }
+    let control = root.join("control");
+    let moved = bash(&stub)
+        .arg(stub.join("pip-row"))
+        .arg(&control)
+        .arg(&wheel)
+        .env("XDG_CONFIG_HOME", &xdg)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&moved.stderr);
+    assert!(moved.status.success(), "{stderr}");
+    assert_eq!(
+        (
+            named(&control, MODULE).len(),
+            named(&elsewhere, MODULE).len()
+        ),
+        (0, 1),
+        "with PIP_CONFIG_FILE unset pip installs under the root its pip.conf names: {stderr}"
+    );
+}
+
 fn recording_git(stub: &Path) -> PathBuf {
     executable(
         stub,

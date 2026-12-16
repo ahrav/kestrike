@@ -2863,7 +2863,14 @@ prefix and assigns `bindir`, `libdir` and `includedir` with `?=`, as `configure`
 other, where an assignment of one of those seven variables stands. `python/Makefile` installs SPDK's
 Python package with `pip install --prefix`, and pip takes an install root from `PIP_ROOT` and from
 the configuration file that `PIP_CONFIG_FILE` names. So each of the twelve can move `make install`,
-or the Python package alone, away from the path the build then measures and records.
+or the Python package alone, away from the path the build then measures and records. pip takes an
+install root from its other configuration files as well: its global file, as `/etc/pip.conf`, the
+user's file under `XDG_CONFIG_HOME` or `HOME`, and the file in the interpreter's prefix. `build`
+therefore starts `make install` with `PIP_CONFIG_FILE=/dev/null`, under which pip loads no
+configuration file and still reads its `PIP_` variables, `PIP_INDEX_URL` among them.
+`the_build_s_make_install_gives_pip_no_configuration_file` of `crates/spdk-sys/src/select_tests.rs`
+runs the host's pip behind the build's `make install` with a `pip.conf` under `XDG_CONFIG_HOME`
+that names an install root, and finds the wheel it installs under PREFIX.
 
 The word judges one reading of the file system: an entry made under PREFIX between the word and the
 install is outside it. `access` answers for the real user and group. The byte list holds for the

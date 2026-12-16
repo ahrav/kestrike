@@ -272,7 +272,7 @@ build() (
   # `applied` is the digest of the copy that `git apply` reads.
   applied=$(bash ../../scripts/tool.sh native-install apply native "$tree/applied" "$tree/spdk") || exit
   (cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${variables[@]}" \
-    && make install)
+    && PIP_CONFIG_FILE=/dev/null make install)
   mkdir -p "$prefix/share/spdk-sys"
   { printf 'configure %s\n' "${CONFIGURE[@]}" "--prefix=$prefix" "$@"
     printf 'make %s\n' "${variables[@]}"
