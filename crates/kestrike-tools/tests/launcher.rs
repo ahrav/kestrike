@@ -3264,6 +3264,89 @@ fn a_build_s_shell_that_cannot_start_or_prove_its_start_builds_nothing() {
 
 #[test]
 fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
+    let releases = [
+        ("3", "9", false),
+        ("4", "3", false),
+        ("4", "4", true),
+        ("5", "0", true),
+        ("10", "0", true),
+    ];
+    for (major, minor, builds) in releases {
+        let row = format!("a bash of release {major}.{minor}");
+        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+        let launcher = fs::read_to_string(tree.launcher()).expect("the launcher's copy reads");
+        let changed = launcher
+            .replace("BASH_VERSINFO[0]", major)
+            .replace("BASH_VERSINFO[1]", minor);
+        fs::write(tree.launcher(), changed).expect("the row's launcher is written");
+        let output = tree.call(&["scan-weakened-tests"]);
+        if builds {
+            ran(&row, &output, 2);
+            assert_eq!(
+                tree.take_log(),
+                tree.resolved(PIN, ("unset", "unset"), 2),
+                "{row}"
+            );
+        } else {
+            let line = "tool.sh: no build outside a clean shell: bash is older than bash 4.4\n";
+            refused_unbuilt(&tree, &row, &output, line, "");
+        }
+    }
+
+    type Make = fn(&Path, &str);
+    let stand_ins: [(&str, Make, bool); 3] = [
+        (
+            "a file with no execute bit",
+            |path, _| {
+                fs::write(path, "#!/bin/sh\n").expect("the file is written");
+                fs::set_permissions(path, fs::Permissions::from_mode(0o644))
+                    .expect("the mode is set");
+            },
+            false,
+        ),
+        (
+            "a directory",
+            |path, _| fs::create_dir(path).expect("the directory is made"),
+            false,
+        ),
+        (
+            "a link to the program",
+            |path, program| symlink(program, path).expect("the link is made"),
+            true,
+        ),
+    ];
+    for (program, name) in [
+        ("/usr/bin/env", "stand-in/env"),
+        ("/bin/bash", "stand-in/bash"),
+    ] {
+        for (state, make, builds) in stand_ins {
+            let row = format!("{state} in the place of {program}");
+            let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+            for directory in ["caller", "top"] {
+                let directory = tree.at(directory);
+                fs::create_dir(directory.join("stand-in")).expect("the directory is made");
+                make(&directory.join(name), program);
+            }
+            let launcher = fs::read_to_string(tree.launcher()).expect("the launcher's copy reads");
+            fs::write(tree.launcher(), launcher.replace(program, name))
+                .expect("the row's launcher is written");
+            let output = tree.call(&["scan-weakened-tests"]);
+            if builds {
+                ran(&row, &output, 2);
+                assert_eq!(
+                    tree.take_log(),
+                    tree.resolved(PIN, ("unset", "unset"), 2),
+                    "{row}"
+                );
+            } else {
+                let line = format!(
+                    "tool.sh: no build outside a clean shell: {name} is no executable file\n"
+                );
+                refused_unbuilt(&tree, &row, &output, &line, "");
+            }
+        }
+    }
+
     let rows: [(&str, &str, &str); 5] = [
         (
             "(BASH_VERSINFO[0] < 4 ||",
@@ -3297,32 +3380,6 @@ fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
         let output = tree.call(&["scan-weakened-tests"]);
         let line = format!("tool.sh: no build outside a clean shell: {reason}\n");
         refused_unbuilt(&tree, reason, &output, &line, "");
-    }
-
-    let releases = [
-        ("3", "9", false),
-        ("4", "3", false),
-        ("4", "4", true),
-        ("5", "0", true),
-        ("10", "0", true),
-    ];
-    for (major, minor, builds) in releases {
-        let row = format!("a bash of release {major}.{minor}");
-        let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
-        patch(&tree, &row, "BASH_VERSINFO[0]", major, 2);
-        patch(&tree, &row, "BASH_VERSINFO[1]", minor, 1);
-        let output = tree.call(&["scan-weakened-tests"]);
-        if builds {
-            ran(&row, &output, 2);
-            assert_eq!(
-                tree.take_log(),
-                tree.resolved(PIN, ("unset", "unset"), 2),
-                "{row}"
-            );
-        } else {
-            let line = "tool.sh: no build outside a clean shell: bash is older than bash 4.4\n";
-            refused_unbuilt(&tree, &row, &output, line, "");
-        }
     }
 }
 
