@@ -1514,6 +1514,75 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
     }
 }
 
+#[test]
+fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_no_act_in_flight() {
+    let (payload, acts) = ("payload-write-outstanding", super::commands_tests::acts());
+    let fills = acts.steps().take_while(|act| act.op == Op::Fill);
+    let first: Vec<_> = fills
+        .map(|act| (act.op, act.key, act.version, SESSION))
+        .collect();
+    let (ledger, rows) = (rows_of(&first), first.len());
+    let gone = acts
+        .steps()
+        .nth(rows)
+        .expect("an act behind the first fills");
+    assert_eq!(gone.op, Op::Invalidate, "the pattern's first unwritten act");
+    let (acked, flown) = (rows as u64, Some((rows, gone.key)));
+    let judge = |session: u64, record: Option<Record>| {
+        let interrupted = Interrupted {
+            ordinal: 1,
+            session: Some(session),
+            armed: Some(armed(payload, None)),
+            record,
+        };
+        let flight = super::crash::in_flight(&acts, &ledger, &[interrupted]);
+        let missed = BTreeSet::from([gone.key]);
+        (
+            flight,
+            misses(&ledger, &[(SESSION, acked)], &missed, flight),
+        )
+    };
+    let hold = |acked: u64, flight: Value| {
+        let mut record = held_record(payload, (1, 1), &[]);
+        record.acked = acked;
+        record.in_flight = serde_json::from_value(flight).unwrap();
+        record
+    };
+    assert_eq!(
+        judge(SESSION, Some(hold(acked, Value::Null))),
+        (None, (1, 0)),
+        "a hold's record with no act in flight and a row for each acknowledged act: the miss fails"
+    );
+    let named = json!({"op": "invalidate", "key": gone.key, "version": gone.version});
+    assert_eq!(
+        judge(SESSION, Some(hold(acked, named))),
+        (flown, (0, 1)),
+        "a hold's record that names the invalidation in flight: the miss passes"
+    );
+    assert_eq!(
+        judge(SESSION, Some(hold(acked + 1, Value::Null))),
+        (flown, (0, 1)),
+        "an acknowledged act lacks its row, which the kill cost: the miss passes"
+    );
+    let mut answer = hold(acked, Value::Null);
+    (answer.instant, answer.ask) = ("asked".to_owned(), Some(1));
+    assert_eq!(
+        judge(SESSION, Some(answer)),
+        (flown, (0, 1)),
+        "an answer to an ask is older than the cut: the miss passes"
+    );
+    assert_eq!(
+        judge(SESSION, None),
+        (flown, (0, 1)),
+        "no record: the miss passes"
+    );
+    assert_eq!(
+        judge(SESSION + 2, Some(hold(0, Value::Null))),
+        (flown, (0, 1)),
+        "the hold of a session that wrote none of the pattern's rows: the miss passes"
+    );
+}
+
 /// `standing_check` runs the cell's standing check with no tap, under that check's own hold.
 fn standing_check(exercise: &Exercise) -> (i32, String) {
     let seen = Seen {
