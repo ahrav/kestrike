@@ -3,12 +3,14 @@
 The owner's answers. The harness task of a unit reads the objectives under the heading
 that carries the unit's id and writes them into the unit's rows.
 
-The head lead ruled the row's metric in the owner's place: the unit aims at the
-processor time a verified hit costs, since the campaign saves every nanosecond it can
-while correctness holds. The notes under `campaign-perf/survey/` record two surveys on
-c-ebs-6. The first was taken while the row's metric was `hit_throughput`, which is now a
-guardrail (`noise.md`, `profile.md`, `objectives.md`). The second read the noise of
-`cpu_ns_per_hit` (`noise-cpu.md`).
+The head lead ruled the row's metric in the owner's place: the unit aims at the time
+the owner's thread is busy for a verified hit, since the campaign saves every nanosecond
+it can while correctness holds. The notes under `campaign-perf/survey/` record two
+surveys on c-ebs-6. The first was taken while the row's metric was `hit_throughput`,
+which is now a guardrail (`noise.md`, `profile.md`, `objectives.md`). The second read
+`cpu_ns_per_hit`, the process's processor time a verified hit, and showed that it is the
+saturation interval divided by the hits, because the owner's thread polls with no sleep
+(`noise-cpu.md`). The head lead then re-aimed the row at that thread's busy time.
 
 Values marked **working** stand until the head lead rules them in the owner's place.
 The ruling replaces each working value here in the head lead's words, and the row's
@@ -49,55 +51,87 @@ contract in its session, smoke and doctor copies. The driver's own files are
 `campaign-perf/bench/Cargo.toml`, `campaign-perf/bench/Cargo.lock`, its sources under
 `campaign-perf/bench/src/` and its run files.
 
-The metric is `cpu_ns_per_hit`, and lower is better: the processor time the measured
-process spends over the saturation interval, in nanoseconds, divided by the verified
-hits counted in that interval. The driver prints it as
-`METRIC cpu_ns_per_hit=<number>`, and it prints the measured process's processor time
-over the saturation interval with it.
+The metric is `busy_ns_per_hit`, and lower is better: the time the owner's thread spends
+in the busy turns of the saturation phase's timed loop, in nanoseconds, divided by the
+verified hits of that phase. The driver prints it as `METRIC busy_ns_per_hit=<number>`,
+and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
 
-- The interval runs from the saturation phase's `begin_us` to its `end_us`, in
-  `CLOCK_MONOTONIC` microseconds, as the run's samples file states them.
-- The processor time is the process's whole, in user and in system mode, of every
-  thread: fields `utime` and `stime` of `/proc/<pid>/stat`, in clock ticks of which
-  `sysconf(_SC_CLK_TCK)` make a second. The samples file states the interval's bounds
-  behind the run alone, so the driver reads the two fields through the run, each
-  reading with a `CLOCK_MONOTONIC` time of its own, and takes the processor time at
-  each bound by linear interpolation between the readings on its two sides. It reads
-  every 10 milliseconds, the period of the second survey's reader, whose two readings
-  around each bound stood 10.0 milliseconds apart in every run
-  (`survey/noise-cpu.md`).
+- The measure counts the turns and prints the count. Beside exit 0 it prints one line
+  of its standard output, `BUSY` followed by a JSON object, behind its `MEASURE` lines
+  and ahead of `RECORD`. The object holds `busy_ns`, `busy_turns`, `idle_turns`, `hits`,
+  `span_us`, `cpu_ns` and `owner_cpu_ns` of the saturation phase. The driver reads
+  `busy_ns` and `hits` from that line and divides.
+- A turn of the timed loop (`timed.rs` under
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/`) runs from the loop's
+  clock reading ahead of one poll of the volume to its reading ahead of the next poll,
+  or to the loop's last reading. A turn is busy where its poll hands the loop a read
+  event, which is a verified chunk or a read's end, and idle otherwise. `busy_ns` is the
+  summed length of the busy turns.
+- A busy turn holds the poll that found the work. That poll is the volume's tick, which
+  applies the device's terminals, verifies the arrived bytes by their checksums and
+  submits the next commands, so the turn holds the execution of the surface on the
+  owner's thread. It also holds the harness's settle behind the poll, with the byte
+  comparison of each chunk, and the starts of the gets that follow.
+- The count reads no clock of its own. The loop reads `CLOCK_MONOTONIC` ahead of each
+  poll and behind it on every turn, for its cuts and its sample times. The count takes
+  the reading ahead of each poll and the loop's last reading. They are whole
+  microseconds, so `busy_ns` is a multiple of 1,000, and one stretch of busy turns is
+  good to one microsecond. An idle turn adds one to `idle_turns` and nothing to
+  `busy_ns`.
+- The phase's first turn begins at the reading ahead of its first poll, behind the
+  starts that fill the slots. Its last busy turn ends at the loop's last reading, which
+  can stand ahead of that turn's settle, so at most one settle of a phase stays outside
+  `busy_ns`.
 - The hits are the saturation phase's get rows that read `hit`, the count the guardrail
-  `verified_hits` holds.
-- The metric covers the execution of the surface. The surface runs in the measure
-  process, the executable `target/campaign-perf/measure` that `check verify` and the
-  driver start, so that process is the measured one. Where the surface runs in another
-  process, that process counts in its place.
+  `verified_hits` holds. `hits` of the `BUSY` line is that count as the loop takes it.
+  `span_us` is the phase's `end_us` less its `begin_us`, in `CLOCK_MONOTONIC`
+  microseconds, as the run's samples file states them.
+- `cpu_ns` is the measured process's processor time from the saturation loop's entry to
+  its return, of every thread, in user and in system mode, and `owner_cpu_ns` is the
+  owner thread's own. The measure reads `CLOCK_PROCESS_CPUTIME_ID` and
+  `CLOCK_THREAD_CPUTIME_ID` at those two points. The row reads neither: the owner's
+  thread polls with no sleep, so its processor time is the interval
+  (`survey/noise-cpu.md`).
+- The metric holds the work of the owner's thread alone. `cpu_ns` less `owner_cpu_ns`
+  is the processor time of the process's other threads over the loop. Where those
+  threads run the surface, `busy_ns` reads below the surface's cost.
+- The surface runs in the measure process, the executable
+  `target/campaign-perf/measure` that `check verify` and the driver start, on the
+  thread that runs the timed loop.
 - The measure's harness compares each hit's bytes with its key's pattern in the
   measured process (`Local::settle` of `cell/ops.rs` under
   `crates/kestrike/src/storage/device/spdk/hardware_tests/`), and that function holds
   87.9 percent of the first survey's saturation samples (`survey/profile.md`). The
   comparison is held constant: its code stands outside the surface, so the two builds
   of a session run the same comparison on the same workload and seed, and the metric
-  moves with the surface. The reading of the whole process above holds the
-  comparison's time.
+  moves with the surface. `busy_ns` holds the comparison's time, since the settle of a
+  busy turn runs it.
 
 Throughput is bounded at this workload and shape. The first survey's runs read 15,669
 hits a second, 97.9 percent of the 16,000 operations a second the volume serves, so
 `hit_throughput` can rise by at most 2.1 percent (`survey/noise.md`).
 
-What the metric reads is **working** until the head lead rules it in the owner's place.
-In each of the second survey's twenty runs the measured process's processor time over
-the saturation interval equals the interval, to one clock tick of 10 milliseconds. So
-`cpu_ns_per_hit` is the interval divided by the hits there, and the row's metric and the
-guardrails `verified_hits` and `hit_throughput` read one quantity
-(`survey/noise-cpu.md`). Whether the row keeps that reading is the open question. The
-numbers below stand for the metric as this section defines it.
+The second survey's twenty runs read the measured process's processor time over the
+saturation interval at the interval itself, to one clock tick of 10 milliseconds. So
+the processor time a hit costs was the interval divided by the hits there, one quantity
+with the guardrails `verified_hits` and `hit_throughput` (`survey/noise-cpu.md`), and
+the head lead re-aimed the row at the busy time. A third survey on c-ebs-6 reads
+`busy_ns_per_hit` in twenty runs: its noise, how far it moves with the hit count, the
+processor time of the threads beside the owner's, and the hit rate with the count in
+the loop against the second survey's. `min_effect` and `design_effect` below are
+**working** until that survey stands.
 
-- Smallest effect worth keeping (`min_effect`): 0.005. The second survey's twenty runs
-  read `cpu_ns_per_hit` with a standard deviation of 0.001170 on the log scale, at which
-  a null session takes 12 blocks (`survey/noise-cpu.md`).
-- Design effect the judge must detect (`design_effect`): 0.0075. It stands at or below
-  f/(1+f) for the slow factor f, and at or below twice `min_effect`.
+- Smallest effect worth keeping (`min_effect`): 0.005 (**working**). The second
+  survey's twenty runs read `cpu_ns_per_hit` with a standard deviation of 0.001170 on
+  the log scale, at which a null session takes 12 blocks (`survey/noise-cpu.md`). That
+  figure is the noise of the hit count; the third survey reads the noise of
+  `busy_ns_per_hit`.
+- Design effect the judge must detect (`design_effect`): 0.0075 (**working**). It
+  stands at or below f/(1+f) for the slow factor f, and at or below twice `min_effect`.
+- Slow control: under `CAMPAIGN_SLOW=f`, the driver spends `f` times the run's
+  `busy_ns` of processor time on one thread of its own process, after the measure
+  returns. It measures that spend by `CLOCK_PROCESS_CPUTIME_ID` and adds it to
+  `busy_ns` before it divides. An ordinary run prints the measured figure unchanged.
 - Guardrail `hit_throughput`, higher is better: the body bytes a second of the
   saturation phase's get rows that read `hit`, as the measure's judge computes its line
   `ebs.hit-throughput` (the sum of those rows' bytes over the phase's span from its
@@ -171,18 +205,26 @@ numbers below stand for the metric as this section defines it.
 
 Each gain the search keeps is confirmed at the sealed shape before its pull request
 leaves draft: `verification/measurement/targets/workload-ebs.json` at depth 16 (its
-600,000 objects and all five phases), five runs a side of the kept change and its base,
-judged against the noise of the floor rows. A kept change counts as a gain of the work
-run once its confirmation holds.
+600,000 objects and all five phases), five runs a side, interleaved, of the kept change
+and its base, each read as a run of the unit is read. A gain counts where the median
+difference of `busy_ns_per_hit` stands above both `min_effect` and twice the noise of
+one run that the third survey reads, scaled to five runs. Every floor row stands inside
+its sealed floor. A kept change counts as a gain of the work run once its confirmation
+holds.
 
 ### What must stay
 
 - Every hit a run counts is a hit the measure compared byte for byte with its key's
   pattern. No code under `crates/` changes outside the surface, and the oracle mutant
   stands in the campaign's session copies alone.
-- A saving is processor time that a hit no longer costs. Work that a change moves
-  outside the measurement, which is the measured process over the saturation interval,
-  is no saving, though `cpu_ns_per_hit` falls by it.
+- A saving is time of the owner's thread that a hit no longer costs. The measurement is
+  the busy turns of the owner's thread over the saturation phase. Work that a change
+  moves outside it is no saving, though `busy_ns_per_hit` falls by it: work moved to
+  another thread or process, into a turn whose poll hands the loop no read event, or
+  outside the phase.
+- The owner's thread polls the volume with no sleep between polls, and the volume
+  keeps its limit of 16,000 operations a second. A change of either reopens what the
+  metric reads.
 - The read path verifies the checksum of each chunk before it hands the chunk to its
   caller; a change that serves unverified bytes is a wrong result even where the bytes
   match on a healthy device.

@@ -1,10 +1,11 @@
 # The noise of `cpu_ns_per_hit`
 
 Second survey of the unit `ebs-hit-path` on c-ebs-6: twenty runs of the correctness
-command's measure run with no profiler, each read for the row's metric `cpu_ns_per_hit`
-by a reader outside the measure process. The figures size the block count a session
-needs at a given `min_effect`, and they show that the metric, as these runs read it, is
-the saturation interval divided by the hits.
+command's measure run with no profiler, each read for `cpu_ns_per_hit`, the row's metric
+when the survey ran, by a reader outside the measure process. The figures size the block
+count a session needs at a given `min_effect`, and they show that the metric, as these
+runs read it, is the saturation interval divided by the hits. The row's metric is now
+`busy_ns_per_hit`, as `policy.md` states it.
 
 ## What ran
 
@@ -51,8 +52,8 @@ the saturation interval divided by the hits.
 These records hold each samples file's digest and no samples file, so `hit_p99_us` is
 not read here. `noise.md` holds its noise from the first survey.
 
-The driver does not stand yet. These are the values `policy.md` defines for it, read
-from the records the measure writes and from the reader's two lines.
+The driver does not stand yet. These are the values `policy.md` defined for it when the
+survey ran, read from the records the measure writes and from the reader's two lines.
 
 ## The twenty runs
 

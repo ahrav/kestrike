@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::inputs::{Base, Inputs};
 use super::ops::Drained;
 use super::owner::{Cpus, Cut, FORM};
-use super::phases::{PHASES, Ran};
+use super::phases::{Busy, PHASES, Ran};
 
 pub(crate) const IDENTITY: &str = "cell-identity";
 pub(crate) const SAMPLES: &str = "cell-samples";
@@ -114,10 +114,33 @@ pub(crate) struct Unjudged {
     pub(crate) late: bool,
 }
 
+/// The serialized `busy_ns` member equals `turns.busy_us * 1000` where the product fits `u64`, and is JSON `null` otherwise.
+pub(crate) fn busy_text(busy: &Busy) -> String {
+    let Busy {
+        turns,
+        span_us,
+        cpu_ns,
+        owner_cpu_ns,
+    } = busy;
+    json!({
+        "phase": "saturation",
+        "busy_ns": turns.busy_us.checked_mul(1_000),
+        "busy_turns": turns.busy,
+        "idle_turns": turns.idle,
+        "hits": turns.hits,
+        "span_us": span_us,
+        "cpu_ns": cpu_ns,
+        "owner_cpu_ns": owner_cpu_ns,
+    })
+    .to_string()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Ended {
     pub(crate) exit: i32,
     pub(crate) measures: Vec<String>,
+    /// `busy` contains the serialized saturation data where `exit == 0` and `ran.busy_in("saturation")` returns `Some`.
+    pub(crate) busy: Option<String>,
     pub(crate) record: Value,
 }
 
@@ -154,6 +177,9 @@ pub(crate) fn ended(
         _ => Vec::new(),
     };
     let exit = i32::from(!matches!(verdict, Some(Ok(_))));
+    let busy = ran.filter(|_| exit == 0);
+    let busy = busy.and_then(|ran| ran.busy_in("saturation"));
+    let busy = busy.map(|busy| busy_text(&busy));
     let opens: Vec<Value> = ran.map_or(Vec::new(), |ran| {
         ran.opens.iter().map(|open| open.json()).collect()
     });
@@ -211,6 +237,7 @@ pub(crate) fn ended(
     Ended {
         exit,
         measures,
+        busy,
         record,
     }
 }

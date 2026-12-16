@@ -1,13 +1,13 @@
 # The objectives table of `ebs-hit-path`
 
 The values the first survey proposed for the unit's row and the contract's keys, each
-from the figures of `noise.md` and `profile.md`, for the head lead's ruling. The ruling
-re-aimed the row: its metric is `cpu_ns_per_hit`, where lower is better, and
+from the figures of `noise.md` and `profile.md`, for the head lead's ruling. The rulings
+re-aimed the row: its metric is `busy_ns_per_hit`, where lower is better, and
 `hit_throughput` stands as a fourth guardrail beside the three below, as `policy.md`
 states. This table stays as the record of the proposal. The column "Working" gives the
 value `policy.md` and `project.toml` held when the table was made. `policy.md` holds the
 row's numbers as they stand now, and `noise-cpu.md` holds the second survey, which read
-the noise of `cpu_ns_per_hit`.
+`cpu_ns_per_hit` and showed it to be the saturation interval divided by the hits.
 
 Session times in the table are by the survey's times, two cold builds of 1,267 seconds,
 one correctness run and `4 · blocks + 2` runs of 74.3 seconds, without the waits for a

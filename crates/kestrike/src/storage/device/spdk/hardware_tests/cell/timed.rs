@@ -71,6 +71,40 @@ struct Flight {
     request: Request,
 }
 
+/// `Turns` counts the turns of one [`counted`] loop. A turn runs from the loop's clock reading ahead of one `Ops::poll` to its reading ahead of the next, or to the loop's last reading. A turn is busy where [`Ops::found`] answers `true` behind that poll, and idle otherwise.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Turns {
+    /// `busy_us` sums the busy turns' lengths in the clock's unit and saturates at `u64::MAX`.
+    pub(crate) busy_us: u64,
+    pub(crate) busy: u64,
+    pub(crate) idle: u64,
+    /// `hits` counts the gets handed to `take` with `Outcome::Hit`.
+    pub(crate) hits: u64,
+}
+
+/// `Open` holds the reading ahead of a busy turn's poll until the next reading ends that turn.
+#[derive(Default)]
+struct Open(Option<u64>);
+
+impl Open {
+    fn end(&mut self, at: u64, turns: &mut Turns) {
+        if let Some(from) = self.0.take() {
+            turns.busy_us = turns.busy_us.saturating_add(at.saturating_sub(from));
+        }
+    }
+
+    fn polled(&mut self, at: u64, found: bool, turns: &mut Turns) {
+        let count = match found {
+            true => {
+                self.0 = Some(at);
+                &mut turns.busy
+            }
+            false => &mut turns.idle,
+        };
+        *count = count.saturating_add(1);
+    }
+}
+
 fn row_at(mode: Mode, rows: &[Row], next: usize) -> Option<Row> {
     match mode {
         Mode::Cycle { .. } if !rows.is_empty() => Some(rows[next % rows.len()]),
@@ -98,11 +132,23 @@ pub(crate) fn forward(mut clock: impl FnMut() -> Option<u64>) -> impl FnMut() ->
 pub(crate) fn run(
     ops: &mut impl Ops,
     clock: &mut impl FnMut() -> Option<u64>,
-    (rows, classes): (&[Row], &[Class]),
+    tape: (&[Row], &[Class]),
     mode: Mode,
     bounds: Bounds,
     take: &mut impl FnMut(Sample) -> Result<(), Cut>,
 ) -> Result<u64, Cut> {
+    counted(ops, clock, tape, mode, bounds, take).map(|(end_us, _)| end_us)
+}
+
+/// `counted` runs the loop that [`run`] documents and returns its [`Turns`] beside the `end_us`. The loop calls `Ops::found` once per turn, between `Ops::poll` and `Ops::settle`. A busy turn's time holds that poll, the settle behind it and the starts that follow, up to the next reading ahead of a poll or the loop's last reading. The first turn begins at the reading ahead of the loop's first poll, behind the starts that precede it.
+pub(crate) fn counted(
+    ops: &mut impl Ops,
+    clock: &mut impl FnMut() -> Option<u64>,
+    (rows, classes): (&[Row], &[Class]),
+    mode: Mode,
+    bounds: Bounds,
+    take: &mut impl FnMut(Sample) -> Result<(), Cut>,
+) -> Result<(u64, Turns), Cut> {
     let mut clock = forward(clock);
     let mut now = || clock().ok_or_else(|| Cut::new("clock"));
     let body = |request: &Request| {
@@ -130,6 +176,7 @@ pub(crate) fn run(
     let mut answers: VecDeque<(u64, Request)> = VecDeque::new();
     let mut flights: Vec<Flight> = Vec::with_capacity(slots);
     let mut ended = Vec::with_capacity(slots);
+    let (mut turns, mut open, mut hits) = (Turns::default(), Open::default(), 0u64);
     let mut finish = |flight: Flight, outcome: Outcome, end_us: u64, answers: &mut VecDeque<_>| {
         let Request { op, key, .. } = flight.request;
         take(Sample {
@@ -141,6 +188,9 @@ pub(crate) fn run(
             bytes: body(&flight.request),
             outcome,
         })?;
+        if (op, outcome) == (Op::Get, Outcome::Hit) {
+            hits = hits.saturating_add(1);
+        }
         if (op, outcome) == (Op::Get, Outcome::Miss) {
             let fill = Request {
                 op: Op::Fill,
@@ -263,13 +313,18 @@ pub(crate) fn run(
             }
         }
         if drained(at, next, &answers, &flights) {
-            return closed(at, last, (ids, next), accepted);
+            open.end(at, &mut turns);
+            let end_us = closed(at, last, (ids, next), accepted)?;
+            return Ok((end_us, Turns { hits, ..turns }));
         }
         at = unspent(timely(now()?)?, barren)?;
+        open.end(at, &mut turns);
         if drained(at, next, &answers, &flights) {
-            return closed(at, last, (ids, next), accepted);
+            let end_us = closed(at, last, (ids, next), accepted)?;
+            return Ok((end_us, Turns { hits, ..turns }));
         }
         ops.poll();
+        open.polled(at, ops.found(), &mut turns);
         if let Some(failure) = ops.failed() {
             return Err(Cut::new(format!("read-step {failure}")));
         }
