@@ -175,7 +175,7 @@ pub(crate) struct Arm<'r, C: FnMut() -> Option<u64>> {
 }
 
 /// One reading of `clock` inside the run's limit.
-fn reading(clock: &mut impl FnMut() -> Option<u64>, limit_us: u64) -> Result<u64, Cut> {
+pub(crate) fn reading(clock: &mut impl FnMut() -> Option<u64>, limit_us: u64) -> Result<u64, Cut> {
     match clock() {
         None => Err(Cut::new("clock")),
         Some(at) if at >= limit_us => Err(Cut::new("limit")),
@@ -183,7 +183,7 @@ fn reading(clock: &mut impl FnMut() -> Option<u64>, limit_us: u64) -> Result<u64
     }
 }
 
-fn after(from: u64, seconds: u64) -> Result<u64, Cut> {
+pub(crate) fn after(from: u64, seconds: u64) -> Result<u64, Cut> {
     (seconds.checked_mul(SECOND_US))
         .and_then(|span| from.checked_add(span))
         .ok_or_else(|| Cut::new("a span past the clock"))

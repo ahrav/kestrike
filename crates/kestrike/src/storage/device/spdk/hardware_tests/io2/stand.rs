@@ -23,19 +23,19 @@ use crate::storage::BufferArena;
 use crate::storage::owner_fixture::TestPlatform;
 
 /// The stand of a measured run over the bound volume, which holds the tenure's owner lock exclusively. Each stretch of the capture tenure runs over a fresh rig whose drivers borrow the lock shared, and the draw between the two borrows it exclusively. The five phases run over the cell's own bench, built over the same lock, environment and arena. `unstopped` is set once a stretch left a registration or an unproven driver stop behind; the stand then refuses every further stretch and draw, and the cell's bench does the same.
-pub(super) struct Volume<'a, 'l> {
-    pub(super) lock: &'l mut OwnerLock,
-    pub(super) env: &'a Environment,
-    pub(super) arena: &'a BufferArena<TestPlatform>,
-    pub(super) serial: String,
-    pub(super) run: String,
-    pub(super) cycle: u64,
-    pub(super) bytes: u64,
-    pub(super) depth: u16,
-    pub(super) unstopped: bool,
-    pub(super) io: Option<Value>,
-    pub(super) started: Vec<DmaReport>,
-    pub(super) drawn: VecDeque<Result<Queued, Refused>>,
+pub(crate) struct Volume<'a, 'l> {
+    pub(crate) lock: &'l mut OwnerLock,
+    pub(crate) env: &'a Environment,
+    pub(crate) arena: &'a BufferArena<TestPlatform>,
+    pub(crate) serial: String,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
+    pub(crate) bytes: u64,
+    pub(crate) depth: u16,
+    pub(crate) unstopped: bool,
+    pub(crate) io: Option<Value>,
+    pub(crate) started: Vec<DmaReport>,
+    pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
 }
 
 impl<'a> Volume<'a, '_> {
@@ -131,7 +131,7 @@ impl<'a> Stand<'a> for Volume<'a, '_> {
 }
 
 /// `tenured` runs `run` over the volume's stand in one tenure of the device's environment, with the cell's custody of the stop mark around it: the owner lock and the environment from the kind's steps, the stop mark begun ahead of the run and settled behind it. The stop mark's custody and the store's recovery take the held form of the lock's directory, which leads to that directory while the lock lives: `closed` settles the mark ahead of its drop of the lock it is handed, and a lock that `driven` moved into `custody` outlives this call.
-pub(super) fn tenured<T>(
+pub(crate) fn tenured<T>(
     of: &Tenures<'_>,
     io: &mut Option<Value>,
     custody: &mut Option<OwnerLock>,
