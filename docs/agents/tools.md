@@ -58,7 +58,8 @@ caller's shell exports it as a scalar, in this order: `PATH`, `HOME`, `CARGO_HOM
 `CARGO_BUILD_JOBS`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`,
 `LC_NUMERIC`, `LC_TIME` and `TERM`. Outside posix mode the start's subshell enters it by the assignment
 `POSIXLY_CORRECT=1`, a literal that an integer attribute reads as itself and that the subshell passes over
-where `POSIXLY_CORRECT` is a name reference, and in posix mode the special builtins `exec` and `unset` come
+where `POSIXLY_CORRECT` is a name reference or is set outside posix mode, and in posix mode the special
+builtins `exec` and `unset` come
 ahead of a function of their name. The subshell
 writes each builtin with a backslash, which alias expansion passes by, so the start takes no word from a
 function or an alias of the caller's, one named `builtin`, `exec`, `env` or `/usr/bin/env` included. The

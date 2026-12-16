@@ -77,7 +77,8 @@ function launch {
 # nounset reports `${name@a}` of an unset name as an error, so the test reads the attributes of a set name.
 if [[ ${1-} != --build ]]; then
   \launch "$(
-    [[ :$SHELLOPTS: == *:posix:* || -R POSIXLY_CORRECT ]] || { POSIXLY_CORRECT=1; } 2>/dev/null
+    [[ :$SHELLOPTS: == *:posix:* || -R POSIXLY_CORRECT || -n ${POSIXLY_CORRECT+x} ]] ||
+      { POSIXLY_CORRECT=1; } 2>/dev/null
     if [[ :$SHELLOPTS: == *:posix:* ]]; then
       { \unset -n entry fields saved; \unset -v entry fields saved; } 2>/dev/null
       if [[ -e /proc/self/fd/2 && ! /proc/self/fd/2 -ef /proc/self/fd/1 ]]; then

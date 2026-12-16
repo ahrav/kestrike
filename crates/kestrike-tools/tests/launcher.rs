@@ -2932,6 +2932,13 @@ fn a_build_s_shell_that_cannot_start_or_prove_its_start_builds_nothing() {
             false,
         ),
         (format!("readonly POSIXLY_CORRECT\n{returning}"), false),
+        (
+            "getopts a POSIXLY_CORRECT\n\
+             [[ -n ${POSIXLY_CORRECT+x} && :$SHELLOPTS: != *:posix:* ]] || . \"@MARKS@\"\n\
+             exec() { . \"@MARKS@\"; }\n"
+                .to_owned(),
+            true,
+        ),
     ] {
         let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
         let marks = tree.at("marks.sh").display().to_string();
