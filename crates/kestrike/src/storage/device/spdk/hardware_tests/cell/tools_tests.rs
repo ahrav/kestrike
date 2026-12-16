@@ -2391,7 +2391,7 @@ pub(crate) fn end_at_calls(calls: &[libc::c_long]) {
     filter_calls(calls, libc::SECCOMP_RET_KILL_PROCESS);
 }
 
-/// `coreless` sets the calling process's core file limit to zero, so a process that a filter ends with `SIGSYS` writes no core file.
+/// `coreless` sets the calling process's core file limit to zero and its dumpable attribute to 0. The kernel skips the core dump of a process whose dumpable attribute is 0, whether the core pattern names a file or a pipe.
 pub(crate) fn coreless() {
     let none = libc::rlimit {
         rlim_cur: 0,
@@ -2400,26 +2400,38 @@ pub(crate) fn coreless() {
     // SAFETY: `none` remains valid for the duration of `setrlimit`.
     let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
     assert_eq!(lowered, 0, "{}", io::Error::last_os_error());
+    let off: libc::c_ulong = 0;
+    // SAFETY: `prctl` expects each variadic operand as a `c_ulong`.
+    let cleared = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, off, off, off, off) };
+    assert_eq!(cleared, 0, "{}", io::Error::last_os_error());
 }
 
-/// `ended_by` runs only case `id` in a child under `env`. It returns `Ok(None)` if the case passes or `Ok(Some(signal))` if a signal terminates the child.
+/// `dumpable` returns the calling process's dumpable attribute, which is 0 after `coreless` returns in the same process.
+pub(crate) fn dumpable() -> libc::c_int {
+    let off: libc::c_ulong = 0;
+    // SAFETY: `prctl` expects each variadic operand as a `c_ulong`.
+    unsafe { libc::prctl(libc::PR_GET_DUMPABLE, off, off, off, off) }
+}
+
+/// `ended_by` runs only case `id` in a child under `env`. It returns `Ok(None)` if the case passes or `Ok(Some(signal))` if a signal terminates the child. The `limit` interval begins after `ExactChild::spawn` returns.
 ///
 /// # Errors
 ///
-/// `ended_by` returns the child's status and error stream if the case fails, and `the child stayed past its limit` if the child is unfinished at `limit`.
+/// `ended_by` prefixes spawn errors with `the child's start: ` and reports the child's status and stderr on case failure. For an unfinished child, it returns the debug representation of the outcome from `finish`.
 pub(crate) fn ended_by(
     id: &str,
     env: &[(&str, &str)],
     limit: Duration,
 ) -> Result<Option<i32>, String> {
-    let child = crate::exact_child::ExactChild::spawn(id, env).unwrap();
+    let child = crate::exact_child::ExactChild::spawn(id, env)
+        .map_err(|error| format!("the child's start: {error}"))?;
     match child.finish(Instant::now() + limit) {
         crate::exact_child::Outcome::Completed { .. } => Ok(None),
         crate::exact_child::Outcome::Crashed { signal, .. } => Ok(Some(signal)),
         crate::exact_child::Outcome::Failed { status, stderr, .. } => {
             Err(format!("{status:?}: {stderr:?}"))
         }
-        _ => Err("the child stayed past its limit".to_owned()),
+        unfinished => Err(format!("{unfinished:?}")),
     }
 }
 
@@ -2432,6 +2444,7 @@ fn a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys() {
     );
     if crate::exact_child::is_child(CASE) {
         coreless();
+        assert_eq!(dumpable(), 0, "the kernel dumps no core of this child");
         let ending = std::thread::spawn(|| {
             end_at_calls(&[libc::SYS_sched_getaffinity]);
             std::thread::available_parallelism().map(std::num::NonZero::get)
@@ -2441,6 +2454,8 @@ fn a_listed_call_on_one_thread_ends_the_whole_process_with_sigsys() {
     }
     assert_eq!(children_awaited(), Ok(()));
     let limit = Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    let unstarted = ended_by(CASE, &[("\0", "")], limit).unwrap_err();
+    assert!(unstarted.starts_with("the child's start: "), "{unstarted}");
     if let Err(premise) = filter_premise(limit) {
         eprintln!("skipped: {CASE}: {premise}");
         return;
