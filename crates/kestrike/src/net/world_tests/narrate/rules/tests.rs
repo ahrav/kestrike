@@ -5048,3 +5048,51 @@ fn a_disabled_function_drops_the_module_files_it_declares() {
         );
     }
 }
+
+#[test]
+fn an_included_file_stands_in_its_invocation_module() {
+    for (root, included, rule) in [
+        (
+            "const RULE_TEXT: &str = \"decoy\";\nmod outer { pub const RULE_TEXT: &str = \"actual\"; mod inner { ::core::include!(\"fragment.rs\"); } }",
+            (
+                "fragment.rs",
+                "pub fn run() { Failure::Violation(0, super::RULE_TEXT); }",
+            ),
+            "actual",
+        ),
+        (
+            "mod included { pub const RULE_TEXT: &str = \"decoy\"; }\nmod chosen { pub const RULE_TEXT: &str = \"actual\"; include!(\"included.rs\"); }",
+            (
+                "included.rs",
+                "pub fn run() { Failure::Violation(0, self::RULE_TEXT); }",
+            ),
+            "actual",
+        ),
+        (
+            "pub const RULE_TEXT: &str = \"root\";\ninclude!(\"part.rs\");",
+            (
+                "part.rs",
+                "pub fn run() { Failure::Violation(0, crate::RULE_TEXT); }",
+            ),
+            "root",
+        ),
+    ] {
+        assert_ast_rules(
+            ast_fixture(&[("lib.rs", root), included], false).scan(),
+            &[rule],
+        );
+    }
+    let twice = "mod a { include!(\"part.rs\"); }\nmod b { include!(\"part.rs\"); }";
+    let part = (
+        "part.rs",
+        "pub fn run() { Failure::Violation(0, \"part\"); }",
+    );
+    let report = ast_fixture(&[("lib.rs", twice), part], false).scan();
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|failure| failure.ends_with("an included file stands in more than one module")),
+        "{report:?}"
+    );
+}

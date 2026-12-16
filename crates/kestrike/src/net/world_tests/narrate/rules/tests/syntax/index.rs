@@ -332,6 +332,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
             functions: Vec::new(),
             modules: Vec::new(),
             includes: Vec::new(),
+            include_modules: Vec::new(),
             possible_modules: BTreeSet::new(),
             macros: BTreeSet::new(),
         },
@@ -1890,6 +1891,8 @@ impl<'ast> Visit<'ast> for Index {
                 && let Some(path) = path.to_str()
             {
                 self.file.includes.push(path.to_owned());
+                let inline = self.inline_name();
+                self.file.include_modules.push((path.to_owned(), inline));
                 included = true;
             }
         }

@@ -96,6 +96,34 @@ impl Corpus {
         // declaration is outside the build, so it holds no rule evidence.
         files.retain(|file| !inactive.contains(&file.path));
         modules.retain(|path, _| !inactive.contains(path));
+        let mut placed: BTreeMap<String, BTreeSet<(String, bool)>> = BTreeMap::new();
+        for file in &files {
+            let Some(group) = modules.get(&file.path) else {
+                continue;
+            };
+            for (target, inline) in &file.include_modules {
+                placed
+                    .entry(target.clone())
+                    .or_default()
+                    .insert((format!("{group}{inline}"), !inline.is_empty()));
+            }
+        }
+        for (target, labels) in placed {
+            if !modules.contains_key(&target) || chain_roots.get(&target) != Some(&target) {
+                continue;
+            }
+            let nested = labels.iter().any(|(_, nested)| *nested);
+            let mut labels = labels.into_iter().map(|(label, _)| label);
+            match (labels.next(), labels.next()) {
+                (Some(label), None) => {
+                    modules.insert(target, label);
+                }
+                _ if nested => module_errors.push(format!(
+                    "{target}: an included file stands in more than one module"
+                )),
+                _ => {}
+            }
+        }
         let module_names = modules
             .values()
             .cloned()

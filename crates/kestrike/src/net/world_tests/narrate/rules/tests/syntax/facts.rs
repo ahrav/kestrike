@@ -183,6 +183,9 @@ pub(super) struct File {
     /// the file names. A known-false `mod` declaration of such a path
     /// leaves it a root.
     pub(super) includes: Vec<String>,
+    /// Each module-level `include!` path, paired with the inline module
+    /// path that holds the invocation.
+    pub(super) include_modules: Vec<(String, String)>,
     /// The module labels a macro of the file can declare, each under the
     /// inline modules that hold the macro: a pathless `mod` of parsed macro
     /// input, and each word of opaque tokens that write `mod`. A known-false
