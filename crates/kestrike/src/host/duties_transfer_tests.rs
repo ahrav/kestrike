@@ -4894,11 +4894,13 @@ fn an_answer_of_missing_that_surfaced_bytes_fails_the_judge_by_the_count_of_its_
     );
 }
 
-/// The successor's slot reading keeps a read that overlaps the checkpoint-slot area whole. A read that starts on the
-/// area's last unit and runs one unit past it reports both units, so a load that read behind the slots shows in the
-/// reading; a read that lies wholly behind the area and a write inside it report nothing.
+/// The successor's slot reading keeps a read that overlaps the checkpoint-slot area whole, at either edge. A read
+/// that starts one unit ahead of the area's first unit and runs into it, and a read that starts on the area's last
+/// unit and runs one unit past it, each report both of their units, so a load that read ahead of the slots or behind
+/// them shows in the reading; a read that lies wholly ahead of the area, one wholly behind it and a write inside it
+/// report nothing.
 #[test]
-fn a_slot_read_that_runs_past_the_slot_area_reports_every_unit_it_touches() {
+fn a_slot_read_that_runs_out_of_the_slot_area_at_either_edge_reports_every_unit_it_touches() {
     use crate::failover::records::FIRST_SLOT_UNIT;
     use crate::storage::device::sim::{Capture, Captured};
     use crate::storage::device::{CommandToken, DeviceRange, Operation};
@@ -4918,9 +4920,14 @@ fn a_slot_read_that_runs_past_the_slot_area_reports_every_unit_it_touches() {
             submitted(0, Operation::Read, end - 1, 2),
             submitted(1, Operation::Read, end + 1, 1),
             submitted(2, Operation::Write, end - 2, 1),
+            submitted(3, Operation::Read, FIRST_SLOT_UNIT - 1, 2),
+            submitted(4, Operation::Read, FIRST_SLOT_UNIT - 2, 1),
         ],
         overflow: false,
-        accepted: 3,
+        accepted: 5,
     };
-    assert_eq!(slot_units_read(&capture, &layout), [end - 1, end]);
+    assert_eq!(
+        slot_units_read(&capture, &layout),
+        [FIRST_SLOT_UNIT - 1, FIRST_SLOT_UNIT, end - 1, end]
+    );
 }
