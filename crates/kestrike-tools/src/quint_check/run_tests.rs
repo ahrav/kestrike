@@ -608,7 +608,7 @@ fn a_name_in_the_case_s_directory_is_one_plain_file_name() {
     for name in ["session.qnt", "witness²", "typecheck"] {
         assert_eq!(plain(name).unwrap(), Path::new(name), "{name}");
     }
-    for name in ["", ".", "..", "/etc", "a/b", "a/", "../x"] {
+    for name in ["", ".", "..", "/etc", "a/b", "a/", "../x", "a\0b"] {
         assert!(plain(name).is_err(), "{name}");
     }
 }

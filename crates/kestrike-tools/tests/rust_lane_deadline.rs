@@ -25,7 +25,7 @@ use kestrike_tools::text::Text;
 
 use crate::pre_push_checks::push::{Run, signal, top, which};
 use crate::process_support::{Pinned, Stat};
-use crate::restart::{executable, waitable};
+use crate::restart::{executable, own_proc, waitable};
 use crate::rust_lane::{Lane, scanned};
 
 /// A single monotonic timeout bounds a stopped shell's run, [`await_untracked`], the timer
@@ -805,11 +805,9 @@ fn a_process_that_leaves_between_two_reads_of_it_is_not_listed() {
 /// start.
 const PAUSED: Duration = Duration::from_secs(30);
 
-/// `prelude` is the head of a pause case's program: the evidence directory, the lane's three
-/// variables, `bodies` and the stop trap.
 fn prelude(lane: &Lane, bodies: &str) -> String {
     format!(
-        "EVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{bodies}trap on_signal TERM INT\n",
+        "set -Eeuo pipefail\nEVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{bodies}trap on_signal TERM INT\n",
         quoted_path(lane.dir()),
         quoted_path(&top().join("scripts/tool.sh"))
     )
@@ -961,6 +959,7 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
 
 #[test]
 fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
+    own_proc();
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
     let rows = [
         (
@@ -976,12 +975,19 @@ fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
     for (name, named) in rows {
         let lane = Lane::new();
         let text = format!(
-            "set -u\n{}{named}kill -TERM $$\nsleep 60\n",
+            "{}kill() {{ echo \"$*\" >> \"$EVIDENCE/signalled\"; return 1; }}\n\
+             {named}builtin kill -TERM $$\nsleep 60\n",
             prelude(&lane, &bodies)
         );
         let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, name);
         assert_eq!((ran.code, ran.stderr.as_str()), (Some(143), ""), "{name}");
         assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
+        let signalled = match fs::read_to_string(lane.path("signalled")) {
+            Ok(words) => Some(words),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => panic!("{name}: signalled: {error}"),
+        };
+        assert_eq!(signalled, None, "{name}: the handler called kill");
         let other = lane.read("other");
         let stands = Path::new("/proc").join(other.trim()).exists();
         assert_eq!(stands, name == "a process of another parent", "{name}");
@@ -990,39 +996,109 @@ fn a_stop_signals_and_waits_for_no_number_that_names_no_child_of_the_shell() {
 
 #[test]
 fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_record() {
+    own_proc();
     let script = lane_script();
     let (head, _) = script
         .split_once("\nset -Eeuo pipefail\n")
         .expect("the lane script sets its options");
     let bodies = cut(&script, &["on_signal", "deadline"]);
+    let unread = bodies
+        .replace("/proc/self/status", "/dev/null")
+        .replace("/proc/$CHILD/stat", "/dev/null");
+    assert_eq!(
+        (
+            bodies.matches("/proc/").count(),
+            unread.matches("/proc/").count()
+        ),
+        (2, 0),
+        "{bodies}"
+    );
+    let views = [
+        ("the host's /proc", &bodies),
+        ("records that read empty", &unread),
+    ];
     let rows = [
-        ("a tool that exits 125", "exit 125", 125, false),
-        ("a tool that exits 143", "exit 143", 143, false),
-        ("a tool that exits 124", "exit 124", 143, false),
-        ("a tool that exits 1", "exit 1", 143, false),
+        ("a tool that exits 125", "", 125, 125, false, false),
+        (
+            "a tool that exits 143",
+            "sleep 0.5; ",
+            143,
+            143,
+            false,
+            false,
+        ),
+        (
+            "a tool that exits 124",
+            "sleep 0.5; ",
+            124,
+            143,
+            false,
+            false,
+        ),
+        ("a tool that exits 1", "sleep 0.5; ", 1, 143, false, false),
         (
             "a tool that stops at TERM under job control and exits 125 once continued",
-            "kill -STOP $$; exit 125",
+            "kill -STOP $$; ",
             125,
+            125,
+            true,
+            false,
+        ),
+        (
+            "a tool that exits 125 behind a second child of the shell that ends first",
+            "",
+            125,
+            125,
+            false,
             true,
         ),
     ];
-    for (name, stop, ended, monitor) in rows {
+    let passes = views
+        .iter()
+        .flat_map(|view| rows.iter().map(move |row| (view, row)));
+    for (&(view, bodies), &(row, pause, code, ended, monitor, second)) in passes {
+        let name = &format!("{row}, on {view}");
         let lane = Lane::new();
         let launcher = lane.path("launcher.sh");
         let ready = lane.path("ready");
+        let (termed, finished) = (lane.path("termed"), lane.path("finished"));
+        let (beat, ahead) = (lane.path("beat"), lane.path("ahead"));
+        let held = if second {
+            format!(
+                "until [ -e {} ] && [ ! -e \"/proc/$SECOND\" ]; do sleep 0.01; : > {} || exit; done; ",
+                quoted_path(&ahead),
+                quoted_path(&beat)
+            )
+        } else {
+            String::new()
+        };
         let standing = format!(
-            "exec > /dev/null 2>&1\necho $$ > {}\ntrap '{stop}' TERM\n: > {}\n\
-             while :; do sleep 0.05; done\n",
+            "exec > /dev/null 2>&1\necho $$ > {}\nstop() {{ : > {}; {held}{pause}: > {}; exit {code}; }}\n\
+             trap stop TERM\n: > {}\nwhile :; do sleep 0.05; : > {} || exit; done\n",
             quoted_path(&lane.path("tool")),
-            quoted_path(&ready)
+            quoted_path(&termed),
+            quoted_path(&finished),
+            quoted_path(&ready),
+            quoted_path(&beat)
         );
         fs::write(&launcher, standing).expect("the stand-in launcher is written");
         let text = format!(
             "{head}\nset -Eeuo pipefail\nEVIDENCE={}\nCHILD= STARTING= LAUNCHER={}\n{bodies}\
-             trap on_signal TERM INT\ndeadline 600 sleep 600\n",
+             trap on_signal TERM INT\n{}\
+             leaving() {{ for marker in termed finished; do [ ! -e \"$EVIDENCE/$marker\" ] || echo \"$marker\"; done > \"$EVIDENCE/leaving\"; }}\n\
+             trap leaving EXIT\ndeadline 600 sleep 600\n",
             quoted_path(lane.dir()),
-            quoted_path(&launcher)
+            quoted_path(&launcher),
+            if second {
+                format!(
+                    "( until [ -e {} ]; do sleep 0.01; [ -d \"$EVIDENCE\" ] || exit; done; : > {} ) &\n\
+                     export SECOND=$!\n[ -e \"/proc/$SECOND\" ]\n",
+                    quoted_path(&termed),
+                    quoted_path(&ahead)
+                )
+            } else {
+                String::new()
+            }
         );
         let mut shell = bash(&lane, &text);
         let ran = if monitor {
@@ -1033,6 +1109,11 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
         };
         assert_eq!((ran.code, ran.stderr.as_str()), (Some(ended), ""), "{name}");
         assert_eq!(lane.read("exit.txt"), "143\n", "{name}");
+        assert_eq!(
+            lane.read("leaving"),
+            "termed\nfinished\n",
+            "{name}: the tool's markers at the lane's exit"
+        );
         await_untracked(&lane, 0);
         assert_eq!(tracked(&lane), Vec::new(), "{name}");
     }
@@ -1068,6 +1149,9 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
     let two =
         r#"printf "Name:\tbash\nNStgid:\t$BASHPID\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#;
     let other = r#"printf "Name:\tbash\nNStgid:\t1\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let first = r#"printf "Name:\tbash\nNStgid:\t$BASHPID\t1\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let last = r#"printf "Name:\tbash\nNStgid:\t1\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#;
+    let lineless = r#"printf "Name:\tbash\nNSpid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#;
     let planted = |plant: &str| format!(r#"mkdir -m 700 "$FIX/$$" && {plant} || exit 3"#);
     let record = |parent: &str| {
         planted(&format!(
@@ -1107,6 +1191,12 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
             None,
         ),
         (
+            "one entry, the shell's, a record whose parent's number starts with the shell's",
+            one,
+            record("\"${PPID}0\""),
+            None,
+        ),
+        (
             "two entries, both the shell's",
             two,
             String::new(),
@@ -1137,6 +1227,30 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
             Some(126),
         ),
         (
+            "two entries that differ, the shell's first",
+            first,
+            String::new(),
+            Some(143),
+        ),
+        (
+            "two entries that differ, the shell's first, a record of another parent",
+            first,
+            record("1"),
+            Some(143),
+        ),
+        (
+            "two entries that differ, the shell's last",
+            last,
+            String::new(),
+            Some(143),
+        ),
+        (
+            "two entries that differ, the shell's last, a record of another parent",
+            last,
+            record("1"),
+            Some(143),
+        ),
+        (
             "one entry of another number",
             other,
             String::new(),
@@ -1158,6 +1272,18 @@ fn a_stop_trusts_the_tool_s_record_only_where_nstgid_holds_the_shell_s_number_al
             "no NStgid line, a Name line that ends as the entry would",
             r#"printf "Name:\tNStgid:\t$BASHPID\nNSpid:\t$BASHPID\nNSpgid:\t1\n" > "$FIX/self/status""#,
             String::new(),
+            Some(143),
+        ),
+        (
+            "a readable status record with no NStgid line",
+            lineless,
+            String::new(),
+            Some(143),
+        ),
+        (
+            "a readable status record with no NStgid line, a record of another parent",
+            lineless,
+            record("1"),
             Some(143),
         ),
         (

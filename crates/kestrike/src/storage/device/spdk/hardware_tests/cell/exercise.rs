@@ -92,7 +92,8 @@ Required variables:
                              stop accepts control characters that are not white space in the state path
                              for recovery; other commands refuse them.
                              Commands other than stop refuse Unicode noncharacters in the state path, and
-                             start refuses one in any value that it passes to its unit.
+                             start refuses one, and a control character, in any value that it passes to
+                             its unit.
                              start opens the state directory once and, from its lifecycle lock on, reads
                              and writes its records in that directory, whatever the path names later.
                              It hands its owner two more variables: KESTRIKE_CELL_LAUNCH, 32 hexadecimal
@@ -128,7 +129,14 @@ Optional:
                              the peer's open record and ledger, with the event successor and no other;
                              fill and check refuse a peer whose open record names another run or
                              cycle than this cell's open record;
-                             a successor reads check:6 until a runner supplies the takeover boundary
+                             under the fixture owner a successor's event arm reads check:6 wherever its
+                             check reaches rule 6, until a runner supplies the takeover boundary; under
+                             the gated owner a successor is an unsupported input until the gated
+                             successor is built: the gated cases, and fill and check behind a gated
+                             open record, exit 2 with
+                             `KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner`,
+                             the gated start ahead of its launch, the gated owner ahead of its tenure
+                             record and every custody step, and fill and check ahead of any connect
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
                              host before the next bind.
 Set by start for the owner alone:
@@ -209,6 +217,7 @@ lock. Each exits 2, with no ledger and no pattern record added, while a start, a
 the lock and where the entries and its reserve then pass 16384, and exits 1 where the lock file cannot be
 opened or locked for another reason, an open that would block included. check reads the ledger's absence again
 under the lock and exits 2 where an entry took the ledger's name behind its first read. Where check's creation
+fails ahead of the link of the ledger's name, or at that link, check exits 2 and has added no ledger. Where it
 fails behind the link of the ledger's name, its outcome is unknown: check exits 1 and names the entry, which
 may stand. Ahead of a refusal fill may have repaired a torn tail of a standing ledger, and each may have
 created the lock file.
@@ -247,8 +256,11 @@ second, or each quarter of that timeout where that is shorter. While the manager
 unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
 nothing and exits 1. A reload of the service manager during that stop can end the owner at its unit's own stop
 timeout, which is a killed owner. The owner's queue holds each Rust
-line sent through `said` until the mark stands. A native library that writes to standard error itself
-bypasses the queue, and a stalled write there can hold the mark. The owner installs the mark by a
+line sent through `said` until the mark stands. The owner and the measure command hold the lines that SPDK
+and DPDK log in a buffer of 65536 bytes until the queue is written, and write them behind it with the count
+of the lines a full buffer refused; where the mark's write fails, a thread of its own writes the lines held
+so far. The hold takes the lines of SPDK's log and of DPDK's log stream alone: a native library's own write to
+standard error is not held, and a stalled write there can hold the mark. The owner installs the mark by a
 link of a file it wrote with no name and holds that file open. A file that another writer puts at
 cell-unstopped stays: an owner that finds one at its install refuses its tenure, a proven stop removes the mark only where
 the name still holds the file the owner installed, and the write behind an unproven stop takes a file that
@@ -311,6 +323,18 @@ thread_local! {
 
 pub(crate) const WORKLOAD_BYTES: u64 = 1 << 20;
 
+pub(crate) const GATED_SUCCESSOR: &str =
+    "KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner";
+
+pub(crate) fn supported(composition: Composition, event: Event, peer: bool) -> Result<(), String> {
+    match composition {
+        Composition::Cache { .. } if event == Event::Successor || peer => {
+            Err(GATED_SUCCESSOR.to_owned())
+        }
+        Composition::Cache { .. } | Composition::Fixture => Ok(()),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Exercise {
     pub(crate) base: Base,
@@ -366,6 +390,11 @@ impl Exercise {
 
     pub(crate) fn header(&self) -> Header {
         Header::new(&self.base.run, self.base.cycle, self.seed, self.keys)
+    }
+
+    /// A successor's version-0 hit can come from the former's fill.
+    pub(crate) fn supported_under(&self, composition: Composition) -> Result<(), String> {
+        supported(composition, self.event, self.peer.is_some())
     }
 
     pub(crate) fn snapshot(&self) -> Result<Vec<u8>, String> {
@@ -514,14 +543,17 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
 }
 
 /// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`. It skips each staging
-/// name `cell-<kind>.<ordinal>.tmp` and each regular file at a `ready` removal name `cell-ready.<ordinal>.<pid>.aside`. On success it has
-/// visited every entry of `dir`.
+/// name `cell-<kind>.<ordinal>.tmp`. For kind `open`, it skips each removal name `cell-open.<ordinal>.<pid>.aside`
+/// whatever the entry's type. For kinds `ready` and `took`, it skips a removal name only when the entry is a regular
+/// file. A removal name holds a canonical ordinal and a canonical pid that fits `u32`. Skipped entries count toward
+/// the budget.
 ///
 /// # Errors
 ///
-/// A name under the prefix that holds no canonical ordinal, or a matching entry that is no regular file, ends the
-/// walk with `InvalidData`; an entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends
-/// with `QuotaExceeded`, whose text names the budget.
+/// `ordinals` returns `InvalidData` for any other name under the prefix, and for an entry named
+/// `cell-<kind>.<ordinal>` that is not a regular file.
+/// An entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends with `QuotaExceeded`,
+/// whose text names the budget.
 pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     let entries = budgeted(counted(std::fs::read_dir(dir)?), SCAN_ENTRIES);
     numbered(entries, kind).collect()
@@ -560,7 +592,12 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
         return Ok(None);
     }
-    if matches!(kind, "ready" | "took") && taken_aside(rest) && entry.file_type()?.is_file() {
+    let aside = match kind {
+        "open" => taken_aside(rest),
+        "ready" | "took" => taken_aside(rest) && entry.file_type()?.is_file(),
+        _ => false,
+    };
+    if aside {
         return Ok(None);
     }
     let ordinal = canonical(rest)
@@ -578,6 +615,8 @@ fn last_of(mut ordinals: impl Iterator<Item = std::io::Result<u64>>) -> std::io:
     ordinals.try_fold(0, |last, ordinal| Ok(last.max(ordinal?)))
 }
 
+/// `rest` is the filename suffix after the record prefix. A removal name's pid must fit `u32`, the return type of
+/// `std::process::id`.
 fn taken_aside(rest: &[u8]) -> bool {
     let Some(taken) = rest.strip_suffix(b".aside") else {
         return false;
@@ -1353,6 +1392,7 @@ pub(crate) fn judged_under(
     arm: Arm,
 ) -> Result<(Value, u64), String> {
     let (pattern, open) = (scene.pattern, scene.open);
+    supported(open.composition, scene.event, scene.peer.is_some())?;
     if open.unread() {
         return Err(UNREAD.to_owned());
     }

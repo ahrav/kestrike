@@ -1,5 +1,7 @@
 //! Each slot's position word and the words service shares without the pool gate: the durable prefix it judges a retired slot's position against, the retirement-epoch word, the applied feed position and the volume's halt.
 //!
+//! The words also carry what an attach publishes for the volume and for the storage's suffix opening on the lane's thread: the attached shard and session and, for a warm source, its layout. The attach stores those relaxed and then stores the block-write verdict with release, and each reader acquires the verdict before it reads them. [`JournalWords::admits`] is the one rule for the layout a checkpoint unit or a suffix block takes its address from: after a warm attach the recorded layout, equal in every field, and after a cold attach each layout of the storage's metadata units.
+//!
 //! A position word holds [`NO_RECORD`] for a retired slot that waits on no block, the position of the suffix block a retired resident waits for, or a parked retirement's epoch marker ([`PARKED_EPOCH`]) until the service hold that retires the slot or converts the park ends that registration; a retirement that loses the capture mutex leaves the marker for a later pass. Every marker lies above every position [`reusable`](super::reusable) admits while admission is open, so a slot whose word holds one stays held.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -7,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use super::super::coverage::release;
 use super::super::device::BlockWrite;
 use super::durable::{LSN_LIMIT, NO_RECORD};
+use crate::failover::records::Layout;
 use crate::net::ownership::Shard;
 
 /// The position word a parking thread stores for a retirement registered under epoch 0 or 1 before its park's exchange, which service reads from a slot word carrying `ANCHORED` and `ABANDONED` without `RETIRED`.
@@ -40,6 +43,10 @@ pub(crate) struct JournalWords {
     attached_shard: std::sync::atomic::AtomicU32,
     /// The session of the attached authority; zero reads as absent.
     attached_session: AtomicU64,
+    /// The metadata units `M` of the layout a warm attach's source reads under; zero reads as absent, and an attach admits a warm source only under the storage's own metadata units, which hold the root area.
+    loaded_units: AtomicU64,
+    /// That layout's slot count `K`, slot units `S` and entry cap `N_max`.
+    loaded_shape: [std::sync::atomic::AtomicU32; 3],
 }
 
 const ATOMIC: u8 = 1;
@@ -75,11 +82,39 @@ impl JournalWords {
     }
 
     /// A write verdict remains available when the shard or session is unset.
-    /// The attach calls `set_attached`, then `set_block_write`, whose release store orders the pair's stores ahead of a reader's acquire load of that verdict.
+    /// The attach calls `set_attached` and, for a warm source, `set_loaded`, then `set_block_write`, whose release store orders those stores ahead of a reader's acquire load of that verdict.
     /// `attachment` returns `None` until `set_block_write` stores a verdict.
     pub(crate) fn attachment(&self) -> Option<(BlockWrite, Option<(Shard, u64)>)> {
         let write = self.block_write()?;
         Some((write, self.attached()))
+    }
+
+    /// Records `layout`, the layout a warm attach's source reads the named slot and the suffix blocks under.
+    pub(crate) fn set_loaded(&self, layout: Layout) {
+        let shape = [layout.slots, layout.slot_units, layout.entries];
+        for (word, field) in self.loaded_shape.iter().zip(shape) {
+            word.store(field, Ordering::Relaxed);
+        }
+        self.loaded_units.store(layout.units, Ordering::Relaxed);
+    }
+
+    /// Whether `layout` is the layout the attached volume writes its checkpoint units and suffix blocks under: the layout `set_loaded` recorded, equal in every field, and with none recorded a layout of `units` metadata units, the storage's own. `false` until `set_block_write` stores a verdict, whose acquire load orders the layout's loads after the attach's stores.
+    pub(crate) fn admits(&self, layout: &Layout, units: u64) -> bool {
+        if self.block_write().is_none() {
+            return false;
+        }
+        let [slots, slot_units, entries] =
+            (self.loaded_shape.each_ref()).map(|word| word.load(Ordering::Relaxed));
+        let loaded = Layout {
+            units: self.loaded_units.load(Ordering::Relaxed),
+            slots,
+            slot_units,
+            entries,
+        };
+        match loaded.units {
+            0 => layout.units == units,
+            _ => loaded == *layout,
+        }
     }
 }
 

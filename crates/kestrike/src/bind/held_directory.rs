@@ -19,6 +19,74 @@ use super::walk::{Directory, RECORDS};
 #[derive(Debug)]
 pub(crate) struct HeldDirectory(File);
 
+/// A directory's mount ID, device and inode, read by one `statx`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub(crate) mount: u64,
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`Place::of`] clears these mask bits from each `statx` answer it reads on the calling thread.
+    pub(crate) static UNREPORTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// [`HeldDirectory::openat`] simulates `EINTR` for the calling thread's next `INTERRUPTED` attempts.
+    /// A simulated attempt returns `EINTR` before the `openat` system call.
+    pub(super) static INTERRUPTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// `CALLS` counts the `openat` system calls that [`HeldDirectory::openat`] makes on the calling thread.
+    pub(super) static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+impl Place {
+    const MASK: u32 = libc::STATX_MNT_ID | libc::STATX_INO;
+
+    /// `AT_STATX_DONT_SYNC` lets `statx` use cached attributes when available, which on a network file system
+    /// can save a round trip to its server.
+    ///
+    /// # Errors
+    ///
+    /// `of` propagates `statx` failures and returns `Unsupported` if the kernel omits the mount ID or inode.
+    pub(crate) fn of(held: &File) -> io::Result<Self> {
+        let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+        // SAFETY: the path is an empty NUL-terminated string, which `AT_EMPTY_PATH` reads as the descriptor
+        // itself. The borrow of `held` keeps the descriptor open through the call, and `found` is writable for
+        // one `statx` record.
+        let result = unsafe {
+            libc::statx(
+                held.as_raw_fd(),
+                c"".as_ptr(),
+                libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC,
+                Self::MASK,
+                found.as_mut_ptr(),
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the record is plain integers and every byte of it is initialized to zero ahead of the call.
+        let found = unsafe { found.assume_init() };
+        #[cfg(test)]
+        let found = {
+            let mut found = found;
+            found.stx_mask &= !UNREPORTED.get();
+            found
+        };
+        Self::read(&found)
+    }
+
+    pub(super) fn read(found: &libc::statx) -> io::Result<Self> {
+        if found.stx_mask & Self::MASK != Self::MASK {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        Ok(Self {
+            mount: found.stx_mnt_id,
+            dev: libc::makedev(found.stx_dev_major, found.stx_dev_minor),
+            ino: found.stx_ino,
+        })
+    }
+}
+
 /// # Errors
 ///
 /// `InvalidInput` for an empty name, `.`, `..`, and a name that holds `/` or a NUL byte.
@@ -29,6 +97,13 @@ fn component(name: &OsStr) -> io::Result<CString> {
     }
     CString::new(bytes).map_err(|_| io::ErrorKind::InvalidInput.into())
 }
+
+/// `openat` returns `EINTR` when a signal handler installed without `SA_RESTART` runs while the open waits.
+/// `openat` can block waiting for a FIFO peer, a lease break, or a response from a network or user-space file system.
+/// The retry limit prevents repeated signal interruptions from keeping `HeldDirectory::openat` in the retry loop
+/// indefinitely.
+/// Eight retries tolerate a short burst of signals, and a ninth consecutive interruption returns `Interrupted`.
+pub(super) const OPEN_RETRIES: u32 = 8;
 
 impl HeldDirectory {
     /// `open` follows a final symbolic link and holds the resulting directory. `read(true)` meets the access
@@ -53,6 +128,16 @@ impl HeldDirectory {
     /// `containing` returns `InvalidInput` when `path.file_name()` is `None` or `path` continues past that name,
     /// as `record/` and `record/.` do, and propagates errors from opening the parent directory.
     pub(crate) fn containing(path: &Path) -> io::Result<(Self, &OsStr)> {
+        let (parent, name) = Self::split(path)?;
+        Ok((Self::open(parent)?, name))
+    }
+
+    /// `split` uses the bytes of `path` to identify the parent that `containing` opens and the final file name.
+    ///
+    /// # Errors
+    ///
+    /// `split` returns `InvalidInput` when `path.file_name()` is `None` or `path` continues past that name.
+    pub(crate) fn split(path: &Path) -> io::Result<(&Path, &OsStr)> {
         let name = path
             .file_name()
             .filter(|name| path.as_os_str().as_bytes().ends_with(name.as_bytes()))
@@ -61,7 +146,7 @@ impl HeldDirectory {
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        Ok((Self::open(parent)?, name))
+        Ok((parent, name))
     }
 
     pub(crate) fn metadata(&self) -> io::Result<Metadata> {
@@ -70,11 +155,11 @@ impl HeldDirectory {
 
     /// The path names the held directory while `self` lives when the resolving thread can follow the link under
     /// `/proc/thread-self/fd` and holds the descriptor at the same number.
-    #[cfg(test)]
     pub(crate) fn anchored(&self) -> std::path::PathBuf {
         Path::new("/proc/thread-self/fd").join(self.0.as_raw_fd().to_string())
     }
 
+    /// `admits` returns `InvalidInput` for an empty name, `.`, `..`, or a name that holds `/` or a NUL byte.
     pub(crate) fn admits(name: &OsStr) -> io::Result<()> {
         component(name).map(drop)
     }
@@ -90,6 +175,7 @@ impl HeldDirectory {
     ///
     /// `entry` returns `InvalidInput` if `name` is empty, equals `.` or `..`, or contains `/` or a NUL byte. It
     /// propagates errors from `openat`.
+    /// `entry` returns `Interrupted` when `EINTR` ends the first `openat` call and each of its [`OPEN_RETRIES`] retries.
     pub(crate) fn entry(
         &self,
         name: &OsStr,
@@ -100,34 +186,48 @@ impl HeldDirectory {
     }
 
     fn openat(&self, name: &CStr, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
+        let mut retries = OPEN_RETRIES;
         loop {
-            // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow of `self` keeps the
-            // directory's descriptor open through it. `openat` reads its variadic `mode` argument only when
-            // `flags` hold `O_CREAT` or `O_TMPFILE`, and `mode` is passed on every call.
-            let fd = unsafe {
-                libc::openat(
-                    self.0.as_raw_fd(),
-                    name.as_ptr(),
-                    flags | libc::O_CLOEXEC,
-                    mode,
-                )
-            };
-            if fd >= 0 {
-                // SAFETY: a nonnegative result is a descriptor this process now owns.
-                return Ok(unsafe { File::from_raw_fd(fd) });
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
+            match self.attempt(name, flags, mode) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted && retries > 0 => {
+                    retries -= 1;
+                }
+                opened => return opened,
             }
         }
+    }
+
+    fn attempt(&self, name: &CStr, flags: libc::c_int, mode: libc::mode_t) -> io::Result<File> {
+        #[cfg(test)]
+        if let Some(left) = INTERRUPTED.get().checked_sub(1) {
+            INTERRUPTED.set(left);
+            return Err(io::Error::from_raw_os_error(libc::EINTR));
+        }
+        #[cfg(test)]
+        CALLS.set(CALLS.get() + 1);
+        // SAFETY: `name` is NUL-terminated and outlives the call, and the borrow of `self` keeps the
+        // directory's descriptor open through it. `openat` reads its variadic `mode` argument only when
+        // `flags` hold `O_CREAT` or `O_TMPFILE`, and `mode` is passed on every call.
+        let fd = unsafe {
+            libc::openat(
+                self.0.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_CLOEXEC,
+                mode,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: a nonnegative result is a descriptor this process now owns.
+        Ok(unsafe { File::from_raw_fd(fd) })
     }
 
     /// `link_metadata` returns the metadata of the entry itself: for a symbolic link, the link's own.
     ///
     /// # Errors
     ///
-    /// `link_metadata` propagates [`entry`](Self::entry)'s errors, including `NotFound` for an absent entry.
+    /// `link_metadata` returns `NotFound` for an absent entry and preserves the kind of each metadata read error.
     pub(crate) fn link_metadata(&self, name: &OsStr) -> io::Result<Metadata> {
         self.entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)?
             .metadata()
@@ -150,6 +250,31 @@ impl HeldDirectory {
     pub(crate) fn subdirectory(&self, name: &OsStr) -> io::Result<Self> {
         let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
         self.entry(name, flags, 0).map(Self)
+    }
+
+    /// `parent` opens `..` of the held directory. From a mount's root, `..` leads to the directory above the
+    /// mount point, except where a mount covers that directory: `parent` then returns the covering mount's
+    /// root. At the calling process's root directory, `..` names that root. The lookup needs search permission
+    /// on the held directory.
+    pub(crate) fn parent(&self) -> io::Result<Self> {
+        self.openat(c"..", libc::O_PATH | libc::O_DIRECTORY, 0)
+            .map(Self)
+    }
+
+    /// # Errors
+    ///
+    /// `place` returns the `statx` error, and `Unsupported` when the kernel's answer omits the mount ID or the
+    /// inode.
+    pub(crate) fn place(&self) -> io::Result<Place> {
+        Place::of(&self.0)
+    }
+
+    /// # Errors
+    ///
+    /// `shares_mount` propagates `statx` errors and returns `Unsupported` if the kernel omits the mount ID or
+    /// inode for either descriptor.
+    pub(crate) fn shares_mount(&self, other: &File) -> io::Result<bool> {
+        Ok(self.place()?.mount == Place::of(other)?.mount)
     }
 
     /// # Errors
@@ -183,6 +308,28 @@ impl HeldDirectory {
         Ok(())
     }
 
+    /// `rename_noreplace` renames `from` to `to` in the held directory. If `to` already names an entry, it leaves
+    /// both entries unchanged.
+    ///
+    /// # Errors
+    ///
+    /// `rename_noreplace` propagates the name-validation errors of [`component`] for either name and the errors of
+    /// `renameat2`, including `AlreadyExists` when `to` names an entry and `NotFound` when `from` is absent.
+    /// `EINVAL` can indicate that the file system lacks support for `RENAME_NOREPLACE`.
+    pub(crate) fn rename_noreplace(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        let (from, to) = (component(from)?, component(to)?);
+        let directory = self.0.as_raw_fd();
+        let flags = libc::RENAME_NOREPLACE;
+        // SAFETY: both names are NUL-terminated and outlive the call, and the borrow of `self` keeps the
+        // directory's descriptor open through it.
+        let renamed =
+            unsafe { libc::renameat2(directory, from.as_ptr(), directory, to.as_ptr(), flags) };
+        if renamed != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     /// `links` reports whether `name`, read as the link itself, has the device and inode of `file`. The result
     /// applies only to the entry observed during lookup.
     ///
@@ -208,9 +355,9 @@ impl HeldDirectory {
     ///
     /// # Errors
     ///
-    /// `names` propagates errors from [`Directory::open`] and [`Directory::rest`].
+    /// `names` propagates errors from [`readable`](Self::readable) and [`Directory::rest`].
     pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
-        let listing = Directory::open(self.0.as_raw_fd(), c".")?;
+        let listing = Directory::from(self.readable()?);
         let mut names = Vec::new();
         listing.rest(&mut vec![0; RECORDS], |name| {
             names.push(OsString::from_vec(name.to_bytes().to_vec()));

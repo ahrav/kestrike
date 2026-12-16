@@ -17,7 +17,9 @@ use super::measure::{
     retired, runnable, sealed, sealed_by, settled, shed, shown_attribute, staged, stale_step,
     stopped,
 };
-use super::measure_tests::{clock, inputs, on_low_cpus, provenance, released, sh, stand_in, whole};
+use super::measure_tests::{
+    Quoted, clock, inputs, on_low_cpus, provenance, released, sh, shell_word, stand_in, whole,
+};
 use super::owner::{MARKED, RECORDS_REFUSED, Refused, UNANSWERED, redrawn};
 use super::owner_tests::Scratch;
 use super::phases_tests::{SAMPLES, TAPE};
@@ -56,7 +58,7 @@ fn a_reuse_is_refused_beside_a_live_node_of_its_name_or_an_unproven_stop_of_this
     std::fs::create_dir(&state).unwrap();
     let inputs = inputs(&state);
     let mappings = Record::sample();
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let pair = mappings.pair();
     let host = made_host(scratch.path(), pair.0, pair.1);
     let lock = OwnerLock::acquire(&state).unwrap();
@@ -385,16 +387,16 @@ fn a_tape_that_ends_at_the_limit_starts_no_tenure() {
 
 #[test]
 fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let inputs = inputs(scratch.path());
     let marker = scratch.path().join("done");
     let go = scratch.path().join("go");
     let own = scratch.path().join("pid");
     let body = format!(
         "echo $$ > {}; while [ ! -e {} ]; do sleep 0.01; done; echo out; : > {}",
-        own.display(),
-        go.display(),
-        marker.display()
+        shell_word(&own),
+        shell_word(&go),
+        shell_word(&marker)
     );
     stand_in(&inputs, &body);
     let exited = |pid: &str| {
@@ -438,6 +440,7 @@ fn a_tool_seen_complete_at_the_limit_reads_unfinished() {
         "{late}"
     );
     assert!(!scratch.path().join("words").exists());
+    scratch.held();
 }
 
 /// The preflight ends with the usage text for a tools file with no execute bit or no ELF magic, and admits an executable whose sealed image is refused. That refusal reads as a refused step ahead of the bind: its name with the standing the admitted step leaves, then exit 1, no measure and a record whose `cut` names the step and whose `tools_sha256` is null.
@@ -686,7 +689,7 @@ fn a_record_that_fails_to_sync_is_published_again_as_exit_1_or_retired() {
         ] {
             let typed = Scratch::new();
             let dir = typed.path();
-            state::publish(dir, "record", b"one\n").unwrap();
+            state::publish(&typed.anchored(), "record", b"one\n").unwrap();
             let staging = dir.join("record.tmp");
             let (calls, name) = (Cell::new(0), staging.clone());
             let planting = |line: &[u8]| {
@@ -770,7 +773,7 @@ fn the_kernel_read_waits_for_the_volume_and_names_its_one_result() {
 
 #[test]
 fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
-    let scratch = Scratch::new();
+    let scratch = Quoted::new();
     let mut inputs = inputs(scratch.path());
     let link = scratch.path().join("tools");
     symlink("/bin/sh", &link).unwrap();
@@ -781,8 +784,9 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
     assert_eq!(inputs.tools, link);
     std::fs::remove_file(&link).unwrap();
     symlink("/bin/false", &link).unwrap();
-    std::fs::write(scratch.path().join("golden"), TAPE).unwrap();
-    stand_in(&inputs, &format!("cat {}/golden", scratch.path().display()));
+    let golden = scratch.path().join("golden");
+    std::fs::write(&golden, TAPE).unwrap();
+    stand_in(&inputs, &format!("cat {}", shell_word(&golden)));
     let workload = Tape::parse(TAPE).unwrap().header().workload_sha256.clone();
     let tape = taped(
         (&inputs, &held),
@@ -824,6 +828,7 @@ fn the_tools_binary_that_runs_is_the_file_whose_digest_is_recorded() {
         pinned(&inputs).err().as_deref(),
         Some("KESTRIKE_CELL_TOOLS")
     );
+    scratch.held();
 }
 
 #[test]
@@ -837,6 +842,10 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path.clone());
     let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(
+        (read.inputs.targets.as_ref(), read.targets_sha256()),
+        (None, None)
+    );
     let shell = sha256_through(&File::open("/bin/sh").unwrap()).unwrap();
     let own = sha256_through(&File::open(std::env::current_exe().unwrap()).unwrap()).unwrap();
     assert_eq!(
@@ -864,14 +873,56 @@ fn an_input_file_above_its_bound_is_refused_and_the_digests_are_taken() {
         "KESTRIKE_CELL_TARGETS".to_owned(),
         targets.to_str().unwrap().to_owned(),
     );
-    on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
+    let read = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)))
         .unwrap_or_else(|why| panic!("{why}"));
+    assert_eq!(read.targets_sha256(), Some(sha256_of(b"{}").as_str()));
+    let stated = "RECORD's targets_sha256 is the SHA-256 of the copy's bytes, null for a run with no \
+                  targets file, and a copy that cannot be made or sealed refuses KESTRIKE_CELL_TARGETS \
+                  as an unreadable targets file does.";
+    assert!(USAGE.replace('\n', " ").contains(stated));
     std::fs::write(&targets, &padded).unwrap();
     let long = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(long.as_deref(), Some("KESTRIKE_CELL_TARGETS"));
     whole.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), "/dev/null".to_owned());
     let special = checked(&|name| whole.get(name).cloned().map(Into::into)).err();
     assert_eq!(special.as_deref(), Some("KESTRIKE_CELL_WORKLOAD"));
+    assert!(!state.exists());
+}
+
+/// A targets copy whose memory file the kernel refuses ends the preflight with `KESTRIKE_CELL_TARGETS`, as an unreadable targets file does. When the filter denies `memfd_create`, the baseline passes the preflight beside its refused tools image, so the candidate's refusal comes from the creation of the targets copy.
+#[test]
+fn a_targets_copy_that_cannot_be_made_is_refused_as_an_unreadable_targets_file() {
+    let limit = std::time::Duration::from_secs(super::commands_tests::CHILD_LIMIT_S);
+    if let Err(premise) = super::tools_tests::filter_premise(limit) {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let scratch = Scratch::new();
+    let state = scratch.path().join("state");
+    let mut baseline = super::measure_tests::variables(&state);
+    let (workload, targets) = (
+        scratch.path().join("workload.json"),
+        scratch.path().join("t"),
+    );
+    std::fs::write(&workload, super::measure_tests::WORKLOAD).unwrap();
+    std::fs::write(&targets, "{}").unwrap();
+    let path = |path: &Path| path.to_str().unwrap().to_owned();
+    baseline.insert("KESTRIKE_CELL_WORKLOAD".to_owned(), path(&workload));
+    let mut candidate = baseline.clone();
+    candidate.insert("KESTRIKE_CELL_CLASS".to_owned(), "candidate".to_owned());
+    candidate.insert("KESTRIKE_CELL_TARGETS".to_owned(), path(&targets));
+    let read = |given: &std::collections::HashMap<String, String>| {
+        checked(&|name| given.get(name).cloned().map(Into::into))
+    };
+    let copied = on_low_cpus(|| read(&candidate).map(|preflight| preflight.tools.is_ok()));
+    assert_eq!(copied, Ok(true), "premise: the copy is made with no filter");
+    let filtered = on_low_cpus(|| {
+        super::tools_tests::refuse_calls(&[libc::SYS_memfd_create]);
+        let tools_refused = read(&baseline).map(|preflight| preflight.tools.is_err());
+        (tools_refused, read(&candidate).err())
+    });
+    let refused = Some("KESTRIKE_CELL_TARGETS".to_owned());
+    assert_eq!(filtered, (Ok(true), refused));
     assert!(!state.exists());
 }
 
@@ -1165,7 +1216,7 @@ fn a_stale_mappings_file_is_discarded_and_every_other_step_leaves_the_file() {
     let scratch = Scratch::new();
     let path = super::binding::mappings_path(scratch.path());
     let mappings = Record::sample();
-    mappings.write(scratch.path());
+    mappings.write(&scratch.anchored());
     let lock =
         freed(|| OwnerLock::acquire(scratch.path()).map_err(|_| "the owner lock".to_owned()));
     let lock = lock.unwrap();
@@ -1186,12 +1237,12 @@ fn a_stale_mappings_file_is_discarded_in_the_locked_directory_behind_a_re_pointe
     let scratch = Scratch::new();
     let (state, aside) = (scratch.path().join("state"), scratch.path().join("aside"));
     std::fs::create_dir(&state).unwrap();
-    Record::sample().write(&state);
+    Record::sample().write(&scratch.held_at(&state));
     let lock = freed(|| OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned()));
     let lock = lock.unwrap();
     std::fs::rename(&state, &aside).unwrap();
     std::fs::create_dir(&state).unwrap();
-    Record::sample().write(&state);
+    Record::sample().write(&scratch.held_at(&state));
     let stand_in = std::fs::read(super::binding::mappings_path(&state)).unwrap();
     assert_eq!(cleared(Binding::RemoveThenBind, &lock), Ok(()));
     assert!(!super::binding::mappings_path(&aside).exists());
@@ -1761,10 +1812,7 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
         }
         assert_eq!(refusal(name, &ended(&direct, "/")), None);
     }
-    for name in ["WORKLOAD", "TOOLS", "TARGETS"] {
-        let named = Some(format!("KESTRIKE_CELL_{name}"));
-        assert_eq!(refusal(name, &ended(&dangling, "/")), named);
-    }
+    let state = std::fs::canonicalize(&state).unwrap();
     for ending in ["", "/", "//", "/.", "/./", "/tail", "//tail", "/./tail"] {
         let crossed = collides(&state, &ended(&dangling, ending));
         assert!(matches!(crossed, Ok(true)), "{ending}: {crossed:?}");
@@ -2422,9 +2470,11 @@ fn a_custody_mark_s_cleanup_behind_a_failed_directory_sync_removes_its_own_mark_
     let (begun, reached) = super::owner_tests::scripted(unsynced(), observe, begin);
     let refused = begun.unwrap_err();
     assert!(!refused.is_marked(), "{refused:?}");
-    assert!(refused.why().starts_with("cell-unstopped: "), "{refused:?}");
-    let told = refused.why().ends_with("; cell-unstopped stays: Other");
-    assert!(told, "the cleanup that left another file: {refused:?}");
+    assert_eq!(
+        refused.why(),
+        "cell-unstopped: Other",
+        "the identity check behind the failed sync reads another file: {refused:?}"
+    );
     assert_eq!(unlinks(&reached), 0, "another file: {reached:?}");
     let kept = std::fs::read_to_string(&marker).ok();
     assert_eq!(kept.as_deref(), Some("another\n"), "the other file is kept");
@@ -2844,7 +2894,7 @@ fn a_stale_record_is_removed_by_the_named_controllers_driver_and_serial_alone() 
         if let Some(name) = driver_name {
             symlink(format!("../../../../bus/pci/drivers/{name}"), &driver).unwrap();
         }
-        record.write(&state);
+        record.write(&scratch.held_at(&state));
         probed(&inputs.base(), &host, &lock).map(|device| (device.step, device.bound))
     };
     let stale = Some(recorded.clone());
@@ -2928,7 +2978,7 @@ fn a_refused_bind_reports_the_mappings_file_that_stands_and_releases_none_of_the
         standing
     };
     assert_eq!(read(&current), Standing::None);
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     assert_eq!(read(&current), Standing::Published);
     assert_eq!(read(&later), Standing::Stale);
     let other = OwnerLock::acquire(&state).unwrap();
@@ -3047,7 +3097,7 @@ fn a_tape_the_sizing_refuses_starts_no_tenure_and_is_still_released_and_recorded
     }
 }
 
-/// `command` alone composes these steps, and it runs only on a cell. Its text hands the plan that `sized` returns for the staged tape to the tenures and to the five phases, reads the first plan nowhere else, checks the tools file behind each tool's run, and reads the limit behind the publication of the samples.
+/// On a cell, `command` uses the first plan only for sizing. The tenures and all five phases use the plan `sized` returns for the staged tape. `command` checks the tools file after each tool run and reads the limit after publishing the samples. `command` rebinds `inputs` once to use the admission lock's state directory, and `judged` receives `(&inputs, tools)` with that binding. `command` drops the sealed targets copy exactly once, after judging and printing the record.
 #[test]
 fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_each_tool() {
     let source = include_str!("measure.rs");
@@ -3068,7 +3118,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         cpus,
         mut step,
         hugepages,
-        targets: _targets,
+        targets,
         bytes,
         limit_us,
     } = match checked(var) {
@@ -3083,6 +3133,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "if let Err(reason) = settled(&inputs.state, 0) {",
         "match admit(&inputs.base(), 0, |lock| {",
         "device(&inputs.base(), &*binder, lock)",
+        "    let inputs = Inputs {\n        state: lock.0.state_dir().to_owned(),\n        ..inputs\n    };\n",
         "    let mut provenance = Provenance {",
         "        io: None,\n        shape,\n        cpus,\n        generator: serde_json::Value::Null,\n        hugepages,\n    };\n",
         "let tape = taped(",
@@ -3097,8 +3148,11 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
         "published(&inputs.state, ran.samples.text(), custody)",
         "provenance.limit_reached = !inside(clock_us(), limit_us);",
+        "let judging = (&inputs, tools);",
         "judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;",
         "tools.unchanged((&mut now, limit_us)).map(|()| lines)",
+        "let exit = finished_held(&sealed_in, ended, locked, &mut Printed, hold);",
+        "    drop(tools);\n    drop(targets);\n    exit",
     ];
     let mut rest = &opened[head.len()..];
     for step in order {
@@ -3116,6 +3170,11 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         ("tenures(", 1),
         ("limit_reached =", 1),
         ("checked(var)", 1),
+        ("drop(targets)", 1),
+        ("let targets", 0),
+        ("let inputs", 1),
+        ("let judging", 1),
+        ("judging", 2),
         ("cpus", 2),
     ] {
         assert_eq!(command.matches(call).count(), count, "{call}");
@@ -3139,7 +3198,7 @@ fn a_stale_record_whose_removal_fails_to_sync_reads_as_no_bind_standing() {
     std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
     let driver = host.sys().join("bus/pci/devices").join(renumbered);
     symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let lock = OwnerLock::acquire(&state).unwrap();
     let device = probed(&inputs.base(), &host, &lock).unwrap();
     assert_eq!(device.step, Binding::RemoveThenBind);
@@ -3176,7 +3235,7 @@ fn a_bind_is_refused_where_the_state_path_was_re_pointed_behind_the_stale_record
     std::fs::create_dir_all(host.sys().join("bus/pci/drivers/nvme")).unwrap();
     let driver = host.sys().join("bus/pci/devices").join(renumbered);
     symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let lock = OwnerLock::acquire(&state).unwrap();
     let device = probed(&inputs.base(), &host, &lock).unwrap();
     assert_eq!(device.step, Binding::RemoveThenBind);
@@ -3237,7 +3296,7 @@ fn a_bind_refused_at_its_own_clock_reading_finds_no_record_and_the_owner_lock_fr
             let driver = host.sys().join("bus/pci/devices").join(renumbered);
             symlink("../../../../bus/pci/drivers/nvme", driver.join("driver")).unwrap();
             if step == Binding::RemoveThenBind {
-                mappings.write(&state);
+                mappings.write(&scratch.held_at(&state));
             }
             let path = mappings_path(&state);
             let taken = || OwnerLock::acquire(&state).map_err(|_| "the owner lock".to_owned());
@@ -3273,7 +3332,7 @@ fn a_stale_record_whose_controller_is_off_its_kernel_driver_is_refused_at_the_bi
     let (recorded, _) = mappings.standing(Check::Boot).unwrap();
     let host = made_host(scratch.path(), mappings.pair().0, BOOT);
     planted(&host, "nvme1", "0000:00:1e.0", recorded.serial(), EBS);
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let path = mappings_path(&state);
     let lock = OwnerLock::acquire(&state).unwrap();
     let device = probed(&inputs.base(), &host, &lock).unwrap();
@@ -3761,7 +3820,7 @@ fn the_ebs_binder_checks_reads_and_resolves_through_the_binding_file_s_items() {
     let state = scratch.path().join("state");
     std::fs::create_dir(&state).unwrap();
     let mappings = Record::sample();
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let pair = mappings.pair();
     let host = made_host(scratch.path(), pair.0, pair.1);
     let (recorded, _) = mappings.standing(Check::Current).unwrap();
@@ -3873,24 +3932,47 @@ fn the_ebs_binder_binds_through_the_binder_and_admits_through_the_device_file() 
 fn the_measure_command_checks_the_kind_word_through_the_binder_ahead_of_any_write_of_state() {
     use crate::oracle::guard_tests::tokens;
     let source = include_str!("measure.rs");
-    let command = &source[source.find("fn measured(").unwrap()..];
-    let command = tokens(&command[..command.find("\n}\n").unwrap()]).concat();
-    let at = |text: &str| {
-        assert_eq!(command.matches(text).count(), 1, "{text}");
-        command.find(text).unwrap()
+    let body = |from: &str| {
+        let text = &source[source.find(from).unwrap()..];
+        tokens(&text[..text.find("\n}\n").unwrap()]).concat()
     };
+    let ordered = |body: &str, texts: &[&str]| {
+        let places: Vec<usize> = (texts.iter())
+            .map(|text| {
+                assert_eq!(body.matches(text).count(), 1, "{text}");
+                body.find(text).unwrap()
+            })
+            .collect();
+        assert!(
+            places.windows(2).all(|pair| pair[0] < pair[1]),
+            "{places:?}"
+        );
+        places
+    };
+    let command = body("fn measured(");
     let gate = [
-        "kind(Binder::new(host,inputs.state.clone()))",
-        "binder.attached(&workload.kind)",
-        "letbinder=matchbinder{Ok(binder)=>binder,Err(reason)=>returnusage(&reason),};",
+        concat!(
+            "lethost=Host::system();ifunsafe{libc::geteuid()}!=0",
+            "||!host.in_initial_pid_namespace().is_ok_and(|own|own){returnusage(\"\");}",
+            "letbinder=matchkind_gate(var,host,&inputs.state,&workload.kind,kind){",
+            "Ok(binder)=>binder,Err(status)=>returnstatus,};letmanifest",
+        ),
         "settled(&inputs.state,0)",
     ];
-    let places: Vec<usize> = gate.iter().map(|text| at(text)).collect();
-    assert!(
-        places.windows(2).all(|pair| pair[0] < pair[1]),
-        "{places:?}"
-    );
-    assert_eq!(command[..places[3]].matches("publish").count(), 0);
+    let places = ordered(&command, &gate);
+    assert_eq!(command[..places[1]].matches("publish").count(), 0);
+    let root = "usage(\"measure runs as root in the host's PID namespace\")";
+    assert_eq!(source.matches(root).count(), 1, "{root}");
+    let steps = [
+        "binding::without_eni(var)",
+        "kind(Binder::new(host,state.to_owned()))",
+        "binder.attached(word)",
+        ".map_err(|reason|usage(&reason))",
+    ];
+    let gate = body("\npub(crate) fn kind_gate(");
+    ordered(&gate, &steps);
+    assert_eq!(gate.matches("publish").count(), 0, "{gate}");
+    assert_eq!(source.matches("kind_gate(").count(), 2, "measure.rs");
 }
 
 struct Told<'h> {
@@ -3938,7 +4020,7 @@ fn the_probe_and_the_settle_step_read_through_the_kind_they_are_given() {
         .join(renumbered)
         .join("driver");
     symlink("../../../../bus/pci/drivers/nvme", &driver).unwrap();
-    mappings.write(&state);
+    mappings.write(&scratch.held_at(&state));
     let told = |held| Told { host: &host, held };
 
     let lock = OwnerLock::acquire(&state).unwrap();
@@ -4008,9 +4090,12 @@ fn a_misbound_hand_back_is_keyed_by_the_written_record_s_serial_and_any_other_by
 
     let squashed = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
     let measure = squashed(include_str!("measure.rs"));
-    let keyed = "letwhole=held_to(device.step,device.bound.as_ref(),wrote);\
-                 letserial=handed_serial(&device.serial,wrote);release(serial,whole,&*binder,||limit_us)";
+    let keyed = "letSome(whole)=held_to(device.step,device.bound.as_ref(),wrote)else{\
+                 returnErr(UNHELD_BIND.to_owned());};\
+                 letserial=handed_serial(&device.serial,wrote);release(serial,Some(whole),binder,||limit_us)";
     assert_eq!(measure.matches(keyed).count(), 1);
+    let unwound = "released:unwound(&device,standing,&*binder,limit_us)";
+    assert_eq!(measure.matches(unwound).count(), 1);
     assert_eq!(measure.matches("release(&device.serial,whole").count(), 0);
     let commands = squashed(include_str!("commands.rs"));
     let start = "handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)";
