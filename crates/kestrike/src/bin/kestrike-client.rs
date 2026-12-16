@@ -128,8 +128,9 @@
 //!
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's
-//! stop timeout covers the whole stop: the port's stop and the pools'
-//! release, which run under no deadline of the program, the
+//! stop timeout covers the whole stop: the port's stop, which waits out the
+//! device's own admin timeout, and the pools' release, neither under a
+//! deadline of the program, the
 //! `--teardown-ms` deadline, which is armed only behind those, the arena's
 //! release and the `end` record, with a margin. The counts are the host's free hugepages,
 //! not pages this process owns: they show this start's release only while
