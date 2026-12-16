@@ -388,6 +388,17 @@ fn unframed_replaces_each_framing_and_backtrace_line_with_a_nul() {
         bytes(b"a\xff\n\xc3\n\0\n"),
         "bytes outside UTF-8 stand as they are"
     );
+    for end in ["\n", "\r\n"] {
+        let later = unframed(
+            format!("test {TEST} ... first{end}secondFAILED{end}").as_bytes(),
+            &Text::from(TEST),
+        );
+        assert_eq!(
+            later,
+            Text::from(format!("\0first{end}secondFAILED{end}")),
+            "an outcome appended to a later line of the print behind an opening stays in that line"
+        );
+    }
     let test = bytes(b"t\xff");
     let framed = unframed(b"---- t\xff stdout ----\n---- t\xfe stdout ----\n", &test);
     assert_eq!(
@@ -749,6 +760,12 @@ fn expect_streams_lists_the_streams_whose_kept_lines_hold_the_text() {
             "a text behind the opening ahead of an appended outcome",
             stdout(&format!("test {TEST} ... {EXPECT}FAILED\n")),
             EXPECT.as_bytes(),
+            &["stdout"],
+        ),
+        (
+            "the outcome libtest appends to a later line of the print behind the opening",
+            stdout(&format!("test {TEST} ... first\nsecondFAILED\n")),
+            b"FAILED",
             &["stdout"],
         ),
         (

@@ -8,9 +8,10 @@
 //! opens with `test TEST ... ` or `test TEST - should panic ... ` holds libtest's opening of a result
 //! line. `unframed` treats the whole line as framing when the text behind the opening is empty,
 //! matches `RECORDED`, is itself a framing line, or opens a backtrace. For other suffixes,
-//! `unframed` replaces the opening with one NUL. A backtrace starts when
-//! the text begins with `stack backtrace:` and continues through consecutive lines with no libtest
-//! opening and a leading space. Each framing and backtrace
+//! `unframed` replaces the opening with one NUL and an outcome that `APPENDED` finds at the suffix's
+//! end with a second. A kept line without an opening retains an outcome at its end. A backtrace
+//! starts when the text begins with `stack backtrace:` and continues through consecutive lines with
+//! no libtest opening and a leading space. Each framing and backtrace
 //! line becomes one NUL, which no argument holds, so a match of the expected text lies within one run of
 //! adjacent kept lines and behind any opening on its first.
 //!
