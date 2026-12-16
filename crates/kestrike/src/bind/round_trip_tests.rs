@@ -1428,6 +1428,29 @@ fn a_route_of_the_device_listed_only_in_the_complete_listing_refuses_the_bind() 
     }
 }
 
+/// A `seg6local` block names a table behind `vrftable` and a program
+/// behind `endpoint`, and the capture takes each name whatever it spells.
+/// A route of another device whose table or program is named as a word
+/// that takes a value keeps its device, and the bind and the release go on
+/// as beside no such route. A next hop behind such a name is on the device
+/// it names, so a multipath route with that next hop on the ENI refuses
+/// the bind.
+#[test]
+fn a_table_s_or_a_program_s_name_in_a_seg6local_block_takes_no_word_of_its_route() {
+    let alone = released_beside(PRIMARY, PREFIX_ROUTE, "").expect("the bind");
+    for host in [
+        "10.50.0.0/16  encap seg6local action End.DT4 vrftable in dev vrf100 scope link",
+        "10.50.0.0/16  encap seg6local action End.DT4 vrftable metric dev other0 scope link",
+        "10.50.0.0/16  encap seg6local action End.BPF endpoint out dev other0 scope link",
+    ] {
+        let batch = released_beside(PRIMARY, PREFIX_ROUTE, &format!("{host} \n"));
+        assert_eq!(batch.as_ref(), Some(&alone), "{host}");
+    }
+    let hop = "10.50.0.0/16 \\\tnexthop encap seg6local action End.DT4 vrftable out dev ens6 weight 1 \\\tnexthop via 10.1.1.1 dev d1 weight 1";
+    let batch = released_beside(PRIMARY, PREFIX_ROUTE, &format!("{hop} \n"));
+    assert_eq!(batch, None, "{hop}");
+}
+
 /// A route through a gateway binds only when release replays a route to the
 /// gateway first. The kernel takes a gateway that is one of the device's
 /// addresses, or that a unicast route of the device with no type of service

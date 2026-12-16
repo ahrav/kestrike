@@ -809,21 +809,34 @@ fn a_route_with_an_encapsulation_holds_every_key_of_its_destination_and_is_not_t
         [Some("append"), Some("replace")],
         "a recorded route with an encapsulation, and the control without one"
     );
-    // The reader takes the name behind `link_dev` whatever it spells: a tunnel on a device named
-    // `metric` reads, where its last words would else read as a metric with no value, and a block
-    // that ends at `link_dev` names no device and is no line the reader can read.
+    // The reader takes the name behind each word of a block that names a device, a table or a program,
+    // whatever the name spells: behind a name `metric` the route reads, where its last words would else
+    // read as a metric with no value, and a block that ends at the word names nothing and is no line
+    // the reader can read.
     let read = |complete: &str| {
         HostRoutes::read(&format!("{LINK_LINES}{complete}"), 6)
             .map(drop)
             .map_err(|error| error.kind())
     };
-    assert_eq!(
-        [
-            read("10.9.0.0/16  encap xfrm if_id 0x5 link_dev metric dev metric \n"),
-            read("10.9.0.0/16  encap xfrm if_id 0x5 link_dev\n"),
-        ],
-        [Ok(()), Err(std::io::ErrorKind::InvalidData)]
-    );
+    for block in [
+        "xfrm if_id 0x5 link_dev",
+        "seg6local action End.X nh6 fc00::1 oif",
+        "seg6local action End.X nh6 fc00::1 iif",
+        "seg6local action End.DT4 vrftable",
+        "seg6local action End.BPF endpoint",
+        "bpf in",
+        "bpf out",
+        "bpf xmit",
+    ] {
+        assert_eq!(
+            [
+                read(&format!("10.9.0.0/16  encap {block} metric dev metric \n")),
+                read(&format!("10.9.0.0/16  encap {block}\n")),
+            ],
+            [Ok(()), Err(std::io::ErrorKind::InvalidData)],
+            "{block}"
+        );
+    }
 }
 
 /// A multipath route whose every next hop is on the ENI is the ENI's, and a
