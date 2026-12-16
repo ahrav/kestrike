@@ -8,6 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::bind::fixture::Live;
 use crate::failover::records::Record;
 use crate::storage::store::Tracked;
 
@@ -51,8 +52,83 @@ pub(in crate::soak) fn shard_record(state: &Path) -> ShardRecord {
     ShardRecord::decode(&item.value).unwrap()
 }
 
-fn lock(state: &Path) -> OwnerLock {
-    OwnerLock::acquire(state).unwrap()
+/// Field drop order keeps the [`Live`] membership active through the release of `lock`.
+pub(in crate::soak) struct Held {
+    lock: OwnerLock,
+    _live: Live,
+}
+
+impl Held {
+    /// The [`Live`] membership covers the entire owner-lock acquisition attempt.
+    ///
+    /// # Errors
+    ///
+    /// If `OwnerLock::acquire` fails, `acquire` drops the [`Live`] membership before returning the error.
+    pub(in crate::soak) fn acquire(state: &Path) -> std::io::Result<Self> {
+        let live = Live::enter();
+        Ok(Self {
+            lock: OwnerLock::acquire(state)?,
+            _live: live,
+        })
+    }
+}
+
+impl std::ops::Deref for Held {
+    type Target = OwnerLock;
+
+    fn deref(&self) -> &OwnerLock {
+        &self.lock
+    }
+}
+
+impl std::ops::DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut OwnerLock {
+        &mut self.lock
+    }
+}
+
+fn lock(state: &Path) -> Held {
+    Held::acquire(state).unwrap()
+}
+
+#[test]
+fn the_store_cases_lock_holds_a_spawn_guard_membership_for_the_lock_s_life() {
+    let id = "soak::store::tests::the_store_cases_lock_holds_a_spawn_guard_membership_for_the_lock_s_life";
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        use crate::bind::fixture::{EDGES, Edge, memberships};
+        let state = state("held-membership");
+        let edges = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (noted, probed) = (std::rc::Rc::clone(&edges), state.clone());
+        EDGES.set(Some(Box::new(move |edge| {
+            let free = OwnerLock::acquire(&probed).map(drop);
+            let free = free.map_err(|error| error.kind());
+            noted.borrow_mut().push((edge, memberships(), free));
+        })));
+        let before = memberships();
+        let held = lock(&state);
+        let holding = memberships();
+        let refused = Held::acquire(&state).err().map(|error| error.kind());
+        let beside = memberships();
+        drop(held);
+        let after = memberships();
+        drop(EDGES.take());
+        remove(&state);
+        let would_block = std::io::ErrorKind::WouldBlock;
+        assert_eq!(
+            (before, holding, refused, beside, after),
+            (0, 1, Some(would_block), 1, 0)
+        );
+        assert_eq!(
+            edges.take(),
+            [
+                (Edge::Start, 0, Ok(())),
+                (Edge::Start, 1, Err(would_block)),
+                (Edge::End, 2, Err(would_block)),
+                (Edge::End, 1, Ok(())),
+            ],
+            "the owner lock is free where its membership starts and where it ends"
+        );
+    });
 }
 
 fn owner() -> u32 {
@@ -124,6 +200,134 @@ fn a_watermark_lost_or_refused_at_the_reload_ends_in_the_restore_step() {
         drop(lock);
         remove(&state);
     }
+}
+
+#[test]
+fn a_watermark_with_a_second_hard_link_names_the_link_and_runs_again_under_one_name() {
+    let state = state("watermark-linked");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let (watermark, second) = (
+        state.join("soak-store/watermark"),
+        state.join("second-name"),
+    );
+    let held = fs::read(&watermark).unwrap();
+    let shard = fs::read(state.join("soak-store/shard-1")).unwrap();
+    fs::hard_link(&watermark, &second).unwrap();
+    let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+    assert!(
+        refused.starts_with("soak watermark: the watermark file has more than one hard link; ")
+            && refused.contains("remove its other names")
+            && !refused.contains(RESTORE),
+        "{refused}"
+    );
+    assert_eq!(
+        (fs::read(&watermark).unwrap(), fs::read(&second).unwrap()),
+        (held.clone(), held),
+        "the bytes under the watermark's name and under the second name"
+    );
+    assert_eq!(
+        fs::read(state.join("soak-store/shard-1")).unwrap(),
+        shard,
+        "the refused run leaves the shard record at its version"
+    );
+    fs::remove_file(&second).unwrap();
+    let run = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    assert!(
+        run.is_ok(),
+        "control: the watermark under one name admits a run: {run:?}"
+    );
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_seeded_watermark_with_a_second_hard_link_refuses_the_first_run_ahead_of_its_shard_create() {
+    let state = state("watermark-linked-seeded");
+    let mut lock = lock(&state);
+    let (dir, _) = store_dir(&lock).unwrap();
+    FileLog::new(dir.at("watermark"))
+        .unwrap()
+        .record(&Watermark::default())
+        .unwrap();
+    let (watermark, second) = (
+        state.join("soak-store/watermark"),
+        state.join("second-name"),
+    );
+    let held = fs::read(&watermark).unwrap();
+    fs::hard_link(&watermark, &second).unwrap();
+    let refused = volume_session(&mut lock, "vol-0a").unwrap_err();
+    let entries = fs::read_dir(state.join(STORE_DIR)).unwrap();
+    let entries: BTreeSet<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+    assert!(
+        refused.starts_with("soak watermark: the watermark file has more than one hard link; ")
+            && !refused.contains(RESTORE),
+        "{refused}"
+    );
+    assert_eq!(
+        (fs::read(&watermark).unwrap(), fs::read(&second).unwrap()),
+        (held.clone(), held),
+        "the bytes under the watermark's name and under the second name"
+    );
+    assert_eq!(
+        entries,
+        BTreeSet::from(["watermark".into()]),
+        "the refused run creates no record"
+    );
+    fs::remove_file(&second).unwrap();
+    let first = volume_session(&mut lock, "vol-0a").unwrap();
+    assert_eq!(
+        (first.generation().get(), first.epoch().get()),
+        (1, 2),
+        "control: the seeded watermark under one name admits the first run"
+    );
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_watermark_linked_behind_a_client_s_open_fails_the_bump_s_raise_and_withdraws_the_client() {
+    let state = state("watermark-linked-late");
+    let mut lock = lock(&state);
+    let Opened { mut client, .. } = volume_open(&mut lock, "vol-0a", Reach::Shared).unwrap();
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let read = client.read::<ShardRecord>(key).unwrap();
+    let (watermark, second) = (
+        state.join("soak-store/watermark"),
+        state.join("second-name"),
+    );
+    let held = fs::read(&watermark).unwrap();
+    fs::hard_link(&watermark, &second).unwrap();
+    let bumped = client.bump(&read).map(|_| ());
+    let next = client.read::<ShardRecord>(key).map(|_| ());
+    drop(client);
+    let mut store = LocalStore {
+        dir: HeldDir::open(&state.join(STORE_DIR)).unwrap(),
+        owner: owner(),
+    };
+    let stored = store.read(&key).unwrap().map(|item| item.version);
+    assert_eq!(
+        (bumped, next, stored),
+        (
+            Err(StoreError::Log),
+            Err(StoreError::Withdrawn),
+            read.version().next()
+        ),
+        "the bump, the client's next request and the shard record's stored version"
+    );
+    assert_eq!(
+        (fs::read(&watermark).unwrap(), fs::read(&second).unwrap()),
+        (held.clone(), held),
+        "the bytes under the watermark's name and under the second name"
+    );
+    fs::remove_file(&second).unwrap();
+    let run = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    assert!(
+        run.is_ok(),
+        "control: the watermark under one name admits a run of a new client: {run:?}"
+    );
+    drop(lock);
+    remove(&state);
 }
 
 /// With the shard record absent, a watermark holding the shard's mark and a watermark that fails its digest each
@@ -646,6 +850,277 @@ fn an_exact_write_at_the_last_version_refuses() {
     );
     assert_eq!(fs::read(store.path(&key)).unwrap(), bytes);
     remove(&state);
+}
+
+/// A slot overwrite changes the bytes under every hard link of the record's file, so the store admits a record
+/// with one link alone.
+#[test]
+fn a_record_with_a_second_hard_link_refuses_and_both_names_keep_their_bytes() {
+    let state = state("second-name");
+    let mut lock = lock(&state);
+    volume_session(&mut lock, "vol-0a").unwrap();
+    let (record, second) = (state.join("soak-store/shard-1"), state.join("second-name"));
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let mut store = LocalStore {
+        dir: HeldDir::open(&state.join(STORE_DIR)).unwrap(),
+        owner: owner(),
+    };
+    let item = store.read(&key).unwrap().expect("the shard record");
+    ShardRecord::decode(&item.value).expect("a valid shard record");
+    let exact = Write::Exact {
+        expect: item.version,
+        value: item.value,
+    };
+    let held = fs::read(&record).unwrap();
+    fs::hard_link(&record, &second).unwrap();
+    let written = store.write(&key, &exact);
+    let created = store.write(&key, &Write::Create(b"c".to_vec()));
+    let read = store.read(&key);
+    let run = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    let linked = "soak store: the record file shard-1 has more than one hard link; remove its other names, \
+                  which `find -samefile` lists on its mount, and run again";
+    assert_eq!(
+        (written, created, read, run),
+        (
+            Outcome::NotCommitted(Refusal::Denied),
+            Outcome::NotCommitted(Refusal::Denied),
+            Err(Unavailable),
+            Err(linked.to_owned())
+        ),
+        "a record under two names: the exact-version write, the create, the read and the run"
+    );
+    assert_eq!(
+        (fs::read(&record).unwrap(), fs::read(&second).unwrap()),
+        (held.clone(), held.clone()),
+        "the bytes under the record's name and under the second name"
+    );
+    fs::remove_file(&second).unwrap();
+    assert_eq!(
+        store.write(&key, &exact),
+        Outcome::Committed(item.version.next().unwrap()),
+        "control: the same write commits over the record under one name"
+    );
+    assert_ne!(fs::read(&record).unwrap(), held);
+    let run = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+    assert!(
+        run.is_ok(),
+        "control: the record under one name admits a run: {run:?}"
+    );
+    fs::write(&record, b"no record\n").unwrap();
+    assert_eq!(
+        volume_session(&mut lock, "vol-0a").map(|session| session.get()),
+        Err("soak store: invalid data".to_owned()),
+        "control: a record under one name whose slots hold no item"
+    );
+    drop(lock);
+    remove(&state);
+}
+
+#[test]
+fn a_name_linked_after_a_write_s_open_refuses_the_write_ahead_of_its_slot() {
+    let state = state("linked-late");
+    let mut store = LocalStore {
+        dir: HeldDir::open(&state).unwrap(),
+        owner: owner(),
+    };
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let (record, second) = (state.join("shard-1"), state.join("second-name"));
+    assert_eq!(
+        store.write(&key, &Write::Create(b"a".to_vec())),
+        Outcome::Committed(Version::FIRST)
+    );
+    let held = fs::read(&record).unwrap();
+    let exact = Write::Exact {
+        expect: Version::FIRST,
+        value: b"b".to_vec(),
+    };
+    let (from, to) = (record.clone(), second.clone());
+    LOADED.set(Some(Box::new(move || fs::hard_link(&from, &to).unwrap())));
+    let written = store.write(&key, &exact);
+    assert!(
+        LOADED.take().is_none(),
+        "premise: the write loaded the record"
+    );
+    assert_eq!(written, Outcome::NotCommitted(Refusal::Denied));
+    assert_eq!(
+        (fs::read(&record).unwrap(), fs::read(&second).unwrap()),
+        (held.clone(), held.clone()),
+        "the bytes under the record's name and under the second name"
+    );
+    fs::remove_file(&second).unwrap();
+    assert_eq!(
+        store.write(&key, &exact),
+        Outcome::Committed(Version::FIRST.next().unwrap()),
+        "control: the same write commits over the record under one name"
+    );
+    assert_ne!(fs::read(&record).unwrap(), held);
+    remove(&state);
+}
+
+#[test]
+fn a_record_file_renamed_or_replaced_after_a_write_s_open_refuses_the_write_ahead_of_its_slot() {
+    use std::io::Read as _;
+
+    let key = Key::Shard(Shard::new(SHARD).unwrap());
+    let other = Key::Shard(Shard::new(SHARD + 1).unwrap());
+    let exact = Write::Exact {
+        expect: Version::FIRST,
+        value: b"b".to_vec(),
+    };
+    let mut seen = Vec::new();
+    for case in [
+        "renamed aside",
+        "linked and replaced",
+        "replaced",
+        "linked twice and replaced",
+        "control",
+    ] {
+        let state = state(&format!("displaced-{}", case.replace(' ', "-")));
+        let mut store = LocalStore {
+            dir: HeldDir::open(&state).unwrap(),
+            owner: owner(),
+        };
+        let [record, replacement, first, second] =
+            ["shard-1", "shard-2", "first-name", "second-name"].map(|name| state.join(name));
+        for (key, value) in [(&key, b"a"), (&other, b"r")] {
+            assert_eq!(
+                store.write(key, &Write::Create(value.to_vec())),
+                Outcome::Committed(Version::FIRST),
+                "{case}: premise: the record and the replacement"
+            );
+        }
+        let held = fs::read(&record).unwrap();
+        let replacing = fs::read(&replacement).unwrap();
+        let mut opened = fs::File::open(&record).unwrap();
+        let (from, to) = (record.clone(), replacement.clone());
+        let (one, two) = (first.clone(), second.clone());
+        let change: Box<dyn FnOnce()> = match case {
+            "renamed aside" => Box::new(move || fs::rename(&from, &one).unwrap()),
+            "linked and replaced" => Box::new(move || {
+                fs::hard_link(&from, &one).unwrap();
+                fs::rename(&to, &from).unwrap();
+            }),
+            "replaced" => Box::new(move || fs::rename(&to, &from).unwrap()),
+            "linked twice and replaced" => Box::new(move || {
+                fs::hard_link(&from, &one).unwrap();
+                fs::hard_link(&from, &two).unwrap();
+                fs::rename(&to, &from).unwrap();
+            }),
+            _ => Box::new(|| ()),
+        };
+        LOADED.set(Some(change));
+        let written = store.write(&key, &exact);
+        assert!(
+            LOADED.take().is_none(),
+            "{case}: premise: the write loaded the record"
+        );
+        let mut opened_bytes = Vec::new();
+        opened.read_to_end(&mut opened_bytes).unwrap();
+        let links = opened.metadata().unwrap().nlink();
+        let names = [&record, &first, &second].map(|name| {
+            fs::read(name).ok().map(|bytes| match bytes {
+                bytes if bytes == held => "the record's bytes",
+                bytes if bytes == replacing => "the replacement's bytes",
+                _ => "other bytes",
+            })
+        });
+        seen.push((case, written, opened_bytes == held, links, names));
+        remove(&state);
+    }
+    let denied = Outcome::NotCommitted(Refusal::Denied);
+    let (kept, replaced) = (Some("the record's bytes"), Some("the replacement's bytes"));
+    assert_eq!(
+        seen,
+        [
+            ("renamed aside", denied, true, 1, [None, kept, None]),
+            (
+                "linked and replaced",
+                denied,
+                true,
+                1,
+                [replaced, kept, None]
+            ),
+            ("replaced", denied, true, 0, [replaced, None, None]),
+            (
+                "linked twice and replaced",
+                denied,
+                true,
+                2,
+                [replaced, kept, kept]
+            ),
+            (
+                "control",
+                Outcome::Committed(Version::FIRST.next().unwrap()),
+                false,
+                1,
+                [Some("other bytes"), None, None]
+            ),
+        ],
+        "each case: the write, whether the file the write opened keeps the record's bytes, that file's link \
+         count, and the bytes under the record's name and under the two other names"
+    );
+}
+
+#[test]
+fn a_page_write_denied_for_a_second_name_withdraws_the_tenure_and_commits_no_saturated_page() {
+    use crate::storage::CacheVersion;
+    use crate::storage::page_coverage::{Cover, Fencing, Interval, Progress, Withdraw};
+
+    let state = state("page-linked");
+    let mut lock = lock(&state);
+    let Opened { mut client, .. } = volume_open(&mut lock, "vol-0a", Reach::Shared).unwrap();
+    let shard = Shard::new(SHARD + 1).unwrap();
+    let paged = ShardRecord {
+        shard,
+        page_cap: NonZeroU32::new(4096).unwrap(),
+        ..shard_record(&state)
+    };
+    let created = client.create_shard(paged).unwrap();
+    let session = Session::activate(client.bump(&created).unwrap()).unwrap();
+    let mut fencing = Fencing::new(created.value(), &session, 4).unwrap();
+    assert_eq!(
+        fencing.fence(&mut client, 0),
+        Ok(Progress::Done),
+        "premise: the tenure fenced the shard's one page"
+    );
+    let (page, second) = (state.join("soak-store/page-2-0"), state.join("second-name"));
+    let fenced = fs::read(&page).unwrap();
+    let entry = (
+        [7; 32],
+        Interval::new(CacheVersion(5), CacheVersion(9)).unwrap(),
+    );
+    let mut seen = Vec::new();
+    for linked in [true, false] {
+        if linked {
+            fs::hard_link(&page, &second).unwrap();
+        }
+        let mut covered = fencing.cover_begin(&[entry]).map(|request| {
+            let reply = request.expect("every page is fenced").run(&mut client);
+            if linked {
+                fs::remove_file(&second).unwrap();
+            }
+            fencing.cover_end(reply)
+        });
+        while let Ok(Ok(Cover::Next(next))) = covered {
+            covered = Ok(fencing.cover_end(next.run(&mut client)));
+        }
+        let covered = covered.and_then(|covered| covered.map(|cover| matches!(cover, Cover::Done)));
+        seen.push((linked, covered, fs::read(&page).unwrap() == fenced));
+        if linked {
+            fencing = Fencing::new(created.value(), &session, 4).unwrap();
+            assert_eq!(fencing.fence(&mut client, 0), Ok(Progress::Done));
+        }
+    }
+    drop(client);
+    drop(lock);
+    remove(&state);
+    let denied = Withdraw::Store(StoreError::Refused(Refusal::Denied));
+    assert_eq!(
+        seen,
+        [(true, Err(denied), true), (false, Ok(true), false)],
+        "each case: whether the page record had a second name at the write, the cover, and whether the page \
+         record keeps the bytes of its fence"
+    );
 }
 
 /// A first run that stopped after seeding the empty watermark resumes: the next run creates shard 1 and takes the

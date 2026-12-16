@@ -163,8 +163,8 @@ to this rule: `DIR` is a new directory outside the committed fixtures, every
 ancestor of `DIR` is writable by the maintainer alone, and the run's umask,
 such as 022, leaves the tree the writer creates writable by its owner alone.
 A default POSIX ACL on the directory under which the writer creates that
-tree is inherited by the tree in place of the umask, so the maintainer gives
-`DIR` a parent with no default ACL.
+tree is inherited by the tree in place of the umask, so the nearest existing
+ancestor of `DIR` holds no default ACL.
 Give `QUINT` as an absolute path: the writer starts Quint inside each work
 directory, so a relative path resolves from there, and so does each relative
 or empty entry of `PATH` that a bare name is searched through. For each
@@ -3810,9 +3810,10 @@ the seventeen traces to equal the one that file records: a byte-identical
 regeneration passes it, and a change of those bytes fails it.
 `net::put_replay_tests` replays them against the owner of `net/put.rs`, its
 storage and the simulated disk and links, on one thread. The replay starts
-each trace on a fresh scene, which it takes as the trace's first state
-without comparing the two, and counts `init` itself; its checks run from
-the second state on. After every step the replay requires the replies the
+each trace on a fresh scene, which it takes as the trace's first state, and
+counts `init` itself; of the first state it requires `published` to be 0,
+the model's initial value, and its other checks run from the second state
+on. After every step the replay requires the replies the
 owner sent each peer to equal the step's recorded reply. It takes those
 replies from the datagrams on each peer's link: it keeps the ones that
 parse as PUT kinds and drops every other datagram. Each reply's kind,
@@ -3855,7 +3856,12 @@ from its event's or, for a nonempty recipe, whose action and arguments
 differ from its recipe entry, a DATA whose fragment number or a terminal
 whose range number lies outside the upload's two, and a terminal, of the
 upload or of its successor, whose write command the device has already
-completed. It replays a
+completed, and a state whose `ws` is no object of the one member `#map`
+that maps ranges 0 and 1 once each to `none`, `submitted`, `written` or
+`failed`, whose `stage` is none of `idle`, `authority`, `ready`,
+`draining` and `ended`, whose `succ` is none of `none`, `writing`,
+`published` and `failed`, or whose `published` is none of 0, 1 and 2, each
+named by its field, its value and the state. It replays a
 trace with an empty recipe as a seeded one; the cases
 `each_committed_trace_is_written_byte_for_byte` and
 `a_directory_binds_or_is_refused_at_its_first_fault` hold each committed
@@ -3863,10 +3869,18 @@ trace's recipe to its declaration. Controls: drivers that drop a device
 fault, an invalidation or a write hold and a trace whose two ranges
 exchange their recorded states each fail the replay; a reply, a base, a
 stage, a range, a visibility or an action label altered at one state fails
-at that state, a repeated terminal of the upload or of its successor fails
+at that state, a `ws`, `stage`, `succ` or `published` outside the model's
+values fails by its field at its state, a first state whose `published` is
+other than 0 fails at that state, a repeated terminal of the upload or of
+its successor fails
 at its second state, and a last
-state's published upload altered fails at the read back. The replay is
-evidence for exactly the schedules these traces record.
+state's published upload altered fails at the read back. One further case
+replays `step_a` with its last state replaced by the model's `differ(1)`
+from the state before it: fragment 1 arrived twice while fragment 0 is
+missing, so the owner compares the differing body with the fragment it
+holds in its receive window; in the committed traces every differing DATA
+names a fragment the owner has consumed. The replay is
+evidence for exactly the schedules these traces and that case record.
 
 ## Request identity model
 
@@ -5515,11 +5529,12 @@ both from the allocator's tables, and it reads a refused call's `NoFit` or
 allocated start against the recorded event, the reservation's length against
 the requested units, and the maximal free runs, the indexed runs and the
 drop count against the model's state. The allocator's `check` runs after
-every step. The model's `held` set is the replay's premise: the model
-returns an extent it holds, or names one that covers a free unit or passes
-the volume's end and refuses it as `NotHeld`, and the replay passes the
-recorded extent to the allocator without reading `held`. The model's
-`misplaced` history stays inside the model. Together the traces reach
+every step. The replay keeps the start and length of each extent its own
+reservations placed. A return whose recorded outcome is other than
+`NotHeld` must name one of them, which then leaves the set; a return
+recorded as `NotHeld` goes to the allocator, and the replay compares the
+allocator's refusal with the recorded outcome. The model's `held` set and
+`misplaced` history stay inside the model. Together the traces reach
 `init` and every outcome of both actions; the test asserts that set. The
 replay refuses a trace of another model text, one whose `states` is no
 array, or one that holds no state or whose state count differs from its
@@ -5528,17 +5543,30 @@ a number in a form the writer does not produce: an object that holds
 `#bigint` beside another member or with another text than a `u64`'s, and a
 plain JSON number outside `u64`. It fails a trace whose first state is
 another action than `init`, a step whose recorded length does not fit a
-locator's `u32`, a reservation of the model's own `step` whose length is
-none of 1, 2 and 3, and a return whose start and length overflow or lie
-outside a locator's limits, each before its call, and it fails a state
-whose free units hold `u64::MAX`, the unit whose run's end overflows.
+locator's `u32`, a reservation or a return of the model's own `step` whose
+length is none of 1, 2 and 3, a return of the model's own `step` whose
+start lies outside 0 to 8, a return whose start and length overflow or lie
+outside a locator's limits, and a return recorded as other than `NotHeld`
+that names no extent the replay holds, each before its call, and it fails
+a state whose free units hold `u64::MAX`, the unit whose run's end
+overflows.
 Controls: a driver that drops a return, one that grows a reservation and
 one that reads a reservation's locator one unit short each fail at the step
 they change, a grown reservation of `u32::MAX` units fails at the
 allocator's refusal of its length, and an outcome, a start, the indexed
 runs, the drop count, the free units or an action label altered at one
-state fails at that state. The
-replay is evidence for exactly the schedules these traces record.
+state fails at that state. A reservation or a return of the model's own
+`step` outside its draw, a return that spans two reservations and a second
+return of an extent already returned each fail at their state. One further
+case appends four states to `fullIndexDrop`, each with the event, free
+units, indexed runs and drop count the model gives: two reservations of
+two units that take the indexed runs, a reservation of one unit that takes
+the first fit at unit 0 and offers the remainder at unit 1 to the index,
+and the return of unit 0, which joins that remainder; in the committed
+traces the one first fit takes its whole run and is its trace's last
+step. The
+replay is evidence for exactly the schedules these traces and that case
+record.
 
 ## Watermark client model
 

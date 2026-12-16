@@ -302,7 +302,7 @@ fn the_word_prints_nothing_for_a_shown_run_and_the_gap_with_exit_1_and_refuses_a
 
 /// The cases of `kept`, whose read uses `O_PATH` and `/proc/self/fd` of Linux.
 #[cfg(target_os = "linux")]
-mod closing {
+pub(crate) mod closing {
     use std::ffi::{OsStr, OsString};
     use std::fs::{self, File};
     use std::io::{self, Read, Write};
@@ -415,14 +415,14 @@ mod closing {
         );
     }
 
-    fn node(path: &OsStr, kind: FileType) {
+    pub(crate) fn node(path: &OsStr, kind: FileType) {
         mknodat(CWD, Path::new(path), kind, Mode::from_raw_mode(0o600), 0)
             .unwrap_or_else(|error| panic!("{}: {error}", Path::new(path).display()));
     }
 
     /// A successful read open of the watched entry generates `IN_OPEN`, and an `O_PATH` open
     /// generates no event.
-    fn watched(path: &OsStr) -> File {
+    pub(crate) fn watched(path: &OsStr) -> File {
         let queue = inotify::init(inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC)
             .expect("the watch's queue is made");
         inotify::add_watch(&queue, Path::new(path), inotify::WatchFlags::OPEN)
@@ -430,7 +430,7 @@ mod closing {
         File::from(queue)
     }
 
-    fn opened(queue: &mut File) -> bool {
+    pub(crate) fn opened(queue: &mut File) -> bool {
         let mut records = [0u8; 256];
         match queue.read(&mut records) {
             Ok(read) => read != 0,
@@ -545,6 +545,49 @@ mod closing {
             ),
             Ok(String::new())
         );
+    }
+
+    #[test]
+    fn an_entry_of_the_descriptor_directory_that_names_another_file_gets_no_read_open() {
+        let scratch = Scratch::new("kept-identity-unopened");
+        let log = written(&scratch, "unheld.txt", b"xyz");
+        let directory = planted(&scratch);
+        let queue = watched(directory.as_os_str());
+        let reason = format!(
+            "the entry of its descriptor in {} names another file",
+            directory.display()
+        );
+        assert_eq!(
+            kept_within(&directory, |_| Ok(true), &log, OsStr::new(ABC), 3),
+            refused(&log, &reason)
+        );
+        let mut records = [std::mem::MaybeUninit::<u8>::uninit(); 4096];
+        let mut reader = inotify::Reader::new(&queue, &mut records);
+        let mut named = Vec::new();
+        loop {
+            match reader.next() {
+                Ok(record) => named.extend(record.file_name().map(std::ffi::CStr::to_owned)),
+                Err(rustix::io::Errno::AGAIN) => break,
+                Err(error) => panic!("the watch's queue reads: {error}"),
+            }
+        }
+        assert_eq!(named, Vec::<std::ffi::CString>::new());
+    }
+
+    #[test]
+    fn a_thread_with_its_own_descriptor_table_keeps_a_regular_file() {
+        let scratch = Scratch::new("kept-unshared");
+        let log = written(&scratch, "unheld.txt", b"abc");
+        let answer = std::thread::spawn(move || {
+            // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a
+            // copy of the descriptor table.
+            let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
+            assert_eq!(unshared, 0, "{}", io::Error::last_os_error());
+            kept(&log, OsStr::new(ABC))
+        })
+        .join()
+        .expect("the thread ends");
+        assert_eq!(answer, Ok(String::new()));
     }
 
     #[test]
