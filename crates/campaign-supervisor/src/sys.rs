@@ -1429,8 +1429,8 @@ fn limits(resource: u64) -> io::Result<libc::rlimit> {
         let mut limit = UNWRITTEN;
         // SAFETY: limit is writable storage for one rlimit that outlives the call.
         result(unsafe { libc::getrlimit(queried, &mut limit) })?;
-        #[cfg(test)]
-        tests::scripted_limit(resource, &mut limit);
+        (limit.rlim_cur, limit.rlim_max) =
+            crate::step::limit(resource, (limit.rlim_cur, limit.rlim_max));
         overwritten(limit)
     })
 }
@@ -3579,19 +3579,6 @@ pub(crate) mod tests {
         );
     }
 
-    thread_local! {
-        static LIMITS: std::cell::RefCell<Vec<(u64, (u64, u64))>> =
-            const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    pub(super) fn scripted_limit(resource: u64, limit: &mut libc::rlimit) {
-        LIMITS.with_borrow(|pairs| {
-            if let Some(&(_, (soft, hard))) = pairs.iter().find(|pair| pair.0 == resource) {
-                (limit.rlim_cur, limit.rlim_max) = (soft, hard);
-            }
-        });
-    }
-
     #[test]
     fn a_soft_limit_above_the_hard_one_is_refused_for_the_controller_s_file_size_alone() {
         const ID: &str = "sys::tests::\
@@ -3608,10 +3595,13 @@ pub(crate) mod tests {
                 0
             })
         });
-        LIMITS.with_borrow_mut(|pairs| {
-            pairs.push((libc::RLIMIT_CPU as u64, (11, 10)));
-            pairs.push((libc::RLIMIT_FSIZE as u64, (33, 32)));
-        });
+        crate::step::install(Some(crate::step::Script {
+            limits: vec![
+                (libc::RLIMIT_CPU as u64, (11, 10)),
+                (libc::RLIMIT_FSIZE as u64, (33, 32)),
+            ],
+            ..crate::step::Script::default()
+        }));
         let code = |error: io::Error| error.raw_os_error();
         let read = (
             super::dispatch_limits(1, 1).map_err(code),
@@ -3620,6 +3610,7 @@ pub(crate) mod tests {
             super::controller_file_limit().map_err(code),
             setters.load(std::sync::atomic::Ordering::SeqCst),
         );
+        crate::step::install(None);
         assert_eq!(
             read,
             (Ok(()), Ok(10), Ok(32), Err(Some(libc::EIO)), 0),
@@ -3627,6 +3618,47 @@ pub(crate) mod tests {
              controller's file limit and the count of calls that set a limit, where each \
              query's pair is replaced by a soft limit of 11 above a hard CPU limit of 10 and \
              a soft limit of 33 above a hard file limit of 32"
+        );
+    }
+
+    /// `limits` returns the scripted soft and hard limits for a resource
+    /// the script lists and the measured pair for any other resource. It
+    /// checks the scripted pair as it checks a query's output: a scripted
+    /// pair equal to `UNWRITTEN` fails with `EIO`.
+    #[test]
+    fn a_scripted_pair_replaces_both_limits_ahead_of_the_check_of_the_query_s_output() {
+        let pair = |resource: u64| {
+            let limit = super::limits(resource).map_err(|error| error.raw_os_error());
+            limit.map(|limit| (limit.rlim_cur, limit.rlim_max))
+        };
+        let (cpu, files, open) = (
+            libc::RLIMIT_CPU as u64,
+            libc::RLIMIT_FSIZE as u64,
+            libc::RLIMIT_NOFILE as u64,
+        );
+        let measured = (pair(files), pair(open));
+        let (Ok((soft, hard)), Ok(unscripted)) = measured else {
+            panic!("premise: the file size and descriptor limits are measured: {measured:?}");
+        };
+        assert!(
+            soft != 5 && hard != 32,
+            "premise: the measured file size limits differ from the scripted ones"
+        );
+        crate::step::install(Some(crate::step::Script {
+            limits: vec![
+                (files, (5, 32)),
+                (cpu, (super::UNWRITTEN.rlim_cur, super::UNWRITTEN.rlim_max)),
+            ],
+            ..crate::step::Script::default()
+        }));
+        let read = (pair(files), pair(cpu), pair(open));
+        crate::step::install(None);
+        assert_eq!(
+            read,
+            (Ok((5, 32)), Err(Some(libc::EIO)), Ok(unscripted)),
+            "the file size limits scripted as 5 and 32, the CPU limits scripted as the pair \
+             a query's storage holds ahead of the call, and the descriptor limits the \
+             script leaves out"
         );
     }
 
