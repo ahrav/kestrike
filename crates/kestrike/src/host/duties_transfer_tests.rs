@@ -1328,9 +1328,10 @@ fn control_an_owner_that_emits_after_its_transfer_fails_the_no_emission_check() 
     );
 }
 
-/// Control: a drain that reopens admission after its certify and transfers 40 turns later acknowledges mutations after
-/// the seal, past the end the certify named: seed 1's cycle fails its cut check, which compares the durable end at
-/// the withdrawal with the end the certified record names, `over a record certifying`.
+/// Control: under the driver's switch that reopens admission at the machine's withdrawal step and transfers 40 turns
+/// later, the tenure acknowledges mutations after the seal, past the end the certify named: seed 1's cycle fails its
+/// cut check, which compares the settled durable end it reads on the turn the transfer exits with the end the
+/// certified record names, `over a record certifying`.
 #[test]
 fn control_a_mutation_acknowledged_after_the_seal_fails_the_cut_check() {
     let failure = with_plant(Plant::MutationsAfterSeal, || handed_over(1))
