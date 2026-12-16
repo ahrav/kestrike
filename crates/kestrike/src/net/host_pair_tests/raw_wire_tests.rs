@@ -59,6 +59,8 @@ const MEMBERS: &str = r#""kind":"io2","seed":1,"workload_sha256":"7cd2d8c1102611
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 /// The SHA-256 of [`PLAN_TEXT`].
 const PLAN_SHA256: &str = "e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5";
+/// The SHA-256 of [`TAPE_TEXT`].
+const TAPE_SHA256: &str = "c63a6f01c8f64a43a8226291a541e6acb76567104b5ad7a9e98eda0b44177c3f";
 
 fn plan() -> Plan {
     Plan::read(PLAN_TEXT).unwrap()
@@ -608,7 +610,7 @@ fn the_pinger_times_every_part_and_both_ends_send_each_exchange_s_datagrams() {
         .unwrap();
         let text = String::from_utf8(out).unwrap();
         let header = format!(
-            "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{digest}\"}}}}"
+            "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{digest}\",\"tape_sha256\":\"{TAPE_SHA256}\"}}}}"
         );
         assert_eq!(text.lines().next(), Some(header.as_str()));
         let read = parts(&text);
@@ -1864,7 +1866,7 @@ fn the_header_names_the_plan_by_the_digest_of_its_text() {
         run(&mut pinger, inputs, rows, &stepped(|_| {}), &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         let header = format!(
-            "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{digest}\"}}}}"
+            "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{digest}\",\"tape_sha256\":\"{TAPE_SHA256}\"}}}}"
         );
         assert_eq!(text.lines().next(), Some(header.as_str()));
     }
@@ -1875,4 +1877,47 @@ fn the_header_names_the_plan_by_the_digest_of_its_text() {
         ..unended
     };
     assert_eq!(figures, plan(), "the same figures");
+}
+
+/// The samples header names the tape a run was made under: `facts` holds, as its last member, the SHA-256 of
+/// the tape's whole text as the reader was handed it, the fixture tape's a known answer whatever the steady
+/// span keeps of its open section. A tape with one key exchanged for another key of its class, with the same
+/// operations, classes, offsets and counts, gives the same rows under a header that differs in that member
+/// alone.
+#[test]
+fn the_header_names_the_tape_by_the_digest_of_its_text() {
+    let rekeyed = "e89cbdf3bb33b76b5d5d3a9f695f31e55070e0a80556aadff6268796394394e0";
+    let keys = ("[0,\"get\",2,1,1]", "[0,\"get\",1,1,1]");
+    assert_eq!(TAPE_TEXT.matches(keys.0).count(), 1, "the first open row");
+    let other = Tape::read(&TAPE_TEXT.replacen(keys.0, keys.1, 1), 1_000_000).unwrap();
+    assert_eq!(
+        (tape().sha256.as_str(), other.sha256.as_str()),
+        (TAPE_SHA256, rekeyed)
+    );
+    let half = Tape::read(TAPE_TEXT, 500_000).unwrap();
+    assert_eq!((half.open.len(), half.sha256.as_str()), (4, TAPE_SHA256));
+    let shape = |tape: &Tape| -> Vec<(u64, usize)> {
+        let rows = tape.load.iter().chain(&tape.open).chain(&tape.saturation);
+        rows.map(|row| (row.offset_us, row.class)).collect()
+    };
+    assert_eq!(shape(&other), shape(&tape()), "offsets, classes and counts");
+    assert_eq!((tape().open[0].key, other.open[0].key), (2, 1));
+    let made = |tape: &Tape| {
+        let ((mut pinger, _responder), _probes) = ends();
+        let mut out = Vec::new();
+        let rows = reserved(&plan(), tape).unwrap();
+        let inputs = (&plan(), tape, COMMIT);
+        run(&mut pinger, inputs, rows, &stepped(|_| {}), &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let header = |digest: &str| {
+        format!(
+            "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{PLAN_SHA256}\",\"tape_sha256\":\"{digest}\"}}}}"
+        )
+    };
+    let (fixture, exchanged) = (made(&tape()), made(&other));
+    assert_eq!(fixture.lines().next(), Some(header(TAPE_SHA256).as_str()));
+    assert_eq!(exchanged.lines().next(), Some(header(rekeyed).as_str()));
+    let same = fixture.lines().skip(1).eq(exchanged.lines().skip(1));
+    assert!(same, "the same rows under both headers");
 }

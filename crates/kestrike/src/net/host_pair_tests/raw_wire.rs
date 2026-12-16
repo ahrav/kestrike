@@ -69,16 +69,20 @@
 //! The samples file opens with one header line, which repeats the tape header's kind, seed and workload digest,
 //! names the commit under `built_from` and states under `facts` each class's DATA datagrams and, as
 //! `plan_sha256`, the SHA-256 of the plan file's bytes as the pinger read them, so a reader that holds the
-//! workload tells a samples file made under its plan from one made under another. The parts `open`,
-//! `hit-1`, `hit`, `fill-1` and `fill` follow, each opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed
-//! by `{"part":NAME,"end_us":N}` around its rows `[intended_us,start_us,end_us,op,class,outcome]`. `open` holds
-//! the tape's open section for `steady_s` in the tape's order, a key of the population as a hit and a key above
-//! it as a fill. A rate part holds its depth in flight for `saturation_s`, hits over the saturation section's
-//! keys and fills over the load section's, and holds its rows in the order they started, each intended at its
-//! start. It starts an exchange only on a turn whose first clock read stands below `saturation_s` from its
-//! begin, a row's `start_us` being a later read of that turn, and its `end_us` is read behind the end of the
-//! last exchange in flight, a lost one included, so the depth holds over the first `saturation_s` of the part
-//! alone.
+//! workload tells a samples file made under its plan from one made under another. Behind it, as `tape_sha256`,
+//! stands the SHA-256 of the tape file's bytes as the pinger read them, whole, before any section is cut: a
+//! row carries its class and no key, so the plan's digest binds the sizes and the spans and the tape's binds
+//! the keys, and a reader that builds the workload's tape tells a file made under a tape of other keys.
+//!
+//! The parts `open`, `hit-1`, `hit`, `fill-1` and `fill` follow the header, each opened by
+//! `{"part":NAME,"depth":D,"begin_us":N}` and closed by `{"part":NAME,"end_us":N}` around its rows
+//! `[intended_us,start_us,end_us,op,class,outcome]`. `open` holds the tape's open section for `steady_s` in the
+//! tape's order, a key of the population as a hit and a key above it as a fill. A rate part holds its depth in
+//! flight for `saturation_s`, hits over the saturation section's keys and fills over the load section's, and
+//! holds its rows in the order they started, each intended at its start. It starts an exchange only on a turn
+//! whose first clock read stands below `saturation_s` from its begin, a row's `start_us` being a later read of
+//! that turn, and its `end_us` is read behind the end of the last exchange in flight, a lost one included, so
+//! the depth holds over the first `saturation_s` of the part alone.
 //!
 //! One storage holds a part's rows: the rows of `saturation_s` at [`ROWS_PER_SECOND`] or the open part's rows,
 //! whichever are more, and [`PART_ROWS`] rows at most, the most rows the tool `measure-raw-pair` reads of a
@@ -274,13 +278,16 @@ struct Request {
 }
 
 /// The rows of a tape the pinger runs. `members` is the header's text between `"form":1,` and its closing brace:
-/// the kind, the seed and the workload's digest, which the samples header repeats byte for byte.
+/// the kind, the seed and the workload's digest, which the samples header repeats byte for byte. `sha256` is the
+/// SHA-256 of the tape's whole text as the reader was handed it, in 64 lowercase hexadecimal digits, which the
+/// samples header states.
 #[derive(Debug, PartialEq, Eq)]
 struct Tape {
     members: String,
     load: Vec<Request>,
     open: Vec<Request>,
     saturation: Vec<Request>,
+    sha256: String,
 }
 
 impl Tape {
@@ -324,11 +331,13 @@ impl Tape {
             return Err("a line stands behind the tape's last section".to_owned());
         }
         let [load, open, saturation] = sections;
+        let digest = Sha256::digest(text.as_bytes());
         Ok(Self {
             members: members.to_owned(),
             load,
             open,
             saturation,
+            sha256: digest.iter().map(|byte| format!("{byte:02x}")).collect(),
         })
     }
 }
@@ -1046,10 +1055,11 @@ fn run<'a, D: Datagrams<'a>>(
         .map(|total| datagrams(*total).to_string())
         .collect();
     let header = format!(
-        "{{\"raw\":\"wire\",{},\"built_from\":\"{commit}\",\"facts\":{{\"data_datagrams\":[{}],\"plan_sha256\":\"{}\"}}}}",
+        "{{\"raw\":\"wire\",{},\"built_from\":\"{commit}\",\"facts\":{{\"data_datagrams\":[{}],\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}",
         tape.members,
         counts.join(","),
-        plan.sha256
+        plan.sha256,
+        tape.sha256
     );
     let mut pinger = Pinger::new(end, totals, rows);
     if pinger.room < tape.open.len() {
