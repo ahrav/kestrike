@@ -6,23 +6,31 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant as Reading};
 
-use super::super::cell::channel::{Call, Replied};
-use super::super::cell::commands::{self, last_open};
+use serde_json::{Value, json};
+
+use super::super::cell::channel::{Call, Replied, Reply};
+use super::super::cell::commands::{self, Seen, last_open, own_euid};
 use super::super::cell::device::{limits, requested};
 use super::super::cell::exercise::{Exercise, record_name, start_record};
 use super::super::cell::ledger::Book;
-use super::super::cell::measure::clock_us;
+use super::super::cell::measure::{Stopped, clock_us};
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::{CellRig, Opened};
 use super::super::cell::pattern::Pattern as Acts;
-use super::super::cell::sim::Sim;
+use super::super::cell::rules::Opening;
+use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::commands::counted;
-use super::commands_tests::{Raised, SPAN, unhooked};
-use super::crash::filled;
-use super::crash_tests::{Cycle, WORKLOAD, fill};
-use super::instants::{self, Armed, Given, Instant, Record, Turn, Watch, refilled, watching};
-use super::late::{Counts, Keeping, Kept, Late, Micros, Rig, TIMEOUT, Timed, timeout};
+use super::commands_tests::{Raised, SPAN, rebooted, unhooked};
+use super::crash::{Interrupted, Reused, checking, filled, reusing, ruled, unreached};
+use super::crash_tests::{Cycle, WORKLOAD, check, fill, tagged};
+use super::instants::{
+    self, ASKED, Armed, Given, Instant, Record, Turn, Watch, line, recorded, refilled, watching,
+};
+use super::late::{
+    Counts, Delayed, Form, Keeping, Kept, Late, Micros, Rig, Settled, TIMEOUT, Timed, Waiting,
+    instant_us, quieting, settling, timeout,
+};
 use super::ops::{Acts as Counted, BACKSTOP_US, PLANT};
 use super::owner::{BOUNDS, Inside, SERVICING, Tenured};
 use super::owner_tests::{Doubled, PATTERN, Run, copied, device, rig, shape, tenured_by};
@@ -39,6 +47,11 @@ use crate::storage::{
 /// The I/O timeout the late-completion exercise states, in microseconds, and the latency of its delay.
 const TIMEOUT_US: u64 = 200_000;
 const LATENCY: Duration = Duration::from_millis(300);
+/// The boot of a start that stands behind a killed owner's host reboot.
+const NEXT_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000b2";
+/// An instant the scripted cases state, and its microseconds since the Unix epoch.
+const STATED: &str = "2026-12-15T22:01:00Z";
+const STATED_US: u64 = 1_797_372_060_000_000;
 
 /// The delay of a simulated volume. While `on` is raised, each command the device accepts stays out of the
 /// device's ticks until `latency_us` microseconds have passed behind the owner's turn that first sees it, so its
@@ -193,6 +206,37 @@ fn late(timeout_us: u64) -> Given {
         timeout_us: Some(timeout_us),
         ..Given::default()
     }
+}
+
+/// The wall clock as the commands that wait read it.
+fn wall_us() -> u64 {
+    super::late::wall_us().unwrap()
+}
+
+/// The UTC text of `us` microseconds since the Unix epoch with six digits of fraction, as the cell's act
+/// writes an instant: the date from the day count by the civil calendar's own arithmetic.
+fn stamp(us: u64) -> String {
+    let (seconds, micros) = (us / 1_000_000, us % 1_000_000);
+    let (days, of_day) = (seconds / 86_400 + 719_468, seconds % 86_400);
+    let (era, of_era) = (days / 146_097, days % 146_097);
+    let year_of_era = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let march_based = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * march_based + 2) / 5 + 1;
+    let month = if march_based < 10 {
+        march_based + 3
+    } else {
+        march_based - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    let (hour, minute, second) = (of_day / 3_600, of_day % 3_600 / 60, of_day % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{micros:06}Z")
+}
+
+/// `delayed` writes the delay record of `dir`'s cycle as the cell's act does: one line, the instants in UTC text.
+fn delayed(dir: &Path, name: &str, (start_us, end_us): (u64, u64), latency_ms: u64) {
+    let object = json!({"start": stamp(start_us), "latency_ms": latency_ms, "end": stamp(end_us)});
+    state::publish(dir, name, format!("DELAY {object}\n").as_bytes()).unwrap();
 }
 
 #[test]
@@ -963,7 +1007,798 @@ fn late_is_an_instant_that_holds_nothing_and_sizes_one_round_of_reuse_behind_the
     assert!(!armed.holds(&Given::default()));
 }
 
+#[test]
+fn an_instant_of_the_delay_s_record_reads_to_the_microsecond_and_one_out_of_its_form_is_refused() {
+    let second = 1_000_000;
+    let read = [
+        ("1970-01-01T00:00:00Z", 0),
+        (STATED, STATED_US),
+        ("2026-12-15T22:01:00.5Z", STATED_US + second / 2),
+        ("2026-12-15T22:01:00.250Z", STATED_US + second / 4),
+        ("2026-12-15T22:01:00.000001Z", STATED_US + 1),
+        ("2026-12-15T22:01:00.123456789Z", STATED_US + 123_456),
+        ("2026-12-15T22:01:00.000000999Z", STATED_US),
+        ("2024-02-29T23:59:59Z", 1_709_251_199 * second),
+        ("2000-03-01T00:00:00Z", 951_868_800 * second),
+        ("2100-02-28T12:00:00Z", 4_107_499_200 * second),
+        ("2027-01-01T00:00:00Z", 1_798_761_600 * second),
+    ];
+    for (text, micros) in read {
+        assert_eq!(instant_us(text), Some(micros), "{text}");
+    }
+    for refused in [
+        "2026-12-15T22:01:00",
+        "2026-12-15T22:01:00+00:00",
+        "2026-12-15T22:01:00.5+01:00",
+        "2026-12-15T22:01:00z",
+        "2026-12-15 22:01:00Z",
+        "2026-12-15T22:01Z",
+        "2026-12-15T22:01:00.Z",
+        "2026-12-15T22:01:00.1234567890Z",
+        "2026-12-15T22:01:00,5Z",
+        "2026-13-15T22:01:00Z",
+        "2026-00-15T22:01:00Z",
+        "2026-12-32T22:01:00Z",
+        "2026-12-00T22:01:00Z",
+        "2026-11-31T22:01:00Z",
+        "2026-02-29T22:01:00Z",
+        "2100-02-29T12:00:00Z",
+        "2026-12-15T24:00:00Z",
+        "2026-12-15T22:60:00Z",
+        "2026-12-15T22:01:60Z",
+        "1969-12-31T23:59:59Z",
+        "26-12-15T22:01:00Z",
+        "2026-12-15T22:01:00Z ",
+        "+026-12-15T22:01:00Z",
+        "",
+    ] {
+        assert_eq!(instant_us(refused), None, "{refused:?}");
+    }
+    for micros in [
+        0,
+        1,
+        STATED_US + 999_999,
+        951_782_400 * second - 1,
+        4_107_542_400 * second,
+    ] {
+        assert_eq!(
+            instant_us(&stamp(micros)),
+            Some(micros),
+            "{}",
+            stamp(micros)
+        );
+    }
+    assert_eq!(stamp(STATED_US), "2026-12-15T22:01:00.000000Z");
+}
+
+#[test]
+fn the_delay_s_record_is_one_line_of_the_cell_s_form_and_any_other_text_is_refused() {
+    let object = |start: Value, latency: Value, end: Value| {
+        format!(
+            "DELAY {}",
+            json!({"start": start, "latency_ms": latency, "end": end})
+        )
+    };
+    let later = "2026-12-15T22:02:30.250Z";
+    let whole = object(STATED.into(), 300.into(), later.into());
+    let delay = Delayed {
+        start_us: STATED_US,
+        end_us: STATED_US + 90_250_000,
+        latency_ms: 300,
+    };
+    assert_eq!(Delayed::parse(&whole), Some(delay));
+    assert_eq!(delay.quiet_us(), Some(STATED_US + 90_550_000));
+    assert_eq!(
+        Delayed::parse(&format!("\n{whole}\n\n")),
+        Some(delay),
+        "empty lines around the one line"
+    );
+    let spaced =
+        format!("DELAY {{\"start\": \"{STATED}\", \"latency_ms\": 300, \"end\": \"{later}\"}}\n");
+    assert_eq!(
+        Delayed::parse(&spaced),
+        Some(delay),
+        "the line as the cell's act spaces it"
+    );
+    let at_once = Delayed::parse(&object(STATED.into(), 0.into(), STATED.into()));
+    assert_eq!(
+        at_once.map(|delay| (delay.end_us, delay.quiet_us())),
+        Some((STATED_US, Some(STATED_US))),
+        "an end equal to the start"
+    );
+    let fourth = format!(
+        "DELAY {}",
+        json!({"start": STATED, "latency_ms": 300, "end": later, "kind": "io2"})
+    );
+    let missing = format!("DELAY {}", json!({"start": STATED, "end": later}));
+    for refused in [
+        object(STATED_US.into(), 300.into(), later.into()),
+        object(STATED.into(), 300.into(), (STATED_US + 1).into()),
+        object(STATED.into(), "300".into(), later.into()),
+        object(STATED.into(), 300.5.into(), later.into()),
+        object(STATED.into(), (-300).into(), later.into()),
+        object("2026-12-15T22:01:00+00:00".into(), 300.into(), later.into()),
+        object(STATED.into(), 300.into(), "2026-12-15T22:02:30".into()),
+        object(STATED.into(), 300.into(), "2026-12-15T25:02:30Z".into()),
+        object(later.into(), 300.into(), STATED.into()),
+        fourth,
+        missing,
+        format!("{whole}\n{whole}\n"),
+        format!("{whole}\nRESULT {{}}\n"),
+        format!(" {whole}"),
+        whole.replacen("DELAY ", "DELAYED ", 1),
+        whole.replacen("DELAY ", "", 1),
+        "DELAY [1, 2, 3]".to_owned(),
+        String::new(),
+    ] {
+        assert_eq!(Delayed::parse(&refused), None, "{refused:?}");
+    }
+    let overflowing = Delayed {
+        latency_ms: u64::MAX / 1_000 + 1,
+        ..delay
+    };
+    assert_eq!(overflowing.quiet_us(), None);
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), cycle.base());
+    assert_eq!(Delayed::name(base), format!("cell-delay.{RUN}.{CYCLE}"));
+    let absent = Delayed::read(dir, base).unwrap_err();
+    assert!(absent.contains(&Delayed::name(base)), "{absent}");
+    state::publish(dir, &Delayed::name(base), format!("{whole}\n").as_bytes()).unwrap();
+    assert_eq!(Delayed::read(dir, base), Ok(delay));
+    state::publish(dir, &Delayed::name(base), b"DELAY {}\n").unwrap();
+    let refused = Delayed::read(dir, base).unwrap_err();
+    assert!(refused.contains(&Delayed::name(base)), "{refused}");
+}
+
 const SESSION: u64 = (1 << 32) | 2;
+
+/// The record of start 1's owner that answers ask `ask`: `outstanding` payload writes in the table, and `late`.
+fn asked_record(ask: Option<u64>, outstanding: u64, late: Option<Late>) -> Record {
+    let record = json!({
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "instant": ASKED, "ask": ask, "session": SESSION,
+        "outstanding": {
+            "payload_writes": outstanding, "metadata_commands": 0, "table_commands": outstanding,
+        },
+        "journal": {"certified": 0, "persisted": 5, "head": 5},
+        "acked": 4, "owed": 4, "in_flight": null, "ranges": [], "unlisted_rise": 0,
+        "reuse": null, "late": late,
+    });
+    serde_json::from_value(record).unwrap()
+}
+
+fn counted_late(writes: u64, reads: u64, window_closed: bool) -> Late {
+    Late {
+        timeout_us: TIMEOUT_US,
+        writes,
+        reads,
+        others: 0,
+        reports: writes + reads,
+        window_closed,
+    }
+}
+
+/// A stand-in for the owner of start 1. Each turn answers an ask that stands unanswered with a record of the
+/// next count of `outstanding`, and of the last one again once the others are spent; with no count it answers
+/// nothing. `alone` names the one count of the record's three that takes the scripted count: 1 for the metadata
+/// commands, 2 for the command table's commands.
+struct Answering<'o> {
+    dir: &'o Path,
+    outstanding: RefCell<VecDeque<u64>>,
+    answered: Cell<u64>,
+    alone: Cell<Option<usize>>,
+}
+
+impl<'o> Answering<'o> {
+    fn of(dir: &'o Path, outstanding: &[u64]) -> Self {
+        Self {
+            dir,
+            outstanding: RefCell::new(outstanding.iter().copied().collect()),
+            answered: Cell::new(0),
+            alone: Cell::new(None),
+        }
+    }
+
+    fn turn(&self) {
+        let Some(text) = state::read(self.dir, &record_name("ask", 1)).unwrap() else {
+            return;
+        };
+        let ask: Value = serde_json::from_str(text.trim_end()).unwrap();
+        let number = ask["ask"].as_u64().unwrap();
+        if number <= self.answered.get() {
+            return;
+        }
+        let mut outstanding = self.outstanding.borrow_mut();
+        let left = match outstanding.len() {
+            0 => return,
+            1 => outstanding[0],
+            _ => outstanding.pop_front().expect("a scripted count"),
+        };
+        let mut record = asked_record(Some(number), left, Some(counted_late(1, 1, false)));
+        if let Some(alone) = self.alone.get() {
+            let mut counts = [0; 3];
+            counts[alone] = left;
+            record.outstanding.payload_writes = counts[0];
+            record.outstanding.metadata_commands = counts[1];
+            record.outstanding.table_commands = counts[2];
+        }
+        let name = record_name("instant", 1);
+        state::publish(self.dir, &name, line(&record).as_bytes()).unwrap();
+        self.answered.set(number);
+    }
+}
+
+/// What a scripted command noted: its exit, its lines, each pause with the count of asks answered by then, and
+/// how often it read the wall clock.
+struct Waited {
+    exit: i32,
+    out: String,
+    pauses: Vec<(Duration, u64)>,
+    walls: u64,
+}
+
+/// `scripted` runs `command` over a wall clock that reads each of `walls` once and the last of them from then
+/// on, a cell clock that moves `step_us` a reading, and `owner`, which takes a turn at each reading of that
+/// clock.
+fn scripted(
+    owner: &Answering<'_>,
+    walls: &[u64],
+    step_us: u64,
+    command: impl FnOnce(&mut Waiting<'_>, &mut Vec<u8>) -> i32,
+) -> Waited {
+    let (read, ticks) = (Cell::new(0usize), Cell::new(0u64));
+    let mut wall = || {
+        let at = read.replace(read.get() + 1);
+        walls.get(at).or(walls.last()).copied()
+    };
+    let mut clock = || {
+        owner.turn();
+        ticks.set(ticks.get() + step_us);
+        Some(ticks.get())
+    };
+    let pauses = RefCell::new(Vec::new());
+    let mut pause = |pace: Duration| pauses.borrow_mut().push((pace, owner.answered.get()));
+    let mut out = Vec::new();
+    let mut waiting = Waiting {
+        wall: &mut wall,
+        clock: &mut clock,
+        pause: &mut pause,
+    };
+    let exit = command(&mut waiting, &mut out);
+    Waited {
+        exit,
+        out: String::from_utf8(out).unwrap(),
+        pauses: pauses.into_inner(),
+        walls: read.get() as u64,
+    }
+}
+
+const MS: Duration = Duration::from_millis(1);
+
+#[test]
+fn settle_settled_waits_for_the_delay_s_end_and_for_a_record_with_no_command_outstanding() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), cycle.base());
+    cycle.started(1, &late(TIMEOUT_US));
+    let end_us = STATED_US + 2_000_000;
+    delayed(dir, &Delayed::name(base), (STATED_US, end_us), 300);
+    let owner = Answering::of(dir, &[3, 1, 0]);
+    let walls = [STATED_US, end_us - 1, end_us];
+    let waited = scripted(&owner, &walls, 1_000, |waiting, out| {
+        settling(base, Form::Settled, waiting, out)
+    });
+    assert_eq!(waited.exit, 0, "{}", waited.out);
+    assert_eq!(
+        waited.pauses,
+        [
+            (10 * MS, 0),
+            (Duration::from_micros(1), 0),
+            (100 * MS, 1),
+            (100 * MS, 2)
+        ],
+        "no ask ahead of the delay's end, one microsecond short of it included, and then an ask at most \
+         every 100 ms while a command is outstanding"
+    );
+    assert_eq!(
+        waited.walls, 3,
+        "the wall clock is read until it reaches the end"
+    );
+    let record = Record::read(dir, base, 1).unwrap().unwrap();
+    assert_eq!((record.ask, record.outstanding.total()), (Some(3), 0));
+    assert_eq!(
+        waited.out,
+        format!("\nSETTLED {}\n", line(&record).trim_end())
+    );
+    let settled: Settled = recorded(dir, "settle", 1, base).unwrap().unwrap();
+    assert_eq!((settled.settle, settled.ask), (Form::Settled, 3));
+}
+
+#[test]
+fn settle_settled_waits_on_a_metadata_command_or_a_table_command_that_stands_outstanding_alone() {
+    for alone in [1, 2] {
+        let cycle = Cycle::new();
+        let (dir, base) = (cycle.dir(), cycle.base());
+        cycle.started(1, &late(TIMEOUT_US));
+        let end_us = STATED_US + 2_000_000;
+        delayed(dir, &Delayed::name(base), (STATED_US, end_us), 300);
+        let owner = Answering::of(dir, &[2, 0]);
+        owner.alone.set(Some(alone));
+        let waited = scripted(&owner, &[end_us], 1_000, |waiting, out| {
+            settling(base, Form::Settled, waiting, out)
+        });
+        let record = Record::read(dir, base, 1).unwrap().unwrap();
+        assert_eq!(
+            (waited.exit, waited.pauses, record.ask),
+            (0, vec![(100 * MS, 1)], Some(2)),
+            "a record with count {alone} outstanding alone is asked for again"
+        );
+    }
+}
+
+#[test]
+fn settle_settled_exits_1_at_its_limit_and_2_where_the_cycle_or_the_delay_s_record_is_refused() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let settle = |owner: &Answering<'_>, walls: &[u64], step_us: u64| {
+        let waited = scripted(owner, walls, step_us, |waiting, out| {
+            settling(base, Form::Settled, waiting, out)
+        });
+        let record: Option<Settled> = recorded(dir, "settle", 1, base).unwrap();
+        (waited.exit, waited.out, owner.answered.get(), record)
+    };
+    let (name, end_us) = (Delayed::name(base), STATED_US + 2_000_000);
+    let idle = Answering::of(dir, &[0]);
+    cycle.started(1, &Given::default());
+    delayed(dir, &name, (STATED_US, end_us), 300);
+    assert_eq!(
+        settle(&idle, &[end_us], 1_000),
+        (2, String::new(), 0, None),
+        "a start that was armed with no instant"
+    );
+    let streaming = Given {
+        instant: Some(Instant::Streaming),
+        ..Given::default()
+    };
+    cycle.started(1, &streaming);
+    assert_eq!(
+        settle(&idle, &[end_us], 1_000),
+        (2, String::new(), 0, None),
+        "a start that was armed with another instant than late"
+    );
+    cycle.started(1, &late(TIMEOUT_US));
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    assert_eq!(
+        settle(&idle, &[end_us], 1_000),
+        (2, String::new(), 0, None),
+        "no record of the delay"
+    );
+    state::publish(
+        dir,
+        &name,
+        b"DELAY {\"start\": 1, \"latency_ms\": 300, \"end\": 2}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        settle(&idle, &[end_us], 1_000),
+        (2, String::new(), 0, None),
+        "a record whose instants are numbers"
+    );
+    delayed(dir, &name, (STATED_US, end_us), 300);
+    let step_us = 20_000_000;
+    assert_eq!(
+        settle(&idle, &[end_us - 1], step_us),
+        (1, String::new(), 0, None),
+        "the wall clock stays one microsecond short of the delay's end until the limit: no ask is made"
+    );
+    let busy = Answering::of(dir, &[2]);
+    let (exit, out, answered, record) = settle(&busy, &[end_us], step_us);
+    assert_eq!(
+        (exit, out.as_str(), record),
+        (1, "", None),
+        "a command that stays outstanding at the limit"
+    );
+    assert!(answered >= 2, "the owner was asked again: {answered}");
+    assert_eq!(settle(&Answering::of(dir, &[]), &[end_us], step_us).0, 1);
+}
+
+#[test]
+fn settle_killed_takes_the_record_of_one_ask_and_waits_for_no_terminal() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), cycle.base());
+    cycle.started(1, &late(TIMEOUT_US));
+    let owner = Answering::of(dir, &[5]);
+    let waited = scripted(&owner, &[], 1_000, |waiting, out| {
+        settling(base, Form::Killed, waiting, out)
+    });
+    let record = Record::read(dir, base, 1).unwrap().unwrap();
+    assert_eq!(
+        (waited.exit, waited.out),
+        (0, format!("\nASKED {}\n", line(&record).trim_end()))
+    );
+    assert_eq!(
+        (record.ask, record.outstanding.total(), owner.answered.get()),
+        (Some(1), 10, 1),
+        "one ask, whatever the record names outstanding"
+    );
+    assert_eq!(
+        (waited.pauses, waited.walls),
+        (vec![], 0),
+        "it reads no delay and waits for no terminal"
+    );
+    let settled: Settled = recorded(dir, "settle", 1, base).unwrap().unwrap();
+    assert_eq!((settled.settle, settled.ask), (Form::Killed, 1));
+    let read = |word: &str| Form::read(&var_of(&[("KESTRIKE_CELL_SETTLE", word)]));
+    assert_eq!(read("settled"), Ok(Form::Settled));
+    assert_eq!(read("killed"), Ok(Form::Killed));
+    for refused in ["", "Settled", "kill", "late"] {
+        assert_eq!(
+            read(refused),
+            Err("KESTRIKE_CELL_SETTLE".to_owned()),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(
+        Form::read(&var_of(&[])),
+        Err("KESTRIKE_CELL_SETTLE".to_owned())
+    );
+}
+
+#[test]
+fn quiet_returns_only_behind_the_delay_s_end_plus_its_latency_and_makes_no_ask() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), cycle.base());
+    cycle.started(1, &late(TIMEOUT_US));
+    let (name, end_us) = (Delayed::name(base), STATED_US + 2_000_000);
+    let quiet_us = end_us + 300_000;
+    let owner = Answering::of(dir, &[0]);
+    let quiet = |walls: &[u64], step_us: u64| {
+        let waited = scripted(&owner, walls, step_us, |waiting, out| {
+            quieting(base, waiting, out)
+        });
+        (waited.exit, waited.out, waited.pauses)
+    };
+    assert_eq!(quiet(&[quiet_us], 1_000).0, 2, "no record of the delay");
+    state::publish(dir, &name, b"DELAY {}\n").unwrap();
+    assert_eq!(quiet(&[quiet_us], 1_000).0, 2, "a refused record");
+    delayed(dir, &name, (STATED_US, end_us), 300);
+    let (exit, out, pauses) = quiet(&[end_us, quiet_us - 1, quiet_us], 1_000);
+    let line = json!({"end_us": end_us, "latency_ms": 300, "at_us": quiet_us});
+    assert_eq!((exit, out), (0, format!("\nQUIET {line}\n")));
+    assert_eq!(
+        pauses,
+        [(10 * MS, 0), (Duration::from_micros(1), 0)],
+        "at the delay's end, and one microsecond short of its end plus its latency, it still waits"
+    );
+    assert_eq!(
+        quiet(&[quiet_us + 7], 1_000).0,
+        0,
+        "behind the awaited reading"
+    );
+    let (exit, out, pauses) = quiet(&[quiet_us - 1], 20_000_000);
+    assert_eq!(
+        (exit, out.as_str()),
+        (1, ""),
+        "the awaited reading lies behind the command's limit"
+    );
+    let short = (Duration::from_micros(1), 0);
+    assert!(!pauses.is_empty() && pauses.iter().all(|pause| *pause == short));
+    assert_eq!(quiet(&[], 1_000).0, 1, "an unreadable wall clock");
+    assert!(
+        !dir.join(record_name("ask", 1)).exists() && !dir.join("owner.sock").exists(),
+        "quiet asks the owner nothing"
+    );
+    // The clock the commands hold against the delay's instants reads microseconds since the Unix epoch.
+    let system = || {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        u64::try_from(since.unwrap().as_micros()).unwrap()
+    };
+    let (before, read, behind) = (system(), wall_us(), system());
+    assert!(
+        before <= read && read <= behind,
+        "the wall clock reads {read} between {before} and {behind}"
+    );
+}
+
+/// The interrupted start of a cycle behind `late`: start 1 with its owner's `record` and the record of the
+/// `settle` that ran behind it, of the form and the ask `settled` names.
+fn interrupted(record: Option<Record>, settled: Option<(Form, u64)>) -> Interrupted {
+    let armed = json!({
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "instant": "late", "rounds": null, "pace_ms": null,
+    });
+    let settled = settled.map(|(form, ask)| {
+        let record = json!({
+            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+            "settle": form.word(), "ask": ask,
+        });
+        serde_json::from_value(record).unwrap()
+    });
+    Interrupted {
+        ordinal: 1,
+        session: Some(SESSION),
+        armed: Some(serde_json::from_value(armed).unwrap()),
+        record,
+        settled,
+    }
+}
+
+fn no_rows() -> super::super::cell::ledger::Ledger {
+    super::super::cell::ledger::Ledger {
+        header: super::super::cell::ledger::Header::new(RUN, CYCLE, super::owner_tests::SEED, 8),
+        lines: Vec::new(),
+    }
+}
+
+/// The record of a cycle's last `reuse`, behind start 2: `exact` hits, each with one refill behind it, of which
+/// the owner left those of the keys `unacked` with no acknowledgment.
+fn reuse_record(exact: u64, unacked: &[u64]) -> Reused {
+    let record = json!({
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "earlier": 1,
+        "read": exact, "exact": exact, "other": [], "missed": [], "ranges": 0, "covered": 0,
+        "unacked": unacked, "acked": exact - unacked.len() as u64,
+    });
+    serde_json::from_value(record).unwrap()
+}
+
+#[test]
+fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_with_no_write_outstanding_are_no_result()
+ {
+    let ledger = no_rows();
+    let refilled = reuse_record(3, &[]);
+    let cut = |record: Option<Record>, settled: Option<(Form, u64)>| {
+        let interrupted = interrupted(record, settled);
+        let why = unreached(&interrupted, Some(&refilled), (10, 3), &ledger);
+        why.unwrap_or_default()
+    };
+    let record =
+        |outstanding: u64, late: Late| Some(asked_record(Some(2), outstanding, Some(late)));
+    let (settled, killed) = (Some((Form::Settled, 2)), Some((Form::Killed, 2)));
+
+    let none = cut(record(0, counted_late(0, 0, false)), settled);
+    assert!(none.contains("counts 0 late writes and reads"), "{none}");
+    assert_eq!(
+        cut(record(0, counted_late(1, 0, false)), settled),
+        "",
+        "one late write"
+    );
+    assert_eq!(
+        cut(record(0, counted_late(0, 1, false)), settled),
+        "",
+        "one late read"
+    );
+    let others = Late {
+        others: 4,
+        reports: 4,
+        ..counted_late(0, 0, false)
+    };
+    let other = cut(record(0, others), settled);
+    assert!(
+        other.contains("counts 0 late writes and reads"),
+        "a late command of another kind is no late write or read: {other}"
+    );
+
+    let closed = cut(record(0, counted_late(2, 3, true)), settled);
+    assert!(
+        closed.contains("serving window of start 1 closed"),
+        "{closed}"
+    );
+    assert_eq!(cut(record(0, counted_late(2, 3, false)), settled), "");
+
+    // The form `killed` reads the writes held at the kill: the payload writes and the metadata commands, and
+    // nothing of the command table's count, which a read or a reservation command raises as well.
+    let held = |payload_writes: u64, metadata_commands: u64, table_commands: u64| {
+        let mut record = asked_record(Some(2), 0, Some(counted_late(4, 4, true)));
+        record.outstanding.payload_writes = payload_writes;
+        record.outstanding.metadata_commands = metadata_commands;
+        record.outstanding.table_commands = table_commands;
+        cut(Some(record), killed)
+    };
+    let wanted = "counts 0 payload writes and 0 metadata commands outstanding";
+    assert_eq!(
+        held(1, 0, 1),
+        "",
+        "one payload write outstanding, whatever the counts and the window read"
+    );
+    assert_eq!(held(0, 1, 1), "", "one metadata command outstanding");
+    let table = held(0, 0, 1);
+    assert!(
+        table.contains(wanted),
+        "a command of the table that is no write: {table}"
+    );
+    let idle = held(0, 0, 0);
+    assert!(idle.contains(wanted), "{idle}");
+
+    // Either form: a cycle whose last reuse had no refill acknowledged is no result, and one refill of several
+    // makes it one.
+    let reached = [
+        (record(0, counted_late(1, 1, false)), settled),
+        (record(1, counted_late(0, 0, false)), killed),
+    ];
+    for (record, form) in reached {
+        let interrupted = interrupted(record, form);
+        let judged = |reused: Option<&Reused>| {
+            let why = unreached(&interrupted, reused, (10, 3), &ledger);
+            why.unwrap_or_default()
+        };
+        let wanted = "last reuse had no refill acknowledged";
+        let none = judged(Some(&reuse_record(3, &[4, 5, 6])));
+        assert!(none.contains(wanted), "every refill unacknowledged: {none}");
+        let unread = judged(Some(&reuse_record(0, &[])));
+        assert!(unread.contains(wanted), "no key read exact: {unread}");
+        let absent = judged(None);
+        assert!(
+            absent.contains("no reuse ran behind the cycle's last start"),
+            "{absent}"
+        );
+        let mut uncounted = reuse_record(3, &[]);
+        uncounted.acked = None;
+        let unarmed = judged(Some(&uncounted));
+        assert!(
+            unarmed.contains("its start was not armed with late"),
+            "a reuse that counted no refill: {unarmed}"
+        );
+        assert_eq!(
+            judged(Some(&reuse_record(3, &[4, 5]))),
+            "",
+            "one refill of three acknowledged"
+        );
+        // A pass that ended with an error at the refill behind its second exact hit had none acknowledged.
+        let mut ended = reuse_record(2, &[]);
+        ended.acked = Some(0);
+        let erred = judged(Some(&ended));
+        assert!(erred.contains(wanted), "{erred}");
+        ended.other = vec![9];
+        assert_eq!(
+            judged(Some(&ended)),
+            "",
+            "a reuse that ended at a hit with other bytes is judged, whatever it refilled"
+        );
+    }
+
+    let kept = counted_late(1, 1, false);
+    assert!(cut(record(0, kept), None).contains("no settle stated the cycle's form"));
+    let another = cut(record(0, kept), Some((Form::Settled, 3)));
+    assert!(another.contains("answers ask Some(2)"), "{another}");
+    let uncounted = cut(Some(asked_record(Some(2), 0, None)), settled);
+    assert!(uncounted.contains("kept no counts"), "{uncounted}");
+    assert!(cut(None, settled).contains("left no record"));
+}
+
+#[test]
+fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_writes_apart() {
+    let (ledger, missed) = (no_rows(), std::collections::BTreeSet::new());
+    let rule = |interrupted: &Interrupted, reused: Option<&Reused>| {
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        ruled(
+            interrupted,
+            reused,
+            (&ledger, (10, 3)),
+            &missed,
+            (result, report),
+        )
+    };
+    let refills = |report: &Value| {
+        ["reuse_refilled", "reuse_unanswered", "reuse_unacked"].map(|member| report[member].clone())
+    };
+    let mut partly = reuse_record(3, &[4, 5]);
+    partly.unanswered = vec![6, 7, 8];
+    let kept = Late {
+        timeout_us: TIMEOUT_US,
+        writes: 5,
+        reads: 2,
+        others: 1,
+        reports: 8,
+        window_closed: false,
+    };
+    let stated = |report: &Value| {
+        [
+            "settle",
+            "timeout_us",
+            "late_writes",
+            "late_reads",
+            "late_others",
+        ]
+        .map(|member| report[member].clone())
+    };
+    let whole = interrupted(
+        Some(asked_record(Some(2), 0, Some(kept))),
+        Some((Form::Settled, 2)),
+    );
+    let (report, verdict) = rule(&whole, Some(&partly));
+    assert_eq!(verdict.map(|result| result["ok"].clone()), Ok(json!(true)));
+    assert_eq!(
+        refills(&report),
+        [json!(1), json!(3), json!(2)],
+        "one refill of three acknowledged makes the cycle a result, and the report counts the round"
+    );
+    let (report, verdict) = rule(&whole, Some(&reuse_record(3, &[4, 5, 6])));
+    assert!(verdict.is_err_and(|why| why.contains("last reuse had no refill acknowledged")));
+    assert_eq!(
+        (&report["result"], report["no_result"].is_string()),
+        (&Value::Null, true),
+        "a cycle whose last reuse had no refill acknowledged is no result"
+    );
+    assert_eq!(refills(&report), [json!(0), json!(0), json!(3)]);
+    let mut changed = reuse_record(2, &[]);
+    (changed.acked, changed.other) = (Some(0), vec![9]);
+    let (_, verdict) = rule(&whole, Some(&changed));
+    assert_eq!(
+        verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone())),
+        Ok((json!(false), json!("check:1"))),
+        "a last reuse that ended at a hit with other bytes is judged and fails, with no refill acknowledged"
+    );
+    let (report, verdict) = rule(&whole, Some(&partly));
+    assert!(verdict.is_ok());
+    assert_eq!(
+        stated(&report),
+        [
+            json!("settled"),
+            json!(TIMEOUT_US),
+            json!(5),
+            json!(2),
+            json!(1)
+        ]
+    );
+    assert_eq!(
+        (
+            &report["timeout_reports"],
+            &report["window_closed"],
+            &report["instant"]
+        ),
+        (&json!(8), &json!(false), &json!("late"))
+    );
+    assert_eq!(report["no_result"], Value::Null);
+
+    let unsettled = Late {
+        writes: 0,
+        reads: 0,
+        window_closed: true,
+        ..kept
+    };
+    let none = interrupted(
+        Some(asked_record(Some(2), 0, Some(unsettled))),
+        Some((Form::Killed, 2)),
+    );
+    let (report, verdict) = rule(&none, Some(&partly));
+    assert!(verdict.is_err_and(|why| {
+        why.contains("counts 0 payload writes and 0 metadata commands outstanding")
+    }));
+    assert_eq!(
+        (&report["result"], report["no_result"].is_string()),
+        (&Value::Null, true)
+    );
+    assert_eq!(
+        stated(&report),
+        [
+            json!("killed"),
+            json!(TIMEOUT_US),
+            json!(0),
+            json!(0),
+            json!(1)
+        ],
+        "a cycle that is no result states its counts too"
+    );
+    assert_eq!(
+        report["window_closed"],
+        json!(true),
+        "the report states the window as the record reads it"
+    );
+
+    let plain = Interrupted {
+        armed: None,
+        settled: None,
+        ..interrupted(Some(asked_record(Some(2), 0, None)), None)
+    };
+    let (report, verdict) = rule(&plain, None);
+    assert!(verdict.is_ok());
+    assert!(
+        report.get("late_writes").is_none()
+            && report.get("settle").is_none()
+            && report.get("reuse_refilled").is_none(),
+        "a cycle with no late instant states none of the members: {report}"
+    );
+}
 
 /// `quiesced` asks the owner of start 1 until its record names no command outstanding, and returns that record.
 fn quiesced(dir: &Path, base: &super::super::cell::inputs::Base) -> Record {
@@ -1097,6 +1932,554 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
             (kept.timeout_us, kept.reports, kept.window_closed),
             (TIMEOUT_US, 0, false),
             "the simulated driver reports no timeout, and the Report is not delayed: {kept:?}"
+        );
+    }
+}
+
+#[test]
+fn a_start_under_a_terminal_delayed_by_300_ms_opens_warm_and_answers_a_get() {
+    let given = late(TIMEOUT_US);
+    let cycle = Cycle::new();
+    let (exercise, acts) = (&cycle.exercise, &cycle.acts);
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(LATENCY);
+    let started = |ordinal, boot| Started {
+        ordinal,
+        given: &given,
+        boot,
+        counts: Some(Rc::clone(&counts)),
+    };
+    let (first, sent) = tenure(
+        &cycle,
+        (&mut rig, &mut kept),
+        started(1, None),
+        &delay,
+        |kill| {
+            let sent = fill(exercise, &given);
+            kill.store(true, Ordering::Release);
+            sent
+        },
+    );
+    assert_eq!((first.open, sent.0), (Opened::Cold, 0), "{first:?}");
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    delay.raise(true);
+    let next = started(2, Some(NEXT_BOOT));
+    let (second, (met, got)) = tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
+        // The record behind the open states what the start's own commands met: the delay.
+        let limit_us = clock_us().unwrap() + 20_000_000;
+        let met = super::crash::answer((dir, base, 2), (&mut clock_us, limit_us)).unwrap();
+        let (key, version) = largest_filled(exercise, acts);
+        let (_, opening) = last_open(exercise, WORKLOAD).unwrap();
+        let mut call = commands::remote(exercise, acts, &opening).unwrap();
+        let class = acts.class(key);
+        let asked = Reading::now();
+        let reply = call.call(Request {
+            op: Op::Get,
+            key,
+            version: 0,
+            class,
+        });
+        let span = asked.elapsed();
+        delay.raise(false);
+        let exact = match reply.map(|reply| reply.replied) {
+            Ok(Replied::Hit {
+                bytes,
+                judged_error: false,
+                ..
+            }) => acts.intact(key, version, &bytes),
+            _ => false,
+        };
+        (met, (exact, span))
+    });
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "the start's recovery and bring-up end under the delay: {second:?}"
+    );
+    let met = met.late.expect("the owner keeps the counts");
+    assert!(
+        met.writes + met.reads >= 1,
+        "a command of the start ended later than the timeout, so the start ran under the delay: {met:?}"
+    );
+    assert!(
+        got.0,
+        "a get under the delay behind the warm open is a hit with the pattern's bytes"
+    );
+    assert!(
+        got.1 >= LATENCY,
+        "the get waited on a delayed read: {:?}",
+        got.1
+    );
+}
+
+/// The timeout and the latency of the cycles' cases, a tenth of the exercise's two values: a cycle sends one
+/// round of `reuse` under the delay, and each of its commands takes the latency.
+const SCALED_TIMEOUT_US: u64 = TIMEOUT_US / 10;
+const SCALED_LATENCY: Duration = Duration::from_millis(30);
+
+/// The cell clock, the wall clock and a real pause, for a command of a cycle that waits.
+fn waited(command: impl FnOnce(&mut Waiting<'_>, &mut Vec<u8>) -> i32) -> (i32, String) {
+    let mut out = Vec::new();
+    let mut waiting = Waiting {
+        wall: &mut super::late::wall_us,
+        clock: &mut clock_us,
+        pause: &mut |pace| std::thread::sleep(pace),
+    };
+    let exit = command(&mut waiting, &mut out);
+    (exit, String::from_utf8(out).unwrap())
+}
+
+/// `check` through a connection that hands back other bytes in each hit of `other`.
+fn check_other(exercise: &Exercise, other: u64) -> (i32, Value) {
+    let seen = Seen {
+        boot: None,
+        host_time: false,
+    };
+    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+        let call = commands::remote(exercise, acts, opening)?;
+        Ok(super::crash_tests::Changing {
+            call,
+            miss: None,
+            other: Some(other),
+        })
+    };
+    let mut out = Vec::new();
+    let seams = (commands::answering, connect);
+    let held = exercise.clone();
+    let exit = checking(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    let result = tagged(&String::from_utf8(out).unwrap(), "RESULT");
+    (exit, result.unwrap_or(Value::Null))
+}
+
+#[test]
+fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_judges_every_key() {
+    let given = late(SCALED_TIMEOUT_US);
+    let cycle = Cycle::new();
+    let (exercise, acts) = (&cycle.exercise, &cycle.acts);
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(SCALED_TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(SCALED_LATENCY);
+    let started = |ordinal, boot| Started {
+        ordinal,
+        given: &given,
+        boot,
+        counts: Some(Rc::clone(&counts)),
+    };
+    let (first, (sent, reused, settled)) = tenure(
+        &cycle,
+        (&mut rig, &mut kept),
+        started(1, None),
+        &delay,
+        |kill| {
+            let sent = fill(exercise, &given);
+            let start_us = wall_us();
+            delay.raise(true);
+            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            delay.raise(false);
+            delayed(dir, &Delayed::name(base), (start_us, wall_us()), 30);
+            let settled = waited(|waiting, out| settling(base, Form::Settled, waiting, out));
+            kill.store(true, Ordering::Release);
+            (sent, reused, settled)
+        },
+    );
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    assert_eq!((sent.0, reused, settled.0), (0, 0, 0), "{}", settled.1);
+    let record = cycle.record(1).expect("the record that settle took");
+    assert_eq!(
+        tagged(&settled.1, "SETTLED"),
+        serde_json::to_value(&record).ok()
+    );
+    let counted = record.late.expect("the owner keeps the counts");
+    assert!(
+        counted.writes >= 1 && counted.reads >= 1,
+        "the round's writes and reads ended later than the timeout: {counted:?}"
+    );
+    assert_eq!(
+        (
+            counted.timeout_us,
+            counted.window_closed,
+            record.outstanding.total()
+        ),
+        (SCALED_TIMEOUT_US, false, 0)
+    );
+    let tally: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
+    assert!(
+        tally.other.is_empty() && tally.unanswered.is_empty() && tally.unacked.is_empty(),
+        "each act of the round is answered inside the wire's wait: {tally:?}"
+    );
+    assert_eq!(tally.exact, refilled(acts), "one refill of each filled key");
+    let rows = cycle.ledger().lines.len() as u64;
+    assert_eq!(
+        (rows, record.acked),
+        (acts.steps().count() as u64 + tally.exact, rows),
+        "a row behind each acknowledgment, and the owner counts no other"
+    );
+
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let next = started(2, Some(NEXT_BOOT));
+    let (key, _) = filled(&cycle.ledger())[0];
+    let (second, (reused, quiet, checked, changed, round, restated)) =
+        tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
+            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let quiet = waited(|waiting, out| quieting(base, waiting, out));
+            let checked = check(exercise);
+            let changed = check_other(exercise, key);
+            // The same cycle with the record of its last reuse restated: no refill acknowledged, then none
+            // and a hit with other bytes, then one refill.
+            let round: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+            let name = record_name("reuse", 2);
+            let states = [(Some(0), vec![]), (Some(0), vec![key]), (Some(1), vec![])];
+            let restated = states.map(|(acked, other)| {
+                let mut restated = round.clone();
+                (restated.acked, restated.other) = (acked, other);
+                state::publish(dir, &name, line(&restated).as_bytes()).unwrap();
+                check(exercise)
+            });
+            (reused, quiet, checked, changed, round, restated)
+        });
+    let [unfilled, other, one] = restated;
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    assert_eq!((reused, quiet.0), (0, 0), "{}", quiet.1);
+    assert!(tagged(&quiet.1, "QUIET").is_some(), "{}", quiet.1);
+    assert_eq!(
+        (unfilled.0, tagged(&unfilled.1, "RESULT")),
+        (1, None),
+        "a cycle whose last reuse had no refill acknowledged is no result: {}",
+        unfilled.1
+    );
+    let judged = tagged(&other.1, "RESULT").expect("a RESULT line behind a hit with other bytes");
+    assert_eq!(
+        (other.0, judged["ok"].as_bool(), &judged["reason_code"]),
+        (0, Some(false), &json!("check:1")),
+        "a last reuse that ended at a hit with other bytes is judged and fails, with no refill \
+         acknowledged: {}",
+        other.1
+    );
+    let acknowledged = tagged(&one.1, "RESULT").expect("a RESULT line behind one refill");
+    assert_eq!(
+        (one.0, acknowledged["ok"].as_bool()),
+        (0, Some(true)),
+        "one refill of several acknowledged makes the cycle a result: {}",
+        one.1
+    );
+    assert_eq!(
+        (round.exact, round.acked),
+        (refilled(acts), Some(refilled(acts))),
+        "the second tenure's round reads each filled key exact and has each refill acknowledged: {round:?}"
+    );
+    assert!(
+        round.missed.is_empty() && round.unanswered.is_empty() && round.unacked.is_empty(),
+        "{round:?}"
+    );
+    let result = tagged(&checked.1, "RESULT").expect("a RESULT line");
+    assert_eq!(
+        (checked.0, result["ok"].as_bool()),
+        (0, Some(true)),
+        "{}",
+        checked.1
+    );
+    assert_eq!(
+        (
+            changed.0,
+            changed.1["ok"].as_bool(),
+            &changed.1["reason_code"]
+        ),
+        (0, Some(false), &json!("check:1")),
+        "a refilled key whose bytes differ from the pattern's fails the cycle"
+    );
+    let report = cycle.report(2);
+    let stated = [
+        "interrupted",
+        "instant",
+        "settle",
+        "late_writes",
+        "late_reads",
+    ];
+    assert_eq!(
+        stated.map(|member| report[member].clone()),
+        [
+            json!(1),
+            json!("late"),
+            json!("settled"),
+            json!(counted.writes),
+            json!(counted.reads)
+        ]
+    );
+    assert_eq!(
+        (&report["window_closed"], &report["missed_noted"]),
+        (&json!(false), &report["missed_fills"]),
+        "{report}"
+    );
+    assert_eq!(
+        (
+            &report["reuse_refilled"],
+            &report["reuse_unanswered"],
+            &report["reuse_unacked"]
+        ),
+        (&json!(1), &json!(0), &json!(0)),
+        "the report counts the restated round: {report}"
+    );
+}
+
+#[test]
+fn a_killed_cycle_takes_its_record_inside_the_delay_and_its_check_reads_behind_the_delay_s_end() {
+    let given = late(TIMEOUT_US);
+    let cycle = Cycle::of(3);
+    let (exercise, acts) = (&cycle.exercise, &cycle.acts);
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(LATENCY);
+    let started = |ordinal, boot| Started {
+        ordinal,
+        given: &given,
+        boot,
+        counts: Some(Rc::clone(&counts)),
+    };
+    let latency_ms = LATENCY.as_millis() as u64;
+    let (first, (sent, reused, asked)) = tenure(
+        &cycle,
+        (&mut rig, &mut kept),
+        started(1, None),
+        &delay,
+        |kill| {
+            let sent = fill(exercise, &given);
+            let start_us = wall_us();
+            delay.raise(true);
+            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let asked = waited(|waiting, out| settling(base, Form::Killed, waiting, out));
+            kill.store(true, Ordering::Release);
+            delay.raise(false);
+            delayed(dir, &Delayed::name(base), (start_us, wall_us()), latency_ms);
+            (sent, reused, asked)
+        },
+    );
+    assert!(matches!(first.stopped, Stopped::Unproven(_)), "{first:?}");
+    assert_eq!((sent.0, reused, asked.0), (0, 0, 0), "{}", asked.1);
+    let record = cycle.record(1).expect("the record that settle took");
+    assert_eq!(
+        tagged(&asked.1, "ASKED"),
+        serde_json::to_value(&record).ok()
+    );
+    let held = &record.outstanding;
+    assert!(
+        held.payload_writes + held.metadata_commands >= 1,
+        "the ask behind the round's last acknowledgment finds a write on its way: {record:?}"
+    );
+    let settled: Settled = recorded(dir, "settle", 1, base).unwrap().unwrap();
+    assert_eq!(
+        (settled.settle, Some(settled.ask)),
+        (Form::Killed, record.ask)
+    );
+    let rows = cycle.ledger().lines.len() as u64;
+    assert_eq!(rows, record.acked, "a row behind each acknowledgment");
+
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let next = started(2, Some(NEXT_BOOT));
+    let quiet_us = Delayed::read(dir, base).unwrap().quiet_us().unwrap();
+    let (key, _) = filled(&cycle.ledger())[0];
+    let (second, (reused, quiet, behind, checked, changed)) =
+        tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
+            let reused = reusing(exercise, commands::remote, &mut clock_us);
+            let quiet = waited(|waiting, out| quieting(base, waiting, out));
+            let behind = wall_us() >= quiet_us;
+            let changed = check_other(exercise, key);
+            (reused, quiet, behind, check(exercise), changed)
+        });
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    assert_eq!((reused, quiet.0, behind), (0, 0, true), "{}", quiet.1);
+    let round: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+    assert_eq!(
+        (round.exact, round.acked),
+        (refilled(acts), Some(refilled(acts))),
+        "the next tenure fills over each filled key, and the owner acknowledges each refill: {round:?}"
+    );
+    assert!(
+        round.missed.is_empty() && round.unanswered.is_empty() && round.unacked.is_empty(),
+        "{round:?}"
+    );
+    assert_eq!(
+        (
+            changed.0,
+            changed.1["ok"].as_bool(),
+            &changed.1["reason_code"]
+        ),
+        (0, Some(false), &json!("check:1")),
+        "a refilled key whose bytes differ from the pattern's fails the cycle of this form too"
+    );
+    let result = tagged(&checked.1, "RESULT").expect("a RESULT line");
+    assert_eq!(
+        (checked.0, result["ok"].as_bool()),
+        (0, Some(true)),
+        "{}",
+        checked.1
+    );
+    let report = cycle.report(2);
+    assert_eq!(
+        (&report["settle"], &report["no_result"], &report["result"]),
+        (&json!("killed"), &Value::Null, &result),
+        "{report}"
+    );
+    let filled_keys = filled(&cycle.ledger()).len() as u64;
+    assert_eq!(
+        filled_keys,
+        refilled(acts),
+        "premise: the round covers each filled key"
+    );
+}
+
+/// A connection that answers the read of `unread` with an error and the refill of each key of `unfilled` with
+/// the word beside it, as the owner answers an act past its wait: a get with an error, a fill with an error or
+/// a refusal. It hands every other request to the connection it holds.
+struct Erring<C> {
+    call: C,
+    session: u64,
+    unread: Option<u64>,
+    unfilled: Vec<(u64, Replied)>,
+    /// The key whose refill the connection fails with an error of its own.
+    failing: Option<u64>,
+}
+
+impl<C: Call> Call for Erring<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        if request.op == Op::Fill && Some(request.key) == self.failing {
+            return Err("the connection of this case fails the refill".to_owned());
+        }
+        let answered = match request.op {
+            Op::Get => (Some(request.key) == self.unread).then_some(Replied::Error),
+            Op::Fill => (self.unfilled.iter())
+                .find(|(key, _)| *key == request.key)
+                .map(|(_, replied)| replied.clone()),
+            Op::Invalidate => None,
+        };
+        match answered {
+            Some(replied) => Ok(Reply {
+                session: self.session,
+                replied,
+            }),
+            None => self.call.call(request),
+        }
+    }
+}
+
+#[test]
+fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_other_reuse_ends_at_it()
+ {
+    // Behind `late` the pass goes on past each act with no acknowledgment. Behind no instant it ends at the
+    // first one: at an unanswered read, and with every read answered at a refill answered with either word.
+    // Behind `late` too, a refill that the connection fails ends the pass, and its record counts no refill.
+    let words = [Replied::Refused, Replied::Error];
+    let exchanged = [Replied::Error, Replied::Refused];
+    let runs = [
+        (late(TIMEOUT_US), true, words.clone(), false),
+        (Given::default(), true, words.clone(), false),
+        (Given::default(), false, words.clone(), false),
+        (Given::default(), false, exchanged, false),
+        (late(TIMEOUT_US), false, words, true),
+    ];
+    for (given, unread, [second, third], failing) in runs {
+        let tolerant = given.instant == Some(Instant::Late);
+        let cycle = Cycle::new();
+        let exercise = &cycle.exercise;
+        let (dir, base) = (cycle.dir(), cycle.base());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let counts = Rc::new(Counts::against(TIMEOUT_US));
+        let mut kept = keeping(&counts);
+        let start = Started {
+            ordinal: 1,
+            given: &given,
+            boot: None,
+            counts: tolerant.then(|| Rc::clone(&counts)),
+        };
+        let delay = Delay::of(LATENCY);
+        let (first, (keys, rows, reused, record)) =
+            tenure(&cycle, (&mut rig, &mut kept), start, &delay, |kill| {
+                assert_eq!(fill(exercise, &given).0, 0);
+                let held = Book::open(dir, &exercise.header()).unwrap().unwrap().0;
+                let (keys, rows) = (filled(&held), held.lines.len() as u64);
+                let erring = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    let call = commands::remote(exercise, acts, opening)?;
+                    Ok(Erring {
+                        call,
+                        session: opening.session.unwrap(),
+                        unread: unread.then_some(keys[0].0),
+                        unfilled: vec![(keys[1].0, second.clone()), (keys[2].0, third.clone())],
+                        failing: failing.then_some(keys[0].0),
+                    })
+                };
+                let reused = reusing(exercise, erring, &mut clock_us);
+                let record = quiesced(dir, base);
+                kill.store(true, Ordering::Release);
+                (keys, rows, reused, record)
+            });
+        assert_eq!(first.open, Opened::Cold, "{first:?}");
+        let tally: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
+        let grown = cycle.ledger().lines.len() as u64 - rows;
+        let line = state::read(dir, &record_name("reuse", 1)).unwrap().unwrap();
+        if failing {
+            assert_eq!(
+                (reused, tally.read, tally.exact, tally.acked, grown),
+                (1, 1, 1, Some(0), 0),
+                "a refill that the connection fails ends the pass, and the record counts no refill for \
+                 the exact hit ahead of it: {tally:?}"
+            );
+            continue;
+        }
+        if !tolerant {
+            // With the read of the first key unanswered the pass ends there. With it answered the first
+            // key is refilled and the pass ends at the second key's refill, which takes no row.
+            let ended = if unread { (1, 1, 0) } else { (1, 2, 1) };
+            assert_eq!(
+                (reused, tally.read, grown),
+                ended,
+                "a reuse behind no late instant ends at the first act with no acknowledgment: {tally:?}"
+            );
+            assert!(
+                !line.contains("unanswered") && !line.contains("acked"),
+                "its record holds none of the three members: {line}"
+            );
+            continue;
+        }
+        let read = keys.len() as u64;
+        assert_eq!(
+            (reused, tally.read, tally.exact),
+            (0, read, read - 1),
+            "the pass tries every key: {tally:?}"
+        );
+        assert_eq!(
+            (&tally.unanswered, &tally.unacked),
+            (&vec![keys[0].0], &vec![keys[1].0, keys[2].0])
+        );
+        assert_eq!(
+            (grown, record.acked, tally.acked),
+            (read - 3, rows + grown, Some(read - 3)),
+            "an act with no acknowledgment takes no row, the rows stay in step with the owner's count, \
+             and the record counts the refills that took one"
+        );
+        assert!(
+            line.contains("\"unanswered\":[") && line.contains("\"unacked\":["),
+            "{line}"
         );
     }
 }

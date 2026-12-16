@@ -35,7 +35,7 @@ use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
-const KEYS: u64 = 8;
+pub(super) const KEYS: u64 = 8;
 pub(super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
 
@@ -49,12 +49,17 @@ pub(super) struct Cycle {
 
 impl Cycle {
     pub(super) fn new() -> Self {
+        Self::of(KEYS)
+    }
+
+    /// A cycle whose exercise states `keys` keys.
+    pub(super) fn of(keys: u64) -> Self {
         let setup = owner_setup();
         let exercise = Exercise {
             base: based(&setup.state),
             workload: Path::new(env!("CARGO_MANIFEST_DIR")).join(FIXTURE),
             seed: SEED,
-            keys: KEYS,
+            keys,
             event: Event::Plain,
             arm: Arm::Event,
             peer: None,
@@ -105,7 +110,7 @@ impl Cycle {
         Record::read(self.dir(), self.base(), ordinal).unwrap()
     }
 
-    fn report(&self, ordinal: u64) -> Value {
+    pub(super) fn report(&self, ordinal: u64) -> Value {
         let name = record_name("check", ordinal);
         let text = state::read(self.dir(), &name)
             .unwrap()
@@ -198,7 +203,7 @@ pub(super) fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     (exit, String::from_utf8(out).unwrap())
 }
 
-fn check(exercise: &Exercise) -> (i32, String) {
+pub(super) fn check(exercise: &Exercise) -> (i32, String) {
     let seen = Seen {
         boot: None,
         host_time: false,
@@ -211,7 +216,7 @@ fn check(exercise: &Exercise) -> (i32, String) {
 }
 
 /// The object of the line `out` holds under `tag`.
-fn tagged(out: &str, tag: &str) -> Option<Value> {
+pub(super) fn tagged(out: &str, tag: &str) -> Option<Value> {
     let line = (out.lines()).find_map(|line| line.strip_prefix(tag)?.strip_prefix(' '))?;
     serde_json::from_str(line).ok()
 }
@@ -521,10 +526,10 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
 
 /// A connection whose answers a case changes: a miss for each read of `miss`, and other bytes in each hit of
 /// `other`.
-struct Changing<C> {
-    call: C,
-    miss: Option<u64>,
-    other: Option<u64>,
+pub(super) struct Changing<C> {
+    pub(super) call: C,
+    pub(super) miss: Option<u64>,
+    pub(super) other: Option<u64>,
 }
 
 impl<C: Call> Call for Changing<C> {
@@ -846,6 +851,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
             session: Some(SESSION),
             armed: (!word.is_empty()).then(|| armed(word, (word == "streaming").then_some(2))),
             record,
+            settled: None,
         };
         let why = unreached(
             &interrupted,
@@ -892,6 +898,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
         session: Some(SESSION),
         armed: Some(armed("streaming", Some(2))),
         record: Some(asked.clone()),
+        settled: None,
     };
     let mut mixed = stream[..15].to_vec();
     mixed.push((Op::Fill, 0, 1, SESSION + 1));
@@ -911,6 +918,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         session: Some(SESSION),
         armed: None,
         record: Some(held_record("asked", (0, 0), &[])),
+        settled: None,
     };
     let (ledger, missed) = (rows_of(&[(Op::Fill, 0, 1, SESSION)]), BTreeSet::from([0]));
     let rule = |standing: &str, counted: u64, reused: Option<&Reused>| {
@@ -954,6 +962,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         session: Some(SESSION),
         armed: Some(armed(payload, None)),
         record: Some(held_record(payload, (1, 0), &range)),
+        settled: None,
     };
     let mut ended = reuse_record(1, 0);
     ended.other = vec![3];

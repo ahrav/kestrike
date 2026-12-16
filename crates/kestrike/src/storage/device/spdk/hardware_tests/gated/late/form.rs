@@ -1,0 +1,114 @@
+//! The form of one cycle of the exercise, the record that states it, and the rules that name a cycle of either
+//! form no result.
+//!
+//! Invariants:
+//!
+//! - FORM-STATED: a cycle behind `late` is judged only where a `settle` stated its form and the owner's record
+//!   that `check` reads is the one that `settle` took.
+//! - REACHED: a cycle of the form `settled` is a result only where its owner counted a late write or a late read
+//!   and its serving window stayed open; one of the form `killed` only where the owner's record counts a payload
+//!   write or a metadata command outstanding.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use super::super::super::cell::commands::Var;
+use super::super::super::cell::inputs::{Base, Reader};
+use super::super::instants::{Record, recorded};
+
+/// The short name of the variable that gives `settle` its form.
+pub(crate) const SETTLE: &str = "SETTLE";
+
+/// The form of one cycle of the exercise, which `settle` is given. In `Settled` the late terminals are counted
+/// inside the tenure and the kill lands behind them; in `Killed` the kill lands inside the delay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Form {
+    Settled,
+    Killed,
+}
+
+impl Form {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Settled => "settled",
+            Self::Killed => "killed",
+        }
+    }
+
+    /// `read` takes the form's word from the variable [`SETTLE`] names.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns the variable's name where it is unset, no UTF-8 text or another word than the two.
+    pub(crate) fn read(var: Var<'_>) -> Result<Self, String> {
+        let word = Reader(var).text(SETTLE)?;
+        [Self::Settled, Self::Killed]
+            .into_iter()
+            .find(|form| form.word() == word)
+            .ok_or_else(|| Reader::name(SETTLE))
+    }
+}
+
+/// The record `cell-settle.<ordinal>` of a `settle` behind start `ordinal`: the cycle's form, and the number of
+/// the ask whose answer the command took as the owner's record. `form` is the layout number every record of
+/// the cell states, and `settle` is the cycle's form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Settled {
+    pub(crate) form: u64,
+    pub(crate) run: String,
+    pub(crate) cycle: u64,
+    pub(crate) ordinal: u64,
+    pub(crate) settle: Form,
+    pub(crate) ask: u64,
+}
+
+impl Settled {
+    /// The settle record of start `ordinal`, as [`recorded`] reads it; `None` where no `settle` ran behind it.
+    ///
+    /// # Errors
+    ///
+    /// `read` returns [`recorded`]'s refusal of the record.
+    pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
+        recorded(dir, "settle", ordinal, base)
+    }
+}
+
+/// `unreached` names why a cycle behind start `start`, which was armed with `late`, is no result, where it is
+/// none. No `settle` stated the cycle's form, or `record` is another than the one that `settle` took, or the
+/// owner kept no counts. In the form `settled`, the record counts 0 late writes and reads together, or it shows
+/// the serving window closed since the start. In the form `killed`, the record counts 0 payload writes and 0
+/// metadata commands outstanding, whatever it counts of the command table's commands: a read or a reservation
+/// command held at the kill changes nothing a recovery reads.
+pub(crate) fn unreached(start: u64, record: &Record, settled: Option<&Settled>) -> Option<String> {
+    let Some(settled) = settled else {
+        return Some(format!(
+            "start {start} was armed with late and no settle stated the cycle's form"
+        ));
+    };
+    if record.ask != Some(settled.ask) {
+        return Some(format!(
+            "the record of start {start} answers ask {:?}, and its settle took ask {}",
+            record.ask, settled.ask
+        ));
+    }
+    let Some(late) = &record.late else {
+        return Some(format!("the owner of start {start} kept no counts"));
+    };
+    let held = &record.outstanding;
+    match settled.settle {
+        Form::Settled if (late.writes, late.reads) == (0, 0) => Some(format!(
+            "the record of start {start} counts 0 late writes and reads"
+        )),
+        Form::Settled if late.window_closed => Some(format!(
+            "the serving window of start {start} closed inside the delay"
+        )),
+        Form::Killed if (held.payload_writes, held.metadata_commands) == (0, 0) => Some(format!(
+            "the record of start {start} counts 0 payload writes and 0 metadata commands outstanding \
+             at the settle's ask, ahead of the kill"
+        )),
+        Form::Settled | Form::Killed => None,
+    }
+}

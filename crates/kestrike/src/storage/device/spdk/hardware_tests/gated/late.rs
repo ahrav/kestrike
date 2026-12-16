@@ -4,11 +4,32 @@
 //!   came later than that timeout, with what the owner's watch keeps and its record states of them.
 //! - [`rig`] holds the rig that starts the driver with that I/O timeout, and the adapter that hands the cache a
 //!   counting driver.
+//! - [`delay`] reads the cell's record of its delay on the volume.
+//! - [`form`] holds the form of a cycle, the record that states it and the rules that name a cycle no result.
+//! - [`waits`] holds the two commands that wait on the delay, which the two cases below run on a cell.
 
 mod count;
+mod delay;
+mod form;
 mod rig;
+mod waits;
 
 pub(crate) use count::{
     Counts, Keeping, Late, Micros, TIMEOUT, Timed, Timeout, boot_micros, timeout,
 };
+pub(crate) use delay::{Delayed, instant_us};
+pub(crate) use form::{Form, Settled, unreached};
 pub(crate) use rig::{Kept, Rig, kept};
+pub(crate) use waits::{Waiting, quieting, settling, wall_us};
+
+#[test]
+#[ignore = "needs a cell: root, a bound EBS volume whose owner a gated start launched with the instant late, a state directory of this cell alone that holds the cell's delay record, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_SETTLE"]
+fn settle() {
+    super::super::cell::commands::run(waits::settle_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a state directory of this cell alone that holds the cell's delay record and the KESTRIKE_CELL_* variables of the usage text"]
+fn quiet() {
+    super::super::cell::commands::run(waits::quiet_command);
+}

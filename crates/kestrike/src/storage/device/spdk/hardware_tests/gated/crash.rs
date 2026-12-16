@@ -1,6 +1,8 @@
 //! The four commands of a crash with device writes outstanding on the gated owner. `fill` sends the cycle's pattern
 //! to the instant its start was armed with, `kill` ends the owner's unit by SIGKILL, `reuse` refills behind the
-//! next start until the recorded ranges are covered, and `check` judges the cycle.
+//! next start until the recorded ranges are covered, and `check` judges the cycle. Behind a start that was armed
+//! with `late` the same commands run the exercise of a completion that arrives after its timeout, with the two
+//! commands of `late` between them.
 //!
 //! Invariants:
 //!
@@ -9,11 +11,13 @@
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
 //!   unchanged, in the order they were asked.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
-//!   acknowledgment under the open record's session.
+//!   acknowledgment under the open record's session. A refill that the owner answers with no acknowledgment
+//!   takes no row, also where a `reuse` behind `late` goes on past it.
 //! - NO-RESULT: `check` prints `RESULT` only for a cycle whose interrupted start reached its instant and whose
 //!   reuse covered the recorded ranges or ended at a hit with other bytes; it then leaves the standing verdict as
 //!   it reads unless a rule of its own fails. A cycle that was given an instant and has no interrupted start is
-//!   no result.
+//!   no result, and so is a cycle behind `late` that [`late::unreached`] names or whose last `reuse` had no
+//!   refill acknowledged and named no hit with other bytes.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,26 +50,27 @@ use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units};
 use super::commands::usage;
 use super::instants::{self, Armed, Given, Instant, Record, recorded};
+use super::late::{self, Settled};
 
 /// The period at which a command reads the state directory for the owner's record.
 const WATCH: Duration = Duration::from_millis(10);
 /// The least time between two asks of a `fill` that waits for every acknowledged act to be owed.
-const ASK_AGAIN: Duration = Duration::from_millis(100);
+pub(super) const ASK_AGAIN: Duration = Duration::from_millis(100);
 /// `reuse` reserves 8 state-directory entries: its record, its asks and a staging name for each.
 const REUSE_RESERVE: usize = 8;
 
-fn failed(why: &str) -> i32 {
+pub(super) fn failed(why: &str) -> i32 {
     told(format_args!("{why}"));
     1
 }
 
 /// The deadline of one wait: `limit_s` seconds behind the clock's reading at the call.
-fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Result<u64, String> {
+pub(super) fn window(clock: &mut dyn FnMut() -> Option<u64>, limit_s: u64) -> Result<u64, String> {
     let end = clock().and_then(|now| now.checked_add(limit_s.checked_mul(1_000_000)?));
     end.ok_or_else(|| "the clock".to_owned())
 }
 
-fn inside(clock: &mut dyn FnMut() -> Option<u64>, limit_us: u64) -> bool {
+pub(super) fn inside(clock: &mut dyn FnMut() -> Option<u64>, limit_us: u64) -> bool {
     clock().is_some_and(|now| now < limit_us)
 }
 
@@ -212,29 +217,32 @@ fn watched(
     }
 }
 
-/// `refill` sends the fill of `key` at `version` and appends its ledger row behind the owner's acknowledgment.
+/// `refill` sends the fill of `key` at `version` and returns the owner's answer. Behind an acknowledgment it
+/// appends the fill's ledger row; an answer that is no acknowledgment takes no row.
 ///
 /// # Errors
 ///
-/// `refill` returns the ledger's refusal of the row, the channel's error, and an error for an answer that is no
-/// acknowledgment under `session`.
+/// `refill` returns the ledger's refusal of the row, the channel's error, and an error for an acknowledgment
+/// under another session than `session`.
 fn refill(
     call: &mut dyn Call,
     book: &mut Book,
     pattern: &Pattern,
     (key, version): (u64, u64),
     session: u64,
-) -> Result<(), String> {
+) -> Result<Replied, String> {
     book.room(Op::Fill, key, version, session)?;
     let reply = call.call(asked(pattern, Op::Fill, key, version))?;
-    if reply.replied != Replied::Acked {
-        return Err(format!(
-            "the owner answered {:?} to the refill of key {key}",
-            reply.replied
-        ));
+    if reply.replied == Replied::Acked {
+        sessioned(&reply, session)?;
+        book.append(Op::Fill, key, version, session)?;
     }
-    sessioned(&reply, session)?;
-    book.append(Op::Fill, key, version, session).map(drop)
+    Ok(reply.replied)
+}
+
+/// The error of a refill of `key` that the owner answered with `replied`, which is no acknowledgment.
+fn unacked_refill(key: u64, replied: &Replied) -> String {
+    format!("the owner answered {replied:?} to the refill of key {key}")
 }
 
 /// `streamed` refills, behind the pattern's last act, each key that [`filled`] reads from the ledger, at its row's
@@ -255,7 +263,10 @@ fn streamed<C: Call>(
     let (keys, mut call) = (filled(&ledger), Relay { noted, ask: None });
     for _ in 0..given.rounds {
         for row in &keys {
-            refill(&mut call, &mut book, pattern, *row, session)?;
+            match refill(&mut call, &mut book, pattern, *row, session)? {
+                Replied::Acked => {}
+                replied => return Err(unacked_refill(row.0, &replied)),
+            }
             pause(Duration::from_millis(given.pace_ms));
         }
     }
@@ -392,13 +403,14 @@ pub(crate) fn filling<C: Call>(
     }
 }
 
-/// The start that a cycle's last start stands behind, the interrupted one: its session, what it was armed with
-/// and the record its owner left.
+/// The start that a cycle's last start stands behind, the interrupted one: its session, what it was armed with,
+/// the record its owner left, and the record of the `settle` that ran behind it.
 pub(super) struct Interrupted {
     pub(super) ordinal: u64,
     pub(super) session: Option<u64>,
     pub(super) armed: Option<Armed>,
     pub(super) record: Option<Record>,
+    pub(super) settled: Option<Settled>,
 }
 
 impl Interrupted {
@@ -411,6 +423,7 @@ impl Interrupted {
             session: opening.session,
             armed: Armed::read(dir, base, ordinal)?,
             record: Record::read(dir, base, ordinal)?,
+            settled: Settled::read(dir, base, ordinal)?,
         }))
     }
 
@@ -426,7 +439,10 @@ impl Interrupted {
 /// The record `cell-reuse.<ordinal>` of a `reuse` behind start `ordinal`: the interrupted start, the count of
 /// keys read (those whose last ledger row is a fill), the count of hits with the pattern's exact bytes, the keys
 /// whose hit held other bytes, the keys that missed, and the counts of the interrupted start's recorded ranges
-/// and of those the owner states covered.
+/// and of those the owner states covered. A `reuse` behind a start that was armed with `late` also names the
+/// keys whose read the owner answered with an error and those whose refill it answered with no acknowledgment,
+/// and counts in `acked` the refills the owner acknowledged; the record of every other `reuse` holds none of
+/// the three members.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reused {
@@ -441,16 +457,24 @@ pub(crate) struct Reused {
     pub(crate) missed: Vec<u64>,
     pub(crate) ranges: u64,
     pub(crate) covered: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) unanswered: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) unacked: Vec<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) acked: Option<u64>,
 }
 
 /// `tried` reads each of `keys` once in order, leaves a key that misses as it is and refills a key whose hit holds
 /// the pattern's bytes at its row's version. It ends at the first hit with other bytes. With `covering` it asks
 /// the owner behind each refill, each ask with a limit of its own, and ends once the owner states every range
-/// covered.
+/// covered. With `late` it takes each answer as it comes: a read that the owner answers with an error and a
+/// refill that it answers with no acknowledgment are noted, take no ledger row and do not end the pass.
 fn tried(
     (call, book): (&mut dyn Call, &mut Book),
     (pattern, keys, session): (&Pattern, &[(u64, u64)], u64),
     tally: &mut Reused,
+    late: bool,
     mut covering: Option<(At<'_>, &mut dyn FnMut() -> Option<u64>)>,
 ) -> Result<(), String> {
     for &(key, version) in keys {
@@ -471,13 +495,24 @@ fn tried(
                 tally.other.push(key);
                 return Ok(());
             }
+            Replied::Error if late => {
+                tally.unanswered.push(key);
+                continue;
+            }
             other => {
                 return Err(format!(
                     "the owner answered {other:?} to the read of key {key}"
                 ));
             }
         }
-        refill(call, book, pattern, (key, version), session)?;
+        match refill(call, book, pattern, (key, version), session)? {
+            Replied::Acked => tally.acked = tally.acked.map(|acked| acked.saturating_add(1)),
+            Replied::Error | Replied::Refused if late => {
+                tally.unacked.push(key);
+                continue;
+            }
+            replied => return Err(unacked_refill(key, &replied)),
+        }
         if let Some((at, clock)) = covering.as_mut() {
             let limit_us = window(&mut **clock, at.1.limit_s)?;
             let record = answer(*at, (&mut **clock, limit_us))?;
@@ -501,10 +536,12 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 /// `reusing` runs `reuse` behind the cycle's last start and publishes `cell-reuse.<ordinal>`.
 ///
 /// It asks the owner for the covered ranges only where the interrupted start's record names a range and that
-/// start was armed with a held instant; else it tries each key once. It exits 2 for a refused input or record of
-/// the cycle, 0 once every recorded range is covered or, with none to cover, behind its one pass, and 1 where a
-/// hit holds other bytes, a range stays uncovered behind the pass, the owner refuses or the channel, the ledger
-/// or the record's publication fails.
+/// start was armed with a held instant; else it tries each key once. Behind a last start that was armed with
+/// `late` it goes on past a read that the owner answers with an error and past a refill that it answers with no
+/// acknowledgment, and names those keys in its record. It exits 2 for a refused input or record of the cycle, 0
+/// once every recorded range is covered or, with none to cover, behind its one pass, and 1 where a hit holds
+/// other bytes, a range stays uncovered behind the pass, the owner refuses or the channel, the ledger or the
+/// record's publication fails.
 pub(crate) fn reusing<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
@@ -518,10 +555,12 @@ pub(crate) fn reusing<C: Call>(
         let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise, &workload)?;
         let interrupted = Interrupted::read(dir, base, last)?;
+        let armed = Armed::read(dir, base, last)?;
+        let late = armed.is_some_and(|armed| armed.instant == Instant::Late);
         let ledger = Book::open(dir, &exercise.header())?;
-        Ok((pattern, last, opening, interrupted, ledger))
+        Ok((pattern, (last, late), opening, interrupted, ledger))
     });
-    let (pattern, last, opening, interrupted, ledger) = match taken {
+    let (pattern, (last, late), opening, interrupted, ledger) = match taken {
         Ok(taken) => taken,
         Err(why) => return usage(&why),
     };
@@ -553,6 +592,9 @@ pub(crate) fn reusing<C: Call>(
         missed: Vec::new(),
         ranges: interrupted.as_ref().map_or(0, Interrupted::ranges),
         covered: 0,
+        unanswered: Vec::new(),
+        unacked: Vec::new(),
+        acked: late.then_some(0),
     };
     let held = (interrupted.as_ref())
         .is_some_and(|interrupted| interrupted.instant().is_some_and(Instant::held));
@@ -561,7 +603,7 @@ pub(crate) fn reusing<C: Call>(
         let covering = (held && tally.ranges > 0).then_some((at, &mut *clock));
         let keys = filled(&ledger);
         let over = (&pattern, keys.as_slice(), session);
-        tried((&mut call, &mut book), over, &mut tally, covering)
+        tried((&mut call, &mut book), over, &mut tally, late, covering)
     });
     let name = record_name("reuse", last);
     if let Err(error) = state::publish(dir, &name, instants::line(&tally).as_bytes()) {
@@ -606,12 +648,31 @@ impl<C: Call> Call for Tap<'_, C> {
     }
 }
 
+/// `unfilled` names a cycle behind `late` no result where its last `reuse` had no refill acknowledged: such a
+/// cycle filled nothing over the space the late or the held writes name. It names the cycle so as well where no
+/// `reuse` ran behind the last start, and where one ran that counted no refill because that start was not armed
+/// with `late`. A `reuse` that ended at a hit with other bytes is judged, whatever it refilled.
+fn unfilled(reused: Option<&Reused>) -> Option<String> {
+    let Some(reused) = reused else {
+        return Some("no reuse ran behind the cycle's last start".to_owned());
+    };
+    if !reused.other.is_empty() {
+        return None;
+    }
+    let why = match reused.acked {
+        Some(0) => "the cycle's last reuse had no refill acknowledged",
+        Some(_) => return None,
+        None => "the cycle's last reuse counted no refill: its start was not armed with late",
+    };
+    Some(why.to_owned())
+}
+
 /// `unreached` names why a cycle behind `interrupted` is no result, where it is none: the start was armed with an
 /// instant and its owner left no record; the instant is a held one and the record names another word or 0
 /// device operations of the instant's kind; the reuse record covers fewer ranges than the record names and names
 /// no hit with other bytes, at which a reuse ends; or the instant is `streaming` and the interrupted session's
 /// rows behind the pattern's `acts` number the stream's rounds times the `refilled` keys, so the kill interrupted
-/// no refill.
+/// no refill. Behind `late` the reasons are those of [`late::unreached`] and of [`unfilled`].
 pub(super) fn unreached(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -625,6 +686,10 @@ pub(super) fn unreached(
             "start {start} was armed with {word} and its owner left no record"
         ));
     };
+    if instant == Instant::Late {
+        return late::unreached(start, record, interrupted.settled.as_ref())
+            .or_else(|| unfilled(reused));
+    }
     if instant.held() && record.instant != word {
         return Some(format!(
             "the owner of start {start} held at no instant: its record reads {}",
@@ -751,7 +816,9 @@ fn judged(
 /// is another than the report's `missed_fills`: the two are one count taken twice, so a difference is a fault of
 /// the harness's own account. The result reads `check:1` where the reuse record names a hit with other bytes,
 /// whatever the standing verdict reads; where the standing verdict holds and [`misses`] counts a miss that
-/// fails, it reads `check:missed-fill`.
+/// fails, it reads `check:missed-fill`. Behind `late` the report also states the cycle's form, the timeout and
+/// the owner's counts, the late writes apart from the late reads, and of the cycle's last `reuse` the refills
+/// the owner acknowledged and the keys it left unanswered and unacknowledged.
 pub(super) fn ruled(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -794,6 +861,21 @@ pub(super) fn ruled(
     });
     for (member, value) in members.as_object().into_iter().flatten() {
         report[member.as_str()] = value.clone();
+    }
+    let kept = interrupted.record.as_ref().and_then(|record| record.late);
+    if let Some(kept) = kept.filter(|_| interrupted.instant() == Some(Instant::Late)) {
+        let settle = interrupted.settled.as_ref().map(|settled| settled.settle);
+        report["settle"] = json!(settle.map(late::Form::word));
+        report["timeout_us"] = kept.timeout_us.into();
+        report["late_writes"] = kept.writes.into();
+        report["late_reads"] = kept.reads.into();
+        report["late_others"] = kept.others.into();
+        report["timeout_reports"] = kept.reports.into();
+        report["window_closed"] = kept.window_closed.into();
+        let acked = reused.and_then(|reused| reused.acked).unwrap_or(0);
+        report["reuse_refilled"] = acked.into();
+        report["reuse_unanswered"] = reused.map_or(0, |reused| reused.unanswered.len()).into();
+        report["reuse_unacked"] = reused.map_or(0, |reused| reused.unacked.len()).into();
     }
     (report, cut.map_or(Ok(result), Err))
 }
