@@ -106,7 +106,8 @@ fn closed(mut lines: Vec<String>, changes: &[(&str, i64)]) -> Vec<String> {
 /// the header's kind and digest, a seed the workload file does not list, and the other seed it
 /// lists, whose tape gives the first load key another class; the order and the count of the load
 /// rows; a steady GET's key, its intended send and the count of the steady GETs, one short and
-/// one over; a fill's key, its intended send and its first attempt
+/// one over; a steady miss's intended send and its key, each changed in its fill as well, so
+/// the fill still answers its miss and the pair alone leaves the tape; a fill's key, its intended send and its first attempt
 /// against that miss's end, a fill behind a GET that did not miss and a second fill behind one
 /// miss; a miss
 /// with no fill row behind it, ahead of another GET and as the phase's last row; the order of
@@ -147,6 +148,17 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
     let missed = with(&with(&base[last_get], 6, "\"miss\""), 7, "null");
     let ends_missed = closed(edited(&base, |lines| lines[last_get] = missed), &ended_by);
     let extra = spare_fill(&base, load.end - 1);
+    // A miss first tried behind its intended send, with its fill: the member `place` of both
+    // rows raised by one, so the fill still answers its miss.
+    let tried_late = |at: &usize| {
+        base[*at].contains("\"miss\"") && member(&base[*at], 0) != member(&base[*at], 8)
+    };
+    let late_miss = steady.clone().find(tried_late);
+    let late_miss = late_miss.expect("a miss tried late");
+    let paired = |place: usize| {
+        let lines = raised(&base, late_miss, place, 1);
+        raised(&lines, late_miss + 1, place, 1)
+    };
     let headed = |from: &str, to: &str| {
         assert!(base[0].contains(from), "the header holds {from}");
         edited(&base, |lines| lines[0] = lines[0].replace(from, to))
@@ -229,6 +241,8 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             row(hit, "is not the tape's open row"),
         ),
         (raised(&base, hit, 0, 1), row(hit, OFF_TIME)),
+        (paired(0), row(late_miss, OFF_TIME)),
+        (paired(4), row(late_miss, "is not the tape's open row")),
         (
             closed(
                 edited(&base, |lines| drop(lines.remove(last_get))),
