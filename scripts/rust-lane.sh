@@ -2416,8 +2416,9 @@ quint() {
   quint_judge
 }
 
-# The fuzz lane $1, `fuzz` or `fuzz-smoke`: the frame target, then the worker's
-# campaign and parser targets, each for the seconds its inventory row declares.
+# The fuzz lane $1, `fuzz` or `fuzz-smoke`: the doctests of the crates that hold `compile_fail` blocks, run under
+# the pinned nightly; then the frame target and the worker's campaign and parser targets, each for the seconds its
+# inventory row declares.
 fuzz() {
   local dir=crates/kestrike/fuzz seeds runs code
   read -r FRAME_SECONDS CAMPAIGN_SECONDS RECORD_SECONDS WIRE_SECONDS < <(bash scripts/tool.sh lane-read fuzz-seconds "$1")
@@ -2430,6 +2431,19 @@ fuzz() {
   git -C "$dir" ls-files -z corpus/frame | (cd "$dir" && xargs -0 -I{} cp {} "$EVIDENCE/seeds/")
   seeds=$(git -C "$dir" ls-files corpus/frame | wc -l)
   printf '{"seeds": %s}\n' "$seeds" > "$EVIDENCE/fuzz.json"
+  # The pinned nightly's rustdoc fails a `compile_fail` block whose stated error code the compiler does not give;
+  # the pinned stable's, under which the workspace lane runs the doctests, checks only that the block fails to
+  # compile. The step names the crates whose documentation holds such blocks. From an empty target directory on an
+  # aarch64 host of 16 processors, at four Cargo jobs and four test threads, the command took 86, 88 and 87 s,
+  # 79, 80 and 80 s of them the build, and 7 s on a built directory; the deadline holds four times the longest of
+  # these runs. The figures are of that aarch64 host; on the x86-64 runner classes that run the two lanes, the
+  # measure is the step's `took` line in the log of a job whose fuzz target directory held no build: a built
+  # directory's line of a few seconds says nothing of the cold build. The step stands behind the seeds-only
+  # fuzz.json and behind the removal of a former exit.txt, which `step` writes for a deadline's stop alone: a
+  # doctest run that fails or is stopped in an evidence directory an earlier attempt filled leaves neither that
+  # attempt's runs nor its exit.
+  rm -f -- "$EVIDENCE/exit.txt"
+  step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler
   code=0
   deadline 20m cargo "+$NIGHTLY" fuzz run --fuzz-dir "$dir" --sanitizer address frame \
     "$EVIDENCE/seeds" -- -max_total_time="$FRAME_SECONDS" -dict="$PWD/$dir/frame.dict" \

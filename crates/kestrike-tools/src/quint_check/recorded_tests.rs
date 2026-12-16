@@ -131,7 +131,7 @@ fn a_changed_copy_of_a_model_that_lost_its_last_line_feed_differs_from_the_recor
 }
 
 /// The frozen rows store a null `trace` for this many reach twins of the suffix family.
-pub(super) const SHORT_REACH_TWINS: usize = 21;
+pub(super) const SHORT_REACH_TWINS: usize = 26;
 
 fn exact_reach_twin(fields: &CaseFields) -> bool {
     fields.family == "suffix"
@@ -1407,7 +1407,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("saturation", include_str!("saturation_recorded.json"), 26),
         ("settle", include_str!("settle_recorded.json"), 37),
         ("watchdog", include_str!("watchdog_recorded.json"), 24),
-        ("watermark", include_str!("watermark_recorded.json"), 56),
+        ("watermark", include_str!("watermark_recorded.json"), 133),
         ("window", include_str!("window_recorded.json"), 63),
     ];
     let named = documents.iter().map(|(name, ..)| *name);
@@ -1448,7 +1448,7 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
     let documents = [
         ("report", include_str!("report_recorded.json"), 56),
         ("saturation", include_str!("saturation_recorded.json"), 26),
-        ("watermark", include_str!("watermark_recorded.json"), 56),
+        ("watermark", include_str!("watermark_recorded.json"), 133),
         ("window", include_str!("window_recorded.json"), 63),
     ];
     let dir = Scratch::new("retired-report-module");
