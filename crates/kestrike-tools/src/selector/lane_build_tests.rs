@@ -193,7 +193,7 @@ static MODULE_HEADER: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PATH_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r##"#\[{SPACE}*path{SPACE}*={SPACE}*(?:r#*)?"([^"]+)"#*{SPACE}*\]"##
+        r##"#\[{SPACE}*path{SPACE}*={SPACE}*(r#*)?"([^"]+)"#*{SPACE}*\]"##
     ))
 });
 static NEVER_COMPILED: LazyLock<Regex> = LazyLock::new(|| {
@@ -235,6 +235,12 @@ enum Declared {
     File(Option<String>),
 }
 
+/// `declarations` returns each declaration of the module `name` that stands directly in `text`,
+/// outside every inline module, with the file its direct `#[path = "<file>"]` attribute names. It
+/// leaves out a declaration under `#[cfg(any())]`. A declaration is [`Declared::Unreadable`] when
+/// its attributes contain the word `path` and no direct `#[path = "<file>"]` matches, or when the
+/// matched literal is cooked and contains a backslash: escape decoding changes the path text. A
+/// raw literal preserves the path as written.
 fn declarations(text: &str, name: &str) -> Vec<Declared> {
     let code = crate::rust_text::code(text);
     let header = compiled(&format!(
@@ -256,13 +262,14 @@ fn declarations(text: &str, name: &str) -> Vec<Declared> {
             continue;
         }
         let attributes = &text[span.start()..span.end()];
-        let path = PATH_ATTRIBUTE
-            .captures_iter(attributes)
-            .find(|found| {
-                code.as_bytes()[span.start() + found.get(0).expect("a match").start()] == b'#'
-            })
-            .map(|found| found[1].to_owned());
-        if path.is_none() && PATH_WORD.is_match(span.as_str()) {
+        let direct = PATH_ATTRIBUTE.captures_iter(attributes).find(|found| {
+            code.as_bytes()[span.start() + found.get(0).expect("a match").start()] == b'#'
+        });
+        let escaped = direct
+            .as_ref()
+            .is_some_and(|found| found.get(1).is_none() && found[2].contains('\\'));
+        let path = direct.map(|found| found[2].to_owned());
+        if escaped || path.is_none() && PATH_WORD.is_match(span.as_str()) {
             found.push(Declared::Unreadable);
             continue;
         }
@@ -286,6 +293,9 @@ fn declarations(text: &str, name: &str) -> Vec<Declared> {
 /// includes a module list of the tools crate's build script, or `None` for a path where no file
 /// stands. A file that does not read or decode is no absent candidate: the reader fails with its
 /// path, so a second declaration of the module is never judged as the only one.
+/// `read_rust` panics with `path` and the line number of the first lone `\r`: Rust treats a lone
+/// `\r` inside a line comment as part of the comment. Checking the original text catches the lone
+/// `\r` in `\r\r\n`, which CRLF normalization would turn into `\r\n`.
 fn read_rust(path: &Path) -> Option<String> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -294,11 +304,32 @@ fn read_rust(path: &Path) -> Option<String> {
         }
         Err(error) => panic!("{}: {error}", path.display()),
     };
+    if let Some(line) = crate::text::lone_return(&text) {
+        let words = crate::text::LONE_RETURN;
+        panic!("{}: line {line}: {words}", path.display());
+    }
     let text = text
         .strip_prefix('\u{feff}')
         .unwrap_or(&text)
         .replace("\r\n", "\n");
     Some(spliced(text, path).expect("the build script's rule lists the file's modules"))
+}
+
+/// `is_regular` follows symbolic links.
+///
+/// # Panics
+///
+/// `is_regular` panics with `path` for a failure of the status lookup other than `NotFound` and
+/// `NotADirectory`: the failure stops module resolution before the resolver selects another
+/// declaration.
+fn is_regular(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(status) => status.is_file(),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            false
+        }
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
 }
 
 fn module_texts(
@@ -328,7 +359,7 @@ fn module_texts(
             }
             Declared::File(Some(path)) => {
                 let target = base.join(path);
-                if let Some(source) = target.is_file().then(|| read_rust(&target)).flatten() {
+                if let Some(source) = is_regular(&target).then(|| read_rust(&target)).flatten() {
                     let parent = target.parent().expect("a file has a parent").to_path_buf();
                     found.extend(module_texts(&source, &parent, rest, &parent, false));
                 }
@@ -336,7 +367,7 @@ fn module_texts(
             Declared::File(None) => {
                 let flat = directory.join(format!("{first}.rs"));
                 let nested = directory.join(first).join("mod.rs");
-                let Some(file) = [flat, nested].into_iter().find(|file| file.is_file()) else {
+                let Some(file) = [flat, nested].into_iter().find(|file| is_regular(file)) else {
                     continue;
                 };
                 if let Some(source) = read_rust(&file) {
@@ -615,10 +646,35 @@ fn lane_ignores(
 static INCLUDE: LazyLock<Regex> =
     LazyLock::new(|| compiled(r#"(?m)^[ \t]*(?:::)?(?:core::|std::)?include!\("([^"/]+)"\);"#));
 
+/// `attributed` returns true when masked code `before` ends in a balanced outer attribute
+/// `#[...]`, allowing line breaks and trailing whitespace. An inner attribute `#![...]` yields
+/// false.
+fn attributed(before: &str) -> bool {
+    let before = before.trim_end();
+    let mut open = 0_usize;
+    for (at, byte) in before.bytes().enumerate().rev() {
+        match byte {
+            b']' => open += 1,
+            _ if open == 0 => return false,
+            b'[' if open == 1 => return before[..at].trim_end().ends_with('#'),
+            b'[' => open -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// `crate_root` returns the text of `src/lib.rs` with each `INCLUDE` match that names a readable sibling
 /// and stands in code spliced to that sibling's text.
+///
+/// # Panics
+///
+/// `crate_root` panics with the root's path where an outer attribute stands directly before such
+/// an include: Rust applies the attribute to every item of the sibling, and the spliced text
+/// carries it on the first item alone.
 fn crate_root(source: &Path) -> String {
-    let text = read_rust(&source.join("lib.rs")).expect("the library root reads");
+    let root = source.join("lib.rs");
+    let text = read_rust(&root).expect("the library root reads");
     let code = crate::rust_text::code(&text);
     let mut spliced = String::new();
     let mut kept = 0;
@@ -630,6 +686,12 @@ fn crate_root(source: &Path) -> String {
         let Some(sibling) = read_rust(&source.join(&found[1])) else {
             continue;
         };
+        assert!(
+            !attributed(&code[..whole.start()]),
+            "{}: an outer attribute on the include of a sibling file applies to every item of \
+             the file, which the reader cannot restate",
+            root.display()
+        );
         spliced.push_str(&text[kept..whole.start()]);
         spliced.push_str(&sibling);
         kept = whole.end();
@@ -1027,6 +1089,92 @@ fn a_module_file_that_does_not_decode_fails_the_reader_and_is_no_absent_candidat
     write_all(&scratch, &[("read.rs", "#[test]\nfn held() {}\n")]);
     fs::write(scratch.0.join("unread.rs"), [0xff, 0xfe]).expect("the file is written");
     let _ = lane_compiles(root, &scratch.0, "twin::held", "x86_64", false);
+}
+
+/// A status lookup failure on either `twin` declaration aborts lookup of `twin::held`.
+#[test]
+#[should_panic(expected = "looped.rs")]
+fn a_module_file_whose_status_lookup_fails_stops_the_reader_and_is_no_absent_candidate() {
+    let scratch = Scratch::new("selector-lane-looped");
+    let root = "#[path = \"read.rs\"]\nmod twin;\n#[path = \"looped.rs\"]\nmod twin;\n";
+    write_all(&scratch, &[("read.rs", "#[test]\nfn held() {}\n")]);
+    let link = scratch.0.join("looped.rs");
+    std::os::unix::fs::symlink("looped.rs", link).expect("the link is made");
+    let _ = lane_compiles(root, &scratch.0, "twin::held", "x86_64", false);
+}
+
+/// A status lookup failure on `flat.rs` aborts lookup of `flat::held` before the reader checks
+/// `flat/mod.rs`.
+#[test]
+#[should_panic(expected = "flat.rs")]
+fn a_flat_module_file_whose_status_lookup_fails_stops_the_reader_ahead_of_the_nested_file() {
+    let scratch = Scratch::new("selector-lane-flat");
+    write_all(&scratch, &[("flat/mod.rs", "#[test]\nfn held() {}\n")]);
+    let link = scratch.0.join("flat.rs");
+    std::os::unix::fs::symlink("flat.rs", link).expect("the link is made");
+    let _ = lane_compiles("mod flat;\n", &scratch.0, "flat::held", "x86_64", false);
+}
+
+/// The reader reports `returned.rs: line 2` for the lone `\r` between `// a note` and `#[test]`.
+#[test]
+#[should_panic(expected = "returned.rs: line 2: a carriage return with no line feed behind it")]
+fn a_module_file_with_a_lone_carriage_return_fails_the_reader() {
+    let scratch = Scratch::new("selector-lane-returned");
+    let text = "fn helper() {}\r\n// a note\r#[test]\nfn held() {}\n";
+    write_all(&scratch, &[("returned.rs", text)]);
+    let _ = lane_compiles(
+        "mod returned;\n",
+        &scratch.0,
+        "returned::held",
+        "x86_64",
+        false,
+    );
+}
+
+/// Escape decoding changes the path text of a cooked `path` literal, so the reader gives `cooked`
+/// an empty scope. The raw literal preserves the path as written, and `raw::held` reads.
+#[test]
+fn a_cooked_path_literal_with_a_backslash_is_unreadable_and_a_raw_one_reads_as_written() {
+    let scratch = Scratch::new("selector-lane-escaped");
+    write_all(&scratch, &[("pla\\u{69}n.rs", "#[test]\nfn held() {}\n")]);
+    let root = concat!(
+        "#[path = \"pla\\u{69}n.rs\"]\nmod cooked;\n",
+        "#[path = r\"pla\\u{69}n.rs\"]\nmod raw;\n",
+    );
+    assert_eq!(on_both(root, &scratch.0, "raw::held", false), (true, true));
+    let cooked = lane_compiles(root, &scratch.0, "cooked::held", "x86_64", false);
+    let wanted = "cooked declares no fn held for cooked::held";
+    assert_eq!(cooked, Err(Fault::Lookup(wanted.to_owned())));
+}
+
+/// `#[cfg(any())]` disables the entire `include!` invocation. `crate_root` panics with the root's
+/// path, since the spliced text would leave `second` outside the attribute.
+#[test]
+#[should_panic(expected = "guarded/lib.rs: an outer attribute on the include of a sibling file")]
+fn an_outer_attribute_on_the_include_of_a_readable_sibling_fails_the_reader() {
+    let scratch = Scratch::new("selector-lane-include");
+    let body = "#[test]\nfn first() {}\n#[test]\nfn second() {}\n";
+    let plain = concat!(
+        "#![allow(dead_code)]\n// #[cfg(any())]\ninclude!(\"body.rs\");\n",
+        "#[cfg(any())]\ninclude!(\"absent.rs\");\n",
+    );
+    let guarded = "#[cfg(\n    any()\n)]\n// the tests\ninclude!(\"body.rs\");\n";
+    write_all(
+        &scratch,
+        &[
+            ("plain/lib.rs", plain),
+            ("plain/body.rs", body),
+            ("guarded/lib.rs", guarded),
+            ("guarded/body.rs", body),
+        ],
+    );
+    let source = scratch.0.join("plain");
+    let root = crate_root(&source);
+    assert!(root.ends_with("#[cfg(any())]\ninclude!(\"absent.rs\");\n"));
+    assert_eq!(on_both(&root, &source, "second", false), (true, true));
+    let source = scratch.0.join("guarded");
+    let root = crate_root(&source);
+    assert_eq!(on_both(&root, &source, "second", false), (false, false));
 }
 
 /// A tools package below a directory whose name holds a quote, a backslash, a combining mark
