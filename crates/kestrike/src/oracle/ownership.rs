@@ -124,9 +124,9 @@
 //!   `deposed_commands` history and its control are another case: the device
 //!   accepted their one write at its submit, ahead of the fence, and the
 //!   monitor first reads it in a `Commands` step behind the fence. In the
-//!   seeded cycles, the superseded tenure acts only
-//!   before its successor's fence. O1 evidence requires a command from that
-//!   tenure after the fence.
+//!   seeded cycles no `Commands` step of the superseded tenure follows its
+//!   successor's fence. A passing run shows that O1 raised no violation on
+//!   the recorded steps, not that the fence stopped a command of that tenure.
 //! - The takeover history tests and the seeded cycles step the monitor; the
 //!   library tests and the `sim_worker` long-run test run them. No swept
 //!   profile steps it, so a swept campaign reads its three rule texts uncaught.
