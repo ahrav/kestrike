@@ -9,9 +9,9 @@ use super::super::super::link::{LinkEnd, link};
 use super::super::super::owner_tests::pool;
 use super::{
     ACK, DATA, End, FILL, HIT, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT, PLACE, PLAN, Pinger,
-    Plan, READY, REPLY, Request, SCAN, SLOTS, STRIPE, Stamp, Stamped, Tape, created, datagrams,
-    names_a_commit, observe, part, part_rows, pinger_word, placed, reserved, room, run, stamp,
-    stamped, totals, unrecovered, vacant,
+    Plan, READY, REPLY, Request, SCAN, SLOTS, STRIPE, Settled, Stamp, Stamped, Tape, admitted,
+    created, datagrams, hexadecimal, observe, part, part_rows, pinger_word, placed, placed_below,
+    reserved, room, run, stamp, stamped, totals, unrecovered, vacant, verdict,
 };
 use crate::net::datagram::{
     DatagramError, Datagrams, HEADER_LEN, Outgoing, Payload, PeerId, Received,
@@ -61,13 +61,23 @@ const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const PLAN_SHA256: &str = "e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5";
 /// The SHA-256 of [`TAPE_TEXT`].
 const TAPE_SHA256: &str = "c63a6f01c8f64a43a8226291a541e6acb76567104b5ad7a9e98eda0b44177c3f";
+/// The SHA-256 of [`PLAN_TEXT`] with a `steady_s` of 3.
+const LONGER_PLAN_SHA256: &str = "bcab410d88174097379bb17f80ad35c99b85eb23f83dbe03211be6b468860cf5";
+/// The fixture plan's sizes, and those of the plan whose objects end at a payload's edge and take the same DATA
+/// datagrams, with the SHA-256 of [`PLAN_TEXT`] under those sizes.
+const SIZES: &str = "object_bytes 8192 15743 241011 8076";
+const EDGED_SIZES: &str = "object_bytes 16336 8145 241011 8192";
+const EDGED_PLAN_SHA256: &str = "0496985ecac84e6a8d52b2ab81e83721624c3151e74a03b63500f0c00aeefbd1";
+/// The refusal of a plan in other bytes than its writer's.
+const UNWRITTEN: &str =
+    "the plan's bytes are not the lines measure-raw-pair plan writes for its figures";
 
 fn plan() -> Plan {
     Plan::read(PLAN_TEXT).unwrap()
 }
 
 fn tape() -> Tape {
-    Tape::read(TAPE_TEXT, 1_000_000).unwrap()
+    Tape::read(TAPE_TEXT, 1_000_000, 8).unwrap()
 }
 
 fn row(offset_us: u64, key: u64, class: usize) -> Request {
@@ -78,63 +88,61 @@ fn row(offset_us: u64, key: u64, class: usize) -> Request {
     }
 }
 
-/// The wire reads the plan's eight lines and the tape as the volume case does: the same figures, the open rows
-/// below the steady span alone, and a refusal of another form, a concurrency above the slots among them.
+/// The samples header of a run under the fixture tape's members and [`COMMIT`], with the DATA datagrams the
+/// fixture classes take and the two digests, byte for byte.
+fn header(plan_sha256: &str, tape_sha256: &str) -> String {
+    format!(
+        "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{plan_sha256}\",\"tape_sha256\":\"{tape_sha256}\"}}}}"
+    )
+}
+
+/// The plan's eight lines read into the wire's figures, and a plan with a line missing, misnamed, doubled or
+/// added, a value that is no number or metadata sizes of another count is refused. The concurrency is 1 to
+/// 1,024 and each duration 1 to 86,400 seconds, the workload form's ranges: a value at either end is read, and
+/// the next value outside is refused by its name. A plan holds 1 to 255 classes. A plan is read only in the
+/// bytes `measure-raw-pair plan` writes for its figures, which the header's digest is taken of: a number with a
+/// sign or a leading zero, a carriage return ahead of one line feed or of each, and a last line without its line
+/// feed are refused.
 #[test]
-fn the_plan_and_the_tape_read_into_the_wire_s_figures_and_refuse_another_form() {
+fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
     let read = plan();
     assert_eq!(read.object_bytes, [8192, 15743, 241_011, 8076]);
     assert_eq!(read.metadata_bytes, [48, 48, 48, 0]);
     assert_eq!((read.population_objects, read.concurrency), (4, 2));
     assert_eq!((read.steady_s, read.saturation_s), (1, 1));
+    assert_eq!(read.sha256, PLAN_SHA256);
+    let flushed = PLAN_TEXT.replace("raw_flush false", "raw_flush true");
+    assert!(
+        Plan::read(&flushed).is_ok(),
+        "the wire holds raw_flush to its form"
+    );
+    let spans = PLAN_TEXT.replace("steady_s 1", "steady_s 7");
+    let spans = Plan::read(&spans.replace("saturation_s 1", "saturation_s 9")).unwrap();
+    assert_eq!((spans.steady_s, spans.saturation_s), (7, 9));
     let lines: Vec<&str> = PLAN_TEXT.lines().collect();
     for (at, name) in PLAN.iter().enumerate() {
         let mut short = lines.clone();
         short.remove(at);
-        assert!(Plan::read(&short.join("\n")).is_err(), "without {name}");
+        let short = short.join("\n") + "\n";
+        assert!(Plan::read(&short).is_err(), "without {name}");
     }
-    let most = format!("concurrency {SLOTS}");
-    assert!(Plan::read(&PLAN_TEXT.replace("concurrency 2", &most)).is_ok());
-    assert_eq!(
-        Plan::read(&PLAN_TEXT.replace("concurrency 2", "concurrency 1025")).unwrap_err(),
-        "the plan's concurrency is above the 1024 slots of the raw wire"
-    );
     for (from, to) in [
+        ("volume_gib 1", "volume 1"),
         ("volume_gib 1", "volume_gib one"),
-        ("concurrency 2", "concurrency 0"),
-        ("concurrency 2", "concurrency 1025"),
-        ("steady_s 1", "steady_s 1 1"),
-        ("steady_s 1", "steady_s 0"),
-        ("saturation_s 1", "saturation_s 86401"),
+        ("concurrency 2", "concurrency 2 2"),
+        ("steady_s 1", "steady_s one"),
+        ("steady_s 1", "steady_s  1"),
         ("raw_flush false", "raw_flush no"),
         ("raw_flush false\n", "raw_flush false\nseeds 1\n"),
         ("metadata_bytes 48 48 48 0", "metadata_bytes 48 48 48"),
-    ] {
-        assert!(PLAN_TEXT.contains(from), "{from}");
-        assert!(Plan::read(&PLAN_TEXT.replace(from, to)).is_err(), "{to:?}");
-    }
-    let spans = PLAN_TEXT.replace("steady_s 1", "steady_s 7");
-    let spans = Plan::read(&spans.replace("saturation_s 1", "saturation_s 9")).unwrap();
-    assert_eq!((spans.steady_s, spans.saturation_s), (7, 9));
-    // A duration is 1 to 86,400 seconds, the range of the workload's form, and a plan outside it names its line.
-    let day = PLAN_TEXT.replace("steady_s 1", "steady_s 86400");
-    let day = Plan::read(&day.replace("saturation_s 1", "saturation_s 86400")).unwrap();
-    assert_eq!((day.steady_s, day.saturation_s), (86_400, 86_400));
-    for (from, to, name) in [
-        ("steady_s 1", "steady_s 0", "steady_s"),
-        ("steady_s 1", "steady_s 86401", "steady_s"),
-        ("saturation_s 1", "saturation_s 0", "saturation_s"),
-        ("saturation_s 1", "saturation_s 86401", "saturation_s"),
         (
-            "saturation_s 1",
-            "saturation_s 18446744073709551615",
-            "saturation_s",
+            "population_objects 4\nvolume_gib 1",
+            "volume_gib 1\npopulation_objects 4",
         ),
     ] {
-        assert_eq!(
-            Plan::read(&PLAN_TEXT.replace(from, to)).unwrap_err(),
-            format!("the plan's {name} is outside 1 to 86400 seconds")
-        );
+        assert!(PLAN_TEXT.contains(from), "{from}");
+        let changed = PLAN_TEXT.replace(from, to);
+        assert!(Plan::read(&changed).is_err(), "{to:?}");
     }
     let unkept = PLAN_TEXT.replace("volume_gib 1", "volume_gib one");
     assert_eq!(
@@ -146,57 +154,402 @@ fn the_plan_and_the_tape_read_into_the_wire_s_figures_and_refuse_another_form() 
         Plan::read(&PLAN_TEXT.replace("raw_flush false", "raw_flush no")).unwrap_err(),
         "the plan's raw_flush is neither true nor false"
     );
-    let rows = tape();
-    assert_eq!(rows.members, MEMBERS);
+    for (from, to) in [
+        ("concurrency 2", "concurrency +2"),
+        ("concurrency 2", "concurrency 02"),
+        ("object_bytes 8192 ", "object_bytes +8192 "),
+        ("metadata_bytes 48 48 48 0", "metadata_bytes 48 048 48 0"),
+        ("metadata_bytes 48 48 48 0", "metadata_bytes 48 48 48 00"),
+        ("volume_gib 1\n", "volume_gib 1\r\n"),
+        ("volume_gib 1\n", "volume_gib 01\n"),
+        ("raw_flush false\n", "raw_flush false"),
+        ("\n", "\r\n"),
+    ] {
+        assert!(PLAN_TEXT.contains(from), "{from}");
+        let changed = PLAN_TEXT.replace(from, to);
+        assert_eq!(Plan::read(&changed).unwrap_err(), UNWRITTEN, "{to:?}");
+    }
+    let ranged = |name: &str, value: u64| {
+        let line = PLAN_TEXT.lines().find(|line| line.starts_with(name));
+        Plan::read(&PLAN_TEXT.replace(line.unwrap(), &format!("{name} {value}")))
+    };
+    for (name, most) in [
+        ("concurrency", 1024),
+        ("steady_s", 86_400),
+        ("saturation_s", 86_400),
+    ] {
+        let outside = format!("the plan's {name} is outside 1 to {most}");
+        assert_eq!(ranged(name, 0).unwrap_err(), outside);
+        assert_eq!(ranged(name, most + 1).unwrap_err(), outside);
+        assert_eq!(ranged(name, u64::MAX).unwrap_err(), outside);
+        assert!(
+            ranged(name, 1).is_ok() && ranged(name, most).is_ok(),
+            "{name}"
+        );
+    }
     assert_eq!(
-        rows.load,
+        (ranged("concurrency", 1024).unwrap().concurrency, SLOTS),
+        (1024, 1024),
+        "the greatest concurrency is the wire's count of slots"
+    );
+    assert_eq!(ranged("steady_s", 86_400).unwrap().steady_s, 86_400);
+    assert_eq!(ranged("saturation_s", 86_400).unwrap().saturation_s, 86_400);
+    let sizes = |count: usize| {
+        let (objects, metadata) = (" 8192".repeat(count), " 48".repeat(count));
+        let text = PLAN_TEXT.replace(" 8192 15743 241011 8076", &objects);
+        Plan::read(&text.replace(" 48 48 48 0", &metadata))
+    };
+    assert_eq!(sizes(255).unwrap().object_bytes.len(), 255);
+    assert_eq!(
+        sizes(256).unwrap_err(),
+        "the plan's lines or classes are outside its form",
+        "more than 255 classes"
+    );
+    // A text of more sizes or of more lines than a plan's form holds is refused with none of the further ones
+    // read or kept: its refusal allocates as often as the refusal of the text one size, or one line, over.
+    let refusal = |text: &str| {
+        let before = crate::instrument::allocations();
+        let refused = Plan::read(text).unwrap_err();
+        (refused, crate::instrument::allocations() - before)
+    };
+    let wide = |count: usize| {
+        let (objects, metadata) = (" 8192".repeat(count), " 48".repeat(count));
+        let text = PLAN_TEXT.replace(" 8192 15743 241011 8076", &objects);
+        text.replace(" 48 48 48 0", &metadata)
+    };
+    assert_eq!(refusal(&wide(100_000)), refusal(&wide(256)));
+    let long = |count: usize| format!("{PLAN_TEXT}{}", "seeds 1\n".repeat(count));
+    assert_eq!(refusal(&long(100_000)), refusal(&long(1)));
+    assert_eq!(
+        refusal(&long(1)).0,
+        "the plan's lines or classes are outside its form"
+    );
+}
+
+/// The tape's three sections read in the tape's order with the header's members kept as written, and the open
+/// section holds the rows below the steady span alone, at most the rows a part holds. A line is read only as the
+/// tape's writer writes it and ends with one line feed: a header member, a section opening or a row field that
+/// is written otherwise or breaks its section's rule is refused, by the sentence of the line. The reader holds
+/// the tape to its form and not to a workload: a tape of another seed, key or class that is written as the
+/// writer writes it reads, and the tool's comparison with the tape of the workload, which the header's
+/// `tape_sha256` serves, is what tells it apart. The open section's opening line fixes the rows it keeps, so a
+/// section of more rows inside the steady span than a part holds is refused at that line with none of its rows
+/// read, and a section whose rows have no memory is refused by that name.
+#[test]
+fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form() {
+    let read = tape();
+    assert_eq!(read.members, MEMBERS);
+    assert_eq!(read.sha256, TAPE_SHA256);
+    assert_eq!(
+        read.load,
         [row(0, 0, 2), row(0, 1, 1), row(0, 2, 1), row(0, 3, 0)]
     );
-    assert_eq!((rows.open.len(), rows.open[1]), (8, row(125_000, 4, 3)));
+    assert_eq!(read.open.len(), 8);
+    assert_eq!(read.open[1], row(125_000, 4, 3));
+    assert_eq!(read.open[7], row(875_000, 1, 1));
     assert_eq!(
-        rows.saturation,
+        read.saturation,
         [row(0, 0, 2), row(0, 3, 0), row(0, 2, 1), row(0, 0, 2)]
     );
-    let half = Tape::read(TAPE_TEXT, 500_000).unwrap();
-    assert_eq!(half.open.last(), Some(&row(375_000, 5, 0)));
+    let half = Tape::read(TAPE_TEXT, 500_000, 4).unwrap();
     assert_eq!(
-        (half.open.len(), half.load.len(), half.saturation.len()),
-        (4, 4, 4)
+        half.open,
+        [
+            row(0, 2, 1),
+            row(125_000, 4, 3),
+            row(250_000, 2, 1),
+            row(375_000, 5, 0)
+        ],
+        "the rows whose offset lies below half a second, which are as many as a part of four rows holds"
     );
-    let none = Tape::read(TAPE_TEXT, 0).unwrap();
+    assert_eq!((half.load.len(), half.saturation.len()), (4, 4));
+    assert_eq!(
+        half.sha256, TAPE_SHA256,
+        "the digest is of the whole text, ahead of the cut"
+    );
+    let none = Tape::read(TAPE_TEXT, 0, 0).unwrap();
     assert_eq!(
         (none.load.len(), none.open.len(), none.saturation.len()),
         (4, 0, 4),
         "a steady span of no length keeps the other sections whole"
     );
+    assert_eq!(Tape::read(TAPE_TEXT, 1_000_000, 8).unwrap(), read);
+    assert_eq!(
+        Tape::read(TAPE_TEXT, 1_000_000, 7).unwrap_err(),
+        "the tape's open section holds more than 7 rows inside steady_s"
+    );
+    assert_eq!(
+        Tape::read(TAPE_TEXT, 500_000, 3).unwrap_err(),
+        "the tape's open section holds more than 3 rows inside steady_s"
+    );
     let trailed = format!("{TAPE_TEXT}[null,\"get\",0,2,1]\n");
     assert_eq!(
-        Tape::read(&trailed, 1_000_000).unwrap_err(),
+        Tape::read(&trailed, 1_000_000, 8).unwrap_err(),
         "a line stands behind the tape's last section"
     );
-    for (from, to) in [
-        ("{\"form\":1,", "{\"form\":2,"),
-        ("{\"section\":\"open\",", "{\"section\":\"steady\","),
-        ("[125000,\"get\",4,3,1]", "[125000,\"get\",4]"),
-        ("[null,\"get\",2,1,1]\n", ""),
-        // A row of another form than its section's: a member short or over, another last member, another
-        // operation, an offset of the other form, and a number in more than digits.
-        ("[125000,\"get\",4,3,1]", "[125000,\"get\",4,3]"),
-        ("[125000,\"get\",4,3,1]", "[125000,\"get\",4,3,1,1]"),
-        ("[125000,\"get\",4,3,1]", "[125000,\"get\",4,3,2]"),
-        ("[125000,\"get\",4,3,1]", "[125000,\"fill\",4,3,1]"),
-        ("[125000,\"get\",4,3,1]", "[null,\"get\",4,3,1]"),
-        ("[125000,\"get\",4,3,1]", "[+125000,\"get\",4,3,1]"),
-        ("[125000,\"get\",4,3,1]", "[125000,\"get\",four,3,1]"),
-        ("[null,\"fill\",1,1,1]", "[null,\"get\",1,1,1]"),
-        ("[null,\"fill\",1,1,1]", "[0,\"fill\",1,1,1]"),
-        ("[null,\"get\",3,0,1]", "[null,\"fill\",3,0,1]"),
-        ("[null,\"get\",3,0,1]", "[7,\"get\",3,0,1]"),
-    ] {
+    assert_eq!(
+        Tape::read(&format!("{TAPE_TEXT}\n"), 1_000_000, 8).unwrap_err(),
+        "a line stands behind the tape's last section",
+        "an empty line behind the last line feed"
+    );
+    assert_eq!(
+        Tape::read(TAPE_TEXT.trim_end(), 1_000_000, 8).unwrap_err(),
+        "the tape does not end with a line feed"
+    );
+    // The opening line of the open section fixes the rows it keeps, so the refusal stands there: the texts end
+    // with that line, and a section inside the limit is refused by its first missing row.
+    let (ahead, _) = TAPE_TEXT.split_once("{\"section\":\"open\"").unwrap();
+    let opening = |rows: u64, rate: u64| {
+        format!("{ahead}{{\"section\":\"open\",\"rows\":{rows},\"rate\":{rate}}}\n")
+    };
+    let over =
+        |rows: u64| format!("the tape's open section holds more than {rows} rows inside steady_s");
+    let first = "row 0 of the tape's section open does not read";
+    assert_eq!(
+        Tape::read(&opening(9, 8), 2_000_000, 8).unwrap_err(),
+        over(8)
+    );
+    assert_eq!(
+        Tape::read(&opening(9, 8), 1_000_000, 8).unwrap_err(),
+        first,
+        "eight of the nine rows lie inside one second"
+    );
+    assert_eq!(
+        Tape::read(&opening(u64::MAX, u64::MAX), u64::MAX, 8).unwrap_err(),
+        over(8),
+        "the greatest count, rate and span"
+    );
+    // `Tape::of` hands the reader the 2^25 rows a part holds: a section of one row more inside the plan's second
+    // is refused, and one of exactly as many is taken up to its first missing row.
+    assert_eq!(
+        Tape::of(&opening(PART_ROWS + 1, PART_ROWS + 1), &plan()).unwrap_err(),
+        over(PART_ROWS)
+    );
+    assert_eq!(
+        Tape::of(&opening(PART_ROWS, PART_ROWS), &plan()).unwrap_err(),
+        first
+    );
+    assert_eq!(
+        Tape::of(&opening(PART_ROWS + 1, PART_ROWS), &plan()).unwrap_err(),
+        first,
+        "a row beyond the plan's second is not kept"
+    );
+    let unheld = TAPE_TEXT.replacen("\"rows\":4}", "\"rows\":18446744073709551615}", 1);
+    assert_eq!(
+        Tape::read(&unheld, 1_000_000, 8).unwrap_err(),
+        "no memory for the 18446744073709551615 rows of the tape's section load"
+    );
+    // A kind is 1 to 32 lowercase letters, digits and hyphens.
+    let kind = format!("io2-{}", "a".repeat(28));
+    let named = TAPE_TEXT.replacen("\"kind\":\"io2\"", &format!("\"kind\":\"{kind}\""), 1);
+    let named = Tape::read(&named, 1_000_000, 8).unwrap();
+    assert_eq!(named.members, MEMBERS.replacen("io2", &kind, 1));
+    let header = "line 1 of the tape is no header of form 1";
+    let unopened = |name: &str| format!("the tape's section {name} does not open");
+    let unread =
+        |name: &str, index: u64| format!("row {index} of the tape's section {name} does not read");
+    let digest = "7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759";
+    let upper = digest.to_uppercase();
+    let open_row = "[125000,\"get\",4,3,1]";
+    let changes = [
+        ("{\"form\":1,", "{\"form\":2,", header.to_owned()),
+        (MEMBERS, "", header.to_owned()),
+        ("\"kind\":\"io2\",", "", header.to_owned()),
+        ("\"seed\":1,", "", header.to_owned()),
+        (
+            ",\"workload_sha256\":\"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759\"",
+            "",
+            header.to_owned(),
+        ),
+        ("\"seed\":1,", "\"seed\":1,\"run\":2,", header.to_owned()),
+        ("\"seed\":1,", "\"seed\":01,", header.to_owned()),
+        ("\"seed\":1,", "\"seed\":-1,", header.to_owned()),
+        ("\"kind\":\"io2\"", "\"kind\":\"IO2\"", header.to_owned()),
+        ("\"kind\":\"io2\"", "\"kind\":\"\"", header.to_owned()),
+        (
+            "\"kind\":\"io2\"",
+            "\"kind\":\"io2-aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+            header.to_owned(),
+        ),
+        ("3903759\"}\n", "3903759\"}\r\n", header.to_owned()),
+        (
+            "{\"section\":\"open\",\"rows\":8,\"rate\":8}\n",
+            "{\"section\":\"open\",\"rows\":8,\"rate\":8}\r\n",
+            unopened("open"),
+        ),
+        (
+            "[null,\"fill\",1,1,1]\n",
+            "[null,\"fill\",1,1,1]\r\n",
+            unread("load", 1),
+        ),
+        (
+            "\"kind\":\"io2\"",
+            "\"kind\":\"io\\\"2\"",
+            header.to_owned(),
+        ),
+        (digest, &digest[1..], header.to_owned()),
+        (digest, upper.as_str(), header.to_owned()),
+        ("3903759\"}", "3903759\"} ", header.to_owned()),
+        (
+            "{\"section\":\"load\",\"rows\":4}",
+            "{\"section\":\"load\",\"rows\":5}",
+            unread("load", 4),
+        ),
+        (
+            "{\"section\":\"load\",\"rows\":4}",
+            "{\"section\":\"load\",\"rows\":4,\"rate\":8}",
+            unopened("load"),
+        ),
+        (
+            "{\"section\":\"load\",\"rows\":4}",
+            "{\"section\":\"load\",\"rows\":04}",
+            unopened("load"),
+        ),
+        (
+            "{\"section\":\"load\",\"rows\":4}",
+            "{\"section\":\"load\",\"rows\":+4}",
+            unopened("load"),
+        ),
+        (
+            "{\"section\":\"open\",",
+            "{\"section\":\"steady\",",
+            unopened("open"),
+        ),
+        (",\"rate\":8}", "}", unopened("open")),
+        (",\"rate\":8}", "", unopened("open")),
+        (",\"rate\":8}", ",\"rate\":0}", unopened("open")),
+        (",\"rate\":8}", ",\"rate\":8,\"seed\":1}", unopened("open")),
+        (",\"rate\":8}", ",\"rate\":16}", unread("open", 1)),
+        (
+            "{\"section\":\"saturation\",\"rows\":4}",
+            "{\"section\":\"saturation\",\"rows\":4} ",
+            unopened("saturation"),
+        ),
+        (
+            "{\"section\":\"saturation\",\"rows\":4}\n[null,\"get\",0,2,1]\n",
+            "{\"section\":\"saturation\",\"rows\":3}\n",
+            "the tape's section saturation holds 3 rows, and its load section 4".to_owned(),
+        ),
+        (open_row, "[125000,\"get\",4]", unread("open", 1)),
+        (open_row, "[125000,\"get\",4,3]", unread("open", 1)),
+        (open_row, "[125000,\"get\",4,3,1,1]", unread("open", 1)),
+        (open_row, "[125000,\"get\",4,3,2]", unread("open", 1)),
+        (open_row, "[125000,\"get\",four,3,1]", unread("open", 1)),
+        (open_row, "[125000,\"get\",04,3,1]", unread("open", 1)),
+        (open_row, "[+125000,\"get\",4,3,1]", unread("open", 1)),
+        (open_row, "[125000, \"get\",4,3,1]", unread("open", 1)),
+        (open_row, "[125000,\"fill\",4,3,1]", unread("open", 1)),
+        (open_row, "[null,\"get\",4,3,1]", unread("open", 1)),
+        (open_row, "[125001,\"get\",4,3,1]", unread("open", 1)),
+        (
+            "[null,\"fill\",1,1,1]",
+            "[null,\"get\",1,1,1]",
+            unread("load", 1),
+        ),
+        (
+            "[null,\"fill\",1,1,1]",
+            "[0,\"fill\",1,1,1]",
+            unread("load", 1),
+        ),
+        (
+            "[null,\"fill\",1,1,1]",
+            "[null,\"fill\",2,1,1]",
+            unread("load", 1),
+        ),
+        (
+            "[null,\"get\",3,0,1]",
+            "[null,\"fill\",3,0,1]",
+            unread("saturation", 1),
+        ),
+        (
+            "[null,\"get\",3,0,1]",
+            "[0,\"get\",3,0,1]",
+            unread("saturation", 1),
+        ),
+        (
+            "[null,\"get\",3,0,1]",
+            "[null,\"get\",4,0,1]",
+            unread("saturation", 1),
+        ),
+        ("[null,\"get\",2,1,1]\n", "", unread("saturation", 3)),
+    ];
+    for (from, to, refusal) in changes {
         assert!(TAPE_TEXT.contains(from), "{from}");
         let changed = TAPE_TEXT.replacen(from, to, 1);
-        assert!(Tape::read(&changed, 1_000_000).is_err(), "{to:?}");
+        assert_eq!(
+            Tape::read(&changed, 1_000_000, 8).unwrap_err(),
+            refusal,
+            "{to:?}"
+        );
     }
+}
+
+/// The tape a plan runs holds the open rows inside the plan's `steady_s`, not inside its `saturation_s` and not
+/// inside another unit of it: of three seconds of rows at eight a second, a plan of two steady seconds keeps the
+/// first sixteen, and one of three keeps them all.
+#[test]
+fn the_tape_of_a_plan_holds_the_open_rows_inside_its_steady_seconds() {
+    let opening = "{\"section\":\"open\",\"rows\":8,\"rate\":8}\n";
+    let (ahead, behind) = TAPE_TEXT.split_once(opening).unwrap();
+    let (_, behind) = behind.split_once("{\"section\":\"saturation\"").unwrap();
+    let mut long = format!("{ahead}{{\"section\":\"open\",\"rows\":24,\"rate\":8}}\n");
+    for index in 0..24 {
+        long += &format!("[{},\"get\",{},0,1]\n", index * 125_000, index % 4);
+    }
+    long += &format!("{{\"section\":\"saturation\"{behind}");
+    let spans = |steady_s: u64, saturation_s: u64| Plan {
+        steady_s,
+        saturation_s,
+        ..plan()
+    };
+    let two = Tape::of(&long, &spans(2, 1)).unwrap();
+    let offsets: Vec<u64> = two.open.iter().map(|row| row.offset_us).collect();
+    let expected: Vec<u64> = (0..16).map(|index| index * 125_000).collect();
+    assert_eq!(offsets, expected, "the rows below two seconds");
+    assert_eq!((two.load.len(), two.saturation.len()), (4, 4));
+    assert_eq!(Tape::of(&long, &spans(3, 1)).unwrap().open.len(), 24);
+    assert_eq!(Tape::of(&long, &spans(1, 3)).unwrap().open.len(), 8);
+    assert_eq!(
+        Tape::of(&long, &spans(86_400, 1)).unwrap().open.len(),
+        24,
+        "the longest span of a plan"
+    );
+}
+
+/// What the pinger fixes ahead of its port, beside the samples path: it reads the plan and the tape the plan
+/// runs and reserves the rows of a part for them. Each input it refuses is refused by its own sentence, one bad
+/// input at a time and in this order: the plan, the tape, the commit, the rows.
+#[test]
+fn the_inputs_are_read_checked_and_reserved_ahead_of_the_port() {
+    let (read, rows, storage) = admitted(PLAN_TEXT, TAPE_TEXT, COMMIT).unwrap();
+    assert_eq!((read, rows), (plan(), tape()));
+    assert_eq!(storage.len(), 300_000, "each row touched");
+    let longer = PLAN_TEXT.replace("saturation_s 1", "saturation_s 2");
+    let (read, _, storage) = admitted(&longer, TAPE_TEXT, COMMIT).unwrap();
+    assert_eq!((read.saturation_s, storage.len()), (2, 600_000));
+    let refused =
+        |plan: &str, tape: &str, commit: &str| admitted(plan, tape, commit).map(drop).unwrap_err();
+    let unbounded = PLAN_TEXT.replace("concurrency 2", "concurrency 0");
+    let striped = PLAN_TEXT.replace("241011", "524289");
+    let (ahead, _) = TAPE_TEXT.split_once("{\"section\":\"open\"").unwrap();
+    let most = PART_ROWS + 1;
+    let long = format!("{ahead}{{\"section\":\"open\",\"rows\":{most},\"rate\":{most}}}\n");
+    let short = &COMMIT[1..];
+    let concurrency = "the plan's concurrency is outside 1 to 1024";
+    let open = "the tape's open section holds more than 33554432 rows inside steady_s";
+    let commit = "KESTRIKE_RAW_COMMIT is not 40 lowercase hexadecimal digits";
+    let stripe = "a class's object takes more than the 64 DATA datagrams of one stripe";
+    assert_eq!(refused(&unbounded, TAPE_TEXT, COMMIT), concurrency);
+    assert_eq!(refused(PLAN_TEXT, &long, COMMIT), open);
+    assert_eq!(refused(PLAN_TEXT, TAPE_TEXT, short), commit);
+    assert_eq!(
+        refused(PLAN_TEXT, TAPE_TEXT, &COMMIT.to_uppercase()),
+        commit
+    );
+    assert_eq!(refused(&striped, TAPE_TEXT, COMMIT), stripe);
+    assert_eq!(refused(&unbounded, &long, short), concurrency);
+    assert_eq!(refused(&striped, &long, short), open);
+    assert_eq!(refused(&striped, TAPE_TEXT, short), commit);
 }
 
 /// EXCHANGE: an object is the DATA datagrams of its body and metadata bytes in payloads of 8,192 bytes, the last
@@ -315,7 +668,8 @@ fn a_part_is_written_in_the_raw_samples_form_byte_for_byte() {
 /// kind, the wire slot the transport reads and its place; the datagrams it returned to its end; the most
 /// datagrams each of its next sends takes, all of them once the queue is empty;
 /// and the state of an uncertain post: `1` makes the next send take nothing and leave the transport
-/// failing every send (`2`) until its next reclaim.
+/// failing every send (`2`) until its next reclaim. `marked` makes the transport's next receive hand its
+/// datagrams over marked as cut (`1`) or as another peer's (`2`).
 #[derive(Clone, Default)]
 struct Probe {
     sent: Rc<RefCell<Vec<usize>>>,
@@ -323,6 +677,7 @@ struct Probe {
     received: Rc<Cell<usize>>,
     caps: Rc<RefCell<VecDeque<usize>>>,
     uncertain: Rc<Cell<u8>>,
+    marked: Rc<Cell<u8>>,
 }
 
 /// A transport that keeps a [`Probe`] of the transport under it.
@@ -340,6 +695,14 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Counted<D> {
     ) -> Result<usize, DatagramError> {
         let got = self.under.receive(pool, into, meta)?;
         self.probe.received.set(self.probe.received.get() + got);
+        let marked = self.probe.marked.replace(0);
+        for meta in meta.iter_mut().take(got) {
+            match marked {
+                1 => meta.truncated = true,
+                2 => meta.peer = Some(PeerId(1)),
+                _ => {}
+            }
+        }
         Ok(got)
     }
 
@@ -572,46 +935,42 @@ fn exchange(fill: bool, data: &[usize]) -> (Vec<usize>, Vec<usize>) {
 }
 
 /// Over the in-memory link, with a responder turn at each clock read, for the fixture plan and for a plan whose
-/// objects end at a payload's edge: the header states each class's DATA datagrams; the open part holds the
-/// tape's rows at their intended sends, a key of the population as a hit and a key above it as a fill; each rate
-/// part holds its section's classes in order for its second; every row is complete; and each end sent exactly
-/// the datagrams of the rows' exchanges, at the lengths this file states for each class.
+/// objects end at a payload's edge, under a pinger's word, as on the pair: the header states each class's DATA
+/// datagrams; the open part holds the tape's rows at their intended sends, a key of the population as a hit and
+/// a key above it as a fill; each rate part holds its section's classes in order for its second; every row is
+/// complete, a fill's among them, whose DATA datagrams the responder counts under the pinger's word alone; and
+/// each end sent exactly the datagrams of the rows' exchanges, at the lengths this file states for each class.
 #[test]
 fn the_pinger_times_every_part_and_both_ends_send_each_exchange_s_datagrams() {
     // The plan whose objects end at a payload's edge, and one with a steady span of another length than the rate
-    // parts' second, for which the tape is read for its own span. Each is read from its text and carries that
+    // parts' second, for which the tape is cut by its own span. Each is read from its text and carries that
     // text's digest.
-    let sizes = (
-        "object_bytes 8192 15743 241011 8076",
-        "object_bytes 16336 8145 241011 8192",
-    );
-    let edged = Plan::read(&PLAN_TEXT.replace(sizes.0, sizes.1)).unwrap();
+    let edged = Plan::read(&PLAN_TEXT.replace(SIZES, EDGED_SIZES)).unwrap();
     let longer = Plan::read(&PLAN_TEXT.replace("steady_s 1", "steady_s 3")).unwrap();
-    let digests = (
-        "bcab410d88174097379bb17f80ad35c99b85eb23f83dbe03211be6b468860cf5",
-        "0496985ecac84e6a8d52b2ab81e83721624c3151e74a03b63500f0c00aeefbd1",
-    );
+    let word = 0x0102_0304_0506_0708;
     for (plan, lengths, digest) in [
-        (longer, data_lengths(false), digests.0),
-        (edged, data_lengths(true), digests.1),
+        (longer, data_lengths(false), LONGER_PLAN_SHA256),
+        (edged, data_lengths(true), EDGED_PLAN_SHA256),
     ] {
         let ((mut pinger, responder), probes) = ends();
+        pinger.name_pinger(word);
         let responder = RefCell::new(responder);
         let clock = stepped(|_| responder.borrow_mut().answer());
         let mut out = Vec::new();
-        let rows = reserved(&plan, &tape()).unwrap();
-        run(
-            &mut pinger,
-            (&plan, &tape(), COMMIT),
-            rows,
-            &clock,
-            &mut out,
-        )
-        .unwrap();
-        let text = String::from_utf8(out).unwrap();
-        let header = format!(
-            "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{digest}\",\"tape_sha256\":\"{TAPE_SHA256}\"}}}}"
+        let tape = Tape::of(TAPE_TEXT, &plan).unwrap();
+        let rows = reserved(&plan, &tape).unwrap();
+        run(&mut pinger, (&plan, &tape, COMMIT), rows, &clock, &mut out).unwrap();
+        let served = responder.borrow().slots[0];
+        assert_eq!(
+            (
+                served.pinger,
+                served.header[PINGER_AT..PINGER_AT + 8].to_vec()
+            ),
+            (word, word.to_le_bytes().to_vec()),
+            "the responder served the pinger under its word"
         );
+        let text = String::from_utf8(out).unwrap();
+        let header = header(digest, TAPE_SHA256);
         assert_eq!(text.lines().next(), Some(header.as_str()));
         let read = parts(&text);
         let open = &read[0];
@@ -680,6 +1039,17 @@ fn the_pinger_times_every_part_and_both_ends_send_each_exchange_s_datagrams() {
                     part.name
                 );
             }
+            // The loop refills until its second ends: the end that frees the slot a next row would take, of rank
+            // `len - depth` among all the part's rows, stands at most three clock reads ahead of the second's
+            // end. A loop that stops refilling early leaves that end far ahead of it.
+            let mut ends: Vec<u64> = part.rows.iter().map(|row| row.2).collect();
+            ends.sort_unstable();
+            let (freed, cutoff) = (ends[ends.len() - depth], part.begin_us + 1_000_000);
+            assert!(
+                freed + 3000 >= cutoff,
+                "{} leaves a slot free from {freed}, ahead of its second's end at {cutoff}",
+                part.name
+            );
         }
         // FLOW: the responder answers a request of slot 1 under that slot, so each kind of answer leaves from
         // the port of its request's slot.
@@ -889,9 +1259,13 @@ fn a_run_the_transport_takes_in_part_leaves_in_order_and_whole() {
     }
 }
 
-/// A datagram of an earlier sequence, of another kind than the exchange awaits, of another slot or of no slot
-/// moves no exchange: a hit of two DATA datagrams stays in flight through all four and ends at the receive that
-/// returns its second own datagram.
+/// A datagram of an earlier sequence, of another kind than the exchange awaits, of another slot, of no slot or
+/// of other object bytes moves no exchange: a hit of two DATA datagrams stays in flight through all of them,
+/// with neither of its places counted, and ends at the receive that returns its second own datagram. The
+/// datagram of an earlier sequence is one of its first place at its length, so only the sequence refuses it,
+/// and so are the ones of other object bytes, whose first place has the same length. A fill that awaits its
+/// reply takes no acknowledgment, and one that awaits its acknowledgment no second reply, each a header alone,
+/// which only its kind refuses.
 #[test]
 fn a_datagram_of_another_sequence_kind_or_slot_moves_no_exchange() {
     let ((mut near, mut far), _probes) = ends();
@@ -904,11 +1278,20 @@ fn a_datagram_of_another_sequence_kind_or_slot_moves_no_exchange() {
     for of in [(DATA, 0, 0), (ACK, 0, 1), (DATA, 1, 1), (DATA, SLOTS, 1)] {
         bare(&mut far, of, (8240, 0));
     }
+    for total in [8241, 16_432, 8192] {
+        bare(&mut far, (DATA, 0, 1), (total, 0));
+    }
     pinger.receive(&clock);
     assert_eq!(
         (pinger.live, pinger.rows[0].span_us),
         (1, 0),
         "the hit is in flight"
+    );
+    let slot = pinger.end.slots[0];
+    assert_eq!(
+        (slot.awaited, slot.seen),
+        (2, 0),
+        "and neither of its places is counted"
     );
     bare(&mut far, (DATA, 0, 1), (8240, 0));
     pinger.receive(&clock);
@@ -922,6 +1305,74 @@ fn a_datagram_of_another_sequence_kind_or_slot_moves_no_exchange() {
         "the third clock read behind the send"
     );
     assert!(!pinger.rows[0].lost);
+    assert!(pinger.start(true, 0, &clock), "a fill under sequence 2");
+    bare(&mut far, (ACK, 0, 2), (8240, 0));
+    pinger.receive(&clock);
+    assert_eq!(
+        (pinger.live, pinger.end.slots[0].awaits),
+        (1, REPLY),
+        "an acknowledgment ahead of the reply"
+    );
+    bare(&mut far, (REPLY, 0, 2), (8240, 0));
+    pinger.receive(&clock);
+    pinger.end.flush();
+    bare(&mut far, (REPLY, 0, 2), (8240, 0));
+    pinger.receive(&clock);
+    assert_eq!(
+        (pinger.live, pinger.end.slots[0].awaits),
+        (1, ACK),
+        "a second reply"
+    );
+    bare(&mut far, (ACK, 0, 2), (8240, 0));
+    pinger.receive(&clock);
+    assert_eq!((pinger.live, pinger.rows[1].lost), (0, false));
+}
+
+/// EXCHANGE: an end takes no datagram the transport marks as cut or as another peer's, whatever its bytes: a
+/// hit's one DATA datagram, at its place's length, moves nothing while its receive is marked so, and the same
+/// datagram ends the hit once it is not. A clock that reads below a row's start ends the row with no span.
+#[test]
+fn a_datagram_the_transport_cut_or_took_from_another_peer_moves_no_exchange() {
+    let ((mut near, mut far), probes) = ends();
+    let mut pinger = Pinger::new(&mut near, vec![8076], storage(4));
+    let now = Cell::new(10);
+    let clock = || now.get();
+    assert!(pinger.start(false, 0, &clock), "a hit sent at 10");
+    for marked in [1, 2] {
+        bare(&mut far, (DATA, 0, 1), (8076, 0));
+        probes[0].marked.set(marked);
+        pinger.receive(&clock);
+        assert_eq!(
+            (
+                pinger.live,
+                pinger.end.slots[0].awaited,
+                probes[0].marked.get()
+            ),
+            (1, 1, 0),
+            "a datagram marked {marked}"
+        );
+    }
+    bare(&mut far, (DATA, 0, 1), (8076, 0));
+    now.set(9);
+    pinger.receive(&clock);
+    assert_eq!(
+        (pinger.live, pinger.rows[0].span_us, pinger.rows[0].lost),
+        (0, 0, false),
+        "ended at a clock read below its start"
+    );
+    drop(pinger);
+    // The responder: a request marked so is not served, and the same request is.
+    probes[1].sent.borrow_mut().clear();
+    probes[1].stamps.borrow_mut().clear();
+    for marked in [1, 2] {
+        bare(&mut near, (HIT, 0, 1), (8076, 0));
+        probes[1].marked.set(marked);
+        far.answer();
+        assert!(probes[1].sent.borrow().is_empty(), "marked {marked}");
+    }
+    bare(&mut near, (HIT, 0, 1), (8076, 0));
+    far.answer();
+    assert_eq!(*probes[1].stamps.borrow(), [(DATA, 0, 0)]);
 }
 
 /// EXCHANGE: an end counts each DATA datagram of an object once, by its place. A hit whose first DATA datagram
@@ -1018,6 +1469,17 @@ fn a_datagram_of_another_length_than_its_place_s_counts_for_nothing() {
     bare(&mut far, (REPLY, 0, 2), (8240, 0));
     pinger.receive(&clock);
     assert_eq!(pinger.end.slots[0].awaits, ACK);
+    // An acknowledgment ahead of the fill's DATA datagrams answers none of them: the fill stays in flight
+    // until its DATA datagrams left and an acknowledgment arrives behind them.
+    bare(&mut far, (ACK, 0, 2), (8240, 0));
+    pinger.receive(&clock);
+    assert_eq!(
+        (pinger.live, pinger.end.slots[0].out),
+        (1, 2),
+        "an acknowledgment ahead of the DATA datagrams"
+    );
+    pinger.end.flush();
+    assert_eq!(pinger.end.slots[0].out, 0, "the DATA datagrams left");
     sized(&mut far, (ACK, 0, 2), (8240, 0), 1);
     pinger.receive(&clock);
     assert_eq!(pinger.live, 1, "an acknowledgment of 193 bytes");
@@ -1025,10 +1487,17 @@ fn a_datagram_of_another_length_than_its_place_s_counts_for_nothing() {
     pinger.receive(&clock);
     assert_eq!((pinger.live, pinger.rows[1].lost), (0, false));
     drop(pinger);
-    // The responder: a fill's DATA datagrams at other lengths bring no acknowledgment, and at theirs one.
+    // The responder: a fill's DATA datagrams at other lengths bring no acknowledgment, and at theirs one. A
+    // DATA datagram that arrives while the reply has still to leave, here in the request's own batch, answers
+    // no reply and counts for nothing.
     let ((mut near, mut far), probes) = ends();
     bare(&mut near, (FILL, 5, 9), (8240, 0));
+    bare(&mut near, (DATA, 5, 9), (8240, 0));
     far.answer();
+    assert_eq!(
+        far.slots[5].awaited, 2,
+        "a DATA datagram ahead of the reply"
+    );
     for (place, payload) in [(0, 0), (0, 8191), (1, 47), (1, 49)] {
         sized(&mut near, (DATA, 5, 9), (8240, place), payload);
     }
@@ -1069,6 +1538,148 @@ fn the_responder_counts_the_data_datagrams_of_the_fill_s_own_sequence() {
     );
 }
 
+/// EXCHANGE: the responder takes a request only as a pinger sends it: a header alone, under a sequence from one
+/// to the rows of a run's five parts. A request with a byte behind its header, of sequence zero or of a sequence
+/// above those rows moves nothing, and its slot then serves a pinger's first request. The responder answers
+/// under a header it writes: a request whose wire slot differs from its raw slot, with bytes set that the
+/// transport reads for a source port, is answered under its raw slot alone, every other byte zero.
+#[test]
+fn the_responder_takes_a_request_of_a_pinger_s_form_alone_and_answers_under_its_own_header() {
+    let ((mut near, mut far), probes) = ends();
+    let most = 5 * PART_ROWS as u32;
+    sized(&mut near, (HIT, 0, 5), (8240, 0), 1);
+    sized(&mut near, (FILL, 1, 5), (8240, 0), 1);
+    bare(&mut near, (HIT, 2, 0), (8240, 0));
+    bare(&mut near, (HIT, 3, most + 1), (8240, 0));
+    bare(&mut near, (FILL, 4, u32::MAX), (8240, 0));
+    far.answer();
+    assert!(probes[1].sent.borrow().is_empty() && far.sending.is_empty());
+    let untouched = |slot: &super::Slot| (slot.sequence, slot.awaits, slot.total) == (0, 0, 0);
+    assert!(far.slots[..5].iter().all(untouched));
+    bare(&mut near, (HIT, 0, 1), (8076, 0));
+    bare(&mut near, (HIT, 3, most), (8076, 0));
+    bare(&mut near, (HIT, 4, 1), (8076, 0));
+    far.answer();
+    assert_eq!(
+        *probes[1].stamps.borrow(),
+        [(DATA, 0, 0), (DATA, 3, 0), (DATA, 4, 0)],
+        "a header alone under a pinger's first and last sequence"
+    );
+    assert_eq!(taken(&mut near).len(), 3);
+    // A request of slot 6 whose wire slot names slot 9, with the transport's kind and fragment index set and a
+    // place: the answer's header is the responder's own. The probe of the responder's transport holds each
+    // answer's wire slot to its raw slot.
+    let mut header = [0; HEADER_LEN];
+    stamp(&mut header, HIT, 6, 1, 8076);
+    header[REQUEST_AT..REQUEST_AT + 2].copy_from_slice(&9_u16.to_be_bytes());
+    (header[KIND_AT], header[INDEX_AT], header[PLACE]) = (7, 1, 5);
+    header[PINGER_AT..PINGER_AT + 8].copy_from_slice(&0x1122_3344_5566_7788_u64.to_le_bytes());
+    let crossed = Outgoing {
+        peer: PeerId(0),
+        header: &header,
+        payload: [Payload::EMPTY; 2],
+    };
+    assert_eq!(near.link.under.send(&[crossed]), Ok(1));
+    far.answer();
+    let answered = Stamped {
+        kind: DATA,
+        slot: 6,
+        sequence: 1,
+        total: 8076,
+        place: 0,
+        pinger: 0x1122_3344_5566_7788,
+    };
+    assert_eq!(taken(&mut near), [answered]);
+    let mut written = [0; HEADER_LEN];
+    stamp(&mut written, DATA, 6, 1, 8076);
+    written[PINGER_AT..PINGER_AT + 8].copy_from_slice(&0x1122_3344_5566_7788_u64.to_le_bytes());
+    assert_eq!(far.slots[6].header, written, "the responder's own header");
+    assert_eq!(far.slots[6].header[REQUEST_AT..REQUEST_AT + 2], [0, 6]);
+}
+
+/// EXCHANGE: an end counts the 64 DATA datagrams of the longest object, one bit a place. A hit of 524,288 bytes
+/// whose last place arrives first and whose first place arrives twice stays in flight until the last of its 64
+/// distinct places arrived, and the responder acknowledges a fill of that object at its 64th distinct place.
+/// The responder counts a fill's DATA datagrams under the fill's pinger alone: the same places under another
+/// pinger's word, at their lengths, bring no acknowledgment.
+#[test]
+fn an_end_counts_each_of_the_sixty_four_places_of_the_longest_object() {
+    let total = 64 * 8192;
+    let ((mut near, mut far), _probes) = ends_over(128);
+    let mut pinger = Pinger::new(&mut near, vec![total], storage(4));
+    let now = Cell::new(0);
+    let clock = || now.get();
+    assert!(pinger.start(false, 0, &clock), "a hit of 64 datagrams");
+    for place in [63, 0, 0].into_iter().chain(1..62) {
+        bare(&mut far, (DATA, 0, 1), (total, place));
+    }
+    for _ in 0..8 {
+        pinger.receive(&clock);
+    }
+    let slot = pinger.end.slots[0];
+    assert_eq!(
+        (pinger.live, slot.awaited, slot.seen),
+        (1, 1, !(1 << 62)),
+        "every place but the 63rd"
+    );
+    bare(&mut far, (DATA, 0, 1), (total, 63));
+    pinger.receive(&clock);
+    assert_eq!(pinger.live, 1, "the last place a second time");
+    bare(&mut far, (DATA, 0, 1), (total, 62));
+    now.set(500);
+    pinger.receive(&clock);
+    assert_eq!(
+        (pinger.live, pinger.rows[0].span_us, pinger.rows[0].lost),
+        (0, 500, false)
+    );
+    drop(pinger);
+    // The responder, for a fill of a pinger named by a word: the places under another word first.
+    let ((mut near, mut far), probes) = ends_over(128);
+    let word = 0x0000_00a1_0000_00b2;
+    near.name_pinger(word);
+    let mut pinger = Pinger::new(&mut near, vec![total], storage(4));
+    assert!(pinger.start(true, 0, &clock), "a fill of 64 datagrams");
+    far.answer();
+    assert_eq!(
+        (far.slots[0].pinger, far.slots[0].awaited),
+        (word, 64),
+        "the fill's request, under its pinger's word"
+    );
+    drop(pinger);
+    near.name_pinger(word + 1);
+    let places = |near: &mut End<'static, 'static, Counted<LinkEnd<'static>>>,
+                  far: &mut End<'static, 'static, Counted<LinkEnd<'static>>>| {
+        for place in (0..64).rev() {
+            let before = u32::from(place) * 8192;
+            let mut header = near.slots[0].header;
+            stamp(&mut header, DATA, 0, 1, total);
+            header[PLACE] = place;
+            let range = near.source.source(0..(total - before).min(8192) as usize);
+            let datagram = Outgoing {
+                peer: PeerId(0),
+                header: &header,
+                payload: [Payload::Retained(range.unwrap()), Payload::EMPTY],
+            };
+            assert_eq!(near.link.send(&[datagram]), Ok(1));
+            far.answer();
+        }
+    };
+    places(&mut near, &mut far);
+    assert_eq!(
+        (far.slots[0].awaited, far.slots[0].seen),
+        (64, 0),
+        "64 places under another pinger's word"
+    );
+    assert_eq!(*probes[1].stamps.borrow(), [(REPLY, 0, 0)]);
+    near.name_pinger(word);
+    places(&mut near, &mut far);
+    assert_eq!(
+        *probes[1].stamps.borrow(),
+        [(REPLY, 0, 0), (ACK, 0, 0)],
+        "one acknowledgment, at the 64th place of the fill's own pinger"
+    );
+}
+
 /// EXCHANGE: the responder holds one exchange a slot. A second copy of the request it serves moves nothing: a
 /// fill's request doubled between its DATA datagrams gets one reply and one acknowledgment, and a hit's request
 /// doubled while its DATA datagrams leave sends them once. A request of another sequence replaces the slot's
@@ -1077,11 +1688,7 @@ fn the_responder_counts_the_data_datagrams_of_the_fill_s_own_sequence() {
 fn the_responder_serves_a_doubled_request_once_and_drops_an_object_outside_one_stripe() {
     let ((mut near, mut far), probes) = ends_over(4);
     let sent = || std::mem::take(&mut *probes[1].stamps.borrow_mut());
-    let mut into = [const { None }; 8];
-    let mut meta = [Received::default(); 8];
-    let mut drain = |near: &mut End<'static, 'static, Counted<_>>| {
-        near.link.receive(near.pool, &mut into, &mut meta).unwrap()
-    };
+    let drain = |near: &mut End<'static, 'static, Counted<LinkEnd<'static>>>| taken(near).len();
     bare(&mut near, (FILL, 0, 5), (8240, 0));
     far.answer();
     bare(&mut near, (DATA, 0, 5), (8240, 0));
@@ -1257,46 +1864,248 @@ fn a_rate_part_runs_on_the_slots_below_its_depth_whatever_ran_before() {
     }
 }
 
-/// The samples path is refused where it is relative, where its directory is one others can write, at that
-/// directory, and where it holds an entry; a free name in a private directory is taken. The directory stands
-/// under the home directory, which passes the private-directory check where a shared temporary directory does
-/// not; on a host where no directory passes it, the case says so and reaches the path's own checks through
-/// [`vacant`] alone.
+/// The samples path is refused where it is relative, and where its directory or a directory above a private one
+/// is one others can write, by that directory's name. Its own reading takes a path with no entry and refuses one
+/// that goes on behind its file's name, one that holds an entry, a link without a target among them, and one
+/// that is read as neither an entry nor the lack of one, below a file or under a name longer than a name may be.
+/// The whole check is that reading behind the directories' check, on any host: a host's temporary directory may
+/// lie below a directory that others own or can write, so the case hands the whole check a directories' check
+/// of its own. One that passes every directory shows the reading's answer for each path, a free path taken among
+/// them, and one that refuses shows its directory named ahead of any reading. The crate's own check is shown
+/// on a directory others can write, which the case makes below its own, where no other user can enter.
 #[test]
-fn the_samples_path_is_absolute_in_a_private_directory_and_holds_no_entry() {
-    use std::os::unix::fs::PermissionsExt;
-    let relative = placed(std::path::Path::new("wire.samples"));
+fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+    let relative = placed(Path::new("wire.samples"));
     assert_eq!(
         relative.unwrap_err(),
         "KESTRIKE_RAW_SAMPLES is no absolute path"
     );
-    // SAFETY: reads the effective user ID.
-    let own = unsafe { libc::geteuid() };
-    let home = std::env::var_os("HOME").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
-    let base = home.join(".tmp/kestrike-raw-wire-tests");
-    let private = crate::bind::prepare_state_dir(&base, own).is_ok();
-    let base = if private { base } else { std::env::temp_dir() };
-    let dir = crate::scratch::own_dir(&base, "raw-wire-placed", 0o700);
+    let passed = |_: &Path| Ok(());
+    assert_eq!(
+        placed_below(Path::new("wire.samples"), passed).unwrap_err(),
+        "KESTRIKE_RAW_SAMPLES is no absolute path"
+    );
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-wire-placed", 0o700);
     let dir = std::fs::canonicalize(dir).unwrap();
+    let shared_by = |shared: &Path| {
+        format!(
+            "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
+        )
+    };
+    // The whole check of `path`, which lies in the case's directory, by a directories' check that refuses that
+    // directory: the refusal names it, whatever stands at the path.
+    let refused_above = |path: &Path| {
+        let above = placed_below(path, |parent: &Path| Err(parent.to_owned()));
+        assert_eq!(above.unwrap_err(), shared_by(&dir), "{path:?}");
+    };
+    let entry = Err("KESTRIKE_RAW_SAMPLES names a path that holds an entry".to_owned());
     let held = dir.join("held.samples");
     std::fs::write(&held, "kept").unwrap();
-    assert!(placed(&held).is_err(), "a path that holds an entry");
-    if private {
-        assert_eq!(placed(&dir.join("free.samples")), Ok(()));
-        let entry = "KESTRIKE_RAW_SAMPLES names a path that holds an entry";
-        assert_eq!(placed(&held).unwrap_err(), entry);
-    } else {
-        eprintln!(
-            "no directory of this host is private: the path's checks are reached by `vacant` alone"
-        );
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = dir.join("link.samples");
+    std::os::unix::fs::symlink(dir.join("absent"), &link).unwrap();
+    for (path, read) in [
+        (dir.join("free.samples"), Ok(())),
+        (held.clone(), entry.clone()),
+        (link, entry),
+    ] {
+        assert_eq!(vacant(&path), read, "{path:?}");
+        assert_eq!(placed_below(&path, passed), read, "{path:?}");
+        refused_above(&path);
     }
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
-    let refused = placed(&dir.join("wire.samples")).unwrap_err();
-    let shared = format!(
-        "KESTRIKE_RAW_SAMPLES lies under {dir:?}, which is unread or another user can write"
+    for path in [held.join("wire.samples"), dir.join("s".repeat(300))] {
+        let refused = vacant(&path).unwrap_err();
+        let unread = "KESTRIKE_RAW_SAMPLES names a path that is not read: ";
+        assert!(refused.starts_with(unread), "{path:?}: {refused}");
+        assert_eq!(placed_below(&path, passed), Err(refused), "{path:?}");
+    }
+    // A path that goes on behind its file's name is refused ahead of its lstat, which would follow the link at
+    // the name and find no entry behind a link without a target.
+    let unnamed = Err("KESTRIKE_RAW_SAMPLES does not end in the name of a file".to_owned());
+    for name in ["link.samples", "held.samples", "free.samples"] {
+        for behind in ["/", "//", "/.", "/.."] {
+            let path = PathBuf::from(format!("{}/{name}{behind}", dir.display()));
+            assert_eq!(vacant(&path), unnamed, "{path:?}");
+        }
+        let path = PathBuf::from(format!("{}/{name}/", dir.display()));
+        assert_eq!(placed_below(&path, passed), unnamed, "{path:?}");
+        refused_above(&path);
+    }
+    assert_eq!(vacant(Path::new("/")), unnamed);
+    // The directory others can write stands below the case's own, which stays closed to them, so no other user
+    // reaches an entry of the tree the case removes.
+    let shared = dir.join("shared");
+    let inner = shared.join("inner");
+    for made in [&shared, &inner] {
+        std::fs::DirBuilder::new().mode(0o700).create(made).unwrap();
+    }
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(
+        placed(&shared.join("wire.samples")).unwrap_err(),
+        shared_by(&shared)
     );
-    assert_eq!(refused, shared);
+    assert_eq!(
+        placed(&inner.join("wire.samples")).unwrap_err(),
+        shared_by(&shared),
+        "a private directory below a shared one"
+    );
+    let mode = std::fs::symlink_metadata(&dir)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        mode & 0o777,
+        0o700,
+        "the case's own directory stays closed to other users"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The samples file's flush hands the buffered lines to the file and then syncs the file, and reports a sync that
+/// fails. The file here is the writing end of a pipe, which takes the lines and takes no sync: the flush fails by
+/// the sync's error, and the lines stand in the pipe. Over a file, the lines stand in the buffer until the flush.
+#[test]
+fn a_flush_of_the_samples_file_hands_its_lines_over_and_syncs_the_file() {
+    use std::io::{Read, Write};
+    let (mut reader, writer) = std::io::pipe().unwrap();
+    let file = std::fs::File::from(std::os::fd::OwnedFd::from(writer));
+    let mut settled = Settled(std::io::BufWriter::new(file));
+    settled.write_all(b"a part's lines\n").unwrap();
+    let unsynced = settled.flush().unwrap_err();
+    assert_eq!(
+        unsynced.raw_os_error(),
+        Some(libc::EINVAL),
+        "a pipe takes no sync: {unsynced}"
+    );
+    drop(settled);
+    let mut handed = String::new();
+    reader.read_to_string(&mut handed).unwrap();
+    assert_eq!(handed, "a part's lines\n");
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-wire-settled", 0o700);
+    let path = dir.join("wire.samples");
+    let mut settled = Settled(std::io::BufWriter::new(created(&path).unwrap()));
+    settled.write_all(b"a part's lines\n").unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"",
+        "the lines stand in the buffer"
+    );
+    settled.flush().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"a part's lines\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A sink that keeps what the run writes and, at each flush, the bytes it then holds and the clock reads made so
+/// far, and that refuses a write once it holds `room` bytes.
+struct Recorded<'r> {
+    text: Vec<u8>,
+    flushes: Vec<(usize, u64)>,
+    reads: &'r Cell<u64>,
+    room: usize,
+}
+
+impl std::io::Write for Recorded<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.text.len() + bytes.len() > self.room {
+            return Err(std::io::Error::other("the sink is full"));
+        }
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushes.push((self.text.len(), self.reads.get()));
+        Ok(())
+    }
+}
+
+/// The run flushes its sink behind the header and behind each part's closing line, and reads the clock for the
+/// next part's begin only behind that flush: read `n` of the clock returns `n` milliseconds, so the reads made at
+/// a flush are the milliseconds of the next part's begin. A sink that settles its bytes on a flush therefore
+/// holds a part's lines before the next part is timed. A sink that takes no further byte ends the run with that
+/// reason, inside the header, inside the open part and inside the first rate part, and the pinger sends no
+/// request of a part behind the one whose lines were not written.
+#[test]
+fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin_and_ends_at_a_write_that_fails() {
+    let ((mut pinger, responder), probes) = ends();
+    let responder = RefCell::new(responder);
+    let reads = Cell::new(0_u64);
+    let clock = || {
+        responder.borrow_mut().answer();
+        1000 * reads.replace(reads.get() + 1)
+    };
+    let mut out = Recorded {
+        text: Vec::new(),
+        flushes: Vec::new(),
+        reads: &reads,
+        room: usize::MAX,
+    };
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    run(&mut pinger, inputs, rows, &clock, &mut out).unwrap();
+    let text = String::from_utf8(out.text).unwrap();
+    let written = parts(&text);
+    // Where the header and each part end in the text, with the begin of the part behind each.
+    let mut ends = vec![text.find('\n').unwrap() + 1];
+    for part in &written {
+        let closing = format!(
+            "{{\"part\":\"{}\",\"end_us\":{}}}\n",
+            part.name,
+            part.ended()
+        );
+        ends.push(text.find(&closing).unwrap() + closing.len());
+    }
+    assert_eq!(ends[5], text.len());
+    let begins = written.iter().map(|part| part.begin_us);
+    let expected: Vec<(usize, u64)> = ends[..5].iter().copied().zip(begins).collect();
+    let flushed: Vec<(usize, u64)> = out
+        .flushes
+        .iter()
+        .map(|(bytes, reads)| (*bytes, reads * 1000))
+        .collect();
+    assert_eq!(flushed[..5], expected[..]);
+    assert_eq!(flushed.len(), 6, "the header and five parts");
+    assert_eq!(flushed[5].0, text.len());
+    // A sink with room inside the header, inside the open part and inside the first rate part.
+    let requests = |probe: &Probe| {
+        let sent = probe.stamps.borrow();
+        sent.iter()
+            .filter(|sent| matches!(sent.0, HIT | FILL))
+            .count()
+    };
+    let whole = requests(&probes[0]);
+    let open = written[0].rows.len();
+    for (room, sent) in [
+        (ends[0] - 1, 0),
+        (ends[1] - 1, open),
+        (ends[2] - 1, open + written[1].rows.len()),
+    ] {
+        let ((mut pinger, responder), probes) = ends_over(64);
+        let responder = RefCell::new(responder);
+        let reads = Cell::new(0_u64);
+        let clock = || {
+            responder.borrow_mut().answer();
+            1000 * reads.replace(reads.get() + 1)
+        };
+        let mut out = Recorded {
+            text: Vec::new(),
+            flushes: Vec::new(),
+            reads: &reads,
+            room,
+        };
+        let rows = reserved(&plan(), &tape()).unwrap();
+        let ended = run(&mut pinger, inputs, rows, &clock, &mut out);
+        assert_eq!(
+            ended.unwrap_err(),
+            "the samples file is not written: the sink is full",
+            "room for {room} bytes"
+        );
+        assert!(out.text.len() <= room && text.as_bytes().starts_with(&out.text));
+        assert_eq!(requests(&probes[0]), sent, "room for {room} bytes");
+        assert!(sent < whole);
+    }
 }
 
 /// The samples file is created only where no entry stands: a second creation and a link at the path are refused
@@ -1313,7 +2122,7 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
     assert!(created(&link).is_err(), "a link is refused");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
     std::fs::remove_dir_all(&dir).unwrap();
-    assert!(names_a_commit(COMMIT));
+    assert!(hexadecimal(COMMIT, 40));
     for other in [
         "",
         &COMMIT[1..],
@@ -1321,7 +2130,7 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
         &COMMIT.to_uppercase(),
         &COMMIT.replace('0', "g"),
     ] {
-        assert!(!names_a_commit(other), "{other:?}");
+        assert!(!hexadecimal(other, 40), "{other:?}");
     }
 }
 
@@ -1361,7 +2170,8 @@ use crate::net::serving::Serving;
 use crate::storage::{Buffer, EngineBudget, PoolKind};
 ";
     assert_eq!(crate_uses(text), crate_uses(named));
-    // Outside the crate the file names the standard library and the digest of the plan's text alone.
+    // Among its `use` items the file names, outside the crate, the standard library and `sha2` alone, which
+    // digests the plan's text and the tape's; its code names `libc` by path.
     let outside = text.lines().filter(|line| {
         line.starts_with("use ")
             && !line.starts_with("use crate::")
@@ -1390,26 +2200,164 @@ use crate::storage::{Buffer, EngineBudget, PoolKind};
     assert!(text.contains("link.send") && text.contains("link.receive"));
 }
 
-/// A run whose transport started a recovery of its port is refused, with the count of them.
+/// A run whose transport started a recovery of its port is refused, with the count of them, one recovery as
+/// much as two.
 #[test]
 fn a_run_with_a_recovery_of_the_port_is_refused() {
     assert_eq!(unrecovered(0), Ok(()));
+    assert_eq!(
+        unrecovered(1).unwrap_err(),
+        "the transport started 1 recoveries of its port inside the run"
+    );
     assert_eq!(
         unrecovered(2).unwrap_err(),
         "the transport started 2 recoveries of its port inside the run"
     );
 }
 
-/// The environment value that makes [`a_child_writes_the_readiness_line_and_waits`] the child of the case
-/// behind it.
+/// A case's verdict behind its teardown: the run's own refusal first, then a recovery of the port, then a line
+/// that did not reach standard error. The case's last line is written only where none of them stands, once, and
+/// a last line that is not written fails the case as well.
+#[test]
+fn a_case_writes_its_last_line_only_behind_a_whole_run_with_no_recovery() {
+    let calls = Cell::new(0);
+    let last = || {
+        calls.set(calls.get() + 1);
+        Ok(())
+    };
+    let unwritten = || Err(std::io::Error::other("closed"));
+    let filled = "the part hit filled the storage of its 8 rows".to_owned();
+    let recovered = "the transport started 1 recoveries of its port inside the run";
+    let untold = "a line of the case did not reach standard error: closed";
+    assert_eq!(
+        verdict(Err(filled.clone()), 0, Ok(()), last),
+        Err(filled.clone())
+    );
+    assert_eq!(
+        verdict(Err(filled.clone()), 1, unwritten(), last),
+        Err(filled)
+    );
+    assert_eq!(verdict(Ok(()), 1, Ok(()), last).unwrap_err(), recovered);
+    assert_eq!(
+        verdict(Ok(()), 1, unwritten(), last).unwrap_err(),
+        recovered
+    );
+    assert_eq!(verdict(Ok(()), 0, unwritten(), last).unwrap_err(), untold);
+    assert_eq!(calls.get(), 0, "no last line behind a refusal");
+    assert_eq!(verdict(Ok(()), 0, Ok(()), last), Ok(()));
+    assert_eq!(calls.get(), 1, "the last line, once");
+    assert_eq!(verdict(Ok(()), 0, Ok(()), unwritten).unwrap_err(), untold);
+}
+
+/// The order of each hardware case's body, which only a run on the pair executes, read from the file's text:
+/// the peer's route is read ahead of the port's bring-up, the allowance counters behind the last turn are read
+/// ahead of the port's hand-back, the closing lines are written ahead of the teardown and the verdict stands
+/// behind it; the pinger checks its samples path, admits its inputs and draws its word ahead of the bring-up,
+/// creates the samples file behind it, and writes its run's refusal ahead of the teardown.
+#[test]
+fn each_hardware_case_keeps_the_order_of_its_body() {
+    let text = include_str!("raw_wire.rs");
+    let (_, bodies) = text
+        .split_once("\nfn the_owner_answers_prepared_datagrams() {")
+        .unwrap();
+    let (owner, client) = bodies
+        .split_once("\nfn the_client_times_prepared_datagrams() {")
+        .unwrap();
+    let (client, _) = client
+        .split_once("\n#[path = \"raw_wire_tests.rs\"]")
+        .unwrap();
+    let ordered = |body: &str, steps: &[&str]| {
+        let places: Vec<usize> = steps
+            .iter()
+            .map(|step| {
+                let place = body.find(step);
+                place.unwrap_or_else(|| panic!("the body holds no {step}"))
+            })
+            .collect();
+        assert!(places.is_sorted(), "{steps:?} stand at {places:?}");
+    };
+    let close = [
+        "let stations = route(",
+        "dataplane!(",
+        "let before = port.allowances();",
+        "over(port, stations",
+        "let report = link.report();",
+        "let after = link.port().allowances();",
+        "let port = link.into_port();",
+        "closing(&report, &before, &after)",
+        "teardown(port, pools, registration, &arena);",
+        "finish(env);",
+        "release(arena);",
+        "verdict(",
+    ];
+    ordered(owner, &close);
+    ordered(client, &close);
+    ordered(
+        owner,
+        &[
+            "dataplane!(",
+            "observe(format_args!(\"{READY}\"))",
+            "end.answer();",
+            "drop(serving);",
+        ],
+    );
+    ordered(
+        client,
+        &[
+            "placed(samples)",
+            "admitted(",
+            "pinger_word()",
+            "mappings();",
+            "let stations = route(",
+            "dataplane!(",
+            "end.name_pinger(word);",
+            "created(samples)",
+            "Settled(",
+            "run(&mut end",
+            "sync_all()",
+            "the raw wire case ends: {reason}",
+            "teardown(port, pools, registration, &arena);",
+            "observe: raw-wire samples written",
+            "verdict(written, report.resets, told, last)",
+        ],
+    );
+}
+
+/// The environment value that makes a child case of this file the child of the case behind it: `ready` for
+/// [`a_child_writes_the_readiness_line_and_waits`] and `unwritable` for
+/// [`a_child_s_line_fails_where_standard_error_takes_no_write`].
 const LINE_CHILD: &str = "KESTRIKE_RAW_WIRE_LINE_CHILD";
 
-/// Started by the case behind it, with [`LINE_CHILD`] set: writes the readiness line as the responder does,
-/// prints a line through the print macro and waits until its standard input ends. In any other run it does
-/// nothing.
+/// The line a launcher waits for, byte for byte.
+const READY_LINE: &str = "observe: raw-wire responder ready\n";
+
+/// The test harness of this executable on the one case `case` of this file, with [`LINE_CHILD`] set to `role`
+/// and the harness's own options, its output captured. The child is spawned while no fixture or lock-holding
+/// membership of the process lives, as the crate's children are.
+fn harness(case: &str, role: &str) -> std::process::Command {
+    let case = format!("net::host_pair_tests::raw_wire::tests::{case}");
+    let mut harness = std::process::Command::new(std::env::current_exe().unwrap());
+    harness.args([case.as_str(), "--exact", "--test-threads=1"]);
+    harness
+        .env(LINE_CHILD, role)
+        .env_remove("RUST_TEST_NOCAPTURE");
+    harness
+}
+
+/// Spawns `harness` as the crate's children are spawned.
+fn spawned(harness: &mut std::process::Command) -> std::process::Child {
+    let quiet = crate::bind::fixture::spawn_quiet();
+    let child = harness.spawn();
+    drop(quiet);
+    child.unwrap()
+}
+
+/// Started by the case behind it, with [`LINE_CHILD`] set to `ready`: writes the readiness line as the responder
+/// does, prints a line through the print macro and waits until its standard input ends. In any other run it
+/// does nothing.
 #[test]
 fn a_child_writes_the_readiness_line_and_waits() {
-    if std::env::var_os(LINE_CHILD).is_none() {
+    if std::env::var(LINE_CHILD).as_deref() != Ok("ready") {
         return;
     }
     observe(format_args!("{READY}")).unwrap();
@@ -1421,19 +2369,14 @@ fn a_child_writes_the_readiness_line_and_waits() {
 /// A case's line reaches standard error past the harness's capture, while the case runs: a harness started with
 /// its own options, on a case that writes the readiness line as the responder does and then waits, shows that
 /// line alone on its standard error with the case still running, and nothing the case prints through the print
-/// macro though the case passes.
+/// macro though the case passes. The line is the launcher's, byte for byte.
 #[test]
 fn a_case_s_line_reaches_standard_error_while_the_case_runs_under_the_harness_s_capture() {
     use std::io::{BufRead, BufReader, Read};
-    use std::process::{Command, Stdio};
-    let case = "net::host_pair_tests::raw_wire::tests::a_child_writes_the_readiness_line_and_waits";
-    let mut harness = Command::new(std::env::current_exe().unwrap());
-    harness.args([case, "--exact", "--test-threads=1"]);
-    harness
-        .env(LINE_CHILD, "1")
-        .env_remove("RUST_TEST_NOCAPTURE");
+    use std::process::Stdio;
+    let mut harness = harness("a_child_writes_the_readiness_line_and_waits", "ready");
     harness.stdin(Stdio::piped()).stdout(Stdio::piped());
-    let mut child = harness.stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = spawned(harness.stderr(Stdio::piped()));
     let mut said = BufReader::new(child.stderr.take().unwrap());
     let (lines, told) = std::sync::mpsc::channel();
     // The reader hands over the first line as it arrives and returns what follows it once the stream ends.
@@ -1453,29 +2396,42 @@ fn a_case_s_line_reaches_standard_error_while_the_case_runs_under_the_harness_s_
     out.read_to_string(&mut printed).unwrap();
     let status = child.wait().unwrap();
     let rest = reader.join().unwrap();
-    assert_eq!(first, Ok(format!("{READY}\n")), "the first line");
+    assert_eq!(first.as_deref(), Ok(READY_LINE), "the first line");
+    assert_eq!(format!("{READY}\n"), READY_LINE);
     assert!(running, "the case still ran when its line stood");
     let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
     assert!(passed, "{status:?}\n{printed}");
     assert_eq!(rest, "", "the harness's standard error behind the line");
 }
 
-/// The samples path holds no entry only where its lookup finds nothing: an entry is refused, and so is a
-/// lookup that fails otherwise, here under a parent that is a file.
+/// Started by the case behind it, with [`LINE_CHILD`] set to `unwritable` and a standard error that takes no
+/// write: the line's write fails. In any other run it does nothing.
 #[test]
-fn a_samples_path_that_does_not_read_is_no_free_name() {
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-wire-vacant", 0o700);
-    assert_eq!(vacant(&dir.join("free.samples")), Ok(()));
-    let held = dir.join("held.samples");
-    std::fs::write(&held, "kept").unwrap();
-    assert_eq!(
-        vacant(&held).unwrap_err(),
-        "KESTRIKE_RAW_SAMPLES names a path that holds an entry"
+fn a_child_s_line_fails_where_standard_error_takes_no_write() {
+    if std::env::var(LINE_CHILD).as_deref() != Ok("unwritable") {
+        return;
+    }
+    let unwritten = observe(format_args!("{READY}"));
+    assert!(unwritten.is_err(), "the line was reported as written");
+}
+
+/// A line that does not reach standard error fails its write: under a standard error opened for reading alone,
+/// which takes no write, the child's line returns an error, where the standard library's own handle reports
+/// such a write as done and the responder would serve a launcher that never read its readiness line.
+#[test]
+fn a_line_that_standard_error_does_not_take_fails_its_write() {
+    use std::process::Stdio;
+    let mut harness = harness(
+        "a_child_s_line_fails_where_standard_error_takes_no_write",
+        "unwritable",
     );
-    let under = vacant(&held.join("wire.samples")).unwrap_err();
-    let unread = "KESTRIKE_RAW_SAMPLES names a path that does not read: ";
-    assert!(under.starts_with(unread), "{under}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    let unwritable = std::fs::File::open("/dev/null").unwrap();
+    harness.stdin(Stdio::null()).stdout(Stdio::piped());
+    let child = spawned(harness.stderr(unwritable));
+    let ended = child.wait_with_output().unwrap();
+    let printed = String::from_utf8_lossy(&ended.stdout);
+    let passed = ended.status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+    assert!(passed, "{:?}\n{printed}", ended.status);
 }
 
 /// A request the transport took nothing of, with its post left uncertain, is followed by the transport's own
@@ -1504,6 +2460,103 @@ fn a_request_the_transport_left_uncertain_is_followed_by_the_transport_s_turn() 
     let requests = sent.iter().filter(|sent| sent.0 == FILL).count();
     let rows = pinger.rows.len();
     assert_eq!((requests, pinger.sequence as usize), (rows, rows));
+}
+
+/// SPAN: a fill whose queued DATA datagrams the next batch would offer is ended as lost ahead of that batch once
+/// it stands a second behind its send, on a turn whose loss scan did not read its slot as well, and no further
+/// datagram of it leaves. A younger fill queued behind it keeps its run, which leaves whole and in order, and
+/// the freed slot's next fill stands behind that run in the sending order.
+#[test]
+fn a_fill_a_second_behind_its_send_is_lost_ahead_of_the_batch_that_would_send_its_data() {
+    let ((mut near, mut far), probes) = ends_over(128);
+    let mut pinger = Pinger::new(&mut near, vec![241_059], storage(8));
+    let now = Cell::new(0);
+    let clock = || now.get();
+    assert!(pinger.start(true, 0, &clock), "a fill sent at 0, on slot 0");
+    now.set(600_000);
+    assert!(
+        pinger.start(true, 0, &clock),
+        "a fill sent at 600,000, on slot 1"
+    );
+    bare(&mut far, (REPLY, 0, 1), (241_059, 0));
+    bare(&mut far, (REPLY, 1, 2), (241_059, 0));
+    pinger.receive(&clock);
+    assert_eq!(pinger.end.sending, [0, 1]);
+    // The wire slot and the place of each DATA datagram the pinger's transport took since the last reading.
+    let data = || -> Vec<(u16, u8)> {
+        let mut sent = probes[0].stamps.borrow_mut();
+        let data = sent.iter().filter(|sent| sent.0 == DATA);
+        let data = data.map(|sent| (sent.1, sent.2)).collect();
+        sent.clear();
+        data
+    };
+    pinger.flush(999_999);
+    let first: Vec<(u16, u8)> = (0..8).map(|place| (0, place)).collect();
+    assert_eq!(
+        data(),
+        first,
+        "the older fill's first eight, a microsecond short of its second"
+    );
+    pinger.flush(1_000_000);
+    assert_eq!(
+        (pinger.rows[0].span_us, pinger.rows[0].lost, pinger.live),
+        (1_000_000, true, 1),
+        "lost at the turn that would have sent its next datagrams"
+    );
+    let second: Vec<(u16, u8)> = (0..8).map(|place| (1, place)).collect();
+    assert_eq!(
+        data(),
+        second,
+        "the batch holds the younger fill's datagrams alone"
+    );
+    assert_eq!(pinger.end.sending, [1]);
+    assert!(!pinger.end.slots[0].queued && pinger.end.slots[0].out == 0);
+    now.set(1_000_000);
+    assert!(
+        pinger.start(true, 0, &clock),
+        "a third fill, on the freed slot 0"
+    );
+    bare(&mut far, (REPLY, 0, 3), (241_059, 0));
+    pinger.receive(&clock);
+    assert_eq!(pinger.end.sending, [1, 0], "behind the younger fill's run");
+    for _ in 0..7 {
+        pinger.flush(1_000_000);
+    }
+    let younger = (8..30).map(|place| (1, place));
+    let rest: Vec<(u16, u8)> = younger.chain((0..30).map(|place| (0, place))).collect();
+    assert_eq!(data(), rest, "each run whole and in order");
+    bare(&mut far, (ACK, 1, 2), (241_059, 0));
+    bare(&mut far, (ACK, 0, 3), (241_059, 0));
+    pinger.receive(&clock);
+    let lost: Vec<bool> = pinger.rows.iter().map(|row| row.lost).collect();
+    assert_eq!((lost, pinger.live), (vec![true, false, false], 0));
+}
+
+/// SPAN and PREPARED: a part runs inside the memory that stood before it. Over the in-memory link, whose own
+/// work is not counted, two rate parts at depth 2, of hits and of fills of a one-datagram and a thirty-datagram
+/// object, with sends the link takes in part, allocate nothing on either end.
+#[test]
+fn a_part_allocates_nothing_on_either_end() {
+    let ((mut near, far), probes) = ends_over(16);
+    for probe in &probes {
+        probe.sent.borrow_mut().reserve(1 << 16);
+        probe.stamps.borrow_mut().reserve(1 << 16);
+    }
+    let far = RefCell::new(far);
+    let clock = stepped(|_| far.borrow_mut().answer());
+    let mut pinger = Pinger::new(&mut near, vec![241_059, 8076], storage(256));
+    let section = [row(0, 0, 0), row(0, 1, 1)];
+    let before = crate::instrument::allocations();
+    pinger.closed(&section, false, 2, 60_000, &clock);
+    let hits = pinger.rows.len();
+    let whole = pinger.rows.iter().all(|row| !row.lost);
+    pinger.closed(&section, true, 2, 60_000, &clock);
+    let allocated = crate::instrument::allocations() - before;
+    assert_eq!(allocated, 0, "allocations inside the two parts");
+    assert!(hits > 2 && whole, "{hits} hits");
+    assert!(pinger.rows.len() > 2 && pinger.rows.iter().all(|row| !row.lost));
+    let short = probes.iter().any(|probe| probe.sent.borrow().len() > 64);
+    assert!(short, "more datagrams than the link holds at once");
 }
 
 /// SPAN and EXCHANGE: a fill whose reply arrives a second behind its send is lost at the reply and sends no
@@ -1545,6 +2598,14 @@ fn a_lost_fill_sends_no_further_data_datagram() {
 fn the_rows_storage_is_reserved_ahead_of_the_run_and_bounds_each_part() {
     let rows = reserved(&plan(), &tape()).unwrap();
     assert_eq!(rows.len(), 300_000, "each row touched");
+    // The reserve follows `saturation_s` and not `steady_s`, whichever is the longer.
+    let spans = |steady_s: u64, saturation_s: u64| Plan {
+        steady_s,
+        saturation_s,
+        ..plan()
+    };
+    assert_eq!(reserved(&spans(1, 3), &tape()).unwrap().len(), 900_000);
+    assert_eq!(reserved(&spans(3, 1), &tape()).unwrap().len(), 300_000);
     let ((mut pinger, responder), probes) = ends();
     let mut out = Vec::new();
     let inputs = (&plan(), &tape(), COMMIT);
@@ -1560,6 +2621,79 @@ fn the_rows_storage_is_reserved_ahead_of_the_run_and_bounds_each_part() {
     assert_eq!(
         filled.unwrap_err(),
         "the part hit-1 filled the storage of its 8 rows"
+    );
+    // The refused part wrote no line: the text holds the header and the open part alone, closed.
+    let text = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines.len(),
+        11,
+        "the header, the open part's two lines and its eight rows"
+    );
+    assert_eq!(lines[0], header(PLAN_SHA256, TAPE_SHA256));
+    assert!(lines[1].starts_with("{\"part\":\"open\",\"depth\":0,"));
+    assert!(lines[10].starts_with("{\"part\":\"open\",\"end_us\":"));
+    assert!(!text.contains("hit-1") && text.ends_with('\n'));
+}
+
+/// SPAN: a row's stamp holds a span of `u32::MAX` microseconds at the most. An exchange found lost exactly that
+/// far behind its send is written with that end, and one found a microsecond later, by the loss scan or by its
+/// last datagram, marks its part, which the run then refuses once the part ended, with none of the part's rows
+/// written, so no row stands with an earlier end than the clock read that ended it. The span is the row's own:
+/// each exchange is sent at the read ahead of the one that ends it.
+#[test]
+fn a_row_that_ends_further_behind_its_send_than_its_stamp_holds_ends_the_run_with_its_part() {
+    let most = u64::from(u32::MAX);
+    let ((mut near, mut far), _probes) = ends();
+    let mut pinger = Pinger::new(&mut near, vec![8076], storage(8));
+    let now = Cell::new(1000);
+    let clock = || now.get();
+    assert!(pinger.start(false, 0, &clock), "a hit sent at 1,000");
+    pinger.expire(1000 + most);
+    assert_eq!(
+        (
+            pinger.rows[0].span_us,
+            pinger.rows[0].lost,
+            pinger.outlasted
+        ),
+        (u32::MAX, true, false),
+        "a span of u32::MAX microseconds is the row's own"
+    );
+    assert!(pinger.start(false, 0, &clock), "a second hit sent at 1,000");
+    pinger.expire(1001 + most);
+    assert_eq!((pinger.rows[1].lost, pinger.live), (true, 0));
+    assert!(pinger.outlasted, "a microsecond more than a stamp holds");
+    pinger.outlasted = false;
+    assert!(pinger.start(false, 0, &clock), "a third hit sent at 1,000");
+    bare(&mut far, (DATA, 0, 3), (8076, 0));
+    now.set(1001 + most);
+    pinger.receive(&clock);
+    assert_eq!((pinger.rows[2].lost, pinger.live), (true, 0));
+    assert!(pinger.outlasted, "at the row's last datagram as well");
+    drop(pinger);
+    // A run whose clock stands 2^32 microseconds further at its fourth read, behind the send of the open part's
+    // first request: the turn that finds the exchange lost ends it more than a stamp holds behind its send, the
+    // part runs to its end, and the run is refused with the header alone written.
+    let ((mut pinger, _responder), probes) = ends();
+    let reads = Cell::new(0_u64);
+    let clock = || match reads.replace(reads.get() + 1) {
+        read @ 0..=2 => read * 1000,
+        read => read * 1000 + (1 << 32),
+    };
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let ended = run(&mut pinger, inputs, rows, &clock, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a row of the part open lasted longer than the microseconds its stamp holds"
+    );
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text, header(PLAN_SHA256, TAPE_SHA256) + "\n");
+    assert_eq!(
+        *probes[0].sent.borrow(),
+        [HEADER_LEN; 8],
+        "the open part ran to its last row"
     );
 }
 
@@ -1605,7 +2739,8 @@ fn the_responder_drops_a_request_older_than_its_slot_s_last_and_serves_a_second_
     );
     assert_eq!((far.slots[0].sequence, far.slots[0].out), (8, 22));
     // A second pinger, under its own word: its first request on slot 0 is of sequence 1, below the slot's 8.
-    assert!(pinger_word().is_ok(), "a pinger's word is drawn");
+    let drawn = (pinger_word().unwrap(), pinger_word().unwrap());
+    assert_ne!(drawn.0, drawn.1, "two draws of a pinger's word");
     near.name_pinger(0x0000_0001_a1b2_c3d4);
     let mut pinger = Pinger::new(&mut near, vec![8240], storage(4));
     let now = Cell::new(0);
@@ -1760,10 +2895,10 @@ fn a_part_holds_at_most_the_rows_the_tool_reads_of_a_part() {
 }
 
 /// SPAN: a part runs inside the rows' storage, and a request waits for a free slot. A rate part that fills the
-/// storage starts no further exchange, though its second goes on: it holds the storage's rows, which stand
-/// where they stood, and ends with every exchange ended. With all 1,024 slots in flight, a start sends nothing
-/// and takes no sequence and no row, though the storage and the link hold more, and the request starts once a
-/// slot is free.
+/// storage starts no further exchange and ends once its last exchange ended, far ahead of its second's end: it
+/// holds the storage's rows, which stand where they stood, every one of them whole. With all 1,024 slots in
+/// flight, a start sends nothing and takes no sequence and no row, though the storage and the link hold more,
+/// and the request starts once a slot is free.
 #[test]
 fn a_part_stops_at_its_storage_and_a_request_waits_for_a_free_slot() {
     let ((mut near, far), probes) = ends();
@@ -1776,7 +2911,10 @@ fn a_part_stops_at_its_storage_and_a_request_waits_for_a_free_slot() {
     let (room, held, stood) = (pinger.room, pinger.rows.capacity(), pinger.rows.as_ptr());
     assert!(room == 8 && held >= 64, "{room} rows of {held}");
     let (begin_us, end_us) = pinger.closed(&[row(0, 0, 0)], false, 2, 1_000_000, &clock);
-    assert!(end_us - begin_us >= 1_000_000, "the part lasts its second");
+    assert!(
+        end_us - begin_us < 100_000,
+        "the part ends with its last exchange, ahead of its second's end"
+    );
     assert_eq!(
         (
             pinger.rows.len(),
@@ -1839,22 +2977,18 @@ fn the_samples_oracle_holds_each_part_to_one_close() {
     }
 }
 
-/// The samples header names the plan a run was made under: `facts` holds, as its last member, the SHA-256 of
-/// the plan's text as the reader was handed it. The fixture plan and a plan whose classes take the same DATA
-/// datagrams give header lines that differ in that member alone, and a text with the same figures that lacks
-/// its last line's end is another plan.
+/// The samples header names the plan a run was made under: `facts` holds, as `plan_sha256` ahead of the tape's
+/// digest, the SHA-256 of the plan's text as the reader was handed it. The fixture plan and a plan whose classes
+/// take the same DATA datagrams give header lines that differ in that member alone. A plan of the same figures
+/// in other bytes, here without its last line feed, is refused: its digest is one the tool's reader prints for
+/// no workload.
 #[test]
 fn the_header_names_the_plan_by_the_digest_of_its_text() {
-    let edged = "0496985ecac84e6a8d52b2ab81e83721624c3151e74a03b63500f0c00aeefbd1";
-    let sizes = (
-        "object_bytes 8192 15743 241011 8076",
-        "object_bytes 16336 8145 241011 8192",
-    );
     let plans = [
         (plan(), PLAN_SHA256),
         (
-            Plan::read(&PLAN_TEXT.replace(sizes.0, sizes.1)).unwrap(),
-            edged,
+            Plan::read(&PLAN_TEXT.replace(SIZES, EDGED_SIZES)).unwrap(),
+            EDGED_PLAN_SHA256,
         ),
     ];
     for (plan, digest) in &plans {
@@ -1865,21 +2999,14 @@ fn the_header_names_the_plan_by_the_digest_of_its_text() {
         let inputs = (plan, &tape(), COMMIT);
         run(&mut pinger, inputs, rows, &stepped(|_| {}), &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
-        let header = format!(
-            "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{digest}\",\"tape_sha256\":\"{TAPE_SHA256}\"}}}}"
-        );
+        let header = header(digest, TAPE_SHA256);
         assert_eq!(text.lines().next(), Some(header.as_str()));
     }
-    let unended = Plan::read(PLAN_TEXT.trim_end()).unwrap();
-    assert_ne!(unended.sha256, PLAN_SHA256);
-    let figures = Plan {
-        sha256: PLAN_SHA256.to_owned(),
-        ..unended
-    };
-    assert_eq!(figures, plan(), "the same figures");
+    assert_eq!(Plan::read(PLAN_TEXT.trim_end()).unwrap_err(), UNWRITTEN);
 }
 
-/// The samples header names the tape a run was made under: `facts` holds, as its last member, the SHA-256 of
+/// The samples header names the tape a run was made under: `facts` holds, as `tape_sha256`, its last member,
+/// the SHA-256 of
 /// the tape's whole text as the reader was handed it, the fixture tape's a known answer whatever the steady
 /// span keeps of its open section. A tape with one key exchanged for another key of its class, with the same
 /// operations, classes, offsets and counts, gives the same rows under a header that differs in that member
@@ -1889,12 +3016,12 @@ fn the_header_names_the_tape_by_the_digest_of_its_text() {
     let rekeyed = "e89cbdf3bb33b76b5d5d3a9f695f31e55070e0a80556aadff6268796394394e0";
     let keys = ("[0,\"get\",2,1,1]", "[0,\"get\",1,1,1]");
     assert_eq!(TAPE_TEXT.matches(keys.0).count(), 1, "the first open row");
-    let other = Tape::read(&TAPE_TEXT.replacen(keys.0, keys.1, 1), 1_000_000).unwrap();
+    let other = Tape::read(&TAPE_TEXT.replacen(keys.0, keys.1, 1), 1_000_000, 8).unwrap();
     assert_eq!(
         (tape().sha256.as_str(), other.sha256.as_str()),
         (TAPE_SHA256, rekeyed)
     );
-    let half = Tape::read(TAPE_TEXT, 500_000).unwrap();
+    let half = Tape::read(TAPE_TEXT, 500_000, 8).unwrap();
     assert_eq!((half.open.len(), half.sha256.as_str()), (4, TAPE_SHA256));
     let shape = |tape: &Tape| -> Vec<(u64, usize)> {
         let rows = tape.load.iter().chain(&tape.open).chain(&tape.saturation);
@@ -1910,14 +3037,10 @@ fn the_header_names_the_tape_by_the_digest_of_its_text() {
         run(&mut pinger, inputs, rows, &stepped(|_| {}), &mut out).unwrap();
         String::from_utf8(out).unwrap()
     };
-    let header = |digest: &str| {
-        format!(
-            "{{\"raw\":\"wire\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"data_datagrams\":[2,2,30,1],\"plan_sha256\":\"{PLAN_SHA256}\",\"tape_sha256\":\"{digest}\"}}}}"
-        )
-    };
     let (fixture, exchanged) = (made(&tape()), made(&other));
-    assert_eq!(fixture.lines().next(), Some(header(TAPE_SHA256).as_str()));
-    assert_eq!(exchanged.lines().next(), Some(header(rekeyed).as_str()));
+    let headed = |digest: &str| header(PLAN_SHA256, digest);
+    assert_eq!(fixture.lines().next(), Some(headed(TAPE_SHA256).as_str()));
+    assert_eq!(exchanged.lines().next(), Some(headed(rekeyed).as_str()));
     let same = fixture.lines().skip(1).eq(exchanged.lines().skip(1));
     assert!(same, "the same rows under both headers");
 }

@@ -8,8 +8,10 @@
 //! and `KESTRIKE_RAW_SAMPLES`, an absolute path that holds no entry, where the case creates the raw samples file.
 //! The file's directory and every directory above it, on the path as given and on its canonical form, is owned by
 //! root or the running user and writable by neither its group nor others, as [`private_state_dir`] checks it, so a
-//! private directory below a shared one, a sticky `/tmp` among them, is refused. The prefill overwrites the first
-//! `volume_gib` GiB of the volume, so the volume is one the cell may wipe.
+//! private directory below a shared one, a sticky `/tmp` among them, is refused. A link on the way is taken where
+//! root or the running user owns it, and every entry its target leads through is held to the same rule. The path
+//! ends in the file's name: one that goes on behind it, by a separator or a `.`, is refused. The prefill
+//! overwrites the first `volume_gib` GiB of the volume, so the volume is one the cell may wipe.
 //!
 //! The rules the case keeps:
 //!
@@ -31,14 +33,15 @@
 //!   behind the pick that returned its last completion. A row the queue cannot take whole waits and keeps its
 //!   intended send. The buffers are reserved and touched before a part starts, and a part runs inside that memory
 //!   and the rows' storage. A part ends the case when a minute passes with a command outstanding and no
-//!   completion.
+//!   completion, and when a row ends more than 2^32 - 1 microseconds behind its start, the longest span its
+//!   stamp holds, at the pick that returned its last completion.
 //! - ROWS: a part holds at most 2^25 rows, the count the tool's reader takes of one part. The rows' storage is one
 //!   allocation of 16 bytes a row, at most 512 MiB, reserved and touched before the attach: room for the open
 //!   section's rows inside `steady_s`, for 300,000 rows a second of `saturation_s` up to the 2^25, and for one
 //!   queue of prefill commands. A tape whose open section holds more than 2^25 rows inside `steady_s` is refused
 //!   before the attach, and a rate part that fills the storage ends the case with no line of the part written.
 //!   Above a `saturation_s` of 111 seconds the 2^25 rows, and not the 300,000 rows a second, bound the rate a
-//!   part can hold: 2^25 rows divided by the span.
+//!   part can hold: 2^25 rows divided by the part's `saturation_s`.
 //! - FLUSH: the driver's commands are read, write and reservation. A plan whose `raw_flush` is true asks for a
 //!   flush behind each write, so the case refuses it, and the case runs only on a volume whose Identify data
 //!   admits durable completions: whole, of the attached volume, and reporting the volatile write cache absent.
@@ -66,7 +69,7 @@
 use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
@@ -138,12 +141,16 @@ struct Plan {
 }
 
 impl Plan {
+    /// Reads a plan only where writing its figures again, as `measure-raw-pair plan` writes them, gives the text's
+    /// bytes: each line ended by one line feed, each number without a sign or a leading zero.
+    ///
     /// # Errors
     ///
     /// The first line that carries another name than its place's or a value of another form, a plan of another
     /// count of lines, a plan whose sizes name no class, more than 255 classes or another count of metadata
-    /// sizes, a concurrency outside 1 to [`CONCURRENCY_MAX`], and a `steady_s` or a `saturation_s` outside 1 to
-    /// [`DURATION_MAX_S`].
+    /// sizes, a concurrency outside 1 to [`CONCURRENCY_MAX`], a `steady_s` or a `saturation_s` outside 1 to
+    /// [`DURATION_MAX_S`], and a text of other bytes than the plan's lines written again, as one with a carriage
+    /// return, without its last line feed or with a number written `+2` or `02`.
     fn read(text: &str) -> Result<Self, String> {
         let lines: Vec<&str> = text.lines().collect();
         let value = |at: usize| {
@@ -178,10 +185,7 @@ impl Plan {
                 "false" => false,
                 _ => return Err("the plan's raw_flush is neither true nor false".to_owned()),
             },
-            sha256: Sha256::digest(text.as_bytes())
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            sha256: sha256(text),
         };
         let classes = plan.object_bytes.len();
         if lines.len() != PLAN.len()
@@ -204,6 +208,31 @@ impl Plan {
                     "the plan's {name} is outside 1 to {DURATION_MAX_S}"
                 ));
             }
+        }
+        let spaced = |values: &[u64]| {
+            let written: Vec<String> = values.iter().map(u64::to_string).collect();
+            written.join(" ")
+        };
+        let figures = [
+            spaced(&plan.object_bytes),
+            spaced(&plan.metadata_bytes),
+            plan.population_objects.to_string(),
+            plan.volume_gib.to_string(),
+            plan.concurrency.to_string(),
+            plan.steady_s.to_string(),
+            plan.saturation_s.to_string(),
+            plan.raw_flush.to_string(),
+        ];
+        let lines = PLAN.iter().zip(&figures);
+        let written: String = lines
+            .map(|(name, figure)| format!("{name} {figure}\n"))
+            .collect();
+        // The header's digest is of these bytes, and the tool's reader holds it to the plan it prints.
+        if written != text {
+            return Err(
+                "the plan's bytes are not the lines measure-raw-pair plan writes for its figures"
+                    .to_owned(),
+            );
         }
         Ok(plan)
     }
@@ -242,16 +271,21 @@ impl Tape {
     }
 
     /// Reads a tape of form 1 and keeps, of its open section, the rows whose offset lies below `steady_us`. A line
-    /// is read only where writing its values again, as the tape's writer writes them, gives the line's bytes.
+    /// is read only where writing its values again, as the tape's writer writes them, gives the line's bytes, and
+    /// each line ends with one line feed.
     ///
     /// # Errors
     ///
-    /// A first line that is no header of form 1; a section that does not open in the tape's order with its count
-    /// of rows and, for `open`, its positive rate; a saturation section of another count of rows than the load
-    /// section's; a row that is missing or is not the row of its place, as [`request`] reads it; an open section
-    /// that holds more than `rows_max` rows below `steady_us`; and a line behind the last section's rows.
+    /// A text that does not end with a line feed; a first line that is no header of form 1; a section that does
+    /// not open in the tape's order with its count of rows and, for `open`, its positive rate; a saturation
+    /// section of another count of rows than the load section's; an open section whose opening puts more than
+    /// `rows_max` rows below `steady_us`, refused at that line, ahead of the section's rows; a section whose kept
+    /// rows have no memory; a row that is missing or is not the row of its place, as [`request`] reads it; and a
+    /// line behind the last section's rows.
     fn read(text: &str, steady_us: u64, rows_max: usize) -> Result<Self, String> {
-        let mut lines = text.lines();
+        let ended = text.strip_suffix('\n');
+        let ended = ended.ok_or("the tape does not end with a line feed")?;
+        let mut lines = ended.split('\n');
         let members = lines.next().and_then(identity);
         let members = members.ok_or("line 1 of the tape is no header of form 1")?;
         let mut sections = [Vec::new(), Vec::new(), Vec::new()];
@@ -270,6 +304,25 @@ impl Tape {
                     "the tape's section saturation holds {count} rows, and its load section {population}"
                 ));
             }
+            // The rows the section keeps: all of them outside `open`, and of `open` the rows whose offset,
+            // `floor(index * 1,000,000 / rate)`, lies below `steady_us`: its first
+            // `ceil(steady_us * rate / 1,000,000)` rows. The opening line fixes the count, so a section of more
+            // rows than a part holds is refused here, with none of its rows read or stored.
+            let inside = (u128::from(steady_us) * u128::from(rate)).div_ceil(1_000_000);
+            let kept = match name {
+                "open" => u128::from(count).min(inside),
+                _ => u128::from(count),
+            };
+            if name == "open" && kept > rows_max as u128 {
+                return Err(format!(
+                    "the tape's open section holds more than {rows_max} rows inside steady_s"
+                ));
+            }
+            let room = usize::try_from(kept).ok();
+            let room = room.and_then(|kept| rows.try_reserve_exact(kept).ok());
+            room.ok_or_else(|| {
+                format!("no memory for the {kept} rows of the tape's section {name}")
+            })?;
             for index in 0..count {
                 let place = (name, index, rate, population);
                 let row = lines
@@ -278,13 +331,7 @@ impl Tape {
                 let row = row.ok_or_else(|| {
                     format!("row {index} of the tape's section {name} does not read")
                 })?;
-                let kept = name != "open" || row.offset_us < steady_us;
-                if kept && name == "open" && rows.len() == rows_max {
-                    return Err(format!(
-                        "the tape's open section holds more than {rows_max} rows inside steady_s"
-                    ));
-                }
-                if kept {
+                if u128::from(index) < kept {
                     rows.push(row);
                 }
             }
@@ -298,12 +345,15 @@ impl Tape {
             load,
             open,
             saturation,
-            sha256: Sha256::digest(text.as_bytes())
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            sha256: sha256(text),
         })
     }
+}
+
+/// The SHA-256 of `text`'s bytes, in 64 lowercase hexadecimal digits.
+fn sha256(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Whether `text` is `digits` lowercase hexadecimal digits.
@@ -608,15 +658,21 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     ///
     /// # Safety
     ///
-    /// `shape` holds the block, the transfer and the lengths [`Shape::of`] gives for the geometry of `disk`, so
-    /// each command is a multiple of the device's block. No command is outstanding on `disk` at the call, and no
-    /// other code submits through `disk` until every command of the rig ended, by a picked completion or a
-    /// proven stop: the rig's tokens would repeat another's. When `disk` can access `arena`'s memory outside the
-    /// program, as a controller's DMA can, the caller also aborts the process on an unwind out of any method of
-    /// the rig, and drops the rig only once a method returned with no command outstanding, as
-    /// [`prefill`](Self::prefill), [`open`](Self::open) and [`closed`](Self::closed) return and
-    /// [`start`](Self::start) does not. A dropped rig hands its buffers back to the arena, where a command still
-    /// outstanding would read or write memory the buffer's next taker holds.
+    /// `shape` is the value [`Shape::of`] gives for the geometry of `disk`, whole: its block, its transfer, its
+    /// lengths and its span, or a span of fewer whole [`UNIT`]s that still takes every class. So each range the
+    /// rig cuts, a class's and a chunk of the prefill's span, is a multiple of the device's block inside the
+    /// device. No command is outstanding on `disk` at the call, and no other code submits through `disk` until
+    /// every command of the rig ended, by a picked completion or a proven stop: the rig's tokens would repeat
+    /// another's. When `disk` may read or write a command's memory behind the submit call, as a controller's DMA
+    /// does and as a simulated device does that runs a command at a later step, the caller keeps that memory
+    /// the command's until its completion is picked or a stop is proven. It drops the rig only once a method
+    /// returned with no command outstanding, as [`prefill`](Self::prefill), [`open`](Self::open) and
+    /// [`closed`](Self::closed) return and [`start`](Self::start) does not, and it aborts the process on an
+    /// unwind out of any method of the rig, before any buffer of `arena` is acquired and before the arena is
+    /// released. A dropped rig hands its buffers back to the arena, and an unwind drops the rig with its
+    /// commands outstanding, in the frame that holds it and ahead of the caller's abort: until that abort no
+    /// code may acquire a buffer, since a command still outstanding would read or write memory the buffer's next
+    /// taker holds.
     unsafe fn new(
         disk: &'d mut D,
         arena: &'a BufferArena<TestPlatform>,
@@ -665,13 +721,28 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
         self.rows.len() >= self.limit
     }
 
-    /// Submits the commands of the range of `len` bytes at `start` together and opens its row. The clock is read
-    /// at the first submit. The caller found [`room`](Self::room) for the range and the rows' storage not
-    /// [`full`](Self::full).
+    /// Empties the rows' storage for a part's rows or for the prefill's next queue.
     ///
     /// # Panics
     ///
-    /// When a command is outside the driver's form or the driver refuses a command it has a free entry for.
+    /// When a command is outstanding: its completion names a row of the storage.
+    fn renew(&mut self) {
+        assert!(
+            self.live == 0,
+            "a part begins while a command of an earlier row is outstanding"
+        );
+        self.rows.clear();
+    }
+
+    /// Submits the commands of the range of `len` bytes at `start` together and opens its row. The clock is read
+    /// at the first submit. The caller found the rows' storage not [`full`](Self::full).
+    ///
+    /// # Panics
+    ///
+    /// Ahead of the clock's read and of the first command: when `len` is no positive multiple of the device's
+    /// block, when the range takes more commands than the 255 a row counts, when `class` is above the 255 a row
+    /// names, and when the queue has no [`room`](Self::room) for the range. Behind them: when a command is
+    /// outside the driver's form or the driver refuses a command it has a free entry for.
     fn submit(
         &mut self,
         write: bool,
@@ -680,13 +751,27 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
         len: u32,
         clock: &impl Fn() -> u64,
     ) {
-        let transfer = self.shape.transfer;
+        let (transfer, sector) = (self.shape.transfer, self.shape.sector);
+        assert!(
+            len > 0 && len.is_multiple_of(sector),
+            "a range of {len} bytes is no positive multiple of the device's {sector}-byte block"
+        );
+        let Ok(left) = u8::try_from(len.div_ceil(transfer)) else {
+            panic!("a range of {len} bytes takes more commands than the 255 a row counts")
+        };
+        let Ok(class) = u8::try_from(class) else {
+            panic!("the class {class} is above the 255 a row names")
+        };
+        assert!(
+            self.room(len),
+            "the queue has no free entry for each command of a range of {len} bytes"
+        );
         let (row, slots) = (self.rows.len() as u64, self.buffers.len() as u64);
         let start_us = clock();
         for at in (0..len).step_by(transfer as usize) {
             let bytes = (len - at).min(transfer);
             let Some(slot) = self.free.pop() else {
-                unreachable!("the caller counted a free entry for each command")
+                unreachable!("the queue had room for each command of the range")
             };
             let range = DeviceRange::new(start + u64::from(at), bytes);
             let memory = self.buffers[slot as usize].range(bytes);
@@ -696,13 +781,14 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             let token = CommandToken::from_raw(row * slots + u64::from(slot));
             // SAFETY: `slot` left the free list above and returns to it only once this command's completion is
             // picked, so its buffer is this command's alone until then and no reference to the buffer's bytes
-            // lives. The range and the memory hold `bytes` bytes, a multiple of the device's block: a class's
-            // length is one by the shape `Rig::new`'s caller vouched for, and the block divides the unit every
-            // chunk is cut at. The token names the row and the slot, which no other outstanding command of the
-            // rig holds, and by `Rig::new`'s contract the driver holds no command of other code. The buffer
-            // stays mapped and unread until the completion is picked: the rig holds it, and where the device
-            // can reach the arena, `Rig::new`'s caller aborts the process on an unwind out of this method and
-            // drops the rig only with no command outstanding.
+            // lives. The range and the memory hold `bytes` bytes, a multiple of the device's block: `len` is one
+            // by the check at this method's top, and every chunk is cut at the transfer, a multiple of the unit
+            // the block divides, by the shape `Rig::new`'s caller vouched for. The token names the row and the
+            // slot, which no other outstanding command of the rig holds, and by `Rig::new`'s contract the driver
+            // holds no command of other code. The buffer stays mapped and unread until the completion is picked:
+            // the rig holds it, and where the driver may reach the memory behind this call, `Rig::new`'s caller
+            // drops the rig only with no command outstanding and aborts the process on an unwind out of this
+            // method, before any buffer of the arena is acquired again.
             let taken = unsafe {
                 match write {
                     true => self.disk.submit_write(token, range, memory),
@@ -721,8 +807,8 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
         self.rows.push(Stamp {
             start_us,
             span_us: 0,
-            left: len.div_ceil(transfer) as u8,
-            class: class as u8,
+            left,
+            class,
             write,
             failed: false,
         });
@@ -796,7 +882,7 @@ impl<D: Disk> Rig<'_, '_, D> {
         let (span, transfer) = (self.shape.span, u64::from(self.shape.transfer));
         let mut at = 0;
         while at < span {
-            self.rows.clear();
+            self.renew();
             while at < span && !self.full() && self.room((span - at).min(transfer) as u32) {
                 let len = (span - at).min(transfer) as u32;
                 self.submit(true, 0, at, len, clock);
@@ -819,13 +905,13 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// # Panics
     ///
     /// When the rows' storage holds fewer rows than `rows`, before the part's begin: a row without room in the
-    /// storage would never start.
+    /// storage would never start. And as [`renew`](Self::renew).
     fn open(&mut self, population: u64, rows: &[Request], clock: &impl Fn() -> u64) -> (u64, u64) {
         assert!(
             rows.len() <= self.limit,
             "the rows' storage holds fewer rows than the open section"
         );
-        self.rows.clear();
+        self.renew();
         let begin_us = clock();
         let mut next = 0;
         while next < rows.len() || self.live > 0 {
@@ -846,6 +932,10 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// Returns the part's begin and end, with the rows in `self.rows` in the order they started. A part that
     /// fills the rows' storage starts no further object and returns once its last object ended, with the storage
     /// [`full`](Self::full).
+    ///
+    /// # Panics
+    ///
+    /// As [`renew`](Self::renew).
     fn closed(
         &mut self,
         section: &[Request],
@@ -854,7 +944,7 @@ impl<D: Disk> Rig<'_, '_, D> {
         duration_us: u64,
         clock: &impl Fn() -> u64,
     ) -> (u64, u64) {
-        self.rows.clear();
+        self.renew();
         let begin_us = clock();
         loop {
             let now_us = clock();
@@ -911,14 +1001,17 @@ fn part(
 ///
 /// # Errors
 ///
-/// What [`Rig::new`] and the prefill refuse, a rate part that filled the storage of its rows, and a failed write
-/// to `out`.
+/// What [`Rig::new`] refuses, a rows' storage that holds fewer rows than the tape's open section, ahead of the
+/// prefill's first write, what the prefill refuses, a rate part that filled the storage of its rows, and a failed
+/// write to `out`.
 ///
 /// # Safety
 ///
 /// As for [`Rig::new`], whose rig lives inside this call: `shape` is [`Shape::of`] the plan, the tape and the
-/// geometry of `disk`, no command is outstanding on `disk`, and when `disk` can access `arena`'s memory outside
-/// the program, as a controller's DMA can, the caller aborts the process on an unwind out of this call.
+/// geometry of `disk`, no command is outstanding on `disk`, and when `disk` may read or write a command's memory
+/// behind the submit call, as a controller's DMA does, the caller aborts the process on an unwind out of this
+/// call, before any buffer of `arena` is acquired and before the arena is released. The unwind drops the rig on
+/// its way, which hands the buffers of the commands outstanding back to the arena ahead of that abort.
 unsafe fn run<D: Disk>(
     disk: &mut D,
     arena: &BufferArena<TestPlatform>,
@@ -932,8 +1025,8 @@ unsafe fn run<D: Disk>(
         "{{\"raw\":\"volume\",{},\"built_from\":\"{commit}\",\"facts\":{{\"sector_bytes\":{},\"transfer_bytes\":{},\"large_commands\":{},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}",
         tape.members, shape.sector, shape.transfer, shape.large_commands, plan.sha256, tape.sha256
     );
-    // SAFETY: the caller's promise for this call is the rig's, which is dropped where the call returns, behind
-    // the prefill's or a part's last completion.
+    // SAFETY: the caller's promise for this call is the rig's. The rig is dropped where the call returns, behind
+    // the prefill's or a part's last completion, and on an unwind, ahead of the abort the caller promised.
     let mut rig = unsafe { Rig::new(disk, arena, shape, rows) }?;
     if tape.open.len() > rig.limit {
         return Err(format!(
@@ -984,21 +1077,35 @@ fn arena(platform: TestPlatform, count: u32) -> BufferArena<TestPlatform> {
 
 /// Checks the samples path ahead of the attach: an absolute path with no entry, whose directory and every
 /// directory above it root and the running user alone own and can write, as [`private_state_dir`] checks them, so
-/// no other user can replace an entry on the path before the file's creation. The creation refuses an entry that
-/// stands at the path all the same.
+/// no other user can replace an entry on the path before the file's creation. That check takes a link on the way
+/// where root or the running user owns it and holds every entry the link's target leads through to the same
+/// rule. The creation refuses an entry that stands at the path all the same.
 ///
 /// # Errors
 ///
 /// The sentence of the first check the path fails: a relative path, a directory on the path that is unread or
 /// that another user owns or can write, and what [`vacant`] refuses.
 fn placed(samples: &Path) -> Result<(), String> {
+    // SAFETY: reads the effective user ID.
+    let user = unsafe { libc::geteuid() };
+    placed_below(samples, |parent| private_state_dir(parent, user))
+}
+
+/// [`placed`] by the check `private` makes of the path's directory, which names the first directory it refuses:
+/// the path is absolute, its directory passes `private`, and then the path's own reading, [`vacant`], decides.
+///
+/// # Errors
+///
+/// As for [`placed`], in that order.
+fn placed_below(
+    samples: &Path,
+    private: impl FnOnce(&Path) -> Result<(), PathBuf>,
+) -> Result<(), String> {
     if !samples.is_absolute() {
         return Err("KESTRIKE_RAW_SAMPLES is no absolute path".to_owned());
     }
     let parent = samples.parent().unwrap_or(samples);
-    // SAFETY: reads the effective user ID.
-    let private = private_state_dir(parent, unsafe { libc::geteuid() });
-    if let Err(shared) = private {
+    if let Err(shared) = private(parent) {
         return Err(format!(
             "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
         ));
@@ -1006,13 +1113,19 @@ fn placed(samples: &Path) -> Result<(), String> {
     vacant(samples)
 }
 
-/// Whether no entry stands at `samples`, read without following a link there.
+/// Whether no entry stands at `samples`, read without following a link there. A path that goes on behind its
+/// file's name, by a separator or a `.`, is refused first: an lstat of such a path follows a link at the name.
 ///
 /// # Errors
 ///
-/// An entry at the path, a link without a target among them, and a path that is read as neither an entry nor the
-/// lack of one, as a path below a file is.
+/// A path that does not end in the name of a file, an entry at the path, a link without a target among them, and
+/// a path that is read as neither an entry nor the lack of one, as a path below a file is.
 fn vacant(samples: &Path) -> Result<(), String> {
+    let path = samples.as_os_str().as_encoded_bytes();
+    let named = samples.file_name();
+    if !named.is_some_and(|name| path.ends_with(name.as_encoded_bytes())) {
+        return Err("KESTRIKE_RAW_SAMPLES does not end in the name of a file".to_owned());
+    }
     match samples.symlink_metadata() {
         Ok(_) => Err("KESTRIKE_RAW_SAMPLES names a path that holds an entry".to_owned()),
         Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1078,8 +1191,9 @@ fn durable(disk: &impl Disk) -> Result<(), String> {
 ///
 /// # Safety
 ///
-/// No command is outstanding on `disk`, and when `disk` can access `arena`'s memory outside the program, as a
-/// controller's DMA can, the caller aborts the process on an unwind out of this call.
+/// No command is outstanding on `disk`, and when `disk` may read or write a command's memory behind the submit
+/// call, as a controller's DMA does, the caller aborts the process on an unwind out of this call, before any
+/// buffer of `arena` is acquired and before the arena is released, as for [`run`].
 unsafe fn timed<D: Disk>(
     disk: &mut D,
     arena: &BufferArena<TestPlatform>,
@@ -1096,19 +1210,46 @@ unsafe fn timed<D: Disk>(
     let inputs = (plan, tape, commit);
     // SAFETY: `shape` is of this disk's geometry, and the rest is the caller's promise for this call.
     unsafe { run(disk, arena, shape, inputs, rows, clock, &mut out) }?;
-    // The run's last flush handed every byte to the file; this sync also settles the file's length.
+    // The run's last flush settled every byte and the file's length; this sync also settles the metadata a sync
+    // of the data may leave, once, behind the last timed part.
     let synced = out.0.get_ref().sync_all();
     synced.map_err(|error| format!("the samples file is not synced: {error}"))
 }
 
+/// What the case reads, checks and reserves ahead of the attach, apart from the samples path: the plan, the tape
+/// the plan runs, the commands it asks the driver to hold, [`queue`] of the plan's concurrency, and the rows'
+/// storage of [`part_rows`] for that tape, plan and queue.
+///
+/// # Errors
+///
+/// In this order: what [`Plan::read`] refuses of `plan` and [`Tape::of`] of `tape`, a `commit` that is not 40
+/// lowercase hexadecimal digits, a plan that sets `raw_flush`, so a flushed plan attaches no volume, and no
+/// memory for the rows.
+fn admitted(plan: &str, tape: &str, commit: &str) -> Result<(Plan, Tape, u32, Vec<Stamp>), String> {
+    let plan = Plan::read(plan)?;
+    let tape = Tape::of(tape, &plan)?;
+    if !hexadecimal(commit, 40) {
+        return Err("KESTRIKE_RAW_COMMIT is not 40 lowercase hexadecimal digits".to_owned());
+    }
+    if plan.raw_flush {
+        return Err("the plan sets raw_flush, and the driver holds no flush command".to_owned());
+    }
+    let depth = queue(plan.concurrency);
+    let rows = reserved(part_rows(tape.open.len(), plan.saturation_s, depth))?;
+    Ok((plan, tape, depth, rows))
+}
+
 /// The volume's raw part of the ceiling run: after one prefill of the span, the tape's open section and the four
-/// rate parts run against the driver alone, and the samples file holds a row for each object. The case reads its
-/// inputs, checks the samples path, a path with no entry below directories no other user owns or can write, and
-/// reserves the rows' storage before it attaches the volume. It refuses a volume without durable completions and
-/// a plan the driver cannot run, and behind the last of these refusals it creates the samples file, ahead of the
-/// prefill. A panic while a command may be outstanding aborts the process, so no buffer the device may still read
-/// or write is unmapped or acquired again. A refusal behind the attach returns with no command outstanding, and
-/// the case stops the controller and tears the attach down before it fails with the refusal's sentence.
+/// rate parts run against the driver alone, and the samples file holds a row for each object. The case checks the
+/// samples path, a path with no entry below directories no other user owns or can write, reads its inputs and
+/// reserves the rows' storage, as [`admitted`] does, before it attaches the volume. It refuses a volume without
+/// durable completions and a plan the driver cannot run, and behind the last of these refusals it creates the
+/// samples file, ahead of the prefill. A panic while a command may be outstanding aborts the process, so no code
+/// of the case hands a buffer to its next taker or releases the arena while the device may still read or write
+/// it. The abort is no proof that the controller stopped: on a host that runs the driver without an IOMMU the
+/// device may still write into memory the ended process gave back, and what follows an abort there is the
+/// measuring cell's to order. A refusal behind the attach returns with no command outstanding, and the case stops
+/// the controller and tears the attach down before it fails with the refusal's sentence.
 #[test]
 #[ignore = "needs a cell: root, the owner host's io2 volume, which the prefill overwrites, bound by kestrike-bind and named by KESTRIKE_MAPPINGS, and the KESTRIKE_RAW_* values of the module's text"]
 fn the_raw_volume_is_timed() {
@@ -1118,24 +1259,17 @@ fn the_raw_volume_is_timed() {
     let text = |name: &str| {
         std::fs::read_to_string(var(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
     };
-    let plan = Plan::read(&text("KESTRIKE_RAW_PLAN")).unwrap_or_else(|reason| panic!("{reason}"));
-    let tape = Tape::of(&text("KESTRIKE_RAW_TAPE"), &plan);
-    let tape = tape.unwrap_or_else(|reason| panic!("{reason}"));
-    let commit = var("KESTRIKE_RAW_COMMIT");
-    assert!(
-        hexadecimal(&commit, 40),
-        "KESTRIKE_RAW_COMMIT is 40 lowercase hexadecimal digits"
-    );
-    assert!(
-        !plan.raw_flush,
-        "the plan sets raw_flush, and the driver holds no flush command"
-    );
     let samples = var("KESTRIKE_RAW_SAMPLES");
     let samples = Path::new(&samples);
     placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
-    let depth = queue(plan.concurrency);
-    let rows = reserved(part_rows(tape.open.len(), plan.saturation_s, depth));
-    let rows = rows.unwrap_or_else(|reason| panic!("{reason}"));
+    let commit = var("KESTRIKE_RAW_COMMIT");
+    // The texts are dropped where this statement ends, ahead of the attach.
+    let inputs = admitted(
+        &text("KESTRIKE_RAW_PLAN"),
+        &text("KESTRIKE_RAW_TAPE"),
+        &commit,
+    );
+    let (plan, tape, depth, rows) = inputs.unwrap_or_else(|reason| panic!("{reason}"));
     let (lock, env) = bound();
     let arena = arena(TestPlatform::linux(), depth);
     let config = SpdkConfig {
@@ -1148,14 +1282,16 @@ fn the_raw_volume_is_timed() {
     let clock = || start.elapsed().as_micros() as u64;
     let inputs = (&plan, &tape, commit.as_str());
     // SAFETY: the attach's own commands ended before it returned, and nothing else submits through `disk`.
-    // `guard` aborts the process on an unwind out of the call, before the arena unmaps or a buffer the controller
-    // may still read or write is acquired again.
+    // `guard` aborts the process on an unwind out of the call, before any code of the case acquires a buffer of
+    // the arena again or releases the arena.
     let ended = unsafe { timed(&mut disk, &arena, inputs, rows, samples, &clock) };
     drop(guard);
     // The call returned with no command outstanding, so a refusal reaches the stop and the teardown as a whole
-    // run does. Its sentence is printed first: a stop that fails panics ahead of it.
+    // run does. Its sentence is written first, since a stop that fails panics ahead of the report below, and
+    // written without a panic of its own: a standard error that takes no write keeps neither the stop nor the
+    // teardown from running.
     if let Err(reason) = &ended {
-        eprintln!("the raw volume case ends: {reason}");
+        let _ = writeln!(std::io::stderr(), "the raw volume case ends: {reason}");
     }
     stop(&mut disk);
     teardown(registration, disk);
