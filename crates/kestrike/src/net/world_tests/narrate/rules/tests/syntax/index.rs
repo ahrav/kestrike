@@ -118,6 +118,20 @@ impl<'ast> Visit<'ast> for Spellings {
         self.shadowed.insert(name(&item.ident));
     }
 
+    fn visit_item_union(&mut self, item: &'ast syn::ItemUnion) {
+        self.shadowed.insert(name(&item.ident));
+    }
+
+    fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
+        self.shadowed.insert(name(&item.ident));
+        visit::visit_item_trait(self, item);
+    }
+
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        self.shadowed.insert(name(&item.ident));
+        visit::visit_item_mod(self, item);
+    }
+
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
         self.values.insert(name(&item.ident));
         visit::visit_item_const(self, item);
@@ -2451,7 +2465,11 @@ impl Index {
 
     /// `option_variant` treats the prelude as the one candidate of a
     /// one-segment variant name; a binding, item or import of the name, or
-    /// any glob import, can bind it in the prelude's place.
+    /// any glob import, can bind it in the prelude's place. It treats
+    /// `Option::NAME` as a library variant when `shadowed` lacks `Option`
+    /// and the file has no glob imports, and a longer path only when it
+    /// starts at `::std` or `::core`, since a relative `std`, `core` or
+    /// `option` can name a module of the file.
     fn option_variant(&self, path: &syn::ExprPath, variant: &str) -> bool {
         if path.qself.is_some() {
             return false;
@@ -2475,8 +2493,10 @@ impl Index {
                         && !glob
                 }
                 // A file's own `Option` can hold an associated `None`.
-                ["Option"] | ["option", "Option"] => !self.shadowed.contains("Option") && !glob,
-                ["std" | "core", "option", "Option"] => true,
+                ["Option"] => {
+                    path.path.leading_colon.is_none() && !self.shadowed.contains("Option") && !glob
+                }
+                ["std" | "core", "option", "Option"] => path.path.leading_colon.is_some(),
                 _ => false,
             }
     }

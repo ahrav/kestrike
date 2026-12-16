@@ -3230,12 +3230,19 @@ fn a_forwarded_none_is_the_option_variant_alone() {
     for tail in [
         "None",
         "Option::None",
-        "std::option::Option::None",
+        "::std::option::Option::None",
         "::core::option::Option::None",
     ] {
         let body = format!(r#"if flag {{ return Some("cataloged"); }} {tail}"#);
         assert_ast_rules(forwarding(namesake, &body), &["cataloged"]);
     }
+    // A relative `std` can name a module of the file.
+    let relative = r#"if flag { return Some("cataloged"); } std::option::Option::None"#;
+    let scanned = forwarding(namesake, relative);
+    assert!(
+        matches!(&scanned.failures[..], [failure] if failure.ends_with("unsupported forwarded return")),
+        "{scanned:?}"
+    );
 }
 
 #[test]
@@ -4491,6 +4498,24 @@ fn a_forwarded_return_reads_the_prelude_and_library_names_alone() {
             "unsupported forwarded return",
         ),
         (
+            "mod core { pub mod option { pub struct Option; impl Option { pub const None: ::core::option::Option<&'static str> = ::core::option::Option::Some(\"uncataloged\"); } } }",
+            "core::option::Option::None",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
+            "mod option { pub struct Option; impl Option { pub const None: ::core::option::Option<&'static str> = ::core::option::Option::Some(\"uncataloged\"); } }",
+            "option::Option::None",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
+            "mod Option { pub const None: ::core::option::Option<&'static str> = ::core::option::Option::Some(\"uncataloged\"); }",
+            "Option::None",
+            None,
+            "unsupported forwarded return",
+        ),
+        (
             "mod m { pub fn Some(_: &str) -> Option<&'static str> { None } }",
             "m::Some(\"decoy\")",
             None,
@@ -4545,6 +4570,11 @@ fn a_forwarded_return_reads_the_prelude_and_library_names_alone() {
     let library = returns("", "None");
     assert_ast_rules(
         ast_fixture(&[(cluster, &library), macros], false).scan(),
+        &["cataloged"],
+    );
+    let rooted = returns("", "::core::option::Option::None");
+    assert_ast_rules(
+        ast_fixture(&[(cluster, &rooted)], false).scan(),
         &["cataloged"],
     );
 }
