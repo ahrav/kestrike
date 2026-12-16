@@ -398,7 +398,8 @@ extern "C" fn forked() {
 /// socket, it calls [`unwaited`]. For any other character device, terminals included, for any
 /// other type, or when `fstat` fails, `told` returns false before attempting a write.
 ///
-/// [`unwaited`] fails with `EAGAIN` or returns a short count when a pipe or socket buffer lacks
+/// [`unwaited`] fails with `EAGAIN` or returns a short count when a pipe buffer or connected
+/// Unix stream socket buffer lacks
 /// room for `line`. [`unwaited`] can wait for the pipe's mutex or the socket's lock, which a
 /// reader or another writer of the same stream holds. A file system freeze can block the `write`
 /// to a regular file until thaw. On a network or userspace file system, `fstat` or `write` can
@@ -430,7 +431,8 @@ fn told(descriptor: RawFd, line: &[u8]) -> bool {
 compile_error!("`unwaited` passes the offset of `pwritev2` as two words, which x32 takes as one");
 
 /// `unwaited` makes one `pwritev2` call of `bytes` to `descriptor` at its current offset with
-/// `RWF_NOWAIT`. When a pipe or socket buffer lacks room for `bytes`, the call fails with `EAGAIN`
+/// `RWF_NOWAIT`. When a pipe buffer or a connected Unix stream socket buffer lacks room for
+/// `bytes`, the call fails with `EAGAIN`
 /// or returns a short count. The call takes the pipe's mutex or the socket's lock and can wait
 /// for it. On success, `unwaited` returns the byte count; on error, `libc::syscall` sets `errno`
 /// and returns -1.
