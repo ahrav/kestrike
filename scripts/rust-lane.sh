@@ -177,7 +177,11 @@ MOUNT_CASE=(
   bind::held_sysfs_tests::a_held_base_that_is_a_mount_s_root_certifies_a_miss_only_on_sysfs
   bind::identity_thread_view_tests::a_listing_covered_in_the_calling_thread_s_mount_namespace_alone_is_refused
 )
-mkdir -p "$EVIDENCE"
+# QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
+# QUINT_UNCHECKED keeps EVIDENCE read-only for the lane, including its failure and signal handlers.
+QUINT_UNCHECKED=
+[ "${1:-}" != quint ] || QUINT_UNCHECKED=1
+[ -n "$QUINT_UNCHECKED" ] || mkdir -p "$EVIDENCE"
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 [ "${1:-}" != summary ] || trap - ERR
 
@@ -230,8 +234,10 @@ on_signal() {
     return
   fi
   trap '' TERM INT
-  [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt" 2>/dev/null || true
-  printf '143\n' > "$EVIDENCE/exit.txt"
+  if [ -z "$QUINT_UNCHECKED" ]; then
+    [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt" 2>/dev/null || true
+    printf '143\n' > "$EVIDENCE/exit.txt"
+  fi
   if [ -n "$CHILD" ]; then
     record=''
     builtin read -r -d '' record 2>/dev/null < /proc/self/status || true
@@ -283,8 +289,36 @@ deadline() {
   return "$code"
 }
 
+# `quint_evidence` prints the physical path of EVIDENCE followed by `x`. It resolves the deepest existing
+# entry and appends the remaining steps of EVIDENCE as named.
+quint_evidence() {
+  local standing=$EVIDENCE absent= full
+  while [ -n "$standing" ] && [ ! -e "$standing" ] && [ ! -L "$standing" ]; do
+    absent=/${standing##*/}$absent
+    standing=${standing%/*}
+  done
+  standing=$(CDPATH= cd -P -- "${standing:-/}" 2>/dev/null && pwd -P && printf x) || return 1
+  standing=${standing%$'\nx'}
+  full=${standing%/}$absent
+  printf '%sx' "${full:-/}"
+}
+
+# `quint_refused` reports `$1` on standard error and exits 1. It attempts to append `- red: $1` when the
+# resolved summary path lies outside EVIDENCE and its final entry is a non-symlink or is missing.
+quint_refused() {
+  local held summary=.
+  echo "::error::$1" >&2
+  [[ $GITHUB_STEP_SUMMARY != */* ]] || summary=${GITHUB_STEP_SUMMARY%/*}
+  held=$(quint_evidence) || exit 1
+  summary=$(CDPATH= cd -P -- "${summary:-/}" 2>/dev/null && pwd -P && printf x) || exit 1
+  held=${held%x} summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
+  [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$1" >> "$summary" || true
+  exit 1
+}
+
 fail() {
   local unwritten
+  [ -z "$QUINT_UNCHECKED" ] || quint_refused "$1"
   echo "::error::$1"
   # `command -p` uses the system's standard search path, independent of the caller's `PATH`, and `set +h` keeps
   # each lookup off the command hash, which Bash 5.1 reads ahead of the standard path.
@@ -2224,7 +2258,7 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= held summary made head
+  local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= made head
   local kind=run lead word found
   local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
@@ -2250,10 +2284,10 @@ quint() {
     refusal="$lead, and $EVIDENCE holds a .. step"
   elif [ "$EVIDENCE" -ef . ]; then
     refusal="$lead, and $EVIDENCE is the checkout's top"
-  elif ! resolved=$(cd "$EVIDENCE" && pwd -P && printf x); then
+  elif ! resolved=$(quint_evidence); then
     refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint $kind removes"
   else
-    resolved=${resolved%$'\nx'}
+    resolved=${resolved%x}
     # A run removes entries anywhere under EVIDENCE. A join removes and writes only the `joined` entries.
     paths=("$resolved")
     if [ "$kind" = join ]; then
@@ -2299,10 +2333,13 @@ quint() {
         || refusal="$lead, and $EVIDENCE holds a Git work tree at $resolved"
     else
       if [ -e "$EVIDENCE/shards" ] || [ -L "$EVIDENCE/shards" ]; then
+        QUINT_UNCHECKED=
         [ -z "$shard" ] || fail "Quint shard $shard writes its own evidence, and $EVIDENCE holds shards; name another evidence directory"
         fail "a single Quint run judges its own evidence, and $EVIDENCE holds shards; name another evidence directory"
       fi
-      if ! nested=$(find "$resolved" -name .git -print -quit); then
+      if [ ! -d "$resolved" ]; then
+        :
+      elif ! nested=$(find "$resolved" -name .git -print -quit); then
         refusal="find could not search $EVIDENCE, whose earlier records a Quint run removes"
       elif [ -n "$nested" ]; then
         refusal="$lead, and $EVIDENCE holds a Git work tree at ${nested%/.git}"
@@ -2315,16 +2352,9 @@ quint() {
       done
     fi
   fi
-  if [ -n "$refusal" ]; then
-    echo "::error::$refusal" >&2
-    summary=.
-    [[ $GITHUB_STEP_SUMMARY != */* ]] || summary=${GITHUB_STEP_SUMMARY%/*}
-    held=$(CDPATH= cd -P -- "$EVIDENCE" 2>/dev/null && pwd -P && printf x) || exit 1
-    summary=$(CDPATH= cd -P -- "${summary:-/}" 2>/dev/null && pwd -P && printf x) || exit 1
-    held=${held%$'\nx'} summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
-    [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$refusal" >> "$summary" || true
-    exit 1
-  fi
+  [ -z "$refusal" ] || quint_refused "$refusal"
+  QUINT_UNCHECKED=
+  mkdir -p -- "$EVIDENCE" || fail "the Quint lane could not make EVIDENCE at $EVIDENCE"
   if [ "$kind" = join ]; then
     # The judge's writer and the tool `verify-receipts credit` refuse an evidence directory that is a link. The judge then
     # writes no report, where the lane reads a refusal's reason, so the join names the link itself, ahead of the judge.

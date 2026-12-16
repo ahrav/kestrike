@@ -1201,6 +1201,101 @@ fn utf8(path: &Path) -> &str {
     path.to_str().expect("a UTF-8 scratch path")
 }
 
+const SHA256SUM: &str = r#"#!/bin/bash
+: > "$STUB_REACHED"
+while [ ! -e "$STUB_SIGNALLED" ]; do sleep 0.01; done
+exec "$STUB_SHA256SUM"
+"#;
+
+/// Under `.git/refs/heads` the names `failure.txt` and `exit.txt` are branches' loose refs. At
+/// startup, `sha256sum` reads `Cargo.lock` to compute `LOCK_DIGEST`.
+#[test]
+fn a_start_that_fails_or_that_a_signal_ends_writes_nothing_under_an_unchecked_evidence_directory() {
+    for (arm, words) in [
+        ("unread", &["quint"][..]),
+        ("unread", &["quint", "1"]),
+        ("unread", &["quint", "join"]),
+        ("signal", &["quint"]),
+        ("signal", &["quint", "1"]),
+        ("signal", &["quint", "join"]),
+    ] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let at = head(&lane, &root);
+        let held = root.join(".git/refs/heads");
+        for branch in ["failure.txt", "exit.txt", "shards/one"] {
+            let name = format!("refs/heads/{branch}");
+            git(&lane, &root, &["update-ref", &name, &at]);
+        }
+        let before = entries(&held);
+        let mut command = quint(&lane, &root, words);
+        command.env("EVIDENCE", &held);
+        let row = format!("{arm} {words:?}");
+        let said = if arm == "unread" {
+            let lock = root.join("Cargo.lock");
+            fs::set_permissions(&lock, fs::Permissions::from_mode(0o000)).expect("the mode");
+            let step = lane.run(command);
+            assert_eq!(step.code, Some(1), "{row}: {}", shown(&step));
+            Some(step)
+        } else {
+            executable(&lane.bin().join("sha256sum"), SHA256SUM);
+            command
+                .env("STUB_REACHED", lane.path("reached"))
+                .env("STUB_SIGNALLED", lane.path("signalled"))
+                .env("STUB_SHA256SUM", which("sha256sum"));
+            let running = lane.start(command);
+            assert!(
+                waited(|| lane.path("reached").exists()),
+                "{row}: the lane's start reads the lock"
+            );
+            signal(running.pid(), libc::SIGTERM);
+            written(&lane.path("signalled"), "");
+            let (status, stdout, stderr) = running.wait(LIMIT);
+            assert_eq!(status.code(), Some(143), "{row}: {stdout}{stderr}");
+            None
+        };
+        assert_eq!(calls(&lane), "", "{row}");
+        for branch in ["failure.txt", "exit.txt", "shards/one"] {
+            let name = format!("refs/heads/{branch}");
+            assert_eq!(commit(&lane, &root, &name), at, "{row}: {branch}");
+        }
+        assert_eq!(entries(&held), before, "{row}");
+        if let Some(step) = said {
+            let line = "::error::sha256sum cannot read Cargo.lock at the lane's start\n";
+            assert!(step.stderr.ends_with(line), "{row}: {}", shown(&step));
+            assert_eq!(lane.read("summary.md"), format!("- red: {}", &line[9..]));
+        }
+    }
+}
+
+#[test]
+fn an_evidence_directory_the_lane_makes_is_made_behind_its_checks() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let lead = "a Quint run removes the earlier records under EVIDENCE, and";
+    let refused = root.join(".git/refs/heads/made/deeper");
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("EVIDENCE", &refused);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(
+        step.stderr,
+        format!(
+            "::error::{lead} {} stands in a directory named .git\n",
+            refused.display()
+        )
+    );
+    assert!(absent(&root.join(".git/refs/heads/made")));
+    assert_eq!(calls(&lane), "");
+    let made = lane.path("new/deeper");
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("EVIDENCE", &made);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(calls(&lane), REACHED);
+    assert_eq!(read(&made.join("quint.exit")), "0\n");
+}
+
 /// Under `.git/refs/heads` each record's name is a branch's loose ref and `quint` holds the
 /// branches below that name. The branch `shards/one` gives the join its `shards` directory.
 #[test]
