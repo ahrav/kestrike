@@ -6,8 +6,8 @@
 //! - BOUNDED: the table's entries and its waiting queue are allocated at construction and charged to the caller's budget with the client's request table and the client; a refused construction leaves the budget unchanged. A submit, a cancel, a take and a turn allocate nothing, and a full table refuses a submit. An entry whose count of operations reached its last value retires with its operation and takes no other.
 //! - EVERY OPERATION ENDS ONCE: a submitted operation gets exactly one [`Terminal`], written by the first turn at or after its deadline at the latest, and a terminal stays as written. [`Counters::late_results`] counts the results dropped behind one.
 //! - A put is begun with the engine at most once. One a send call was offered a frame of ends `Expired` or in the outcome the engine settled, `Unknown` where no reply settled it.
-//! - An invalidate ends `Acknowledged` only on the INVALIDATED that names the request field its own engine call returned with the key and the interval it sent, accepted by the engine while the session of that call stands.
-//! - The session generation counts the activating READYs the engine accepted, up to its last value, where it stands and the driver acknowledges no invalidate sent at it. The engine's state leaves `Active` only where this driver opens a session and returns to it only where an activating READY is accepted, which answers a CONFIRM a poll sent after its receive batch, so each activation shows as a turn that began in another state and ended `Active`.
+//! - An invalidate ends `Acknowledged` only on the INVALIDATED that names the request field its own engine call returned with the key and the interval it sent, taken no later than the turn that takes the next session's activating READY, which ends every invalidate sent before it. The engine's INVALIDATED names no session, so within that one turn the tie to the session of the call rests on the owner, which seals each INVALIDATED under the session of its INVALIDATE, and on the engine's request fields, which never repeat over the client's life.
+//! - The session generation counts the activating READYs the engine accepted, up to its last value, where it stands. The count is a reading for the caller: what ties an acknowledgment to the session of its invalidate is the order of a turn's passes, not this number. The engine's state leaves `Active` only where this driver opens a session and returns to it only where an activating READY is accepted, which answers a CONFIRM a poll sent after its receive batch, so each activation shows as a turn that began in another state and ended `Active`. A session the engine ends with no activating READY behind it, one whose send sequence is spent, changes neither the engine's state nor this count: its invalidates end by their deadline or a cancel, unless a later activation comes first.
 //!
 //! An operation waits in its entry until a turn's engine call admits it. The engine's `RequestPressure` and `ReceivePressure` leave it waiting; `NoSession` and `Unrouted` end it [`Outcome::OwnerUnavailable`]; one still waiting at its deadline never starts.
 //!
@@ -30,13 +30,13 @@ mod operation;
 
 #[cfg(test)]
 use super::client::Invalidated;
+#[cfg(test)]
+use super::driver_tests::{Plant, planted};
 pub use config::{DriverConfig, DriverError, DriverMemory, KeyFunction};
 use operation::Operation;
 pub use operation::{
     Limits, Object, OperationId, Outcome, Refusal, Refused, Request, Submit, Taken, Terminal,
 };
-#[cfg(test)]
-pub(super) use operation::{PLANT, Plant};
 
 /// Slots this driver serves.
 const SLOTS: u32 = 1;
@@ -53,11 +53,11 @@ pub struct Counters {
     pub refusals: AdmissionRefusals,
     /// Entries that hold an operation: pending, ended and untaken, or taken with its engine request still retiring. A retired entry holds none.
     pub entries_in_use: u32,
-    /// Results dropped behind a terminal: each result the owner decided that the engine held in the turn whose deadline or cancel wrote the terminal, and each INVALIDATED that acknowledged no pending invalidate: one that named none by its request field, key and interval, and one that named an invalidate sent at the session generation's last value. The driver reads no reply that arrives for a get or a put after that turn, and the engine drops a get's reply in the poll of its deadline's turn; neither is counted here.
+    /// Results dropped behind a terminal: each result the owner decided that the engine held in the turn whose deadline or cancel wrote the terminal, and each INVALIDATED that acknowledged no pending invalidate, naming none by its request field, key and interval. Not counted: a reply that arrives for a get or a put after that turn, which the driver no longer reads; a get's reply in the poll of its deadline's turn, which the engine drops; and an owner's PUT ERROR that said the outcome is unknown, which the engine's outcome does not tell from no reply.
     pub late_results: u64,
-    /// Polls whose report named a failure of the transport: a receive or a send it failed, or a frame that failed to encode or tag. The turn of such a poll does everything else a turn does, and its operations end as under a silent owner, so this count and [`last_failure`](Self::last_failure) are what show the failure. An INVALIDATE the transport fails at its offer is no poll's failure: the engine reports it as no room, and the next turn offers it again.
+    /// Polls in which the transport failed a receive or a send, or a frame failed to encode or tag, at least once. The poll's other receives and sends stand, its turn does everything else a turn does, and the returned time takes no account of the failure: an operation can still end by its owner's reply in it, and where the failure lasts, operations end as under a silent owner, so this count and [`last_failure`](Self::last_failure) are what show it. An INVALIDATE the transport fails at its offer is no poll's failure: the engine reports it as no room, and the next turn offers it again.
     pub failed_polls: u64,
-    /// What the last failed poll's report named: `None` while no poll failed, else the transport's error number where the failure had one.
+    /// What the last failed poll's report named, the last where one poll failed more than once: `None` while no poll failed; `Some(None)` for a closed transport, a failure with no error number and a frame that failed to encode or tag alike; else the transport's error number. The value stays behind later polls that the transport served, so a rise of [`failed_polls`](Self::failed_polls) between two snapshots is what shows a new failure.
     pub last_failure: Option<Option<i32>>,
 }
 
@@ -135,12 +135,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         })
     }
 
-    /// Opens a session at `now_us`, or a fresh one beside the active session, which a READY then replaces; the next turn sends its HELLO. The first turn opens the first session itself unless this call came before it. The READY that replaces a session ends what the session before it held unsettled: the engine fails its gets and leaves its puts `Unknown`, and the turn whose poll takes that READY ends its invalidates `Failed`.
+    /// Opens a session at `now_us`, or a fresh one beside the active session, which a READY then replaces; the next turn sends its HELLO. The first turn opens the first session itself unless this call came before it. The READY that replaces a session ends what the session before it held unsettled: the engine fails its gets and ends its puts `Unknown`, or `NotStarted` where no send call was offered a frame of one, and the turn whose poll takes that READY ends `Failed` every invalidate sent before it that no INVALIDATED of that poll acknowledged.
     pub fn open_session(&mut self, now_us: u64) {
         self.client.session(now_us);
     }
 
-    /// The activating READYs the engine accepted so far: 0 until the first session is active, and one more for each session that became active since. At `u64::MAX`, its last value, the count stands, and every session that becomes active from then on reads that one value. No two sessions may acknowledge under one generation, so the driver acknowledges no invalidate sent at the last value: each ends `Failed` in the turn that takes the next activating READY, or by its deadline or a cancel.
+    /// The activating READYs the engine accepted so far: 0 until the first session is active, and one more for each session that became active since; a session that ends with no activating READY behind it changes nothing here. At `u64::MAX`, its last value, the count stands, and every session that becomes active from then on reads that one value. Invalidates end there as below it: no rule of the driver reads this count.
     pub fn session_generation(&self) -> u64 {
         self.generation
     }
@@ -149,7 +149,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     ///
     /// # Errors
     ///
-    /// `Invalid` as [`Limits::admits`] judges the submit at `now_us`, then `Busy` for a full table. A refusal changes nothing, allocates nothing and returns the submit whole.
+    /// `Invalid` as [`Limits::admits`] judges the submit at `now_us`, then `Busy` for a table with no free entry, a retired entry among those gone. A refusal changes nothing, allocates nothing and returns the submit whole.
     pub fn submit(&mut self, submit: Submit, now_us: u64) -> Result<OperationId, Refused> {
         let cause = if !self.limits.admits(&submit, now_us) {
             Some(Refusal::Invalid)
@@ -170,12 +170,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         Ok(OperationId { entry, generation })
     }
 
-    /// Cancels operation `id`, a handle of this driver, and returns whether this call did: true for an operation with no terminal that no earlier call cancelled. The next turn acts on it, after its poll and behind its deadline: at or after the deadline the operation ends `Expired`; else a get or an invalidate ends `Cancelled`, a put the engine has not admitted ends `NotStarted`, and a put the engine holds, whose BEGIN that poll may still send, ends in the outcome the engine settles once its cancel left, or `Expired` at its deadline.
+    /// Cancels operation `id`, a handle of this driver, and returns whether this call did: true for an operation with no terminal that no earlier call cancelled. The next turn acts on it, after its poll and behind its deadline: at or after the deadline the operation ends `Expired`; else a get or an invalidate ends `Cancelled`, where an invalidate the engine had sent may have applied, a put the engine has not admitted ends `NotStarted`, and a put the engine holds, whose BEGIN that poll may still send, ends in the outcome the engine settles once its cancel left, or `Expired` at its deadline.
     pub fn cancel(&mut self, id: OperationId) -> bool {
         (self.operations.get_mut(id.entry, id.generation)).is_some_and(Operation::cancel)
     }
 
-    /// Reads and removes the terminal of operation `id`, a handle of this driver: the handle of another driver is read as one of this driver's own. The entry takes another operation once the terminal was taken and the engine's request retired, which a later turn may complete.
+    /// Reads and removes the terminal of operation `id`, a handle of this driver: the handle of another driver is read as one of this driver's own. The entry takes another operation once the terminal was taken and the engine's request retired, which a later turn may complete; an entry whose count of operations stands at its last value takes none and retires.
     pub fn take(&mut self, id: OperationId) -> Taken {
         let Some(operation) = self.operations.get_mut(id.entry, id.generation) else {
             return Taken::Gone;
@@ -187,9 +187,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         taken
     }
 
-    /// One turn at `now_us`, which is at or after the time of every earlier call: opens the first session, polls the client, counts a session generation, steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, the retirement of an ended request), matches the INVALIDATED frames the poll received, ends `Failed` the invalidates left of a session the poll's READY replaced, and offers each waiting operation to the engine in submit order.
+    /// One turn at `now_us`, which is at or after the time of every earlier call: opens the first session, polls the client, counts a session generation, steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, the retirement of an ended request), matches the INVALIDATED frames the poll received, ends `Failed` the invalidates sent before the activating READY the poll took that none of its INVALIDATEDs acknowledged, offers each waiting operation to the engine in submit order, and, where an INVALIDATE stays unsent behind its offer, reads every operation's engine outcome once more.
     ///
-    /// Returns the earliest time a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline; the deadline of each operation with no terminal; and `now_us` while an ended request waits to retire, while an INVALIDATE waits for the transport to take it, and behind a poll that received a datagram, since one poll makes one receive call and the transport may hold more than that call returned. `None` when only an arriving datagram or a submit gives the driver work. A submit, a cancel or an opened session behind the turn gives the next turn work at once, whatever time this one returned.
+    /// Returns the earliest time the driver knows a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline; the deadline of each operation with no terminal; and `now_us` while an ended request waits to retire, while an INVALIDATE waits for the transport to take it, and behind a poll that received a datagram, since one poll makes one receive call and the transport may hold more than that call returned. `None` when the driver knows of no such time. The returned time is no bound on the caller's sleep. The driver sees no datagram that stands behind a receive that returned none, which a receive that failed, would block or dropped every frame it took does, and it sees no return by the device of a source slot a put waits for or of a receive buffer a get waits for. The caller keeps a level-triggered readiness read of its transport, or turns again within a period of its own. A submit, a cancel or an opened session behind the turn gives the next turn work at once, whatever time this one returned.
     pub fn turn(&mut self, now_us: u64) -> Option<u64> {
         // The engine is idle only until a session is first asked for.
         if self.client.state() == SessionState::Idle {
@@ -203,7 +203,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         }
         let activated =
             began != SessionState::Active && self.client.state() == SessionState::Active;
-        // At its last value the count stands, and no invalidate sent there is acknowledged.
+        // At its last value the count stands.
         if activated && let Some(next) = self.generation.checked_add(1) {
             self.generation = next;
         }
@@ -220,24 +220,35 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             }
         }
         self.acknowledge(now_us);
-        // An invalidate of an earlier generation stands only in the turn that counted the next one; one sent at the count's last value, only until the next activation.
+        // The acknowledgments come first, the offers last: every invalidate still sent and pending here went out before the READY this poll took, and no INVALIDATED the engine admitted ahead of that READY named it.
         if activated {
             for at in 0..high {
                 if let Some((_, operation)) = self.operations.slot_mut(at) {
-                    operation.outlive(now_us, self.generation);
+                    operation.outlive(now_us);
                 }
             }
         }
         // One the engine has no room for keeps its place; an entry whose operation no longer waits leaves the queue.
+        let mut unsent = false;
         self.waiting.retain(|&at| {
             (self.operations.slot_mut(at)).is_some_and(|(_, operation)| {
-                operation.offer(&mut self.client, self.limits, now_us, self.generation)
+                let waits = operation.offer(&mut self.client, self.limits, now_us);
+                unsent |= operation.unsent();
+                waits
             })
         });
+        // An INVALIDATE the engine did not send may have spent the session's send sequence, which ends the session's gets and puts inside the engine behind this turn's step: each is read once more.
+        if unsent {
+            for at in 0..high {
+                if let Some((_, operation)) = self.operations.slot_mut(at) {
+                    operation.settle(&mut self.client, now_us);
+                }
+            }
+        }
         let wakes = self
             .each()
             .filter_map(|operation| operation.wake_us(now_us));
-        // One poll makes one receive call, and a transport promises no empty queue behind a call that returned datagrams.
+        // One poll makes one receive call, and a transport promises no empty queue behind a call that returned datagrams. One that returned none proves no empty queue either, and that wait is the caller's to bound.
         let more = (report.received > 0).then_some(now_us);
         self.client
             .next_deadline_us()
@@ -291,12 +302,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         })
     }
 
-    /// Ends `Acknowledged` each pending invalidate whose own request field, key and interval an INVALIDATED the client received names. An invalidate sent under an earlier session generation is still pending here in the turn that counted the next one: the engine admitted its INVALIDATED under the session that stood at that frame, and the turn ends the ones left `Failed` behind this call. An INVALIDATED that acknowledges no pending invalidate so is dropped and counted.
+    /// Ends `Acknowledged` each pending invalidate whose own request field, key and interval an INVALIDATED the client received names. An invalidate sent before the READY this turn's poll took is still pending here, so an INVALIDATED the engine admitted ahead of that READY, under the invalidate's own session, acknowledges it. The engine's INVALIDATED names no session, so one admitted behind that READY would acknowledge too; an owner that seals each INVALIDATED under the session of its INVALIDATE sends none, and the engine's request fields never repeat, so no later invalidate bears the field an earlier one bore. The turn ends the invalidates left `Failed` behind this call. An INVALIDATED that acknowledges no pending invalidate so is dropped and counted.
     fn acknowledge(&mut self, now_us: u64) {
         while let Some(invalidated) = self.client.take_invalidated() {
             #[cfg(test)]
             let invalidated = Invalidated {
-                request: (operation::planted(Plant::OldestAcknowledged))
+                request: (planted(Plant::OldestAcknowledged))
                     .then(|| self.each().filter_map(Operation::invalidation).min())
                     .flatten()
                     .unwrap_or(invalidated.request),
