@@ -24,10 +24,11 @@
 //!   rules of the event cut ([`late::unreached`]'s precondition of the form and [`unfilled`]), and such a cycle
 //!   is no result. Any other cycle passes. So `ok` true shows a cycle that reached its event, and a failing
 //!   `RESULT` shows a failure the cycle read, whether it reached its event or not. A hit with other bytes is one
-//!   that the standing check read or that a `reuse` of any start of the cycle recorded. A standing check that ends
-//!   above 0, as at a bare error in answer to a read, judges nothing; where a hit with other bytes was read ahead
+//!   that the standing check read or that a `reuse` of any start of the cycle recorded. A standing check that
+//!   exits 1, as at a bare error in answer to a read, judges nothing; where a hit with other bytes was read ahead
 //!   of that end, [`unfinished`] prints a failing `RESULT` of the gated check's own and a report that says the
-//!   scan did not finish.
+//!   scan did not finish. A standing check that exits 2 refused the state directory or an input ahead of every
+//!   read: the gated check then prints no `RESULT`, writes no report and exits 2, whatever a reuse record names.
 //! - LATE-MARKS: a late cycle has three marks on its interrupted start: an armed record that names `late`, the
 //!   counts of `late` in the owner's record, and a settle record. A cycle in which the armed record or the
 //!   counts stand without the other two is no result and is never graded by the rules of another instant or of
@@ -986,18 +987,19 @@ fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<String>, Str
     Ok(None)
 }
 
-/// `unfinished` judges a cycle behind `late` whose standing check ended above 0, so that it printed no `RESULT`
+/// `unfinished` judges a cycle behind `late` whose standing check exited 1, so that it printed no `RESULT`
 /// and wrote no report: a hit with other bytes that was read ahead of that end fails the cycle, as the first
 /// point of [`ruled`]'s order has it. `tapped` holds the keys of such hits that the standing check read through
 /// its [`Tap`] and the key of the read its scan ended at, and the reuse record of each start of the cycle names
-/// the hits a `reuse` read.
+/// the hits a `reuse` read. [`checking`] does not ask it behind a standing exit of 2, which is that check's
+/// refusal of the state directory or of an input.
 ///
 /// Where either names a key, `unfinished` publishes a report `cell-check.<ordinal>` of its own, whose `scan`
 /// reads `unfinished`, which names the keys and, in `scan_ended_at`, the key of the read that got no answer,
-/// and returns the `RESULT` object, which reads `ok` false and
-/// `check:1`, with the `CLOCK` text, which names no source since no hit was timed. It returns `None` for a
-/// cycle with no such hit and for one whose interrupted start was not armed with `late`: such a check ends as
-/// the standing check ended, with no result.
+/// and returns the `RESULT` object, which reads `ok` false and `check:1`, with the `CLOCK` text, which names no
+/// source since no hit was timed. `scan_ended_at` reads null where the scan ended at another act than a read,
+/// as at a refill, or ahead of its first read. It returns `None` for a cycle with no such hit and for one whose
+/// interrupted start was not armed with `late`: such a check ends as the standing check ended, with no result.
 ///
 /// # Errors
 ///
@@ -1307,9 +1309,10 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 
 /// `checking` runs the standing check with its connection inside a [`Tap`] and its lines held back, and then
 /// judges the cycle as [`judged`] does. It exits as the standing check where that exits above 0, and passes that
-/// check's lines through, unless [`unfinished`] judges the cycle: then it prints that `RESULT` and `CLOCK` and
-/// exits 0, as a check does behind a rule that fails. It exits 1 and prints no `RESULT` for a cycle that is no
-/// result, and else exits 0 behind `RESULT` and `CLOCK`.
+/// check's lines through, unless that exit is 1 and [`unfinished`] judges the cycle: then it prints that
+/// `RESULT` and `CLOCK` and exits 0, as a check does behind a rule that fails. Behind a standing exit of 2 it
+/// reads no record and writes no report. It exits 1 and prints no `RESULT` for a cycle that is no result, and
+/// else exits 0 behind `RESULT` and `CLOCK`.
 pub(crate) fn checking<C: Call>(
     exercise: Exercise,
     owner: u32,
@@ -1332,7 +1335,7 @@ pub(crate) fn checking<C: Call>(
     let printed = String::from_utf8_lossy(&printed);
     let (verdict, exit) = match standing {
         0 => (judged(&exercise, &reads.borrow().missed, &printed), 0),
-        _ => match unfinished(&exercise, &reads.borrow(), seen) {
+        1 => match unfinished(&exercise, &reads.borrow(), seen) {
             Ok(Some(own)) => (Ok(Some(own)), 0),
             Ok(None) => (Ok(None), standing),
             Err(why) => {
@@ -1340,6 +1343,7 @@ pub(crate) fn checking<C: Call>(
                 (Ok(None), standing)
             }
         },
+        _ => (Ok(None), standing),
     };
     let lines = match verdict {
         Ok(None) => out.write_all(printed.as_bytes()).and_then(|()| out.flush()),

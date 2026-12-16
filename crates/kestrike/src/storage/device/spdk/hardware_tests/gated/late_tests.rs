@@ -4276,10 +4276,24 @@ fn second_tenure_of_the_marks_case(
             put(1, &line(&uncounted));
             put(2, &stated(&uncounted));
             let foreign = read(check(exercise));
+            // An armed record of `streaming` beside the owner's record with its counts of late, over a ledger
+            // that is short of a whole stream.
+            let streaming = texts[0]
+                .replace("\"late\"", "\"streaming\"")
+                .replace("\"rounds\":null", "\"rounds\":20")
+                .replace("\"pace_ms\":null", "\"pace_ms\":5");
+            assert_ne!(streaming, texts[0], "the armed text names the stream");
+            put(0, &streaming);
+            put(1, &texts[1]);
+            let conflicting = read(check(exercise));
+            let foreign = [foreign, conflicting];
             for (at, text) in texts.iter().enumerate() {
                 put(at, text);
             }
-            let scans = unfinished_scans(exercise, (key, later));
+            let scans = (
+                unfinished_scans(exercise, (key, later)),
+                refused_scan(exercise, key),
+            );
             let shapes = (refused_reports(exercise), swapped_reuse(exercise));
             (
                 (whole, swapped, same),
@@ -4344,11 +4358,26 @@ fn second_tenure_of_the_marks_case(
             ),
         }
     }
+    let [foreign, conflicting] = foreign;
     assert!(
         no_result(&foreign, "held at no instant"),
         "an armed record of another instant is judged by that instant's rules: {foreign:?}"
     );
-    let (hit, scan, bare, [recorded_hit, refuted]) = scans;
+    assert!(
+        no_result(
+            &conflicting,
+            "was armed with streaming, and its owner kept the counts of late"
+        ),
+        "an armed record of another instant beside the counts of late: {conflicting:?}"
+    );
+    let ((hit, scan, bare, [recorded_hit, refuted]), refusal) = scans;
+    assert_eq!(
+        (refusal.0, tagged(&refusal.1, "RESULT"), refusal.2),
+        (2, None, false),
+        "a standing exit of 2 stays a refusal beside a reuse record that names a key: no RESULT, the \
+         standing exit, and no report written: {}",
+        refusal.1
+    );
     assert!(
         fails_on_bytes(hit.0, &hit.1),
         "a hit with other bytes ahead of the bare error fails the cycle: {hit:?}"
@@ -4457,6 +4486,27 @@ fn unfinished_scans(
         Ok(cut_short(call, opening, (None, later)))
     });
     (hit, scan, bare, [recorded_hit, refuted])
+}
+
+/// A check whose standing check refuses the state directory, which the case gives another mode than 0700 for
+/// the check's length, behind a last reuse record that names `key` as a hit with other bytes and with no check
+/// report in the directory. It returns the exit, the lines, and whether a report stands behind the check.
+fn refused_scan(exercise: &Exercise, key: u64) -> (i32, String, bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = exercise.base.state.as_path();
+    let (name, report) = (record_name("reuse", 2), record_name("check", 2));
+    let last = state::read(dir, &name).unwrap().expect("the last round");
+    let mut ended: Reused = serde_json::from_str(last.trim_end()).unwrap();
+    ended.other = vec![key];
+    state::publish(dir, &name, line(&ended).as_bytes()).unwrap();
+    std::fs::remove_file(dir.join(&report)).unwrap();
+    let mode = |mode| std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o750);
+    let (exit, out) = check(exercise);
+    mode(0o700);
+    let written = dir.join(&report).exists();
+    state::publish(dir, &name, last.as_bytes()).unwrap();
+    (exit, out, written)
 }
 
 /// A `reuse` behind start 2 whose connection moves the state directory away and puts an empty one in its
