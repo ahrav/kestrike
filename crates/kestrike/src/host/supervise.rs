@@ -65,18 +65,23 @@
 //! - GRACE-SUM: a [`Policy`] exists only for terms whose run-behind bound, cap and start bound sum to at most
 //!   [`RESTART_GRACE_US`], or beside a [`Wait`] that names the wait past the grace and its effect (HOST-HEALTH of
 //!   [`super::agent`]). The sum bounds the host agent's count of silence across one restart, which HOST-HEALTH
-//!   takes from receipt to receipt: from the agent's receipt of the last status of the ended incarnation that it
-//!   kept to its receipt of the successor's first status. The run-behind bound covers the time from the earlier
-//!   receipt to the child's end, the backoff the time from the end to the start, and the start bound the time
-//!   from the [`Output::Start`] to the later receipt, the caller's launch of the child included. A status the
+//!   takes from receipt to receipt: from the agent's last receipt, at or before the child's end, of a status of
+//!   the ended incarnation that it kept, to its receipt of the successor's first status. The run-behind bound
+//!   covers the time from the earlier receipt to the child's end, the backoff the time from the end to the tick
+//!   that the [`Output::Start`] answers, and the start bound the time from that tick's reading, which the core
+//!   keeps as the child's start, to the later receipt, the caller's launch of the child included. A status the
 //!   child published that was replaced untaken in the cell, or that the agent dropped, moves no receipt, so
 //!   the run-behind bound counts from the last status the agent kept and not from the last one the child
-//!   published. The sum holds for one restart: a successor that the caller starts and that reaches its first
-//!   status, behind an end the caller read as the child ended, a hand-over it closed inside the backoff and a
-//!   tick at the wake. The core starts at the first tick at or past the backoff's end and behind the
-//!   hand-over's close, while [`Incarnation::next`] assigns an incarnation, so an end read late, a hand-over
-//!   that outlasts the backoff and a late tick add their time, which the caller bounds, and each start that
-//!   reaches no status adds its own run and one more backoff.
+//!   published. A status of the ended incarnation that the agent receives after the end starts its count again
+//!   at that receipt, which shortens the silence the agent reads from then on and leaves the bound's interval
+//!   as it was. The run-behind bound is stated for the ends whose silence the agent counts, those whose last
+//!   kept status reads `Starting`, `Recovering`, `Standby`, `Serving` or `Withdrawn`: an end whose last status
+//!   reads `Parked` or `Closing`, and a held end, are outside it. The sum holds for one restart: a successor
+//!   that the caller starts and that reaches its first status, behind an end the caller read as the child
+//!   ended, a hand-over it closed inside the backoff and a tick at the wake. The core starts at the first tick
+//!   at or past the backoff's end and behind the hand-over's close, while [`Incarnation::next`] assigns an
+//!   incarnation, so an end read late, a hand-over that outlasts the backoff and a late tick add their time,
+//!   which the caller bounds, and each start that reaches no status adds its own run and one more backoff.
 
 use super::agent::RESTART_GRACE_US;
 use super::link::{Incarnation, Status};
@@ -96,21 +101,24 @@ pub struct Terms {
     pub backoff_us: u64,
     /// The longest backoff.
     pub cap_us: u64,
-    /// The longest time from the host agent's receipt of the last status of an incarnation that the agent kept
-    /// to that incarnation's end. A status that was replaced untaken in the cell, or that the agent dropped, is
-    /// no such receipt.
+    /// The longest time from the host agent's last receipt, at or before an incarnation's end, of a status of
+    /// that incarnation that the agent kept, to that end, over the ends whose last kept status reads `Starting`,
+    /// `Recovering`, `Standby`, `Serving` or `Withdrawn`. A status that was replaced untaken in the cell, or that
+    /// the agent dropped, is no such receipt, and an end whose last status reads `Parked` or `Closing`, and a
+    /// held end, are outside the bound (GRACE-SUM).
     pub run_behind_us: u64,
-    /// The longest time from an [`Output::Start`] to the host agent's receipt of that incarnation's first
-    /// status, the caller's launch of the child included.
+    /// The longest time from the reading of the tick that an [`Output::Start`] answers to the host agent's
+    /// receipt of that incarnation's first status, the caller's launch of the child included.
     pub start_us: u64,
     /// The publish tries of one hand-over.
     pub tries: u32,
 }
 
 impl Terms {
-    /// The longest time from the host agent's receipt of the last status it kept of an ended incarnation to its
-    /// receipt of the successor's first, for one restart under the caller's conditions that GRACE-SUM states:
-    /// the run-behind bound, the cap and the start bound together, and `None` where the sum passes `u64::MAX`.
+    /// The longest time from the host agent's last receipt, at or before an ended incarnation's end, of a status
+    /// it kept of that incarnation to its receipt of the successor's first, for one restart behind an end inside
+    /// the run-behind bound and under the caller's conditions that GRACE-SUM states: the run-behind bound, the
+    /// cap and the start bound together, and `None` where the sum passes `u64::MAX`.
     pub const fn sum_us(&self) -> Option<u64> {
         match self.run_behind_us.checked_add(self.cap_us) {
             Some(behind) => behind.checked_add(self.start_us),
@@ -327,8 +335,11 @@ impl Event {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
     /// Start an incarnation numbered `incarnation`. `ended` is for that incarnation to report as
-    /// [`Status::ended`] in the statuses it publishes while it runs; its final status, held or parked, carries
-    /// the label of its own exit ([`Status::parked`]).
+    /// [`Status::ended`] in the statuses it publishes while it runs. Its final status is what its last turn
+    /// left: a held status or one that [`Status::parked`] builds, which carries the label of the child's own
+    /// exit, or an ordinary sample such as a `Serving` or a `Withdrawn` one, whose `ended` is still the label
+    /// this start carried. The keeper hands either over unchanged, and the label of the child's exit is the
+    /// one its end carries.
     Start {
         incarnation: Incarnation,
         /// The exit label of the volume's last end, and `None` for a first start and behind a death by signal.
@@ -342,9 +353,10 @@ pub enum Output {
     /// Send [`Event::Tick`] once the clock reads `at_us`, the end of the backoff ([`State::Backoff`]). A wake
     /// answers the end that starts a backoff, the close of a hand-over and a tick short of the backoff's end,
     /// each with that time; a backoff whose end passes `u64::MAX` has none. The time counts from the reading
-    /// the child's end carried, or from the tick that started the child where that reading is earlier. Where
-    /// the caller gave the end later than the reading it carries, or the hand-over closed past the backoff's
-    /// end, the time lies at or behind the caller's clock and the tick is due at once.
+    /// the child's end carried, or from the tick that started the child where that reading is earlier. The
+    /// tick is due at once where `at_us` is not ahead of the caller's clock: behind an end the caller gave at
+    /// least the backoff later than the reading it carries, and behind a hand-over that closed at or past the
+    /// backoff's end.
     Wake { at_us: u64 },
     /// Forward the stop request to the running child.
     Forward,
@@ -407,14 +419,16 @@ impl Unpublished {
 /// What one cell of [`TABLE`] does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Arm {
-    /// Nothing: the state stands and no output follows. An event out of place in its state lands here.
+    /// Nothing: the state stands and no output follows. An event of a kind its state has no use for lands
+    /// here.
     Keep,
     /// A tick with no incarnation running: start the next one once it is due.
     Start,
     /// A status while an incarnation runs: note a `Serving` status of that incarnation.
     Note,
-    /// The end of the child the state holds: the exit behind a forwarded stop request, and otherwise the
-    /// hand-over of its final status, or the backoff.
+    /// An end while the state holds a child. The end that names that child takes the exit behind a forwarded
+    /// stop request, and otherwise the hand-over of its final status, or the backoff; an end that names
+    /// another incarnation changes nothing.
     End,
     /// The answer to a publish try: close the hand-over, or try again.
     Settle,
@@ -558,10 +572,7 @@ impl Core {
                 },
             ) => self.settle(incarnation, accepted),
             (Arm::Forward, _) => self.forward(),
-            (Arm::Quit, _) => {
-                self.state = State::Stopped;
-                Some(Output::Exit)
-            }
+            (Arm::Quit, _) => self.exit(),
             // `Keep`, and an arm beside an event it does not read, which the table's placement check excludes.
             (Arm::Keep | Arm::Start | Arm::Note | Arm::End | Arm::Settle, _) => None,
         }
@@ -629,22 +640,19 @@ impl Core {
     /// (STALE-DROPPED).
     fn end(
         &mut self,
-        ended: Incarnation,
+        incarnation: Incarnation,
         now_us: u64,
         label: Option<Ended>,
         unpublished: Option<Incarnation>,
     ) -> Option<Output> {
-        if self.state.child() != Some(ended) {
+        if self.state.child() != Some(incarnation) {
             return None;
         }
         let (started_us, served) = match self.state {
             State::Running {
                 started_us, served, ..
             } => (started_us, served),
-            State::Stopping { .. } => {
-                self.state = State::Stopped;
-                return Some(Output::Exit);
-            }
+            State::Stopping { .. } => return self.exit(),
             // No other state holds a child for an end to name.
             State::Idle | State::HandingOver { .. } | State::Backoff { .. } | State::Stopped => {
                 return None;
@@ -659,16 +667,16 @@ impl Core {
         let until_us = now_us
             .max(started_us)
             .checked_add(self.policy.backoff_us(self.streak));
-        if unpublished != Some(ended) {
+        if unpublished != Some(incarnation) {
             return self.back_off(until_us);
         }
         self.state = State::HandingOver {
-            incarnation: ended,
+            incarnation,
             // A policy holds one publish try or more (`PolicyError::NoTry`), and this output is the first.
             tries_left: self.policy.terms.tries - 1,
             until_us,
         };
-        Some(Output::Publish { incarnation: ended })
+        Some(Output::Publish { incarnation })
     }
 
     /// Closes the hand-over on an accepted try and on the last refused one, and asks for the next try
@@ -699,6 +707,13 @@ impl Core {
     fn back_off(&mut self, until_us: Option<u64>) -> Option<Output> {
         self.state = State::Backoff { until_us };
         until_us.map(|at_us| Output::Wake { at_us })
+    }
+
+    /// Ends the supervision: the exit a stop request asks for, at once where no child runs and at the end of the
+    /// child it was forwarded to (STOP-IS-FINAL).
+    fn exit(&mut self) -> Option<Output> {
+        self.state = State::Stopped;
+        Some(Output::Exit)
     }
 
     /// Forwards a stop request to the running incarnation, whose end the core then waits for (STOP-IS-FINAL).

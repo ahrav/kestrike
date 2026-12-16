@@ -10,9 +10,9 @@
 //! first backoff past the last end, or past the tick that started the ended child where the end reads earlier,
 //! at most the policy's tries a hand-over and each of them before it is abandoned, and no start behind a stop
 //! request.
-//! The judge reads rule 6 in the same run, as far as six events show it: an end is answered with a publish try
-//! or a wake unless a stop was requested or the wake's time may pass `u64::MAX`, and no exit comes without a
-//! stop request.
+//! The judge reads rule 6 in the same run, as far as six events show it: an end of the running child and the
+//! close of a hand-over are answered with a publish try or a wake unless a stop was requested or the wake's
+//! time may pass `u64::MAX`, and no exit comes without a stop request.
 //! The judge does not hold that a tick at or past a backoff's end starts the next incarnation, nor that the exit
 //! behind a forwarded stop request answers the end that names that child; the core's cases state both with
 //! exact outputs. The planted cores and the refused pairs of the core's cases break each rule under this judge.
@@ -113,20 +113,23 @@ mod verification {
         // The last child whose end the core took, whether its end came again while the next child ran, and
         // whether a start followed such an end, which the next child's own end stands between.
         let (mut ended, mut repeated, mut outlived) = (None, false, false);
+        // Whether an exit answered the end that names the child a stop request was forwarded to.
+        let mut stopped = false;
         for _ in 0..EVENTS {
             let event = event();
             let handing = matches!(core.state(), State::HandingOver { .. });
-            let running = match *core.state() {
+            // The running child with the time of its start, or the child a stop request was forwarded to.
+            let (running, stopping) = match *core.state() {
                 State::Running {
                     incarnation,
                     started_us,
                     ..
-                } => Some((incarnation, started_us)),
+                } => (Some((incarnation, started_us)), None),
+                State::Stopping { incarnation } => (None, Some(incarnation)),
                 State::Idle
                 | State::HandingOver { .. }
                 | State::Backoff { .. }
-                | State::Stopping { .. }
-                | State::Stopped => None,
+                | State::Stopped => (None, None),
             };
             let output = core.step(event);
             assert!(judge.judge(event, output).is_ok());
@@ -136,14 +139,17 @@ mod verification {
                     incarnation,
                     now_us,
                     ..
-                } => match running {
-                    Some((child, started_us)) if child == incarnation => {
-                        ended_us = now_us.max(started_us);
-                        ended = Some(child);
+                } => {
+                    stopped |= stopping == Some(incarnation) && output == Some(Output::Exit);
+                    match running {
+                        Some((child, started_us)) if child == incarnation => {
+                            ended_us = now_us.max(started_us);
+                            ended = Some(child);
+                        }
+                        Some(_) => repeated |= ended == Some(incarnation),
+                        None => {}
                     }
-                    Some(_) => repeated |= ended == Some(incarnation),
-                    None => {}
-                },
+                }
                 Event::Published { accepted, .. } if closed => {
                     published |= accepted;
                     abandoned |= !accepted;
@@ -177,8 +183,8 @@ mod verification {
         kani::cover!(behind);
         // A hand-over abandoned at the third of three refused tries, and the restart behind it.
         kani::cover!(abandoned && terms.tries == 3 && tries == 3 && starts == 2);
-        // A stop request forwarded to a running child, and the exit at that child's end.
-        kani::cover!(forwarded && exits == 1);
+        // A stop request forwarded to a running child, and the exit in answer to the end that names that child.
+        kani::cover!(forwarded && stopped);
         // A stop request that abandons a pending hand-over.
         kani::cover!(tries == 1 && exits == 1 && !published && !abandoned && !forwarded);
         // A backoff whose end lies past the clock's last reading.

@@ -43,12 +43,12 @@ pub(super) const BACKOFF: &str = "a backoff above zero precedes each start";
 pub(super) const HAND_OVER: &str = "hand-over precedes Starting";
 /// Rule 4: one hand-over makes at most the policy's tries.
 pub(super) const TRIES: &str = "publish tries are bounded";
-/// Rule 4: the end that names an unpublished status of the ended incarnation is answered with a publish try, and a
-/// refused try with the next one while the policy's tries last, unless a stop was requested.
+/// Rule 4: the end of the running child that names an unpublished status of that incarnation is answered with a
+/// publish try, and a refused try with the next one while the policy's tries last, unless a stop was requested.
 pub(super) const EACH_TRY: &str = "a hand-over makes each of its tries";
 /// Rule 5: no start after a stop request.
 pub(super) const STOP: &str = "no start after a stop request";
-/// Rule 6: the end of a child, and the end of its hand-over, is answered with a publish try or a wake.
+/// Rule 6: the end of the running child, and the close of its hand-over, is answered with a publish try or a wake.
 pub(super) const RESTART: &str = "every end of a child starts a backoff";
 /// Rule 6: no exit without a stop request.
 pub(super) const ONLY_STOP: &str = "only a stop request ends the core";
