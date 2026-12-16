@@ -199,6 +199,42 @@ fn a_libtest_target_the_manifest_does_not_build_under_tests_is_refused() {
 }
 
 #[test]
+fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
+    let scratch = Scratch::new("witness-binary");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            (
+                "crates/duo/Cargo.toml",
+                b"[package]\nname = \"duo\"\n\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n\n\
+                  [[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n",
+            ),
+            ("crates/duo/src/lib.rs", b"#[test]\nfn library() {}\n"),
+            (
+                "crates/duo/src/main.rs",
+                b"#[test]\nfn binary() {}\n\nfn main() {}\n",
+            ),
+            ("crates/duo/src/unit.rs", b"#[test]\nfn unit() {}\n"),
+        ],
+    );
+    let library = "#[test]\nfn library() {}\n";
+    let binary = "#[test]\nfn binary() {}\n\nfn main() {}\n";
+    for (target, text, listed) in [
+        ("tool", binary, "src/tool.rs"),
+        ("unit", library, "src/unit.rs"),
+        ("duo", library, "unittests src/lib.rs"),
+    ] {
+        let root = libtest_root(top, "duo", target).unwrap();
+        assert_eq!(root.text(), text, "{target}");
+        assert_eq!(root.directory(), top.join("crates/duo/src"), "{target}");
+        let (all, _) = root.listings(&[], &[]);
+        let header = format!("     Running {listed} (target/debug/deps/{target}-0123abcd)\n");
+        assert!(all.starts_with(&header), "{target}: {all}");
+    }
+}
+
+#[test]
 fn a_required_witness_that_names_no_source_test_is_a_problem() {
     let scratch = Scratch::new("witness-sources");
     let top = &scratch.0;
