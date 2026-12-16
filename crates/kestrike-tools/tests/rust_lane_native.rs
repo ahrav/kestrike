@@ -10,7 +10,7 @@
 //! lane's `preflight` starts. In the lineage, build and record cases
 //! [`stand_in_pkg_config`] panics unless the install path is a shell word of ASCII letters, ASCII
 //! digits and `_@%+=:,./-`, because the stand-in `pkg-config` prints that path bare and both
-//! scripts split its flags on whitespace. The two cases of `record`'s scratch steps put a stand-in
+//! scripts split its flags on whitespace. The case of `record`'s scratch steps puts a stand-in
 //! `mktemp` ahead of the one on `PATH`, and the case of the default ACL starts `setfacl`.
 
 #![cfg(target_os = "linux")]
@@ -1104,172 +1104,115 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     refused_keeping(reason);
 }
 
-/// `recordable` gives `lane` a stand-in install with its `pkg-config`, a scratch crate and an
-/// install record without a lineage. It writes the install's `build-inputs.txt` and a `build.txt`
-/// that holds the pinned `Source` line and the install's measurement, so `install.sh record` of
-/// the install exits 0 under a scratch directory the word `scratch` admits. It returns the crate
-/// and the record.
-fn recordable(lane: &Lane) -> (PathBuf, PathBuf) {
-    stand_in_install(lane, &ARCHIVES);
-    stand_in_pkg_config(lane);
-    let krate = scratch_crate(lane);
+#[test]
+fn record_stops_at_a_failed_scratch_step_of_its_own_and_of_its_measure() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!(
+            "skipped: this user can write the root directory, where a measure with no scratch \
+             directory writes its files"
+        );
+        return;
+    }
+    let lane = Lane::new();
+    stand_in_install(&lane, &ARCHIVES);
+    stand_in_pkg_config(&lane);
+    let stand_in = format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "[ \"${{1-}}\" = -d ] || exec {real} \"$@\"\n",
+            "if [ -e \"$RECORD_MADE_ITS_DIRECTORY\" ]; then\n",
+            "  [ \"$MEASURE_STEP\" != fails ] || {{ echo 'mktemp: the stand-in makes no second directory' >&2; exit 1; }}\n",
+            "  exec {real} \"$@\"\n",
+            "fi\n",
+            ": > \"$RECORD_MADE_ITS_DIRECTORY\"\n",
+            "made=$({real} \"$@\") || exit\n",
+            "[ \"$MEASURE_STEP\" != refused ] || chmod 0775 \"$TMPDIR\" || exit\n",
+            "echo \"$made\"\n",
+        ),
+        real = shell_word(&executable_on("mktemp", &own_path())),
+    );
+    executable(&lane.bin().join("mktemp"), &stand_in);
+    let krate = scratch_crate(&lane);
     let machine = machine();
     let record = stub_record(&krate, &machine);
-    written(&record, record_head(&machine, HEADER_DIGEST));
+    let head = record_head(&machine, HEADER_DIGEST);
     let install = lane.path("install");
+    let script = krate.join("native/install.sh");
     recorded_inputs(&install);
-    let measure = lineage_of(lane, &krate.join("native/install.sh"));
+    let measure = lineage_of(&lane, &script);
     let (spdk, dpdk) = (script_pin("SPDK_COMMIT"), script_pin("DPDK_COMMIT"));
-    let build = install.join("share/spdk-sys/build.txt");
+    let source = format!("Source: SPDK {spdk} DPDK {dpdk}\n");
     written(
-        &build,
-        format!("Source: SPDK {spdk} DPDK {dpdk}\n{measure}"),
+        &install.join("share/spdk-sys/build.txt"),
+        format!("{source}{measure}"),
     );
-    (krate, record)
-}
-
-/// `noting_mktemp` writes a stand-in `mktemp` into the lane's `bin/` and returns the file to which
-/// each start appends its words as one line. The stand-in then runs `ahead`, a line of Bash, and
-/// becomes the `mktemp` of the test process's `PATH`.
-fn noting_mktemp(lane: &Lane, ahead: &str) -> PathBuf {
-    let starts = lane.path("mktemp-starts");
-    let real = executable_on("mktemp", &own_path());
-    let stub = format!(
-        "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {starts}\n{ahead}\nexec {real} \"$@\"\n",
-        starts = shell_word(&starts),
-        real = shell_word(&real),
-    );
-    executable(&lane.bin().join("mktemp"), &stub);
-    starts
+    let run = |measure_step: &str, mode: u32| {
+        written(&record, &head);
+        let parent = lane.path(&format!("scratch-{measure_step}"));
+        directory(&parent, mode);
+        let marker = lane.path(&format!("made-{measure_step}"));
+        let mut command = lane.command("bash");
+        command
+            .arg(&script)
+            .arg("record")
+            .arg(&install)
+            .env("SPDK_PKG_CONFIG_PATH", install.join("lib/pkgconfig"))
+            .env("TMPDIR", &parent)
+            .env("RECORD_MADE_ITS_DIRECTORY", &marker)
+            .env("MEASURE_STEP", measure_step);
+        let step = lane.run(command);
+        assert_eq!(
+            entries(&parent),
+            Vec::<OsString>::new(),
+            "{measure_step}: record left an entry in its scratch parent: {}",
+            step.stderr
+        );
+        (step, parent, marker.exists())
+    };
+    let (step, _, made_its_directory) = run("runs", 0o700);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(made_its_directory, "record started no mktemp -d");
+    assert_eq!(read(&record), format!("{head}{source}{measure}"));
+    for (measure_step, mode, makes_its_directory) in [
+        ("unreached", 0o775, false),
+        ("refused", 0o700, true),
+        ("fails", 0o700, true),
+    ] {
+        let (step, parent, made_its_directory) = run(measure_step, mode);
+        let line = if measure_step == "fails" {
+            "mktemp: the stand-in makes no second directory".to_owned()
+        } else {
+            format!(
+                "native-install: the scratch directory {} is writable by its group or by other \
+                 users and has no sticky bit",
+                parent.display()
+            )
+        };
+        refused(&step, &line);
+        assert_eq!(
+            made_its_directory, makes_its_directory,
+            "{measure_step}: whether record started mktemp -d: {}",
+            step.stderr
+        );
+        for behind in ["hashing the archives", "/digests", "/archives"] {
+            assert!(
+                !step.stderr.contains(behind),
+                "{measure_step}: measure went on to {behind}: {}",
+                step.stderr
+            );
+        }
+        assert_eq!(
+            read(&record),
+            head,
+            "{measure_step}: the refusal changed the record"
+        );
+    }
 }
 
 fn mode_of(path: &Path) -> u32 {
     let status =
         fs::symlink_metadata(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     status.permissions().mode() & 0o7777
-}
-
-fn set_mode(path: &Path, mode: u32) {
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-}
-
-/// The line the tool's word `scratch` prints for `directory` once its group can write it without
-/// the sticky bit, up to the advice that follows it.
-fn open_scratch(directory: &Path) -> String {
-    format!(
-        "native-install: the scratch directory {} is writable by its group or by other users and \
-         has no sticky bit",
-        directory.display()
-    )
-}
-
-/// `recorded_under` runs `install.sh record` of the lane's install with `TMPDIR` naming `scratch`.
-fn recorded_under(lane: &Lane, krate: &Path, scratch: &Path) -> Run {
-    let install = lane.path("install");
-    let mut command = lane.command("bash");
-    command
-        .arg(krate.join("native/install.sh"))
-        .arg("record")
-        .arg(&install)
-        .env("SPDK_PKG_CONFIG_PATH", install.join("lib/pkgconfig"))
-        .env("TMPDIR", scratch);
-    lane.run(command)
-}
-
-/// `record` starts the tool's word `scratch` ahead of the `mktemp -d` of its own tree. Under a
-/// `TMPDIR` of mode 0775 it exits 1 with the word's line, starts no `mktemp` and leaves the
-/// record's bytes as they were. Under the same directory at mode 0700 it exits 0, and the stand-in
-/// `mktemp` notes the tree of `record`, the tree of its `measure` and the record's temporary file.
-#[test]
-fn record_judges_its_scratch_directory_ahead_of_the_tree_it_makes_there() {
-    let lane = Lane::new();
-    let (krate, record) = recordable(&lane);
-    let starts = noting_mktemp(&lane, "");
-    let scratch = lane.path("record-tmp");
-    made(&scratch);
-    let before = bytes(&record);
-    set_mode(&scratch, 0o775);
-    let step = recorded_under(&lane, &krate, &scratch);
-    refused(&step, &open_scratch(&scratch));
-    assert!(
-        absent(&starts),
-        "record started mktemp under the directory the word refused: {}",
-        step.stderr
-    );
-    assert!(
-        bytes(&record) == before,
-        "the refused record changed the record"
-    );
-    set_mode(&scratch, 0o700);
-    let step = recorded_under(&lane, &krate, &scratch);
-    assert_eq!(step.code, Some(0), "{}", step.stderr);
-    assert_eq!(
-        read(&starts),
-        "-d\n-d\nsrc/generated/record.XXXXXX\n",
-        "{}",
-        step.stderr
-    );
-    assert!(
-        bytes(&record) != before,
-        "the admitted record wrote no lineage"
-    );
-    let none: Vec<OsString> = Vec::new();
-    assert_eq!(
-        entries(&scratch),
-        none,
-        "record left a tree in its scratch directory"
-    );
-}
-
-/// `record` calls `measure` in a command substitution, where Bash clears `errexit`. The stand-in
-/// `mktemp` gives the scratch directory the mode 0775 ahead of the tree it makes for `record`, so
-/// the word `scratch` admits the directory for `record` and refuses it for the `measure` that
-/// `record` starts. `measure` stops at its scratch step: `record` exits 1 with the word's line and
-/// the step's line, with no line of a later step and none that names a file of `measure` under
-/// `/`. It starts no second `mktemp`, makes none of those files under `/`, leaves the record's
-/// bytes as they were and leaves no tree in the scratch directory.
-#[test]
-fn record_stops_at_the_scratch_step_of_its_measure_that_fails() {
-    let lane = Lane::new();
-    let (krate, record) = recordable(&lane);
-    let starts = noting_mktemp(&lane, "chmod 0775 \"$TMPDIR\"");
-    let scratch = lane.path("record-tmp");
-    made(&scratch);
-    // The files `measure` writes into its scratch tree, at the paths an empty tree name gives.
-    let strays = ["/digests", "/archives", "/sums.0", "/comments.0"];
-    let standing = || -> Vec<&str> {
-        let found = strays.iter().filter(|path| !absent(Path::new(path)));
-        found.copied().collect()
-    };
-    let (before, held) = (bytes(&record), standing());
-    let step = recorded_under(&lane, &krate, &scratch);
-    refused(&step, &open_scratch(&scratch));
-    assert!(
-        step.stderr
-            .contains("install.sh: measure has no scratch directory\n"),
-        "{}",
-        step.stderr
-    );
-    for later in ["hashing the archives", " /digests:", " /archives:"] {
-        assert!(
-            !step.stderr.contains(later),
-            "measure went on past its scratch step to `{later}`: {}",
-            step.stderr
-        );
-    }
-    assert_eq!(read(&starts), "-d\n", "{}", step.stderr);
-    assert_eq!(standing(), held, "measure made a file under /");
-    assert!(
-        bytes(&record) == before,
-        "the refused record changed the record"
-    );
-    let none: Vec<OsString> = Vec::new();
-    assert_eq!(
-        entries(&scratch),
-        none,
-        "record left its tree in the scratch directory"
-    );
 }
 
 /// The stand-in `make install` of the default-ACL case and of the held-identity case writes two

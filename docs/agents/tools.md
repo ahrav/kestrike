@@ -3191,10 +3191,10 @@ checkout's patches, it requires the `Patches` line of `build.txt` to be the dige
 and stops with `install.sh: DIRECTORY holds other patches than the build applied` where a patch
 changed in between. `measure` exits 1, with no lineage on its standard output, where the patch
 directory cannot be listed, a patch cannot be hashed, `build-inputs.txt` or the configure text
-cannot be read, or the sort of the compilers' names fails. It exits 1 with
-`install.sh: measure has no scratch directory`, ahead of its first write, where the word `scratch`
-refuses its scratch directory or `mktemp -d` fails: `record` starts `measure` in a command
-substitution, where Bash clears `errexit`, so `measure` checks that step itself. It tells a name that is absent from a
+cannot be read, or the sort of the compilers' names fails. It exits with the failed step's line,
+ahead of its first write, where the word `scratch` refuses its scratch directory or `mktemp -d`
+fails: `record` starts `measure` in a command substitution, where Bash clears `errexit`, so
+`measure` ends each of the two steps with `|| exit`. It tells a name that is absent from a
 failed lookup by listing the directory that would hold it: `native/patches` reads as an empty
 patch set, and `build-inputs.txt` as `unrecorded`, only where the listing of the directory above
 holds no such name. A `patches` that is a file, a `share` the user cannot search and a
@@ -3317,9 +3317,9 @@ link to the checkout's launcher. The unit cases of `scratch_tests.rs` hold the g
 pre-push cases that store a signal in the record the scratch rule reads. The two cases of the
 default ACL, one of `select_tests.rs` and one of `rust_lane_native.rs`, set one with `setfacl` and
 are skipped with a line where that gives a new directory no group write access, as on a file
-system without ACLs. The two cases of `record`'s scratch steps in `rust_lane_native.rs` put a
-stand-in `mktemp` ahead of the one on `PATH`, which notes each start and then becomes that
-program. The cases that expect an admitted `TMPDIR` stand
+system without ACLs. The case of `record`'s scratch steps in `rust_lane_native.rs` puts a
+stand-in `mktemp` ahead of the one on `PATH` and is skipped with a line for root, who can write
+the root directory. The cases that expect an admitted `TMPDIR` stand
 under the build directory and the test process's own `TMPDIR`: they fail where a directory on
 either path gives its group or others write access without the sticky bit, as a checkout made
 under a umask of 002 does.
