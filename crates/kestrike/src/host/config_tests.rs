@@ -1086,7 +1086,9 @@ fn a_file_the_rules_refuse_is_refused_by_its_rule_and_keeps_its_lease() {
         let holder = fs::File::open(&given).unwrap();
         assert!(leased(&holder));
         let stranger = user().unwrap() + 1;
-        if std::os::unix::fs::chown(&given, Some(stranger), None).is_err() {
+        // The owner changes through `holder`, the file's one open and the lease's: the change reaches that
+        // file, whatever the name leads to by then, and the path names the file for the reader alone.
+        if std::os::unix::fs::fchown(&holder, Some(stranger), None).is_err() {
             eprintln!(
                 "the owner's rule is passed over: this caller can give no file to another user"
             );
