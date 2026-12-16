@@ -2451,7 +2451,7 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
 }
 
 #[test]
-fn a_start_armed_with_loss_that_left_no_loss_record_is_no_result_behind_its_clean_stop_too() {
+fn a_start_armed_with_loss_that_stopped_cleanly_is_no_result_with_a_loss_record_and_without_one() {
     let (armed, unarmed) = (loss(), Given::default());
     let cycle = Cycle::new();
     let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
@@ -2493,18 +2493,15 @@ fn a_start_armed_with_loss_that_left_no_loss_record_is_no_result_behind_its_clea
         (Opened::Warm, &Stopped::Clean),
         "{second:?}"
     );
-    let (unwitnessed, ((exit, out), passed), unarmed) = judged;
-    let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
-    assert_eq!(
-        (exit, &result["ok"], passed.get("interrupted")),
-        (0, &json!(true), None),
-        "with its loss record the cleanly stopped start is no interruption, and the standing check's report \
-         stands as it is: {out}"
-    );
+    let (unwitnessed, witnessed, unarmed) = judged;
     let whys = [
         (
             unwitnessed,
             "start 1 was armed with loss and its owner left no loss record",
+        ),
+        (
+            witnessed,
+            "cell-loss.1 stands beside a clean end record of its start, which no loss leaves",
         ),
         (unarmed, "cell-loss.1 stands beside no armed record of loss"),
     ];

@@ -930,16 +930,17 @@ pub(super) fn misses(
 /// no result, which its report holds already.
 type Verdict = Result<(Value, String), String>;
 
-/// `witnessed` holds the cycle's loss records to its armed records, whatever ended each start's tenure: every
-/// start below `last` that was armed with `loss` left a loss record, and every loss record stands beside its
-/// start's armed record of `loss`. The judged start `last` owes no loss record: it is the restart, whose owner
-/// serves.
+/// `witnessed` holds the cycle's loss records to its armed records and its end records, whatever ended each
+/// start's tenure: every start below `last` that was armed with `loss` left a loss record, every loss record
+/// stands beside its start's armed record of `loss`, and no loss record stands beside a clean end record of its
+/// start, since a tenure that a loss ended does not stop cleanly. The judged start `last` owes no loss record: it
+/// is the restart, whose owner serves.
 ///
 /// # Errors
 ///
-/// `witnessed` names the start that was armed with `loss` and left no loss record, and the loss record whose
-/// start was armed with another word or with none. It returns the failure of the directory's scan and the refusal
-/// of a record it reads.
+/// `witnessed` names the start that was armed with `loss` and left no loss record, the loss record whose start
+/// was armed with another word or with none, and the loss record whose start's end record reads a clean stop. It
+/// returns the failure of the directory's scan and the refusal of a record it reads.
 fn witnessed(dir: &Path, base: &Base, last: u64) -> Result<(), String> {
     let listed = |kind: &str| {
         ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
@@ -956,9 +957,14 @@ fn witnessed(dir: &Path, base: &Base, last: u64) -> Result<(), String> {
         }
     }
     for ordinal in listed("loss")? {
+        let name = record_name("loss", ordinal);
         if !armed(ordinal)? {
-            let name = record_name("loss", ordinal);
             return Err(format!("{name} stands beside no armed record of loss"));
+        }
+        if end_status(dir, ordinal, base)? == Some(0) {
+            return Err(format!(
+                "{name} stands beside a clean end record of its start, which no loss leaves"
+            ));
         }
     }
     Ok(())
@@ -1003,12 +1009,12 @@ fn read_start(exercise: &Exercise, start: u64, session: Option<u64>) -> Result<u
 /// `judged` judges the cycle behind the standing check's verdict, which `printed` holds as that check printed
 /// it, for `read`, the start that check judged, with `missed`, the keys whose first read by that check missed.
 ///
-/// It first holds the cycle's loss records to its armed records, as [`witnessed`] does, also for a start whose
-/// tenure ended in a clean stop. It returns `None` where the cycle's last start stands behind no interruption
-/// (no earlier accepted open, or one whose tenure ended in a clean stop) and was given no instant. Else it reads
-/// the records of every interrupted start of the cycle, the reuse record, the ledger and the standing check's
-/// report, rewrites the report `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT` object
-/// and the `CLOCK` text to print.
+/// It first holds the cycle's loss records to its armed records and its end records, as [`witnessed`] does, also
+/// for a start whose tenure ended in a clean stop. It returns `None` where the cycle's last start stands behind
+/// no interruption (no earlier accepted open, or one whose tenure ended in a clean stop) and was given no
+/// instant. Else it reads the records of every interrupted start of the cycle, the reuse record, the ledger and
+/// the standing check's report, rewrites the report `cell-check.<ordinal>` as [`ruled`] returns it, and returns
+/// the `RESULT` object and the `CLOCK` text to print.
 ///
 /// # Errors
 ///
