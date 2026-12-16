@@ -86,7 +86,7 @@ fn calls(cell: &Cell) -> usize {
 }
 
 /// The attach requests the world received for `volume`, whatever the reply.
-fn attach_requests(cell: &Cell, volume: VolumeId) -> usize {
+pub(super) fn attach_requests(cell: &Cell, volume: VolumeId) -> usize {
     let calls = cell.attach_calls();
     calls.iter().filter(|(sent, _)| *sent == volume).count()
 }
@@ -2762,9 +2762,13 @@ fn a_replacement_flips_onto_its_attaching_host_only_after_that_host_s_move_ends(
     let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
     assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
     let id = MoveId::new([7; 16]);
-    let restored = cell
-        .zone
-        .rebuild_deploy(Vec::new(), vec![(attacher, id)], cell.now_us);
+    let restored = cell.zone.rebuild_deploy(
+        Vec::new(),
+        vec![(attacher, id)],
+        Vec::new(),
+        None,
+        cell.now_us,
+    );
     assert_eq!(restored, Some(Ok(())));
     let named = cell.shard(1);
     let waits = Some(Verdict::Wait(Reason::Attacher));
@@ -2784,9 +2788,13 @@ fn a_replacement_flips_onto_its_attaching_host_only_after_that_host_s_move_ends(
         assert_eq!(cell.shard(1), named);
         assert_eq!(cell.zone.gate().unwrap().host_moves().count(), 0);
     }
-    let restored = cell
-        .zone
-        .rebuild_deploy(Vec::new(), vec![(attacher, id)], cell.now_us);
+    let restored = cell.zone.rebuild_deploy(
+        Vec::new(),
+        vec![(attacher, id)],
+        Vec::new(),
+        None,
+        cell.now_us,
+    );
     assert_eq!(restored, Some(Ok(())));
     let (_, outcomes) = cell.tick();
     assert_eq!(replace_verdict(&outcomes), waits, "{outcomes:?}");
@@ -2835,9 +2843,13 @@ fn a_served_successor_defers_a_flip_onto_a_moved_host_until_its_rebuild_and_the_
     assert_eq!(cell.zone.open_deploy(&gate, bounds, deadline, 100), Ok(()));
     assert_eq!(waited(&mut cell, 2), waits);
     let id = MoveId::new([7; 16]);
-    let restored = cell
-        .zone
-        .rebuild_deploy(Vec::new(), vec![(attacher, id)], cell.now_us);
+    let restored = cell.zone.rebuild_deploy(
+        Vec::new(),
+        vec![(attacher, id)],
+        Vec::new(),
+        None,
+        cell.now_us,
+    );
     assert_eq!(restored, Some(Ok(())));
     assert_eq!(waited(&mut cell, 2), waits);
     let ended = Command::HostMoved { host: attacher, id };
@@ -4063,7 +4075,7 @@ fn the_later_of_two_writes_of_an_attach_record_starts_its_debt() {
         "the bound counts from the later write"
     );
     debts.owe(volume, (shard(1), first), 20);
-    assert_eq!(owed(&debts, 150), [0, 0], "an earlier start");
+    assert_eq!(owed(&debts, 149), [1, 0], "an earlier start");
     debts.owe(volume, (shard(1), first), 160);
     assert_eq!(owed(&debts, 259), [1, 0], "a write behind the bound");
     assert_eq!(owed(&debts, 260), [0, 0]);
@@ -4445,6 +4457,94 @@ fn an_attach_record_write_that_sends_nothing_leaves_the_debt_on_the_host_a_parke
         let unread = cell.survey();
         assert_eq!(replace_host_of(&unread, 3), None, "{landing}");
     }
+}
+
+/// An attach record write that returns `Refusal::Unsent` preserves the host's debt charge and the set of unread due volumes.
+/// On the debt's host the volume keeps its one retry for the next plan.
+#[test]
+fn an_unsent_attach_record_write_keeps_the_volume_s_one_retry() {
+    let OneSlot {
+        mut cell,
+        owner,
+        second,
+        ..
+    } = one_slot(false);
+    cell.fixture.headroom.attachments = gauge(61);
+    let mut roomy = cell.survey();
+    let plan = &mut roomy.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(3));
+    cell.fault_next(Arm::Timeout { commit: false });
+    let unknown = (Some(owner), Verdict::Wait(Reason::Unknown), None);
+    assert_eq!(replace_step(&cell.actuate(&roomy), 3), unknown);
+    cell.now_us += TICK;
+    cell.fixture.headroom.attachments = gauge(62);
+    let retry = [(1, None), (3, Some(owner))];
+    let mut granted = cell.survey();
+    assert_eq!(replace_hosts(&granted), retry);
+    let plan = &mut granted.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(3));
+    let due = cell.zone.survey.unread.clone();
+    cell.fault_next(Arm::Unsent);
+    let step = replace_step(&cell.actuate(&granted), 3);
+    assert_eq!(attachers(&cell, second), [], "the store holds no event");
+    assert_eq!(charged_hosts(&cell), [(owner, 1)]);
+    let due_behind = cell.zone.survey.unread.clone();
+    cell.now_us += TICK;
+    let (kept, outcomes) = cell.tick();
+    assert_eq!(replace_hosts(&kept), retry, "the retry stands");
+    let recorded = (Some(owner), Verdict::Advance, Some(Replaced::Recorded));
+    assert_eq!(replace_step(&outcomes, 3), recorded);
+    assert_eq!(attachers(&cell, second), [owner]);
+    assert_eq!(due_behind, due, "the due volumes");
+    let unsent = (Some(owner), Verdict::Wait(Reason::Store), None);
+    assert_eq!(step, unsent, "the step waits on the store");
+}
+
+/// An attach record write that returns `Refusal::Unsent` on another host leaves the debt on its first host.
+/// After the parked write commits, a survey that cannot read shard 1's replacement record still reserves the
+/// original host's one slot for shard 1.
+#[test]
+fn an_unsent_attach_record_write_leaves_the_debt_on_the_host_a_parked_write_names() {
+    let OneSlot {
+        mut cell,
+        owner,
+        first,
+        ..
+    } = one_slot(false);
+    let mut hosts = (1..=cell.fixture.hosts).map(crate::failover::sim::host);
+    let peer = hosts.find(|host| *host != owner).unwrap();
+    cell.fixture.headroom.attachments = gauge(61);
+    let mut roomy = cell.survey();
+    let plan = &mut roomy.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(1));
+    cell.fault_next(Arm::Hold);
+    let unknown = (Some(owner), Verdict::Wait(Reason::Unknown), None);
+    assert_eq!(replace_step(&cell.actuate(&roomy), 1), unknown);
+    assert_eq!(charged_hosts(&cell), [(owner, 1)]);
+    cell.now_us += TICK;
+    activate(&mut cell, peer);
+    cell.drain(owner);
+    let mut moved = cell.survey();
+    assert_eq!(replace_host_of(&moved, 1), Some(peer));
+    let plan = &mut moved.edit().plan;
+    plan.steps.retain(|step| step.shard() == shard(1));
+    let due = cell.zone.survey.unread.clone();
+    cell.fault_next(Arm::Unsent);
+    let step = replace_step(&cell.actuate(&moved), 1);
+    assert_eq!(attachers(&cell, first), [], "the first write is parked");
+    assert_eq!(charged_hosts(&cell), [(owner, 1)], "the debt's host");
+    assert_eq!(cell.zone.survey.unread, due, "the due volumes");
+    drop(cell.store().release());
+    assert_eq!(attachers(&cell, first), [owner], "the parked write");
+    cell.now_us += TICK;
+    activate(&mut cell, owner);
+    cell.drain(peer);
+    cell.fixture.headroom.attachments = gauge(62);
+    cell.faults.borrow_mut().unread = Some(Key::Replacement(shard(1)));
+    let unread = cell.survey();
+    assert_eq!(replace_host_of(&unread, 3), None, "the owner's slot");
+    let unsent = (Some(peer), Verdict::Wait(Reason::Store), None);
+    assert_eq!(step, unsent, "the step waits on the store");
 }
 
 /// A write whose answer leaves an earlier write's commit open keeps its volume due until a survey reads the
@@ -4839,7 +4939,9 @@ fn an_attach_request_that_can_land_starts_the_pair_of_omitting_listings_again() 
         let (_, outcomes) = cell.tick();
         let requested = Some(Replaced::Requested(reply));
         assert_eq!(replace_step(&outcomes, 1).2, requested, "{reply:?}");
-        attachments_of(&mut cell, first).clear();
+        cell.fixture
+            .world
+            .detach(first, super::directory::instance(owner.get()));
         assert_eq!(cell.now_us, first_us + settle_us, "{reply:?}");
         let host = if stands { None } else { Some(owner) };
         let behind = replace_host_of(&cell.survey(), 3);
@@ -5939,7 +6041,9 @@ fn a_failed_attach_record_write_keeps_no_replacement_on_a_host_the_plan_refuses(
                 let deadline = core::num::NonZeroU32::new(20_000_000).unwrap();
                 assert_eq!(cell.zone.open_served(&gate, bounds, deadline, 100), Ok(()));
                 let moves = vec![(first, MoveId::new([7; 16]))];
-                let restored = cell.zone.rebuild_deploy(Vec::new(), moves, cell.now_us);
+                let restored =
+                    cell.zone
+                        .rebuild_deploy(Vec::new(), moves, Vec::new(), None, cell.now_us);
                 assert_eq!(restored, Some(Ok(())));
             }
         }
@@ -5988,7 +6092,7 @@ fn a_replacement_on_its_shard_s_census_host_needs_a_slot_beside_that_reservation
 
 /// The handoff targets shard 2 to isolate the gate's response to shard 1's replacement. The deploy phase of the
 /// next actuation determines whether the gate holds shard 2's handoff.
-fn queue_handoff(cell: &mut Cell) {
+pub(super) fn queue_handoff(cell: &mut Cell) {
     use crate::failover::report::ExitOperation;
     use crate::failover::rollout::{Bounds, Command};
     let gate = StandbyGate::qualified();
@@ -5998,7 +6102,7 @@ fn queue_handoff(cell: &mut Cell) {
     assert_eq!(opened, Ok(()));
     let rebuilt = cell
         .zone
-        .rebuild_deploy(Vec::new(), Vec::new(), cell.now_us);
+        .rebuild_deploy(Vec::new(), Vec::new(), Vec::new(), None, cell.now_us);
     assert_eq!(rebuilt, Some(Ok(())));
     let unrelated = cell.shard(2);
     let handoff = Command::Handoff {

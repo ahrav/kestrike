@@ -159,7 +159,11 @@ fn incomplete_sections_are_refused() {
 }
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), &format!("mappings-{name}"), 0o700)
+    crate::scratch::own_dir(
+        &super::fixture::temp_base(),
+        &format!("mappings-{name}"),
+        0o700,
+    )
 }
 
 #[test]
@@ -326,34 +330,294 @@ fn a_bare_file_name_syncs_the_current_directory() {
     });
 }
 
+/// After name validation, a record write attempts to unlink `<name>.tmp` before creating its staging file there.
+/// A write to `backup` can therefore unlink a record named `backup.tmp`, or `backup.TMP` in a case-folding directory.
+/// Each writer refuses a name ending in the suffix, in any ASCII case, with `InvalidInput` ahead of its first step.
 #[test]
-fn a_destination_ending_in_tmp_stays_in_place_through_a_rewrite() {
-    let dir = scratch("tmp-name");
-    let path = dir.join("mappings.tmp");
-    sample(None).write(&path).unwrap();
-    let watched = path.clone();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen_missing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let watcher = {
-        let (stop, seen_missing) = (stop.clone(), seen_missing.clone());
-        std::thread::spawn(move || {
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                if !watched.exists() {
-                    seen_missing.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-            }
-        })
+fn a_record_name_ending_in_the_staging_suffix_is_refused_ahead_of_every_step() {
+    use super::held_directory::HeldDirectory;
+    use super::record_step::{SCRIPT, Script};
+    use std::ffi::OsStr;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+    type Writer = fn(&Path, &str) -> std::io::Result<()>;
+    let writers: [(&str, Writer); 3] = [
+        ("write", |dir, name| sample(None).write(&dir.join(name))),
+        ("write_kept", |dir, name| {
+            Mappings::write_kept(&dir.join(name), b"written").map(drop)
+        }),
+        ("write_bytes_in", |dir, name| {
+            let held = HeldDirectory::open(dir)?;
+            Mappings::write_bytes_in(&held, OsStr::new(name), b"written")
+        }),
+    ];
+    let kept = |entry: &Path| {
+        let inode = fs::symlink_metadata(entry).ok().map(|meta| meta.ino());
+        (fs::read_to_string(entry).ok(), inode)
     };
-    for _ in 0..200 {
-        sample(Some("nvme")).write(&path).unwrap();
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (writer, write) in writers {
+        for name in [
+            "backup.tmp",
+            "backup.TMP",
+            "backup.tMp",
+            "backup.tmp.tmp",
+            ".tmp",
+            "backup.t\u{ad}mp",
+            "backup.tmp\u{200b}",
+            "backup\u{e9}.TMP",
+            "backup.tmp.",
+            "backup.TMP..",
+        ] {
+            let dir = scratch("staging-name");
+            let entries = [dir.join(name), dir.join(format!("{name}.tmp"))];
+            for entry in &entries {
+                fs::write(entry, b"kept").unwrap();
+            }
+            let before = entries.each_ref().map(|entry| kept(entry));
+            SCRIPT.set(Some(Script {
+                outcomes: Vec::new(),
+                reached: Vec::new(),
+                observe: Box::new(|_| {}),
+            }));
+            let written = write(&dir, name);
+            let reached = SCRIPT.take().unwrap().reached.len();
+            let after = entries.each_ref().map(|entry| kept(entry));
+            fs::remove_dir_all(&dir).unwrap();
+            let named = written.as_ref().err().is_some_and(|error| {
+                let text = error.to_string();
+                text.contains(&format!("{name:?}")) && text.contains("\".tmp\"")
+            });
+            let kind = written.map_err(|error| error.kind());
+            seen.push((writer, name, kind, named, reached, after));
+            expected.push((writer, name, Err(ErrorKind::InvalidInput), true, 0, before));
+        }
     }
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    watcher.join().unwrap();
-    assert!(
-        !seen_missing.load(std::sync::atomic::Ordering::Relaxed),
-        "a reader saw the live file missing during a rewrite"
+    assert_eq!(
+        seen, expected,
+        "(the writer, the name, the write, the error names the name and the suffix, the steps reached, (the \
+         text, the inode) of the entries at the name and at its staging name)"
     );
-    fs::remove_dir_all(dir).unwrap();
+
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (writer, write) in writers {
+        for name in [
+            "backup",
+            "backup.tmp.bak",
+            "backup.tmpl",
+            "backup.tm",
+            "backuptmp",
+            "tmp",
+            "backup\u{e9}.tm",
+            "backup.tm.",
+        ] {
+            let dir = scratch("record-name");
+            let written = write(&dir, name).map_err(|error| error.kind());
+            let names: Vec<_> = fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            fs::remove_dir_all(&dir).unwrap();
+            seen.push((writer, name, written, names));
+            expected.push((writer, name, Ok(()), vec![name.into()]));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the writer, the name, the write, the directory's entries)"
+    );
+
+    let dir = scratch("absent-parent");
+    let absent = dir.join("absent");
+    let kinds = |name: &str| {
+        [
+            sample(None).write(&absent.join(name)),
+            Mappings::write_bytes(&absent.join(name), b"written"),
+            Mappings::write_kept(&absent.join(name), b"written").map(drop),
+        ]
+        .map(|written| written.map_err(|error| error.kind()))
+    };
+    let seen = (kinds("backup.tmp"), kinds("backup"));
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        seen,
+        (
+            [Err(ErrorKind::InvalidInput); 3],
+            [Err(ErrorKind::NotFound); 3]
+        ),
+        "(a staging name, a record's name) under an absent parent, through write, write_bytes and write_kept"
+    );
+}
+
+#[test]
+fn a_name_that_is_no_utf8_is_matched_by_its_bytes() {
+    use super::held_directory::HeldDirectory;
+    use crate::storage::store::FileLog;
+    use std::ffi::OsStr;
+    use std::io::ErrorKind;
+    use std::os::unix::ffi::OsStrExt;
+    let staging = OsStr::from_bytes(b"backup\xff.tmp");
+    let record = OsStr::from_bytes(b"backup\xff.tm");
+    let mut seen = Vec::new();
+    for held in [true, false] {
+        let dir = scratch("raw-name");
+        let directory = HeldDirectory::open(&dir).unwrap();
+        let outcomes = [staging, record].map(|name| {
+            let written = match held {
+                true => Mappings::write_bytes_in(&directory, name, b"written"),
+                false => Mappings::write_bytes(&dir.join(name), b"written"),
+            };
+            written.map_err(|error| error.kind())
+        });
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        fs::remove_dir_all(&dir).unwrap();
+        seen.push((held, outcomes, names));
+    }
+    let refused_then_written = [Err(ErrorKind::InvalidInput), Ok(())];
+    assert_eq!(
+        seen,
+        [true, false].map(|held| (held, refused_then_written, vec![record.to_owned()])),
+        "(through a held directory, the writes of the staging name and of the record's name, the entries)"
+    );
+    let logs = [staging, record].map(|name| {
+        FileLog::new(std::path::Path::new("state").join(name))
+            .map(drop)
+            .map_err(|error| error.kind())
+    });
+    assert_eq!(logs, refused_then_written, "FileLog::new");
+}
+
+/// Reserving `.tmp` in every ASCII case keeps record names distinct from staging names.
+/// Writing `backup` attempts to unlink `backup.tmp` even when the directory is empty.
+/// Reserving staging names protects published records from another write's staging unlink.
+#[test]
+fn serial_writes_of_a_staging_name_and_of_its_record_leave_every_published_record_standing() {
+    use super::held_directory::HeldDirectory;
+    use std::ffi::{OsStr, OsString};
+    use std::io::ErrorKind;
+    let writes = [
+        ("backup.tmp", "the first record"),
+        ("backup", "the second record"),
+    ];
+    let mut lost = Vec::new();
+    let mut seen = Vec::new();
+    for held in [true, false] {
+        let dir = scratch("staging-collision");
+        let directory = HeldDirectory::open(&dir).unwrap();
+        let outcomes = writes.map(|(name, text)| {
+            let written = match held {
+                true => Mappings::write_bytes_in(&directory, OsStr::new(name), text.as_bytes()),
+                false => Mappings::write_bytes(&dir.join(name), text.as_bytes()),
+            };
+            (name, written.map_err(|error| error.kind()))
+        });
+        for ((name, text), (_, written)) in writes.iter().zip(&outcomes) {
+            let standing = fs::read_to_string(dir.join(name)).ok();
+            if written.is_ok() && standing.as_deref() != Some(*text) {
+                lost.push((held, *name, standing));
+            }
+        }
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        fs::remove_dir_all(&dir).unwrap();
+        seen.push((held, outcomes, names));
+    }
+    assert!(
+        lost.is_empty(),
+        "(through a held directory, the name, the text at the name) of each record whose write returned success \
+         and whose text no longer stands: {lost:?}"
+    );
+    let refused_then_written = [
+        ("backup.tmp", Err(ErrorKind::InvalidInput)),
+        ("backup", Ok(())),
+    ];
+    assert_eq!(
+        seen,
+        [true, false].map(|held| (held, refused_then_written, vec![OsString::from("backup")])),
+        "(through a held directory, the two writes, the directory's entries)"
+    );
+}
+
+#[test]
+fn a_write_whose_lookup_is_interrupted_past_its_retries_returns_eintr_with_the_names_as_they_then_stand()
+ {
+    use super::held_directory::{HeldDirectory, INTERRUPTED};
+    use super::record_step::{RecordStep, SCRIPT, Script};
+    use super::{Unconfirmed, Unsynced};
+    use std::ffi::OsStr;
+    use std::io::ErrorKind;
+    let (earlier, written) = ("the earlier record", "the written record");
+    let rows = [
+        (
+            RecordStep::FileSync,
+            9,
+            Some(earlier),
+            None,
+            RecordStep::FileSync,
+        ),
+        (
+            RecordStep::FileSync,
+            18,
+            Some(earlier),
+            Some(written),
+            RecordStep::FileSync,
+        ),
+        (
+            RecordStep::Rename,
+            9,
+            Some(written),
+            None,
+            RecordStep::DirectorySync,
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (at, scripted, record, staging, last) in rows {
+        let dir = scratch("interrupted-lookup");
+        let held = HeldDirectory::open(&dir).unwrap();
+        Mappings::write_bytes_in(&held, OsStr::new("record"), earlier.as_bytes()).unwrap();
+        SCRIPT.set(Some(Script {
+            outcomes: Vec::new(),
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == at {
+                    INTERRUPTED.set(scripted);
+                }
+            }),
+        }));
+        let answer = Mappings::write_bytes_in(&held, OsStr::new("record"), written.as_bytes());
+        let reached = SCRIPT.take().unwrap().reached;
+        let left = INTERRUPTED.replace(0);
+        let names = ["record", "record.tmp"].map(|name| fs::read_to_string(dir.join(name)).ok());
+        fs::remove_dir_all(&dir).unwrap();
+        let answer = answer.map_err(|error| {
+            let plain = Unconfirmed::of(&error).is_none() && !Unsynced::of(&error);
+            (error.kind(), error.raw_os_error(), plain)
+        });
+        seen.push((
+            scripted,
+            answer,
+            names,
+            left,
+            reached.last().map(|step| step.0),
+        ));
+        let interrupted = Err((ErrorKind::Interrupted, Some(libc::EINTR), true));
+        let names = [record, staging].map(|text| text.map(str::to_owned));
+        expected.push((scripted, interrupted, names, 0, Some(last)));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the attempts scripted to end with EINTR, the write's answer, the text at the record's name and at its \
+         staging name, the scripted attempts left, the last step reached)"
+    );
 }
 
 #[test]

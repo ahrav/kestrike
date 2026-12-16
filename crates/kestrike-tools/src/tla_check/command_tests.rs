@@ -1359,6 +1359,15 @@ fn output_and_temporary_paths_read_in_their_lexical_form() {
             temporary.clone(),
         ),
         (
+            "a temporary parent behind an absent name and `..`",
+            None,
+            vec![
+                ("TMPDIR", spelled("absent/../temporary")),
+                ("TEMP", spelled("real")),
+            ],
+            temporary.clone(),
+        ),
+        (
             "a temporary parent past PATH_MAX in its raw spelling",
             None,
             tmpdir(dotted.clone().into_os_string()),
@@ -1604,24 +1613,68 @@ fn a_manifest_that_is_not_utf8_names_the_manifest() {
 }
 
 #[test]
-fn a_failed_draw_of_a_temporary_name_ends_the_search_and_a_refused_parent_passes_to_the_next() {
+fn a_scratch_parent_is_kept_as_written_only_where_its_text_is_one_dot() {
+    let here = std::env::current_dir().unwrap().into_os_string();
+    let parents = |variables: &[(&str, &str)]| -> Vec<OsString> {
+        let environ: Environ = variables
+            .iter()
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+            .collect();
+        scratch_parents(&environ)
+            .into_iter()
+            .map(PathBuf::into_os_string)
+            .collect()
+    };
+    let fixed = ["/tmp", "/var/tmp", "/usr/tmp"].map(OsString::from);
+    let behind = |named: &[&OsStr]| -> Vec<OsString> {
+        named
+            .iter()
+            .map(|parent| parent.to_os_string())
+            .chain(fixed.clone())
+            .chain([here.clone()])
+            .collect()
+    };
+    assert_eq!(
+        parents(&[("TMPDIR", "."), ("TEMP", "/made/../kept/."), ("TMP", "")]),
+        behind(&[".".as_ref(), "/kept".as_ref()])
+    );
+    let long = "./".repeat(2100);
+    for spelled in ["./", "./.", ".//", long.as_str()] {
+        assert_eq!(
+            parents(&[("TMPDIR", spelled)]),
+            behind(&[&here]),
+            "{} bytes that start {:?}",
+            spelled.len(),
+            &spelled[..2]
+        );
+    }
+}
+
+#[test]
+fn a_failed_draw_and_a_parent_of_taken_names_end_the_search_and_a_refused_parent_passes_to_the_next()
+ {
     let parents = || ["/first", "/second"].map(PathBuf::from);
+    let refused = |parent: &Path| {
+        let error = io::Error::from_raw_os_error(libc::EACCES);
+        temp_dir::TempDirError::Create(crate::ownership::PathError::new(parent, error))
+    };
     let mut asked = Vec::new();
-    let made = temporary(parents(), |parent| {
+    let made = first_made(parents(), |parent| {
         asked.push(parent.to_owned());
         match asked.len() {
-            1 => Err(temp_dir::TempDirError::Exhausted),
+            1 => Err(refused(parent)),
             _ => Ok(parent.join("made")),
         }
     });
     assert_eq!(made.unwrap(), Path::new("/second/made"));
     assert_eq!(asked, parents());
     asked.clear();
-    let drawn = temporary(parents(), |parent| {
+    let drawn = first_made(parents(), |parent| {
         asked.push(parent.to_owned());
         let refused = io::Error::from_raw_os_error(libc::EIO);
         Err(temp_dir::TempDirError::Random(refused))
     })
+    .map_err(unmade)
     .unwrap_err();
     assert_eq!(asked, [Path::new("/first")]);
     assert_eq!(
@@ -1631,7 +1684,27 @@ fn a_failed_draw_of_a_temporary_name_ends_the_search_and_a_refused_parent_passes
             "the draw of a temporary name: Input/output error (os error 5)"
         )
     );
-    let none = temporary(parents(), |_| Err(temp_dir::TempDirError::Exhausted)).unwrap_err();
+    asked.clear();
+    let taken = first_made(parents(), |parent| {
+        asked.push(parent.to_owned());
+        Err(temp_dir::TempDirError::Exhausted)
+    })
+    .map_err(unmade)
+    .unwrap_err();
+    assert_eq!(asked, [Path::new("/first")]);
+    assert_eq!(
+        (taken.class(), taken.to_string().as_str()),
+        (
+            "OSError",
+            "/first: no usable temporary directory name found"
+        )
+    );
+    let none = first_made(parents(), |parent| Err(refused(parent))).unwrap_err();
+    assert!(
+        matches!(&none, Untaken::Refused(tried) if tried == &parents()),
+        "{none:?}"
+    );
+    let none = unmade(none);
     assert_eq!(
         (none.class(), none.to_string().as_str()),
         ("OSError", "temporary output: no usable temporary directory")

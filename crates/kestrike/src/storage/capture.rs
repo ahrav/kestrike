@@ -585,6 +585,28 @@ impl<P: Platform> Storage<P> {
         Ok(())
     }
 
+    /// Whether `layout` is the layout this storage's attached volume writes its checkpoint units and suffix blocks
+    /// under, as the volume's `admits_layout`: the layout of the attach's warm source, equal in every field, and
+    /// after a cold attach a layout over the storage's metadata prefix. `false` during finalization and until an
+    /// attach stored its block-write verdict.
+    pub(crate) fn admits_layout(&self, layout: &crate::failover::records::Layout) -> bool {
+        self.live_pool().is_some_and(|pool| {
+            let units = pool.descriptor().geometry.metadata_units();
+            pool.journal_words().admits(layout, units)
+        })
+    }
+
+    /// Records `layout` as the layout of a warm attach's source, as the attach does ahead of its verdict.
+    #[cfg(test)]
+    pub(crate) fn set_loaded_layout(
+        &self,
+        layout: crate::failover::records::Layout,
+    ) -> Result<(), CaptureError> {
+        let pool = self.live_pool().ok_or(CaptureError::Closed)?;
+        pool.journal_words().set_loaded(layout);
+        Ok(())
+    }
+
     /// Runs `f` over the tenure's suffix log under one try of the `capture` mutex, so no membership change or capture
     /// start interleaves with it, then publishes the log's next due time to the delta writer; `f` makes no store call.
     ///
@@ -601,6 +623,8 @@ impl<P: Platform> Storage<P> {
     /// `with_suffix_attached` holds the `capture` mutex while it reads the attached pair and runs `f` over the suffix
     /// log and that pair. The block-write verdict is loaded once, with acquire, ahead of the pair's loads; the pair
     /// reads `None` while the verdict does, as in [`attached_pair`](Self::attached_pair).
+    /// When `attachment()` returns `Some((write, pair))`, `with_suffix_attached` calls
+    /// [`seals(write)`](super::recovery::suffix::SuffixLog::seals) before `f`, even if `pair` is `None`.
     ///
     /// # Errors
     ///
@@ -615,11 +639,10 @@ impl<P: Platform> Storage<P> {
     ) -> Result<T, CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock()?;
-        let attachment = pool.journal_words().attachment();
-        if let Some((write, _)) = attachment {
+        let attached = (pool.journal_words().attachment()).and_then(|(write, pair)| {
             capture.suffix.seals(write);
-        }
-        let attached = attachment.and_then(|(_, pair)| pair);
+            pair
+        });
         let result = f(&mut capture.suffix, attached);
         pool.suffix_wake(&capture.suffix);
         Ok(result)

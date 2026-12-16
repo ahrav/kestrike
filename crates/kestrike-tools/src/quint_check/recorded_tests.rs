@@ -486,17 +486,9 @@ pub(super) fn frozen_module_blob(path: &str) -> Option<&'static str> {
 }
 
 fn keyops_source_blob(top: &Path, path: &str) -> Result<String, String> {
-    match fs::read(top.join(path)) {
-        Ok(bytes) => Ok(blob_id::<sha1::Sha1>(&bytes)),
-        Err(error) => {
-            if error.kind() == std::io::ErrorKind::NotFound
-                && let Some(id) = frozen_module_blob(path)
-            {
-                return Ok(id.into());
-            }
-            Err(format!("{path}: {error}"))
-        }
-    }
+    super::sweep_tests::read_blob(top, path, |path| {
+        frozen_module_blob(path).map(str::to_owned)
+    })
 }
 
 #[test]
