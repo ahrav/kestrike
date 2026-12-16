@@ -1018,6 +1018,9 @@ fn evict_reuse_during_capture() {
     };
     for removed in [true, false] {
         let s = storage(4, &index_config(&[4], (1, 1), 2));
+        let bound = crate::storage::volume_fixture::prefix_layout(&s);
+        s.set_attached_layout(bound).unwrap();
+        (s.set_block_write(crate::storage::device::BlockWrite::Atomic)).unwrap();
         let (bound, kept) = observed_completed(&s, key(3));
         bound.publish(TRIES, &mut budget()).unwrap();
         let (bound, before) = observed_completed(&s, key(1));

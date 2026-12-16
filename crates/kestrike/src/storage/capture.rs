@@ -549,7 +549,7 @@ impl<P: Platform> Storage<P> {
     ///
     /// # Errors
     ///
-    /// Access reports `Unavailable`, `Poisoned` or `Closed`; pass checks report `Superseded`, then the refusals of `Capture::intact` under the current capture epoch; then `NoFreeCheckpointSlot` when the storage's attached volume bound no layout over the storage's metadata units, with no proof returned and the suffix log's requirement as it stood, since no suffix opens on that volume.
+    /// Access reports `Unavailable`, `Poisoned` or `Closed`; pass checks report `Superseded`, then the refusals of `Capture::intact` under the current capture epoch; then `NoFreeCheckpointSlot` until an attach bound a layout over the storage's metadata units, which covers a storage with no attached volume and an attach that carried no layout or one over other units; that refusal returns no proof and leaves the suffix log's requirement as it stood, since a suffix opens behind such an attach alone.
     pub fn cut_intact(
         &self,
         tenure: (crate::net::ownership::Shard, u64),
@@ -561,7 +561,7 @@ impl<P: Platform> Storage<P> {
         let proof = capture.intact(tenure, pool.epoch())?;
         // The proof requires the tenure's suffix, and no suffix opens on a volume whose attach bound no layout over
         // the storage's metadata units, so no proof leaves here and the log stays as required as it was.
-        if pool.admits_no_layout() {
+        if pool.journal_words().block_write().is_none() || pool.admits_no_layout() {
             return Err(CaptureError::NoFreeCheckpointSlot);
         }
         // A published proof makes the membership recoverable from its checkpoint, so every later change to it is

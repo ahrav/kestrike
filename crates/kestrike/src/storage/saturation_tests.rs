@@ -396,6 +396,9 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
     use crate::storage::publish_tests::{TRIES, budget, index_config, key, storage};
     let layout = wide();
     let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let bound = crate::storage::volume_fixture::prefix_layout(&s);
+    s.set_attached_layout(bound).unwrap();
+    (s.set_block_write(crate::storage::device::BlockWrite::Atomic)).unwrap();
     let members: Vec<_> = (1..=3)
         .map(|n| {
             let (bound, _) = observed_completed(&s, key(n));

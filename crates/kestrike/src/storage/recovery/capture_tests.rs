@@ -1371,12 +1371,6 @@ fn a_capture_start_on_a_volume_whose_attach_bound_no_layout_starts_no_pass_and_r
     }
 }
 
-/// A proof requires the tenure's suffix, so none leaves a storage whose words hold an attach's verdict and no layout
-/// over the storage's metadata units: `cut_intact` refuses `NoFreeCheckpointSlot` behind the pass's own checks and
-/// ahead of the requirement, and a publication and a removal behind it succeed. The pass starts and walks before
-/// the words are stored, as on a storage with no attached volume. The rows store a verdict alone and a verdict
-/// with a layout over one more unit. The controls prove with no verdict stored and with a layout over the storage's
-/// own units, and each proof requires the log.
 #[test]
 fn a_proof_on_a_storage_whose_words_bind_no_layout_is_refused_ahead_of_the_suffix_requirement() {
     use super::super::device::BlockWrite;
@@ -1384,7 +1378,7 @@ fn a_proof_on_a_storage_whose_words_bind_no_layout_is_refused_ahead_of_the_suffi
     use crate::failover::records::Layout;
     let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
     for (name, verdict, bound, proves) in [
-        ("no attached volume", false, None, true),
+        ("no attached volume", false, None, false),
         ("a verdict and no layout", true, None, false),
         ("a layout over other units", true, Some(false), false),
         ("a layout over the storage's units", true, Some(true), true),
@@ -1418,6 +1412,68 @@ fn a_proof_on_a_storage_whose_words_bind_no_layout_is_refused_ahead_of_the_suffi
             removed.is_ok(),
             "{name}: a removal behind the refused proof: {removed:?}"
         );
+    }
+}
+
+#[test]
+fn a_proof_ahead_of_the_attach_is_refused_and_a_cold_attach_finds_the_suffix_log_unrequired() {
+    use super::super::device::sim::media;
+    use super::super::publication_tests::{DEADLINE, filled, ready_with};
+    use super::super::volume_fixture::{Device, MEDIA, arena_with, prefix_layout};
+    use crate::failover::records::Layout;
+    use crate::storage::ServingAuthority;
+    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    for (name, bound) in [
+        ("the fixture authority alone", None),
+        ("a layout over other units", Some(false)),
+        ("the control", Some(true)),
+    ] {
+        let s = ready_with(4, 16, 8);
+        let required = || s.pool().capture_lock().unwrap().suffix.required();
+        let early = s.start_capture(8, true, 8).unwrap();
+        assert_eq!(
+            drain(&s).len(),
+            0,
+            "{name}: premise: the pass walked the empty pool"
+        );
+        assert_eq!(
+            s.cut_intact(tenure, early).map(CutIntact::counter),
+            Err(CaptureError::NoFreeCheckpointSlot),
+            "{name}: a proof ahead of the attach"
+        );
+        assert!(!required(), "{name}: the refused proof requires no suffix");
+        finish(&s, early).unwrap();
+        let buffers = arena_with(4, 6);
+        let own = prefix_layout(&s);
+        let other = Layout {
+            units: own.units + 1,
+            ..own
+        };
+        let authority = match bound {
+            None => ServingAuthority::fixture(),
+            Some(false) => ServingAuthority::fixture().laid_out(other),
+            Some(true) => ServingAuthority::fixture().laid_out(own),
+        };
+        let mut device = Device::attached(&s, &buffers, media(MEDIA), authority);
+        assert!(!required(), "{name}: the log behind the attach");
+        let mut publish = |n: u8| {
+            filled(&s, &mut device, &key(n), &[n; 20])
+                .publish(&mut device.volume, DEADLINE, TRIES, &mut budget())
+                .map(|lease| lease.id())
+        };
+        let published = publish(1);
+        let published = published.unwrap_or_else(|refused| panic!("{name}: a fill: {refused:?}"));
+        let removed = s.remove(&key(1), published, TRIES, &mut budget());
+        assert!(removed.is_ok(), "{name}: a removal: {removed:?}");
+        if bound != Some(true) {
+            continue;
+        }
+        publish(2).expect("premise: a member for the control's pass");
+        let late = s.start_capture(8, true, 8).unwrap();
+        assert_eq!(drain(&s).len(), 1, "{name}: the pass walks its member");
+        let proof = s.cut_intact(tenure, late).map(CutIntact::counter);
+        assert_eq!(proof, Ok(late), "{name}: a proof behind the attach");
+        assert!(required(), "{name}: the proof requires the suffix");
     }
 }
 
@@ -1936,6 +1992,9 @@ fn forget_join_returns_whether_the_pass_in_flight_held_the_released_mark_and_cle
 /// A closed tenure before its drain: keys 1 to 3 belong to a proved cut, and the tenure's suffix is open.
 fn closed_tenure() -> (Storage<TestPlatform>, [[u8; 32]; 3]) {
     let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let bound = super::super::volume_fixture::prefix_layout(&s);
+    s.set_attached_layout(bound).unwrap();
+    (s.set_block_write(super::super::device::BlockWrite::Atomic)).unwrap();
     let keys = [key(1), key(2), key(3)];
     for key in keys {
         completed(&s, key).publish(TRIES, &mut budget()).unwrap();
@@ -2068,6 +2127,9 @@ fn a_drain_ahead_of_the_cursor_saves_each_entry_releases_the_pass_and_refuses_th
 #[test]
 fn a_capture_start_seals_the_suffix_cut_between_the_records_before_and_after_it() {
     let s = storage(4, &index_config(&[4], (1, 1), 2));
+    let bound = super::super::volume_fixture::prefix_layout(&s);
+    s.set_attached_layout(bound).unwrap();
+    (s.set_block_write(super::super::device::BlockWrite::Atomic)).unwrap();
     let mut policy = CapturePolicy::new(config(), 0, &mut engine()).unwrap();
     policy.changed_bytes(config().byte_trigger);
     {
