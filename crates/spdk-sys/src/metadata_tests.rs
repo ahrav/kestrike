@@ -557,7 +557,7 @@ fn printed(includedir: &str, prefix: &str) -> [Result<Vec<u8>, String>; 8] {
         prefix,
         "-I/opt/spdk/include -include rte_config.h  -mcpu=neoverse-v2 \n",
         "-L/opt/spdk/lib -lspdk_nvme\n",
-        "-L/opt/spdk/lib -l:librte_eal.a\n",
+        "-L/opt/spdk/lib -l:librte_eal.a \n",
         "-L/opt/spdk/lib\n",
         " -L/opt/spdk/lib -L/opt/spdk/lib64 \n",
     ]
@@ -569,7 +569,8 @@ fn printed(includedir: &str, prefix: &str) -> [Result<Vec<u8>, String>; 8] {
 /// of them, and reports the failure of the first query that failed.
 /// [`QUERIES`] are the eight queries in their order, the prefix's the third.
 /// Of plain answers the build keeps the libdir and the include root without
-/// their final line feeds, the prefix as the bytes printed, which
+/// their final line feeds, libdpdk's libraries likewise, with the space
+/// `pkg-config` ends them with, the prefix as the bytes printed, which
 /// `digest_words` reads without their final line feeds, the flags by their
 /// words and each module's search paths in that module's place, and the
 /// digest script's words name both prefixes. A prefix
@@ -624,7 +625,7 @@ fn the_build_keeps_each_answer_as_record_reads_it_and_reports_the_first_query_th
         prefix: b"/opt/spdk\n".to_vec(),
         cflags: names(&flags),
         spdk_libs: "-L/opt/spdk/lib -lspdk_nvme".to_string(),
-        dpdk_libs: "-L/opt/spdk/lib -l:librte_eal.a".to_string(),
+        dpdk_libs: "-L/opt/spdk/lib -l:librte_eal.a ".to_string(),
         module_dirs: ["-L/opt/spdk/lib", "-L/opt/spdk/lib -L/opt/spdk/lib64"]
             .map(ToString::to_string),
     };

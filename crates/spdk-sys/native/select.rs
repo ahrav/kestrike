@@ -296,8 +296,14 @@ pub fn digest_words<'a>(printed: &'a [u8], includedir: &'a str, recorded: &'a st
 
 /// A libdpdk install that links `-lasan` requires exactly one Rust sanitizer
 /// selection: `address`, joined or as the two tokens `-Z sanitizer=address`.
+/// `native` is what `pkg-config` printed for libdpdk's static libraries,
+/// without its final line feeds. It links `-lasan` where that word stands
+/// between two spaces or at an end of the text, as the pattern of
+/// `native/install.sh record`, `regenerate.sh` and the lane reads it: behind
+/// a tab, a line feed or a no-break space it is part of another word for
+/// each of them.
 pub fn sanitizer(native: &str, rust: &[String]) -> Result<Option<&'static str>, String> {
-    if !native.split_whitespace().any(|token| token == "-lasan") {
+    if !native.split(' ').any(|token| token == "-lasan") {
         return Ok(None);
     }
     let mut sanitizers: Vec<&str> = Vec::new();

@@ -368,6 +368,11 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
     assert_eq!(taken, [local, local, local, asan, portable, asan]);
 }
 
+/// An install's libdpdk links `-lasan` where that word stands between two spaces or at an end of
+/// what `pkg-config` printed, as the pattern `*" -lasan "*` of `native/install.sh record` reads
+/// the same text between two spaces: alone, at either end and behind two spaces it is read, and
+/// behind or ahead of a tab, a line feed, a no-break space or a carriage return it is part of
+/// another word, so the install is an ordinary one for the build as for `record`.
 #[test]
 fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sanitizers() {
     let asan_libs =
@@ -401,6 +406,24 @@ fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sa
     )
     .unwrap_err();
     assert!(twice.contains("[\"address\", \"address\"]"), "{twice}");
+    for alone in ["-lasan", "-lasan -lm", "-lm -lasan", "-lm  -lasan "] {
+        assert_eq!(
+            sanitizer(alone, &asan_rust),
+            Ok(Some("address")),
+            "{alone:?}"
+        );
+    }
+    let joined = [
+        "-lm\t-lasan",
+        "-lasan\t-lm",
+        "-lm\n-lasan",
+        "-lm\u{a0}-lasan -lc",
+        "-lasan\r",
+        "\t-lasan",
+    ];
+    for joined in joined {
+        assert_eq!(sanitizer(joined, &plain_rust), Ok(None), "{joined:?}");
+    }
 }
 
 /// The `sha256sum` digest of each file, by file name, as the build script takes it.

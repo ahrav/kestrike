@@ -60,6 +60,8 @@ pub struct Answers {
     /// The install's compile flags, word by word.
     pub cflags: Vec<String>,
     pub spdk_libs: String,
+    /// libdpdk's static libraries as printed, without their final line
+    /// feeds, which `select::sanitizer` reads.
     pub dpdk_libs: String,
     /// The library search paths of each of [`SPDK_MODULES`].
     pub module_dirs: [String; SPDK_MODULES.len()],
@@ -77,8 +79,10 @@ pub struct Answers {
 /// answer's first line, split at space and tab. A flag that holds any other
 /// white space, a no-break space among it, so stays one word for both, and a
 /// word on a later line is a flag for neither; `pkg-config` prints the flags
-/// on one line. A list of libraries or of search paths is kept
-/// without the white space around it. Every answer but the
+/// on one line. libdpdk's libraries are kept as printed too, without their
+/// final line feeds, since `select::sanitizer` reads them as the shell's
+/// pattern does; SPDK's libraries and the modules' search paths are kept
+/// without the white space around them. Every answer but the
 /// prefix names paths the build goes on to read, so it is taken as the text
 /// it is and refused where it is no UTF-8: a decoding that replaced a byte
 /// would name another path than the install's metadata does.
@@ -106,11 +110,11 @@ pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String>
             )
         })
     };
-    let path =
+    let whole =
         |query, printed| Ok::<_, String>(text(query, printed)?.trim_end_matches('\n').to_string());
     let trimmed = |query, printed| Ok::<_, String>(text(query, printed)?.trim().to_string());
-    let libdir = path(0, libdir?)?;
-    let includedir = path(1, includedir?)?;
+    let libdir = whole(0, libdir?)?;
+    let includedir = whole(1, includedir?)?;
     let prefix = prefix?;
     let cflags = text(3, cflags?)?
         .split('\n')
@@ -126,7 +130,7 @@ pub fn answers(printed: [Result<Vec<u8>, String>; 8]) -> Result<Answers, String>
         prefix,
         cflags,
         spdk_libs: trimmed(4, spdk_libs?)?,
-        dpdk_libs: trimmed(5, dpdk_libs?)?,
+        dpdk_libs: whole(5, dpdk_libs?)?,
         module_dirs: [trimmed(6, nvme_dirs?)?, trimmed(7, env_dirs?)?],
     })
 }
