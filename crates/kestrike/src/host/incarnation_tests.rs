@@ -246,6 +246,8 @@ struct Ran {
     recorder: Recorder,
     /// What the caller's stop was handed, `None` where no stop ran.
     custody: Option<Handed>,
+    /// `readings` counts calls to the turn clock `now`.
+    readings: u32,
     waits: Option<Role>,
 }
 
@@ -457,6 +459,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             | Held::Transport(_) => Err(()),
         }
     };
+    let mut readings = 0_u32;
     let incarnated = inline(|| {
         let gates = (&gate, StandbyGate::qualified());
         let turned = Cell::new(0_u32);
@@ -482,7 +485,6 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         });
         let mut ticks = turns(&control);
         let (short, drained) = (Rc::clone(&events), Cell::new(0_u32));
-        let mut readings = 0_u32;
         let now = || {
             readings += 1;
             reading(readings, &control, &stop);
@@ -544,6 +546,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         status,
         recorder,
         custody: custody.get(),
+        readings,
         waits,
     }
 }
@@ -1796,6 +1799,8 @@ fn uncaptured() -> Serving {
 #[test]
 fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_stop() {
     let fault = |text: &str| Exit::Fault(text.to_owned());
+    let served = incarnation(&World::warm(false), &Link::default(), Drive::plain());
+    assert_eq!(served.events, ["told", "turn", "stop", "lane"]);
     let unstarted: &[&str] = &["told", "stop"];
     let started: &[&str] = &["told", "stop", "lane"];
     for (start, serving, exit, events) in [
@@ -1831,6 +1836,13 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             "{start:?}"
         );
         assert_eq!(ending.client.is_some(), events == started, "{start:?}");
+        let unread = if events == started { 1 } else { 2 };
+        assert_eq!(
+            ran.readings + unread,
+            served.readings,
+            "{start:?}: the turn clock's readings of a served tenure, less its serving turn's and, with no lane \
+             started, the duties' charge"
+        );
     }
 }
 
