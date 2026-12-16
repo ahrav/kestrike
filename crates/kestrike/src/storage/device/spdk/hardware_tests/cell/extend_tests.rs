@@ -425,9 +425,10 @@ fn started_on_record() -> (Bound, super::inputs::Base) {
     let mut base = base(state);
     base.limit_s = LIMIT_S;
     let identity = super::record::identity(&base, SERIAL, "nvme1n1");
-    state::publish(state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let held = bound.held();
+    state::publish(&held, super::record::IDENTITY, identity.as_bytes()).unwrap();
     let start = start_record(&base, 1, boot, (1, None, None), true);
-    state::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+    state::publish(&held, &record_name("start", 1), start.as_bytes()).unwrap();
     (bound, base)
 }
 

@@ -1313,7 +1313,12 @@ fn a_failed_ready_publication_removes_its_own_pending_line_and_leaves_another_en
     let name = super::super::cell::units::ready_name(2);
     let foreign = "another writer's line\n";
     let setup = owner_setup();
-    state::publish(&setup.state, &name, foreign.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        &name,
+        foreign.as_bytes(),
+    )
+    .unwrap();
     let unwritten = Box::new(
         |_: &std::path::Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
             Err(std::io::ErrorKind::Interrupted.into())
@@ -2476,7 +2481,7 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         (false, Composition::Cache { named: Some(false) }),
     ] {
         state::publish(
-            dir,
+            &setup.lock.directory().anchored(),
             "cell-gated.2",
             record("gated", named.into()).as_bytes(),
         )
@@ -2487,9 +2492,14 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         );
     }
     let earlier = record("gated", true.into()).replace("\"ordinal\":2", "\"ordinal\":1");
-    state::publish(dir, "cell-gated.1", earlier.as_bytes()).unwrap();
     state::publish(
-        dir,
+        &setup.lock.directory().anchored(),
+        "cell-gated.1",
+        earlier.as_bytes(),
+    )
+    .unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
         "cell-gated.2",
         record("gated", false.into()).as_bytes(),
     )
@@ -2500,7 +2510,12 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         Composition::Cache { named: Some(false) },
         "the judged ordinal's record"
     );
-    state::publish(dir, "cell-gated.2", earlier.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "cell-gated.2",
+        earlier.as_bytes(),
+    )
+    .unwrap();
     assert!(
         composed(dir, 2, warm.clone(), &base).is_err(),
         "a record of another ordinal"
@@ -2511,7 +2526,12 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         ("gated", serde_json::Value::Null),
         ("gated", "true".into()),
     ] {
-        state::publish(dir, "cell-gated.2", record(owner, named).as_bytes()).unwrap();
+        state::publish(
+            &setup.lock.directory().anchored(),
+            "cell-gated.2",
+            record(owner, named).as_bytes(),
+        )
+        .unwrap();
         for open in [&warm, &refused] {
             assert!(composed(dir, 2, open.clone(), &base).is_err(), "{owner}");
         }
@@ -2537,7 +2557,12 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
     ] {
         let mut form = whole.clone();
         form["first_publish"] = first.clone();
-        state::publish(dir, "cell-gated.2", line(form).as_bytes()).unwrap();
+        state::publish(
+            &setup.lock.directory().anchored(),
+            "cell-gated.2",
+            line(form).as_bytes(),
+        )
+        .unwrap();
         let beside_refused = composed(dir, 2, refused.clone(), &base);
         assert_eq!(
             beside_refused.is_ok(),
@@ -2565,7 +2590,12 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
         unopened(dir, 2, &base),
         "the last start left no open record"
     );
-    state::publish(dir, "cell-gated.2", record("gated", true.into()).as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "cell-gated.2",
+        record("gated", true.into()).as_bytes(),
+    )
+    .unwrap();
     let named = unopened(dir, 2, &base);
     assert_eq!(
         named,
