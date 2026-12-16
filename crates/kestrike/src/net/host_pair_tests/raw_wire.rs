@@ -238,7 +238,7 @@ impl Plan {
     /// line more than a plan's lines and of a line one value more than a plan's classes, so a text of more lines
     /// or values is refused with none of the further ones read or kept.
     fn read(text: &str) -> Result<Self, String> {
-        let lines: Vec<&str> = text.lines().take(usize::MAX).collect();
+        let lines: Vec<&str> = text.lines().take(PLAN.len() + 1).collect();
         let value = |at: usize| {
             let line = lines.get(at).copied().unwrap_or("");
             let rest = line
@@ -253,7 +253,7 @@ impl Plan {
             })
         };
         let numbers = |at: usize| {
-            let values = value(at)?.split(' ').take(usize::MAX);
+            let values = value(at)?.split(' ').take(CLASSES + 1);
             let parsed: Result<Vec<u64>, _> = values.map(str::parse).collect();
             parsed.map_err(|_| format!("the plan's {} holds a value that is no number", PLAN[at]))
         };
