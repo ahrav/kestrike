@@ -119,9 +119,17 @@ const STEPS: [(&str, usize); 4] = [
     ("overflow", 10),
     ("visited", 11),
 ];
-/// The choices of the model's `step`.
+/// The alternatives of the model's `step`, as its declaration writes them; a choice is an alternative's name.
 const CHOICES: [&str; 9] = [
-    "bind", "publish", "start", "remove", "release", "scan", "complete", "crash", "load",
+    "bind(slot,unit)",
+    "publish(slot)",
+    "start",
+    "remove(slot)",
+    "release(slot)",
+    "scan",
+    "complete",
+    "crash",
+    "load",
 ];
 const MODEL: &[u8] = include_bytes!("../../../../quint/capture.qnt");
 /// The model's `SLOTS`, `UNITS` and `CAP`.
@@ -709,21 +717,27 @@ fn committed_capture_traces_replay() {
         .flat_map(|(_, taken)| taken)
         .copied()
         .collect();
-    // `CHOICES` names the alternatives of the model's `step` as the text of its declaration gives them.
+    // The model declares `step` as this text, whose alternatives are `CHOICES`, and the traces take each of
+    // them by its name.
     let model = std::str::from_utf8(MODEL).unwrap();
-    assert!(
-        model.contains(concat!(
-            "  action step = {\n",
+    let declared = format!(
+        concat!(
+            "  action step = {{\n",
             "    nondet slot = SLOTS.oneOf()\n",
             "    nondet unit = UNITS.oneOf()\n",
-            "    any {bind(slot,unit),publish(slot),start,remove(slot),release(slot),scan,complete,crash,load}\n",
-            "  }\n",
-        )),
+            "    any {{{}}}\n",
+            "  }}\n",
+        ),
+        CHOICES.join(",")
+    );
+    assert!(
+        model.contains(&declared),
         "the model's step chooses among other actions than the replay drives"
     );
+    let choices = CHOICES.map(|alternative| alternative.split('(').next().unwrap());
     assert_eq!(
         taken,
-        BTreeSet::from(CHOICES),
+        BTreeSet::from(choices),
         "the traces take each choice of the model's step"
     );
     let steps: usize = steps.iter().map(|(_, steps)| steps).sum();
