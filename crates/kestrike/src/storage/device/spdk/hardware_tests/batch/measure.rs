@@ -329,12 +329,12 @@ pub(super) fn sealed(
     }
 }
 
-/// `recorded` publishes the line that `sealed` gave a whole run as the record `name` in `dir`, says each flaw of any other run, and returns the command's status: 0 where the record was published and 1 otherwise. `dir` is the state directory the owner lock holds, and `None` where the lock is not held behind the release; the record is then unpublished.
+/// `recorded` publishes the line that `sealed` gave a whole run as the record `name` in `dir`, says each flaw of any other run, and returns the command's status: 0 where the record was published and 1 otherwise. `dir` is the state directory the owner lock holds, and `None` where no lock is held behind the release or the lock holds another directory than the admitted one; the record is then unpublished.
 pub(super) fn recorded(dir: Option<&Path>, name: &str, sealed: Result<String, Vec<String>>) -> i32 {
     let written = sealed.and_then(|line| {
         let published = match dir {
             Some(dir) => record::published(dir, name, &line),
-            None => Err("the owner lock is not held".to_owned()),
+            None => Err("the owner lock is not held on the admitted state directory".to_owned()),
         };
         published.map_err(|refused| vec![format!("the record: {refused}")])
     });
