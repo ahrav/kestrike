@@ -1191,3 +1191,48 @@ fn a_refused_handoff_s_target_named_owner_of_a_listed_shard_halts_as_a_takeover(
         assert_ne!(gate.halt(), Some(Reason::Takeover), "{resumed:?}");
     }
 }
+
+#[test]
+fn a_copy_of_the_replaced_gate_s_rollback_leaves_the_carried_halt_on_the_gate_of_a_reopen() {
+    let rollback = |id: u64| Command::Rollback {
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: NEW,
+            until_us: u64::MAX,
+        },
+        release: release(id, NEW),
+    };
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![rollback(1)]);
+    assert_eq!(first.decisions, [Decision::Accepted]);
+    world.later(1);
+    take(&mut world, 2);
+    let halted = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(read(&halted), TAKEOVER);
+    world.later(1);
+    let again = tick(&mut gate, &mut world, vec![rollback(1)]);
+    assert_eq!(
+        (read(&again), again.decisions),
+        (TAKEOVER, vec![Decision::Accepted]),
+        "the gate that latched the halt keeps it under a copy of its installed rollback"
+    );
+    let mut reopened = Gate::succeeding(bounds(), &gate);
+    reopened.rebuild([], [], 0).unwrap();
+    world.later(1);
+    let copy = tick(&mut reopened, &mut world, vec![rollback(1)]);
+    assert_eq!(
+        (read(&copy), copy.decisions),
+        (TAKEOVER, vec![Decision::Accepted]),
+        "the reopened gate keeps the carried halt under the same copy"
+    );
+    assert_eq!(reopened.halt(), Some(Reason::Takeover));
+    world.later(1);
+    let resumed = tick(&mut reopened, &mut world, vec![Command::Resume]);
+    assert_eq!(resumed.decisions, [Decision::Accepted]);
+    assert_eq!(reopened.halt(), None);
+    assert_ne!(resumed.state, State::Halted);
+}

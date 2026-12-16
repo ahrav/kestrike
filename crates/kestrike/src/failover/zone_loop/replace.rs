@@ -441,16 +441,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let beside = if lost { others } else { 0 };
         // ABANDON-OWED
         if (self.owed.get(&shard)).is_some_and(|owing| owing.stands(records)) {
-            let receipt = (&receipt, volume, beside);
-            return self.abandon(gate, (shard, target), receipt, (budget, &*effects));
+            return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
         let health = self.volumes.health(volume, self.ticks);
         if health == Some(Health::Lost) {
             if !judged.complete || judged.streak < needed {
                 return (Verdict::Wait(Reason::Unconfirmed), None);
             }
-            let receipt = (&receipt, volume, beside);
-            return self.abandon(gate, (shard, target), receipt, (budget, &*effects));
+            return self.abandon(gate, (shard, target), (&receipt, volume, beside), budget);
         }
         if let Some(trigger) = self.rejected.get(&volume).cloned() {
             if let Err(verdict) = self.unmoved(shard, &receipt) {
@@ -1058,7 +1056,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         gate: &StandbyGate,
         (shard, target): (Shard, Target),
         (observed, volume, others): (&Receipt, VolumeId, usize),
-        (budget, provider): (&mut Budget, &impl Provider),
+        budget: &mut Budget,
     ) -> (Verdict, Option<Replaced>) {
         if observed.attempt == u32::MAX {
             return (Verdict::Alarm(Reason::Attempts), None);
@@ -1083,8 +1081,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             },
         };
         match (self.reconciler).abandon(gate, shard, observed, &retired, others) {
-            Ok(read) => {
-                self.keep_refusal(shard, read.value(), provider);
+            Ok(_) => {
                 self.owed.remove(&shard);
                 (Verdict::Advance, Some(Replaced::Abandoned))
             }

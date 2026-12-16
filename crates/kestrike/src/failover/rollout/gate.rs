@@ -984,6 +984,7 @@ pub struct Gate {
     /// A tick read a name that the full set had no place for. Such a name can leave the reports unseen, so the
     /// gate refuses every restart and transfer [`Reason::Inventory`] from that tick on.
     unkept: bool,
+    carried_wave: Option<(Release, Authorization)>,
 }
 
 /// One standing move outside the gate: its identity and its evidence, as [`Moving::read_us`] states it.
@@ -1022,12 +1023,17 @@ impl Gate {
             named: BTreeSet::new(),
             superseded: BTreeSet::new(),
             unkept: false,
+            carried_wave: None,
         }
     }
 
     pub fn succeeding(bounds: Bounds, earlier: &Gate) -> Self {
+        let installed = (earlier.wave.as_ref())
+            .map(|started| (started.release.clone(), started.authorization))
+            .or_else(|| earlier.carried_wave.clone());
         Self {
             halt: earlier.halt,
+            carried_wave: installed.filter(|_| earlier.halt.is_some()),
             ..Self::new(bounds)
         }
     }
@@ -1782,6 +1788,7 @@ impl Gate {
             }
             Command::Resume => {
                 self.halt = None;
+                self.carried_wave = None;
                 Decision::Accepted
             }
             Command::Abandon { id } => {
@@ -1954,6 +1961,16 @@ impl Gate {
         if installed.is_some_and(|at| order < at) {
             return Decision::Accepted;
         }
+        let repeats = self.halt.is_some()
+            && self.wave.is_none()
+            && (self.carried_wave.as_ref()).is_some_and(|(held, granted)| {
+                let color = granted.wave.color;
+                let at = held.colors.iter().position(|&each| each == color);
+                *held == release && (*granted == authorization || at.is_some_and(|at| order < at))
+            });
+        if repeats {
+            return Decision::Accepted;
+        }
         if release.formats(&release.target).is_none() {
             return Decision::Refused(Reason::Digest);
         }
@@ -2008,6 +2025,7 @@ impl Gate {
         }
         if rollback {
             self.halt = None;
+            self.carried_wave = None;
         }
         if (self.wave.as_ref()).is_none_or(|started| started.release.id != release.id) {
             self.forget(release.id, observation.now_us);
