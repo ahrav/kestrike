@@ -13,10 +13,11 @@ use std::path::Path;
 use super::contract::{LISTED_TWICE, bound_blob, git_ended, git_read, held_json};
 use super::fault::Fault;
 use super::shared::{Crash, READ_LIMIT, bounded_read};
-use crate::environ::{Environ, set};
+use crate::environ::{Environ, remove, set};
+use crate::git::{REPOSITORY_VARIABLES, without_pathspec_modes};
 use crate::hit_gate::Refusal;
 use crate::json::{Text, Value};
-use crate::kani::top::{CEILING, ceiling};
+use crate::kani::top::{CEILING, LEVEL, ceiling};
 use crate::readiness::{Reached, open_beneath};
 use crate::research_artifacts::tree_entries;
 
@@ -40,17 +41,31 @@ pub(super) fn plain(path: &str) -> bool {
 }
 
 /// `confined` is `environ` with Git's search for a repository ended at `top`, so a checkout that
-/// holds no repository of its own is read through none that stands above it.
+/// holds no repository of its own is read through none that stands above it, and without the
+/// variables that set Git's pathspec mode, which Git refuses beside the literal mode the rule's
+/// children ask for. Where the directory above `top` holds a colon, which the variable that ends
+/// the search cannot state, Git is asked which repository it finds from `top`, and the search
+/// stays open where that repository's top level is `top` itself.
 ///
 /// # Errors
 ///
-/// `confined` returns a crash where `top` does not resolve or the directory above it holds a
-/// colon, which the variable that ends the search cannot state.
+/// `confined` returns a crash where `top` does not resolve, and where the directory above it
+/// holds a colon and Git finds no repository whose top level is `top`.
 fn confined(top: &Path, environ: &Environ) -> Result<Environ, Fault> {
-    let mut given = environ.clone();
-    let stated = ceiling(top, environ).map_err(|reason| Crash::new(Text::from(reason)))?;
-    if let Some(value) = stated {
-        set(&mut given, CEILING, value);
+    let mut given = without_pathspec_modes(environ.clone());
+    match ceiling(top, environ) {
+        Ok(Some(value)) => set(&mut given, CEILING, value),
+        Ok(None) => (),
+        Err(reason) => {
+            let mut found = given.clone();
+            for name in REPOSITORY_VARIABLES {
+                remove(&mut found, name);
+            }
+            let level = git_ended(top, &found, &LEVEL.map(OsStr::new))?;
+            if !level.status.success() || crate::kani::top::below(top, &level).is_some() {
+                return Err(Crash::new(Text::from(reason)).into());
+            }
+        }
     }
     Ok(given)
 }

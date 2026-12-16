@@ -85,8 +85,9 @@ block device.
   record of `verification/obligations.json` does not resolve, a held status
   of a lane-backed formal property without its bounds, its record file, its
   check at a commit the head reaches and, among its record's tests, a `tlc`
-  case that passes with no mutation, a ledger the base holds and the
-  head lacks, and a line the base's list holds and the head's lacks. The
+  case that expects `ok`, applies no mutation and follows no recipe, a ledger
+  the base holds and the head lacks, and a line the base's list holds and the
+  head's lacks. The
   hosted admission step runs `admit` with a base and no `--ledger` on every
   pull request of this repository and every push to `main`, so it reads the
   listed ledgers. The pre-push hook starts the admission for no change to a
