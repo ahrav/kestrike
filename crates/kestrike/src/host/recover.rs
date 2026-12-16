@@ -363,7 +363,9 @@ pub struct Ended<'a, D: Disk> {
     /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for.
     pub cause: Option<Cause>,
     /// Whether a fresh first acquisition's refusal shows its bump acknowledged: the flip target the refusal
-    /// carries is past `E = 0`. A bump of unknown reply and every refusal ahead of the bump read false, as does
+    /// carries is past `E = 0`, or, for a refusal that carries no target, its check is one that follows the
+    /// acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as the coverage
+    /// refusals that park are. A bump of unknown reply and every refusal ahead of the bump read false, as does
     /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart.
     pub bumped: bool,
 }
@@ -404,8 +406,10 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// restart and fresh reservation sequences refuse shard records with `Instance` or `Attached` reach on their first
 /// read.
 ///
-/// `recovery` is the volume's recovery status, which the supervisor keeps for its report writer's boot, and
-/// `now_us` the time of this incarnation's start on the owner's turn clock. A restart or fresh role starts one
+/// `recovery` is the volume's recovery status, the caller's accumulator, which the call does not reset: a
+/// caller that runs one incarnation a process gives [`RecoveryStatus::NO_ATTEMPT`], and one that keeps the
+/// status across incarnations keeps it for its report writer's boot. `now_us` is
+/// the time of this incarnation's start on the owner's turn clock. A restart or fresh role starts one
 /// attempt of its kind at `now_us` before its sequence runs, and the call ends it as STATUS-FOLLOWS-SEQUENCE
 /// states; every other role leaves `recovery` as it is.
 ///
@@ -505,7 +509,10 @@ where
                     }
                 })
                 .map_err(|refused| {
-                    bumped = refused.flip.is_some_and(|flip| flip.attempts > 0);
+                    // A refusal with no flip target takes the bump's state from its check: the coverage
+                    // refusals that park follow the acknowledged bump and carry no target.
+                    let restarts = refused.check.restarts();
+                    bumped = refused.flip.map_or(restarts, |flip| flip.attempts > 0);
                     let class = RecoveryRefusal::from(&refused);
                     let cause = Cause::Fresh(refused.check.clone());
                     let exit = fresh_exit(&refused, inputs.holder().volume);
@@ -666,7 +673,7 @@ pub struct Signals<'w, W, N, T> {
     /// window shorter than the role read, as one of a few microseconds is, starts none under any wait. A window
     /// below twice [`STATUS_US`] wakes the wait twice a window.
     pub window_us: u64,
-    /// The volume's recovery status, which the supervisor keeps for its report writer's boot. The arm starts one
+    /// The volume's recovery status, the caller's accumulator, which the arm does not reset. The arm starts one
     /// attempt of kind `takeover` on it for each takeover it runs, at the reading of `now` the nomination was
     /// accepted at, and ends that attempt as STATUS-FOLLOWS-SEQUENCE states; a view period that runs no takeover
     /// leaves it as it is.
