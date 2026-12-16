@@ -18,7 +18,7 @@ use super::super::cell::tape::Tape;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
     Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH, UNHELD,
-    captured, held_form, thread_cpu_us,
+    captured, held_form, held_form_with, thread_cpu_us,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
@@ -1467,6 +1467,28 @@ fn the_held_form_leads_through_the_lock_s_descriptor_to_the_directory_it_holds()
     let (before, behind) = &found.other;
     assert_eq!(behind, before, "the directory at the path");
     assert_eq!(entries(dir.path()), kept, "the held directory");
+}
+
+/// The held form judges the owner and the mode of the directory the lock holds, and of no other. The locked directory lost its private mode behind the lock's acquisition and is parked, with a private directory at its name. The cell's admission of the name reads that private directory; then a pair of renames, between that admission and the read of the name against the lock, puts the locked directory back at the name, so the name's identity is the lock's. The held form reads the owner and the mode through the lock and refuses the directory by the cell's words. With the locked directory private, the same pair of renames leaves the held form admitted.
+#[test]
+fn the_held_form_judges_the_directory_its_lock_holds_behind_a_pair_of_renames() {
+    use std::os::unix::fs::PermissionsExt;
+    let formed = |mode: u32| {
+        let (dir, other, park) = (Dir::new(), Dir::new(), Dir::new());
+        let lock = OwnerLock::acquire(dir.path()).unwrap();
+        let mode = PermissionsExt::from_mode(mode);
+        std::fs::set_permissions(dir.path(), mode).unwrap();
+        let moved = park.path().join("held");
+        let pair = Restored::of(dir.path(), other.path(), &moved);
+        pair.swap();
+        let formed = held_form_with(&lock, dir.path(), || drop(pair));
+        let private = PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(dir.path(), private).unwrap();
+        formed.map(|held| held == binding::held_state(&lock).join("."))
+    };
+    let unprivate = Cut::new("the state directory is no private directory");
+    assert_eq!(formed(0o755), Err(unprivate));
+    assert_eq!(formed(0o700), Ok(true));
 }
 
 /// A swap that fails is undone as far as it got. With no directory at the other name the second move fails behind the first: the swap unwinds with the state directory parked, and the pair's drop puts it back, so the directory the lock holds stands at its name again with every entry. With the parking name taken the first move fails and replaces nothing: the state directory never left its name, and the entry at the parking name stands as it stood.
