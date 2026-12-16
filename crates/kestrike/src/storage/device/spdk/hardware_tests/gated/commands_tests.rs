@@ -2344,6 +2344,7 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
         assert_eq!(planned, (Some(pair), pair.recovery(), Ok(())));
         return;
     }
+    assert_eq!(super::super::cell::tools::children_awaited(), Ok(()));
     let ended = |env: &[(&str, &str)]| {
         let child = crate::exact_child::ExactChild::spawn(CASE, env).unwrap();
         match child.finish(std::time::Instant::now() + Duration::from_secs(60)) {

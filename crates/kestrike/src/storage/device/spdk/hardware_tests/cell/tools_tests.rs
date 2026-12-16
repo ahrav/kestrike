@@ -183,6 +183,7 @@ const IDENTITY: &str = "storage::device::spdk::hardware_tests::cell::commands_te
 const UNRECORDED_START: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing";
 const ENTRY_EXITS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables";
 pub(super) const KIND_GATE_ROWS: &str = "storage::device::spdk::hardware_tests::cell::binding::kinds::tests::the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_line_and_nothing_written";
+const GATED_PLANS: &str = "storage::device::spdk::hardware_tests::gated::commands_tests::the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given";
 const UNFINISHED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_unfinished_at_the_launcher_s_limit_is_a_named_failure_and_its_process_is_reaped";
 const FILTERED_MERGE: &str = super::merge_tests::FILTERED;
 const OUTLIVED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status";
@@ -506,9 +507,14 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (STARTED_MERGE, 2),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
-    let other_kinds = [(UNRECORDED_START, 6), (ENTRY_EXITS, 5), (KIND_GATE_ROWS, 2)]
-        .into_iter()
-        .filter(|_| head_form);
+    let other_kinds = [
+        (UNRECORDED_START, 6),
+        (ENTRY_EXITS, 5),
+        (KIND_GATE_ROWS, 2),
+        (GATED_PLANS, 2),
+    ]
+    .into_iter()
+    .filter(|_| head_form);
     let listed: Vec<(&str, u64)> = both_forms.into_iter().chain(other_kinds).collect();
     let most = listed.iter().map(|(_, children)| *children).max().unwrap();
     let limit = Duration::from_secs(most * super::commands_tests::CHILD_LIMIT_S + 30);
@@ -516,7 +522,7 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         let premise = match id {
             FULL_OWNER => super::commands_tests::owner_cleanup_premise(),
             IDENTITY => super::commands_tests::identity_premise(),
-            FILTERED_MERGE => filter_premise(limit),
+            FILTERED_MERGE | GATED_PLANS => filter_premise(limit),
             _ => Ok(()),
         };
         if let Err(premise) = premise {
