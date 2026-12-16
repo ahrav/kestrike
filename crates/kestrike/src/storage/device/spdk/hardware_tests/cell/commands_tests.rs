@@ -3307,6 +3307,9 @@ fn stop_beside_a_start_that_keeps_its_lock_ends_no_unit_and_releases_nothing() {
         let row = format!("live {live}, identity {identity}");
         let ended = (exit, read, units.census, units.stopped.len(), released);
         assert_eq!(ended, (1, 0, 0, 0, false), "{row}");
+        let late = super::commands::alone(&base, &mut stepping(10_000_000)).unwrap_err();
+        let told = "ended no unit; while a command keeps that lock, each stop ends here";
+        assert!(late.contains(told), "{row}: {late}");
         units.held.borrow_mut().take();
         let read = units.read.clone();
         let own = || {

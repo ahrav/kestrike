@@ -1698,23 +1698,25 @@ fn a_stop_refuses_a_record_of_another_kind_or_stated_part_ahead_of_any_unit_s_st
         }
     }
     let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
-    let unstated = [
-        ("hdd", &hdd_pairs[..], "VOLUME"),
-        ("nvme", &nvme_pairs[..], "VOLUME"),
-        ("nvme", &nvme_pairs[..], "SERIAL"),
+    let malformed = [(VOLUME, CACHE_NAME), (SERIAL, "a serial")];
+    let unstated: [(&str, &str, &[(&str, &str)], &[&str]); 4] = [
+        ("hdd with no VOLUME", "hdd", &hdd_pairs, &["VOLUME"]),
+        ("nvme with no VOLUME", "nvme", &nvme_pairs, &["VOLUME"]),
+        ("nvme with no SERIAL", "nvme", &nvme_pairs, &["SERIAL"]),
+        ("nvme with a malformed SERIAL", "nvme", &malformed, &[]),
     ];
-    for (word, pairs, unset) in unstated {
+    for (what, word, pairs, unset) in unstated {
         let cycle = Cycle::of(word, pairs, VOLUME_SERIAL);
-        let what = format!("{word} with no {unset}");
-        assert!(cycle.unstopped(&["WORKLOAD", unset]).is_some(), "{what}");
+        let without = [&["WORKLOAD"], unset].concat();
+        assert!(cycle.unstopped(&without).is_some(), "{what}");
         let before = cycle.stood();
-        let Some((exit, stopped, _, readings)) = cycle.stop_without(&[unset]) else {
+        let Some((exit, stopped, _, readings)) = cycle.stop_without(unset) else {
             continue;
         };
         assert_eq!((exit, stopped.len(), readings), (2, 0, 0), "{what}");
         assert_eq!(cycle.stood(), before, "{what}: no lock file");
         let held = super::super::super::commands::lifecycle(&cycle.state).unwrap();
-        let (exit, stopped, _, readings) = cycle.stop_without(&[unset]).unwrap();
+        let (exit, stopped, _, readings) = cycle.stop_without(unset).unwrap();
         let beside = (exit, stopped.len(), readings);
         assert_eq!(beside, (2, 0, 0), "{what}: beside a held lock");
         drop(held);

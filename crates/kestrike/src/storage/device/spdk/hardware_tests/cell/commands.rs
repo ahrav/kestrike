@@ -2422,13 +2422,19 @@ pub(crate) fn alone(
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<std::fs::File, String> {
     let limit = window(clock, base.limit_s).ok_or("the clock")?;
+    let late = || {
+        format!(
+            "stop took no {LIFECYCLE} inside its limit and ended no unit; while a command keeps that lock, \
+             each stop ends here until that command returns or is ended"
+        )
+    };
     loop {
         if !clock().is_some_and(|now| now < limit) {
-            return Err(format!("another command held {LIFECYCLE} past the limit"));
+            return Err(late());
         }
         match lifecycle(&base.state) {
             Ok(cycle) if clock().is_some_and(|now| now < limit) => return Ok(cycle),
-            Ok(_) => return Err(format!("another command held {LIFECYCLE} past the limit")),
+            Ok(_) => return Err(late()),
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
             Err(error) => return Err(format!("{LIFECYCLE}: {:?}", error.kind())),
         }
