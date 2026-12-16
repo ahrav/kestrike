@@ -28,9 +28,11 @@
 //!   registration keeps its hold and the arena stays mapped; a refused pool
 //!   release, a retained undo and an expired watchdog hold the same way. A
 //!   started port that a refusal ahead of its stop leaves running stops as
-//!   its drop stops it. A held release makes no unmap call: the call drops
-//!   the arena's value with its platform, and the mapping stays where the
-//!   platform's drop unmaps nothing, as the Linux platform's does. The
+//!   its drop stops it. A held release unmaps nothing: the call leaks the
+//!   arena's value with its platform, so no platform's drop runs and the
+//!   mapping stays whatever that drop would do. The one unmap call a held
+//!   release can follow is the arena's own, at
+//!   [`ReleaseStage::ArenaRelease`], where the kernel refused it. The
 //!   supervisor is the caller's: the port and the
 //!   watchdog ask it to contain, and what containment does is the caller's
 //!   to decide.
@@ -46,9 +48,12 @@
 //!   start in a process whose latch is set, by an earlier start's
 //!   environment or by a start that holds its reservation at that moment,
 //!   returns [`StartError::Second`] and reaches no stage. The environment's
-//!   stage spends the reservation; a start that ends ahead of that stage
-//!   gives it back, so a refused configuration and a refused arena leave
-//!   the process's one environment unspent.
+//!   stage spends the reservation once its configuration checks pass. A
+//!   start that ends ahead of that stage gives the reservation back, so a
+//!   refused configuration and a refused arena leave the process's one
+//!   environment unspent; a start whose environment stage refuses its
+//!   configuration gives it back behind its arena's release, so no other
+//!   start is admitted while that arena is mapped.
 //! - The inventory is checked ahead of everything: a start whose mappings
 //!   are another instance's or another boot's, or on a host whose identity
 //!   is unreadable, returns [`StartError::Inventory`] with nothing reserved
@@ -61,6 +66,7 @@
 //! the one coordinator runs without native environment state.
 
 use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::Arc;
@@ -152,8 +158,11 @@ pub enum ReleaseStage {
     /// The burst gives the port back. A burst that holds a quarantined chain
     /// whose recovery deadline has not passed settles it here by stopping
     /// the port, ahead of the caller's stop; the port's stop then takes the
-    /// stopped port's proof. Nothing is released on that stop: the pools
-    /// and the undo wait on each proof.
+    /// stopped port's proof. A proven settling stop returns the packets the
+    /// device held, and the chain, to their pools; an unproven one leaves
+    /// the chain charged to its pools and has asked the supervisor to
+    /// contain. Neither releases a pool: the pools and the undo wait on
+    /// each proof.
     PortBack,
     /// The caller's stage gives its stop proof, which the registration takes.
     /// The stage completes when the registration counts no leased device
@@ -182,8 +191,8 @@ pub enum ReleaseStage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartError<E> {
     /// The inventory is another instance's or another boot's, or the
-    /// host's identity is unreadable; no stage ran and the process's one
-    /// start is unreserved.
+    /// host's identity is unreadable; no stage ran and this start reserved
+    /// nothing.
     Inventory(DataplaneError),
     /// Another start of the process holds or spent its one environment; no stage ran.
     Second,
@@ -196,7 +205,9 @@ pub enum StartError<E> {
     /// EAL leaves the EAL started: the arena's release is safe, since
     /// nothing registered it, and the process is to exit. The release
     /// report then covers the arena alone, and the pages the EAL holds
-    /// become free at the process's exit, not at the arena's release.
+    /// become free at the process's exit, not at the arena's release. A
+    /// refused configuration ([`EnvError::Config`]) started nothing and
+    /// leaves the process's one environment unspent.
     Environment(EnvError),
     Registration(RegistrationError),
     CallerAttach(E),
@@ -209,7 +220,8 @@ pub enum StartError<E> {
     PayloadPool(MempoolError),
     ReceivePool(MempoolError),
     PortStart(DataplaneError),
-    /// A peer has no recorded next hop, or the inventory records no ENI.
+    /// A peer has no recorded next hop. An inventory that records no ENI is
+    /// refused earlier, at the port's attach.
     Stations(DataplaneError),
     /// The wire stage charges the peers' station table with the wire's own
     /// state, so [`WireError::Budget`] covers both.
@@ -263,10 +275,11 @@ pub enum Cause<E> {
     /// body took the proof of the port it handed back, the port holds no
     /// lease and nothing was asked.
     Unproven,
-    /// A pool came back from its release with this report. `outstanding`
-    /// counts its objects outside its free set when it came back: buffers
-    /// the device holds and buffers the application leases alike. Zero
-    /// means the proof named another device.
+    /// A pool came back from its release with this report. `outstanding` is
+    /// the count its release gate read when it came back: payload
+    /// descriptors off the free stack, or receive and header buffers
+    /// outside the free and the retired sets, the application's leases
+    /// among them. Zero means the proof named another device.
     Pool { report: OpsReport, outstanding: u32 },
     /// The registration refused a stop proof, or its undo failed or was cut
     /// short by the watchdog, as the step says.
@@ -291,12 +304,16 @@ pub enum Cause<E> {
     Mapping(RetainedMapping),
 }
 
-/// A release that ended at `stage`. The stages in `ran` completed, so a
-/// release held behind the undo has ended the registration; what `stage`
-/// and the later ones release is released by no call for the life of the
-/// process, and the arena stays mapped. The call drops the values it
-/// owned: a started port stops as its drop stops it, and the arena's drop
-/// makes no unmap call. At [`ReleaseStage::ArenaRelease`] with
+/// A release that ended at `stage`. Only the stages in `ran` completed: an
+/// [`ReleaseStage::Undo`] entry there is what shows the registration was
+/// undone, and a release held at the environment's finish can follow a
+/// registration that never was. No stage behind `stage` is called and
+/// nothing retries `stage`, which can have made some of its native calls
+/// before it refused. What `stage` and the later ones release is released
+/// by no call for the life of the process, and the arena stays mapped: the
+/// call leaks the arena's value with its platform, so no drop unmaps it.
+/// The call drops the other values it owned, and a started port stops as
+/// its drop stops it. At [`ReleaseStage::ArenaRelease`] with
 /// [`Cause::Mapping`] the arena's unmap was called and the kernel refused
 /// it. A start whose arena stage kept its mapping holds at
 /// [`ReleaseStage::ArenaRelease`] with nothing run.
@@ -449,11 +466,13 @@ pub(crate) trait Stages<P: Platform> {
         platform: P,
         budget: &mut EngineBudget,
     ) -> Result<BufferArena<P>, ArenaFailure>;
-    /// The environment, which spends `reservation`.
+    /// The environment, which takes the reservation out of `reservation`
+    /// and spends it once its configuration checks pass. A refused
+    /// configuration leaves the reservation in its slot.
     fn environment(
         &mut self,
         config: &EnvConfig<'_>,
-        reservation: Reservation<'static>,
+        reservation: &mut Option<Reservation<'static>>,
     ) -> Result<Environment, EnvError>;
     fn register<'a>(
         &mut self,
@@ -595,7 +614,7 @@ impl<P: Platform> Stages<P> for Native {
     fn environment(
         &mut self,
         config: &EnvConfig<'_>,
-        reservation: Reservation<'static>,
+        reservation: &mut Option<Reservation<'static>>,
     ) -> Result<Environment, EnvError> {
         Environment::initialize_reserved(config, reservation)
     }
@@ -868,10 +887,11 @@ where
     if let Err(error) = stages.current(mappings) {
         return unstarted(StartError::Inventory(error));
     }
-    // Dropped by each return ahead of the environment's stage, which gives the process's one start back.
+    // The slot gives the process's one start back where it drops unspent: at each return ahead of the environment's stage, and behind the arena's release where that stage refused its configuration.
     let Some(reservation) = stages.reserve() else {
         return unstarted(StartError::Second);
     };
+    let mut reservation = Some(reservation);
     let Some(core) = stages.core() else {
         return unstarted(StartError::Core);
     };
@@ -895,6 +915,8 @@ where
             return Ended { body, release };
         }
     };
+    // The arena's value leaves this frame through its release alone. A held release and an unwind leak it with its platform, so no platform's drop unmaps memory a device may still reach.
+    let arena = ManuallyDrop::new(arena);
     let allowed = allowed_devices(mappings);
     let environment = EnvConfig {
         core,
@@ -909,7 +931,7 @@ where
         ran: Vec::new(),
         platform: PhantomData,
     };
-    let (body, ended) = match start.stages.environment(&environment, reservation) {
+    let (body, ended) = match start.stages.environment(&environment, &mut reservation) {
         Err(error) => (Err(StartError::Environment(error)), Ok(())),
         Ok(env) => {
             let mut view = None;
@@ -918,7 +940,8 @@ where
             (body, ended)
         }
     };
-    let release = match ended.and_then(|()| start.release_arena(arena)) {
+    let released = ended.and_then(|()| start.release_arena(ManuallyDrop::into_inner(arena)));
+    let release = match released {
         Ok(()) => Ok(ReleaseReport { stages: start.ran }),
         Err((stage, cause)) => Err(Held {
             stage,
@@ -926,6 +949,8 @@ where
             ran: start.ran,
         }),
     };
+    // A reservation the environment's stage left unspent clears the process's latch here, behind the arena's release.
+    drop(reservation);
     Ended { body, release }
 }
 
@@ -1250,14 +1275,16 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 Ok(())
             }
             Ok(Released::Retained(mapping)) => Err((stage, Cause::Mapping(mapping))),
-            Err(blocked) => Err((
-                stage,
-                Cause::ReleaseBlocked {
+            Err(blocked) => {
+                let cause = Cause::ReleaseBlocked {
                     held: blocked.held,
                     served: blocked.served,
                     registrations: blocked.registrations,
-                },
-            )),
+                };
+                // The blocked arena stays mapped: leaked with its platform, as every held release leaves it.
+                std::mem::forget(blocked.arena);
+                Err((stage, cause))
+            }
         }
     }
 }

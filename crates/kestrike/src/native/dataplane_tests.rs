@@ -208,9 +208,9 @@ fn the_startup_report_records_every_setting() {
     );
 }
 
-/// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and `boot`.
+/// A scratch host whose instance and boot IDs are `i-0123456789abcdef0` and `boot`, in a directory of the test user's own.
 pub(super) fn host() -> (Host, std::path::PathBuf) {
-    let root = crate::scratch::own_dir(&std::env::temp_dir(), "dataplane-host", 0o777);
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "dataplane-host", 0o700);
     for (file, text) in [
         (
             "sys/devices/virtual/dmi/id/board_asset_tag",
