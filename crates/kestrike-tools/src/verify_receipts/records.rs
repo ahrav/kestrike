@@ -12,7 +12,7 @@ use crate::json::{Integer, Text, Value};
 use crate::python;
 
 /// The code of the refusal of a record that [`check_shape`] fails.
-const MALFORMED: &str = "malformed-record";
+pub(super) const MALFORMED: &str = "malformed-record";
 
 /// `records_of` returns the items of the `records` array of `catalog`, borrowed from it. A catalog
 /// with no `records` lends an empty list, and so does a `records` object or text: iteration over
