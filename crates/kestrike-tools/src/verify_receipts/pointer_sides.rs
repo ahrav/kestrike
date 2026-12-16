@@ -213,15 +213,22 @@ impl Side<'_> {
     /// Git lists and compares nowhere; and a tracked file that the index marks as unchanged,
     /// skipped or unmerged, whose bytes that comparison does not read, by the repository's own
     /// index. An entry that ends in `/` holds the files under its directory alone, and any other
-    /// entry the file of its name and the files under it. The working tree's own side names
-    /// none. A difference that a conversion of the checkout hides from Git is none it names,
-    /// and neither is an entry that is no file and no directory, which Git lists nowhere.
+    /// entry the file of its name and the files under it. Behind those answers each regular file
+    /// that the commit's tree lists there is held to its bytes: the blob as Git stores it, read
+    /// by [`bound_blob`] through no index, no filter and no conversion of the checkout, against
+    /// the working file's bytes by [`Side::file`], so a file the working tree lacks, holds as a
+    /// link or as no regular file, or holds with other bytes is named whatever Git's comparison
+    /// makes of it. An entry the commit lists as a link or a submodule stays with Git's
+    /// comparison. The working tree's own side names none. An execute bit that the repository
+    /// is set not to read is none it names, and neither is an entry that is no file and no
+    /// directory, which Git lists nowhere.
     ///
     /// # Errors
     ///
     /// `changed` returns a crash where Git cannot make the comparison or one of the listings,
-    /// and where a listing ends well and warns of an entry it could not read: such a listing is
-    /// no whole one, and its silence shows no file.
+    /// where a listing ends well and warns of an entry it could not read: such a listing is
+    /// no whole one, and its silence shows no file; and the crash of [`bound_blob`] and the
+    /// fault of [`Side::file`] for a file whose bytes are compared.
     pub(super) fn changed(
         &self,
         entries: &[String],
@@ -271,7 +278,7 @@ impl Side<'_> {
         }) {
             return Ok(Some(found));
         }
-        Ok(first(&asked(&MARKED)?, &|entry| {
+        let marked = first(&asked(&MARKED)?, &|entry| {
             let at = entry.iter().position(|&byte| byte == b'\t')?;
             let (stated, file) = (&entry[..at], &entry[at + 1..]);
             if stated
@@ -285,7 +292,40 @@ impl Side<'_> {
             }
             let how = "stands in the index as unchanged, skipped or unmerged, so its bytes are not compared";
             (!stated.starts_with(b"H ")).then_some((file, how))
-        }))
+        });
+        if marked.is_some() {
+            return Ok(marked);
+        }
+        // Behind Git's three answers, each regular file that the commit's tree lists at or under
+        // an entry is held to its blob's bytes as Git stores them, read through no index, no
+        // filter and no conversion, against the working file's bytes as the rule reads a file.
+        let listing = [
+            &LISTING[..2],
+            &["-r"],
+            &LISTING[2..],
+            &[commit, "--"],
+            &paths,
+        ]
+        .concat();
+        let listing: Vec<&OsStr> = listing.iter().map(OsStr::new).collect();
+        let unlisted = || Crash::new(Text::from(format!("unreadable frozen files of {commit}")));
+        let files = tree_entries(&git_read(self.top, &own, &listing)?.ok_or_else(unlisted)?);
+        let tree = Side {
+            commit: None,
+            ..*self
+        };
+        for entry in &files {
+            if !entry.regular || !covered(&entry.path) {
+                continue;
+            }
+            let name = String::from_utf8_lossy(&entry.path).into_owned();
+            let stored = bound_blob(self.top, &own, commit, &name, entry)?;
+            if tree.file(&name)?.as_deref() != Some(stored.as_slice()) {
+                let how = "is not held with the bytes of the base's blob: the working tree lacks it, holds no regular file there, or holds other bytes";
+                return Ok(Some((name, how)));
+            }
+        }
+        Ok(None)
     }
 }
 

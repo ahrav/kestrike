@@ -411,6 +411,8 @@ fn ran(case: &Case) -> Ran {
         run(&["add", "--", path]);
     }
     let before = snapshot(&top);
+    let index = || fs::read(top.join(".git/index")).expect("the repository's index reads");
+    let marked = index();
     apply(&top, &[&large], &commits);
     let word = |word: &str| match word {
         NO_UTF8 => OsString::from_vec(b"verification/e/ledger\xff.json".to_vec()),
@@ -429,6 +431,7 @@ fn ran(case: &Case) -> Ran {
     }
     let unchanged = snapshot(&top) == before;
     assert!(unchanged, "{}: the run changed the checkout", case.name);
+    assert!(index() == marked, "{}: the run wrote the index", case.name);
     let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
     Ran(
         code,
@@ -1760,6 +1763,26 @@ const CASES: &[Case] = &[
             &["update-index", "--add", "--cacheinfo", "160000,0123456789012345678901234567890123456789,verification/e/statements/sub"]],
         head: &[&[Write("verification/e/statements/sub/inner.md", "inner\n")]],
         refused: &[("ledger-change", E, "\"verification/e/statements/sub\", under the base's frozen_paths, differs from the base")], ..BASE_E },
+    Case { name: "a frozen file rewritten with other line endings, in a repository that converts them",
+        falsifier: "PT4: a conversion of the checkout hides a frozen file's changed bytes from Git's comparison, and the row stays credited",
+        base: &[ROW_CREDITED], index: &[&["config", "core.autocrlf", "true"]], head: &[&[Write(E_FROZEN, "the statement\r\n")]],
+        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, is not held with the bytes of the base's blob")], ..BASE_E },
+    Case { name: "a frozen file with the base's bytes, in a repository that converts line endings",
+        falsifier: "the comparison of bytes refuses a frozen file that stands as the base holds it",
+        base: &[ROW_CREDITED], index: &[&["config", "core.autocrlf", "true"]], ..BASE_E },
+    Case { name: "a frozen file rewritten behind a clean filter that gives Git the base's bytes",
+        falsifier: "PT4: a clean filter hides a frozen file's changed bytes from Git's comparison, and the row stays credited",
+        base: &[ROW_CREDITED, &[Write(".gitattributes", "verification/e/statements/*.md filter=kept\n")]],
+        index: &[&["config", "filter.kept.clean", "printf 'the statement\\n'"]], head: &[&[Write(E_FROZEN, "another statement\n")]],
+        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, is not held with the bytes of the base's blob")], ..BASE_E },
+    Case { name: "a frozen file with the base's bytes behind a clean filter",
+        falsifier: "the comparison of bytes refuses a frozen file that stands as the base holds it",
+        base: &[ROW_CREDITED, &[Write(".gitattributes", "verification/e/statements/*.md filter=kept\n")]],
+        index: &[&["config", "filter.kept.clean", "printf 'the statement\\n'"]], ..BASE_E },
+    Case { name: "a link in a frozen file's place",
+        falsifier: "PT4: a row reads credited where a link stands in a frozen file's place",
+        base: &[ROW_CREDITED], head: &[&[Link(E_FROZEN, "two.md")]],
+        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths")], ..BASE_E },
 ];
 
 #[test]

@@ -103,7 +103,9 @@ block device.
   that links its record, unless the head resets it to `unchecked` or brings a
   check at another commit; a row that reads `credited` where a file under the
   base's `frozen_paths` is not held as the base holds it (a tracked file that
-  differs, a file Git does not track, a submodule's entry, a file the index
+  differs by Git's comparison or by its bytes against the base's blob,
+  whatever a filter or a conversion of line endings makes of them, a file Git
+  does not track, a submodule's entry, a file the index
   marks as unchanged, skipped or unmerged), where the head's list lacks an
   entry of the base's as it is written, or where the base's `project.yaml`
   gives no list to compare, which a repair of the head's file does not lift;
