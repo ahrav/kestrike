@@ -1235,9 +1235,10 @@ fn hosted_drop(arm: Arm, then: Then, passes: u32) -> Report {
                 hosts::emptied(&history[committed - 1]),
                 "the held drop committed inside the host loop"
             );
+            let bump = crate::failover::flip::bumped(&history[committed]);
             assert_eq!(
                 history.get(committed + 1).copied(),
-                crate::failover::flip::bumped(&history[committed]).ok(),
+                Some(bump.expect("an attempt below the bound")),
                 "the cold restart's bump"
             );
             assert_eq!(drop_steps(fleet), 1, "the held drop's step");
@@ -1426,6 +1427,7 @@ fn a_held_drop_that_commits_at_the_host_loops_exit_is_settled_behind_the_drain_a
     let (named, cleared) = (&records[at - 1], &records[at]);
     assert_eq!(*cleared, hosts::emptied(named));
     let refusing = tenure_of(cleared);
+    assert!(refusing.a > boot.tenure.a, "the hosts ran at the drop");
     let recorded = Dropped {
         shard: shard.placement.shard,
         tenure: refusing,
@@ -1434,6 +1436,9 @@ fn a_held_drop_that_commits_at_the_host_loops_exit_is_settled_behind_the_drain_a
         cause: crate::oracle::LoadCause::Saved,
     };
     assert_eq!(report.evidence.drops, [recorded]);
+    assert_eq!(shard.blockers, [STALE]);
+    let judged = report.evidence.retention[FAULTED].judged;
+    assert_eq!(judged, Judged::Passed);
     let [warm, cold] = &shard.recoveries[..] else {
         panic!("{:?}", shard.recoveries);
     };
