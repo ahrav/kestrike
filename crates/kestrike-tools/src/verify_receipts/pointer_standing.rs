@@ -166,8 +166,16 @@ fn risen(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) {
 
 /// `thawed` refuses a verification ledger whose rows read `credited` where a tracked file under
 /// the `frozen_paths` of the base's project file differs between the base and the working tree,
-/// or where that list gives nothing to compare.
-fn thawed(base: &Registered, ledger: &Ledger, refusals: &mut Vec<Refusal>) -> Result<(), Fault> {
+/// where that list gives nothing to compare, or where the head's list lacks a path of the
+/// base's: containment is read by the written entry, so a head whose list cannot be read, or
+/// that holds a narrower or a wider entry in a path's place, lacks that path. A list that only
+/// gains entries lacks none.
+fn thawed(
+    sides: (&Registered, &Registered),
+    ledger: &Ledger,
+    refusals: &mut Vec<Refusal>,
+) -> Result<(), Fault> {
+    let (tree, base) = sides;
     let rows = entries(&ledger.doc, Kind::Verification.member()).into_iter();
     let credited: Vec<&str> = rows
         .filter(|(_, row)| status(row) == Some(CREDITED))
@@ -177,11 +185,16 @@ fn thawed(base: &Registered, ledger: &Ledger, refusals: &mut Vec<Refusal>) -> Re
         return Ok(());
     }
     let (project, listed) = frozen(&base.side, ledger, "base")?;
+    let now = frozen(&tree.side, ledger, "tree")?.1.unwrap_or_default();
     let gap = match listed {
-        Ok(paths) => base
-            .side
-            .changed(&paths)?
-            .map(|file| format!("{file}, under the base's frozen_paths, differs from the base")),
+        Ok(paths) => match paths.iter().find(|path| !now.contains(path)) {
+            Some(path) => Some(format!(
+                "the head's frozen_paths lack {path}, which the base's list holds"
+            )),
+            None => base.side.changed(&paths)?.map(|file| {
+                format!("{file}, under the base's frozen_paths, differs from the base")
+            }),
+        },
         Err(reason) => Some(format!(
             "the base's {project} gives no frozen_paths to compare: {reason}"
         )),
@@ -231,7 +244,7 @@ pub(super) fn judgment(
     entered(&then, ledger, refusals);
     risen(&then, ledger, refusals);
     if held && ledger.kind == Kind::Verification {
-        thawed(base, ledger, refusals)?;
+        thawed((tree, base), ledger, refusals)?;
     }
     Ok(())
 }
