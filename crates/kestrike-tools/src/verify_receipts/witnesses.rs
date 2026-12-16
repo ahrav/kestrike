@@ -168,9 +168,11 @@ impl LibtestRoot {
     }
 }
 
-/// The library target, the crate's name with `_` for each `-`, roots in the crate's first root,
-/// `lib.rs` ahead of `main.rs`, and is read with no manifest read. Every other target is rooted
-/// by [`rooting`], the classifier the admission uses: a target of the library's sources at
+/// Every target is rooted by [`rooting`], the classifier the admission uses. The library target,
+/// the crate's name with `_` for each `-`, reads the crate's first root, `lib.rs` ahead of
+/// `main.rs`; a manifest that names or roots the library otherwise is refused with
+/// [`super::rooting::Rooting::refusal`]'s message before any source is read. A target of the
+/// library's sources at
 /// `src/lib.rs` or at another file of `src` reads the crate's first root, which holds the
 /// library's module tree, and a target at `src/main.rs` reads that root alone; each is read
 /// with its sibling `include!` spliced and resolves its modules under `crates/<crate>/src`. Any other target is
@@ -189,10 +191,12 @@ impl LibtestRoot {
 ///
 /// `libtest_root` propagates manifest and source read faults. It returns `IndexError` if a
 /// library or tree target lacks a crate root file, and `ValueError` if `krate` or `target` is
-/// empty, equals `.` or `..`, or contains `/` or NUL. An existing `tests/<target>.rs` triggers
-/// a `ValueError` with [`super::rooting::Rooting::refusal`]'s message when the manifest
-/// omits the target or builds it from another path. If `tests/<target>.rs` is missing, the
-/// function propagates the read fault. For the
+/// empty, equals `.` or `..`, or contains `/` or NUL. It returns a `ValueError` with
+/// [`super::rooting::Rooting::refusal`]'s message, before any source is read, for a library
+/// the manifest names or roots otherwise, for a target the manifest roots at a path no reader
+/// follows and for a declaration no reader takes a root from. For a target the manifest does
+/// not build, `tests/<target>.rs` is read first: a fault of that read is returned, and the
+/// same `ValueError` behind a read that succeeds. For the
 /// root `tests/tools.rs` of a tools
 /// package it returns the faults of [`spliced`], each with the path it implicates: the listed
 /// directory for a listing that fails, the entry for one the build script refuses or whose
@@ -201,11 +205,12 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
     let package = top.join("crates").join(component(krate, "crate")?);
     let target = component(target, "target")?;
     let library = names_library(krate, target);
-    let rooted = if library {
-        Rooting::First
-    } else {
-        rooting(top, krate, target)?
-    };
+    let rooted = rooting(top, krate, target)?;
+    if !matches!(rooted, Rooting::Unbuilt)
+        && let Some(words) = rooted.refusal(krate, target, "a target's listing")
+    {
+        return Err(Fault::new("ValueError", words));
+    }
     let (text, directory, source, listed) = match rooted {
         Rooting::First | Rooting::Binary | Rooting::Source(_) => {
             let binary = matches!(rooted, Rooting::Binary);
@@ -215,7 +220,8 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
             let listed = match &rooted {
                 _ if library => "unittests src/lib.rs".to_owned(),
                 Rooting::Source(path) => path.clone(),
-                _ => format!("src/{target}.rs"),
+                Rooting::Binary => "src/main.rs".to_owned(),
+                _ => "src/lib.rs".to_owned(),
             };
             (text, directory.clone(), directory.join(name), listed)
         }

@@ -42,7 +42,10 @@ name = \"outside\"
 path = \"tests/outside.rs\"
 
 [[bin]]
-name = \"tool\"\r\npath = \"src/tool.rs\"\r\n";
+name = \"tool\"\r\npath = \"src/tool.rs\"\r\n
+[lib]
+name = \"demo_crate\"
+";
 
 #[test]
 fn the_tree_targets_are_the_name_and_path_lines_of_any_table() {
@@ -96,6 +99,7 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
             ),
             ("crates/rootless/Cargo.toml", b"[package]\n"),
             ("crates/rootless/src/other.rs", b""),
+            ("crates/returned/Cargo.toml", b"[package]\n"),
             ("crates/returned/src/lib.rs", b"mod a;\n// a\rmod b;\n"),
         ],
     );
@@ -163,7 +167,9 @@ fn a_libtest_target_roots_in_the_library_or_under_tests() {
 /// manifest builds the target at that file. A file of the target's name that no `[[test]]`
 /// table names, in a crate with automatic discovery off, and a flat file beside a table that
 /// roots the target at another path are refused with the manifest's words, and the reader
-/// follows no other path. A target with no flat file keeps the fault of the file's read.
+/// follows no other path. A target the manifest roots at another path is refused with those
+/// words where no flat file stands too. A target that no table names and no file gives keeps
+/// the fault of the file's read.
 #[test]
 fn a_libtest_target_the_manifest_does_not_build_under_tests_is_refused() {
     let scratch = Scratch::new("witness-built");
@@ -174,7 +180,8 @@ fn a_libtest_target_the_manifest_does_not_build_under_tests_is_refused() {
             (
                 "crates/kit/Cargo.toml",
                 b"[package]\nname = \"kit\"\nautotests = false\n\n[[test]]\nname = \"cases\"\n\n\
-                  [[test]]\nname = \"nested\"\npath = \"tests/nested/main.rs\"\n",
+                  [[test]]\nname = \"nested\"\npath = \"tests/nested/main.rs\"\n\n\
+                  [[test]]\nname = \"deep\"\npath = \"tests/deep/main.rs\"\n",
             ),
             ("crates/kit/tests/cases.rs", b"#[test]\nfn runs() {}\n"),
             ("crates/kit/tests/launcher.rs", b"#[test]\nfn runs() {}\n"),
@@ -183,6 +190,7 @@ fn a_libtest_target_the_manifest_does_not_build_under_tests_is_refused() {
                 "crates/kit/tests/nested/main.rs",
                 b"#[test]\nfn runs() {}\n",
             ),
+            ("crates/kit/tests/deep/main.rs", b"#[test]\nfn runs() {}\n"),
         ],
     );
     let root = libtest_root(top, "kit", "cases").unwrap();
@@ -194,8 +202,40 @@ fn a_libtest_target_the_manifest_does_not_build_under_tests_is_refused() {
     let elsewhere = "the manifest of kit roots nested at tests/nested/main.rs, and a target's \
                      listing is read from tests/nested.rs alone";
     assert_eq!(told(&fault), ("ValueError", elsewhere));
+    let fault = libtest_root(top, "kit", "deep").err().unwrap();
+    let elsewhere = "the manifest of kit roots deep at tests/deep/main.rs, and a target's \
+                     listing is read from tests/deep.rs alone";
+    assert_eq!(told(&fault), ("ValueError", elsewhere));
     let fault = libtest_root(top, "kit", "ghost").err().unwrap();
     assert_eq!(fault.class(), "FileNotFoundError");
+}
+
+/// The listing reader roots a crate's library by the manifest read too. A manifest that roots
+/// the library at another file is refused with the manifest's words ahead of any source read:
+/// the `src/lib.rs` that stands beside it holds a lone carriage return, which a read of it
+/// would refuse with another fault.
+#[test]
+fn a_library_the_manifest_roots_at_another_file_is_refused_ahead_of_any_read() {
+    let scratch = Scratch::new("witness-library");
+    let top = &scratch.0;
+    written(
+        top,
+        &[
+            (
+                "crates/far/Cargo.toml",
+                b"[package]\nname = \"far\"\n\n[lib]\npath = \"src/other.rs\"\n",
+            ),
+            ("crates/far/src/lib.rs", b"// stale\r#[test]\nfn old() {}\n"),
+            ("crates/far/src/other.rs", b"#[test]\nfn runs() {}\n"),
+            ("crates/bare/src/lib.rs", b"#[test]\nfn runs() {}\n"),
+        ],
+    );
+    let fault = libtest_root(top, "far", "far").err().unwrap();
+    let words = "the manifest of far roots its library at src/other.rs";
+    assert_eq!(told(&fault), ("ValueError", words));
+    let fault = libtest_root(top, "bare", "bare").err().unwrap();
+    assert_eq!(fault.class(), "FileNotFoundError");
+    assert!(told(&fault).1.contains("crates/bare/Cargo.toml"), "{fault}");
 }
 
 #[test]
@@ -208,7 +248,8 @@ fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
             (
                 "crates/duo/Cargo.toml",
                 b"[package]\nname = \"duo\"\n\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n\n\
-                  [[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n",
+                  [[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n\n\
+                  [[test]]\nname = \"whole\"\npath = \"src/lib.rs\"\n",
             ),
             ("crates/duo/src/lib.rs", b"#[test]\nfn library() {}\n"),
             (
@@ -221,8 +262,9 @@ fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
     let library = "#[test]\nfn library() {}\n";
     let binary = "#[test]\nfn binary() {}\n\nfn main() {}\n";
     for (target, text, listed) in [
-        ("tool", binary, "src/tool.rs"),
+        ("tool", binary, "src/main.rs"),
         ("unit", library, "src/unit.rs"),
+        ("whole", library, "src/lib.rs"),
         ("duo", library, "unittests src/lib.rs"),
     ] {
         let root = libtest_root(top, "duo", target).unwrap();
