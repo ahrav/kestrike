@@ -70,12 +70,12 @@
 //! suffix required, so a fill or an invalidation attempted while it is in flight refuses `History` before its
 //! acknowledgment.
 //!
-//! One history shares this module's fixture, the storage with a sequence arena under a published checkpoint and an
-//! open suffix, and holds another property, which `placement_behind_a_close` states: behind `Storage::close` and a
-//! slot that service returned under the closed admission, a promised object's placement takes units of the
-//! returned extent, its owner is refused `Closed` at the shard hold, the device accepts no write command from the
-//! close to the crash, and the successor's warm load restores the removed entry, whose REMOVE never became
-//! durable, and serves its exact published bytes.
+//! One history runs, as `two_extent_tenure` does, on `sequence_storage`, the storage with a sequence arena, under a
+//! checkpoint it publishes and a suffix it opens, and holds another property, which `placement_behind_a_close`
+//! states: behind `Storage::close` and a slot that service returned under the closed admission, a promised
+//! object's placement takes units of the returned extent, its owner is refused `Closed` at the shard hold, the
+//! device accepts no write command from the close to the crash, and the successor's warm load restores the removed
+//! entry, whose REMOVE never became durable, and serves its exact published bytes.
 
 use super::super::sim_tests::{PREFIX, storage, storage_of};
 use super::super::tests::{live, tick, units};
@@ -1598,12 +1598,14 @@ const PROMISED: u8 = 3;
 struct Placement {
     /// The first unit and the unit count of the entry's extent.
     extent: (u64, u32),
-    /// Step 4: the allocator's free units ahead of the slot service under the closed admission and behind it,
-    /// whether its bitmap then held every unit of the entry's extent free, the LSN of the block the entry's
-    /// REMOVE record lies in, and the durable prefix.
+    /// Step 4: the allocator's free units behind `Storage::close`, which step 3 asserts equal to those behind the
+    /// slot service under open admission, and behind the slot service under the closed admission.
     free: [u64; 2],
+    /// Step 4: whether the allocator's bitmap held every unit of the entry's extent free behind that service.
     returned: bool,
+    /// The LSN of the block the entry's REMOVE record lies in, from the position word of the entry's slot in step 2.
     block: u64,
+    /// Step 4: the durable prefix behind that service; every block of the tenure below it is durable.
     prefix: u64,
     /// The write commands the device had accepted: at the suffix's open, ahead of the wait for its blocks to land,
     /// at the close, behind step 4's slot service and at the crash.
@@ -1638,12 +1640,13 @@ fn listed(storage: &Storage<TestPlatform>, slot: usize) -> Vec<(u64, u32)> {
 /// EXCLUSION-BEFORE-REUSE of the `storage` module, for the one claim that the close does not refuse under the pool
 /// gate: after a pool-gate holder observes the close, service returns held slots, and no write of the tenure
 /// reaches a returned extent. A builder's placement reads the readiness word under the pool gate and no admission
-/// cutoff, and `Storage::close` leaves that word, so behind the close a placement still takes units, those of a
+/// cutoff, and `Storage::close` leaves that word, so behind the close a placement can still take units, those of a
 /// returned extent included; the shard hold that would build its owner reads the cutoff.
 ///
 /// 1. A cold tenure fills the bystander and then the entry, one extent each, publishes a checkpoint of both
-///    through the store double and opens its suffix. Once the suffix's blocks landed the history hands the volume
-///    to no call, so the tenure's device is given no command from there to the crash.
+///    through the store double and opens its suffix. Once the suffix's blocks landed the history calls nothing on
+///    the volume but the reads of its readiness word and of its durable prefix word, so the tenure's device is
+///    given no command from there to the crash.
 /// 2. A fill of an object of two extents is promised. The entry is removed by `Storage::remove`, which tells no
 ///    client and adds no coverage, and slot service runs.
 /// 3. `Storage::close`.
@@ -1858,10 +1861,13 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     }
 }
 
-/// Judges one placement history in the order of its steps 4 to 8. The history hands the volume to no call behind
-/// the suffix's landing, so the device's count cannot move whatever the storage does: its two comparisons pin
-/// that schedule and show that the REMOVE's block reached no device. Step 8 judges the bystander's bytes ahead of
-/// the entry's, so the control, which expects the entry's message, passes only where the bystander is served.
+/// Judges one placement history in the order of its steps 4 to 8. Behind the suffix's landing the history calls
+/// nothing on the volume but the reads of its readiness word and of its durable prefix word, which stage and
+/// submit no command, so the device's count cannot move from there whatever the storage does: its two comparisons
+/// pin that schedule and show that the REMOVE's block reached no device. The first comparison starts at the
+/// suffix's open, so it also fails for a write command the device accepts during the wait for the suffix's blocks.
+/// Step 8 judges the bystander's bytes ahead of the entry's, so the control, which expects the entry's message,
+/// passes only where the bystander is served.
 fn judge_placement(seen: &Placement) {
     let (start, units) = seen.extent;
     let [free_before, free_after] = seen.free;
