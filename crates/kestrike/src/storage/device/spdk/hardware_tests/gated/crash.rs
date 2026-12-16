@@ -220,12 +220,11 @@ impl<C: Call> Call for Relay<'_, C> {
 
 /// Whether `error` is the cell's channel's report of a call that ended with no reply or at its limit. The texts
 /// are those of `cell/channel.rs`: of `sent` and `unchecked` for a channel that ended, of `broken` for one that
-/// broke, of its `ENDED` constant for a call behind such an end, and of `left` for a passed limit. Every other
-/// error of a call names a reply or a clock.
+/// broke, and of `left` for a passed limit. Every other error of a call names a reply, a clock, or a failure of
+/// the channel ahead of the call, whose cause the call's error does not state.
 fn unanswered(error: &str) -> bool {
     let texts = [
         "the channel ended",
-        "the channel failed on an earlier operation",
         "the owner did not answer inside the limit",
     ];
     texts.contains(&error) || error.starts_with("the channel: ")
@@ -1598,7 +1597,8 @@ impl<S: Signals> Units for Killing<'_, S> {
 /// `kill_command` runs `kill` behind the guard of the exercise's other commands, which admits fewer spellings of
 /// the state path than the standing stop's guard of a recovery, over the binder of a stop. Its release is the
 /// standing release's two parts, the settlement and the `RELEASE` line, with the line written into the buffer
-/// that `kill_run` prints behind its `KILL` lines.
+/// that `kill_run` prints behind its `KILL` lines, and it answers with the settlement's refusal where the device
+/// was not released.
 pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     let host = Host::system();
     let caller = (own_euid(), &host);
@@ -1620,7 +1620,11 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
         );
         let timed: Clock<'_> = (&mut clock_us, limit);
         let settled = commands::settled_on(&*binder, serial, None, timed, reads);
-        commands::released_by(settled, line)
+        let refused = settled.1.as_ref().err().cloned();
+        match commands::released_by(settled, line) {
+            true => Ok(()),
+            false => Err(refused.unwrap_or_else(|| "the RELEASE line".to_owned())),
+        }
     };
     let units = Systemd::new(base.limit_s);
     kill_run(&base, units, &mut clock_us, release, custody, &mut Printed)
@@ -1646,25 +1650,28 @@ type Identified = (std::fs::File, bool, Result<String, String>);
 /// written is a cut.
 ///
 /// Where no IOMMU is allowed and the boot's id is read, an early tenure stands under the stop mark of its boot,
-/// which a kill leaves, and the standing release then leaves the device bound. Where `release` ran and was
-/// refused under that mark, the mark and the device are no cut: `kill_run` prints `CUSTODY` with both facts and
-/// exits 0 behind a signalled unit that ended. A release that did not run is a cut under that mark too. It
-/// clears no mark, so the next bind waits for the host's next boot. A mark of another kind stays a cut.
+/// which a kill leaves, and the standing release then leaves the device bound. Where `release` ran and its
+/// refusal names that mark, as the standing release's does, the mark and the device are no cut: `kill_run`
+/// prints `CUSTODY` with both facts and exits 0 behind a signalled unit that ended. A release that did not run,
+/// or that failed for another cause, is a cut under that mark too; `CUSTODY` states `released` as the release
+/// answered, and null where it did not run. It clears no mark, so the next bind waits for the host's next boot.
+/// A mark of another kind stays a cut.
 pub(crate) fn kill_run<S: Signals>(
     base: &Base,
     units: S,
     clock: &mut dyn FnMut() -> Option<u64>,
-    release: impl FnOnce(&str, u64, &mut Vec<u8>) -> bool,
+    release: impl FnOnce(&str, u64, &mut Vec<u8>) -> Result<(), String>,
     (boot, no_iommu): (Option<&str>, bool),
     out: &mut dyn Write,
 ) -> i32 {
     let _said = super::super::cell::said::Deferred::begin();
     let killed = RefCell::new(Killed::default());
-    let (freed, released) = (Cell::new(None), RefCell::new(Vec::new()));
+    let (freed, released) = (RefCell::new(None), RefCell::new(Vec::new()));
     let noting = |serial: &str, limit: u64| {
         let answer = release(serial, limit, &mut released.borrow_mut());
-        freed.set(Some(answer));
-        answer
+        let answered = answer.is_ok();
+        *freed.borrow_mut() = Some(answer);
+        answered
     };
     let mut killing = Killing {
         units,
@@ -1703,6 +1710,7 @@ pub(crate) fn kill_run<S: Signals>(
         standing.is_ok_and(|standing| standing.as_deref() == Some(boot.as_bytes()))
     });
     drop(cycle);
+    let freed: Option<Result<(), String>> = freed.into_inner();
     let mut lines = Vec::new();
     let kills = killed.units.iter().try_for_each(|unit| {
         let line = json!({"unit": unit, "signal": "SIGKILL"}).to_string();
@@ -1713,7 +1721,7 @@ pub(crate) fn kill_run<S: Signals>(
         true => {
             let line = json!({
                 "stop_mark": "this boot",
-                "released": freed.get() == Some(true),
+                "released": freed.as_ref().map(Result::is_ok),
                 "next_bind": "the host's next boot",
             });
             tagged(&mut lines, "CUSTODY", &line.to_string())
@@ -1724,11 +1732,14 @@ pub(crate) fn kill_run<S: Signals>(
         .and_then(|()| out.write_all(&lines))
         .and_then(|()| out.flush());
     let unsaid = (written.err()).map(|error| format!("standard output: {:?}", error.kind()));
-    // This boot's mark accounts for a device that `release` left bound.
-    let unfreed = match (own, freed.get()) {
-        (_, Some(true)) | (true, Some(false)) => None,
-        (false, Some(false)) => Some("the device was not released"),
-        (_, None) => Some("the device's release did not run"),
+    // This boot's mark accounts for a device that a release left bound only where the release ran and its
+    // refusal names that mark, as the standing release's does: the mark is its first refusal.
+    let under_mark = |why: &str| own && (mark.as_deref()).is_some_and(|mark| why.contains(mark));
+    let unfreed = match &freed {
+        Some(Ok(())) => None,
+        Some(Err(why)) if under_mark(why) => None,
+        Some(Err(_)) => Some("the device was not released"),
+        None => Some("the device's release did not run"),
     };
     let custody = [
         unfreed.map(str::to_owned),

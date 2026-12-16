@@ -1839,10 +1839,11 @@ fn the_interruptions_of_a_distant_last_start_are_read_from_the_open_records_that
 }
 
 #[test]
-fn a_reuse_and_a_check_refuse_an_interrupted_start_whose_open_stands_with_no_tenure_record() {
+fn a_reuse_and_a_check_refuse_an_interrupted_start_whose_open_stands_with_no_start_or_tenure_record()
+ {
     let given = Given::default();
     let cycle = Cycle::new();
-    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
@@ -1859,41 +1860,63 @@ fn a_reuse_and_a_check_refuse_an_interrupted_start_whose_open_stands_with_no_ten
     cycle.started(2, &given);
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
-    let tenure_of_1 = record_name("tenure", 1);
-    let (third, (refused, judged, admitted), _) =
+    let ledger = dir.join(super::super::cell::ledger::LEDGER);
+    let (third, (refused, admitted), _) =
         tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
-            std::fs::remove_file(dir.join(&tenure_of_1)).unwrap();
-            let connected = Cell::new(false);
-            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                connected.set(true);
-                commands::remote(exercise, acts, opening)
-            };
-            let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
-            let record = state::read(dir, &record_name("reuse", 3)).unwrap();
-            let judged = check(exercise);
-            state::publish(dir, &tenure_of_1, tenure_record(base, 1).as_bytes()).unwrap();
+            // Start 1's open stands with no tenure record, and then with no start record.
+            let refused = ["tenure", "start"].map(|kind| {
+                let name = record_name(kind, 1);
+                let kept = std::fs::read(dir.join(&name)).unwrap();
+                std::fs::remove_file(dir.join(&name)).unwrap();
+                let rows = std::fs::read(&ledger).unwrap();
+                let connected = Cell::new(false);
+                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    connected.set(true);
+                    commands::remote(exercise, acts, opening)
+                };
+                let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+                let record = state::read(dir, &record_name("reuse", 3)).unwrap();
+                let reused = (exit, connected.get(), record);
+                let unreused = std::fs::read(&ledger).unwrap() == rows;
+                let judged = check(exercise);
+                let unjudged = std::fs::read(&ledger).unwrap() == rows;
+                let report = state::read(dir, &record_name("check", 3)).unwrap();
+                let report: Value = serde_json::from_str(report.unwrap().trim_end()).unwrap();
+                state::publish(dir, &name, &kept).unwrap();
+                (reused, judged, (unreused, unjudged), report)
+            });
             let admitted = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
-            ((exit, connected.get(), record), judged, admitted)
+            (refused, admitted)
         });
     assert_eq!(third.open, Opened::Warm, "{third:?}");
-    assert_eq!(
-        refused,
-        (2, false, None),
-        "start 2 entered and left no open, so start 3 stands behind start 1, whose open stands with no \
-         tenure record: the reuse connects to no owner and publishes no record"
-    );
-    assert_eq!(
-        judged,
-        (1, String::new()),
-        "the check of that cycle prints no RESULT"
-    );
-    let report = cycle.report(3);
-    let why = report["no_result"].as_str().unwrap_or_default();
-    assert!(why.contains("no tenure record"), "{report}");
-    assert_eq!(report["result"], Value::Null);
+    for ((reused, judged, unwritten, report), kind) in refused.into_iter().zip(["tenure", "start"])
+    {
+        assert_eq!(
+            reused,
+            (2, false, None),
+            "start 2 entered and left no open, so start 3 stands behind start 1, whose open stands with \
+             no {kind} record: the reuse connects to no owner and publishes no record"
+        );
+        assert_eq!(
+            judged,
+            (1, String::new()),
+            "no {kind} record: the check of that cycle prints no RESULT"
+        );
+        assert_eq!(
+            unwritten,
+            (true, true),
+            "no {kind} record: the ledger holds its bytes behind the refused reuse and the refused check"
+        );
+        let why = report["no_result"].as_str().unwrap_or_default();
+        assert!(
+            why.contains(&format!("{kind} record")) || why.contains(&record_name(kind, 1)),
+            "the judged start's report names the {kind} record of start 1: {report}"
+        );
+        assert_eq!(report["result"], Value::Null);
+    }
     assert_eq!(
         admitted, 0,
-        "the reuse of the same cycle with the tenure record of start 1 in its place"
+        "the reuse of the same cycle with the start and tenure records of start 1 in their place"
     );
 }
 
@@ -1925,36 +1948,55 @@ fn a_successor_s_exercise_is_refused_by_the_fill_the_reuse_and_the_check_ahead_o
     };
     let line = open_record(cycle.base(), 1, &former);
     state::publish(&open_dir, "open", line.as_bytes()).unwrap();
-    drop(Book::create(&ledger_dir, &plain.header()).unwrap());
-    // An exercise beside a former owner's records, and one that names the successor's event alone.
+    let mut book = Book::create(&ledger_dir, &plain.header()).unwrap();
+    book.append(Op::Fill, 0, 1, SESSION).unwrap();
+    drop(book);
+    // An exercise beside a former owner's records, one that names the successor's event alone, and one with
+    // both: the former's ledger holds a row, above whose version a successor's pattern would be based.
+    let peer_files = Some((open_dir.join("open"), ledger_dir.join(LEDGER)));
     let peered = Exercise {
-        peer: Some((open_dir.join("open"), ledger_dir.join(LEDGER))),
+        peer: peer_files.clone(),
         ..plain.clone()
     };
     let evented = Exercise {
         event: Event::Successor,
         ..plain.clone()
     };
-    let successors = [&peered, &evented];
+    let both = Exercise {
+        event: Event::Successor,
+        peer: peer_files,
+        ..plain.clone()
+    };
+    let successors = [&peered, &evented, &both];
+    let seen = Seen {
+        boot: None,
+        host_time: false,
+    };
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let (_, (unfilled, filled), _) =
         tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
             let unfilled = successors.map(|successor| {
-                let exit = fill(successor, &given);
+                let (made, mut out) = (Cell::new(false), Vec::new());
+                let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    made.set(true);
+                    commands::remote(exercise, acts, opening)
+                };
+                let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(successor, own_euid(), &given, connect, timing, &mut out);
                 let written = Book::open(dir, &plain.header()).unwrap().is_some();
-                (exit, written)
+                (exit, made.get(), out.is_empty(), written)
             });
             let filled = fill(plain, &given);
             kill.store(true, Ordering::Release);
             (unfilled, filled)
         });
-    let refusal = || ((2, String::new()), false);
     assert_eq!(
         unfilled,
-        [refusal(), refusal()],
-        "the fill of a successor's exercise under the gated owner exits 2 and writes no ledger"
+        [(2, false, true, false); 3],
+        "the fill of a successor's exercise under the gated owner exits 2 with no connection made, no line \
+         and no ledger"
     );
     assert_eq!(filled, (0, String::new()), "the fill of the cycle itself");
     let fresh = shape().arena(TestPlatform::heap(4096));
@@ -1969,12 +2011,14 @@ fn a_successor_s_exercise_is_refused_by_the_fill_the_reuse_and_the_check_ahead_o
             };
             let reused = reusing(successor, own_euid(), connect, &mut clock_us);
             let recorded = state::read(dir, &record_name("reuse", 2)).unwrap();
-            let (checked, out) = check(successor);
+            let reuse = (reused, made.replace(false), recorded.is_some());
+            let mut out = Vec::new();
+            let seams = (commands::answering, connect);
+            let judged = successor.clone();
+            let checked = checking(judged, own_euid(), &seen, seams, &mut clock_us, &mut out);
             let reported = state::read(dir, &record_name("check", 2)).unwrap();
-            (
-                (reused, made.get(), recorded.is_some()),
-                (checked, tagged(&out, "RESULT"), reported.is_some()),
-            )
+            let check = (checked, made.get(), out.is_empty(), reported.is_some());
+            (reuse, check)
         })
     });
     std::fs::remove_dir_all(&peer).unwrap();
@@ -1987,8 +2031,8 @@ fn a_successor_s_exercise_is_refused_by_the_fill_the_reuse_and_the_check_ahead_o
         );
         assert_eq!(
             check,
-            (2, None, false),
-            "the check of a successor's exercise exits 2 with no RESULT and no report"
+            (2, false, true, false),
+            "the check of a successor's exercise exits 2 with no connection made, no line and no report"
         );
     }
     assert_eq!(
@@ -2663,6 +2707,9 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
     };
     let mut answer = held_record("asked", (0, 0), &[]);
     answer.ask = Some(1);
+    // A record that counts three acknowledged acts more than its session has rows.
+    let mut far = held_record(payload, (1, 0), &[]);
+    (far.acked, far.owed) = (6, 6);
     let pattern = Stream {
         acts: 3,
         refilled: 1,
@@ -2700,6 +2747,23 @@ fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_re
             pattern,
             5,
             "counts Some(5) missed fills",
+        ),
+        (
+            Interrupted {
+                ordinal: 1,
+                session: Some(SESSION),
+                armed: None,
+                record: None,
+            },
+            pattern,
+            0,
+            "acknowledged acts and left no record",
+        ),
+        (
+            started(payload, Some(far)),
+            pattern,
+            0,
+            "counts 6 acknowledged acts",
         ),
     ];
     let mut met = reuse_record(0, 0);
@@ -3251,8 +3315,8 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
     let errors = [
         ("the channel ended", 0),
         ("the channel: ConnectionReset", 0),
-        ("the channel failed on an earlier operation", 0),
         ("the owner did not answer inside the limit", 0),
+        ("the channel failed on an earlier operation", 1),
         ("the reply is of session 9", 1),
         ("the clock is unreadable", 1),
     ];
@@ -3417,6 +3481,18 @@ impl Signals for Signalled {
     }
 }
 
+/// The answer of a release as `kill_run` takes it. A release that fails is refused as the cell's release
+/// refuses it: under the stop mark that stands in `dir` for [`FIRST_BOOT`], whose text the refusal carries, and
+/// for another cause where none stands.
+fn answered(dir: &Path, released: bool) -> Result<(), String> {
+    let mark = super::super::cell::measure::marked(dir, FIRST_BOOT).err();
+    let refused = mark.map_or_else(
+        || "release: the mappings file: absent".to_owned(),
+        |mark| format!("release: {mark}"),
+    );
+    released.then_some(()).ok_or(refused)
+}
+
 #[test]
 fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_release_or_a_mark() {
     let cycle = Cycle::new();
@@ -3433,7 +3509,8 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
                clock: &mut dyn FnMut() -> Option<u64>| {
         let mut out = Vec::new();
         let custody = (Some(FIRST_BOOT), no_iommu);
-        let exit = kill_run(base, units, clock, |_, _, _| released, custody, &mut out);
+        let release = |_: &str, _: u64, _: &mut Vec<u8>| answered(dir, released);
+        let exit = kill_run(base, units, clock, release, custody, &mut out);
         (exit, String::from_utf8(out).unwrap())
     };
     let kill = |live: bool, released: bool| {
@@ -3481,6 +3558,18 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
     let told =
         json!({"stop_mark": "this boot", "released": false, "next_bind": "the host's next boot"});
     assert_eq!(tagged(&out, "CUSTODY"), Some(told));
+    let mut out = Vec::new();
+    let unrelated =
+        |_: &str, _: u64, _: &mut Vec<u8>| Err("release: the owner lock: WouldBlock".to_owned());
+    let custody = (Some(FIRST_BOOT), true);
+    let exit = kill_run(base, early(), &mut clock_us, unrelated, custody, &mut out);
+    let told =
+        json!({"stop_mark": "this boot", "released": false, "next_bind": "the host's next boot"});
+    assert_eq!(
+        (exit, tagged(&String::from_utf8(out).unwrap(), "CUSTODY")),
+        (1, Some(told)),
+        "the early tenure's own mark excuses no release that failed for another cause than the mark"
+    );
     assert!(
         taken(dir, 2, FIRST_BOOT, true).is_err(),
         "a start in the same boot behind such a kill is refused by the custody rule"
@@ -3505,7 +3594,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         other.base(),
         units,
         &mut clock_us,
-        |_, _, _| true,
+        |_, _, _| Ok(()),
         custody,
         &mut out,
     );
@@ -3523,7 +3612,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         let live = super::super::cell::units::unit_name(unmarked.base(), 1);
         let (units, mut out) = (Signalled(vec![live], true), Vec::new());
         let custody = (None, no_iommu);
-        let released = |_: &str, _: u64, _: &mut Vec<u8>| true;
+        let released = |_: &str, _: u64, _: &mut Vec<u8>| Ok(());
         kill_run(
             unmarked.base(),
             units,
@@ -3542,7 +3631,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
     let (asked, mut out) = (Cell::new(false), Vec::new());
     let release = |_: &str, _: u64, _: &mut Vec<u8>| {
         asked.set(true);
-        true
+        Ok(())
     };
     let custody = (Some(FIRST_BOOT), false);
     let none = Signalled(Vec::new(), true);
@@ -3608,7 +3697,7 @@ fn kill_exits_1_behind_a_wait_the_standing_stop_refused_as_late_or_a_final_scan_
         let (asked, mut out) = (Cell::new(false), Vec::new());
         let release = |_: &str, _: u64, _: &mut Vec<u8>| {
             asked.set(true);
-            true
+            Ok(())
         };
         let custody = (Some(FIRST_BOOT), false);
         let mut clock = || Some(now.get());
@@ -3660,7 +3749,7 @@ fn kill_exits_1_under_the_boot_s_own_mark_where_another_holds_the_lifecycle_lock
     let (asked, mut out) = (Cell::new(false), Vec::new());
     let release = |_: &str, _: u64, _: &mut Vec<u8>| {
         asked.set(true);
-        false
+        answered(dir, false)
     };
     let custody = (Some(FIRST_BOOT), true);
     let exit = kill_run(base, units, &mut stepped, release, custody, &mut out);
@@ -3714,7 +3803,7 @@ fn kill_writes_its_first_byte_behind_the_wait_and_the_release_in_the_order_kill_
         let release = |_: &str, _: u64, line: &mut Vec<u8>| {
             released.set(true);
             line.extend_from_slice(b"\nRELEASE {\"kernel_read\":\"Unopened\"}\n");
-            false
+            answered(dir, false)
         };
         let custody = (Some(FIRST_BOOT), true);
         kill_run(base, units, &mut clock_us, release, custody, out)
@@ -3779,7 +3868,7 @@ fn kill_under_the_boot_s_own_mark_exits_0_behind_a_refused_release_and_1_where_n
         let (asked, mut out) = (Cell::new(false), Vec::new());
         let release = |_: &str, _: u64, _: &mut Vec<u8>| {
             asked.set(true);
-            false
+            answered(dir, false)
         };
         let mut clock = || match left.get() {
             Some(0) => None,
@@ -3796,6 +3885,8 @@ fn kill_under_the_boot_s_own_mark_exits_0_behind_a_refused_release_and_1_where_n
     };
     let told =
         json!({"stop_mark": "this boot", "released": false, "next_bind": "the host's next boot"});
+    let skipped =
+        json!({"stop_mark": "this boot", "released": null, "next_bind": "the host's next boot"});
     let ran = run(&mut || ());
     let unwindowed = run(&mut || left.set(Some(1)));
     left.set(None);
@@ -3804,13 +3895,13 @@ fn kill_under_the_boot_s_own_mark_exits_0_behind_a_refused_release_and_1_where_n
     assert_eq!(
         [ran, unwindowed, unidentified],
         [
-            (0, true, Some(told.clone())),
-            (1, false, Some(told.clone())),
-            (1, false, Some(told)),
+            (0, true, Some(told)),
+            (1, false, Some(skipped.clone())),
+            (1, false, Some(skipped)),
         ],
         "each row signals a unit that ends under the boot's own mark: the first with a release that ran and \
-         left the device bound, the second with a clock that gives the release's window no reading, the \
-         third with no identity record"
+         was refused under the mark, the second with a clock that gives the release's window no reading, the \
+         third with no identity record; the line states a release that did not run as null"
     );
 }
 
@@ -3830,7 +3921,7 @@ fn kill_chooses_its_path_on_the_one_read_of_the_identity_record_under_the_lifecy
         let (asked, mut out) = (Cell::new(false), Vec::new());
         let release = |_: &str, _: u64, _: &mut Vec<u8>| {
             asked.set(true);
-            true
+            Ok(())
         };
         let mut first = Some(first);
         let mut clock = || {
