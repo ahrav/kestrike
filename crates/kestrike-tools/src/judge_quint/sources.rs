@@ -158,6 +158,7 @@ fn own(environ: &Environ) -> Environ {
     for name in REPOSITORY_VARIABLES {
         environ::remove(&mut own, name);
     }
+    environ::set(&mut own, "GIT_NO_LAZY_FETCH", "1".into());
     own
 }
 

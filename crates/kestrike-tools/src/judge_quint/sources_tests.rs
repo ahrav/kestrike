@@ -578,6 +578,26 @@ fn a_blob_difference_ends_the_check_ahead_of_its_second_read_of_head() {
 }
 
 #[test]
+fn each_git_child_of_the_check_and_of_the_head_read_starts_with_lazy_fetch_off() {
+    let mut checkout = committed();
+    let commit = checkout.head();
+    let record = checkout.scratch.0.join("lazy");
+    let body = format!(
+        "printf '%s\\n' \"${{GIT_NO_LAZY_FETCH-unset}}\" >> {}",
+        shell_word(&record)
+    );
+    checkout.stand_in("-C", &body);
+    checkout.checked(&commit).expect("the sources match");
+    assert_eq!(
+        head(&checkout.top, &checkout.environ).expect("HEAD reads"),
+        commit
+    );
+    let lines = fs::read_to_string(&record).expect("the children are recorded");
+    assert!(lines.lines().count() > 1, "{lines}");
+    assert!(lines.lines().all(|line| line == "1"), "{lines}");
+}
+
+#[test]
 fn a_revision_of_another_form_than_a_full_object_id_is_refused() {
     let checkout = committed();
     let head = checkout.head();

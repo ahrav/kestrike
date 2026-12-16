@@ -2230,6 +2230,36 @@ fn a_run_ends_at_a_bare_repository_that_holds_a_git_entry() {
 }
 
 #[test]
+fn each_git_read_of_the_lane_starts_with_lazy_fetch_off() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let record = lane.path("lazy");
+    let script = "#!/bin/bash\nprintf '%s %s\\n' \"${GIT_NO_LAZY_FETCH-unset}\" \"$*\" >> \"$STUB_LAZY\"\n\
+                  exec \"$STUB_GIT\" \"$@\"\n";
+    executable(&lane.bin().join("git"), script);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("STUB_GIT", which("git"))
+        .env("STUB_LAZY", &record);
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    let lines = read(&record);
+    for words in [
+        "rev-parse --path-format=absolute --git-dir",
+        "rev-parse --path-format=absolute --git-path index",
+        "ls-files --full-name",
+        "show-ref --verify --hash HEAD",
+    ] {
+        let reads: Vec<_> = lines.lines().filter(|line| line.contains(words)).collect();
+        assert!(!reads.is_empty(), "{words}: {lines}");
+        assert!(
+            reads.iter().all(|line| line.starts_with("1 ")),
+            "{words}: {lines}"
+        );
+    }
+}
+
+#[test]
 fn a_run_ends_at_a_git_read_of_the_chain_that_fails_or_names_no_directory() {
     let directory_line = |word: &str, root: &Path, held: &Path| {
         format!(
