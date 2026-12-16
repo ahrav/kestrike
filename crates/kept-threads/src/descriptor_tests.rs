@@ -712,7 +712,7 @@ fn a_premise_file_s_refusals_leave_the_count_of_open_descriptors_as_it_stood() {
         let open = || fs::read_dir("/proc/self/fd").map(Iterator::count);
         let executable = std::env::current_exe().expect("premise: the test executable has a path");
         let refusals = [
-            (Path::new("/proc/self"), 16, "a directory"),
+            (Path::new("/proc/sys/kernel"), 16, "a directory"),
             (executable.as_path(), 16, "a regular file outside procfs"),
             (Path::new(OVERFLOW), 1, "a procfs file past its limit"),
             (
