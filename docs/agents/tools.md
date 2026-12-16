@@ -287,10 +287,13 @@ process that left its starter's group and a child of a process that forked and r
 are outside the arrangement. So is a start inside `crate::restart::exempt`: use it for a child that
 must outlive the process that starts it, and for a child whose own parent-death setting the case
 observes. The cases of `restart::watcher::tests` that end a role and require its stand-ins' end need
-Linux 6.9, and the two cases of the failure line on a pipe need Linux 6.4, where a pipe takes a
-write with `RWF_NOWAIT`. The row of a socket with room in
-`the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_elsewhere` needs Linux
-6.5, where a socket takes one. Its row of a named FIFO requires a kernel that answers
+Linux 6.9. Three cases of the failure line need Linux 6.4, where a pipe takes a write with
+`RWF_NOWAIT`: `a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sigkill`,
+`a_failed_start_whose_descriptor_2_has_no_reader_ends_by_sigkill`, for its row of a pipe with a
+reader, and `the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_elsewhere`,
+for its rows of a pipe. The row of a socket with a peer in the second and the row of a socket with
+room in the third need Linux 6.5, where a socket takes one. The third's row of a named FIFO requires
+a kernel that answers
 `RWF_NOWAIT` on a named FIFO with `EOPNOTSUPP`, as Linux 6.12 does. A character device on
 descriptor 2 other than the null device, a terminal included, takes no failure line.
 
