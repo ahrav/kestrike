@@ -8,12 +8,13 @@
 
 use std::cell::OnceCell;
 
-use super::admit::CATALOG;
+use super::admit::{CATALOG, quint_gates};
 use super::checker::{Checker, QUINT};
 use super::fault::Fault;
 use super::pointer_ledgers::entry;
 use super::pointer_links::{judge, linked, record, reference, text, texts};
 use super::pointer_sides::Side;
+use super::quint_cases::Listed;
 use super::records::records_of;
 use super::shared::Crash;
 use crate::json::{self, Object, Text, Value};
@@ -82,14 +83,14 @@ impl<'a> Registered<'a> {
         }))
     }
 
-    /// `declared` returns the member `name` of the side's expected-outcome file of the Quint
-    /// lane, the checker's declaration, where it is an object.
+    /// `expected` is the side's expected-outcome file of the Quint lane, the checker's
+    /// declaration, read once.
     ///
     /// # Errors
     ///
-    /// `declared` returns a crash where the working tree holds no such file that the rule reads:
+    /// `expected` returns a crash where the working tree holds no such file that the rule reads:
     /// a regular file of strict JSON that no link leads to.
-    fn declared(&self, name: &str) -> Result<Option<&Object>, Fault> {
+    fn expected(&self) -> Result<Option<&Value>, Fault> {
         let declared = Checker::of(QUINT)
             .expect("the Quint lane has a checker")
             .declaration();
@@ -97,7 +98,17 @@ impl<'a> Registered<'a> {
         if expected.is_none() && self.side.commit.is_none() {
             return Err(Crash::new(text!("unreadable ", *declared, " in the working tree")).into());
         }
-        let member = match expected {
+        Ok(expected)
+    }
+
+    /// `declared` returns the member `name` of the side's [`Registered::expected`] file, where
+    /// it is an object.
+    ///
+    /// # Errors
+    ///
+    /// `declared` returns the crash of [`Registered::expected`].
+    fn declared(&self, name: &str) -> Result<Option<&Object>, Fault> {
+        let member = match self.expected()? {
             Some(Value::Object(expected)) => expected.get(name),
             _ => None,
         };
@@ -145,23 +156,76 @@ impl<'a> Registered<'a> {
     /// `blocked` is the first case of the Quint record `record` that the side's expected-outcome
     /// file blocks, in the record's order, with the count of its cases that file blocks. It is
     /// read from the one copy of the file the side's outcomes are read from, so a credit's
-    /// eligibility and its compared items rest on one reading of the declaration.
+    /// eligibility and its compared items rest on one reading of the declaration, and that
+    /// copy's `blocked` mapping is held to the lane's own validation by [`quint_gates`].
     ///
     /// # Errors
     ///
-    /// `blocked` returns the crash of [`Registered::declared`].
+    /// `blocked` returns the crash of [`Registered::expected`] and the fault of [`quint_gates`],
+    /// a crash for a mapping that names an undeclared case or an empty gate among them.
     pub(super) fn blocked<'r>(
         &self,
         record: &'r Object,
     ) -> Result<Option<(&'r Text, usize)>, Fault> {
-        let mut gated = Vec::new();
-        for case in cases(record) {
-            if self.block(case)?.is_some() {
-                gated.push(case);
-            }
-        }
+        let gates = match self.expected()? {
+            Some(expected) => quint_gates(expected)?,
+            None => Object::new(),
+        };
+        let mut gated = cases(record);
+        gated.retain(|case| gates.get_text(case).is_some());
         Ok(gated.first().map(|first| (*first, gated.len())))
     }
+
+    /// `unpinned` says of the first case of the Quint record `record` whose entry in the side's
+    /// expected-outcome file is not the entry the lane pins for it, by [`pinned`] and the case
+    /// that `listed`, the Quint runner's listing, holds under its name. A case the listing
+    /// lacks is judged where the record's cases are resolved, and none here.
+    ///
+    /// # Errors
+    ///
+    /// `unpinned` returns the crash of [`Registered::outcome`].
+    pub(super) fn unpinned(
+        &self,
+        record: &Object,
+        listed: &[Listed],
+    ) -> Result<Option<String>, Fault> {
+        for case in cases(record) {
+            let name = case.to_str();
+            let found = name.and_then(|name| listed.iter().find(|listed| listed.name == name));
+            let Some(found) = found else {
+                continue;
+            };
+            if !self.outcome(case)?.is_some_and(|pin| pinned(pin, found)) {
+                let count = match found.counted {
+                    true => "with a positive count of states",
+                    false => "with no count",
+                };
+                return Ok(Some(format!(
+                    "the expected outcome of the case {case} is not the entry the lane pins for it: the outcome {:?} {count} and no other member",
+                    found.outcome
+                )));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// `pinned` holds where `pin` is the entry of the lane's expected-outcome file that the Quint
+/// judge takes for `case`: an object whose `outcome` is the case's, with a `distinct` that is a
+/// positive integer where the lane counts the case's states and none otherwise, and with no
+/// other member. The judge holds its whole registry to these conditions over its own listing of
+/// the runner's cases; the rule holds the one entry of a case that a credit names.
+fn pinned(pin: &Value, case: &Listed) -> bool {
+    let Value::Object(pin) = pin else {
+        return false;
+    };
+    let outcome = matches!(pin.get("outcome"), Some(Value::String(held)) if held.to_str() == Some(case.outcome.as_str()));
+    let count = pin.get("distinct");
+    let positive = count.is_none_or(
+        |count| matches!(count, Value::Integer(count) if *count > json::Integer::from(0u64)),
+    );
+    let known = |(member, _): &(Text, Value)| *member == "outcome" || *member == "distinct";
+    outcome && count.is_some() == case.counted && positive && pin.iter().all(known)
 }
 
 /// `cases` lends each case that the Quint record `record` names, once, at its first place: its

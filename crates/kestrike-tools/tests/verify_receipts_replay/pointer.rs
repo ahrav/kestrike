@@ -631,6 +631,15 @@ const TARGET_OWN: &str = r#"{"id": "e-binder-restore-model", "backend": "quint",
 const TARGET_TWICE: &str = r#"{"id": "e-binder-restore-model", "backend": "quint", "kind": "model", "artifact": "quint", "bounds": "three binders", "paths": ["quint/binder.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]}"#;
 const TARGETS_ONE: &str = r#"[{"id": "e-binder-restore-model", "backend": "quint", "kind": "model", "artifact": "quint", "bounds": "two binders", "paths": ["quint/binder.qnt", "crates/kestrike-tools/src/quint_check/binder.rs"]}]"#;
 const UNLINKED: &str = r#""the owner's statement""#;
+/// The credit of the fixture's property at the tip commit, and the properties of its ledger as
+/// that property alone, held at the tip commit.
+const CREDIT_TIP: &[Edit] = &[
+    Set(F, STATUS, HELD),
+    Set(F, BOUNDS, r#""two binders""#),
+    Set(F, NOTED, CHECK_TIP),
+    Write(FILED, RECORD_TIP),
+];
+const HELD_ALONE: &str = r#"[{"id": "e-unlink-only-after-restores", "target": "e-binder-restore-model", "name": "UnlinkOnlyAfterRestores", "status": "held-bounded", "bounds": "two binders", "check": "quint:binder-unlink-only-after-restores-model@{tip}", "intent": {"kind": "design-doc", "ref": "verification/obligations.json, record binder-unlink-only-after-restores-model"}}]"#;
 /// The credit of both properties of a ledger that holds [`SECOND`], at the tip commit.
 const CREDIT_BOTH: &[Edit] = &[
     Set(F, STATUS, HELD),
@@ -1122,7 +1131,8 @@ const CASES: &[Case] = &[
     Case { name: "a changed expected outcome under a credited row of a Quint record",
         falsifier: "PT4: a credited row passes whose named expected entry changed",
         base: &[&[Set(E, "rows/0/status", CREDITED)]], head: &[OUTCOME_EDIT],
-        refused: &[("ledger-change", QUINT_ROW, "the expected outcome of the case binder-reach-guarded-unlink differs")], ..BASE_E },
+        refused: &[("ledger-link", QUINT_ROW, "the expected outcome of the case binder-reach-guarded-unlink is not the entry the lane pins for it"),
+            ("ledger-change", QUINT_ROW, "the expected outcome of the case binder-reach-guarded-unlink differs")], ..BASE_E },
     Case { name: "a credited row leaves under another id",
         falsifier: "PT4: a credited row sheds its standing by a new id",
         base: &[ROW_CREDITED], head: &[&[Set(E, "rows/1/id", r#""e-renamed""#), Set(E, JUDGE, J_RENAMED)]],
@@ -1404,7 +1414,8 @@ const CASES: &[Case] = &[
     Case { name: "a changed expected outcome of a control under a credited row of a Quint record",
         falsifier: "PT4: a credited row passes whose record's control weakens",
         base: &[&[Set(E, "rows/0/status", CREDITED)]], head: &[CONTROL_EDIT],
-        refused: &[("ledger-change", QUINT_ROW, "the expected outcome of the case binder-mutant-release-skips-network differs")], ..BASE_E },
+        refused: &[("ledger-link", QUINT_ROW, "the expected outcome of the case binder-mutant-release-skips-network is not the entry the lane pins for it"),
+            ("ledger-change", QUINT_ROW, "the expected outcome of the case binder-mutant-release-skips-network differs")], ..BASE_E },
     Case { name: "another record changes under a credited row",
         falsifier: "the rule's stated limit: a row is held to its own record's items",
         base: &[&[Set(E, "rows/0/status", CREDITED)]], head: &[RECORD_EDIT], ..BASE_E },
@@ -1467,7 +1478,8 @@ const CASES: &[Case] = &[
     Case { name: "a row comes to read credited beside a change of a named case's expected outcome",
         falsifier: "PT4: a row's first credit changes a named expected entry in the same change",
         head: &[&[Set(E, "rows/0/status", CREDITED)], OUTCOME_EDIT],
-        refused: &[("ledger-change", QUINT_ROW, "the row comes to read credited, and the expected outcome of the case binder-reach-guarded-unlink differs from the base's")], ..BASE_E },
+        refused: &[("ledger-link", QUINT_ROW, "the expected outcome of the case binder-reach-guarded-unlink is not the entry the lane pins for it"),
+            ("ledger-change", QUINT_ROW, "the row comes to read credited, and the expected outcome of the case binder-reach-guarded-unlink differs from the base's")], ..BASE_E },
     Case { name: "a row comes to read credited beside a case of its record that comes to be blocked",
         falsifier: "PT4: a row's first credit stands over a case the same change withholds from credit",
         head: &[&[Set(E, "rows/0/status", CREDITED), Set(EXPECTED, BLOCKED, r#""an external gate""#)]],
@@ -1819,6 +1831,28 @@ const CASES: &[Case] = &[
         head: &[&[Set(F, STATUS, HELD), Set(F, BOUNDS, r#""two binders""#), Set(F, NOTED, CHECK_TIP), Write(FILED, RECORD_TIP),
             Append("quint/suffix.qnt", "// a changed model\n")]],
         refused: &[("ledger-held", P, "the file quint/suffix.qnt at the commit")], ..ON_F },
+    Case { name: "a held status over a case whose expected outcome is another than the runner's, at the check's commit and in the tree",
+        falsifier: "PT4: an entry of the expected-outcome file that the lane could not hold compares equal on both sides and holds a credit",
+        tip: &[OUTCOME_EDIT], head: &[CREDIT_TIP],
+        refused: &[("ledger-held", P, "the expected outcome of the case binder-reach-guarded-unlink is not the entry the lane pins for it")], ..ON_F },
+    Case { name: "a held status over an exhaustive case whose expected outcome pins no count of states, at the check's commit and in the tree",
+        falsifier: "PT4: an entry with no count of states for a case the lane counts holds a credit",
+        tip: &[&[Set(EXPECTED, "cases/binder-unlink-only-after-restores", r#"{"outcome": "ok UnlinkOnlyAfterRestores"}"#)]], head: &[CREDIT_TIP],
+        refused: &[("ledger-held", P, "the expected outcome of the case binder-unlink-only-after-restores is not the entry the lane pins for it: the outcome \"ok UnlinkOnlyAfterRestores\" with a positive count of states")], ..ON_F },
+    Case { name: "a row credited on both sides over a case whose expected outcome is another than the runner's on both",
+        falsifier: "PT4: a credited row stands over an entry of the expected-outcome file that the lane could not hold",
+        base: &[&[Set(E, "rows/0/status", CREDITED)], OUTCOME_EDIT],
+        refused: &[("ledger-link", QUINT_ROW, "the expected outcome of the case binder-reach-guarded-unlink is not the entry the lane pins for it")], ..BASE_E },
+    Case { name: "a base ledger of the other kind that holds a credited id twice, with a line feed in it",
+        falsifier: "a refusal names a base's standing id once for each time the base holds it, and prints a line of the id's own",
+        base: &[&[Set(E, "rows/2", r#"{"id": "x\ny", "status": "credited", "judge": "a judge"}"#),
+            Set(E, "rows/3", r#"{"id": "x\ny", "status": "credited", "judge": "a judge"}"#)]],
+        head: &[&[Write(E, r#"{"targets": [], "properties": []}"#)]],
+        refused: &[("ledger-change", E, r#"none of its entries that stand under a credit: "x\ny"$"#)], ..BASE_E },
+    Case { name: "a check at a commit whose ledger holds a property with no id beside the held one",
+        falsifier: "PT2: an unrelated entry with no id at the commit a check names makes the held property read as absent there",
+        tip: &[&[Set(F, "properties/1", r#"{"status": "unchecked"}"#)]],
+        head: &[&[Set(F, "properties", HELD_ALONE), Write(FILED, RECORD_TIP)]], ..ON_F },
 ];
 
 #[test]
@@ -2524,5 +2558,50 @@ fn a_frozen_file_whose_execute_bit_differs_from_the_base_s_entry_is_refused() {
     let (code, stdout) = based(&[], left, |_| ());
     let named =
         stdout.contains("is not held with the bytes and the execute bit of the base's entry");
+    assert!(code == 1 && named, "exit {code}, report {stdout}");
+}
+
+/// A link under a frozen path is held to its target: the base's blob of a link is the target's
+/// text, and the link that stands at the name is read once against it. The base holds a link
+/// whose target is the text of the frozen file's blob; behind the index's record of the link's
+/// size and times, in a repository set to compare by size and the second of the last change
+/// alone, Git's comparison names no change of the target, and the comparison with the blob names
+/// it. The same settings with the base's target pass.
+#[test]
+fn a_link_under_a_frozen_path_is_held_to_the_target_the_base_s_blob_holds() {
+    const LINK: &str = "verification/e/statements/link";
+    // The id of the blob that holds the fixture's frozen file's text, which is the link's target.
+    let entry = format!("120000,2deda64b907d9fa3b41eb3c9305ae2fc8729580f,{LINK}");
+    let staged = ["update-index", "--add", "--cacheinfo", entry.as_str()];
+    fn behind(top: &Path, target: &str) {
+        let link = top.join(LINK);
+        let placed = |target: &str| {
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(target, &link).expect("the link is made");
+            let aged = std::process::Command::new("/usr/bin/touch")
+                .args(["-h", "-d", "@1000000000"])
+                .arg(&link)
+                .status();
+            assert!(
+                aged.is_ok_and(|aged| aged.success()),
+                "the link takes its old time"
+            );
+        };
+        for words in [
+            &["config", "core.trustctime", "false"][..],
+            &["config", "core.checkStat", "minimal"],
+        ] {
+            git(top, words).expect("git takes the setting");
+        }
+        placed("the statement\n");
+        git(top, &["update-index", "--refresh"]).expect("the index takes the link's old time");
+        placed(target);
+        let unseen = git(top, &["diff", "--name-only", "HEAD"]).expect("git compares");
+        assert!(unseen.is_empty(), "Git's comparison names no file");
+    }
+    let (code, stdout) = based(&staged, |top| behind(top, "the statement\n"), |_| ());
+    assert_eq!(code, 0, "the link with the base's target: {stdout}");
+    let (code, stdout) = based(&staged, |top| behind(top, "the statemenT\n"), |_| ());
+    let named = stdout.contains("is not the link the base holds");
     assert!(code == 1 && named, "exit {code}, report {stdout}");
 }

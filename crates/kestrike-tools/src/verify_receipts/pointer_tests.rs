@@ -458,6 +458,38 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     assert!(record_items(&unlent, Some("r"), &mut Vec::new()).is_err());
 }
 
+/// The cases the lane withholds from credit are read from the rule's own copy of the
+/// expected-outcome file under the lane's validation of its `blocked` mapping: a block of a case
+/// the record names is found with its count, and a mapping that names a case the file does not
+/// declare, or a gate that is empty or no text, is a crash where the rule's copy alone read it
+/// as no block or as a block.
+#[test]
+fn a_blocked_mapping_the_lane_refuses_is_a_crash_of_the_rule_s_own_reading() {
+    let scratch = Scratch::new("pointer-blocked");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let record = object(r#"{"tests": ["good"], "controls": []}"#);
+    let (catalog, environ) = (Value::Null, environ());
+    let blocked = |declared: &str| {
+        fs::write(&expected, declared).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        let found = side.blocked(&record);
+        found.map(|found| found.map(|(case, count)| (case.to_string(), count)))
+    };
+    let gated = blocked(r#"{"tests": ["good"], "blocked": {"good": "a gate"}}"#);
+    assert_eq!(gated.unwrap(), Some(("good".to_owned(), 1)));
+    let open = blocked(r#"{"tests": ["good", "other"], "blocked": {"other": "a gate"}}"#);
+    assert_eq!(open.unwrap(), None);
+    for refused in [
+        r#"{"tests": ["good"], "blocked": {"other": "a gate"}}"#,
+        r#"{"tests": ["good"], "blocked": {"good": ""}}"#,
+        r#"{"tests": ["good"], "blocked": {"good": 7}}"#,
+    ] {
+        assert!(blocked(refused).is_err(), "{refused}");
+    }
+}
+
 /// The list is read where both of its readers give the same entries, each as it is written, and
 /// is refused in each form they read differently, where Git would read an item as a pattern,
 /// where it reads empty and past its bounds. A key that only holds the list's key in its name

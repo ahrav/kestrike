@@ -197,12 +197,6 @@ fn document(bytes: &[u8]) -> Result<(Kind, Value), String> {
     Ok((kind, doc))
 }
 
-/// `held` reads the ledger at `path` of `side` through [`document`], with its kind, and returns
-/// `None` where the side holds no ledger there.
-pub(super) fn held(side: &Side, path: &str) -> Result<Option<(Kind, Value)>, Fault> {
-    Ok(side.file(path)?.and_then(|bytes| document(&bytes).ok()))
-}
-
 /// `shaped` reads the file at `path` of `side` as a ledger by its kind alone, through
 /// [`kind_of`]: a base's ledger that holds an entry with no id, or an id twice, still holds its
 /// other entries, which [`entries`] reads, so the credit of none of them is shed with it.

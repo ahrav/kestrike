@@ -89,7 +89,8 @@ block device.
   record file, its check at a commit the head reaches and, among its record's
   tests, a `tlc` case that the Quint runner lists as expecting `ok` with no
   mutation and no recipe (the rule reads that declaration and no run of the
-  lane), or over a case of its record that the lane withholds from credit, a
+  lane), or over a case of its record that the lane withholds from credit or
+  whose expected outcome is not the entry the lane pins for it, a
   row that reads `credited` over such a case of a `quint` record, a held
   property one of whose
   compared items differs from that commit's, a ledger the base holds and the
@@ -103,8 +104,9 @@ block device.
   that links its record, unless the head resets it to `unchecked` or brings a
   check at another commit; a row that reads `credited` where a file under the
   base's `frozen_paths` is not held as the base holds it (a tracked file that
-  differs by Git's comparison or by its bytes against the base's blob,
-  whatever a filter or a conversion of line endings makes of them, a file Git
+  differs by Git's comparison, or by its bytes or its execute bit against
+  the base's entry, whatever a filter or a conversion of line endings makes
+  of them, a link to another target than the base's, a file Git
   does not track, a submodule's entry, a file the index
   marks as unchanged, skipped or unmerged), where the head's list lacks an
   entry of the base's as it is written, or where the base's `project.yaml`

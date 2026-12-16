@@ -8,6 +8,7 @@
 //! repository alone: `Side::own` ends Git's search at the checkout's top for each of them.
 
 use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::contract::{LISTED_TWICE, bound_blob, git_ended, git_read, held_json};
@@ -236,8 +237,9 @@ impl Side<'_> {
     /// owner's execute bit, both of one descriptor, so a file the working tree lacks, holds as
     /// a link or as no regular file, or holds with other bytes or another execute bit is named
     /// whatever Git's comparison makes of it and whatever the repository is set to read of a
-    /// mode. An entry the commit lists as a link or a submodule, whose mode no descriptor of a
-    /// regular file gives, stays with Git's
+    /// mode. An entry the commit lists as a link is held to its target: the blob's bytes, read
+    /// once, against the target of the link that stands at the name. A submodule's entry, which
+    /// is refused under a frozen path, stays with Git's
     /// comparison, and so does a file whose name the rule reads as no path, one that is no
     /// UTF-8 or is not [`below`]. The working tree's own side names none. An entry that is no
     /// file and no directory, which Git lists nowhere, is none it names.
@@ -340,7 +342,22 @@ impl Side<'_> {
             let Ok(name) = str::from_utf8(&entry.path) else {
                 continue;
             };
-            if !entry.regular || !below(name) || !covered(&entry.path) {
+            let link = record.starts_with(b"120000");
+            if !(entry.regular || link) || !below(name) || !covered(&entry.path) {
+                continue;
+            }
+            if link {
+                // The base's blob of a link is its target's text, read once and against the
+                // target of the link the working tree holds at the name.
+                let id = entry.id.as_deref().ok_or_else(unlisted)?;
+                let printing = ["cat-file", "blob"].map(OsStr::new);
+                let printing = [&printing[..], &[OsStr::from_bytes(id)]].concat();
+                let stored = git_read(self.top, &own, &printing)?.ok_or_else(unlisted)?;
+                let held = std::fs::read_link(self.top.join(name)).ok();
+                if !held.is_some_and(|target| target.as_os_str().as_bytes() == stored) {
+                    let how = "is not the link the base holds: the working tree lacks it, holds no link there, or holds a link to another target";
+                    return Ok(Some((name.to_owned(), how)));
+                }
                 continue;
             }
             let stored = bound_blob(self.top, &own, commit, name, entry)?;

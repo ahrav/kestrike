@@ -17,7 +17,7 @@ use super::checker::QUINT;
 use super::fault::Fault;
 use super::pointer_frozen::frozen;
 use super::pointer_items::{Registered, differing, property_items};
-use super::pointer_ledgers::{Kind, Ledger, entries, entry, held, read, refused};
+use super::pointer_ledgers::{Kind, Ledger, entries, entry, read, refused, shaped};
 use super::pointer_links::{
     HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, UNCHECKED, check, judge, linked, names_catalog,
     reference, text, texts,
@@ -128,13 +128,10 @@ fn withheld(tree: &Registered, linked: &str, record: &Object) -> Result<Option<S
 
 /// `row_gap` says why the link of the row `id` does not resolve in the working tree's catalog,
 /// or why a row that reads `credited` stands over a Quint record with a case the lane withholds
-/// from credit, whether or not that case's block changed against a base.
-fn row_gap(
-    tree: &Registered,
-    ledger: &Ledger,
-    id: &str,
-    row: &Object,
-) -> Result<Option<Gap>, Fault> {
+/// from credit, whether or not that case's block changed against a base, or with a case whose
+/// expected outcome is not the entry the lane pins for it.
+fn row_gap(head: &Head, ledger: &Ledger, id: &str, row: &Object) -> Result<Option<Gap>, Fault> {
+    let tree = head.registered;
     let Some(named) = judge(row) else {
         let reason = format!("its judge is not `{JUDGE_FORM}`");
         return Ok(Some(Gap::Refused(NO_LINK, reason)));
@@ -155,11 +152,15 @@ fn row_gap(
     } else if ![WORKSPACE, QUINT].contains(&job) {
         format!("the rule reads no link of a row to a record of the job {job}")
     } else {
-        let blocked = match record.filter(|_| credited) {
-            Some(record) => withheld(tree, linked, record)?,
-            None => None,
+        let Some(record) = record.filter(|_| credited) else {
+            return Ok(None);
         };
-        let Some(reason) = blocked else {
+        let withheld = withheld(tree, linked, record)?;
+        let gap = match withheld {
+            Some(reason) => Some(reason),
+            None => tree.unpinned(record, head.quint.cases()?)?,
+        };
+        let Some(reason) = gap else {
             return Ok(None);
         };
         reason
@@ -314,8 +315,10 @@ fn quint_target_gap(
 /// target's `bounds` text and a record file of exactly its `status`, `bounds` and `check`; its
 /// record `record`, which its link names as `linked`, holds no case the lane withholds from
 /// credit and names a test that the Quint runner lists as an exhaustive check that passes; the
-/// head reaches the commit, and each item [`property_items`] compares equals the working
-/// tree's there. Any other status is refused.
+/// head reaches the commit, whose ledger is read by its kind and holds the property under its
+/// id once, each item [`property_items`] compares equals the working tree's there, and the
+/// expected outcome of each case the record names is the entry the lane pins for it. Any other
+/// status is refused.
 fn held_gap<'a>(
     head: &mut Head<'a>,
     ledger: &Ledger,
@@ -380,7 +383,7 @@ fn held_gap<'a>(
             "its check names {commit}, which is no commit the head reaches"
         ));
     };
-    let then = held(&at.side, &ledger.path)?;
+    let then = shaped(&at.side, &ledger.path)?.filter(|(kind, _)| *kind == Kind::Formal);
     let then = then.map_or(Value::Null, |(_, then)| then);
     let Some(judged) = entry(&then, Kind::Formal.member(), id) else {
         return gap(format!(
@@ -390,9 +393,12 @@ fn held_gap<'a>(
     let was = property_items(at, &then, judged)?;
     let is = property_items(registered, &ledger.doc, property)?;
     let same = |path: &str| Ok(at.side.file(path)? == registered.side.file(path)?);
-    Ok(differing(&was, &is, same)?.map(|item| {
-        format!("{item} at the commit {commit} its check names differs from the working tree's")
-    }))
+    if let Some(item) = differing(&was, &is, same)? {
+        return gap(format!(
+            "{item} at the commit {commit} its check names differs from the working tree's"
+        ));
+    }
+    registered.unpinned(record, head.quint.cases()?)
 }
 
 /// `property_gap` says why the property `id` is refused at the head, and answers [`Gap::Left`]
@@ -442,7 +448,7 @@ fn head<'a>(head: &mut Head<'a>, ledger: &'a Ledger, pointed: &mut Pointed) -> R
     let mut left = Vec::new();
     for (id, held) in entries(&ledger.doc, ledger.kind.member()) {
         let gap = match ledger.kind {
-            Kind::Verification => row_gap(head.registered, ledger, id, held)?,
+            Kind::Verification => row_gap(head, ledger, id, held)?,
             Kind::Formal => property_gap(head, ledger, id, held)?,
         };
         match gap {

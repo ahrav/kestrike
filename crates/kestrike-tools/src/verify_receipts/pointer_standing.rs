@@ -331,7 +331,8 @@ fn thawed(
 /// base ledger with an entry the head's reader would refuse still holds its other entries. A
 /// base that holds no ledger at the ledger's path holds no entry, so each entry enters. A base
 /// that holds a ledger of the other kind there is refused where an entry of it stands under a
-/// credit, since the head's file holds no entry of that kind.
+/// credit, since the head's file holds no entry of that kind; the refusal names each such id
+/// once, and one with a control character in its escaped form.
 pub(super) fn judgment(
     tree: &Registered,
     base: &Registered,
@@ -341,11 +342,20 @@ pub(super) fn judgment(
     let then = match shaped(&base.side, &ledger.path)? {
         Some((kind, then)) if kind == ledger.kind => Some(then),
         Some((kind, then)) => {
-            let standing = standing(&then, kind);
-            if !standing.is_empty() {
+            let mut named: Vec<String> = Vec::new();
+            for id in standing(&then, kind) {
+                let id = match id.contains(char::is_control) {
+                    true => shown(id),
+                    false => id.to_owned(),
+                };
+                if !named.contains(&id) {
+                    named.push(id);
+                }
+            }
+            if !named.is_empty() {
                 let reason = format!(
                     "the base holds a ledger of another kind here, and the head holds none of its entries that stand under a credit: {}",
-                    standing.join(", ")
+                    named.join(", ")
                 );
                 refusals.push(refused(CHANGE, &ledger.path, &reason));
             }

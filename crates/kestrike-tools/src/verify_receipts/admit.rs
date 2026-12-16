@@ -256,26 +256,38 @@ impl Lookups for Sources<'_> {
     }
 }
 
-/// `quint_blocks` maps the id of each Quint record of `catalog` whose tests or controls the
-/// Quint declaration's `blocked` mapping names to those cases and the external gate of each.
+/// `quint_gates` is the `blocked` mapping of the Quint declaration `declared`, as the lane
+/// validates it.
 ///
 /// # Errors
 ///
-/// `quint_blocks` returns the crash of an unreadable declaration and the fault of
-/// [`crate::judge_quint::blocked_cases`]: a `Crash` fault for a `blocked` mapping that names an
-/// undeclared case or an empty gate, and, where `blocked` holds a name, a `KeyError` fault for a
-/// declaration without `tests` and a `TypeError` fault for `tests` that list no names. It returns
-/// a `KeyError` fault for a catalog or a record that lacks a member it reads.
-pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
-    let declared = read_json(&path(top, QUINT))?;
-    let blocked = crate::judge_quint::blocked_cases(members(&declared)?).map_err(|error| {
+/// `quint_gates` returns the fault of [`crate::judge_quint::blocked_cases`]: a `Crash` fault for
+/// a `blocked` mapping that names an undeclared case or an empty gate, and, where `blocked`
+/// holds a name, a `KeyError` fault for a declaration without `tests` and a `TypeError` fault
+/// for `tests` that list no names; and an `AttributeError` fault for a declaration that is no
+/// object.
+pub(crate) fn quint_gates(declared: &Value) -> Result<Object, Fault> {
+    crate::judge_quint::blocked_cases(members(declared)?).map_err(|error| {
         let class = match &error {
             JudgeError::Refusal(_) => "Crash",
             JudgeError::Key(_) => "KeyError",
             _ => "TypeError",
         };
         Fault::new(class, error.to_string())
-    })?;
+    })
+}
+
+/// `quint_blocks` maps the id of each Quint record of `catalog` whose tests or controls the
+/// Quint declaration's `blocked` mapping names to those cases and the external gate of each.
+///
+/// # Errors
+///
+/// `quint_blocks` returns the crash of an unreadable declaration and the fault of
+/// [`quint_gates`]. It returns
+/// a `KeyError` fault for a catalog or a record that lacks a member it reads.
+pub(crate) fn quint_blocks(top: &Path, catalog: &Value) -> Result<Object, Fault> {
+    let declared = read_json(&path(top, QUINT))?;
+    let blocked = quint_gates(&declared)?;
     let mut result = Object::new();
     for record in super::values::items(member(catalog, "records")?, "records")? {
         if !matches!(member(record, "job")?, Value::String(job) if *job == "quint") {

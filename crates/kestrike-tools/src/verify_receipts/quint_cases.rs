@@ -43,6 +43,11 @@ pub(super) struct Listed {
     /// state within its bounds, where a `simulate` case samples them and a case with a recipe
     /// checks the one trace its recipe scripts.
     pub exhaustive: bool,
+    /// The outcome that the lane's expected-outcome file pins for the case, as the Quint judge
+    /// writes it: `ok` or `violation`, and for a `tlc` case that word, a space and its property.
+    pub outcome: String,
+    /// Whether that file pins a count of states for the case: a `tlc` case that expects `ok`.
+    pub counted: bool,
 }
 
 /// The texts a passing case checks.
@@ -115,12 +120,20 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
     let (command, expected) = (word(case, "command")?, word(case, "expected")?);
     let checks = matches!(command.as_str(), "tlc" | "simulate") && expected == "ok";
     let invariant = optional(case, "invariant")?.filter(|name| !name.is_empty());
+    let property = invariant.or(optional(case, "temporal")?);
+    let tlc = command == "tlc";
+    let outcome = match tlc {
+        true => format!("{expected} {}", property.as_deref().unwrap_or_default()),
+        false => expected.clone(),
+    };
     let fields = Listed {
         name: word(case, "name")?,
         family: word(case, "family")?,
-        property: invariant.or(optional(case, "temporal")?),
+        property,
         passes: checks && mutations.is_empty(),
-        exhaustive: command == "tlc" && checks && mutations.is_empty() && recipe.is_empty(),
+        exhaustive: tlc && checks && mutations.is_empty() && recipe.is_empty(),
+        outcome,
+        counted: tlc && expected == "ok",
         expected,
     };
     let texts = fields.passes.then(|| passing(case)).transpose()?;
