@@ -93,6 +93,10 @@ struct Declared {
     automatic: bool,
     library: Library,
     tables: Vec<Table>,
+    /// Whether a `[[bin]]` table of the target's name writes no path.
+    binary: bool,
+    /// The paths that `[[test]]` tables of other names write.
+    claimed: Vec<String>,
 }
 
 fn member<'a, 'i>(table: &'a DeTable<'i>, key: &str) -> Option<&'a DeValue<'i>> {
@@ -138,6 +142,8 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
         Some(_) => return Err("lib is no table".to_owned()),
     };
     let mut found = Vec::new();
+    let mut binary = false;
+    let mut claimed = Vec::new();
     for kind in ["test", "bin"] {
         let unread = || format!("{kind} is no array of tables");
         let items = match member(tables, kind) {
@@ -153,11 +159,14 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
                 return Err(format!("a [[{kind}]] table holds no name that is a string"));
             };
             if name.as_ref() != target {
+                if let (Written::Text(path), true) = (written(table), kind == "test") {
+                    claimed.push(path);
+                }
                 continue;
             }
             match (written(table), kind == "test") {
                 (Written::Absent, true) => found.push(Table::Inferred),
-                (Written::Absent, false) => {}
+                (Written::Absent, false) => binary = true,
                 (Written::Text(path), test) => found.push(Table::At(path, test)),
                 (Written::Untyped, _) => found.push(Table::Untyped),
             }
@@ -168,6 +177,8 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
         automatic,
         library,
         tables: found,
+        binary,
+        claimed,
     })
 }
 
@@ -197,15 +208,17 @@ pub(super) fn names_library(krate: &str, target: &str) -> bool {
 }
 
 fn library(declared: &Declared, target: &str) -> Rooting {
-    let package = declared.package.as_ref();
-    if let Some(name) = package.filter(|name| name.replace('-', "_") != target) {
-        return Rooting::Unread(format!("names its package {name}"));
-    }
     let named = declared.library.name.as_ref();
     if let Some(name) = named.filter(|name| *name != target) {
         return Rooting::Unread(format!("names its library {name}"));
     }
-    if !declared.tables.is_empty() {
+    let package = declared.package.as_ref();
+    if named.is_none()
+        && let Some(name) = package.filter(|name| name.replace('-', "_") != target)
+    {
+        return Rooting::Unread(format!("names its package {name}"));
+    }
+    if declared.binary || !declared.tables.is_empty() {
         return Rooting::Unread(format!("declares the target {target} more than once"));
     }
     match &declared.library.path {
@@ -224,7 +237,9 @@ fn library(declared: &Declared, target: &str) -> Rooting {
 /// the target's own tables. For a target named as the crate's library it reads the `[package]`
 /// and `[lib]` tables; a caller that reads the library with no manifest tests
 /// [`names_library`] ahead of the call. The 2015 edition's rule that a written test table
-/// turns automatic discovery off is not read: `package.autotests` alone decides.
+/// turns automatic discovery off is not read: `package.autotests` alone decides. For a target
+/// no table names, a file that a `[[test]]` table of another name writes as its path gives
+/// [`Rooting::Unbuilt`].
 ///
 /// # Errors
 ///
@@ -261,9 +276,23 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
             (false, false) => Rooting::Unbuilt,
         })
     };
+    // Cargo discovers no target at a file that a `[[test]]` table of another name roots.
+    let discovered = |found: Rooting| {
+        let flat = format!("{target}.rs");
+        let taken = |parts: &[&str]| {
+            let mut claims = declared.claimed.iter();
+            claims.any(|path| components(path).as_deref() == Some(parts))
+        };
+        match found {
+            Rooting::Tests if taken(&["tests", &flat]) => Rooting::Unbuilt,
+            Rooting::Elsewhere(_) if taken(&["tests", target, "main.rs"]) => Rooting::Unbuilt,
+            found => found,
+        }
+    };
     Ok(match declared.tables.as_slice() {
         [] if !declared.automatic => Rooting::Unbuilt,
-        [] | [Table::Inferred] => inferred()?,
+        [] => discovered(inferred()?),
+        [Table::Inferred] => inferred()?,
         [Table::At(path, test)] => rooted_at(path, *test, target),
         [Table::Untyped] => Rooting::Unread(format!(
             "gives the target {target} a path that is no string"

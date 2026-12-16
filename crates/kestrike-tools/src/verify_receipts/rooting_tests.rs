@@ -257,6 +257,40 @@ fn an_inferred_root_is_the_flat_file_where_it_stands_alone() {
     }
 }
 
+#[test]
+fn a_file_that_a_test_table_of_another_name_roots_gives_no_discovered_target() {
+    let other = |path: &str| format!("{OPEN}\n[[test]]\nname = \"other\"\npath = \"{path}\"\n");
+    let nested: &[&str] = &["tests/probe/main.rs"];
+    let own = "\n[[test]]\nname = \"probe\"\n";
+    let binary = format!("{OPEN}\n[[bin]]\nname = \"other\"\npath = \"tests/probe.rs\"\n");
+    let rows = [
+        (other("tests/probe.rs"), FLAT, Rooting::Unbuilt),
+        (other("./tests//probe.rs"), FLAT, Rooting::Unbuilt),
+        (other("tests/probe/main.rs"), nested, Rooting::Unbuilt),
+        (other("tests/probe/main.rs"), FLAT, Rooting::Tests),
+        (
+            other("tests/probe.rs"),
+            nested,
+            elsewhere("tests/probe/main.rs"),
+        ),
+        (
+            format!("{}{own}", other("tests/probe.rs")),
+            FLAT,
+            Rooting::Tests,
+        ),
+        (binary, FLAT, Rooting::Tests),
+    ];
+    for (manifest, files, expected) in rows {
+        assert_eq!(rooted(&manifest, files), Ok(expected), "{manifest}");
+    }
+    let found = rooted(&other("tests/probe.rs"), FLAT).unwrap();
+    let words = "the manifest of far builds no test target probe at tests/probe.rs";
+    assert_eq!(
+        found.refusal("far", "probe", "a cited test").as_deref(),
+        Some(words)
+    );
+}
+
 fn library(krate: &str, manifest: &str) -> Result<Rooting, Fault> {
     let scratch = Scratch::new("rooting-library");
     let name = format!("crates/{krate}/Cargo.toml");
@@ -271,7 +305,7 @@ fn the_library_is_the_first_root_where_the_manifest_leaves_its_name_and_path() {
         "[package]\n".to_owned(),
         format!("{OPEN}\n[lib]\ndoctest = false\n"),
         format!("{OPEN}\n[lib]\nname = \"far\"\npath = \"./src//lib.rs\"\n"),
-        format!("{OPEN}\n[[bin]]\nname = \"far\"\ntest = false\n"),
+        "[package]\nname = \"near\"\n\n[lib]\nname = \"far\"\n".to_owned(),
     ];
     for manifest in named {
         assert_eq!(library("far", &manifest), Ok(Rooting::First), "{manifest}");
@@ -308,8 +342,17 @@ fn the_library_is_the_first_root_where_the_manifest_leaves_its_name_and_path() {
             "[package]\nname = \"near\"\n".to_owned(),
             "names its package near",
         ),
+        (
+            "[package]\nname = \"near\"\n\n[lib]\nname = \"core\"\n".to_owned(),
+            "names its library core",
+        ),
         (format!("{OPEN}{test}"), twice),
         (format!("{OPEN}{binary}"), twice),
+        (format!("{OPEN}\n[[bin]]\nname = \"far\"\n"), twice),
+        (
+            format!("{OPEN}\n[[bin]]\nname = \"far\"\ntest = false\n"),
+            twice,
+        ),
     ];
     for (manifest, clause) in refused {
         assert_eq!(library("far", &manifest), Ok(unread(clause)), "{manifest}");
