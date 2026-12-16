@@ -37,6 +37,15 @@ pub(crate) struct Pattern {
     pub(crate) invalidations: u64,
 }
 
+impl Pattern {
+    /// `refilling` adds a stream's `refills` to the tenure's fills, so the layout and the storage hold them as
+    /// they hold the pattern's own. `None` where the count passes `u64`.
+    pub(crate) fn refilling(self, refills: u64) -> Option<Self> {
+        let fills = self.fills.checked_add(refills)?;
+        Some(Self { fills, ..self })
+    }
+}
+
 /// # Errors
 ///
 /// Sizing fails if a class exceeds `EXTENT_PAYLOAD`, a capacity calculation overflows, the prefix leaves too little

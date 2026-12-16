@@ -224,15 +224,19 @@ with no open record, 2 if a unit of the cycle is still active or the state direc
 One rule holds the lifecycle lock for fill and check. fill, behind its connect, and a check that finds no
 ledger take that lock without waiting, count their reserve again under it and hold it through the writes that
 add their entries: fill's ledger and pattern record, check's ledger. A check over a standing ledger takes no
-lock. Each exits 2, with no ledger and no pattern record added, while a start, a stop, a fill or a check holds
-the lock and where the entries and its reserve then pass 16384, and exits 1 where the lock file cannot be
-opened or locked for another reason, an open that would block included. check reads the ledger's absence again
+lock. Each exits 2, with no ledger and no pattern record added, while a start, a stop, a fill, a check or a
+measure command holds the lock and where the entries and its reserve then pass 16384, and exits 1 where the
+lock file cannot be opened or locked for another reason, an open that would block included. check reads the
+ledger's absence again
 under the lock and exits 2 where an entry took the ledger's name behind its first read. Where check's creation
 fails ahead of the link of the ledger's name, or at that link, check exits 2 and has added no ledger. Where it
 fails behind the link of the ledger's name, its outcome is unknown: check exits 1 and names the entry, which
 may stand. Ahead of a refusal fill may have repaired a torn tail of a standing ledger, and each may have
 created the lock file.
-start exits 1 if writing or flushing its OPEN line fails. start exits 1 too where the units' listing,
+start exits 1 if writing or flushing its OPEN line fails. start waits one limit for standard output to take
+that line, and a line that standard output has not taken at that limit is a failed write: start ends its unit
+and releases the device as behind a failed wait, and waits one limit as well for that release's RELEASE line.
+start exits 1 too where the units' listing,
 the start record, the bind, the custody check, the launch or the wait for the
 open record fails, where an identity record that start wrote stays behind a failed sync of the state
 directory, where the entry at the identity's name is unread behind start's link, and where the claim's mark
@@ -291,15 +295,35 @@ refuses ends stop with 1 behind the unit's end and the release, a refused releas
 names of the start, open, end,
 tenure, took and ready records, each tenure record, the open record of each ready record, and the last start's
 start, open and end records. Over a state directory of another
-identity stop ends the cycle's units and releases nothing: it exits 1 where it ended a unit now or a unit's
-end failed, and 2 where it ended none and no custody mark holds it at 1.
+identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's
+end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1.
 Over a mappings file that reads whole and that the kind's read of a standing record refuses, such as one that
 records an ENI, another original driver than nvme or a device of another kind than ebs,
 or that records an ebs volume of another serial than the identity record's, stop exits 2 and ends no unit, a
-standing custody mark included.
-While another command holds the state directory's lifecycle lock, stop tries to end the cycle's units and
-retries taking the lock within one limit. If stop cannot take the lock within that limit, it exits 1 and
-releases nothing. stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
+standing custody mark included. stop makes that read when it begins, where a refusal takes no lock, and again
+under the lifecycle lock.
+While another command holds the state directory's lifecycle lock, stop ends no unit and retries taking the
+lock within one limit. If stop cannot take the lock within that limit, it exits 1 and releases nothing. A
+command that keeps the lock holds each stop at exit 1 with its unit running until that command returns or is
+ended. Under
+that lock, which a start holds from ahead of its bind through its wait for its owner's open, stop reads its
+kind's standing record ahead of its first unit's stop.
+The measure command takes that lock ahead of its admission and keeps it until its tenure holds the owner lock,
+or until it has handed the device back where no tenure does. A stop beside it ends no unit and releases nothing
+while the measure command keeps the lock, and its release is refused at the owner lock while the tenure runs.
+stop opens the state directory once: it takes its lock, reads its records and releases in that directory,
+whatever the path names later. stop ends a listed unit of the cycle only where the unit's environment holds
+exactly one KESTRIKE_CELL_STATE_ID and that entry names the directory stop opened. Every other listed unit stays
+running: a unit that names another state directory, a unit that states no such entry or more than one, and a
+unit whose environment stop could not read. stop names each such unit with its reason behind the end of its own
+units, makes its release where the state directory's identity admits one, and exits 1. End such a unit with a
+stop over its own state directory, or by its name through the service manager. stop's read of a unit and its
+stop request are two calls: a unit that ends between them, and whose name a start over another state
+directory takes in that interval, receives the request.
+stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of
+a release ahead of its unit's launch: a line that standard output has not taken at that limit is a failed
+write, and the command exits 1.
+stop exits 1 otherwise. At a stop the owner drains its operations in flight for a
 quarter of the limit and admits each step of its checkpoint ahead of three eighths of it; that deadline bounds
 the admission of a step, and a step admitted ahead of it may complete behind it.
 A status-0 end record counts toward stop's exit 0 only beside a warm or cold open record of the last start. Where
