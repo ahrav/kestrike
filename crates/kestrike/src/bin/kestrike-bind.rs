@@ -128,7 +128,9 @@
 //! while the ENI's own routes are listed, that device's routes read as the
 //! ENI's own, and a recorded route among them gets no command. A name that
 //! another link's line can spell as well, as a name with `@` beside the
-//! name ahead of its `@`, a route with a tunnel encapsulation and a
+//! name ahead of its `@`, the part of the ENI's own link line ahead of an
+//! `@`, where that line prints a lower device behind it, a route with a
+//! tunnel encapsulation and a
 //! recorded type of service each read toward the other device:
 //! release then appends, or runs no command, where a replace was due.
 //! Where the ENI itself holds a route

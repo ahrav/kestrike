@@ -2742,13 +2742,24 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   resolved, as a next hop of a multipath route of the ENI, where that
 ///   device is renamed and the ENI takes its old name ahead of the link
 ///   lines.
-/// - A name two link lines can spell. `ip` prints a name that holds `@` as
-///   it prints a name with its lower device behind it ([`link_name`]), and
-///   the tool's runner puts one character in the place of each run of
-///   bytes that is no UTF-8, so two names can read as one. A name counts as
-///   the ENI's only where the ENI's link line can spell it and no other
-///   link line can; the routes under a name both can spell, the ENI's own
+/// - A name two link lines can spell. `ip` prints a device with a lower
+///   device as its name, `@` and the lower device's name, and a device
+///   whose own name holds `@` in the same form ([`link_name`]), and the
+///   tool's runner puts one character in the place of each run of bytes
+///   that is no UTF-8, so two names can read as one. The ENI's name is its
+///   link line's whole word, and only where no other link line's word can
+///   spell that name, as its whole word or as the part ahead of one of its
+///   `@`; the routes under a name another line can spell, the ENI's own
 ///   among them, read as another device's.
+/// - An ENI whose link line prints a lower device behind `@`. The restore
+///   reaches only the device whose `device` link names the recorded PCI
+///   function, and where such a device's line prints a lower device,
+///   nothing in the read tells its name, the part ahead of the `@`, from
+///   the name of a device the link lines do not show. The read answers
+///   toward the other device: the routes under that part read as another
+///   device's, the ENI's own among them, and a recorded route under one of
+///   their keys is appended, which writes over nothing, or gets no
+///   command.
 /// - A route with an `encap` block. A route's own block prints ahead of its
 ///   attributes, and a next hop's inside that hop; either can hold a
 ///   device's name, which the reader cannot
@@ -2835,10 +2846,10 @@ impl<'o> HostRoutes<'o> {
     /// route, each of which names its device. A next hop is a `nexthop`
     /// word the reader takes as one: the same word as a device's name or as
     /// the name the host gives a protocol, scope, table or realm is that
-    /// attribute's value. A name is the ENI's where the
-    /// second word of the one link line its index leads can spell it, as
-    /// the whole word or as the part ahead of one of its `@`, and the word
-    /// of no other link line can.
+    /// attribute's value. A name is the ENI's where it is the whole
+    /// second word of the one link line its index leads, and the word of
+    /// no other link line can spell it, as that line's whole word or as
+    /// the part ahead of one of its `@`.
     ///
     /// # Errors
     ///
@@ -2881,8 +2892,9 @@ impl<'o> HostRoutes<'o> {
         // The second word of the ENI's link line, once it has passed, and of every other link line.
         let mut link: Option<&str> = None;
         let mut links: Vec<&str> = Vec::new();
-        // The names the ENI's link word can spell and no other link line's can, once the link lines end.
-        let mut names: Option<Vec<&str>> = None;
+        // The ENI's name, once the link lines end: its link line's whole word, where no other link line's
+        // word can spell it.
+        let mut name: Option<Option<&str>> = None;
         let mut section = Section::Own;
         let mut listed: Vec<&str> = Vec::new();
         for line in lines(output) {
@@ -2936,15 +2948,14 @@ impl<'o> HostRoutes<'o> {
                 .ok_or_else(|| unreadable("a line of the complete listing", line))?;
             // A route of a device-less type is no device's, whatever device its line names, and the words
             // behind an `encap` word name no device the reader can trust. A next hop that names no
-            // device may leave through any. A name is the ENI's where its link word can spell it and no
-            // other link line's can: `ip` prints a name that holds `@` as it prints a name with its lower
-            // device behind it, and the tool's runner reads two names with bytes that are no UTF-8 as one.
-            let names = names.get_or_insert_with(|| {
-                let word = link.unwrap_or_default();
-                let cuts = word.match_indices('@').map(|(at, _)| &word[..at]);
-                (cuts.chain(link))
-                    .filter(|name| !links.iter().any(|other| spells(other, name)))
-                    .collect()
+            // device may leave through any. A name is the ENI's where it is its link line's whole word and
+            // no other link line's word can spell it. `ip` prints a device with a lower device as its name,
+            // `@` and the lower device's name, and a device whose own name holds `@` in the same form, so
+            // the part of the ENI's word ahead of an `@` may be the name of another device, whose link line
+            // a listing the kernel interrupted leaves out: a route under that part is no route of the ENI.
+            // The tool's runner reads two names with bytes that are no UTF-8 as one.
+            let name = *name.get_or_insert_with(|| {
+                link.filter(|name| !links.iter().any(|other| spells(other, name)))
             });
             let device_less = route.kind.is_some_and(|kind| DEVICE_LESS.contains(&kind));
             let mut devices = route.device.iter().chain(&route.hops).peekable();
@@ -2952,7 +2963,7 @@ impl<'o> HostRoutes<'o> {
                 && !route.encap
                 && route.hops.len() == route.nexthops
                 && devices.peek().is_some()
-                && devices.all(|device| names.contains(device));
+                && devices.all(|device| name == Some(*device));
             if !ours {
                 others.push(route);
             }

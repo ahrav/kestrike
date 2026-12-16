@@ -659,9 +659,13 @@ fn another_route_holds_a_recorded_key_by_its_destination_type_of_service_and_met
 /// the ENI had at its bind. Renamed `eth0`, its route under that name is
 /// its own and the recorded route is replaced; a route under the name the
 /// ENI had before, which another device has taken, is that device's, and
-/// the recorded route is appended behind it. A link line that names a lower
-/// device behind `@`, as a VLAN's does, spells the device's name ahead of
-/// the `@`, which no other link line of the fixture can spell.
+/// the recorded route is appended behind it. The name is the link line's
+/// whole word. The restore reaches only the device whose `device` link
+/// names the recorded PCI function, and where such a device's line prints a
+/// lower device behind `@`, as a VLAN's does, nothing in the read tells the
+/// part ahead of the `@` from the name of a device the link lines do not
+/// show: a route under that part reads as another device's, and the
+/// recorded route is appended, which writes over nothing.
 #[test]
 fn the_eni_s_routes_in_the_complete_listing_are_told_by_its_link_line_s_name() {
     let read = |links: &str, complete: &str| {
@@ -685,10 +689,30 @@ fn the_eni_s_routes_in_the_complete_listing_are_told_by_its_link_line_s_name() {
         [
             Some("replace"),
             Some("append"),
-            Some("replace"),
+            Some("append"),
             Some("append")
         ]
     );
+}
+
+/// The part of the ENI's link word ahead of an `@` is no name of the ENI.
+/// `ip` prints a device with a lower device as its name, `@` and the lower
+/// device's name, and a device whose own name holds `@` in the same form,
+/// so that part may be the name of another device, and a link listing the
+/// kernel interrupted can leave that device's line out. Here the ENI is
+/// named `data@blue`, the link lines hold no line of the device `data`, and
+/// the complete listing holds that device's route under the recorded key:
+/// the route is another device's, and the recorded route is appended
+/// behind it, where a replace would write over it.
+#[test]
+fn a_route_under_the_part_of_the_eni_s_link_word_ahead_of_an_at_sign_is_another_device_s() {
+    let shown: String = (LINK_LINES.lines().take(2))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let links = shown.replace("6: ens6:", "6: data@blue:");
+    let output = format!("{links}10.9.0.0/16 via 10.0.1.1 dev data \n");
+    let host = HostRoutes::read(&output, 6).expect("the route read reads");
+    assert_eq!(host.verb(GATEWAY_ROUTE), Some("append"));
 }
 
 /// A recorded route the reader cannot read has no key, and is replaced as
@@ -934,13 +958,15 @@ fn a_word_spelled_nexthop_that_is_an_attribute_s_value_counts_as_no_next_hop() {
 }
 
 /// `ip` prints a name that holds `@` as it prints a name with its lower
-/// device behind it, so the ENI's link word `data@blue` can spell the names
-/// `data@blue` and `data`. A name is the ENI's where its link word can
-/// spell it and no other link line's can. Beside a device named `data`,
-/// that device's route under the recorded key leaves the recorded route to
-/// be appended, and a route under `data@blue` is the ENI's; with no such
-/// device, a route under either name is the ENI's and the recorded route is
-/// replaced. The same rule holds two names apart that read as one behind
+/// device behind it, so the link word `data@blue` can spell the names
+/// `data@blue` and `data`. The ENI's name is its link line's whole word,
+/// where no other link line's word can spell it. A route under `data@blue`
+/// is the ENI's, beside a device named `data` and with none, and the
+/// recorded route is replaced. A route under `data` is another device's,
+/// whether the link lines show a device of that name or not, and the
+/// recorded route is appended behind it; so is a route under `data@blue`
+/// where another link line's word can spell that name. The same rule holds
+/// two names apart that read as one behind
 /// the character the tool's runner puts where the output held bytes that
 /// are no UTF-8: a route under a name both link lines spell is appended
 /// behind.
@@ -971,7 +997,7 @@ fn a_name_another_link_line_can_spell_tells_no_route_as_the_eni_s() {
             Some("append"),
             Some("replace"),
             Some("replace"),
-            Some("replace"),
+            Some("append"),
             Some("replace"),
             Some("append"),
             Some("append"),
