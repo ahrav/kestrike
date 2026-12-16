@@ -1923,6 +1923,7 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
         File,
         Other,
         ReplacedAtTheSync,
+        RefusedBytesReplaceTheLineAtTheSync,
         RefusedLink,
         FailedSync,
     }
@@ -1933,6 +1934,7 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
         Left::File,
         Left::Other,
         Left::ReplacedAtTheSync,
+        Left::RefusedBytesReplaceTheLineAtTheSync,
         Left::RefusedLink,
         Left::FailedSync,
     ];
@@ -1940,6 +1942,7 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
         let setup = owner_setup();
         let opens = AtomicU32::new(0);
         let planted = Planted::default();
+        let outgoing = Outgoing::default();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, drivers) = rig(&arena);
         rig.driver_refused = Some(Refused::new("driver-start"));
@@ -1966,22 +1969,24 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
                 Left::File if absent(&at) => arrival(dir, OTHER, &planted)(),
                 Left::File => {}
                 Left::Other => state::PLACING.set(Some(Box::new(arrival(dir, OTHER, &planted)))),
-                Left::ReplacedAtTheSync => {
-                    let mut arrive = Some(arrival(dir, OTHER, &planted));
-                    let observe = move |step| {
-                        if step == RecordStep::DirectorySync
-                            && let Some(arrive) = arrive.take()
-                        {
-                            arrive();
-                        }
-                    };
-                    let scripts = move || script(Vec::new(), Box::new(observe));
+                Left::ReplacedAtTheSync | Left::RefusedBytesReplaceTheLineAtTheSync => {
+                    let (held, planted) = (dir.to_owned(), Arc::clone(&planted));
+                    let copied = row == Left::RefusedBytesReplaceTheLineAtTheSync;
+                    let observe = at_the_sync(dir, &outgoing, move |stood| {
+                        let bytes = match copied {
+                            true => stood.unwrap_or_default(),
+                            false => OTHER.to_vec(),
+                        };
+                        arrival(&held, &bytes, &planted)();
+                    });
+                    let scripts = move || script(Vec::new(), observe);
                     state::PLACING.set(Some(Box::new(scripts)));
                 }
                 Left::RefusedLink => state::REFUSED.set(Some(libc::ENOSPC)),
                 Left::FailedSync => {
                     let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-                    let scripts = move || script(vec![sync], Box::new(|_| {}));
+                    let observe = at_the_sync(dir, &outgoing, |_| {});
+                    let scripts = move || script(vec![sync], observe);
                     state::PLACING.set(Some(Box::new(scripts)));
                 }
             }
@@ -1992,7 +1997,7 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
             ..Run::of(1)
         };
         let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
-        unscripted();
+        let reached = unscripted();
         let unrun = state::PLACING.take().is_some() || state::REFUSED.take().is_some();
         let label = format!("{row:?}: {tenured:?}");
         assert_eq!(
@@ -2000,6 +2005,19 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
             (Opened::Refused, "driver-start", 0),
             "{label}"
         );
+        let outgoing = outgoing.lock().unwrap().clone().flatten();
+        if matches!(
+            row,
+            Left::ReplacedAtTheSync | Left::RefusedBytesReplaceTheLineAtTheSync | Left::FailedSync
+        ) {
+            let stood = (outgoing.as_deref()).expect("the premise: an entry at the refusal's sync");
+            let stood: serde_json::Value = serde_json::from_slice(stood).unwrap();
+            assert_eq!(
+                (&stood["open"], &stood["reason_code"]),
+                (&"refused".into(), &"driver-start".into()),
+                "{label}: the premise, the refused line stands at its sync"
+            );
+        }
         if row == Left::StagingStands {
             let staging = state::read_bounded(&setup.state, "cell-open.1.tmp", FOREIGN.len());
             assert_eq!(staging.unwrap().as_deref(), Some(FOREIGN), "{label}");
@@ -2033,6 +2051,11 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
                 match row {
                     Left::RefusedLink => assert!(absent(&path), "{label}"),
                     _ => {
+                        let failed = (RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)));
+                        assert!(
+                            reached.contains(&failed),
+                            "{label}: the refusal's directory sync fails: {reached:?}"
+                        );
                         let open = record(&setup, "cell-open.1");
                         assert_eq!(
                             (&open["open"], &open["reason_code"]),
@@ -2051,6 +2074,11 @@ fn a_refusal_ahead_of_any_accepted_line_links_its_line_only_where_the_name_is_va
                         let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
                         assert!(kind.is_symlink(), "{label}");
                     }
+                    Left::RefusedBytesReplaceTheLineAtTheSync => assert_eq!(
+                        std::fs::read(&path).ok(),
+                        outgoing,
+                        "{label}: the copy of the refused line"
+                    ),
                     _ => assert_eq!(std::fs::read(&path).unwrap(), OTHER, "{label}"),
                 }
                 let stays = "cell-open.1 holds another writer's entry, which stays";
@@ -2492,6 +2520,26 @@ fn identity(path: &std::path::Path) -> (u64, u64) {
     (meta.dev(), meta.ino())
 }
 
+type Outgoing = Arc<std::sync::Mutex<Option<Option<Vec<u8>>>>>;
+
+fn at_the_sync(
+    dir: &std::path::Path,
+    outgoing: &Outgoing,
+    arrive: impl FnOnce(Option<Vec<u8>>) + 'static,
+) -> Box<dyn FnMut(RecordStep)> {
+    let (at, outgoing) = (dir.join("cell-open.1"), Arc::clone(outgoing));
+    let mut arrive = Some(arrive);
+    Box::new(move |step| {
+        if step == RecordStep::DirectorySync
+            && let Some(arrive) = arrive.take()
+        {
+            let stood = std::fs::read(&at).ok();
+            *outgoing.lock().unwrap() = Some(stood.clone());
+            arrive(stood);
+        }
+    })
+}
+
 fn arrival(
     dir: &std::path::Path,
     bytes: &[u8],
@@ -2531,6 +2579,7 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         InsideTheSpareInstall,
         AcceptedBytesInsideTheSpareInstall,
         AcceptedBytesReplaceTheSpareAtItsSync,
+        SpareBytesReplaceTheSpareAtItsSync,
         AtTheStop,
         InsideTheRefusalInstall,
         OverLimitBehindAPlainFirstError,
@@ -2546,6 +2595,7 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         Arrives::InsideTheSpareInstall,
         Arrives::AcceptedBytesInsideTheSpareInstall,
         Arrives::AcceptedBytesReplaceTheSpareAtItsSync,
+        Arrives::SpareBytesReplaceTheSpareAtItsSync,
         Arrives::AtTheStop,
         Arrives::InsideTheRefusalInstall,
         Arrives::OverLimitBehindAPlainFirstError,
@@ -2555,6 +2605,7 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         let setup = owner_setup();
         let opens = AtomicU32::new(0);
         let planted = Planted::default();
+        let outgoing = Outgoing::default();
         let spare = Arc::new(std::sync::Mutex::new(None::<Vec<u8>>));
         let first = std::sync::Mutex::new(Vec::new());
         let arena = shape().arena(TestPlatform::heap(4096));
@@ -2621,16 +2672,9 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
                     linked
                 }
                 Arrives::AcceptedBytesReplaceTheLinkAtAFailedSync => {
-                    let mut arrive = Some(arrival(dir, bytes, &planted));
-                    let observe = move |step| {
-                        if step == RecordStep::DirectorySync
-                            && let Some(arrive) = arrive.take()
-                        {
-                            arrive();
-                        }
-                    };
+                    let arrive = arrival(dir, bytes, &planted);
                     let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-                    script(vec![sync], Box::new(observe));
+                    script(vec![sync], at_the_sync(dir, &outgoing, move |_| arrive()));
                     let linked = put(dir, name, bytes, form);
                     unscripted();
                     linked
@@ -2651,16 +2695,14 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
                     state::PLACING.set(Some(Box::new(arrival(dir, bytes, &planted))));
                     Err(io::Error::other("ahead of the rename"))
                 }
-                Arrives::AcceptedBytesReplaceTheSpareAtItsSync => {
-                    let mut arrive = Some(arrival(dir, bytes, &planted));
-                    let observe = move |step| {
-                        if step == RecordStep::DirectorySync
-                            && let Some(arrive) = arrive.take()
-                        {
-                            arrive();
-                        }
+                Arrives::AcceptedBytesReplaceTheSpareAtItsSync
+                | Arrives::SpareBytesReplaceTheSpareAtItsSync => {
+                    let planting = match row {
+                        Arrives::AcceptedBytesReplaceTheSpareAtItsSync => bytes,
+                        _ => own.as_slice(),
                     };
-                    script(Vec::new(), Box::new(observe));
+                    let arrive = arrival(dir, planting, &planted);
+                    script(Vec::new(), at_the_sync(dir, &outgoing, move |_| arrive()));
                     Err(io::Error::other("ahead of the rename"))
                 }
                 Arrives::AtTheStop | Arrives::InsideTheRefusalInstall => {
@@ -2697,6 +2739,7 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
         let expected = match row {
             Arrives::SpareBytesAtTheFirstPublish
             | Arrives::SpareBytesBehindAPlainFirstError
+            | Arrives::SpareBytesReplaceTheSpareAtItsSync
             | Arrives::SpareBytesAtTheStopBehindARefusedSpareLink => spare.as_slice(),
             Arrives::AcceptedBytesAtTheFirstLinkBehindAFailedSync
             | Arrives::AcceptedBytesReplaceTheLinkAtAFailedSync
@@ -2713,6 +2756,19 @@ fn a_refused_open_behind_a_failed_accepted_line_leaves_another_writer_s_entry_wh
             _ => OTHER,
         };
         assert_eq!(std::fs::read(&path).unwrap(), expected, "{label}");
+        let at_its_sync = match row {
+            Arrives::AcceptedBytesReplaceTheLinkAtAFailedSync => Some(first.clone()),
+            Arrives::AcceptedBytesReplaceTheSpareAtItsSync
+            | Arrives::SpareBytesReplaceTheSpareAtItsSync => Some(spare.clone()),
+            _ => None,
+        };
+        if let Some(own) = at_its_sync {
+            assert_eq!(
+                *outgoing.lock().unwrap(),
+                Some(Some(own)),
+                "{label}: the premise, this writer's file stands at the name at its sync"
+            );
+        }
         let planted = (planted.lock().unwrap()).expect("the premise: the file was planted");
         assert_eq!(
             identity(&path),
@@ -2766,13 +2822,14 @@ fn a_spare_linked_behind_a_failed_directory_sync_stays_at_the_open_record_s_name
     }));
     let opens = AtomicU32::new(0);
     let spare = std::sync::Mutex::new(None);
+    let outgoing = Outgoing::default();
     let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
         if !name.starts_with("cell-open.") || opens.fetch_add(1, Ordering::AcqRel) > 0 {
             return put(dir, name, bytes, form);
         }
         *spare.lock().unwrap() = Some(spare_of(bytes));
         let sync = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
-        script(vec![sync], Box::new(|_| {}));
+        script(vec![sync], at_the_sync(dir, &outgoing, |_| {}));
         Err(io::Error::other("ahead of the rename"))
     };
     let run = Run {
@@ -2794,16 +2851,21 @@ fn a_spare_linked_behind_a_failed_directory_sync_stays_at_the_open_record_s_name
     let spare = spare.lock().unwrap().clone();
     assert!(spare.is_some(), "the premise: the accepted line's publish");
     assert_eq!(
+        *outgoing.lock().unwrap(),
+        Some(spare.clone()),
+        "{tenured:?}: the premise, the faulted sync runs with this writer's spare at the name"
+    );
+    assert_eq!(
         *stood.lock().unwrap(),
         spare,
         "{tenured:?}: this writer's spare stands as the driver stops"
     );
+    let left = state::read(&setup.state, "cell-open.1").unwrap();
     assert_eq!(
-        std::fs::read(&path).ok(),
+        left.map(String::into_bytes),
         spare,
         "{tenured:?}: the spare stays at the name behind the refusal"
     );
-    assert_eq!(record(&setup, "cell-open.1")["reason_code"], "record");
     assert_eq!(opens.load(Ordering::Acquire), 1, "{tenured:?}");
     assert_eq!(tenured.record, Recorded::Unresolved, "{tenured:?}");
 }
@@ -4394,8 +4456,9 @@ fn script(outcomes: Vec<(RecordStep, Scripted)>, observe: Box<dyn FnMut(RecordSt
     SCRIPT.with(|slot| *slot.borrow_mut() = Some(script));
 }
 
-fn unscripted() {
-    SCRIPT.with(|slot| drop(slot.borrow_mut().take()));
+fn unscripted() -> Vec<(RecordStep, Option<Scripted>)> {
+    let script = SCRIPT.with(|slot| slot.borrow_mut().take());
+    script.map_or_else(Vec::new, |script| script.reached)
 }
 
 fn planted(dir: &std::path::Path, name: &str, bytes: &[u8]) -> io::Result<()> {
