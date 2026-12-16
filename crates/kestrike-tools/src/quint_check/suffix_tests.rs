@@ -128,7 +128,7 @@ fn paired() -> Vec<(Case, &'static Object)> {
 fn the_cases_are_the_recorded_cases_in_order() {
     assert_eq!(
         CASES.len(),
-        98,
+        120,
         "recorded case count differs from the reviewed count"
     );
     let pairs = paired();
@@ -148,7 +148,7 @@ fn the_cases_are_the_recorded_cases_in_order() {
         .map(|row| format!("suffix-run-{}-reached", row.0))
         .collect();
     assert_eq!(departed, twins);
-    assert_eq!(departed.len(), 21);
+    assert_eq!(departed.len(), 26);
 }
 
 #[test]
@@ -653,7 +653,7 @@ fn the_judge_passes_a_run_s_twin_on_its_recipe_s_whole_trace_and_refuses_a_short
         }
         twins += 1;
     }
-    assert_eq!(twins, 21 + HANDOFF_RUNS.len());
+    assert_eq!(twins, 26 + HANDOFF_RUNS.len());
     let tomb_lost = named(&generated, "suffix-run-tombLost-reached");
     assert_eq!(tomb_lost.trace, Some(Integer::from(9u64)));
 }

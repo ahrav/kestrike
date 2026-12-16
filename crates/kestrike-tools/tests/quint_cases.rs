@@ -122,7 +122,7 @@ fn untraced(case: &Value) -> Option<String> {
     Some(json::text(&Value::Object(frozen)))
 }
 
-/// The frozen listing holds 152 directed reach twins with a null `trace`; each lists with its recipe's
+/// The frozen listing holds 176 directed reach twins with a null `trace`; each lists with its recipe's
 /// length plus one, and its text with a null `trace` has the frozen digest.
 #[test]
 fn the_listing_holds_the_frozen_listing_row_by_row() {
@@ -134,7 +134,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         panic!("the listing is an array");
     };
     let recorded = rows("rows");
-    assert_eq!(recorded.len(), 2607);
+    assert_eq!(recorded.len(), 2721);
     assert_eq!(listed.len(), recorded.len());
     let digest_of = |text: &str| format!("sha256:{}", hexdigest(text.as_bytes()));
     let mut departed = 0;
@@ -151,7 +151,7 @@ fn the_listing_holds_the_frozen_listing_row_by_row() {
         assert_eq!(frozen.as_deref(), Some(digest), "{name}");
         departed += 1;
     }
-    assert_eq!(departed, 152);
+    assert_eq!(departed, 176);
 }
 
 #[test]

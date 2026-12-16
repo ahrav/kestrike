@@ -3281,6 +3281,14 @@ impl Cell {
         versions.iter().map(|item| self.decoded(item)).collect()
     }
 
+    /// A settlement pass reads the shard record and its store version directly from committed history at
+    /// `attempt.base`.
+    fn committed_at(&self, store: &Shared, at: usize) -> Option<(ShardRecord, u64)> {
+        let store = store.0.borrow();
+        let item = store.versions(&Key::Shard(self.placement.shard)).get(at)?;
+        Some((self.decoded(item), item.version.get()))
+    }
+
     /// The store version of each committed version of the shard record, oldest first, in the order of
     /// [`Cell::history`].
     fn history_versions(&self, store: &Shared) -> Vec<u64> {
@@ -5324,10 +5332,8 @@ impl<'c> Fleet<'c> {
         let settled = self.settle_drop(&attempt);
         if let Fallback::Dropped(read) = &fallback {
             let committed = (self.drops.last()).map(|drop| (drop.shard, drop.version));
-            let cleared = self.cells[at]
-                .history(&self.store)
-                .get(attempt.base)
-                .copied();
+            let cleared = self.cells[at].committed_at(&self.store, attempt.base);
+            let cleared = cleared.map(|(record, _)| record);
             assert_eq!(
                 (settled, committed, cleared.as_ref()),
                 (
@@ -5348,20 +5354,18 @@ impl<'c> Fleet<'c> {
     fn settle_drop(&mut self, attempt: &Attempt) -> Option<bool> {
         let Attempt { at, member, .. } = *attempt;
         let cell = &mut self.cells[at];
-        let after = cell.history(&self.store);
-        let record = after.get(attempt.base)?;
+        let (record, version) = cell.committed_at(&self.store, attempt.base)?;
         let named = &attempt.named;
         let key = Key::Shard(cell.placement.shard);
         let writer = self.store.0.borrow().writer(&key, attempt.base);
         let committed = writer.is_some_and(|serial| attempt.sent.contains(&serial))
             && named.checkpoint.is_some()
             && named.checkpoint == attempt.restores
-            && *record == hosts::emptied(named);
+            && record == hosts::emptied(named);
         if !committed {
             return Some(false);
         }
-        let version = cell.history_versions(&self.store)[attempt.base];
-        let tenure = owners::tenure_at(crate::failover::retire::Target::of(record));
+        let tenure = owners::tenure_at(crate::failover::retire::Target::of(&record));
         assert_eq!(
             (tenure, record.owner),
             (attempt.tenure, self.topology.members[member].host),
