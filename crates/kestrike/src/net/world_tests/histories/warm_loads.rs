@@ -172,7 +172,9 @@
 //! successor's coverage excludes key 2; the load ended `Open`, neither the
 //! probe under the successor's coverage nor the successor held key 2, and
 //! key 1 was served its exact bytes; and the GET of key 2 ended `Missing`
-//! with no byte. The judgment writes the publications, the captured
+//! by the client's report, its outcome and the bytes handed to the
+//! application, with no byte handed out. The judgment writes the
+//! publications, the captured
 //! entries, the INVALIDATE of key 2 the run marked acknowledged, the
 //! activation, a restore row for each key the successor holds and for key
 //! 2 where the probe under the successor's coverage held it, and each
