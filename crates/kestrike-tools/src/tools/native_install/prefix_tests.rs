@@ -3,11 +3,11 @@ use std::fs;
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::{
     Identity, LISTED, PER_PROCESS, Seen, empty, identity, judged, on_procfs, private, read,
-    resolved,
+    resolved, resolved_by,
 };
 use crate::paths::tests::Scratch;
 use crate::tools::json_field::document::Stop;
@@ -58,9 +58,14 @@ fn in_list(path: &Path) -> bool {
 /// PREFIX for that byte, and `judge` asserts that refusal in place of `answer`.
 #[track_caller]
 fn judge(root: &Path, name: &str, answer: &Answer) {
+    let got = resolved(root.join(name).as_os_str()).map(|admitted| admitted.path);
+    answered(root, name, got, answer);
+}
+
+#[track_caller]
+fn answered(root: &Path, name: &str, got: Result<PathBuf, String>, answer: &Answer) {
     let prefix = root.join(name);
     let shown = prefix.as_os_str().as_bytes().escape_ascii().to_string();
-    let got = resolved(prefix.as_os_str()).map(|admitted| admitted.path);
     if !in_list(root) {
         let reason = got.expect_err("a PREFIX under a root outside the byte list is refused");
         let tail = format!("stand in `{LISTED}`");
@@ -139,6 +144,9 @@ fn a_prefix_is_refused_where_it_is_occupied_no_directory_or_under_no_resolving_p
     let ahead = |head: &str| Answer::RefusedAhead(head.to_owned());
     let whole = |tail: &str| Answer::Refused(tail.to_owned());
     let long = "n".repeat(256);
+    let over_the_path_limit = format!("empty{}", "/.".repeat(2048));
+    let not_a_directory = io::Error::from_raw_os_error(libc::ENOTDIR);
+    let too_long = io::Error::from_raw_os_error(libc::ENAMETOOLONG);
     for (name, answer) in [
         ("hidden-entry", whole(OCCUPIED)),
         ("line-feed-name", whole(OCCUPIED)),
@@ -154,7 +162,15 @@ fn a_prefix_is_refused_where_it_is_occupied_no_directory_or_under_no_resolving_p
         ("link-to-itself", ahead("cannot be resolved: ")),
         ("link-to-itself/under", ahead("cannot be resolved: ")),
         ("file/under", ahead("cannot be resolved: ")),
+        (
+            "file/../empty",
+            whole(&format!("cannot be resolved: {not_a_directory}")),
+        ),
         (long.as_str(), ahead("cannot be resolved: ")),
+        (
+            over_the_path_limit.as_str(),
+            whole(&format!("cannot be resolved: {too_long}")),
+        ),
         (
             "absent-parent/under",
             ahead(&format!(
@@ -191,6 +207,49 @@ fn a_prefix_is_refused_where_it_is_occupied_no_directory_or_under_no_resolving_p
         judge(root, &format!("link-{at}/absent"), &Answer::Refused(tail));
         let directory = root.join(format!("a{byte}b"));
         assert!(fs::read_dir(directory).unwrap().next().is_none(), "{byte}");
+    }
+}
+
+/// `lexical` models canonicalization based solely on path components.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the stand-in has the signature of `fs::canonicalize`"
+)]
+fn lexical(path: &Path) -> io::Result<PathBuf> {
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            other => resolved.push(other),
+        }
+    }
+    Ok(resolved)
+}
+
+#[test]
+fn a_prefix_through_a_file_is_refused_by_its_lookup_where_the_resolver_drops_the_file() {
+    let scratch = Scratch::new("prefix-lookup");
+    let root = &scratch.0;
+    fixture(root);
+    assert_eq!(
+        lexical(&root.join("file/../empty")).unwrap(),
+        root.join("empty")
+    );
+    let not_a_directory = io::Error::from_raw_os_error(libc::ENOTDIR);
+    // The unchanged link name distinguishes `lexical` from `fs::canonicalize`.
+    for (name, answer) in [
+        ("link-to-empty", Answer::Resolves("link-to-empty")),
+        ("hidden-entry/../empty", Answer::Resolves("empty")),
+        (
+            "file/../empty",
+            Answer::Refused(format!("cannot be resolved: {not_a_directory}")),
+        ),
+    ] {
+        let got = resolved_by(root.join(name).as_os_str(), lexical).map(|admitted| admitted.path);
+        answered(root, name, got, &answer);
     }
 }
 
@@ -283,7 +342,13 @@ fn a_listing_that_fails_at_its_open_or_at_its_first_read_is_refused() {
 fn a_prefix_is_refused_where_the_user_cannot_list_search_or_write_it() {
     let scratch = Scratch::new("prefix-modes");
     let root = &scratch.0;
-    for name in ["mode-0300/lib", "mode-0600", "mode-0500", "mode-0555"] {
+    for name in [
+        "mode-0300/lib",
+        "mode-0600",
+        "mode-0500",
+        "mode-0555",
+        "empty",
+    ] {
         fs::create_dir_all(root.join(name)).unwrap();
     }
     let archive = root.join("mode-0300/lib/librte_net_stale.a");
@@ -300,16 +365,21 @@ fn a_prefix_is_refused_where_the_user_cannot_list_search_or_write_it() {
             eprintln!(
                 "a_prefix_is_refused_where_the_user_cannot_list_search_or_write_it: this process \
                  lists a mode 0300 directory, as root does, so the modes bind nothing and the \
-                 four rows are skipped"
+                 five rows are skipped"
             );
             return;
         }
         let shown = root.display();
         let unwritable = "is no directory this user can search and write";
+        let permission_denied = io::Error::from_raw_os_error(libc::EACCES);
         let ahead = |head: &str| Answer::RefusedAhead(head.to_owned());
         for (name, answer) in [
             ("mode-0300", ahead("cannot be listed: ")),
             ("mode-0600/under", ahead("cannot be resolved: ")),
+            (
+                "mode-0600/../empty",
+                Answer::Refused(format!("cannot be resolved: {permission_denied}")),
+            ),
             (
                 "mode-0500",
                 Answer::Refused(format!(
@@ -327,7 +397,7 @@ fn a_prefix_is_refused_where_the_user_cannot_list_search_or_write_it() {
         }
     }
     assert_eq!(fs::read_to_string(&archive).unwrap(), "!<arch>\n");
-    for name in ["mode-0600", "mode-0500", "mode-0555"] {
+    for name in ["mode-0600", "mode-0500", "mode-0555", "empty"] {
         let mut entries = fs::read_dir(root.join(name)).unwrap();
         assert!(entries.next().is_none(), "{name}");
     }

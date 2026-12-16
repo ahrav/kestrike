@@ -21,6 +21,10 @@
 //! `prefix` checks each path using the filesystem state at the time of its lookup, and checks
 //! PREFIX alone: the configure options and the environment of the build belong to its caller.
 //!
+//! The kernel looks PREFIX up as spelled before `canonicalize` runs. A regular file in a
+//! nonfinal component causes `ENOTDIR`, also where a C library's `realpath` simplifies
+//! `file/..` lexically.
+//!
 //! `identity PATH` prints `DEVICE INODE` for the entry PATH resolves to through its links, in the
 //! decimal form of the second line of `prefix`.
 
@@ -32,8 +36,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::fis_controller::writable_and_searchable;
 use crate::ownership::{SHARED, real_uid};
+use crate::tools::fis_controller::writable_and_searchable;
 use crate::tools::json_field::document::Stop;
 use crate::tools::pre_push_checks::{held_on_procfs, statx};
 
@@ -296,6 +300,16 @@ fn absent(spelled: &[u8], named: &str) -> Result<Admitted, String> {
 ///
 /// `resolved` reports the first failed PREFIX check.
 pub fn resolved(prefix: &OsStr) -> Result<Admitted, String> {
+    resolved_by(prefix, |path| fs::canonicalize(path))
+}
+
+/// `stat` walks every component of the spelled path in the kernel, so `file/../empty` fails the
+/// lookup with `ENOTDIR` before `canonicalize` runs. Where `canonicalize` simplifies
+/// `file/../empty` lexically, it looks up the sibling `empty` alone.
+fn resolved_by(
+    prefix: &OsStr,
+    canonicalize: impl FnOnce(&Path) -> io::Result<PathBuf>,
+) -> Result<Admitted, String> {
     let spelled = prefix.as_bytes();
     let named = shown(spelled);
     if !spelled.starts_with(b"/") {
@@ -303,9 +317,9 @@ pub fn resolved(prefix: &OsStr) -> Result<Admitted, String> {
     }
     listed(spelled, &named)?;
     let path = Path::new(prefix);
-    let real = match fs::canonicalize(path) {
+    let real = match fs::metadata(path).and_then(|_| canonicalize(path)) {
         Ok(real) => real,
-        // `canonicalize` fails with `ENOENT` for a missing entry and for a link whose target is
+        // The lookup fails with `ENOENT` for a missing entry and for a link whose target is
         // missing; `symlink_metadata` finds the link.
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return match fs::symlink_metadata(path) {
