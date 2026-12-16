@@ -78,6 +78,10 @@
 # crates/spdk-sys/native/select.rs uses this normalized form to select a
 # record; `record` and the lanes use it to compare target lines.
 set -euo pipefail
+# A shell that inherits BASHOPTS can start with `nocasematch` on, and each `[[ ]]` match below would then be blind
+# to case where select.rs compares bytes: a record's root that ends in `/INCLUDE` would give `record` a prefix. With
+# the option off, every match of this script reads the bytes it names.
+shopt -u nocasematch
 cd "$(dirname "$0")/.."
 
 SPDK_COMMIT=44b23be7c35469bc0aba4b942c08c935125e2315

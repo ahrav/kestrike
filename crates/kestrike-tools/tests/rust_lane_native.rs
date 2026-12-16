@@ -908,7 +908,8 @@ fn shown(install: &Path) -> String {
 
 /// `relocatable_pkg_config` writes `pkg-config` into the lane's `bin/`. It answers four queries
 /// for the install whose `lib/pkgconfig` `PKG_CONFIG_LIBDIR` names: the include root
-/// `<install>/include`, the flags that open with it, the static libraries of libdpdk, and as the
+/// `<install>/include`, the flags that open with it and end with the value of `STUB_DPDK_FLAG`
+/// where that variable is set, the static libraries of libdpdk, and as the
 /// DPDK prefix the value of `STUB_DPDK_PREFIX`, or the install's path where that variable is
 /// unset. It exits 1 on every other query.
 fn relocatable_pkg_config(lane: &Lane) {
@@ -919,7 +920,7 @@ fn relocatable_pkg_config(lane: &Lane) {
             "case \" $* \" in\n",
             "  *' --variable=prefix libdpdk '*) echo \"${{STUB_DPDK_PREFIX-$install}}\" ;;\n",
             "  *' --variable=includedir libdpdk '*) echo \"$install/include\" ;;\n",
-            "  *' --cflags '*) echo \"-I$install/include {flags}\" ;;\n",
+            "  *' --cflags '*) echo \"-I$install/include {flags}${{STUB_DPDK_FLAG:+ $STUB_DPDK_FLAG}}\" ;;\n",
             "  *' --static --libs libdpdk '*) echo \"-L$install/lib -l:librte_eal.a -lm\" ;;\n",
             "  *) exit 1 ;;\nesac\n",
         ),
@@ -1011,14 +1012,21 @@ fn relocatable_head(machine: &str, root: &str, digest: &str) -> String {
     )
 }
 
-/// `recorded` runs the scratch crate's `install.sh record` over `install` in the lane's
-/// environment, with `STUB_DPDK_PREFIX` naming `prefix` where it is `Some`.
-fn recorded(lane: &Lane, krate: &Path, install: &Path, prefix: Option<&str>) -> Run {
+/// `record_command` is the scratch crate's `install.sh record` over `install`, as a command of
+/// the lane's environment.
+fn record_command(lane: &Lane, krate: &Path, install: &Path) -> Command {
     let mut command = lane.command("bash");
     command
         .arg(krate.join("native/install.sh"))
         .arg("record")
         .arg(install);
+    command
+}
+
+/// `recorded` runs [`record_command`] over `install`, with `STUB_DPDK_PREFIX` naming `prefix`
+/// where it is `Some`.
+fn recorded(lane: &Lane, krate: &Path, install: &Path, prefix: Option<&str>) -> Run {
+    let mut command = record_command(lane, krate, install);
     if let Some(prefix) = prefix {
         command.env("STUB_DPDK_PREFIX", prefix);
     }
@@ -1418,6 +1426,83 @@ fn an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest() {
         assert_eq!(step.code, Some(1), "{row}: {}", step.stderr);
         assert!(step.stderr.contains(&reason), "{row}: {}", step.stderr);
     }
+}
+
+/// `install.sh record` reads a record's include root by its bytes under a shell option it
+/// inherits. `BASHOPTS` in the environment turns `nocasematch` on in each `bash` that starts with
+/// it, as the first run shows, and under that option a `[[ ]]` match reads `/INCLUDE` as
+/// `/include`. The record's root is the first install's prefix and `/INCLUDE`, which gives no
+/// prefix, so the second install is compared by its raw digest, computed here from its files:
+/// `record` accepts the record that holds that value and refuses the one that holds the first's
+/// digest, naming the raw one as the install's. A `record` that read the root under the option
+/// would take the digest with the second's prefix replaced by that whole root, which is neither
+/// value.
+#[test]
+fn a_record_root_that_ends_in_another_case_of_include_gives_no_prefix_under_nocasematch() {
+    let lane = Lane::new();
+    let pair = relocated(&lane, digest_crate(&lane));
+    let mut blind = lane.command("bash");
+    blind
+        .env("BASHOPTS", "nocasematch")
+        .args(["-c", "[[ /INCLUDE == /include ]]"]);
+    let blind = lane.run(blind);
+    assert_eq!(blind.code, Some(0), "bash took no option: {}", blind.stderr);
+    let raw = summed(&pair.second, None);
+    assert_ne!(raw, pair.digest, "the header names no prefix");
+    let machine = machine();
+    let root = format!("{}/INCLUDE", shown(&pair.first));
+    let under_the_option = |digest: &str| {
+        written(&pair.record, relocatable_head(&machine, &root, digest));
+        let mut command = record_command(&lane, &pair.krate, &pair.second);
+        command.env("BASHOPTS", "nocasematch");
+        lane.run(command)
+    };
+    let step = under_the_option(&raw);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let step = under_the_option(&pair.digest);
+    let reason = format!(
+        "records headers with digest {}, and this install's headers digest {raw};",
+        pair.digest
+    );
+    refused(&step, &reason);
+}
+
+/// `install.sh record` splits the install's flags at spaces and tabs, so a flag that holds
+/// another white space character stays one word, as it does for the build's `metadata::answers`.
+/// The stand-in `pkg-config` prints a define whose value holds a no-break space behind the
+/// pair's flags. `record` accepts the second install against a record whose line holds that
+/// define as one word, and refuses a record whose line holds a space in the no-break space's
+/// place, two words, by the line it read: the install's flags with the define whole.
+#[test]
+fn a_flag_that_holds_a_no_break_space_stays_one_word_for_record() {
+    let lane = Lane::new();
+    let pair = relocated(&lane, digest_crate(&lane));
+    let machine = machine();
+    let (first, second) = (shown(&pair.first), shown(&pair.second));
+    let whole = "-DNOTE=a\u{a0}b";
+    let with = |root: &str, flag: &str| {
+        format!(
+            "Target: {machine}-unknown-linux-gnu. Flags: -I{root}/include {RELOCATABLE_FLAGS} {flag} -Inative"
+        )
+    };
+    let against = |flag: &str| {
+        let head = format!(
+            "{}\nHeader digest: {}\nOutput: o\n",
+            with(&first, flag),
+            pair.digest
+        );
+        written(&pair.record, head);
+        let mut command = record_command(&lane, &pair.krate, &pair.second);
+        command.env("STUB_DPDK_FLAG", whole);
+        lane.run(command)
+    };
+    let step = against(whole);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let step = against("-DNOTE=a b");
+    refused(
+        &step,
+        &format!("not this install's `{}`", with(&second, whole)),
+    );
 }
 
 /// The digest script takes `--prefixes` only with both prefixes ahead of an include root and
