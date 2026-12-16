@@ -465,8 +465,9 @@ fn a_read_from_one_root_takes_a_function_at_its_module_s_outer_depth_alone() {
     assert!(reader.declares_test("guides::refuses", k).unwrap());
 }
 
-/// Rust applies an outer attribute on a root's include of a sibling file to every item of the
-/// file, and the spliced text would carry it on the first alone. The root's read is refused with
+/// A `cfg` or `cfg_attr` on a root's include of a sibling file gates the whole expansion, Rust
+/// ignores any other attribute there, and the spliced text would carry it on the first item
+/// alone. The root's read is refused with
 /// the root's path, for an attribute on one line and for one that spans lines with a doc comment
 /// behind it, from each start. An inner attribute ahead of the include reads on, and so does an
 /// attributed include of a file that does not stand, which is left as written.
@@ -525,6 +526,41 @@ fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
             .unwrap()
     );
     assert!(reader.declares_test("own", OsStr::new("absent")).unwrap());
+}
+
+/// An include with an outer attribute inside a macro call's parentheses or brackets is the
+/// call's input. Each start leaves it as written and answers every id of the package: the
+/// root's own test and a module's test are found, and the test of the included file is not.
+#[test]
+fn an_attributed_include_inside_a_macro_call_faults_no_lookup_of_its_package() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    for (open, close) in [("(", ")"), ("[", "]")] {
+        let root = format!(
+            "discard!{open}\n#[cfg(any())]\ninclude!(\"body.rs\");\n{close};\n\
+             #[test]\nfn own() {{}}\nmod below;\n"
+        );
+        let top = planted(
+            "reader-grouped-include",
+            &[
+                ("crates/grouped/src/lib.rs", &root),
+                ("crates/grouped/src/body.rs", "#[test]\nfn inert() {}\n"),
+                ("crates/grouped/src/below.rs", "#[test]\nfn held() {}\n"),
+            ],
+        );
+        let grouped = OsStr::new("grouped");
+        let mut reader = Reader::new(&top.0);
+        for start in [Start::Roots, Start::Library] {
+            for id in ["own", "below::held"] {
+                let declared = reader.declares_test_from(id, grouped, start);
+                assert!(declared.unwrap(), "{id} {start:?} {open}");
+            }
+            let declared = reader.declares_test_from("inert", grouped, start);
+            assert!(!declared.unwrap(), "{start:?} {open}");
+        }
+    }
 }
 
 /// `placed_read` expects identical source in crate `k`'s library root and integration target

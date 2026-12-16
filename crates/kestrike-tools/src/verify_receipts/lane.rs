@@ -285,7 +285,9 @@ impl ScopeViews {
         self.inner.iter().map(|span| &self.code[span.clone()])
     }
 
-    /// Whether as many `{` as `}` stand ahead of `at` in the masked code.
+    /// Whether as many `{` as `}` stand ahead of `at` in the masked code. Parentheses and
+    /// brackets count toward no depth, so an item inside a macro call's parentheses or brackets
+    /// is outside every block.
     pub fn outside_blocks(&self, at: usize) -> bool {
         let ahead = self.braces.partition_point(|&(brace, _)| brace < at);
         ahead == 0 || self.braces[ahead - 1].1 == 0

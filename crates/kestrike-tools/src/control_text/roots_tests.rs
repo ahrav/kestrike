@@ -439,9 +439,9 @@ fn a_placed_root_refuses_a_sibling_with_a_lone_carriage_return_ahead_of_a_line_e
 }
 
 /// Tokens inside the parentheses or brackets of a macro call are the call's input. `placed_root`
-/// preserves the attributed `include!("returned.rs")` as macro input and splices the top-level
-/// include. Inside an inline module, `placed_root` splices an unattributed include and rejects
-/// an include with an outer attribute.
+/// and `crate_roots` preserve the attributed `include!("returned.rs")` as macro input and
+/// splice the top-level include. Inside an inline module, both splice an unattributed include
+/// and reject an include with an outer attribute.
 #[test]
 fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
     let scratch = Scratch::new("sibling-inert");
@@ -456,9 +456,11 @@ fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
             format!("discard!{open}\n#[cfg(any())]\ninclude!(\"returned.rs\");\n{close};\n");
         fs::write(&lib, format!("{inert}include!(\"body.rs\");\n")).unwrap();
         let read = ("lib.rs", format!("{inert}#[test]\nfn t() {{}}\n\n"));
-        assert_eq!(placed_root(&package, false).expect(open), Some(read));
-        let refused = crate_roots(&package).expect_err(open);
-        assert_eq!(refused.path(), lib, "{open}");
+        assert_eq!(
+            placed_root(&package, false).expect(open),
+            Some(read.clone())
+        );
+        assert_eq!(crate_roots(&package).expect(open), [read], "{open}");
     }
     let held = "mod held {\n    #[cfg(any())]\n    include!(\"body.rs\");\n}\n";
     fs::write(&lib, held).unwrap();
@@ -469,7 +471,34 @@ fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
         words.starts_with("an outer attribute on the include"),
         "{words}"
     );
+    assert_eq!(crate_roots(&package).unwrap_err().path(), lib);
     fs::write(&lib, held.replace("    #[cfg(any())]\n", "")).unwrap();
     let read = ("lib.rs", "mod held {\n#[test]\nfn t() {}\n\n}\n".to_owned());
+    assert_eq!(placed_root(&package, false).unwrap(), Some(read.clone()));
+    assert_eq!(crate_roots(&package).unwrap(), [read]);
+}
+
+/// Rust decodes the escapes of a cooked string literal, so `include!("a\x2ers")` includes
+/// `a.rs`. `placed_root` opens no file for a literal that holds a backslash and leaves the
+/// include as written, beside a file whose name is the literal's written spelling;
+/// `crate_roots` reads that file.
+#[test]
+fn a_placed_root_leaves_an_include_whose_literal_holds_a_backslash_as_written() {
+    let scratch = Scratch::new("sibling-escaped");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    let root = "include!(\"a\\x2ers\");\ninclude!(\"plain.rs\");\n";
+    fs::write(source.join("lib.rs"), root).unwrap();
+    fs::write(source.join("a.rs"), "#[test]\nfn real() {}\n").unwrap();
+    fs::write(source.join("a\\x2ers"), "#[test]\nfn decoy() {}\n").unwrap();
+    fs::write(source.join("plain.rs"), "#[test]\nfn t() {}\n").unwrap();
+    let kept = "include!(\"a\\x2ers\");\n#[test]\nfn t() {}\n\n";
+    let read = ("lib.rs", kept.to_owned());
     assert_eq!(placed_root(&package, false).unwrap(), Some(read));
+    let opened = "#[test]\nfn decoy() {}\n\n#[test]\nfn t() {}\n\n";
+    assert_eq!(
+        crate_roots(&package).unwrap(),
+        [("lib.rs", opened.to_owned())]
+    );
 }

@@ -291,7 +291,15 @@ pub(crate) fn placed_root(
 
 /// `text`, the root at `root`, with each sibling include that stands in code and names a readable
 /// file of `source` replaced by that file's text, within [`LIMIT`] bytes in all. A strict `walk`
-/// preserves includes inside the parenthesis or bracket groups identified by [`enclosed`].
+/// preserves includes inside the parenthesis or bracket groups identified by [`enclosed`], and
+/// an include whose literal holds a backslash: Rust decodes the escape, so the written spelling
+/// can name another file. On every walk an include that carries an outer attribute inside such
+/// a group stays as written. Braces count toward no group, so an include in a macro call's
+/// braces is spliced as one in an inline module's is.
+///
+/// An include stays as written where its file is absent or no regular file, resolves outside
+/// `package`, fails to open or to read, holds more than [`LIMIT`] bytes or bytes outside
+/// UTF-8, or leaves a block comment open at its end.
 ///
 /// # Errors
 ///
@@ -319,7 +327,7 @@ fn spliced(
         if masked.as_bytes()[call.end() - 1] != b';' {
             continue;
         }
-        if walk.strict() && !outermost(&groups, call.start()) {
+        if walk.strict() && (found[1].contains('\\') || !outermost(&groups, call.start())) {
             continue;
         }
         let file = source.join(&found[1]);
@@ -335,6 +343,9 @@ fn spliced(
             continue;
         };
         if generated::attributed(&masked[..call.start()]) {
+            if !outermost(&groups, call.start()) {
+                continue;
+            }
             let words = "an outer attribute on the include of a sibling file: a cfg or cfg_attr \
                          gates the whole expansion and Rust ignores any other attribute on a \
                          macro call, and the reader can restate neither";
