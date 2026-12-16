@@ -432,14 +432,14 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
     let latest = saturation.rows.iter().map(|row| row.2).max().unwrap();
     assert_eq!(saturation.end_us, cutoff.max(latest));
 
-    let spanned = |phase: &'static str, span: &Phase, cpu_us: Option<u64>| {
+    let spanned = |phase: &'static str, span: &Phase, cpu_us: Option<u64>, ahead_us: u64| {
         let length_us = span.end_us - span.begin_us;
         let sampled = span.rows.len() as u64;
         Spanned {
             phase,
             length_us,
             flight: Flight {
-                in_flight_us: length_us,
+                in_flight_us: length_us - ahead_us,
                 released_us: 0,
             },
             rows: Counted {
@@ -460,9 +460,10 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
         (readable, readable),
         "a span states a processor time where this thread's processor clock can be read, and none where it cannot"
     );
+    // The steady span counts from the clock's first reading behind the pass's start, one step of the made clock behind its opening reading, and credits that step to no word; the saturation opens behind the start and is in flight for its whole length.
     let both = vec![
-        spanned("steady", steady, first.cpu_us),
-        spanned("saturation", saturation, second_span.cpu_us),
+        spanned("steady", steady, first.cpu_us, STEP_US),
+        spanned("saturation", saturation, second_span.cpu_us, 0),
     ];
     assert_eq!(ran.spans, both);
     assert_eq!(
@@ -692,7 +693,7 @@ fn a_pair_the_five_phases_refuse_cuts_the_capture_tenure_ahead_of_its_zeroing() 
     }
 }
 
-/// A plan that could not load starts no capture tenure, by the five phases' two checks and their words: a class of no body, though no row of the tape is of it, and concurrent fills that pass the staging limit by one byte are each cut ahead of the stand's admission and the zeroing. The stand here holds the owner lock of another directory than the one the tenure is asked to run in, so its admission refuses the plan that fits: under each plan at fault the cut is the plan's, the stand is asked for no stretch and no draw, and the directory keeps its owner file and every other entry as it stood.
+/// A plan that could not load, or whose spans do not fit the clock, starts no capture tenure, by the five phases' checks ahead of their zeroing and their words: a class of no body, though no row of the tape is of it, concurrent fills that pass the staging limit by one byte, and a refill cap or a saturation of more seconds than the clock holds in microseconds, are each cut ahead of the stand's admission and the zeroing. The stand here holds the owner lock of another directory than the one the tenure is asked to run in, so its admission refuses the plan that fits: under each plan at fault the cut is the plan's, the stand is asked for no stretch and no draw, and the directory keeps its owner file and every other entry as it stood.
 #[test]
 fn a_plan_that_could_not_load_cuts_the_capture_tenure_ahead_of_its_admission_and_its_zeroing() {
     let mut bodiless = plan();
@@ -706,11 +707,26 @@ fn a_plan_that_could_not_load_cuts_the_capture_tenure_ahead_of_its_admission_and
         body: STAGED_LIMIT / 2,
     };
     let past = STAGED_LIMIT / 2 + 1;
+    // A span of this many seconds does not fit the clock in microseconds.
+    let unclocked = u64::MAX / 1_000_000 + 1;
+    let uncapped = Plan {
+        refill_cap_s: unclocked,
+        ..plan()
+    };
+    let unsaturated = Plan {
+        saturation_s: unclocked,
+        ..plan()
+    };
     let rows = [
         (bodiless, "class 2: a body of 0 bytes".to_owned()),
         (
             overstaged,
             format!("staged: 2 fills of {past} bytes pass {STAGED_LIMIT}"),
+        ),
+        (uncapped, "refill_cap_s: a span past the clock".to_owned()),
+        (
+            unsaturated,
+            "saturation_s: a span past the clock".to_owned(),
         ),
         (
             plan(),
@@ -870,7 +886,7 @@ fn a_pass_released_inside_the_saturation_splits_that_span_between_in_flight_and_
         panic!("{:?}", ran.spans);
     };
     let flown = Flight {
-        in_flight_us: steady.length_us,
+        in_flight_us: steady.length_us - STEP_US,
         released_us: 0,
     };
     assert_eq!(steady.flight, flown);
@@ -881,6 +897,51 @@ fn a_pass_released_inside_the_saturation_splits_that_span_between_in_flight_and_
     assert!(in_flight_us > 0 && released_us > 0, "{saturation:?}");
     assert_eq!(in_flight_us + released_us, saturation.length_us);
     assert!(steady.held() && !saturation.held() && !ran.stands());
+}
+
+/// The steady span counts the pass in flight from the clock's first reading behind the pass's start, and not from its own opening reading, which is taken ahead of the start. On a clock whose reading behind the start comes late, the time up to that reading is credited to no word: the span's time in flight is its length less that time, with none released, and where that time passes 5 percent of the span the span is not held and the capture arm stands down by the share rule, with no cut. On the plain clock the same tenure stands.
+#[test]
+fn the_steady_span_counts_in_flight_from_the_reading_behind_the_pass_s_start() {
+    let (plan, tape) = (plan(), Tape::parse(TAPE).unwrap());
+    let plain = played(&plan, &Dir::new()).0;
+    let opened_us = phases(plain.samples.text())[1].begin_us;
+    assert!(
+        plain.stands(),
+        "premise: the tenure stands on the plain clock"
+    );
+    let late = |late_us: u64| {
+        let dir = Dir::new();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &plan.shape);
+        let now = Cell::new(FIRST_US);
+        // The reading directly behind the one the steady span opens with is the one behind the pass's start.
+        let ran = captured(&mut sim, dir.path(), &plan, &tape, || {
+            let behind_start = now.get() == opened_us;
+            now.set(now.get() + STEP_US + if behind_start { late_us } else { 0 });
+            Some(now.get())
+        });
+        assert_eq!(ran.cut, None, "{late_us}");
+        assert_eq!(phases(ran.samples.text())[1].begin_us, opened_us);
+        ran
+    };
+    for late_us in [0, 1_000, 200_000] {
+        let ran = late(late_us);
+        let steady = &ran.spans[0];
+        let flown = Flight {
+            in_flight_us: steady.length_us - STEP_US - late_us,
+            released_us: 0,
+        };
+        assert_eq!(steady.flight, flown, "{late_us}: {steady:?}");
+        let share = (steady.length_us * SHARE_PERCENT).div_ceil(100);
+        let held = flown.in_flight_us >= share;
+        assert_eq!((steady.held(), ran.stands()), (held, held), "{late_us}");
+        assert_eq!(
+            held,
+            late_us < 200_000,
+            "premise: the last reading passes the share"
+        );
+        assert!(ran.spans[1].held(), "the saturation opens behind the start");
+    }
 }
 
 /// A pass that an abandonment ends, and a pass that an unrecorded insertion releases, each leave the capture arm standing down: the pass's word leaves in flight at the read behind the change, so neither span holds its share, and the pass ends early at its next unit write, behind the saturation. The tenure itself runs to its stop with a whole samples file.

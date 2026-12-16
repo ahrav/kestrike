@@ -28,7 +28,7 @@ use super::super::cell::tools::{
 };
 use super::admission::{Io2, admitted};
 use super::cell_form::{guarded, tenures};
-use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies, renamed};
+use super::relay::{CAPTURED, Copied, SUFFIX, Saturated, Windowed, amended, copy_of, renamed};
 use super::stand::{Volume, tenured};
 use super::tenure::{Captured, Counted, captured, identity, thread_cpu_us};
 use crate::storage::warm_cycle;
@@ -147,13 +147,13 @@ pub(super) fn targets_read(path: &Path) -> std::io::Result<Vec<u8>> {
 /// The seal of one arm's targets copy: a run seals with [`Pinned::of`].
 pub(crate) type Seal<'s> = &'s dyn Fn(&[u8]) -> std::io::Result<Pinned>;
 
-/// The inputs of the two judge runs. With a targets file the arm "none"'s inputs hold the path of that arm's sealed copy, which lives as long as this value, and the capture arm's rows stand here unsealed: [`capture_by`](Self::capture_by) seals them, so a run seals that copy only behind the arm "none"'s verdict, and what the seal takes of the run's time, and a failure of it, are the capture arm's alone.
+/// The inputs of the two judge runs. With a targets file the arm "none"'s inputs hold the path of that arm's sealed copy, which lives as long as this value, and the file's bytes stand here for the capture arm: [`capture_by`](Self::capture_by) makes that arm's copy of them and seals it, so a run writes and seals no row of the capture arm ahead of the arm "none"'s verdict, and what the copy and its seal take of the run's time, and a failure of either, are the capture arm's alone.
 pub(crate) struct Judging {
     pub(crate) none: Inputs,
     /// The run's inputs as they were given, which the capture arm's inputs are made of.
     given: Inputs,
-    /// The capture arm's rows of the targets file; `None` in a run with no targets file.
-    capture: Option<Vec<u8>>,
+    /// The bytes of the targets file, which the capture arm's copy is made of where that arm's inputs are asked for; `None` in a run with no targets file.
+    targets: Option<Vec<u8>>,
     _none: Option<Pinned>,
 }
 
@@ -174,44 +174,44 @@ pub(super) fn sealed(copy: &[u8], seal: Seal<'_>) -> Result<Pinned, String> {
 }
 
 impl Judging {
-    /// Reads the sealed targets file that `inputs.targets` names, splits its rows by arm and seals the arm "none"'s copy.
+    /// Reads the sealed targets file that `inputs.targets` names, makes the arm "none"'s copy of it and seals that copy.
     pub(crate) fn of(inputs: &Inputs) -> Result<Self, String> {
         Self::sealed_by(inputs, &Pinned::of)
     }
 
-    /// [`of`](Self::of) with `seal` as the seal of the arm "none"'s copy. A failed read, a file that gives no copies, and a refused or failed seal of that copy ([`sealed`]) refuse both arms. The capture arm's copy is not sealed here.
+    /// [`of`](Self::of) with `seal` as the seal of the arm "none"'s copy. A failed read, a file that gives no copy, and a refused or failed seal of that copy ([`sealed`]) refuse both arms: the file is held to one grammar for either arm's copy. The capture arm's copy is neither made nor sealed here.
     pub(crate) fn sealed_by(inputs: &Inputs, seal: Seal<'_>) -> Result<Self, String> {
         let Some(targets) = &inputs.targets else {
             return Ok(Self {
                 none: inputs.clone(),
                 given: inputs.clone(),
-                capture: None,
+                targets: None,
                 _none: None,
             });
         };
         let failed = |error: std::io::Error| format!("the targets file: {:?}", error.kind());
-        let split = copies(&targets_read(targets).map_err(failed)?)?;
-        let none = sealed(&split.none, seal)?;
+        let bytes = targets_read(targets).map_err(failed)?;
+        let none = sealed(&copy_of(&bytes, Copied::None)?, seal)?;
         Ok(Self {
             none: Inputs {
                 targets: Some(none.path()),
                 ..inputs.clone()
             },
             given: inputs.clone(),
-            capture: Some(split.capture),
+            targets: Some(bytes),
             _none: Some(none),
         })
     }
 
-    /// The capture arm's inputs, with that arm's copy sealed by `seal`: the run's inputs as they were given where the run has no targets file, and the refusal of a copy above the bound or of a failed seal ([`sealed`]) otherwise, which refuses the capture judge alone.
+    /// The capture arm's inputs, with that arm's copy made of the targets file's bytes and sealed by `seal`: the run's inputs as they were given where the run has no targets file, and the refusal of a copy above the bound or of a failed seal ([`sealed`]) otherwise, which refuses the capture judge alone.
     pub(crate) fn capture_by(&self, seal: Seal<'_>) -> Result<CaptureInputs, String> {
-        let Some(rows) = &self.capture else {
+        let Some(bytes) = &self.targets else {
             return Ok(CaptureInputs {
                 inputs: self.given.clone(),
                 _copy: None,
             });
         };
-        let copy = sealed(rows, seal)?;
+        let copy = sealed(&copy_of(bytes, Copied::Capture)?, seal)?;
         Ok(CaptureInputs {
             inputs: Inputs {
                 targets: Some(copy.path()),
@@ -275,7 +275,7 @@ fn capture_named(held: &Path) -> Result<bool, String> {
     }
 }
 
-/// Removes the capture samples that an earlier run left in the held state directory `held`. An entry at the name that is no regular file is another writer's: it stays, and the run is refused there.
+/// Removes the capture samples that an earlier run left in the held state directory `held`. An entry at the name that is no regular file is another writer's: it stays, and the run is refused there. The check and the removal each go by the name, so an entry that takes the name between the two is the one removed; the cell's seal of its record removes by name in the same way behind a publication that was replaced.
 pub(super) fn stale(held: &Path) -> Result<(), String> {
     if !capture_named(held)? {
         return Ok(());
@@ -995,6 +995,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
             Ok((binding, tools))
         }) {
         Ok((binding, tools)) => {
+            // The cell stages the tape tool's output in a file it opens by name under the state directory, and that open gets no check of the held directory here: the tool file is one of the kind's frozen inputs.
             let tape = taped(
                 (&inputs, tools),
                 (&workload.kind, &workload_sha256),

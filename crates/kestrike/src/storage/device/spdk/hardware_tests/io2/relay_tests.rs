@@ -9,8 +9,8 @@ use super::super::cell::record::Ended;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
 use super::pass::{Flight, GAP_S};
 use super::relay::{
-    CAPTURED, Copies, NONE, SUFFIX, Saturated, Windowed, amended, capture_withheld, copies,
-    none_withheld, record, renamed,
+    CAPTURED, Copied, Copies, NONE, SUFFIX, Saturated, Windowed, amended, capture_withheld, copies,
+    copy_of, none_withheld, record, renamed,
 };
 use super::tenure::{Captured, Counted, SHARE_PERCENT, Spanned};
 
@@ -175,6 +175,32 @@ fn the_targets_copies_keep_each_number_as_the_file_spelled_it() {
     assert_eq!(String::from_utf8(all.capture).unwrap(), file(&[&twin]));
     let alone = copies(file(&[none]).as_bytes()).unwrap();
     assert_eq!(alone.none, all.none);
+}
+
+/// One arm's copy is made by itself and takes up none of the other arm's rows: the arm "none"'s copy of a file holds no byte of a capture row, and each arm's copy is that arm's copy of the pair. A file that the grammar refuses is refused for each arm alike.
+#[test]
+fn one_arm_s_targets_copy_is_made_without_the_other_arm_s_rows() {
+    let none = r#"{"id":"io2.hit-throughput","value":9,"note":"the arm none's"}"#;
+    let capture = r#"{"id":"io2.hit-throughput-capture","value":8,"note":"the capture arm's"}"#;
+    let file = |rows: &[&str]| format!(r#"{{"kind":"io2","targets":[{}]}}"#, rows.join(","));
+    let both = file(&[none, capture]);
+    let pair = copies(both.as_bytes()).unwrap();
+    let alone = copy_of(both.as_bytes(), Copied::None).unwrap();
+    let other = copy_of(both.as_bytes(), Copied::Capture).unwrap();
+    assert_eq!((&alone, &other), (&pair.none, &pair.capture));
+    let text = String::from_utf8(alone).unwrap();
+    assert!(
+        text.contains("the arm none's") && !text.contains("capture"),
+        "{text}"
+    );
+    let text = String::from_utf8(other).unwrap();
+    assert!(
+        text.contains("the capture arm's") && !text.contains("none's"),
+        "{text}"
+    );
+    let refused = br#"{"kind":"io2","targets":[{"value":1}]}"#;
+    let arms = [Copied::None, Copied::Capture].map(|arm| copy_of(refused, arm));
+    assert!(arms[0].is_err() && arms[0] == arms[1], "{arms:?}");
 }
 
 /// Of the judge's lines the case keeps the measures its caller names, in the judge's order, each under its target's name with the caller's suffix added and with its figures as the judge printed them: for the capture arm the three measures with `-capture`.

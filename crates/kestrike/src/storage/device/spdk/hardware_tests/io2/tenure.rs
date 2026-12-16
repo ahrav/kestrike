@@ -440,6 +440,9 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         let begin_us = self.now()?;
         self.left.samples.begin("steady", begin_us, None)?;
         pass.borrow_mut().start(begin_us)?;
+        // The pass is in flight from its start, which lies behind the span's opening reading: the span counts from the clock's first reading behind the start's return, and the time up to that reading is credited to no word.
+        let live_us = self.now()?;
+        pass.borrow_mut().live(live_us);
         let replay = Mode::Open {
             begin_us,
             until_us: None,
@@ -544,7 +547,7 @@ fn steady_rows<'t>(plan: &Plan, tape: &'t Tape) -> Option<&'t [Row]> {
     tape.open().get(..usize::try_from(rows).ok()?)
 }
 
-/// Whether `tape` is the tape of `plan`'s workload, by the rule the five phases hold the pair to ahead of their zeroing: the plan's rate; a load of the plan's population, which is not empty; an open section of exactly the plan's rate over the longer of its steady and its restart span; every row of a class the plan holds; every get of the open section below the population, and every saturation get, of the class its key was loaded with; and the open section's gets at or past the population naming the keys behind the population in their order. The capture tenure plays the steady rows below the population and the saturation alone, and holds the whole pair all the same: its tape is the one the five phases play behind it, and a pair they refuse is refused here ahead of the capture's zeroing.
+/// Whether `tape` is the tape of `plan`'s workload, by the rule the five phases hold the pair to ahead of their zeroing: the plan's rate; a load of the plan's population, which is not empty; an open section of exactly the plan's rate over the longer of its steady and its restart span; every row of a class the plan holds; every get of the open section below the population, and every saturation get, of the class its key was loaded with; and the open section's gets at or past the population naming the keys behind the population in their order. The capture tenure plays the steady rows below the population and the saturation alone, and holds the whole pair all the same: its tape is the one the five phases play behind it, and a pair this rule refuses is refused here ahead of the capture's zeroing. The rule holds the pair alone: the plan's classes and its spans are held by [`staged`] and [`within_clock`].
 fn fits(plan: &Plan, tape: &Tape) -> bool {
     let (load, open, saturation) = (tape.load(), tape.open(), tape.saturation());
     let spans = plan.steady_s.max(plan.restart_span_s);
@@ -588,6 +591,20 @@ fn staged(plan: &Plan, slots: NonZeroUsize) -> Result<(), Cut> {
     }
 }
 
+/// The check of the plan's spans that the five phases make ahead of their zeroing, with its cut words: the saturation, the restart span and the refill cap each fit the clock in microseconds. The capture tenure runs none of the last two, and holds them all the same: a plan the five phases would refuse there is refused here, ahead of the stand's admission and of a zeroing that would be spent on it.
+fn within_clock(plan: &Plan) -> Result<(), Cut> {
+    let spans = [
+        ("saturation_s", plan.saturation_s),
+        ("restart_span_s", plan.restart_span_s),
+        ("refill_cap_s", plan.refill_cap_s),
+    ];
+    let past = |(_, seconds): &(&str, u64)| seconds.checked_mul(SECOND_US).is_none();
+    match spans.into_iter().find(past) {
+        Some((name, _)) => Err(Cut::new(format!("{name}: a span past the clock"))),
+        None => Ok(()),
+    }
+}
+
 fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     stand: &mut S,
     arm: &mut Arm<'_, C>,
@@ -596,6 +613,7 @@ fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
         return Err(Cut::new("tape"));
     }
     staged(arm.plan, arm.slots)?;
+    within_clock(arm.plan)?;
     outlast_us(arm.plan)?;
     arm.dir = admitted(stand, &arm.dir)?;
     let held = match stand.lock() {

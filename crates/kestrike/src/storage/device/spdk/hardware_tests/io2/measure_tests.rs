@@ -293,10 +293,16 @@ fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targ
     let spans = arm["spans"].as_array().unwrap();
     let phases: Vec<&Value> = spans.iter().map(|span| &span["phase"]).collect();
     assert_eq!(phases, ["steady", "saturation"]);
-    for span in spans {
+    // The steady span counts from the clock's first reading behind the pass's start, one step of the made clock behind its opening reading, and the record states that step in flight for no word.
+    let stated = |span: &Value, member: &str| span[member].as_u64().unwrap();
+    for (span, ahead_us) in spans.iter().zip([STEP_US, 0]) {
         assert_eq!(
-            (&span["in_flight_us"], &span["released_us"]),
-            (&span["length_us"], &json!(0))
+            (
+                stated(span, "in_flight_us") + ahead_us,
+                &span["released_us"]
+            ),
+            (stated(span, "length_us"), &json!(0)),
+            "{span}"
         );
     }
     let encode_us = run.capture.encode_us;
@@ -570,6 +576,73 @@ fn a_targets_copy_above_the_judge_s_bound_is_refused_ahead_of_its_seal() {
         assert_eq!(std::fs::read(copy).unwrap(), *rows, "the arm's own rows");
     }
     assert!(split.none != split.capture && split.none != TARGETS.as_bytes());
+}
+
+/// A capture arm that does not stand, or whose samples have no sealed copy, has no targets copy made or sealed for it, and the arm "none"'s half of a run's end makes and seals that arm's copy alone: one seal for each such run, of the arm "none"'s rows, where a run whose capture arm stands seals two. By its source the arm "none"'s half writes no row of the capture arm.
+#[test]
+fn a_capture_arm_that_does_not_stand_has_no_targets_copy_made_or_sealed() {
+    let seals = std::cell::RefCell::new(Vec::new());
+    let seal = |bytes: &[u8]| {
+        seals.borrow_mut().push(bytes.to_vec());
+        Pinned::of(bytes)
+    };
+    let split = copies(TARGETS.as_bytes()).unwrap();
+    let ended = |run: &Run, capture: bool| {
+        let inputs = inputs(run.state.path(), true);
+        std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
+        stand_in(&inputs, &CAPTURE_LINES, 0);
+        seals.borrow_mut().clear();
+        let end = End {
+            inputs: &inputs,
+            kind: "made",
+            tools: &run.tools,
+            sealing: Some(&run.sealing),
+            samples: run.copies.0.as_ref(),
+            limit_us: clock_us().unwrap() + 600_000_000,
+            rate: 3,
+            saturation: None,
+            seal: &seal,
+        };
+        let arm = capture.then_some((&run.capture, run.copies.1.as_ref()));
+        let ended = end.judged(Ok(&run.none), arm, Ok("ok".to_owned()), provenance());
+        assert_eq!(ended.exit, 0, "{}", ended.record);
+        seals.borrow().clone()
+    };
+    let alone = vec![split.none.clone()];
+    let early = Run::new(Some(FIRST_US + 600_000));
+    assert!(!early.capture.stands(), "premise: a pass that ended early");
+    assert_eq!(
+        ended(&early, true),
+        alone,
+        "a capture arm that does not stand"
+    );
+    let mut unpublished = Run::new(None);
+    unpublished.copies.1 = None;
+    assert!(unpublished.capture.stands());
+    assert_eq!(
+        ended(&unpublished, true),
+        alone,
+        "no sealed copy of the samples"
+    );
+    let whole = Run::new(None);
+    assert_eq!(ended(&whole, false), alone, "a run with no capture arm");
+    assert_eq!(
+        ended(&whole, true),
+        [split.none, split.capture],
+        "an arm that stands"
+    );
+
+    let source = include_str!("measure.rs");
+    let half = source
+        .split("    pub(crate) fn sealed_by(")
+        .nth(1)
+        .expect("the arm none's half");
+    let half = half.split("\n    }\n").next().unwrap();
+    assert!(half.contains("copy_of(&bytes, Copied::None)"), "{half}");
+    assert!(
+        !half.contains("Copied::Capture") && !half.contains("copies("),
+        "{half}"
+    );
 }
 
 /// A pass that ended early stands the capture arm down: the run prints every line of the arm "none" and no line of the capture arm, the capture samples are not judged, and `RECORD` states the spans and what ended the pass.
