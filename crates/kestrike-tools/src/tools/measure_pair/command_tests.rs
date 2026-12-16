@@ -390,6 +390,65 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     assert_eq!(held(&stated, &["expected", ROWS[4]]), counts(799, 1));
 }
 
+/// A steady GET of a key outside the population is a request of the fills' row whatever its
+/// outcome, and it ended otherwise where it ended as anything but a miss. The driver's fixture
+/// with one such GET ended as a hit, or refused, and no fill behind it gives the note of the
+/// fills' row, one of its 799 requests, and its other six lines; the hit rows expect the 2,401
+/// GETs of the population as before, and the hit on a key the run should not hold is no
+/// request of theirs.
+#[test]
+fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_row() {
+    let driver = driver();
+    let steady = rows(&driver, "steady");
+    let miss = steady.clone().find(|at| driver[*at].contains("\"miss\""));
+    let miss = miss.expect("a miss");
+    let misses = steady.filter(|at| driver[*at].contains("\"miss\""));
+    let misses = misses.count();
+    let body = number(&driver[miss], 5);
+    let class = workload()
+        .object_bytes()
+        .iter()
+        .position(|size| *size == body);
+    let compared = body + workload().metadata_bytes()[class.expect("a class")];
+    let ended_as = |outcome: &str, compared: Option<u64>| {
+        let mut lines = driver.clone();
+        lines[miss] = with(&driver[miss], 6, outcome);
+        lines.remove(miss + 1);
+        let last = lines.len() - 1;
+        let closing = counted(&lines[last], "fills", |fills| fills - 1);
+        lines[last] = counted(&closing, "read_back", |read| read - 1);
+        if let Some(compared) = compared {
+            lines[miss] = with(&lines[miss], 7, compared);
+            let closing = counted(&lines[last], "hits", |hits| hits + 1);
+            lines[last] = counted(&closing, "compared_bytes", |bytes| bytes + compared);
+        }
+        lines
+    };
+    let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
+    let desk = Desk::new();
+    for (lines, uncounted) in [
+        (ended_as("\"hit\"", Some(compared)), misses - 1),
+        (ended_as("\"refused\"", None), misses),
+    ] {
+        let path = desk.path(&format!("record-{uncounted}.json"));
+        let ended = desk.lines(&lines, &["--record", path.to_str().expect("UTF-8")]);
+        assert_eq!(ended.code, 0, "{:?}", ended.err);
+        assert_eq!(targets(&ended.out), kind_rows(&printed));
+        let notes = [
+            format!(
+                "measure-pair: {uncounted} samples are neither a hit nor an acknowledged fill \
+                 and count for no measure"
+            ),
+            others(ROWS[4], 1, 799),
+        ];
+        assert_eq!(ended.err, notes);
+        let record = fs::read_to_string(&path).expect("the record stands");
+        let record = json::parse(&record).expect("the record is JSON");
+        let hits = r#"{"requests": 2401, "others": 0}"#;
+        assert_eq!(held(&record, &["expected", ROWS[0]]), hits);
+    }
+}
+
 /// The member of `value` that the keys of `path` lead to, as one line of JSON.
 fn held(value: &Value, path: &[&str]) -> String {
     let member = path.iter().fold(value, |value, key| match value {

@@ -4,9 +4,10 @@
 //! A latency line stands on the requests its row expects. `hit-latency-p50`, `-p90` and `-p99`
 //! expect the steady GETs of a key of the population, which in the hit gate's form is every
 //! GET, `hit-latency-large-p99` those of them whose body is `large_object_bytes`, and
-//! `fill-latency-p99` the steady GETs of a key outside the population that missed, each with the
+//! `fill-latency-p99` the steady GETs of a key outside the population, each with the
 //! fill directly behind it. A request of a hit row ended with another outcome where its GET is
-//! no hit, and one of the fills' row where its fill is not acknowledged. Where more than one in
+//! no hit, and one of the fills' row where its GET ended as anything but a miss, a hit among
+//! them, or where its fill is not acknowledged: the miss is the request's planned course. Where more than one in
 //! a thousand of a row's expected requests ended with another outcome, the others times 1,000
 //! above the expected, the row gives a note with both counts and no line; under that bound its
 //! line stands on the latencies of the requests that ended as it expects, the hits' and the
@@ -87,18 +88,17 @@ pub(super) fn tallies(workload: &Workload, run: &Run) -> [Tally; 3] {
     let hit = |get: &Request| (get.outcome == Outcome::Hit).then_some(get.latency_us);
     let held = || gets.clone().filter(|(_, get)| !get.absent);
     let large = held().filter(|(_, get)| get.bytes == workload.large_object_bytes());
-    let missed = gets
-        .clone()
-        .filter(|(_, get)| get.absent && get.outcome == Outcome::Miss);
-    let filled = |(at, _): (usize, &Request)| {
+    let absent = gets.clone().filter(|(_, get)| get.absent);
+    let filled = |(at, get): (usize, &Request)| {
         let fill = run.requests.get(at + 1).filter(|fill| fill.fill);
+        let fill = fill.filter(|_| get.outcome == Outcome::Miss);
         let acked = fill.filter(|fill| fill.outcome == Outcome::Acked);
         acked.map(|fill| fill.latency_us)
     };
     [
         Tally::of(held().map(|(_, get)| hit(get))),
         Tally::of(large.map(|(_, get)| hit(get))),
-        Tally::of(missed.map(filled)),
+        Tally::of(absent.map(filled)),
     ]
 }
 
