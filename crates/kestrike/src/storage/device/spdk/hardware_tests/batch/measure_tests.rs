@@ -426,7 +426,7 @@ fn rigs_behind_an_unproven_stop_refuse_every_stretch_and_draw() {
     assert!(rigs.drawn.is_empty(), "no session of the earlier draw");
 }
 
-/// The case holds the callback of SPDK's log ahead of every other act of `command`: `command` is the hold, the queued run, the hold's drop and the status, under one safety note, and the case alone calls it. `measured` reads the CPUs of its thread into the shape behind the inputs' check and ahead of `bound`, which hands the shape to the environment's start.
+/// The case holds the callback of SPDK's log ahead of every other act of `command`: `command` is the hold, the queued run, the hold's drop and the status, under one safety note, and the case alone calls it. `measured` reads the CPUs of its thread into the shape behind the inputs' check and ahead of `bound`, which hands the shape to the environment's start. Directly ahead of `bound` stands the gate of the cell's measure command: a caller that is not root, or that is not in the host's PID namespace, gets the usage text.
 #[test]
 fn the_command_holds_the_log_ahead_of_the_run() {
     let command = body(OWN, "\nfn command(", "\n}\n");
@@ -454,10 +454,14 @@ fn the_command_holds_the_log_ahead_of_the_run() {
             "letmutgiven=matchgiven(var){Ok(given)=>given,Err(reason)=>returnusage(&reason),};",
             "matchcpus().and_then(|pair|startable(&pair).map(|()|pair)){",
             "Ok(pair)=>given.batch.shape.cpus=Some(pair),Err(reason)=>returnusage(&reason),}",
-            "own_euid()!=0",
-            "bound(var,host,&given,kind)",
+            concat!(
+                "lethost=Host::system();ifown_euid()!=0||!host.in_initial_pid_namespace()",
+                ".is_ok_and(|own|own){returnusage(\"\");}bound(var,host,&given,kind)",
+            ),
         ],
     );
+    let root = "usage(\"measure runs as root in the host's PID namespace\")";
+    assert_eq!(OWN.matches(root).count(), 1, "{root}");
     assert!(
         measured.ends_with("bound(var,host,&given,kind)"),
         "{measured}"

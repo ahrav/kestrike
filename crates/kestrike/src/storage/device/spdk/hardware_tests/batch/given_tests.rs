@@ -267,6 +267,10 @@ fn inputs_through_second_mounts_are_refused() -> Result<(), String> {
     for entry in ["cell-record", "soak-store/record", "notes/workload.json"] {
         std::fs::copy(&file, state.join(entry)).unwrap();
     }
+    let outside = inputs.dir().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::copy(&file, outside.join("workload.json")).unwrap();
+    std::os::unix::fs::symlink(&outside, state.join("cell-samples")).unwrap();
     bound_over(&state, &alias)?;
     bound_over(&state.join("soak-store"), &store)?;
     let taken = |path: PathBuf, short: &'static str| {
@@ -287,6 +291,8 @@ fn inputs_through_second_mounts_are_refused() -> Result<(), String> {
             refused,
             "a kept directory"
         );
+        let linked = alias.join("cell-samples/workload.json");
+        assert_eq!(taken(linked, short), refused, "below a link at a kept name");
         assert_eq!(
             taken(alias.join("notes/workload.json"), short),
             None,
@@ -300,7 +306,7 @@ fn inputs_through_second_mounts_are_refused() -> Result<(), String> {
     Ok(())
 }
 
-/// An input that is reached through a second mount is refused where it is an entry the state directory keeps, though no name of its path is one: at a kept name through a second mount of the state directory, below a directory the cell keeps through that mount, and below a second mount of such a directory itself. A file at a free name through the second mount is taken. The case binds the directories in a mount namespace of a child of its own, and says that it is skipped where the host gives no such namespace or binds no directory there.
+/// An input that is reached through a second mount is refused where it is an entry the state directory keeps, though no name of its path is one: at a kept name through a second mount of the state directory, below a directory the cell keeps through that mount, and below a second mount of such a directory itself. A file below a link that stands at a kept name is refused through the second mount as well: no entry the directory keeps has its device and inode, and its name in the state directory judges it. A file at a free name through the second mount is taken. The case binds the directories in a mount namespace of a child of its own, and says that it is skipped where the host gives no such namespace or binds no directory there.
 #[test]
 fn an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_keeps_it() {
     use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
@@ -367,7 +373,7 @@ fn given_takes_neither_the_rate_the_durations_nor_the_seed_list() {
     assert_eq!(shaped(&first), shaped(&second));
 }
 
-/// A missing variable is refused by its name, and so is each value outside its form: an unknown row, a seed that is no 64-bit number, a count of 0 or past its bound, more fills than the workload's population, a workload path that is relative, absent or no workload, and a workload or a manifest whose last name starts as a batch record's does, in any directory, or that stands at a name the cell keeps in the state directory.
+/// A missing variable is refused by its name, and so is each value outside its form: an unknown row, among them a word that only starts as a row's word does, a seed that is no 64-bit number, a count of 0 or past its bound, more fills than the workload's population, a workload path that is relative, absent or no workload, and a workload or a manifest whose last name starts as a batch record's does, in any directory, or that stands at a name the cell keeps in the state directory.
 #[test]
 fn a_missing_or_refused_variable_is_named() {
     let named = |short: &str| format!("KESTRIKE_CELL_{short}");
@@ -392,6 +398,8 @@ fn a_missing_or_refused_variable_is_named() {
     let refused = [
         ("ROW", "load"),
         ("ROW", "Hit"),
+        ("ROW", "fills"),
+        ("ROW", "hits"),
         ("ROW", ""),
         ("SEED", "-1"),
         ("SEED", "1.5"),
