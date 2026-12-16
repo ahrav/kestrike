@@ -188,7 +188,6 @@ pub(super) fn given(var: Var<'_>) -> Result<Given, String> {
     let batch = Batch {
         row,
         pattern: pattern.map_err(named)?,
-        fills,
         hits,
         shape,
         limit_us,

@@ -9,7 +9,7 @@ use super::super::cell::sim::Sim;
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
 use super::requests::{Row, fills, hits, work};
 use super::run::served;
-use super::sums::{Room, Slot, Slotted, Summed, Sums};
+use super::sums::{Room, Slot, Slotted, Summed, Sums, Unworked};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{Crc32c, ReadEvent, ReadOp, ReadStatus, ServingAuthority, Storage};
@@ -255,6 +255,7 @@ fn a_hit_takes_the_sum_of_a_read_at_its_own_version_alone() {
         "the hit is handed on in error"
     );
     assert_eq!(ops.slots(), [None]);
+    assert_eq!(ops.unworked(), Some((get(3), Unworked::Sum)), "its cause");
     assert_eq!((work(ops.slots()), ops.digest(1)), (None, None));
     assert!(!sums.borrow().untaken(), "the unusable sum is dropped");
     assert_eq!(sums.borrow_mut().taken(3, 2), None);
@@ -289,6 +290,8 @@ fn gets_of_two_versions_in_one_stretch_leave_no_digest() {
     assert_eq!(ops.start(0, get_at(3, 1)), None);
     let crossed = ops.start(1, get_at(3, 2));
     assert_eq!(crossed, Some(Outcome::Error), "another version");
+    let cause = Some((get_at(3, 2), Unworked::Version));
+    assert_eq!(ops.unworked(), cause, "its cause");
     let mut ended = Vec::new();
     ops.settle(&mut ended);
     assert_eq!(ended, [(0, Outcome::Hit)], "one get reached the operations");
@@ -603,8 +606,8 @@ fn a_step_folds_its_own_events_alone_where_the_output_holds_an_earlier_step_s() 
     let storages = Storages::default();
     let (_, tenure) = open(&mut sim, scratch.path(), shape, &storages, &mut admit);
     let mut tenure = tenure.expect("a cold open");
-    let mut rows = fills(pattern, batch.fills).unwrap();
-    rows.extend(hits(pattern, batch.fills, batch.hits).unwrap());
+    let mut rows = fills(pattern, batch.pattern.keys).unwrap();
+    rows.extend(hits(pattern, batch.pattern.keys, batch.hits).unwrap());
     let sums = RefCell::new(Sums::new());
     let mut twice = Twice(Summed::over(&mut sim, &sums));
     let local = Local::new(&mut twice, &mut tenure, seed, classes).expect("a reader");
@@ -704,7 +707,7 @@ fn a_read_that_a_step_ends_in_a_device_error_leaves_its_chunk_to_no_hit_of_its_k
     let (shape, pattern) = (&batch.shape, &batch.pattern);
     let (seed, classes) = (pattern.seed, shape.classes.as_slice());
     let long = |key: &u64| classes[pattern.class(*key)].body > 100_000;
-    let key = (0..batch.fills)
+    let key = (0..batch.pattern.keys)
         .find(long)
         .expect("a key of the long class");
     let scratch = super::run_tests::Scratch::new();
@@ -715,7 +718,7 @@ fn a_read_that_a_step_ends_in_a_device_error_leaves_its_chunk_to_no_hit_of_its_k
     let storages = Storages::default();
     let (_, tenure) = open(&mut sim, scratch.path(), shape, &storages, &mut admit);
     let mut tenure = tenure.expect("a cold open");
-    let mut rows = fills(pattern, batch.fills).unwrap();
+    let mut rows = fills(pattern, batch.pattern.keys).unwrap();
     let request = Request {
         class: pattern.class(key),
         ..get(key)
@@ -738,7 +741,7 @@ fn a_read_that_a_step_ends_in_a_device_error_leaves_its_chunk_to_no_hit_of_its_k
     assert!(ran.is_ok(), "{ran:?}");
     let class = classes[pattern.class(key)];
     let whole = content(seed, key, 1, class.metadata + class.body);
-    let gets = &ops.slots()[batch.fills as usize..];
+    let gets = &ops.slots()[batch.pattern.keys as usize..];
     assert_eq!(gets, [None, hit(key, &whole)]);
     let left = sums.borrow_mut().taken(key, 1);
     assert_eq!(left, None, "the chunk's sum is dropped");

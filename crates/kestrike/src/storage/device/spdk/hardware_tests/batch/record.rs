@@ -109,7 +109,7 @@ pub(super) fn line(
     let record = json!({
         "row": batch.row.word(),
         "seed": batch.pattern.seed,
-        "fills": batch.fills,
+        "fills": batch.pattern.keys,
         "hits": batch.hits,
         "concurrency": batch.shape.concurrency,
         "open": opened["open"],

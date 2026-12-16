@@ -2,20 +2,23 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::super::cell::binding::{self, OwnerLock};
 use super::super::cell::device::Sessions;
-use super::super::cell::ops::{Class, Op, Outcome, Request, content};
-use super::super::cell::owner::{Cut, OpenRecord, Opened, OwnerFile, Shape, admit_store};
+use super::super::cell::ops::{Class, Local, Op, Outcome, Request, content};
+use super::super::cell::owner::{
+    Cut, OpenRecord, Opened, OwnerFile, Shape, Storages, admit_store, clean_stop, open,
+};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::phases::{Plan, five_phases};
 use super::super::cell::samples::FILE_LIMIT;
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tape::Tape;
-use super::super::cell::timed::Sample;
+use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
 use super::requests::{Batch, REFUSED, Row, fills, hits};
 use super::run::{Bench, Ran, Runner, Stretch, held_form, refused, sent, served};
 use super::sums::Room;
@@ -119,7 +122,6 @@ pub(super) fn batch(row: Row, seed: u64, (fills, hits): (u64, u64), concurrency:
     Batch {
         row,
         pattern,
-        fills,
         hits,
         shape,
         limit_us: u64::MAX,
@@ -158,10 +160,12 @@ fn work_of(row: Row, seed: u64, counts: (u64, u64), concurrency: u32) -> String 
 fn expected(batch: &Batch) -> String {
     let crc = Crc32c::detect();
     let keys: Vec<u64> = match batch.row {
-        Row::Fill => (0..batch.fills).collect(),
+        Row::Fill => (0..batch.pattern.keys).collect(),
         Row::Hit => {
             let mut draws = crate::storage::seeded::SplitMix64::new(batch.pattern.seed);
-            (0..batch.hits).map(|_| draws.below(batch.fills)).collect()
+            (0..batch.hits)
+                .map(|_| draws.below(batch.pattern.keys))
+                .collect()
         }
     };
     let mut digest = crc.start();
@@ -221,8 +225,8 @@ fn a_work_digest_whose_first_digit_is_0_is_printed_in_eight_digits() {
 #[test]
 fn the_fills_are_the_keys_in_order_and_the_hits_are_the_seed_s_draws_of_filled_keys() {
     let batch = batch(Row::Hit, 11, (24, 500), 8);
-    let filled = fills(&batch.pattern, batch.fills).unwrap();
-    let read = hits(&batch.pattern, batch.fills, batch.hits).unwrap();
+    let filled = fills(&batch.pattern, batch.pattern.keys).unwrap();
+    let read = hits(&batch.pattern, batch.pattern.keys, batch.hits).unwrap();
     let mut draws = crate::storage::seeded::SplitMix64::new(11);
     let drawn: Vec<u64> = (0..500).map(|_| draws.below(24)).collect();
     for (rows, op, keys) in [
@@ -467,7 +471,7 @@ fn batch_stands_ahead_of_the_first_counted_request_and_work_behind_the_last() {
 /// The tape of a standing run whose load is `batch`'s fills: each key in the pattern's class under the batch's seed, with one open row and the saturation's rows of filled keys.
 fn tape_of(batch: &Batch) -> Tape {
     let class = |key: u64| batch.pattern.class(key);
-    let (seed, keys, digest) = (batch.pattern.seed, batch.fills, "0".repeat(64));
+    let (seed, keys, digest) = (batch.pattern.seed, batch.pattern.keys, "0".repeat(64));
     let mut text = format!(
         "{{\"form\":1,\"kind\":\"made\",\"seed\":{seed},\"workload_sha256\":\"{digest}\"}}\n"
     );
@@ -506,7 +510,7 @@ fn standing(batch: &Batch, dir: &Path) -> FirstTenure {
     let plan = Plan {
         shape: batch.shape.clone(),
         run: "made".to_owned(),
-        population: batch.fills,
+        population: batch.pattern.keys,
         rate: 1,
         steady_s: 0,
         saturation_s: 0,
@@ -787,6 +791,71 @@ fn a_get_that_is_no_hit_cuts_the_run_with_no_work_line() {
         text.starts_with("\nBATCH ") && !text.contains("WORK"),
         "{text}"
     );
+}
+
+/// A hit that ends with no sum fails the run in words that name its cause. Ahead of the hit stretch the case removes the owner file, and a cold tenure of its own fills key 0, the one filled key, at version 2 and ends with a clean stop, so the device holds another version than the row's gets ask. The first counted get ends hit by the cell's operations, whose comparison goes by the read's own version, and its read left no sum at version 1: the runner cuts the run there with the get's key and that cause, where the loop's own cut reads an error alone, with the tenure stopped, `BATCH` printed and no `WORK`. The same run with no such tenure is whole.
+#[test]
+fn a_hit_that_ends_with_no_sum_cuts_the_run_in_words_that_name_its_cause() {
+    let batch = batch(Row::Hit, 7, (1, 4), 1);
+    let classes = batch.shape.classes.as_slice();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let mut newer = |sim: &mut Sim<'_>| {
+        std::fs::remove_file(dir.join(state::OWNER)).unwrap();
+        let storages = Storages::default();
+        let mut admit = || Ok(());
+        let (record, tenure) = open(sim, dir, &batch.shape, &storages, &mut admit);
+        assert_eq!(record.open, Opened::Cold, "premise: no owner file");
+        let mut tenure = tenure.expect("premise: a tenure");
+        let request = Request {
+            op: Op::Fill,
+            key: 0,
+            version: 2,
+            class: batch.pattern.class(0),
+        };
+        let rows = [timed::Row {
+            offset_us: None,
+            request,
+        }];
+        let bounds = Bounds {
+            concurrency: NonZeroUsize::MIN,
+            cut_us: u64::MAX,
+            cut: "limit",
+            phase: "newer",
+            filling: true,
+            ends: Ends::AtPoll,
+        };
+        let mut ops = Local::new(sim, &mut tenure, batch.pattern.seed, classes).unwrap();
+        let mut take = |sample: Sample| served("newer", &sample);
+        let rows = (rows.as_slice(), classes);
+        let filled = timed::run(
+            &mut ops,
+            &mut ticking(),
+            rows,
+            Mode::Closed,
+            bounds,
+            &mut take,
+        );
+        assert!(filled.is_ok(), "premise: the fill at version 2: {filled:?}");
+        drop(ops);
+        let mut admit = || Ok(());
+        clean_stop(sim, tenure, &mut admit).expect("premise: a clean stop");
+    };
+    let Watched { ran, text, .. } = watched(&batch, dir, &mut newer);
+    let unsummed = "hit: get of key 0 hit with no sum of a complete read at its version";
+    assert_eq!(ran.cut, Some(Cut::new(unsummed)));
+    let words: Vec<Opened> = ran.opens.iter().map(|open| open.open).collect();
+    assert_eq!(words, [Opened::Cold, Opened::Warm]);
+    assert_eq!(ran.lines.len(), 1, "{text}");
+    assert!(
+        text.starts_with("\nBATCH ") && !text.contains("WORK"),
+        "{text}"
+    );
+
+    let scratch = Scratch::new();
+    let Watched { ran, text, .. } = watched(&batch, scratch.path(), &mut |_| {});
+    assert_eq!(ran.cut, None, "{text}");
+    assert_eq!(ran.lines.len(), 2, "{text}");
 }
 
 /// Each sample of a batch ends acknowledged, for a fill, or hit, for a get; every other end is a cut that names the phase, the operation, the key and the outcome.
@@ -1101,7 +1170,7 @@ fn a_row_of_hits_at_concurrency_8_holds_more_reads_in_flight_than_at_concurrency
     assert_eq!(first, second);
 }
 
-/// A batch that does not fit is cut ahead of its first stretch, over a bench that notes every call and is called by none, with no open and no line: a batch of no concurrency; one of 5362 fills in flight, the least count at which fills of the largest class, each with its metadata and its body, would stage past the cell's bound of 1 GiB; one whose shape and pattern hold a class with a body of 0 bytes, the first class or the second, cut in the words of the cell's five-phase runner with the class's index; one whose shape holds another length in a class than its pattern does, at an index both hold; a row `hit` of no fills, whose first draw would be below 0; one whose count of fills is past its pattern's keys; and a row `hit` of no hits. A row `fill` counts its fills alone, so it runs whole with a count of hits of 0.
+/// A batch that does not fit is cut ahead of its first stretch, over a bench that notes every call and is called by none, with no open and no line: a batch of no concurrency; one of 5362 fills in flight, the least count at which fills of the largest class, each with its metadata and its body, would stage past the cell's bound of 1 GiB; one whose shape and pattern hold a class with a body of 0 bytes, the first class or the second, cut in the words of the cell's five-phase runner with the class's index; one whose shape holds another length in a class than its pattern does, at an index both hold; a row `hit` of no fills, whose first draw would be below 0; and a row `hit` of no hits. The batch holds its fills once, as its pattern's keys, so no batch holds two counts of them that differ. A row `fill` counts its fills alone, so it runs whole with a count of hits of 0.
 #[test]
 fn a_batch_that_does_not_fit_starts_no_stretch() {
     let fill = || batch(Row::Fill, 7, (24, 8), 8);
@@ -1119,9 +1188,7 @@ fn a_batch_that_does_not_fit_starts_no_stretch() {
     let mut resized = fill();
     resized.shape.classes[0].body += 1;
     let mut unfilled = batch(Row::Hit, 7, (24, 8), 8);
-    unfilled.fills = 0;
-    let mut more = fill();
-    more.fills = 25;
+    unfilled.pattern.keys = 0;
     let unread = batch(Row::Hit, 7, (24, 0), 8);
     let cases = [
         (none, "concurrency"),
@@ -1130,7 +1197,6 @@ fn a_batch_that_does_not_fit_starts_no_stretch() {
         (bodiless(1), "class 1: a body of 0 bytes"),
         (resized, "classes"),
         (unfilled, "counts"),
-        (more, "counts"),
         (unread, "counts"),
     ];
     for (unfit, cut) in cases {
@@ -1181,7 +1247,7 @@ impl<'a> Bench<'a> for Noting {
     }
 }
 
-/// A row `hit` that cannot run is cut by its fit, ahead of any call on the bench, whatever built the batch. A row of one hit whose fills and whose pattern's keys are both 0 would draw its hit below no fill: it is the cut `counts`. A row whose shape has no warm guard, and one whose guard cannot be computed, would be zeroed and filled ahead of a second open that cannot read warm: each is the cut `guard`. The bench notes every call and is called by none of them. The same batch with its fills, and with a shape that has a warm guard, reaches the bench, and a row `fill` over the shape with no warm guard does as well, since it opens cold alone.
+/// A row `hit` that cannot run is cut by its fit, ahead of any call on the bench, whatever built the batch. A row of one hit whose pattern holds 0 keys, written behind the pattern's constructor, would draw its hit below no fill: it is the cut `counts`. A row whose shape has no warm guard, and one whose guard cannot be computed, would be zeroed and filled ahead of a second open that cannot read warm: each is the cut `guard`. The bench notes every call and is called by none of them. The same batch with its fills, and with a shape that has a warm guard, reaches the bench, and a row `fill` over the shape with no warm guard does as well, since it opens cold alone.
 #[test]
 fn a_row_hit_with_no_fill_or_no_warm_guard_is_cut_ahead_of_any_call_on_the_bench() {
     let sent_over = |batch: &Batch| {
@@ -1193,7 +1259,7 @@ fn a_row_hit_with_no_fill_or_no_warm_guard_is_cut_ahead_of_any_call_on_the_bench
     };
     let cut = |what: &str| (Some(what.to_owned()), Vec::new());
     let mut unfilled = batch(Row::Hit, 7, (24, 1), 8);
-    (unfilled.fills, unfilled.pattern.keys) = (0, 0);
+    unfilled.pattern.keys = 0;
     assert_eq!(unfilled.count(), 1, "one hit");
     assert_eq!(sent_over(&unfilled), cut("counts"), "no fill");
     let mut cold = batch(Row::Hit, 7, (24, 8), 8);

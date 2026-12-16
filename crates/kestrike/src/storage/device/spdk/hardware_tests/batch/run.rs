@@ -147,7 +147,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         Err(other.behind(stop(rig, tenure)))
     }
 
-    /// Sends `rows`, the requests of row `sent`, through the cell's operations in the timed loop's closed mode at the batch's concurrency. The requests of the batch's own row are the counted ones: the runner prints `BATCH` directly ahead of their loop and, where the loop returns whole, folds their slots into the digest and prints `WORK`. The fills ahead of a row `hit`'s gets are sent the same way and end ahead of `BATCH`. Every row must start and end acknowledged or hit. The slots and the sums stand in `room`, which [`Runner::roomed`] reserved for `rows` ahead of the tenure's open.
+    /// Sends `rows`, the requests of row `sent`, through the cell's operations in the timed loop's closed mode at the batch's concurrency. The requests of the batch's own row are the counted ones: the runner prints `BATCH` directly ahead of their loop and, where the loop returns whole, folds their slots into the digest and prints `WORK`. The fills ahead of a row `hit`'s gets are sent the same way and end ahead of `BATCH`. Every row must start and end acknowledged or hit. A request that ended acknowledged or hit and left its place empty cuts the stretch in words that name its cause, `<row>: <operation> of key <key> <cause>`: a hit with no sum of a complete read at its version, a fill in a class the stretch does not hold, or a get of another version than the stretch's first; that cut stands in the place of the loop's own, which reads such an end as an error alone. Behind a loop that returned whole, a stretch with no digest is cut as `<row>: no digest of <count> requests`, with the reason behind it. The slots and the sums stand in `room`, which [`Runner::roomed`] reserved for `rows` ahead of the tenure's open.
     fn requested<'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -185,18 +185,27 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         }
         let mut take = |sample: Sample| served(phase, &sample);
         let rows_of = (rows, classes);
-        timed::run(
+        let looped = timed::run(
             &mut ops,
             &mut self.clock,
             rows_of,
             Mode::Closed,
             bounds,
             &mut take,
-        )?;
+        );
+        if let Some((request, cause)) = ops.unworked() {
+            let (op, key, cause) = (request.op.word(), request.key, cause.words());
+            return Err(Cut::new(format!("{phase}: {op} of key {key} {cause}")));
+        }
+        looped?;
         let Some(digest) = ops.digest(rows.len()) else {
             let count = rows.len();
+            let why = match sums.borrow().untaken() {
+                true => "a complete read is no request's",
+                false => "a place is empty",
+            };
             return Err(Cut::new(format!(
-                "{phase}: no digest of {count} requests: a request left no work, or a complete read is no request's"
+                "{phase}: no digest of {count} requests: {why}"
             )));
         };
         match counted {
@@ -224,7 +233,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     fn filled<'a, R: CellRig<'a>>(&mut self, rig: &mut R) -> Result<(), Cut> {
         let batch = self.batch;
         let storages = Storages::default();
-        let rows = fills(&batch.pattern, batch.fills)?;
+        let rows = fills(&batch.pattern, batch.pattern.keys)?;
         let room = self.roomed(&rows)?;
         let mut tenure = self.opened(rig, &storages, Opened::Cold)?;
         let sent = self.requested(rig, &mut tenure, Row::Fill, (&rows, room));
@@ -242,7 +251,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     fn hit<'a, R: CellRig<'a>>(&mut self, rig: &mut R) -> Result<(), Cut> {
         let batch = self.batch;
         let storages = Storages::default();
-        let rows = hits(&batch.pattern, batch.fills, batch.hits)?;
+        let rows = hits(&batch.pattern, batch.pattern.keys, batch.hits)?;
         let room = self.roomed(&rows)?;
         let mut tenure = self.opened(rig, &storages, Opened::Warm)?;
         match self.requested(rig, &mut tenure, Row::Hit, (&rows, room)) {
@@ -285,7 +294,7 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     }
 }
 
-/// The slots of a batch that fits, or the cut that names what does not fit: `concurrency` where the shape's concurrency is 0, `staged` with the counts where that many fills of the shape's largest class in flight would pass the cell's bound on staged bytes, `class <index>: a body of 0 bytes` for the first class of the shape whose body holds no byte, in the words of the cell's five-phase runner, `classes` where the pattern stands over other classes than the shape's, in their order, `counts` where the batch counts 0 fills, where the count of fills differs from the pattern's count of keys, or where the row counts 0 requests, and `guard` where the row is `hit` and the shape has no warm guard or its guard cannot be computed, since that row's second open must read warm. The pattern gives each request its class and the shape that class's lengths. The check holds the fills to 1 or more itself, whatever built the pattern, so a batch that fits sends every row in the class of its pattern and draws each hit below a count of fills of 1 or more.
+/// The slots of a batch that fits, or the cut that names what does not fit: `concurrency` where the shape's concurrency is 0, `staged` with the counts where that many fills of the shape's largest class in flight would pass the cell's bound on staged bytes, `class <index>: a body of 0 bytes` for the first class of the shape whose body holds no byte, in the words of the cell's five-phase runner, `classes` where the pattern stands over other classes than the shape's, in their order, `counts` where the pattern holds 0 keys, which are the batch's fills, or where the row counts 0 requests, and `guard` where the row is `hit` and the shape has no warm guard or its guard cannot be computed, since that row's second open must read warm. The pattern gives each request its class and the shape that class's lengths. The batch holds its count of fills once, as the pattern's keys, and the check holds that count to 1 or more itself, whatever built the pattern, so a batch that fits sends every row in the class of its pattern and draws each hit below a count of fills of 1 or more.
 fn fitted(batch: &Batch) -> Result<NonZeroUsize, Cut> {
     let slots = NonZeroUsize::new(batch.shape.concurrency as usize);
     let slots = slots.ok_or_else(|| Cut::new("concurrency"))?;
@@ -302,7 +311,7 @@ fn fitted(batch: &Batch) -> Result<NonZeroUsize, Cut> {
     if batch.pattern.classes() != batch.shape.classes.as_slice() {
         return Err(Cut::new("classes"));
     }
-    if batch.fills == 0 || batch.fills != batch.pattern.keys || batch.count() == 0 {
+    if batch.pattern.keys == 0 || batch.count() == 0 {
         return Err(Cut::new("counts"));
     }
     let guarded = || batch.shape.guard().is_ok_and(|guard| guard.is_some());

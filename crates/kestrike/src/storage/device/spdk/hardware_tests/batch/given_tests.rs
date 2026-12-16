@@ -92,7 +92,10 @@ fn given_takes_the_sizes_the_weights_the_population_and_the_concurrency_of_the_w
         before <= start && start <= after,
         "{before} {start} {after}"
     );
-    assert_eq!((batch.row, batch.fills, batch.hits), (Row::Hit, 8, 20));
+    assert_eq!(
+        (batch.row, batch.pattern.keys, batch.hits),
+        (Row::Hit, 8, 20)
+    );
     assert_eq!((batch.pattern.seed, batch.count()), (u64::MAX, 20));
     let class = |metadata, body| Class { metadata, body };
     let classes = [class(64, 4096), class(256, 200_000)];
@@ -114,15 +117,15 @@ fn given_takes_the_sizes_the_weights_the_population_and_the_concurrency_of_the_w
     assert_eq!((fill.row, fill.count()), (Row::Fill, 8));
 }
 
-/// The fills are the count the variable states, below the workload's population as well as at it: the batch, its count and its pattern hold the fills, and the shape holds the population. The pattern's classes follow the file's weights: a file whose first class weighs nothing gives every key the second class.
+/// The fills are the count the variable states, below the workload's population as well as at it: the batch holds them once, as its pattern's keys, its count follows them, and the shape holds the population. The pattern's classes follow the file's weights: a file whose first class weighs nothing gives every key the second class.
 #[test]
 fn the_fills_are_the_variable_s_and_the_shape_s_keys_the_population() {
     let fewer = Inputs::new("ebs").with("ROW", "fill").with("FILLS", "5");
     let fewer = given_of(fewer).unwrap();
-    assert_eq!((fewer.fills, fewer.count(), fewer.pattern.keys), (5, 5, 5));
+    assert_eq!((fewer.count(), fewer.pattern.keys), (5, 5));
     assert_eq!(fewer.shape.keys, 8, "the population");
     let hit = given_of(Inputs::new("ebs").with("FILLS", "5")).unwrap();
-    assert_eq!((hit.fills, hit.count(), hit.pattern.keys), (5, 20, 5));
+    assert_eq!((hit.count(), hit.pattern.keys), (20, 5));
     assert_eq!(hit.shape.keys, 8, "the population");
     let inputs = Inputs::new("ebs");
     assert_eq!(WORKLOAD.matches("\"weights\": [1, 3]").count(), 1);
