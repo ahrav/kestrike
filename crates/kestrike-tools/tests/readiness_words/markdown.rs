@@ -153,7 +153,9 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         let blank = line.trim_matches([' ', '\t']).is_empty();
         let begins = begins(line);
         let ends = match begins {
-            Some(Begins::Quote) => !brackets.quoted || row_of(line).is_empty(),
+            Some(Begins::Quote) => {
+                !brackets.quoted || line.trim_matches([' ', '\t', '>']).is_empty()
+            }
             Some(Begins::Heading | Begins::Block) => true,
             None => blank,
         };

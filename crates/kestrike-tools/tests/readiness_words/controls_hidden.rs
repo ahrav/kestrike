@@ -496,6 +496,16 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
             "2. > See [the\n   > step](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
+        (
+            "formfeed.md",
+            "> See [the\n>\x0c\n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "vertical.md",
+            "> See [the\n> \x0b \n> step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
         ("escapes.md", "See [a](b\\)the-gate-holds\\(c) d.\n", "[]"),
         ("ticks.md", "```text the-gate-holds\ncode\n```\n", "[]"),
         ("waves.md", "~~~text the-gate-holds\ncode\n~~~\n", "[]"),
