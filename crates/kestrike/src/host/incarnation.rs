@@ -755,9 +755,11 @@ pub struct Ending<S, L, Z, T> {
     /// The outcome of the cold fallback, for a bring-up that ended short of `Live`.
     pub fallback: Option<Fell>,
     /// The final status whose hand-over failed on every try, for the supervisor's hand-over before the volume's
-    /// next incarnation starts. Behind a park it is the parked status, which is built on the final status and
-    /// stands for it: `None` once the cell took that status, and the parked status itself where the cell took it
-    /// at no publication.
+    /// next incarnation starts. Behind a park that publishes it is the parked status, which is built on the final
+    /// status and stands for it: `None` once the cell took that status, and the parked status itself where the
+    /// cell took it at no publication. A park behind duties with no status link, and the retirement park of a
+    /// fresh acquisition or of a short bring-up, has no final status to build on: its parked status is built
+    /// on the `Starting` status, with the exit's label and no entry, and is handed back the same way.
     pub unpublished: Option<Box<Status>>,
     /// What became of the custody the incarnation left.
     pub stopped: Stopped<Z, T>,
