@@ -68,11 +68,15 @@ struct FakeTable {
     log: Log,
     items: BTreeMap<String, Item>,
     once: Vec<String>,
+    link: Option<(PathBuf, PathBuf)>,
 }
 
 impl Exchange for FakeTable {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         self.log.borrow_mut().push(format!("GetItem {key}"));
+        if let Some((file, name)) = self.link.take() {
+            fs::hard_link(file, name).unwrap();
+        }
         let item = self.items.get(key).cloned();
         if self.once.iter().any(|once| once == key) {
             self.items.remove(key);
@@ -377,6 +381,7 @@ mod runs {
             log: log.clone(),
             items: BTreeMap::new(),
             once: Vec::new(),
+            link: None,
         };
         let record = Item {
             version: Version::FIRST,
@@ -413,6 +418,19 @@ mod runs {
                 fs::write(state.join("watermark"), b"not a watermark").unwrap();
                 None
             }
+            "linked" => {
+                fs::hard_link(state.join("watermark"), scratch.join("second-name")).unwrap();
+                None
+            }
+            "linked-malformed" => {
+                fs::write(state.join("watermark"), b"not a watermark").unwrap();
+                fs::hard_link(state.join("watermark"), scratch.join("second-name")).unwrap();
+                None
+            }
+            "linked-late" => {
+                table.link = Some((state.join("watermark"), scratch.join("second-name")));
+                None
+            }
             "unopened" | "stopped" | "relisted" => None,
             other => panic!("unknown scenario {other}"),
         };
@@ -427,7 +445,9 @@ mod runs {
         let opener = || {
             log.borrow_mut().push("DescribeTable".to_owned());
             match scenario.as_str() {
-                "unopened" => Err("store table: DescribeTable refused".to_owned()),
+                "unopened" | "linked" | "linked-malformed" => {
+                    Err("store table: DescribeTable refused".to_owned())
+                }
                 "stopped" => {
                     // SAFETY: The `stopped` scenario requires `serve` to install the stop handler before the opener
                     // raises SIGTERM.
@@ -885,6 +905,55 @@ mod runs {
         let (exit, calls) = calls(&scratch);
         assert!(exit.as_str().unwrap().starts_with("State("), "{exit}");
         assert!(calls.is_empty(), "{calls:?}");
+    }
+
+    #[test]
+    fn a_watermark_with_a_second_hard_link_exits_4_before_the_table_opens() {
+        let scratch = Scratch::new("linked");
+        let mut child = spawn(&scratch, "linked");
+        let code = exit_code(&mut child);
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        assert_eq!(code, Some(4), "{log}");
+        let (exit, calls) = calls(&scratch);
+        assert_eq!(exit, json!("State(Linked)"));
+        assert!(calls.is_empty(), "{calls:?}");
+        let recorded = Watermark::default().encode();
+        for name in ["state/watermark", "second-name"] {
+            assert_eq!(
+                fs::read(scratch.path().join(name)).unwrap(),
+                recorded,
+                "{name}"
+            );
+        }
+        let undecoded = Scratch::new("linked-malformed");
+        let mut child = spawn(&undecoded, "linked-malformed");
+        assert_eq!(exit_code(&mut child), Some(4));
+        let (exit, calls) = super::calls(&undecoded);
+        assert!(
+            exit.as_str().unwrap().starts_with("State(Io("),
+            "a watermark under two names that fails its decode exits with the decode's error: {exit}"
+        );
+        assert!(calls.is_empty(), "{calls:?}");
+    }
+
+    #[test]
+    fn a_watermark_linked_during_a_run_withdraws_the_client_under_log_and_exits_3() {
+        let scratch = Scratch::new("linked-late");
+        let mut child = spawn(&scratch, "linked-late");
+        let code = exit_code(&mut child);
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        assert_eq!(code, Some(3), "{log}");
+        let (exit, calls) = calls(&scratch);
+        assert_eq!(exit, json!("Withdrawn(Log)"));
+        assert_eq!(calls.first().map(String::as_str), Some("DescribeTable"));
+        let recorded = Watermark::default().encode();
+        for name in ["state/watermark", "second-name"] {
+            assert_eq!(
+                fs::read(scratch.path().join(name)).unwrap(),
+                recorded,
+                "{name}"
+            );
+        }
     }
 
     #[test]
