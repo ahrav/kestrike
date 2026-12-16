@@ -1173,7 +1173,9 @@ fn the_capture_takes_an_altname_that_ends_in_a_backslash_of_its_own_whole() {
 /// IPv6 listings that holds such a space, whatever the line reads as, as
 /// it refuses one of the IPv4 listings: the route with that hop on the
 /// device, the route with it on another device, and a line of the device's
-/// own listing that would else read as the kernel's entry. The control,
+/// own listing that would else read as the kernel's entry. The em space,
+/// U+2003, in the no-break space's place refuses the route with that hop
+/// on the device the same way. The control,
 /// the route with a table of an ASCII name and both next hops on other
 /// devices, leaves the capture unchanged.
 #[test]
@@ -1211,10 +1213,17 @@ fn an_ipv6_route_line_with_a_space_outside_ascii_whitespace_refuses_the_capture(
             captured(COMPLETE, &multipath("blue\u{a0}metric", "ens6")),
             captured(COMPLETE, &multipath("blue\u{a0}metric", "d2")),
             captured(OWN, "fe80::/64 proto kernel\u{a0}metric 256 pref medium\n"),
+            captured(COMPLETE, &multipath("blue\u{2003}metric", "ens6")),
         ],
-        [Ok(alone), refused.clone(), refused.clone(), refused],
+        [
+            Ok(alone),
+            refused.clone(),
+            refused.clone(),
+            refused.clone(),
+            refused
+        ],
         "(an ASCII name, the no-break space ahead of a next hop on the device, ahead of one on another \
-         device, a line of the device's own listing)"
+         device, a line of the device's own listing, the em space ahead of a next hop on the device)"
     );
 }
 
