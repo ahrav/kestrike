@@ -1257,7 +1257,7 @@ fn an_open_volumes_metadata_command_takes_no_sample_and_never_expires() {
     let (mut volume, control) = attach_open(&storage, &arena, TICK);
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        super::placement_tests::test_layout(),
+        super::placement_tests::default_prefix_layout(),
         None,
     );
     volume

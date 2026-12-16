@@ -86,7 +86,7 @@ fn calls(cell: &Cell) -> usize {
 }
 
 /// The attach requests the world received for `volume`, whatever the reply.
-fn attach_requests(cell: &Cell, volume: VolumeId) -> usize {
+pub(super) fn attach_requests(cell: &Cell, volume: VolumeId) -> usize {
     let calls = cell.attach_calls();
     calls.iter().filter(|(sent, _)| *sent == volume).count()
 }
@@ -4063,7 +4063,7 @@ fn the_later_of_two_writes_of_an_attach_record_starts_its_debt() {
         "the bound counts from the later write"
     );
     debts.owe(volume, (shard(1), first), 20);
-    assert_eq!(owed(&debts, 150), [0, 0], "an earlier start");
+    assert_eq!(owed(&debts, 149), [1, 0], "an earlier start");
     debts.owe(volume, (shard(1), first), 160);
     assert_eq!(owed(&debts, 259), [1, 0], "a write behind the bound");
     assert_eq!(owed(&debts, 260), [0, 0]);
@@ -4927,7 +4927,9 @@ fn an_attach_request_that_can_land_starts_the_pair_of_omitting_listings_again() 
         let (_, outcomes) = cell.tick();
         let requested = Some(Replaced::Requested(reply));
         assert_eq!(replace_step(&outcomes, 1).2, requested, "{reply:?}");
-        attachments_of(&mut cell, first).clear();
+        cell.fixture
+            .world
+            .detach(first, super::directory::instance(owner.get()));
         assert_eq!(cell.now_us, first_us + settle_us, "{reply:?}");
         let host = if stands { None } else { Some(owner) };
         let behind = replace_host_of(&cell.survey(), 3);
@@ -6076,7 +6078,7 @@ fn a_replacement_on_its_shard_s_census_host_needs_a_slot_beside_that_reservation
 
 /// The handoff targets shard 2 to isolate the gate's response to shard 1's replacement. The deploy phase of the
 /// next actuation determines whether the gate holds shard 2's handoff.
-fn queue_handoff(cell: &mut Cell) {
+pub(super) fn queue_handoff(cell: &mut Cell) {
     use crate::failover::report::ExitOperation;
     use crate::failover::rollout::{Bounds, Command};
     let gate = StandbyGate::qualified();

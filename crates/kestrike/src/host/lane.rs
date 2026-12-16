@@ -7,8 +7,9 @@
 //! - STORE-OFF-POLL: on a threaded lane, every store request of a serving tenure runs in `ran` on the lane thread.
 //!   [`Lane::submit`] and [`Lane::poll`] wait for no store request: `submit` takes the queue lock, which the lane
 //!   thread holds only to pick a job, and `poll` reads the count of completions the thread sent and, when one
-//!   landed or the thread ended, the completion channel once. The inline lane of test builds runs each job inside
-//!   `submit`, on the submitting thread.
+//!   landed or the thread ended, the completion channel once. The inline lane of test builds runs each job on its
+//!   caller's thread inside `submit`. After `Inline::defer` enables queuing, `submit` queues each job and each
+//!   `Inline::release_deferred` call runs the oldest queued job, if any.
 //! - ONE-ISSUER: one thread holds the client and runs one job at a time, to its end. A request of unknown outcome may
 //!   still commit after the next request issues (SERIAL-ISSUE of `storage::store::client`).
 //! - BOUNDED: at most [`DEPTH`] jobs are outstanding, from their submit to the adoption of their completion, and at
@@ -24,8 +25,8 @@
 //!   panic raised while another unwinds aborts the process. When the lane thread ended outside that containment,
 //!   `poll` delivers the completions it sent, then one `Done::Panicked` for each outstanding job with none.
 //! - JOINED: on a threaded lane, [`Lane::end`] and `Drop` close the queue, drop the jobs the thread has not taken, and
-//!   join the thread once the job it runs ends. An inline lane already ran every accepted job, and its close drops
-//!   the completions nobody adopted.
+//!   join the thread, which waits for the running job to finish. Dropping an inline `Lane` discards queued jobs
+//!   and the completions of outstanding jobs.
 //! - MONITORS-HANDED-BACK: after each job `ran` runs, a contained panic included, the lane thread copies the
 //!   client's [`Monitors`] into the completion it sends, so [`Lane::monitors`] is the copy taken after the last
 //!   adopted job that carried one; a [`Done::Panicked`] that `poll` delivers for an ended thread keeps the earlier
@@ -540,8 +541,7 @@ enum Mode<'scope, S, L, P: Platform> {
     Inline(Box<Inline<'scope, S, L, P>>),
 }
 
-/// An inline lane runs `ran` at the submit, on the submitting thread. While `holding` is set the completion waits
-/// in `held` until the test releases it; otherwise it lands at once.
+/// After [`Inline::defer`], `submit` queues each job.
 #[cfg(test)]
 pub(crate) struct Inline<'scope, S, L, P: Platform> {
     client: Option<Client<S, L>>,

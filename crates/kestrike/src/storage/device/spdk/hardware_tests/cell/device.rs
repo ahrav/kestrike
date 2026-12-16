@@ -471,6 +471,11 @@ impl<'b> Sessions<'b> {
         held_dir(self.lock, dir)
     }
 
+    pub(crate) fn held(&self) -> Option<PathBuf> {
+        let held = super::binding::held_state(self.lock);
+        (held != self.lock.0.state_dir()).then_some(held)
+    }
+
     /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if every refusal of the first draw has reason [`MARKED`] or [`RECORDS_REFUSED`].
     ///
     /// `draw` first reads through [`state_held`](super::binding::state_held) that the lock's state path names the directory the lock holds and returns a `Cut` with nothing drawn or removed where it names another. The removal then goes through [`held_state`](super::binding::held_state). In the binding file's head form that is the path of the lock's descriptor, and [`drawn_behind_held_zero`] resolves the removal in the directory the lock holds, whatever the state path names by then. In the start form, which makes no such read, it is the lock's state path, and [`drawn_behind_zero`] holds that path to the owner's rule on the entry itself. A first draw whose store opener refuses the state directory returns `Cut::new(STATE_REFUSED)` ahead of the removal, and a second draw so refused returns the same `Cut`.
@@ -568,6 +573,10 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
 
     fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
         self.sessions.admits(dir)
+    }
+
+    fn held(&self) -> Option<PathBuf> {
+        self.sessions.held()
     }
 
     fn draw(&mut self, opens: usize) -> Result<(), Cut> {
@@ -668,6 +677,16 @@ impl<'a, 'l> Spdk<'a, 'l> {
 
     fn start(&mut self, pair: Pair) -> Result<Capped<SpdkDisk<'l>>, Refused> {
         self.start_by((pair, Medium::Canary), ArenaRegistration::register, attach)
+    }
+
+    /// `start_gated` starts a driver under the rig's `pair` and `Medium::Gate`.
+    /// An owner that fences the device itself issues its first medium read or write after its fence passes the gate.
+    pub(crate) fn start_gated(&mut self) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        self.start_by(
+            (self.pair, Medium::Gate),
+            ArenaRegistration::register,
+            attach,
+        )
     }
 
     pub(super) fn start_under(
