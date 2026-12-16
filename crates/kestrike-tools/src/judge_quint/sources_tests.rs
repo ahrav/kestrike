@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
-use super::sources::sources_within;
+use super::sources::{head, sources_within};
 use super::{BUILT, MODELS, WRITER, sources};
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Code, Error};
@@ -472,6 +472,35 @@ fn a_read_of_head_that_fails_otherwise_than_git_does_at_an_unborn_head_is_a_refu
     unborn()
         .checked("")
         .expect("Git's own read of an unborn HEAD passes an empty revision");
+}
+
+/// `git show-ref --exists` exits 2 for a ref that is absent, 0 for one that exists and 1 where its
+/// lookup fails. A listing by `git for-each-ref` omits a ref it cannot read.
+#[test]
+fn a_head_whose_branch_git_does_not_report_absent_is_no_unborn_head() {
+    let unborn_line = "fatal: 'HEAD' - not a valid ref";
+    let unresolved = format!("*\" --verify \"*) echo \"{unborn_line}\" >&2; exit 128 ;;");
+    let refused =
+        format!("git show-ref could not read the checkout's commit: git exited 128: {unborn_line}");
+    let read = |checkout: &Checkout| match head(&checkout.top, &checkout.environ) {
+        Ok(commit) => format!("read {commit:?}"),
+        Err(error) => refusal(Err(error)),
+    };
+    let mut hidden = committed();
+    let cases = format!("case \" $* \" in {unresolved} *\" for-each-ref \"*) exit 0 ;; esac");
+    hidden.stand_in("-C", &cases);
+    assert_eq!(read(&hidden), refused, "a branch the listing omits");
+    let rows = [
+        "echo 'error: failed to look up reference: Permission denied' >&2; exit 1",
+        "exit 0",
+        "echo printed; exit 2",
+    ];
+    for body in rows {
+        let mut checkout = unborn();
+        checkout.stand_in("--exists", body);
+        assert_eq!(read(&checkout), refused, "{body}");
+    }
+    assert_eq!(read(&unborn()), "read \"\"");
 }
 
 /// Git's stat cache makes `git status` report `scripts/tool.sh` as clean despite its changed

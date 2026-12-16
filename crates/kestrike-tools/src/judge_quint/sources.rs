@@ -388,8 +388,7 @@ impl<'a> Git<'a> {
         }
     }
 
-    /// HEAD is unborn where `git symbolic-ref` exits 0 with the name of a ref under `refs/` and
-    /// `git for-each-ref` exits 0 and omits that ref name from its output.
+    /// An unborn HEAD names a ref that Git confirms is missing.
     fn unborn(&self) -> Result<bool, String> {
         let named = self.ran(&[], &["symbolic-ref", "--quiet", "HEAD"], &[])?;
         let target = std::str::from_utf8(&named.stdout)
@@ -400,6 +399,10 @@ impl<'a> Git<'a> {
         else {
             return Ok(false);
         };
+        let exists = self.ran(&[], &["show-ref", "--exists", target], &[])?;
+        if exists.status.code() != Some(2) || !exists.stdout.is_empty() {
+            return Ok(false);
+        }
         let listed = self.ran(&[], &["for-each-ref", "--format=%(refname)", target], &[])?;
         Ok(listed.status.success()
             && listed.stderr.is_empty()
