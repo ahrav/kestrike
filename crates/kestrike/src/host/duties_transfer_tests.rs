@@ -1594,9 +1594,9 @@ fn control_a_flipped_expectation_fails_the_cycles_serve_comparison_with_its_seed
     }
 }
 
-/// Control for the cycles' cut check: under the driver's switch that reopens admission at the withdrawal, the cycle
-/// function returns its first transfer, cycle 0 of seed 1, with the cut check's mismatch: the durable end at the
-/// withdrawal lies past the end the record certifies.
+/// Control for the cycles' cut check: under the driver's switch that reopens admission at the machine's withdrawal
+/// step, the cycle function returns its first transfer, cycle 0 of seed 1, with the cut check's mismatch: the settled
+/// durable end the cycle reads on the turn the transfer exits lies past the end the record certifies.
 #[test]
 fn control_a_mutation_after_the_seal_fails_the_cycles_cut_check_at_the_first_transfer() {
     let failure = with_plant(Plant::MutationsAfterSeal, || {
