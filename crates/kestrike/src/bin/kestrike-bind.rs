@@ -114,7 +114,13 @@
 //! whose `src` is one of the ENI's addresses, which the kernel removes with
 //! the address; a multipath one with a next hop on the ENI; and one through
 //! a nexthop object, unless `ip` lists another device for the object, which
-//! it does for none when `net.ipv4.nexthop_compat_mode` is 0. Two
+//! it does for none when `net.ipv4.nexthop_compat_mode` is 0. A route whose
+//! tunnel encapsulation names a program, behind `in`, `out` or `xmit`,
+//! lists the program's annotation as it stands, and the bind reads none of
+//! that route's other words: it refuses with `routes` where such a route
+//! is multipath, in either family, where it goes to the destination of a
+//! route of the ENI, whatever metric it lists, and where its `src` is one
+//! of the ENI's addresses, whatever table it lists. Two
 //! interfaces in one subnet hold prefix routes under one destination, so
 //! give the ENI's addresses a `metric` of their own. Any IPv6 route of
 //! the ENI other than the kernel's entries of its link-local address also
