@@ -5,25 +5,28 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::num::{NonZeroU16, NonZeroU32};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
+use super::capture_tests::GetRun;
 use super::cover_tests::pages;
 use super::tests::{periods, records};
 use super::{Duties, Open};
 use crate::failover::records::{CoveragePage, Namespace, Record, ShardRecord};
 use crate::host::lane::Lane;
 use crate::host::lane::tests::bounds;
-use crate::host::serve::loop_tests::{ROUND_US, Stage, staged_over};
+use crate::host::serve::loop_tests::{ROUND_US, Stage, staged_over, staged_over_on};
 use crate::host::serve::tests::warm_volume;
 use crate::host::{Exit, HostGate};
 use crate::net::Outcome as Fetched;
 use crate::storage::device::sim::Media;
+use crate::storage::gate_fixture::Control;
 use crate::storage::owner_fixture::try_reserve_at;
 use crate::storage::page_coverage::{Entry, Interval, page_of};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::object_key;
+use crate::storage::warm_sim::{object_key, storage};
 use crate::storage::{CacheVersion, WorkBudget};
 
 fn printing() -> bool {
@@ -397,13 +400,64 @@ fn outside_flood_runs_invalidates_through_the_coverage_duty() {
     }
 }
 
-/// INVALIDATEs of drawn keys until both of the fixture's pages read saturated. The tenure then refuses a local
-/// FILL of a fresh key before it takes a byte, and it serves a GET of a resident whose key stands outside the
-/// INVALIDATEs' keys.
+/// What the GETs of objects 1 to 4 read on a restart over `volume` and `registry`.
+fn restart_serves(volume: (Shared, Media), registry: Control) -> Vec<Fetched> {
+    staged_over_on(
+        volume,
+        registry,
+        || storage(1),
+        |mut stage| {
+            let keys = [1, 2, 3, 4];
+            let mut gets = GetRun::new(&keys);
+            let served = stage.serve(
+                |rounds, _, stop| {
+                    if gets.turn(rounds) {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |_, _| {},
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            gets.done.iter().map(|got| got.1).collect()
+        },
+    )
+}
+
+/// A tenure that opens and ends with no INVALIDATE leaves objects 1 to 4 to its restart, which serves each.
 #[test]
-fn a_tenure_whose_pages_saturated_refuses_a_fill_of_any_key() {
-    staged_over(warm_volume(), |mut stage| {
+fn a_restart_behind_a_quiet_tenure_serves_its_residents() {
+    let (volume, registry) = staged_over(warm_volume(), |mut stage| {
+        let (mut duties, _) = flood_duties(&stage);
+        let kept = (
+            (stage.store.clone(), stage.media.clone()),
+            stage.registry.clone(),
+        );
+        let mut opened = 0;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                opened += u32::from(duties.open == Open::Opened);
+                exit.or((opened > 40).then_some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        kept
+    });
+    assert_eq!(restart_serves(volume, registry), [Fetched::Complete; 4]);
+}
+
+/// INVALIDATEs of drawn keys until both of the fixture's pages read saturated. The tenure then refuses a local
+/// FILL of a fresh key before it takes a byte, and it serves a GET of object 1, whose key stands outside the
+/// INVALIDATEs' keys. Its restart reads a miss for each of objects 1 to 4.
+#[test]
+fn a_tenure_whose_pages_saturated_refuses_a_fill_of_any_key_and_its_restart_serves_misses() {
+    let (volume, registry) = staged_over(warm_volume(), |mut stage| {
         let (mut duties, store) = flood_duties(&stage);
+        let kept = (
+            (stage.store.clone(), stage.media.clone()),
+            stage.registry.clone(),
+        );
         let storage = stage.storage;
         let (mut issued, mut draw, mut acked) = (0_u64, 1_u64, 0_u64);
         let saturated = Cell::new(false);
@@ -473,7 +527,15 @@ fn a_tenure_whose_pages_saturated_refuses_a_fill_of_any_key() {
         let (_, refused) = refusal.unwrap();
         assert_eq!(refused, Err(crate::storage::ReceiveError::Revoked));
         assert_eq!(got.get(), Some(Fetched::Complete));
+        kept
     });
+    let served = restart_serves(volume, registry);
+    if printing() {
+        println!(
+            "OUTSIDE the restart behind the saturated tenure: gets of objects 1 to 4 read {served:?}"
+        );
+    }
+    assert_eq!(served, [Fetched::Missing; 4]);
 }
 
 /// What a caller that resends each unanswered INVALIDATE saw.
