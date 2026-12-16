@@ -56,6 +56,9 @@ const MEMBERS: &str = r#""kind":"io2","seed":1,"workload_sha256":"7cd2d8c1102611
 const PLAN_SHA256: &str = "e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const GIB: u64 = 1 << 30;
+/// The bytes of the cases' volume: the fixture plan's span of 1 GiB and one 4,096-byte unit above it, the least a
+/// device holds above a span the shape takes.
+const VOLUME: u64 = GIB + 4096;
 
 fn plan() -> Plan {
     Plan::read(PLAN_TEXT).unwrap()
@@ -504,7 +507,7 @@ fn a_part_is_written_in_the_raw_samples_form_byte_for_byte() {
 
 fn geometry(max_transfer: u32, queue_depth: u32) -> DeviceGeometry {
     DeviceGeometry {
-        capacity: GIB,
+        capacity: VOLUME,
         max_transfer,
         block_size: 512,
         queue_depth,
@@ -685,6 +688,68 @@ fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cann
     assert!(Shape::of(&read, &unopened, geometry(256 << 10, 8)).is_ok());
 }
 
+/// EXTENT: the prefill writes every byte of the span, so the shape holds the span below the blocks a run must not
+/// write. A span of 95 GiB is taken and one of 96 GiB refused, on a device that holds both, and any greater count
+/// of GiB is refused by the same sentence. A span is taken where it leaves the device's last whole block and
+/// refused where it covers it. At a block of 4,096 bytes a device of the span and one block takes the span. At a
+/// block of 512 bytes the device layer counts a capacity in whole 4,096-byte units: a device of the span and one
+/// block holds no whole unit above the span and is refused as a device of the span is, and a device of the span
+/// and one unit takes it. A device below the span keeps its own sentence.
+#[test]
+fn a_span_above_95_gib_or_over_the_device_s_last_whole_block_is_refused() {
+    let rows = tape();
+    let shaped = |volume_gib: u64, capacity: u64, block_size: u32| {
+        let spanned = Plan {
+            volume_gib,
+            ..plan()
+        };
+        let device = DeviceGeometry {
+            capacity,
+            block_size,
+            ..geometry(256 << 10, 8)
+        };
+        Shape::of(&spanned, &rows, device).map(|shape| shape.span)
+    };
+    for block in [512, 4096] {
+        assert_eq!(shaped(95, 128 * GIB, block), Ok(95 * GIB));
+        for above in [96, 127, 128, 1 << 34, u64::MAX] {
+            assert_eq!(
+                shaped(above, 128 * GIB, block).unwrap_err(),
+                format!("the plan's span of {above} GiB is above the 95 GiB a run may prefill")
+            );
+        }
+        let covered = |gib: u64, capacity: u64| {
+            format!(
+                "the plan's span of {gib} GiB covers the last {block}-byte block of the device's {capacity} bytes"
+            )
+        };
+        for gib in [1, 95] {
+            let span = gib * GIB;
+            assert_eq!(
+                shaped(gib, span + 4096, block),
+                Ok(span),
+                "a device of the span and one unit, at a block of {block} bytes"
+            );
+            assert_eq!(shaped(gib, span, block).unwrap_err(), covered(gib, span));
+            assert_eq!(
+                shaped(gib, span - 4096, block).unwrap_err(),
+                format!(
+                    "the device holds {} bytes, fewer than the plan's {gib} GiB",
+                    span - 4096
+                )
+            );
+        }
+        // A capacity that ends inside a unit is validated down to its whole units, the span's own here.
+        for inside in [512, 4095] {
+            assert_eq!(
+                shaped(1, GIB + inside, block).unwrap_err(),
+                covered(1, GIB),
+                "{inside} bytes above the span"
+            );
+        }
+    }
+}
+
 /// ROWS: the case asks the driver for four commands an object of the concurrency and for 64 at least, and
 /// reserves for every part the most of the open section's rows, a rate part's 300,000 rows a second up to the
 /// 2^25 rows a part holds, and a queue's commands; above 111 seconds of a rate part the 2^25 rows are the bound,
@@ -751,10 +816,11 @@ fn witnessed(seen: &RefCell<Vec<(usize, usize)>>) -> impl Fn() -> u64 + '_ {
 /// The scripted driver of the cases.
 type ScriptedDisk = SpdkDisk<'static, Scripted>;
 
-/// A scripted volume of 1 GiB in 512-byte blocks whose largest transfer is `max_transfer` and whose queue holds
-/// eight commands, with the arena of its eight buffers. `case` names the volume's address, one for each case.
+/// A scripted volume of [`VOLUME`] bytes in 512-byte blocks, the plan's 1 GiB and eight blocks above it, whose
+/// largest transfer is `max_transfer` and whose queue holds eight commands, with the arena of its eight buffers.
+/// `case` names the volume's address, one for each case.
 fn scripted(case: &str, max_transfer: u32) -> (BufferArena<TestPlatform>, ScriptedDisk) {
-    scripted_sized(case, max_transfer, 1 << 21)
+    scripted_sized(case, max_transfer, VOLUME / 512)
 }
 
 /// A [`scripted`] volume of `sectors` blocks of 512 bytes.
@@ -1302,27 +1368,37 @@ fn a_samples_file_that_is_not_written_ends_the_run_with_no_command_outstanding()
     assert!(submits[2] > 4204, "a rate part ran: {}", submits[2]);
 }
 
-/// The prefill writes the plan's span and nothing behind it. On a volume of 2 GiB the plan's 1 GiB is 5,461
-/// writes of the transfer of 192 KiB and one of the 64 KiB that end the span, in order.
+/// EXTENT: the prefill writes the plan's span and nothing above it. On the narrowest volume that takes the span,
+/// one unit above the plan's 1 GiB, and on a volume of 2 GiB, the span is 5,461 writes of the transfer of 192 KiB
+/// and one of the 64 KiB that end the span, in order, and no write reaches a block above the span, the volume's
+/// last whole block among them.
 #[test]
 fn the_prefill_writes_the_plan_s_span_alone_on_a_wider_volume() {
-    let (arena, mut disk) = scripted_sized("wider", 192 << 10, 1 << 22);
-    assert_eq!(disk.geometry().capacity, 2 * GIB);
-    let mut rig = rigged(&mut disk, &arena, 8);
-    assert_eq!((rig.shape.span, rig.shape.transfer), (GIB, 192 << 10));
-    let base = submitted().len();
-    rig.prefill(&stepped()).unwrap();
-    let writes = &submitted()[base..];
-    assert_eq!(writes.len(), 5462);
-    for (at, write) in writes[..5461].iter().enumerate() {
-        assert_eq!(*write, (true, at as u64 * 384, 384), "prefill write {at}");
+    for (case, sectors) in [("narrowest", VOLUME / 512), ("wider", 1 << 22)] {
+        let (arena, mut disk) = scripted_sized(case, 192 << 10, sectors);
+        assert_eq!(disk.geometry().capacity, sectors * 512);
+        let mut rig = rigged(&mut disk, &arena, 8);
+        assert_eq!((rig.shape.span, rig.shape.transfer), (GIB, 192 << 10));
+        let base = submitted().len();
+        rig.prefill(&stepped()).unwrap();
+        let writes = &submitted()[base..];
+        assert_eq!(writes.len(), 5462, "{case}");
+        for (at, write) in writes[..5461].iter().enumerate() {
+            assert_eq!(*write, (true, at as u64 * 384, 384), "prefill write {at}");
+        }
+        assert_eq!(
+            writes[5461],
+            (true, 2_097_024, 128),
+            "the last write ends at the span's last block"
+        );
+        let reached = writes.iter().map(|write| write.1 + u64::from(write.2));
+        assert_eq!(
+            reached.max(),
+            Some(GIB / 512),
+            "{case}: no block above the span is written"
+        );
+        assert!(idle());
     }
-    assert_eq!(
-        writes[5461],
-        (true, 2_097_024, 128),
-        "the last write ends at the span's last block"
-    );
-    assert!(idle());
 }
 
 /// A rate part keeps its depth in flight behind every completion, not on its first turn alone. The picks return
