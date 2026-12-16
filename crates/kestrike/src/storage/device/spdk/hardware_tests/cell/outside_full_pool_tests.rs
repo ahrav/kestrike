@@ -22,7 +22,6 @@ use crate::storage::{
     DomainReport, IO_UNIT, Maintained, Operation, PoolLedger, Storage, WorkBudget,
 };
 
-/// The multiplier 7919 is coprime to `universe`, so the power-law rank mapping permutes the keys. Because `universe` is a multiple of 4, the resulting key satisfies `key % 4 == 3 * rank % 4`.
 struct Keys {
     draws: Draws,
     universe: u64,
