@@ -120,8 +120,9 @@ pub(super) struct Pool {
     /// One past the position of the last block of the newest recorded REMOVE or REPLACE, `0` for none: raised under
     /// the capture mutex, which serializes its writers, by the thread that records the removal, before that thread
     /// clears the mapping and records or parks the retirement. Every retirement of the removed slot follows the raise, on that
-    /// thread or on the service thread that acquires the park, so its load reads this value or a later one and the
-    /// slot waits until that block is durable (HOLD-UNTIL-DURABLE).
+    /// thread or on the service thread that acquires the park, so its load reads this value or a later one and, while
+    /// admission is open, the slot waits until that block is durable (HOLD-UNTIL-DURABLE); once a service call
+    /// observed admission closed, the slot returns at zero rights whatever its position.
     pub(super) suffix_tail: std::sync::atomic::AtomicU64,
     /// `suffix_due` encodes when the delta writer must next check the suffix, in nanoseconds: `0` while a sealed
     /// block waits, the open block's flush time, and `u64::MAX` while nothing waits.
