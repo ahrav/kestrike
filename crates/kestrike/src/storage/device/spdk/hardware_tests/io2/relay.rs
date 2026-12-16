@@ -21,7 +21,7 @@ pub(crate) const NONE: [&str; 5] = [
     "fill-throughput",
 ];
 
-const TEXT_LIMIT: usize = 256;
+pub(crate) const TEXT_LIMIT: usize = 256;
 
 /// The targets files of the two judge runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +91,7 @@ pub(crate) fn renamed(
 }
 
 /// The longest prefix of `text` whose JSON string body holds at most [`TEXT_LIMIT`] bytes, the bound the cell clips its own record's texts to.
-fn clipped(text: &str) -> &str {
+pub(crate) fn clipped(text: &str) -> &str {
     let mut left = TEXT_LIMIT;
     for (at, one) in text.char_indices() {
         let width = json!(one.to_string()).to_string().len() - 2;
