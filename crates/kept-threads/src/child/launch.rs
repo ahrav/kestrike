@@ -788,7 +788,7 @@ impl Launch {
     /// `TimedOut`.
     /// When a complete `Filled::Untimed` thread ID differs from the `clone3` result, `confirmed` returns the refusal immediately.
     /// If a clock read fails while `filled` reads the setup report, `spawn` calls `Launched::abandoned`.
-    /// `Launched::abandoned` kills the child, and `spawn` returns the clock error.
+    /// `Launched::abandoned` kills the child, and `spawn` returns the error from `filled`.
     /// If a clock read fails in `Launched::ended_by` after a setup error, `spawn` kills the child.
     /// `spawn` then returns the setup error.
     pub fn spawn(&mut self) -> io::Result<Launched> {
@@ -1426,7 +1426,6 @@ fn polled(descriptor: RawFd, left: Duration) -> io::Result<bool> {
 /// ownership.
 ///
 /// [`filled`] can return [`Filled::Untimed`] with a whole thread ID.
-/// For a complete ID equal to `pid`, `confirmed` returns a late-match error with the clock error's kind.
 /// When a complete [`Filled::Untimed`] thread ID differs from `pid`, `confirmed` returns the refusal immediately.
 /// That refusal has the clock error's kind.
 /// `confirmed` handles a [`Filled::Untimed`] of fewer than four bytes as a [`filled`] error.
