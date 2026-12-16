@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs;
+use std::io;
 use std::ops::Range;
 use std::path::PathBuf;
 
@@ -160,6 +161,17 @@ impl Desk {
         ]);
         args.extend(more.iter().map(OsString::from));
         ended(&args)
+    }
+
+    /// Holds that the command, given the bytes `samples` it refused with the ending `refused`,
+    /// ends the same way with `--record` and leaves no entry at the record's path, read with
+    /// no link followed: a refused input creates no record.
+    pub(crate) fn unrecorded(&self, samples: &str, refused: &Ended) {
+        let record = self.path("unrecorded.json");
+        let words = ["--record", record.to_str().expect("UTF-8")];
+        assert_eq!(&self.file(samples, &words), refused, "with --record");
+        let entry = fs::symlink_metadata(&record).expect_err("a refused input creates no record");
+        assert_eq!(entry.kind(), io::ErrorKind::NotFound, "{entry}");
     }
 }
 

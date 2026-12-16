@@ -11,16 +11,25 @@
 //! `outcomes`, the count of rows by outcome; `owners`, the count of rows by the owner that
 //! answered, under `null` where none did, and for the hit gate's form under the label of the
 //! run's one routed owner, which every row carries; `sizes`, for each body size of the workload file the
-//! `hits` and the `fills` of the steady phase that count for a measure, each with its `count` and
+//! `hits` and the `fills` of the steady phase that a latency line stands on, the hits of the
+//! GETs of a key of the population and the acknowledged fills behind a miss of a key outside
+//! it, as `rows` takes them, each with its `count` and
 //! the nearest-rank `p50_us`, `p90_us`, `p99_us` and `p999_us` of its latencies, `null` where it
-//! holds no sample; `expected`, for each latency row of the form the count of the `requests` it
+//! holds no sample; a hit of a key outside the population and a fill behind a miss of a key
+//! of the population stand in `outcomes` and in no table; `expected`, for each latency row of the form the count of the `requests` it
 //! expects and of the `others` among them, which ended with another outcome, as `rows` counts
 //! them for the bound of one in a thousand; `lag_us`, the largest first attempt less intended send among the steady GET
 //! rows; `rates`, for each closed-loop phase its rows of every outcome a second over its span,
 //! a whole number rounded down, so a phase of less than one row a second reads 0 as a phase
-//! of no row does, and `null` for a phase that spans no time; `in_flight`, the
-//! largest count of requests in flight in each phase the file opens, a request counting from
-//! its start to the instant before its end, and 0 for a phase that holds no row; the hit
+//! of no row does, and `null` for a phase that spans no time; `in_flight`, for each phase the
+//! file opens, the count of requests in flight at one instant that the stamps and the order of
+//! the rows force, as `run::in_flight` counts it: a request counts from
+//! its start to the instant before its end, ends are applied ahead of starts at one stamp, and
+//! a request of no length holds one slot beside the requests that span its stamp and beside
+//! those that start there on an earlier row. The stamps are whole microseconds, so the count
+//! is a lower bound of the run's own, and in a driver's steady phase, whose rows stand in the
+//! tape's order with each fill behind its miss and not in the order of their starts, the rule
+//! of the earlier row reads that order all the same. The count is 0 for a phase that holds no row; the hit
 //! gate's file opens no phase, and its one member `steady` counts every GET from its
 //! `admitted_us`; and, for the hit gate's form, its `slots`
 //! and under `comparison` the sentence on its byte comparison.
@@ -85,14 +94,18 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
     let owners = owners.into_iter();
     let sizes: BTreeSet<u64> = workload.object_bytes().iter().copied().collect();
     let sizes = sizes.into_iter().map(|size| {
-        let of = |outcome: Outcome| {
-            let sized = staged(Stage::Steady)
-                .filter(move |request| request.outcome == outcome && request.bytes == size);
+        // The samples of a latency line by the tape's role: a hit of a GET of a key of the
+        // population, or an acknowledged fill of a key outside it, which stands behind its miss.
+        let of = |fill: bool| {
+            let sized = staged(Stage::Steady).filter(move |request| {
+                let sampled = request.fill == fill && request.absent == fill && request.counts();
+                sampled && request.bytes == size
+            });
             figures(sized.map(|request| request.latency_us))
         };
         let both = [
-            ("hits".to_owned(), of(Outcome::Hit)),
-            ("fills".to_owned(), of(Outcome::Acked)),
+            ("hits".to_owned(), of(false)),
+            ("fills".to_owned(), of(true)),
         ];
         (size.to_string(), object(both))
     });

@@ -7,7 +7,11 @@
 //! header's seed; it gives the seven rows of `rows::ROWS`. An object with `workload`, `records`
 //! and `rate` is the file of the open-loop hit gate's client cell, which `gate` reads through the
 //! hit gate judge's own items and holds to the workload file; it gives the four hit-latency rows.
-//! Each row is given as a line or, where the row has no figure, as a note. A first line of any
+//! Each row is given as a line or, where the row has no figure, as a note. A latency row also
+//! gives a note in its line's place where more than one in a thousand of the requests it
+//! expects ended with another outcome, and a throughput row where a record size of positive
+//! weight has no request that its phase started or more than one in a thousand of one record
+//! size's ended otherwise; `rows` states both bounds. A first line of any
 //! other shape is refused. The tool takes no word for the class of a run.
 //!
 //! A latency is a sample's end less its intended send, a quantile the nearest rank
@@ -15,6 +19,8 @@
 //! `high`, and a line the text `measure::judge` writes, with the run's members as its last
 //! member where the run names any. With `--targets` a line is printed only for a row the
 //! targets file holds, and each row left out gives a note. A refused input prints no line.
+//! With `--record FILE` the command creates one JSON object of the run's counts at `FILE`, which
+//! no line reads, and refuses an entry that stands there; `record` states its members.
 //!
 //! The tool runs on Linux, where the hit gate's module is built.
 

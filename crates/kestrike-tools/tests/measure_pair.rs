@@ -142,9 +142,11 @@ fn a_record_past_the_file_size_limit_exits_1_with_no_line_and_without_a_limit_is
         ),
         (Some(1), String::new(), unwritten)
     );
-    assert!(
-        !record.exists(),
-        "the entry of a record not written is removed"
+    let entry = fs::symlink_metadata(&record).expect_err("the entry of a record not written");
+    assert_eq!(
+        entry.kind(),
+        std::io::ErrorKind::NotFound,
+        "the entry of a record not written is removed: {entry}"
     );
 
     let (output, record) = ran(&scratch.0, "control.json", None);

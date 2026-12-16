@@ -162,8 +162,10 @@ fn headed(head: &[u8], workload: &Workload) -> Result<Header, String> {
 ///
 /// The first point in which the file differs from the module's text, a line's point with the
 /// line's index, counted from 0 behind the header; or a refused reservation of the rows, one
-/// for each line the header plans, which is made once behind the count of lines.
-pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
+/// for each line the header plans, which is made once behind the count of lines. The file's
+/// bytes are dropped behind the last line's reading, ahead of the count in flight, so the
+/// sweep's edges do not stand beside them.
+pub(super) fn read(bytes: Vec<u8>, workload: &Workload) -> Result<Run, String> {
     let mut lines = bytes.split_inclusive(|&byte| byte == b'\n');
     let header = headed(lines.next().unwrap_or_default(), workload)?;
     let (rate, seed) = (header.rate, header.seed);
@@ -243,6 +245,7 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
             end_us: sample.end(),
         });
     }
+    drop(bytes);
     let flights = run.requests.iter();
     let most = in_flight(flights.map(|request| (request.start_us, request.end_us)));
     if most > header.slots {

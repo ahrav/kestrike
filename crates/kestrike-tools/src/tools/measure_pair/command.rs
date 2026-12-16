@@ -45,10 +45,14 @@ workload file and the header's seed, where a row of a closed loop starts ahead o
 it or the loop holds more requests in flight than the
 workload file's concurrency, where the saturation phase spans less than its saturation_s or a
 row of it starts at or behind its begin plus saturation_s, where
-it holds no closing line, and where it ends in a failed line, which the refusal names. Beside a
+it holds no closing line, and where it ends in a failed line, which the refusal names. A steady
+fill is refused unless it stands directly behind a miss of its key and intended send and is
+first tried at or behind that miss's end, and a steady miss unless a fill row stands directly
+behind it. Beside a
 driver's file a workload file whose restart_span_s is above its steady_s is refused. The hit
 gate's file is refused where its header differs
-from the workload file, where it holds another count of lines than its header plans, where a
+from the workload file, where its header plans more than 4,194,304 requests, the most one run of
+the cell plans, where it holds another count of lines than its header plans, where a
 line's intended send or record is off the schedule its rate and seed give or its source is not
 the header's, where a line is first tried or admitted ahead of the line before it, and where
 more of its GETs stand between admission and end at one instant than its
@@ -58,7 +62,7 @@ file's digest, which the samples file does not attest.
 A file of either form in which a latency row counts more than 33,554,432 samples is refused,
 whichever rows a targets file selects. The workload file and a targets file hold at most 1 MiB
 and the samples file at most 8 GiB, its first line at most 65,536 bytes and every other line at
-most 4,096.
+most 4,096, a line's bytes counted without its line feed.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
@@ -103,7 +107,9 @@ pub(super) struct Ended {
 /// `run` first catches SIGXFSZ for the process, so a write that a soft file size limit stops,
 /// of the record or of standard output where that is a file, returns an error in place of
 /// ending the run by the signal: a record not written is exit 1 and lines not written whole
-/// are exit 3.
+/// are exit 3. The handler stays installed for the process behind the return, a usage fault
+/// among the returns, and where it cannot be installed SIGXFSZ stays blocked in the calling
+/// thread: a caller that keeps a signal policy of its own starts the tool in a child.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
     entered(args, catch_file_size_signal)
 }
@@ -234,8 +240,7 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
         schedule::held(&workload, &driven).map_err(refused)?;
         driven.run(workload.population_objects())
     } else if gated.iter().all(|key| holds(key).is_some()) {
-        let mut run = gate::read(&bytes, &workload).map_err(refused)?;
-        drop(bytes);
+        let mut run = gate::read(bytes, &workload).map_err(refused)?;
         run.members.clone_from(&asked.members);
         run
     } else {

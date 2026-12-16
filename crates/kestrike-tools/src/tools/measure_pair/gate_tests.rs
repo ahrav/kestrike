@@ -112,6 +112,19 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
     assert!(flying(&admitted_late[1..], 2, 3) <= 2, "no slot is crowded");
     let (tried_behind, admitted_behind) = (ahead(tried - 1), ahead(met - 1));
     let unordered = "sample 3: is not [intended_us, attempted_us, admitted_us, end_us, record, stratum, source]";
+    // Three files that agree with their own headers and differ from the workload file in one
+    // member each: a file made at 401 requests a second, the fixture's first 3,199 lines
+    // under a header of as many requests, and a file drawn under a seed the workload file
+    // does not list.
+    let paced = WORKLOAD.replace(
+        "\"requests_per_second\": 400",
+        "\"requests_per_second\": 401",
+    );
+    let paced = Workload::read(paced.as_bytes()).expect("the faster workload reads");
+    let mut short = base[..base.len() - 1].to_vec();
+    short[0] = short[0].replace("\"requests\":3200", "\"requests\":3199");
+    let unlisted = gate_of(&workload(), 3);
+    assert!(unlisted[0].contains("\"seed\":3"), "{}", unlisted[0]);
     let cases = [
         (
             headed("\"slots\":2", "\"slots\":2,\"spare\":0"),
@@ -154,15 +167,15 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
             "the header's weights are not the workload file's",
         ),
         (
-            headed("\"rate\":400", "\"rate\":401"),
+            gate_of(&paced, SEED),
             "the header's rate is not the workload file's requests_per_second",
         ),
         (
-            headed("\"requests\":3200", "\"requests\":3199"),
+            short,
             "the header's requests are not its rate times the workload file's steady_s",
         ),
         (
-            headed("\"seed\":1", "\"seed\":3"),
+            unlisted,
             "the header's seed is none of the workload file's seeds",
         ),
         (headed("\"seed\":1", "\"seed\":2"), other_seed.as_str()),
@@ -233,26 +246,23 @@ fn each_point_of_the_hit_gate_s_schedule_refuses_the_file_that_differs_in_it() {
         (texted(4, &with(&base[4], 3, "-1")), unordered),
     ];
     let desk = Desk::new();
-    let record = desk.path("record.json");
-    let recorded = ["--record", record.to_str().expect("UTF-8")];
     for (lines, reason) in cases {
         let ended = desk.lines(&lines, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
         assert!(ended.err[0].ends_with(reason), "{reason}: {:?}", ended.err);
-        assert_eq!(desk.lines(&lines, &recorded), ended, "{reason}");
-        assert!(
-            !record.exists(),
-            "{reason}: a refused file creates no record"
-        );
+        desk.unrecorded(&text(&lines), &ended);
     }
-    let ended = desk.lines(&texted(6, "["), &[]);
+    let raw = text(&texted(6, "["));
+    let ended = desk.file(&raw, &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "no JSON");
     assert!(ended.err[0].contains(": sample 5: "), "{:?}", ended.err);
+    desk.unrecorded(&raw, &ended);
     let cut = text(&base);
     let ended = desk.file(&cut[..cut.len() - 1], &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "no line feed");
     let reason = "sample 3199: ends with no line feed";
     assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
+    desk.unrecorded(&cut[..cut.len() - 1], &ended);
 
     let digest = format!("\"previous\":\"{}\"", "0f".repeat(32));
     for (lines, what) in [
@@ -382,8 +392,6 @@ fn the_draw_the_large_row_and_the_table_follow_the_workload_file() {
 #[test]
 fn a_plan_above_the_cell_s_request_limit_is_refused_by_its_header() {
     let desk = Desk::new();
-    let record = desk.path("record.json");
-    let recorded = ["--record", record.to_str().expect("UTF-8")];
     let header = |rate: u64, steady_s: u64| {
         let planned = format!("\"requests\":{}", rate * steady_s);
         let header = gate()[0].replace("\"rate\":400", &format!("\"rate\":{rate}"));
@@ -410,10 +418,6 @@ fn a_plan_above_the_cell_s_request_limit_is_refused_by_its_header() {
         let ended = desk.lines(&header(rate, steady_s), &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
         assert!(ended.err[0].ends_with(reason), "{:?}", ended.err);
-        assert_eq!(desk.lines(&header(rate, steady_s), &recorded), ended);
-        assert!(
-            !record.exists(),
-            "{reason}: a refused file creates no record"
-        );
+        desk.unrecorded(&text(&header(rate, steady_s)), &ended);
     }
 }

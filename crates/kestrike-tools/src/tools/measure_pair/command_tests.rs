@@ -7,7 +7,7 @@ use std::io::{self, Write};
 
 use super::super::fixtures::{
     Desk, SEED, WORKLOAD, counted, driver, errored, flying, gate, gate_of, latencies, member,
-    number, rows, with, workload,
+    number, rows, text, with, workload,
 };
 use super::super::rows::ROWS;
 use super::{cleared, created, ended};
@@ -112,10 +112,12 @@ fn a_driver_s_file_ended_by_a_failed_line_prints_no_line_and_names_it() {
     for (at, line, named) in stopped {
         driver.truncate(at);
         driver.push(line.to_owned());
-        let ended = Desk::new().lines(&driver, &[]);
+        let desk = Desk::new();
+        let ended = desk.lines(&driver, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{line}");
         let refusal = format!("line {}: {named}", at + 1);
         assert!(ended.err[0].ends_with(&refusal), "{:?}", ended.err);
+        desk.unrecorded(&text(&driver), &ended);
     }
 }
 
@@ -465,6 +467,17 @@ fn a_get_outside_the_population_that_is_no_miss_ended_otherwise_for_the_fills_ro
         let record = json::parse(&record).expect("the record is JSON");
         let hits = r#"{"requests": 2401, "others": 0}"#;
         assert_eq!(held(&record, &["expected", ROWS[0]]), hits);
+        // The record's table by object size holds the samples of the lines: the hits of the
+        // GETs of a key of the population, and not the hit on the key outside it.
+        let population = workload().population_objects();
+        let kept = lines[rows(&lines, "steady")].iter();
+        let kept: Vec<String> = kept
+            .filter(|line| number(line, 4) < population)
+            .cloned()
+            .collect();
+        let sized = format!(",{body},\"hit\"");
+        let stated = held(&record, &["sizes", &body.to_string(), "hits"]);
+        assert_eq!(stated, table(&latencies(&kept, 2, &sized)));
     }
 }
 
@@ -599,11 +612,67 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
     }
     assert!(held(&record, &["comparison"]).contains("its own comparison of every returned byte"));
 
-    let path = desk.path("refused.json");
     gate[5] = with(&gate[5], 6, 0);
-    let ended = desk.lines(&gate, &["--record", path.to_str().expect("UTF-8")]);
+    let ended = desk.lines(&gate, &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
-    assert!(!path.exists(), "a refused input creates no record");
+    desk.unrecorded(&super::super::fixtures::text(&gate), &ended);
+}
+
+/// The record counts each outcome under its own name. The hit gate's fixture holds one miss,
+/// one refusal and one error; with its miss ended as an error the record reads no miss, one
+/// refusal and two errors, and the four lines stand as three GETs in 3,200 are no hits.
+#[test]
+fn the_record_counts_each_outcome_under_its_own_name() {
+    let desk = Desk::new();
+    let mut gate = gate();
+    let miss = gate.iter().position(|line| line.contains("\"miss\""));
+    let miss = miss.expect("the fixture holds a miss");
+    gate[miss] = gate[miss].replace("\"miss\"", "\"error\"");
+    let path = desk.path("record.json");
+    let ended = desk.lines(&gate, &["--record", path.to_str().expect("UTF-8")]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(targets(&ended.out), kind_rows(&ROWS[..4]));
+    let text = fs::read_to_string(&path).expect("the record stands");
+    let record = json::parse(&text).expect("the record is JSON");
+    let outcomes = r#"{"hit": 3197, "miss": 0, "acked": 0, "refused": 1, "error": 2}"#;
+    assert_eq!(held(&record, &["outcomes"]), outcomes);
+}
+
+/// A latency row at exactly one in a thousand gives its line. At 125 requests a second the hit
+/// gate's file holds 1,000 GETs, one of them no hit: the three hit quantiles give their lines.
+/// With a second GET ended otherwise each of the three gives its note of 2 in 1,000.
+#[test]
+fn a_latency_row_at_exactly_one_in_a_thousand_gives_its_line() {
+    let slow = WORKLOAD.replace(
+        "\"requests_per_second\": 400",
+        "\"requests_per_second\": 125",
+    );
+    let desk = Desk::new();
+    desk.put("workload.json", &slow);
+    let slow = Workload::read(slow.as_bytes()).expect("the slower workload reads");
+    let lines = gate_of(&slow, SEED);
+    let ended_otherwise = lines[1..].iter().filter(|line| !line.contains("\"hit\""));
+    assert_eq!((lines.len() - 1, ended_otherwise.count()), (1_000, 1));
+    let ended = desk.lines(&lines, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    let hit_rows = kind_rows(&ROWS[..3]);
+    assert!(targets(&ended.out).starts_with(&hit_rows), "{}", ended.out);
+    let small = |at: &usize| lines[*at].contains("\"hit\"") && member(&lines[*at], 4) != "2";
+    let small = (1..lines.len())
+        .find(small)
+        .expect("a hit of a small record");
+    let mut two = lines.clone();
+    two[small] = two[small].replace("\"hit\"", "\"error\"");
+    let ended = desk.lines(&two, &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    for (row, target) in ROWS[..3].iter().zip(&hit_rows) {
+        assert!(
+            ended.err.contains(&others(row, 2, 1_000)),
+            "{:?}",
+            ended.err
+        );
+        assert!(!targets(&ended.out).contains(target), "{}", ended.out);
+    }
 }
 
 /// The record counts in flight for each phase a driver's file opens: a saturation phase that
@@ -676,20 +745,21 @@ fn the_record_counts_rows_by_owner_and_takes_its_lag_from_every_steady_get() {
 }
 
 /// A closed-loop phase's rate in the record is its rows a second rounded down: 64 load rows
-/// over 3,000 microseconds read 21333, where the quotient is 21,333 and a third.
+/// over 6,000 microseconds read 10666, where the quotient is 10,666 and two thirds, which
+/// rounds to 10,667 both to the nearest and up.
 #[test]
 fn the_record_rounds_a_closed_loop_rate_down_to_whole_rows_a_second() {
     let desk = Desk::new();
     let mut driver = driver();
     let end = rows(&driver, "load").end;
     assert_eq!(driver[end], r#"{"phase":"load","end_us":1000}"#);
-    driver[end] = r#"{"phase":"load","end_us":3000}"#.to_owned();
+    driver[end] = r#"{"phase":"load","end_us":6000}"#.to_owned();
     let path = desk.path("record.json");
     let ended = desk.lines(&driver, &["--record", path.to_str().expect("UTF-8")]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     let text = fs::read_to_string(&path).expect("the record stands");
     let record = json::parse(&text).expect("the record is JSON");
-    let rates = r#"{"load": 21333, "saturation": 392}"#;
+    let rates = r#"{"load": 10666, "saturation": 392}"#;
     assert_eq!(held(&record, &["rates"]), rates);
 }
 

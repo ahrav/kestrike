@@ -6,7 +6,7 @@ use super::super::driven;
 use super::super::fixtures::{
     Desk, SEED, WORKLOAD, counted, driver, driver_of, member, number, rows, text, with, workload,
 };
-use super::super::rows::lines;
+use super::super::rows::{ROWS, lines};
 use super::super::run::in_flight;
 use super::held;
 use crate::heap;
@@ -161,6 +161,26 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
     let spanned: u64 = member(&base[saturation.start + 5], 1)
         .parse()
         .expect("a start");
+    // The last saturation row intended a microsecond ahead of the phase's begin plus
+    // `saturation_s` and started a microsecond behind it, in a phase that closes 10,000
+    // microseconds later: neither the row's intended send nor the phase's end stands at the
+    // instant the refusal reads.
+    let closes = spanned - 12_500 + 1_000_000;
+    let stamps = [
+        (0, closes - 1),
+        (1, closes + 1),
+        (8, closes + 1),
+        (2, closes + 5_000),
+    ];
+    let late_row = stamps
+        .into_iter()
+        .fold(base[saturation.end - 1].clone(), |row, (place, stamp)| {
+            with(&row, place, stamp)
+        });
+    let late_start = edited(&base, |lines| {
+        lines[saturation.end - 1] = late_row;
+        lines[saturation.end] = counted(&base[saturation.end], "end_us", |end| end + 10_000);
+    });
     let mut cases = vec![
         (
             headed("\"kind\":\"io2\"", "\"kind\":\"io9\""),
@@ -281,6 +301,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             instant(&base, saturation.end - 1, spanned - 12_500 + 1_000_000),
             row(saturation.end - 1, LATE),
         ),
+        (late_start, row(saturation.end - 1, LATE)),
         (
             closed(raised(&base, hit, 7, 1), &[("compared_bytes", 1)]),
             row(hit, uncompared),
@@ -324,6 +345,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         let ended = desk.lines(&lines, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
         assert!(ended.err[0].ends_with(&reason), "{reason}: {:?}", ended.err);
+        desk.unrecorded(&text(&lines), &ended);
     }
 }
 
@@ -359,7 +381,8 @@ fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
 /// fixture with one steady GET over, a saturation phase a microsecond short, a saturation row
 /// started at the phase's begin plus `saturation_s`, one more hit in
 /// its closing line, a steady fill left out, the last steady row read as a miss with no fill
-/// behind it, a fill of another key, a load row started ahead of the row before it, or a fifth request in
+/// behind it, a fill of another key, a load row started ahead of the row before it, or a fifth
+/// request in
 /// flight in the load phase is refused for less than 4 KiB, and with a fifth request in
 /// flight in the saturation phase for less than 32 KiB, the two edges a row of the two sweeps.
 /// The command exits 1 with no line for each file.
@@ -510,7 +533,10 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
     assert_eq!(desk.lines(&lines, &[]).code, 0);
 }
 
-/// The files the schedule takes beside the fixture, each with exit 0 and its lines: the file
+/// The files the schedule takes beside the fixture, each with exit 0 and the lines of its rows:
+/// the seven, or six beside the one note of the row its point leaves out, the fills' latency
+/// row for a steady GET with no acknowledged fill and `hit-throughput` for a saturation miss,
+/// one request of its record size's. The files: the file
 /// made for the workload's second seed, held through every phase; a steady GET that was
 /// refused where the fixture's missed, with no fill behind it; a miss whose fill ended in an
 /// error; a saturation GET that missed, which gets no fill; and a load row intended ahead of
@@ -571,31 +597,61 @@ fn the_schedule_takes_each_file_the_form_allows() {
         instant(&lines, first + 7, stamp(first + 8, 1))
     };
     let desk = Desk::new();
-    for (lines, what) in [
-        (driver_of(2), "the second seed's file"),
-        (closed(refused, &unfilled), "a refused GET with no fill"),
-        (closed(failed, &unfilled), "a fill that ended in an error"),
+    let (fills, hit_rate) = (ROWS[4], ROWS[5]);
+    for (lines, left, what) in [
+        (driver_of(2), None, "the second seed's file"),
+        (
+            closed(refused, &unfilled),
+            Some(fills),
+            "a refused GET with no fill",
+        ),
+        (
+            closed(failed, &unfilled),
+            Some(fills),
+            "a fill that ended in an error",
+        ),
         (
             closed(missed, &[("hits", -1), ("compared_bytes", -compared)]),
+            Some(hit_rate),
             "a saturation miss with no fill",
         ),
-        (early, "a load row intended ahead of its start"),
+        (early, None, "a load row intended ahead of its start"),
         (
             lasting,
+            None,
             "a saturation GET started ahead of the deadline and ended behind it",
         ),
         (
             ahead(load.start, 10),
+            None,
             "a load row of no length on the row ahead of a start at its stamp",
         ),
         (
             ahead(saturation.start, 2_500),
+            None,
             "a saturation row of no length on the row ahead of a start at its stamp",
         ),
     ] {
         let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{what}: {:?}", ended.err);
-        assert!(ended.out.starts_with("MEASURE "), "{what}: {}", ended.out);
+        let printed = |row: &&str| ended.out.contains(&format!("\"io2.{row}\""));
+        let printed: Vec<&str> = ROWS.iter().copied().filter(printed).collect();
+        let expected: Vec<&str> = ROWS
+            .iter()
+            .copied()
+            .filter(|row| Some(*row) != left)
+            .collect();
+        assert_eq!(printed, expected, "{what}: {:?}", ended.err);
+        let noted = ended
+            .err
+            .iter()
+            .filter(|note| left.is_some_and(|row| note.contains(row)));
+        assert_eq!(
+            noted.count(),
+            usize::from(left.is_some()),
+            "{what}: {:?}",
+            ended.err
+        );
     }
 }
 

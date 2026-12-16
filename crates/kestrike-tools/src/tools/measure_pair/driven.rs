@@ -32,8 +32,10 @@
 //! "offset":N}}` as its last line, in the closing line's place. [`read`] refuses such a file at
 //! that line and names the line's four members.
 //!
-//! Three members stand in the form for a reader of a later change, and no figure of a row reads
-//! them. `attempted_us` is the sample clock when the driver first tried to start the request,
+//! Three members stand in the form that no `MEASURE` line reads. The record of `--record` reads
+//! two of them, `attempted_us` through its `lag_us` and `owner` through its `owners`, and the
+//! form carries all three for the campaign's hardware run of an owner's loss under a client's
+//! load. `attempted_us` is the sample clock when the driver first tried to start the request,
 //! ahead of any wait for a slot; for a steady fill it is the first try of the fill behind its
 //! miss, and in `load` and `saturation` it equals `start_us`. `owner` is the index of the owner
 //! endpoint that answered, and `null` where none did. In the `failed` line `P` is `load`,
