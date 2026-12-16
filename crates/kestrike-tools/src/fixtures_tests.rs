@@ -368,7 +368,8 @@ const PATH_ROWS: [(&str, Option<i32>, bool); 7] = [
     ("text", Some(libc::ENOEXEC), true),
 ];
 
-/// Each row runs the launcher for a bare name in a subprocess whose `PATH` the row gives. Quint
+/// Each row runs the launcher and then a pooled job's start for a bare name in a subprocess whose
+/// `PATH` the row gives, and both give the row's result. Quint
 /// starts from the first entry below `PATH_MAX` bytes that holds it, with an entry of `PATH_MAX`
 /// bytes behind it, ahead of it, or one a byte longer ahead of it and one at the end. An entry
 /// of `PATH_MAX - 1` bytes is tried and the kernel's `ENAMETOOLONG` ends the search, a `PATH` of
@@ -376,7 +377,7 @@ const PATH_ROWS: [(&str, Option<i32>, bool); 7] = [
 /// line behind an overlong entry fails with `ENOEXEC` while neither its text nor the Quint of
 /// the entry behind it runs. Under each `PATH` that holds an overlong entry ahead of its last,
 /// `git::spawned` refuses the same name with the shared start's fixed words and starts nothing,
-/// and under the plain `PATH` it starts the same program. The row `short` makes the launcher's start alone. Each start of a row runs in the
+/// and under the plain `PATH` it starts the same program. The row `short` makes the launcher's and the pooled job's starts alone. Each start of a row runs in the
 /// directory its own start token names, which no other row writes, so a marker a row reads is
 /// one its own start wrote. The stand-in writes the `PATH` it received as its marker, and a row
 /// compares those bytes with the `PATH` it was given, overlong entries included.
@@ -402,44 +403,62 @@ fn a_bare_quint_name_passes_over_overlong_path_entries_that_another_start_refuse
             !stands(&marker) && !stands(&directory.join("ran")),
             "{row}: the row's directory holds a marker ahead of its starts"
         );
-        let configured = std::cell::Cell::new(0_usize);
-        let outcome = run(
-            OsStr::new(NAME),
-            &[],
-            &directory,
-            || {
-                configured.set(configured.get() + 1);
+        let limit = Some(Duration::from_secs(120));
+        let name = OsStr::new(NAME);
+        let configured = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = || configured.load(std::sync::atomic::Ordering::Relaxed);
+        let stdout = {
+            let configured = std::sync::Arc::clone(&configured);
+            move || {
+                configured.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Stdio::null()
-            },
-            Some(Duration::from_secs(120)),
-        );
-        match row {
-            "all" => assert_eq!(configured.get(), 0, "{row}: `run` called `stdout_factory`"),
-            "plain" => assert!(
-                configured.get() > 0,
-                "{row}: the start configured no stdout"
-            ),
-            _ => {}
-        }
-        match error {
-            None => {
-                outcome.unwrap_or_else(|failure| panic!("{row}: Quint starts: {failure}"));
-                assert!(
-                    fs::read(&marker).expect("the stand-in started") == path.as_bytes(),
-                    "{row}: Quint received another PATH than the row's"
-                );
-                fs::remove_file(&marker).expect("the marker is removed");
             }
-            Some(code) => {
-                let Err(Failure::Start(error)) = outcome else {
-                    panic!("{row}: the start fails: {outcome:?}");
-                };
-                assert_eq!(error.raw_os_error(), Some(code), "{row}: {error}");
-                assert!(!stands(&marker), "{row}: Quint started");
-                assert!(
-                    !stands(&directory.join("ran")),
-                    "{row}: a shell ran the text"
-                );
+        };
+        let serial = || run(name, &[], &directory, stdout.clone(), limit);
+        let pooled =
+            || crate::fixtures::quint::run_with_limit(name, &[], &directory, stdout.clone(), limit);
+        type Started<'a> = &'a dyn Fn() -> Result<(), Failure>;
+        let starts: [(&str, Started<'_>); 2] = [
+            ("the serial start", &serial),
+            ("a pooled job's start", &pooled),
+        ];
+        for (start, started) in starts {
+            let before = count();
+            let outcome = started();
+            match row {
+                "all" => assert_eq!(
+                    count(),
+                    before,
+                    "{row}, {start}: the start called `stdout_factory`"
+                ),
+                "plain" => assert!(
+                    count() > before,
+                    "{row}, {start}: the start configured no stdout"
+                ),
+                _ => {}
+            }
+            match error {
+                None => {
+                    outcome.unwrap_or_else(|failure| {
+                        panic!("{row}, {start}: Quint starts: {failure}")
+                    });
+                    assert!(
+                        fs::read(&marker).expect("the stand-in started") == path.as_bytes(),
+                        "{row}, {start}: Quint received another PATH than the row's"
+                    );
+                    fs::remove_file(&marker).expect("the marker is removed");
+                }
+                Some(code) => {
+                    let Err(Failure::Start(error)) = outcome else {
+                        panic!("{row}, {start}: the start fails: {outcome:?}");
+                    };
+                    assert_eq!(error.raw_os_error(), Some(code), "{row}, {start}: {error}");
+                    assert!(!stands(&marker), "{row}, {start}: Quint started");
+                    assert!(
+                        !stands(&directory.join("ran")),
+                        "{row}, {start}: a shell ran the text"
+                    );
+                }
             }
         }
         if row != "plain" && !refused {

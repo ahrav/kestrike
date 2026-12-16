@@ -13,6 +13,9 @@
 //! While a child runs, `tla_check::run::Java::observe` checks the record after each successful child poll.
 //! `lane-supervise` passes a record-reading predicate to its own poll while waiting for the command's launch and exit. Its post-exit drain passes the same predicate for the grace period between TERM and KILL.
 //! While `chaos-run-scenario` waits for a campaign command, `Stopper::followed` reads [`Interrupt::deliveries`] before each pause.
+//! The fixture writers `standbys_fixtures`, `tenure_fixtures` and `loss_fixtures` install these
+//! handlers where their jobs run under a limit. While such a job starts and runs,
+//! `fixtures::quint` passes its read of the record to [`polled`].
 //! While a child runs, the following waits check the record: [`capture`] in `weaken-orderings`;
 //! [`captured`] in `weaken-orderings`, `plant-runner`, `mutants-diff` and `red-green`;
 //! [`exited_within`] in `plant-runner`; [`captured_within`] in `chaos-receipt-replay`;
@@ -63,6 +66,11 @@
 //! the search makes no `fork`. The search and the hook were run on glibc alone; no lane builds a
 //! musl target, so every sentence about musl is by the code and the C library's source, by no
 //! run.
+//!
+//! The pooled start of `fixtures::quint` supplies the child's environment and registers a
+//! `pre_exec` hook, so it uses [`spawned_hooked`]. The forked child of [`spawned_hooked`] runs
+//! the hook of [`exec_last`], which tries the candidates from [`candidates`] in order under the
+//! caller's rule for an overlong entry.
 //!
 //! The starts of the following programs go through the standard library's own start with the
 //! inherited environment, so the standard library searches this process's `PATH` for a bare program
@@ -858,7 +866,63 @@ pub(crate) fn spawned(
     overlong: Overlong,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
 ) -> io::Result<Child> {
-    started_by(program, environ, overlong, set, &host_spawns)
+    started_by(
+        program,
+        environ,
+        overlong,
+        set,
+        &host_spawns,
+        &sigchld_ignored,
+    )
+}
+
+/// `sigchld_ignored` is the read of SIGCHLD's action on the hook path of [`spawned`]. It returns
+/// [`SIGCHLD_IGNORED`] for an ignored SIGCHLD and `Ok(())` for every other read.
+fn sigchld_ignored() -> Result<(), String> {
+    match refuse_ignored_sigchld() {
+        Err(sentence) if sentence == SIGCHLD_IGNORED => Err(sentence),
+        _ => Ok(()),
+    }
+}
+
+/// `spawned_hooked` starts `program` for a `set` that registers `pre_exec` hooks. On every host,
+/// `spawned_hooked` calls `set` once on the command named by `program` and then registers the
+/// hook of [`exec_last`] with the candidates built under `overlong`. The forked child reaches
+/// that hook only after all hooks registered by `set` succeed. The search tries the candidates
+/// of [`candidates`] in order by `execve` under the rule of [`tried`], in the working directory
+/// `set` gives the child. A file the kernel refuses with `ENOEXEC` ends the search with that
+/// error.
+///
+/// The child's environment, the settings `set` may change and the refusal of a changed `PATH`
+/// are those of [`spawned`].
+///
+/// Every start of `spawned_hooked` forks, and the standard library reads the status of a child
+/// whose start fails. `spawned_hooked` therefore reads SIGCHLD's action once through
+/// [`refuse_ignored_sigchld`], behind the settings and ahead of the fork, and returns each
+/// refusal of that read. The caller keeps the action it read through the child's reap.
+///
+/// # Errors
+///
+/// `spawned_hooked` returns `ENOENT` for an empty program, the errors of [`candidates`] ahead of
+/// the settings, the error of `set`, `InvalidInput` for a variable name that holds `=` behind its
+/// first byte and for a changed `PATH` of a searched program, an error of kind `Other` with
+/// [`SIGCHLD_IGNORED`], with [`SIGCHLD_NOCLDWAIT`] or with the sentence of an action that cannot
+/// be read, the errors of [`exec_last`], and the error the child's search ends on.
+pub(crate) fn spawned_hooked(
+    program: &OsStr,
+    environ: &Environ,
+    overlong: Overlong,
+    set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
+) -> io::Result<Child> {
+    let hooked = &|_: &Command| false;
+    started_by(
+        program,
+        environ,
+        overlong,
+        set,
+        hooked,
+        &refuse_ignored_sigchld,
+    )
 }
 
 fn host_spawns(command: &Command) -> bool {
@@ -875,15 +939,17 @@ fn host_spawns(command: &Command) -> bool {
     }
 }
 
-/// `started_by` is [`spawned`] with its detection handed in: `spawns` holds for a command that
-/// meets the host and working-directory requirements for `posix_spawn` to report `ENOEXEC`
-/// directly.
+/// `started_by` is [`spawned`] with its detection and its read of SIGCHLD handed in: `spawns`
+/// holds for a command that meets the host and working-directory requirements for `posix_spawn`
+/// to report `ENOEXEC` directly, and `refused` returns the sentence of a SIGCHLD action under
+/// which the hook path makes no fork. `started_by` calls `refused` behind the settings.
 fn started_by(
     program: &OsStr,
     environ: &Environ,
     overlong: Overlong,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
     spawns: &dyn Fn(&Command) -> bool,
+    refused: &dyn Fn() -> Result<(), String>,
 ) -> io::Result<Child> {
     if program.is_empty() {
         return Err(io::Error::from_raw_os_error(libc::ENOENT));
@@ -918,9 +984,7 @@ fn started_by(
     if !spawns(Command::new(program).current_dir("/")) {
         let mut command = settled(program)?;
         if !spawns(&command) {
-            if refuse_ignored_sigchld().is_err_and(|sentence| sentence == SIGCHLD_IGNORED) {
-                return Err(io::Error::other(SIGCHLD_IGNORED));
-            }
+            refused().map_err(io::Error::other)?;
             hooked(&mut command, Environment::Cleared, overlong)?;
             return command.spawn();
         }
@@ -2023,7 +2087,7 @@ pub(crate) fn stop_group(child: &mut Child, stop: &GroupStop<'_>) -> io::Result<
 /// identity, for which [`stop_group`] passes [`pidfd`]. Behind [`Unheld::Scarce`] it asks [`held`]
 /// once by the id and returns `InvalidInput` for a bound [`admitted`] refuses, else the error of
 /// [`stop_by_id`], which runs in both cases.
-fn stop_opened(
+pub(crate) fn stop_opened(
     child: &mut Child,
     stop: &GroupStop<'_>,
     open: &mut dyn FnMut(u32) -> io::Result<OwnedFd>,
