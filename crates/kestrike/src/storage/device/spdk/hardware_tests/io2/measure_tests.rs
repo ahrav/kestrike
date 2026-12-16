@@ -172,8 +172,9 @@ impl Run {
             None => played(&plan(), &device),
         };
         let none = five(&device);
-        let (sealing, stored) = published(state.path(), none.samples.text(), None);
-        let sealing = sealing.expect("the owner lock of the state directory");
+        let sealing =
+            OwnerLock::acquire(state.path()).expect("the owner lock of the state directory");
+        let stored = published(&sealing, none.samples.text());
         let captured = published_capture(Some(&sealing), capture.samples.text());
         Self {
             state,

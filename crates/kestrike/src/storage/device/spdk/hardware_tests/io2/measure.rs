@@ -600,6 +600,9 @@ pub(super) fn saturated(
     })
 }
 
+/// The refusal of the arm "none"'s judge run where its samples file was not published, in the cell's words for that.
+const UNPUBLISHED: &str = "the samples file was not published";
+
 /// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the run's limit, the workload's open-loop rate, the arm "none"'s saturation span and the seal of an arm's targets copy.
 pub(super) struct End<'e> {
     pub(super) inputs: &'e Inputs,
@@ -649,6 +652,7 @@ impl End<'_> {
                 judging = Some(of);
                 Ok(lines)
             };
+            let kept = kept.then_some(()).ok_or_else(|| UNPUBLISHED.to_owned());
             guarded(kept, judge, &mut after, limit_us)
         };
         let ended = ended((inputs, self.kind), ran, released, judge, provenance);
@@ -878,6 +882,8 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                 let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
+                    // Where the numbers cannot be read, `tenured` refuses the tenure by its own argument, and no step reads the zeros that stand here.
+                    admitted: admitted.identity().unwrap_or_default(),
                     binding: &binding,
                     shape: &plan.shape,
                     scope: (&inputs.run, inputs.cycle),

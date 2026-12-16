@@ -184,6 +184,7 @@ fn the_tenure_is_refused_where_its_lock_holds_another_directory_than_the_admitte
     let (binding, _) = Record::sample().standing(Check::Current).unwrap();
     let of = Tenures {
         state: dir.path(),
+        admitted: admitted.unwrap(),
         binding: &binding,
         shape: &plan.shape,
         scope: (plan.run.as_str(), 1),
