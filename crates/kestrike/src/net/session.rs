@@ -9,7 +9,7 @@
 //! - A client's HELLO and CONFIRM carry its bootstrap sequence, separate from session sequences, which rises by one per bootstrap frame; the owner's CHALLENGE and READY echo the sequence of the frame they answer, and a client accepts only a reply echoing its last bootstrap frame, so no reply to an earlier frame, from this or an earlier owner boot, changes its handshake.
 //! - An owner keeps a floor of the highest bootstrap sequence per client boot nonce for the active session's nonce and the most recent other nonce, and treats the nonce the last activation displaced as stale; a frame at or below its nonce's floor is dropped. A replayed HELLO from a client boot older than both can replace the pending handshake, which leaves the active session unchanged. A HELLO under such a nonce also replaces the other-nonce floor, so the replaced nonce's earlier bootstrap sequences pass again; each such HELLO leaves the active session and its floor unchanged.
 //! - The owner takes a HELLO under every nonce whose floor it passes, because client boot nonces are unordered and a rebooted client's HELLO looks like a stale one. A client therefore repeats the CONFIRM of one pending handshake at most [`CONFIRM_REPEATS`] times and then restarts with a fresh HELLO, so a stale HELLO that replaced the owner's pending handshake delays activation by those repeats and one HELLO round trip once delivery recovers.
-//! - A session's sequences start at 1 in each direction, and each frame staged for sending takes the next one, retransmissions included, so each GET frame of a packed datagram carries its own. A staged frame that fails to encode or tag, or that the transport refuses, spends its sequence, so the sequences a peer receives rise with gaps. The receiver keeps the highest sequence accepted and a bitmap of `window_cap + 64` entries rounded up to whole words, charged at initialization: sequence 0 and a sequence at or below `highest` minus the bitmap's entry count are stale, a seen one is a duplicate, and either is dropped before any session or request state changes.
+//! - A session's sequences start at 1 in each direction, and each frame staged for sending takes the next one, retransmissions included, so each GET frame of a packed datagram carries its own. A frame that a transport call was offered keeps its sequence, whatever the transport answered. A staged frame that fails to encode or tag keeps its sequence as well, unless the owner's send round returns it through [`Sessions::give_back`] ahead of any offer. The sequences a peer receives therefore rise with gaps. The receiver keeps the highest sequence accepted and a bitmap of `window_cap + 64` entries rounded up to whole words, charged at initialization: sequence 0 and a sequence at or below `highest` minus the bitmap's entry count are stale, a seen one is a duplicate, and either is dropped before any session or request state changes.
 //! - Activating a session for a client boot nonce other than the active one displaces the old session; the caller retires its matched work with drain custody, and the displacement is counted.
 //! - Re-key replaces the ring's keys and key epoch, retires every session and pending handshake and replaces the boot nonce in place, as one operation that runs only while no request is active or draining.
 
@@ -757,19 +757,55 @@ impl Sessions {
     /// `Mismatch` without an active session, `Retired`, or `Exhausted` once the sequence is spent, which also retires the session.
     #[inline]
     pub fn next_sequence(&mut self, peer: PeerId) -> Result<u64, SessionReject> {
+        let taken = self.take_sequence(peer);
+        if taken == Err(SessionReject::Exhausted) {
+            self.end_spent(peer);
+        }
+        taken
+    }
+
+    /// Takes the next send sequence for `peer`'s active session. On `Exhausted`, `take_sequence` leaves the session active with its send cursor at `u64::MAX`, so the caller can retire it with [`end_spent`](Self::end_spent).
+    ///
+    /// # Errors
+    ///
+    /// The method propagates errors from `peer_mut`, including `Retired`. It returns `Mismatch` if the peer has no active session and `Exhausted` if the active send cursor equals `u64::MAX`.
+    #[inline]
+    pub(super) fn take_sequence(&mut self, peer: PeerId) -> Result<u64, SessionReject> {
         let state = self.peer_mut(peer)?;
         let active = state.active.as_mut().ok_or(SessionReject::Mismatch)?;
         let sequence = active.send;
-        match sequence.checked_add(1) {
-            Some(next) => {
-                active.send = next;
-                Ok(sequence)
-            }
-            None => {
-                state.active = None;
-                self.report.exhausted_sessions += 1;
-                Err(SessionReject::Exhausted)
-            }
+        active.send = sequence.checked_add(1).ok_or(SessionReject::Exhausted)?;
+        Ok(sequence)
+    }
+
+    /// Ends `peer`'s active session when its send cursor is `u64::MAX` and counts it in `exhausted_sessions`. Returns whether it ended a session.
+    #[inline]
+    pub(super) fn end_spent(&mut self, peer: PeerId) -> bool {
+        let Ok(state) = self.peer_mut(peer) else {
+            return false;
+        };
+        if state
+            .active
+            .as_ref()
+            .is_none_or(|active| active.send != u64::MAX)
+        {
+            return false;
+        }
+        state.active = None;
+        self.report.exhausted_sessions += 1;
+        true
+    }
+
+    /// Returns `sequence` to `peer`'s active session when it is the newest sequence the session handed out, so the next take hands it out again. Any other `sequence` leaves the send cursor where it stands.
+    ///
+    /// The caller must hold the table continuously from [`take_sequence`](Self::take_sequence) through `give_back` and return only sequences taken from the same session, before their first offer to any transport. A caller that returns several sequences of one session returns them newest first.
+    #[inline]
+    pub(super) fn give_back(&mut self, peer: PeerId, sequence: u64) {
+        if let Ok(state) = self.peer_mut(peer)
+            && let Some(active) = state.active.as_mut()
+            && sequence.checked_add(1) == Some(active.send)
+        {
+            active.send = sequence;
         }
     }
 

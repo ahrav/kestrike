@@ -146,8 +146,6 @@ mod torn_write;
 #[cfg(test)]
 mod write_cache;
 
-#[cfg(test)]
-pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::mechanism;
 pub use acceptance::{
@@ -155,6 +153,8 @@ pub use acceptance::{
     LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
     SupplySlot, SupplyVerdict,
 };
+#[cfg(test)]
+pub(crate) use acceptance::{Assumed, assume_label, assume_supplies};
 pub use acceptance::{Exclusion, exclusion};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
@@ -164,8 +164,8 @@ pub use config::{
 };
 pub(crate) use custody::{source_frees, source_writable};
 pub use disk::{
-    CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
-    SubmitRefusal,
+    CommandToken, Completion, CompletionSink, Disk, DmaRange, LossLatch, LossWord, QuiesceStatus,
+    RefusalReason, SubmitRefusal,
 };
 pub use geometry::{
     DeviceGeometry, DeviceGeometryError, DeviceRange, DeviceRangeError, ValidDeviceGeometry,
