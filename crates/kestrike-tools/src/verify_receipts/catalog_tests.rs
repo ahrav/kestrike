@@ -843,7 +843,8 @@ const ROOTED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinar
 /// of [`ROOTED`] names. The file `tests/tree_unit.rs` is no target's
 /// root, since the manifest roots `tree_unit` in the library, and holds a decoy of the library's
 /// `x::t` with another body. The manifest of `kit` turns automatic discovery off, roots `cases`
-/// at `tests/cases.rs` and `nested` at `tests/nested/main.rs`, and names neither `launcher` nor
+/// at `tests/cases.rs` and, in a table written with literal strings, an indent and a comment,
+/// `nested` at `tests/nested/main.rs`, and names neither `launcher` nor
 /// `ghost`; a file stands at `tests/launcher.rs` and at `tests/nested.rs`, each with a test. The
 /// root of `cases` holds a test whose `#[test]` an attribute over three lines follows, and a
 /// test-shaped function inside a macro's definition. The crate `bare` holds a manifest and no
@@ -872,7 +873,7 @@ const ROOTED_SOURCES: [(&str, &str); 13] = [
     ),
     (
         "crates/kit/Cargo.toml",
-        "[package]\nname = \"kit\"\nautotests = false\n\n[[test]]\nname = \"cases\"\npath = \"tests/cases.rs\"\n\n[[test]]\nname = \"nested\"\npath = \"tests/nested/main.rs\"\n",
+        "[package]\nname = \"kit\"\nautotests = false\n\n[[test]]\nname = \"cases\"\npath = \"tests/cases.rs\"\n\n[[test]]\n  name='nested'\n  path = 'tests/nested/main.rs' # its root\n",
     ),
     (
         "crates/kit/tests/cases.rs",

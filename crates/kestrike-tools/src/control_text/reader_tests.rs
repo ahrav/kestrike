@@ -315,8 +315,10 @@ fn an_id_whose_last_segment_is_empty_names_no_function() {
 }
 
 /// A read from one root refuses a source with a carriage return that no line feed follows, in
-/// the root and in a module file it reaches, with the file's path and the line: Rust reads on
-/// through such a return inside a line comment, so the `#[test]` behind it is no code. The read
+/// the root, in a module file it reaches and in a sibling file the root includes, with the
+/// file's path and the line: Rust reads on through such a return inside a line comment, so the
+/// `#[test]` behind it is no code. A read of the library does not read the binary's root, so a
+/// return there refuses the read from that root alone. The read
 /// over a package's roots takes the return for a line end, as its recorded cases hold, and a
 /// source whose lines end in a carriage return and a line feed reads from either start.
 #[test]
@@ -340,6 +342,13 @@ fn a_read_from_one_root_refuses_a_lone_carriage_return_in_each_source_it_reads()
                 "// note\r#[test]\nfn hidden() {}\n",
             ),
             ("crates/k/tests/clean.rs", "#[test]\r\nfn t() {}\r\n"),
+            ("crates/own/src/lib.rs", "#[test]\nfn t() {}\n"),
+            ("crates/own/src/main.rs", "// note\rfn main() {}\n"),
+            ("crates/joined/src/lib.rs", "include!(\"body.rs\");\n"),
+            (
+                "crates/joined/src/body.rs",
+                "// note\r#[test]\nfn hidden() {}\n",
+            ),
         ],
     );
     let k = OsStr::new("k");
@@ -363,6 +372,17 @@ fn a_read_from_one_root_refuses_a_lone_carriage_return_in_each_source_it_reads()
     let refused = refused.unwrap_err();
     assert_eq!(refused.path(), top.0.join("crates/k/tests/helper.rs"));
     assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
+    let own = OsStr::new("own");
+    assert!(reader.declares_test_from("t", own, Start::Library).unwrap());
+    let refused = reader.declares_test_from("t", own, Start::Binary);
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.path(), top.0.join("crates/own/src/main.rs"));
+    let joined = OsStr::new("joined");
+    let refused = reader.declares_test_from("hidden", joined, Start::Library);
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.path(), top.0.join("crates/joined/src/body.rs"));
+    assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
+    assert!(!reader.declares_test("hidden", joined).unwrap());
 }
 
 /// A root that holds test-shaped text below its outer depth, in two macro definitions and in a

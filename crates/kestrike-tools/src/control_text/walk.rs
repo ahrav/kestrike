@@ -14,7 +14,7 @@ use crate::text::Text;
 use super::declarations::{Declaration, Scan, declarations};
 #[cfg(doc)]
 use super::generated::spliced;
-use super::roots::{crate_roots, open_source_with, placed_roots, spliced_text, target_root};
+use super::roots::{crate_roots, open_source_with, placed_root, spliced_text, target_root};
 
 /// Where a lookup starts in the packages it reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,9 +240,7 @@ pub(super) fn scopes_from(
             ("tests", Input::Body(body, package.join("tests"), source))
         }
         None => {
-            let binary = start == Start::Binary;
-            let mut roots = placed_roots(&package)?.into_iter();
-            let Some((root, body)) = roots.find(|(name, _)| !binary || *name == "main.rs") else {
+            let Some((root, body)) = placed_root(&package, start == Start::Binary)? else {
                 return Ok(Vec::new());
             };
             let source = package.join("src");

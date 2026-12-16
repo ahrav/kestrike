@@ -18,7 +18,7 @@ use super::lane::{Arch, LaneRoot};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
 use crate::classes::{WORD, compiled, is_word};
-use crate::control_text::{module_scopes, placed_roots, spliced};
+use crate::control_text::{module_scopes, placed_root, spliced};
 use crate::json::Value;
 use crate::ownership;
 use crate::python;
@@ -197,13 +197,27 @@ pub enum Rooting {
     Unbuilt,
 }
 
-static MANIFEST_NAME: LazyLock<Regex> = LazyLock::new(|| compiled(r#"\Aname = "([^"]*)"\z"#));
-static MANIFEST_PATH: LazyLock<Regex> = LazyLock::new(|| compiled(r#"\Apath = "([^"]*)"\z"#));
+/// What `line` of a manifest assigns to `key` as a string: `Some(Some(text))` for a basic or a
+/// literal string, with any spaces around the key and the `=` and with a comment behind the
+/// value, `Some(None)` for a value of another form, and `None` for a line that does not assign
+/// the key.
+fn assigned<'l>(line: &'l str, key: &str) -> Option<Option<&'l str>> {
+    let value = line.trim_start().strip_prefix(key)?;
+    let value = value.trim_start().strip_prefix('=')?.trim();
+    let quoted = ['"', '\''].into_iter().find_map(|quote| {
+        let (text, behind) = value.strip_prefix(quote)?.split_once(quote)?;
+        let behind = behind.trim_start();
+        (behind.is_empty() || behind.starts_with('#')).then_some(text)
+    });
+    Some(quoted)
+}
 
 /// `rooting` returns how the manifest of the crate `krate` roots `target`. It reads the tables
-/// of the manifest by their lines: a table opens at a line that starts with `[`, and holds its
-/// `name = "..."` and `path = "..."` lines and, for `[package]`, the line `autotests = false`,
-/// each written as that whole line. The library target reads no manifest. It resolves no root
+/// of the manifest by their lines: a table opens at a line that starts with `[`, and holds the
+/// lines that assign its `name` and its `path` a string and, for `[package]`, a line that sets
+/// `autotests` to `false`. A `path` of a `[[test]]` table that names the target and is written
+/// in another form than one string counts as a path elsewhere. The library target reads no
+/// manifest. It resolves no root
 /// beyond these: a target the manifest roots at another file is told apart, not followed.
 ///
 /// # Errors
@@ -221,6 +235,7 @@ pub fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, Fault> 
     let (mut automatic, mut binary, mut test) = (true, false, None);
     let (mut table, mut name, mut path) = ("", None, None);
     for line in text.lines().chain(["["]) {
+        let line = line.trim();
         if line.starts_with('[') {
             if name == Some(target) {
                 binary |= path == Some("src/main.rs");
@@ -229,11 +244,11 @@ pub fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, Fault> 
                 }
             }
             (table, name, path) = (line, None, None);
-        } else if let Some(found) = MANIFEST_NAME.captures(line) {
-            name = found.get(1).map(|name| name.as_str());
-        } else if let Some(found) = MANIFEST_PATH.captures(line) {
-            path = found.get(1).map(|path| path.as_str());
-        } else if table == "[package]" && line == "autotests = false" {
+        } else if let Some(found) = assigned(line, "name") {
+            name = found;
+        } else if let Some(found) = assigned(line, "path") {
+            path = Some(found.unwrap_or(line));
+        } else if table == "[package]" && line.replace(' ', "").starts_with("autotests=false") {
             automatic = false;
         }
     }
@@ -279,9 +294,7 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
     let target = component(target, "target")?;
     let library = target == krate.replace('-', "_");
     let (text, directory, source, listed) = if !rooted_in_tests(top, krate, target)? {
-        let (name, text) = placed_roots(&package)?
-            .into_iter()
-            .next()
+        let (name, text) = placed_root(&package, false)?
             .ok_or_else(|| Fault::new("IndexError", "list index out of range"))?;
         let directory = package.join("src");
         let listed = if library {

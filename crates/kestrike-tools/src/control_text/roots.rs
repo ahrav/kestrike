@@ -236,25 +236,40 @@ pub(super) fn target_root(
 }
 
 pub(crate) fn crate_roots(package: &Path) -> Result<Vec<(&'static str, String)>, PathError> {
-    roots(package, false)
-}
-
-/// The roots of `package` as [`crate_roots`] gives them, each read as a placed test's source: a
-/// root that holds a carriage return with no line feed behind it is refused.
-pub(crate) fn placed_roots(package: &Path) -> Result<Vec<(&'static str, String)>, PathError> {
-    roots(package, true)
-}
-
-fn roots(package: &Path, placed: bool) -> Result<Vec<(&'static str, String)>, PathError> {
     let source = package.join("src");
     let mut roots = Vec::new();
     for name in ["lib.rs", "main.rs"] {
         let root = source.join(name);
-        if let Some(text) = read_with(&root, placed)? {
-            roots.push((name, spliced(&text, &source, package, &root)?));
+        if let Some(text) = read_with(&root, false)? {
+            roots.push((name, spliced(&text, &source, package, &root, false)?));
         }
     }
     Ok(roots)
+}
+
+/// The one root of `package` that a placed test of its library, or with `binary` of a target at
+/// its binary's root, is read from: `lib.rs` ahead of `main.rs`, or `main.rs` alone, as
+/// [`crate_roots`] gives it with its sibling includes. It is read as a placed test's source: the
+/// root, or a sibling file it includes, that holds a carriage return with no line feed behind it
+/// is refused. The crate's other root is not read.
+pub(crate) fn placed_root(
+    package: &Path,
+    binary: bool,
+) -> Result<Option<(&'static str, String)>, PathError> {
+    let source = package.join("src");
+    let names: &[&'static str] = if binary {
+        &["main.rs"]
+    } else {
+        &["lib.rs", "main.rs"]
+    };
+    for &name in names {
+        let root = source.join(name);
+        if let Some(text) = read_with(&root, true)? {
+            let text = spliced(&text, &source, package, &root, true)?;
+            return Ok(Some((name, text)));
+        }
+    }
+    Ok(None)
 }
 
 /// `text`, the root at `root`, with each sibling include that stands in code and names a readable
@@ -265,8 +280,15 @@ fn roots(package: &Path, placed: bool) -> Result<Vec<(&'static str, String)>, Pa
 /// `FileTooLarge` for a root that passes the limit with its includes, and `InvalidData` for an
 /// include of a readable sibling that an outer attribute stands directly before: Rust applies
 /// such an attribute to every item of the file, and the spliced text would carry it on the
-/// first alone.
-fn spliced(text: &str, source: &Path, package: &Path, root: &Path) -> Result<String, PathError> {
+/// first alone. For a `placed` read, `InvalidData` with the sibling's path for an included file
+/// that holds a carriage return with no line feed behind it.
+fn spliced(
+    text: &str,
+    source: &Path,
+    package: &Path,
+    root: &Path,
+    placed: bool,
+) -> Result<String, PathError> {
     let masked = code(text);
     let mut whole = String::new();
     let mut copied = 0;
@@ -276,9 +298,15 @@ fn spliced(text: &str, source: &Path, package: &Path, root: &Path) -> Result<Str
         if masked.as_bytes()[call.end() - 1] != b';' {
             continue;
         }
-        let Some(body) = sibling(&source.join(&found[1]), package) else {
+        let included = source.join(&found[1]);
+        let Some(body) = sibling(&included, package) else {
             continue;
         };
+        if let Some(line) = lone_return(&body).filter(|_| placed) {
+            let words = format!("line {line}: {LONE_RETURN}");
+            let error = io::Error::new(io::ErrorKind::InvalidData, words);
+            return Err(PathError::new(&included, error));
+        }
         if generated::attributed(&masked[..call.start()]) {
             let words = "an outer attribute on the include of a sibling file applies to every \
                          item of the file, which the reader cannot restate";
