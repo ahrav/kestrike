@@ -1105,6 +1105,46 @@ fn a_stop_that_is_not_proven_is_followed_by_no_park() {
     assert_eq!(parked, None, "no parked status");
 }
 
+/// When `Drive::closing` panics, teardown passes the owner to the caller's stop. The caller's stop refuses
+/// custody. The ending preserves `Exit::Retired` when supplied and defaults to `Exit::Stopped`.
+#[test]
+fn a_teardown_that_keeps_its_owner_hands_the_owner_to_the_caller_s_stop() {
+    for exit in [None, Some(Exit::Retired)] {
+        let (world, link) = (World::warm(false), Link::default());
+        let drive = Drive {
+            exit: exit.clone(),
+            closing: Box::new(|| panic!("the teardown's close unwinds")),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        let served = exit.clone().unwrap_or(Exit::Stopped);
+        assert_eq!(ending.exit, served, "{exit:?}");
+        assert!(
+            matches!(ending.open, Opening::Warm(..)),
+            "{exit:?}: {:?}",
+            ending.open
+        );
+        assert_eq!(
+            (&ran.events[..], ending.stopped, ending.left),
+            (
+                &["told", "turn", "stop", "lane"][..],
+                Stopped::Custody(Err(())),
+                None
+            ),
+            "{exit:?}: the stop runs once, behind a serving turn and ahead of the lane's end, and refuses its \
+             custody, as the harness's stop refuses an owner and takes a driver or a transport; no park \
+             follows its error"
+        );
+        assert!(ending.client.is_some(), "{exit:?}");
+        let parked = link
+            .status
+            .take()
+            .filter(|status| status.phase == Phase::Parked);
+        assert_eq!(parked, None, "{exit:?}: no parked status");
+    }
+}
+
 /// A park that begins with the stop flag set ends ahead of its first role read: the process publishes its parked
 /// status, no period passes and no store request follows the caller's stop.
 #[test]
@@ -1245,6 +1285,32 @@ fn a_clock_that_unwinds_at_the_reading_of_a_held_status_still_hands_the_custody_
         (last.phase, last.ended, last.run()),
         (Phase::Held, Some(Label::Held), run(2))
     );
+}
+
+/// When `FirstReport` returns `Failed(None)`, the restart enters `Held` before incrementing `attempts`, and the
+/// fencer retains the report's table. The caller's stop refuses custody.
+#[test]
+fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
+    let (world, link) = (World::warm(false), Link::default());
+    world.registry.borrow_mut().budget = Some(0);
+    let ran = incarnation(&world, &link, Drive::plain());
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert!(
+        matches!(ending.exit, Exit::Held { recovery } if recovery.attempts == 4),
+        "{:?}",
+        ending.exit
+    );
+    let check = restart::Check::FirstReport(restart::Failed(None));
+    assert_eq!(ending.open, Opening::Refused(Cause::Restart(check)));
+    assert_eq!(commands(&world.registry), ["report"]);
+    assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
+    assert_eq!(
+        (&ran.events[..], ending.stopped, ending.left),
+        (&["told", "stop"][..], Stopped::Custody(Err(())), None),
+        "the stop runs once, behind the report of the refused open and with no bring-up, and refuses its \
+         custody, as the harness's stop refuses a table and takes a driver or a transport"
+    );
+    assert!(ending.client.is_some() && ending.unpublished.is_none());
 }
 
 /// A turn's exit is the duties', ahead of the hook's. The store log unwinds under a job of the duties, which
