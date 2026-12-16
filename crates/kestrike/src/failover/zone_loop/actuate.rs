@@ -92,13 +92,6 @@
 //!   short of retired. When that record reads retired, the stage treats the attachment as unread: the
 //!   step's own read of the record ends in the settling shard write of a spare the shard record names or
 //!   in `Reason::Foreign`, ahead of every attachment read (VERIFY-BEFORE-NAMING in `zone_loop::replace`).
-//!   The stage holds that volume's health, since the step reads the record only while the volume lists
-//!   available. A settling shard write that fails on every tick keeps its mark while the retired spare's
-//!   row alternates between its own instance and an empty attachment list. While the survey's records make
-//!   the correlated hold due, the stage treats attachment and health as unread: the step returns the
-//!   latch's result ahead of every read of the created volume (CORRELATED-HOLD in `zone_loop::replace`). A
-//!   latch that fails on every tick keeps its mark while the created volume's row alternates in its
-//!   attachment or health.
 //!   The bound counts a `Replace` step again for each stage the surveys read of it, and for a
 //!   naming mark it counts the ticks on which the survey's row and the step's listing agree: a naming that fails
 //!   on each tick whose row omits an attachment its step lists loses its mark at each survey and yields on none
