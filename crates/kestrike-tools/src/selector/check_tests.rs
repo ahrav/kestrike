@@ -4926,3 +4926,56 @@ fn each_listed_item_macro_of_the_cache_crate_is_defined_with_no_mod_token() {
     assert_eq!(found, expected);
     assert_eq!(expected.len() + 1, super::ITEM_MACROS.len());
 }
+
+fn nested_tests(depth: usize) -> String {
+    format!(
+        "#[{}test{}]\nfn nested() {{}}\n",
+        "cfg_attr(test, ".repeat(depth - 1),
+        ")".repeat(depth - 1)
+    )
+}
+
+#[test]
+fn a_net_or_storage_source_whose_groups_nest_past_the_bound_is_the_rule_s_fault() {
+    const BOUND: usize = 128;
+    type Nested = fn(usize) -> String;
+    let shapes: [(&str, Nested); 3] = [
+        ("inline modules", nested_modules),
+        ("cfg_attr path", nested_attributes),
+        ("cfg_attr test", nested_tests),
+    ];
+    let net: &[super::Rule] = &[super::net_unit_cited, super::plant_targets];
+    let storage: &[super::Rule] = &[super::storage_unit_cited];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, rules) in [("net/client.rs", net), ("storage/gate.rs", storage)] {
+        let scratch = Top::new();
+        let path = if file.starts_with("net/") {
+            with_net(&scratch).join("client.rs")
+        } else {
+            with_storage(&scratch).join("gate.rs")
+        };
+        let source = fs::read_to_string(&path).expect("the source reads");
+        assert!(source.ends_with('\n'));
+        let line = source.matches('\n').count() + 1;
+        let fault = format!(
+            "unexpected {}: line {line}: its groups nest deeper than {BOUND}",
+            path.display()
+        );
+        for (shape, nested) in shapes {
+            for (depth, problems) in [(BOUND, Vec::new()), (BOUND + 1, vec![fault.clone()])] {
+                fs::write(&path, format!("{source}{}", nested(depth)))
+                    .expect("the source is written");
+                let loaded = scratch.loaded();
+                for rule in rules {
+                    let read = match rule(&loaded) {
+                        Ok(problems) => shown(&problems),
+                        Err(error) => shown(&[super::problem_of(&error)]),
+                    };
+                    found.push((file, shape, depth, read));
+                    expected.push((file, shape, depth, problems.clone()));
+                }
+            }
+        }
+    }
+    assert_eq!(found, expected);
+}
