@@ -58,6 +58,10 @@ pub(crate) fn distinct_owner(owner: u32, overflow: Option<&str>) -> Result<(), S
 /// that only root or the given owner can reach or write it.
 pub(crate) type Prepare = fn(&Path, u32) -> io::Result<()>;
 
+pub(crate) fn named(prefix: &str, pid: u32, random: u64) -> String {
+    format!("{prefix}-{pid:07}-{random:016x}")
+}
+
 /// Creates a directory of this caller's own under `base`, with `mode` before
 /// the umask, and returns its path, `<prefix>-<pid>-<random>`.
 ///
@@ -77,11 +81,8 @@ pub(crate) fn own_dir(base: &Path, prefix: &str, mode: u32) -> PathBuf {
     for _ in 0..OWN_DIR_DRAWS {
         let mut random = [0; 8];
         urandom.read_exact(&mut random).expect("/dev/urandom reads");
-        let path = base.join(format!(
-            "{prefix}-{}-{:016x}",
-            std::process::id(),
-            u64::from_ne_bytes(random)
-        ));
+        let random = u64::from_ne_bytes(random);
+        let path = base.join(named(prefix, std::process::id(), random));
         match DirBuilder::new().mode(mode).create(&path) {
             Ok(()) => return path,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
