@@ -24,8 +24,9 @@ the cache's own owner.
   `cell-reading`, the cell's own records and the soak store's directory. It runs only once no command or owner
   still uses the state directory and the device of an earlier cycle is confirmed handed back, by a `stop` of
   the cell that ended with 0 or by a directory that holds no mappings record; a custody mark of this boot is
-  no wipe's to clear, and the cell answers it with a reboot. No command or owner uses the directory where no
-  unit of the cycle is active and no command holds the owner lock. A directory that no cycle has bound holds
+  no wipe's to clear, and the cell answers it with a reboot. No command or owner uses the directory where
+  every command of the cycle has ended, no unit of the cycle is active and no command holds the owner lock: a
+  `start` reads the device and binds it for a time in which it holds neither. A directory that no cycle has bound holds
   no mappings record and stays open to a wipe. Where an earlier cycle bound the device, the wipe waits for
   that cycle's `stop` to end with 0: a `stop` whose release did not free the device ends with 1 behind its
   unit's end and keeps the mappings record for its next run, and a wipe there would remove the record of a
@@ -318,7 +319,9 @@ The case runs the cell's own check and prints:
 A status other than 0 of the cell's check passes through, and the case then prints no line. An arm's or an
 instant's word the gated `start` refuses exits 2 ahead of the cell's check. A `cell-writes` of another instant
 than the check's word, which a `start` under that word refuses with 2, is judged here: it reads
-`check:reading`. The cell's report
+`check:reading`. Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:
+with nothing printed where the cell's output holds no one `RESULT` line and one `CLOCK` line or its result is
+no object with a format version and a verdict, and where a line does not print. The cell's report
 `cell-check.<ordinal>` keeps the cell's object.
 
 Under `event` with an instant, where the cell's `ok` is true, the case judges the reading for the start the cell
