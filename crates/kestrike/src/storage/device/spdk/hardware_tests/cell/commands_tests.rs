@@ -16819,7 +16819,8 @@ fn gated_former(cell: &mut Cell) {
     let words = composing(Composition::Cache { named: None });
     let line = open_record(&cell.exercise.base, 1, &former);
     drop(words);
-    state::publish(open.parent().unwrap(), "open", line.as_bytes()).unwrap();
+    let peer_dir = cell.held_at(open.parent().unwrap());
+    state::publish(&peer_dir, "open", line.as_bytes()).unwrap();
     let (_, mut book) = Book::open(ledger.parent().unwrap(), &header)
         .unwrap()
         .unwrap();
