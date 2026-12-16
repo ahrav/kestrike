@@ -170,6 +170,28 @@ pub(crate) fn samples_for(which: Which, seed: u64, saturation_s: u64) -> String 
     text
 }
 
+/// The volume's fixture file of seed 3 with `extra` rows more in its last part, each started a microsecond
+/// ahead of the end of the part's second and ended `lasting_us` behind its start, and the part closed at
+/// `end_us`: a part that drains behind its span.
+pub(crate) fn drained(extra: usize, lasting_us: u64, end_us: u64) -> String {
+    let text = samples(Which::Volume, 3);
+    let closing = "{\"part\":\"write\",\"end_us\":10021040}\n";
+    let mut text = text
+        .strip_suffix(closing)
+        .expect("the last part's closing line")
+        .to_owned();
+    let load = taped(3).load;
+    for k in 0..extra {
+        let class = load[(400 + k) % load.len()];
+        let ended = 10_021_039 + lasting_us;
+        text.push_str(&format!(
+            "[10021039,10021039,{ended},\"write\",{class},\"ok\"]\n"
+        ));
+    }
+    text.push_str(&format!("{{\"part\":\"write\",\"end_us\":{end_us}}}\n"));
+    text
+}
+
 pub(crate) fn read(which: Which, text: &str) -> Result<Raw, Refused> {
     read_for(which, text, &workload())
 }
@@ -517,22 +539,43 @@ fn a_file_of_another_workload_or_form_is_refused() {
 }
 
 /// A part holds at most the reader's count of rows: the open part's 3,000 rows are read under a limit of 3,000
-/// and refused at their last row under one of 2,999.
+/// and refused at their last row under one of 2,999, and a rate part of 3,001 rows is refused under 3,000.
 #[test]
 fn a_part_of_more_rows_than_the_limit_is_refused_at_the_row_above_it() {
     let workload = workload();
-    let within = |cap: u64| {
-        let text = samples(Which::Wire, 3);
-        let opened = Opened::open(Which::Wire, text.as_bytes(), &workload).unwrap();
+    let within = |which: Which, text: &str, cap: u64| {
+        let opened = Opened::open(which, text.as_bytes(), &workload).unwrap();
+        assert_eq!((opened.seed(), opened.commit()), (3, COMMIT));
         let schedule = Schedule::of(&workload, opened.seed()).unwrap();
         opened.read_within(&workload, &schedule, cap)
     };
-    assert!(within(3000).is_ok());
-    let refused = within(2999).unwrap_err();
+    let wire = samples(Which::Wire, 3);
+    assert!(within(Which::Wire, &wire, 3000).is_ok());
+    let refused = within(Which::Wire, &wire, 2999).unwrap_err();
     assert_eq!(
         (refused.line, refused.reason.as_str()),
         (3002, "the part open holds more than 2999 rows")
     );
+    let long = drained(2601, 1, 10_021_040);
+    assert!(within(Which::Volume, &long, 3001).is_ok());
+    let refused = within(Which::Volume, &long, 3000).unwrap_err();
+    assert_eq!(
+        (refused.line, refused.reason.as_str()),
+        (4510 + 3001, "the part write holds more than 3000 rows")
+    );
+}
+
+/// A rate part spans `saturation_s` or longer: a part whose last row ends 200 milliseconds behind its second and
+/// that closes behind that row is read, with its 401 rows and its span of 1.25 seconds.
+#[test]
+fn a_rate_part_that_drains_behind_its_span_is_read() {
+    let raw = read(Which::Volume, &drained(1, 200_001, 10_271_040)).unwrap();
+    let part = raw.rate(true);
+    assert_eq!(
+        (part.samples.len(), part.end_us - part.begin_us),
+        (401, 1_250_000)
+    );
+    assert_eq!(part.samples[400].end_us - part.begin_us, 1_200_000);
 }
 
 /// A rate part spans the workload's `saturation_s` or longer: with two seconds, the fixture of two seconds is
@@ -567,8 +610,8 @@ fn a_rate_part_spans_the_workload_s_saturation_span() {
     }
 }
 
-/// The header of a workload whose object is too long to round to the device's block is refused with a
-/// sentence, as the volume case refuses such a plan.
+/// The header of a workload whose object is too long to round to the device's block or to count in datagrams is
+/// refused with a sentence, as the two cases refuse such a plan.
 #[test]
 fn a_workload_with_an_object_too_long_to_round_is_refused() {
     let text = WORKLOAD.replace("241011", "18446744073709551615");
@@ -577,10 +620,18 @@ fn a_workload_with_an_object_too_long_to_round_is_refused() {
         "{{\"raw\":\"volume\",\"kind\":\"io2\",\"seed\":3,\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1}}}}\n",
         huge.sha256()
     );
-    let refused = Opened::open(Which::Volume, header.as_bytes(), &huge).err();
-    let refused = refused.expect("the header is refused");
-    assert_eq!(
-        (refused.line, refused.reason.as_str()),
-        (1, "belongs to a workload with an object too long to round")
-    );
+    let wire = header
+        .replace("\"raw\":\"volume\"", "\"raw\":\"wire\"")
+        .replace(
+            "{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1}",
+            "{\"data_datagrams\":[2,2,30,1]}",
+        );
+    for (which, header) in [(Which::Volume, header), (Which::Wire, wire)] {
+        let refused = Opened::open(which, header.as_bytes(), &huge).err();
+        let refused = refused.expect("the header is refused");
+        assert_eq!(
+            (refused.line, refused.reason.as_str()),
+            (1, "belongs to a workload with an object too long to round")
+        );
+    }
 }

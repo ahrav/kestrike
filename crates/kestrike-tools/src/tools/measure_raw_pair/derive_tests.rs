@@ -4,7 +4,7 @@
 use super::{ROWS, derive, latencies, median, quantile, rate};
 use crate::measure::bounds::{P50, P90, P99};
 use crate::tools::measure_raw_pair::raw::tests::{
-    read, read_for, samples, samples_for, taped, taped_for, workload, workload_for,
+    drained, read, read_for, samples, samples_for, taped, taped_for, workload, workload_for,
 };
 use crate::tools::measure_raw_pair::raw::{Part, Raw, Sample, Which};
 
@@ -163,6 +163,19 @@ fn a_rate_is_taken_a_second_over_the_workload_s_saturation_span() {
     assert_eq!(verdict.lines().len(), 7);
 }
 
+/// A rate part that drains behind its span, as a real part does, gives the lines of the part that closes at its
+/// span's end: the volume's last part holds one write more, which ends 200 milliseconds behind the part's
+/// second, and closes at 1.25 seconds. The span of a rate is the workload's `saturation_s`, whatever the part's
+/// own length.
+#[test]
+fn a_part_that_drains_behind_its_span_gives_the_same_lines() {
+    let volume = read(Which::Volume, &drained(1, 200_001, 10_271_040)).unwrap();
+    let part = volume.rate(true);
+    assert_eq!(part.end_us - part.begin_us, 1_250_000);
+    let verdict = derive(&workload(), &volume, &fixture().1);
+    assert_eq!(verdict.text(), printed());
+}
+
 /// A row that is not `ok` counts for no line and is counted in its file's note. With the wire's fills of class 0
 /// lost the other fills still give a median; with every fill of its open part lost the fill latency has no line
 /// and a note names the cause; with one read of the large object failed on the volume, the large object's reads
@@ -234,6 +247,10 @@ fn a_row_that_is_not_ok_counts_for_no_line_and_is_counted_in_a_note() {
         "hit-throughput: a part at depth concurrency holds no counting row that ends in its saturation_s"
     );
     assert_eq!(notes.len(), ROWS.len() + 2);
+    assert_eq!(
+        notes[8],
+        "wire: rows that are lost count for no measure: open 3000, hit-1 250, hit 500, fill-1 250, fill 800"
+    );
     let few: String = samples(Which::Volume, 3)
         .lines()
         .enumerate()

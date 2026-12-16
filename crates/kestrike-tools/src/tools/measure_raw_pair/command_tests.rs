@@ -5,11 +5,12 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{Word, arguments, decided, judged, recorded};
+use super::{USAGE, Word, arguments, decided, judged, recorded};
+use crate::measure::bounds::COUNT_MAX;
 use crate::paths::tests::Scratch;
 use crate::tools::measure_raw_pair::derive::tests::printed;
-use crate::tools::measure_raw_pair::raw::Which;
 use crate::tools::measure_raw_pair::raw::tests::{COMMIT, WORKLOAD, samples, workload};
+use crate::tools::measure_raw_pair::raw::{LINE_MAX_BYTES, Which};
 
 fn words(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
@@ -85,6 +86,11 @@ fn each_word_takes_its_flags_and_another_form_is_a_usage_fault() {
             "{args:?}"
         );
     }
+    let bounds = format!("at most {LINE_MAX_BYTES} bytes and a part at\nmost {COUNT_MAX} rows");
+    assert!(
+        USAGE.contains(&bounds),
+        "the usage states the reader's two bounds"
+    );
     let other = decided("macos", "aarch64", &words(&["plan", "--workload", "w"]));
     assert_eq!(
         other.unwrap_err(),
@@ -196,6 +202,16 @@ fn an_input_unread_or_refused_exits_1_with_a_sentence_that_names_its_path() {
             &differs[2],
             "line 3: is intended at 1001, and the tape gives 1000"
         )
+    );
+    let moved = samples(Which::Volume, 3).replacen("[1000,1002,", "[1001,1002,", 1);
+    let differs = with(1, "moved-volume.samples", Some(&moved));
+    assert_eq!(
+        refusal(&differs),
+        named(
+            &differs[1],
+            "line 3: is intended at 1001, and the tape gives 1000"
+        ),
+        "a volume file refused in its rows is named by its own path"
     );
     let other = with(2, "seed-5.samples", Some(&samples(Which::Wire, 5)));
     assert_eq!(

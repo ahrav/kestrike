@@ -57,6 +57,8 @@ use crate::storage::{
 
 /// The unit every command starts at, in bytes.
 const UNIT: u64 = 4096;
+/// The smallest logical block the case runs on: the driver's ranges and buffer ranges are multiples of 512 bytes.
+const BLOCK_MIN: u32 = 512;
 /// The length of each arena buffer, the driver's largest command.
 const BUFFER: u32 = 256 << 10;
 /// The fewest commands the case asks the driver to hold; it asks for four for each object of the plan's
@@ -276,10 +278,10 @@ struct Shape {
 impl Shape {
     /// # Errors
     ///
-    /// A plan that sets `raw_flush`, a device that holds fewer bytes than the plan's span, whose block does not
-    /// divide [`UNIT`] or that takes no whole [`UNIT`] in one command, a class whose object is empty or does not
-    /// fit the span, a tape row of no class, an object of more commands than a row counts, and a queue that
-    /// holds fewer commands than `concurrency` objects of the longest class take.
+    /// A plan that sets `raw_flush`, a device that holds fewer bytes than the plan's span, whose block is below
+    /// [`BLOCK_MIN`] or does not divide [`UNIT`], or that takes no whole [`UNIT`] in one command, a class whose
+    /// object is empty or does not fit the span, a tape row of no class, an object of more commands than a row
+    /// counts, and a queue that holds fewer commands than `concurrency` objects of the longest class take.
     fn of(plan: &Plan, tape: &Tape, geometry: DeviceGeometry) -> Result<Self, String> {
         if plan.raw_flush {
             return Err(
@@ -294,9 +296,9 @@ impl Shape {
                 geometry.capacity, plan.volume_gib
             ))?;
         let sector = geometry.block_size;
-        if !UNIT.is_multiple_of(u64::from(sector)) {
+        if sector < BLOCK_MIN || !UNIT.is_multiple_of(u64::from(sector)) {
             return Err(format!(
-                "the device's block of {sector} bytes does not divide the unit"
+                "the device's block of {sector} bytes is below 512 bytes or does not divide the unit"
             ));
         }
         let transfer = geometry.max_transfer.min(BUFFER) / UNIT as u32 * UNIT as u32;
@@ -514,7 +516,9 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     ///
     /// # Panics
     ///
-    /// When `now_us` stands [`PATIENCE_US`] behind the last completion with a command outstanding.
+    /// When `now_us` stands [`PATIENCE_US`] behind the last completion with a command outstanding, and when a
+    /// row ends more microseconds behind its start than its stamp's `u32` holds, so no row is written with an
+    /// earlier end than the clock read behind its last completion.
     fn poll(&mut self, now_us: u64, clock: &impl Fn() -> u64) {
         self.done.clear();
         let room = self.done.capacity();
@@ -538,7 +542,10 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             stamp.failed |= completion.status.classify(self.lens[slot]) != Classification::Success;
             stamp.left -= 1;
             if stamp.left == 0 {
-                stamp.span_us = u32::try_from(end_us - stamp.start_us).unwrap_or(u32::MAX);
+                let Ok(span_us) = u32::try_from(end_us - stamp.start_us) else {
+                    panic!("a row lasted longer than the microseconds its stamp holds")
+                };
+                stamp.span_us = span_us;
                 self.live -= 1;
             }
         }
