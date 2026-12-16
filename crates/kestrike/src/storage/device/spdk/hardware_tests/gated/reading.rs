@@ -14,7 +14,9 @@
 //!   function, [`observed`], reads the record's pieces through it.
 //! - NEVER-UNREAD: [`Report::fact`] passes only the report of the checked start, of its run and cycle, that
 //!   states the start and the count of pieces the writes record states when the check replays it, and in
-//!   which every one of those pieces was read and read back as an image the record admits. A report of
+//!   which every one of those pieces was read and read back as an image the record admits. The gated check
+//!   hands it a record only where that record is, by the digest of its bytes, the one the report states the
+//!   reading replayed, and of the instant the check's words name. A report of
 //!   another start, one that states another record, a piece neither road read and a record that did not
 //!   replay read `check:reading`, as the gated `check` reads a report that is missing or does not parse. A
 //!   piece that read short or as no admitted image reads `check:completed-write`. A record replays for a
@@ -454,14 +456,16 @@ pub(crate) struct Start {
 }
 
 /// The reading's report, the one line of `cell-reading`: the start that read and its road, the start whose
-/// tenure the replayed record states, the count of the pieces that record has the reading read (`settled`: the
-/// settled pieces, and those of a judged unit that no completed write stands under), and what the road read
-/// of them. `writer` is `None` where the record did not replay; `observed.unread` then holds the reason.
+/// tenure the replayed record states with the SHA-256 of that record's bytes as the reading read them, the
+/// count of the pieces that record has the reading read (`settled`: the settled pieces, and those of a judged
+/// unit that no completed write stands under), and what the road read of them. `writer` and `writes` are
+/// `None` where the record did not replay; `observed.unread` then holds the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Report {
     pub(crate) by: Start,
     pub(crate) road: Road,
     pub(crate) writer: Option<u64>,
+    pub(crate) writes: Option<String>,
     pub(crate) settled: u64,
     pub(crate) observed: Observed,
 }
@@ -487,6 +491,7 @@ impl Report {
             "coverage": coverage,
             "road": self.road.word(),
             "writer": self.writer,
+            "writes": self.writes,
             "settled": self.settled,
             "read": self.observed.read,
             "failed": failed,
@@ -512,6 +517,7 @@ impl Report {
             }),
         };
         let (writer, unread, road) = (&value["writer"], &value["unread"], value["road"].as_str()?);
+        let writes = &value["writes"];
         let report = Self {
             by: Start {
                 run: value["run"].as_str()?.to_owned(),
@@ -522,6 +528,10 @@ impl Report {
             writer: match writer.is_null() {
                 true => None,
                 false => Some(whole(writer)?),
+            },
+            writes: match writes.is_null() {
+                true => None,
+                false => Some(digest(writes)?),
             },
             settled: whole(&value["settled"])?,
             observed: Observed {
@@ -585,14 +595,15 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Report>, String> {
 /// The most starts that may stand between a record's start and the start that reads it.
 const STARTS_BEHIND: u64 = 64;
 
-/// `record` replays the writes record of `dir` for the start `by`, which reads or checks it.
+/// `record` replays the writes record of `dir` for the start `by`, which reads or checks it, and returns its
+/// header and pieces with the SHA-256 of the record's bytes as it read them.
 ///
 /// # Errors
 ///
 /// The reason, where no record stands, where it does not read inside [`RECORD_LIMIT`] bytes or does not
 /// replay, where it is of another run or cycle than `by`, and where the device may hold a later tenure's
 /// writes: the record states no earlier start than `by`, or a start between the two entered its tenure.
-pub(crate) fn record(dir: &Path, by: &Start) -> Result<(Header, Vec<Judged>), String> {
+pub(crate) fn record(dir: &Path, by: &Start) -> Result<(Header, Vec<Judged>, String), String> {
     let bytes = state::read_bounded(dir, WRITES, RECORD_LIMIT)
         .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?
         .ok_or_else(|| format!("no {WRITES} stands"))?;
@@ -623,7 +634,7 @@ pub(crate) fn record(dir: &Path, by: &Start) -> Result<(Header, Vec<Judged>), St
             ));
         }
     }
-    Ok((header, settled))
+    Ok((header, settled, sha256_of(&bytes)))
 }
 
 /// `taken` makes one reading for the start `by`: it replays the writes record of `dir`, has `read` read the
@@ -642,20 +653,22 @@ pub(crate) fn taken(
     road: Road,
     read: impl FnOnce(&[Judged]) -> Observed,
 ) -> io::Result<Report> {
-    let (writer, settled, observed) = match record(dir, by) {
-        Ok((header, settled)) => {
+    let (writer, writes, settled, observed) = match record(dir, by) {
+        Ok((header, settled, sha256)) => {
             let observed = match settled.is_empty() {
                 true => Observed::default(),
                 false => read(&settled),
             };
-            (Some(header.ordinal), settled.len() as u64, observed)
+            let count = settled.len() as u64;
+            (Some(header.ordinal), Some(sha256), count, observed)
         }
-        Err(why) => (None, 0, Observed::unread(why)),
+        Err(why) => (None, None, 0, Observed::unread(why)),
     };
     let report = Report {
         by: by.clone(),
         road,
         writer,
+        writes,
         settled,
         observed,
     };

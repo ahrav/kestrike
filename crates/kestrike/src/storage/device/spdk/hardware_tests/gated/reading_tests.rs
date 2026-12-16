@@ -397,7 +397,7 @@ fn start(ordinal: u64) -> Start {
     }
 }
 
-/// A report of the start 2 through the kernel's node over a record of nine settled pieces: `read` of them
+/// A report of the start 2 through the kernel's node over the record of nine settled pieces: `read` of them
 /// read, with the first failed piece and the reason the reads ended.
 fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report {
     let unread = unread.map(str::to_owned);
@@ -405,6 +405,7 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
         by: start(2),
         road: Road::Kernel,
         writer: Some(1),
+        writes: Some(sha256_of(&nine_pieces())),
         settled: 9,
         observed: Observed {
             read,
@@ -440,6 +441,7 @@ fn failing_reports() -> Vec<(&'static str, Report, &'static str)> {
     let (other_cycle, other_run) = (CYCLE + 1, "another-run".to_owned());
     let unreplayed = Report {
         writer: None,
+        writes: None,
         ..whole.clone()
     };
     vec![
@@ -489,10 +491,11 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
         assert_eq!(lost.fact(&start(2), other), Some(UNREAD), "{other:?}");
     }
     let stated: Value = serde_json::from_str(whole.line().trim_end()).unwrap();
+    let record = sha256_of(&nine_pieces());
     let members = json!({
         "record": "cell-reading", "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2,
-        "authority": "gated", "coverage": "store", "road": "kernel", "writer": 1, "settled": 9,
-        "read": 9, "failed": null, "unread": null,
+        "authority": "gated", "coverage": "store", "road": "kernel", "writer": 1, "writes": record,
+        "settled": 9, "read": 9, "failed": null, "unread": null,
     });
     assert_eq!(stated, members, "the report's members");
     let lost: Value = serde_json::from_str(failing_reports()[0].1.line().trim_end()).unwrap();
@@ -515,6 +518,7 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
         ("\"kernel\"", "\"wire\""),
         ("\"settled\":9", "\"settled\":\"9\""),
         ("\"gated\"", "\"fixture\""),
+        (record.as_str(), "00"),
         ("{", "{\"held\":null,"),
         ("\n", ""),
     ];
@@ -723,6 +727,21 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     let eight = eight[..eight.len() - completed(8, true).to_string().len() - 1].to_vec();
     std::fs::write(dir.join(WRITES), &eight).unwrap();
     reads("a record that states another count", UNREAD, true);
+    let other: Vec<Value> = (0..9)
+        .flat_map(|number| {
+            let fill = number as u8 + u8::from(number == 8);
+            [
+                write(number, number * UNIT, &piece(fill)),
+                completed(number, true),
+            ]
+        })
+        .collect();
+    std::fs::write(dir.join(WRITES), record(&other)).unwrap();
+    reads(
+        "a record of the same start and count that states other bytes",
+        UNREAD,
+        true,
+    );
     std::fs::remove_file(dir.join(WRITES)).unwrap();
     let records = [
         ("no record", None, "no cell-writes stands"),
@@ -1263,12 +1282,15 @@ fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>
     bound.expect_err("a scratch host binds nothing")
 }
 
-fn whole_of(settled: &[Judged], road: Road) -> Report {
+/// The whole report of the start 2 by `road` over the record that stands in `dir`, which settles `settled`.
+fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
     let count = settled.len() as u64;
+    let record = std::fs::read(dir.join(WRITES)).unwrap();
     Report {
         by: start(2),
         road,
         writer: Some(1),
+        writes: Some(sha256_of(&record)),
         settled: count,
         observed: Observed {
             read: count,
@@ -1297,7 +1319,7 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     let node = prebind(&host, &medium, Fault::None);
     assert_eq!(bound(&setup, &scratch, &host, Some(node)), unread);
     let report = standing(&setup.state).unwrap().expect("the start's report");
-    assert_eq!(report, whole_of(&settled, Road::Kernel));
+    assert_eq!(report, whole_of(&setup.state, &settled, Road::Kernel));
     let source = include_str!("commands.rs");
     let bind = &source[source.find("\n    fn bind(\n").unwrap()..];
     let bind = &bind[..bind.find("\n    }\n").unwrap()];
@@ -1397,7 +1419,7 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
         &host,
         Some(prebind(&host, &planted, Fault::None)),
     );
-    assert_eq!(standing(dir), Ok(Some(whole_of(&open, Road::Kernel))));
+    assert_eq!(standing(dir), Ok(Some(whole_of(dir, &open, Road::Kernel))));
     let (result, _) = checked(dir, None, &passing_cell());
     assert_eq!(
         verdict(&result),
@@ -1782,7 +1804,7 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
     let (second, latched) = hold::tenured(&mut rig, doubled, arming, By(&setup, run));
     assert_ne!(second.open, Opened::Refused, "{second:?}");
     assert_eq!((&second.stopped, latched), (&Stopped::Clean, false));
-    let whole = whole_of(&settled, Road::Attach);
+    let whole = whole_of(dir, &settled, Road::Attach);
     assert_eq!(standing(dir), Ok(Some(whole.clone())));
     assert_eq!(at_open.into_inner(), Some(whole), "at the cache's open");
     assert!(turns.get() > 0, "the reads waited on the device");

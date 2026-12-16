@@ -274,6 +274,7 @@ report stands at its name with its entry unsynced, and `check` judges it.
 | `ordinal` | the start that read |
 | `road` | `kernel` or `attach` |
 | `writer` | the start whose tenure `cell-writes` states; null where the record did not replay |
+| `writes` | the SHA-256 of the bytes of `cell-writes` as the reading read them, a torn last line among them; null where the record did not replay |
 | `settled` | the count of the pieces the reading must read: the settled pieces, and the pieces of a judged unit that no completed write stands under |
 | `read` | the count of those pieces the road gave a read of |
 | `failed` | null, or the first piece that read short or as no image the record admits: `write` (the number of the completed write over the piece, or of the later write where none stands under it), `start` and `len` (bytes on the device) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes). For a unit that read as a mix it is the first piece that read as other than it stood |
@@ -298,12 +299,13 @@ than the check's word, which a `start` under that word refuses with 2, is judged
 `cell-check.<ordinal>` keeps the cell's object.
 
 Under `event` with an instant, where the cell's `ok` is true, the case judges the reading for the start the cell
-judged, the last start of the state directory. It replays `cell-writes` beside the report. Where a fact fails,
+judged, the last start of the state directory. It replays `cell-writes` beside the report and holds the
+record's bytes to the digest the report states. Where a fact fails,
 the case prints `ok` false with that fact as `reason_code`:
 
 | Code | The fact that fails |
 | --- | --- |
-| `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start; the record did not replay for the reading, or does not replay for the check, or states another start or count of pieces than the report, or another instant than the check's words name; or neither road gave a read of a piece the reading must read |
+| `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or another instant than the check's words name; or neither road gave a read of a piece the reading must read |
 | `check:completed-write` | a settled piece read short or with other bytes than the record admits for it, or a judged unit read as a mix of its two writes' pieces |
 
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
