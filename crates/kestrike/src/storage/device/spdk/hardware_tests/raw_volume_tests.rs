@@ -8,8 +8,8 @@ use super::super::super::disk_tests::{SCRIPT, Scripted, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::{
     PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape, admitted, arena, created,
-    durable, hexadecimal, length, part, part_rows, placed, queue, read_start, reserved, run, timed,
-    vacant, write_start,
+    durable, hexadecimal, length, part, part_rows, placed, placed_below, queue, read_start,
+    reserved, run, timed, vacant, write_start,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -2105,31 +2105,39 @@ fn a_row_longer_than_its_stamp_holds_ends_the_case_while_other_rows_complete() {
 
 /// The samples path is refused where it is relative, and where its directory or a directory above a private one
 /// is one others can write, by that directory's name. Its own reading takes a path with no entry and refuses one
-/// that holds an entry, a link without a target among them, and one that is read as neither an entry nor the lack
-/// of one, below a file or under a name longer than a name may be. A host's temporary directory may lie below a
-/// directory that others own or can write, so the path's reading is asserted apart from the directories' check,
-/// and the whole check is held to both: the directories' refusal where this host has one, the reading's result
-/// where it has none.
+/// that goes on behind its file's name, one that holds an entry, a link without a target among them, and one
+/// that is read as neither an entry nor the lack of one, below a file or under a name longer than a name may be.
+/// The whole check is that reading behind the directories' check, on any host: a host's temporary directory may
+/// lie below a directory that others own or can write, so the case hands the whole check a directories' check
+/// of its own. One that passes every directory shows the reading's answer for each path, a free path taken among
+/// them, and one that refuses shows its directory named ahead of any reading. The crate's own check is shown
+/// on a directory others can write, which the case makes below its own, where no other user can enter.
 #[test]
 fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let relative = placed(std::path::Path::new("volume.samples"));
+    use std::path::{Path, PathBuf};
+    let relative = placed(Path::new("volume.samples"));
     assert_eq!(
         relative.unwrap_err(),
         "KESTRIKE_RAW_SAMPLES is no absolute path"
     );
+    let passed = |_: &Path| Ok(());
+    assert_eq!(
+        placed_below(Path::new("volume.samples"), passed).unwrap_err(),
+        "KESTRIKE_RAW_SAMPLES is no absolute path"
+    );
     let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-volume-placed", 0o700);
     let dir = std::fs::canonicalize(dir).unwrap();
-    let shared_by = |shared: &std::path::Path| {
+    let shared_by = |shared: &Path| {
         format!(
             "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
         )
     };
-    let whole = |path: &std::path::Path, read: Result<(), String>| {
-        // SAFETY: reads the effective user ID.
-        let above =
-            crate::bind::private_state_dir(path.parent().unwrap(), unsafe { libc::geteuid() });
-        above.map_err(|shared| shared_by(&shared)).and(read)
+    // The whole check of `path`, which lies in the case's directory, by a directories' check that refuses that
+    // directory: the refusal names it, whatever stands at the path.
+    let refused_above = |path: &Path| {
+        let above = placed_below(path, |parent: &Path| Err(parent.to_owned()));
+        assert_eq!(above.unwrap_err(), shared_by(&dir), "{path:?}");
     };
     let entry = Err("KESTRIKE_RAW_SAMPLES names a path that holds an entry".to_owned());
     let held = dir.join("held.samples");
@@ -2143,28 +2151,53 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
         (link, entry),
     ] {
         assert_eq!(vacant(&path), read, "{path:?}");
-        assert_eq!(placed(&path), whole(&path, read), "{path:?}");
+        assert_eq!(placed_below(&path, passed), read, "{path:?}");
+        refused_above(&path);
     }
     for path in [held.join("volume.samples"), dir.join("s".repeat(300))] {
         let refused = vacant(&path).unwrap_err();
         let unread = "KESTRIKE_RAW_SAMPLES names a path that is not read: ";
         assert!(refused.starts_with(unread), "{path:?}: {refused}");
-        assert_eq!(placed(&path), whole(&path, Err(refused)), "{path:?}");
+        assert_eq!(placed_below(&path, passed), Err(refused), "{path:?}");
     }
-    let inner = dir.join("inner");
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&inner)
-        .unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    // A path that goes on behind its file's name is refused ahead of its lstat, which would follow the link at
+    // the name and find no entry behind a link without a target.
+    let unnamed = Err("KESTRIKE_RAW_SAMPLES does not end in the name of a file".to_owned());
+    for name in ["link.samples", "held.samples", "free.samples"] {
+        for behind in ["/", "//", "/.", "/.."] {
+            let path = PathBuf::from(format!("{}/{name}{behind}", dir.display()));
+            assert_eq!(vacant(&path), unnamed, "{path:?}");
+        }
+        let path = PathBuf::from(format!("{}/{name}/", dir.display()));
+        assert_eq!(placed_below(&path, passed), unnamed, "{path:?}");
+        refused_above(&path);
+    }
+    assert_eq!(vacant(Path::new("/")), unnamed);
+    // The directory others can write stands below the case's own, which stays closed to them, so no other user
+    // reaches an entry of the tree the case removes.
+    let shared = dir.join("shared");
+    let inner = shared.join("inner");
+    for made in [&shared, &inner] {
+        std::fs::DirBuilder::new().mode(0o700).create(made).unwrap();
+    }
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
     assert_eq!(
-        placed(&dir.join("volume.samples")).unwrap_err(),
-        shared_by(&dir)
+        placed(&shared.join("volume.samples")).unwrap_err(),
+        shared_by(&shared)
     );
     assert_eq!(
         placed(&inner.join("volume.samples")).unwrap_err(),
-        shared_by(&dir),
+        shared_by(&shared),
         "a private directory below a shared one"
+    );
+    let mode = std::fs::symlink_metadata(&dir)
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(
+        mode & 0o777,
+        0o700,
+        "the case's own directory stays closed to other users"
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }

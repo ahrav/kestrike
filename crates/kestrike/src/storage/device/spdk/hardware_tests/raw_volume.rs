@@ -8,8 +8,10 @@
 //! and `KESTRIKE_RAW_SAMPLES`, an absolute path that holds no entry, where the case creates the raw samples file.
 //! The file's directory and every directory above it, on the path as given and on its canonical form, is owned by
 //! root or the running user and writable by neither its group nor others, as [`private_state_dir`] checks it, so a
-//! private directory below a shared one, a sticky `/tmp` among them, is refused. The prefill overwrites the first
-//! `volume_gib` GiB of the volume, so the volume is one the cell may wipe.
+//! private directory below a shared one, a sticky `/tmp` among them, is refused. A link on the way is taken where
+//! root or the running user owns it, and every entry its target leads through is held to the same rule. The path
+//! ends in the file's name: one that goes on behind it, by a separator or a `.`, is refused. The prefill
+//! overwrites the first `volume_gib` GiB of the volume, so the volume is one the cell may wipe.
 //!
 //! The rules the case keeps:
 //!
@@ -67,7 +69,7 @@
 use std::fmt::Write as _;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
@@ -1072,21 +1074,35 @@ fn arena(platform: TestPlatform, count: u32) -> BufferArena<TestPlatform> {
 
 /// Checks the samples path ahead of the attach: an absolute path with no entry, whose directory and every
 /// directory above it root and the running user alone own and can write, as [`private_state_dir`] checks them, so
-/// no other user can replace an entry on the path before the file's creation. The creation refuses an entry that
-/// stands at the path all the same.
+/// no other user can replace an entry on the path before the file's creation. That check takes a link on the way
+/// where root or the running user owns it and holds every entry the link's target leads through to the same
+/// rule. The creation refuses an entry that stands at the path all the same.
 ///
 /// # Errors
 ///
 /// The sentence of the first check the path fails: a relative path, a directory on the path that is unread or
 /// that another user owns or can write, and what [`vacant`] refuses.
 fn placed(samples: &Path) -> Result<(), String> {
+    // SAFETY: reads the effective user ID.
+    let user = unsafe { libc::geteuid() };
+    placed_below(samples, |parent| private_state_dir(parent, user))
+}
+
+/// [`placed`] by the check `private` makes of the path's directory, which names the first directory it refuses:
+/// the path is absolute, its directory passes `private`, and then the path's own reading, [`vacant`], decides.
+///
+/// # Errors
+///
+/// As for [`placed`], in that order.
+fn placed_below(
+    samples: &Path,
+    private: impl FnOnce(&Path) -> Result<(), PathBuf>,
+) -> Result<(), String> {
     if !samples.is_absolute() {
         return Err("KESTRIKE_RAW_SAMPLES is no absolute path".to_owned());
     }
     let parent = samples.parent().unwrap_or(samples);
-    // SAFETY: reads the effective user ID.
-    let private = private_state_dir(parent, unsafe { libc::geteuid() });
-    if let Err(shared) = private {
+    if let Err(shared) = private(parent) {
         return Err(format!(
             "KESTRIKE_RAW_SAMPLES lies under {shared:?}, which is unread or another user can write"
         ));
@@ -1094,13 +1110,19 @@ fn placed(samples: &Path) -> Result<(), String> {
     vacant(samples)
 }
 
-/// Whether no entry stands at `samples`, read without following a link there.
+/// Whether no entry stands at `samples`, read without following a link there. A path that goes on behind its
+/// file's name, by a separator or a `.`, is refused first: an lstat of such a path follows a link at the name.
 ///
 /// # Errors
 ///
-/// An entry at the path, a link without a target among them, and a path that is read as neither an entry nor the
-/// lack of one, as a path below a file is.
+/// A path that does not end in the name of a file, an entry at the path, a link without a target among them, and
+/// a path that is read as neither an entry nor the lack of one, as a path below a file is.
 fn vacant(samples: &Path) -> Result<(), String> {
+    let path = samples.as_os_str().as_encoded_bytes();
+    let named = samples.file_name();
+    if !named.is_some_and(|name| path.ends_with(name.as_encoded_bytes())) {
+        return Err("KESTRIKE_RAW_SAMPLES does not end in the name of a file".to_owned());
+    }
     match samples.symlink_metadata() {
         Ok(_) => Err("KESTRIKE_RAW_SAMPLES names a path that holds an entry".to_owned()),
         Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => Ok(()),
