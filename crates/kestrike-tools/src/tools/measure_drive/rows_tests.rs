@@ -1,7 +1,8 @@
 //! P4 ONE-ROW on the stand-in: the file of a run holds the header, the three phases and the
 //! closing line in the form of the samples file, one row for each request and fill with its stamps
 //! in order on a clock that reads 0 as the driver starts, and the outcome the client decided. The
-//! closed loops hold `concurrency` requests in flight and never more. A row the samples file does
+//! closed loops hold `concurrency` requests in flight and never more, and a saturation GET the
+//! client answers `busy` keeps its place. A row the samples file does
 //! not take ends the run at that row.
 
 use std::io::{self, Write};
@@ -268,6 +269,34 @@ fn the_saturation_phase_sends_for_the_plan_s_span_and_closes_behind_a_request_he
             "{flying:?}"
         );
         assert_eq!((*last, full.len() as u64), (1, turns), "{flying:?}");
+    }
+}
+
+#[test]
+fn a_saturation_get_the_client_answers_busy_is_offered_again_in_its_place() {
+    let case = Case::new();
+    let clean = case.closes(&mut Rig::default());
+    let begin_us = clean.span("saturation").begin_us;
+    // The client is busy for the first two turns of the saturation phase.
+    let mut rig = Rig::default();
+    rig.busy_us = begin_us..begin_us + 2 * TURN_US;
+    let file = case.closes(&mut rig);
+    let saturation = file.span("saturation");
+    assert_eq!(saturation.begin_us, begin_us);
+    // Each busy turn offers the section's first request once, and nothing behind it.
+    let first = case.saturation[0].key;
+    let offers = [0, TURN_US].map(|turn_us| (begin_us + turn_us, Call::Get, first));
+    assert_eq!(rig.busy, offers);
+    // The request the client answered `busy` keeps its place: the rows follow the section from
+    // its first request, which starts in the turn the client has room, and the two busy turns
+    // send nothing.
+    assert_eq!(saturation.rows[0].start_us, begin_us + 2 * TURN_US);
+    let sent = clean.span("saturation").rows.len() - 2 * CONCURRENCY;
+    assert_eq!(saturation.rows.len(), sent);
+    let asked = case.saturation.iter().cycle();
+    for (row, asked) in saturation.rows.iter().zip(asked) {
+        holds(row, asked, "get", "hit");
+        assert!(closed_loop(row), "{}", row.line);
     }
 }
 

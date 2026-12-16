@@ -656,3 +656,17 @@ pub(super) fn differences(asked: &Asked) -> [(Change, usize); 7] {
         (Change::LongMetadata, asked.metadata),
     ]
 }
+
+/// The ways a returned object of a class with no metadata differs from the content of `asked`,
+/// each with the first offset at which it differs: a wrong first byte, a wrong last byte, a short
+/// body, a long body, and one byte of metadata ahead of a whole body.
+pub(super) fn differences_with_no_metadata(asked: &Asked) -> [(Change, usize); 5] {
+    assert_eq!(asked.metadata, 0, "the object's class holds no metadata");
+    [
+        (Change::Flip(0), 0),
+        (Change::Flip(asked.body - 1), asked.body - 1),
+        (Change::Short, asked.body - 1),
+        (Change::Long, asked.body),
+        (Change::LongMetadata, 0),
+    ]
+}
