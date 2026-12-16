@@ -557,11 +557,12 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
                 pauses.iter().max()
             ),
             (
-                rows - sent,
+                rows - sent - u64::from(whole),
                 Some(&Duration::from_millis(1)),
                 Some(&Duration::from_millis(1))
             ),
-            "one pause of the stated pace behind each acknowledged refill"
+            "one pause of the stated pace between two refills: one ahead of the call that the kill cut, and \
+             none behind the last refill of a whole stream"
         );
         match whole {
             true => assert_eq!(rows, sent + stream, "every round is sent"),
@@ -794,12 +795,14 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         let skipping: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
         let grown = rows().lines.len() as u64 - before;
         let trace = (sent.take(), tried);
+        let ahead = (filled(&rows()), rows().lines.len() as u64);
         let reused = reusing(
             exercise,
             own_euid(),
             changing(None, Some(key)),
             &mut clock_us,
         );
+        let ended = (sent.take(), ahead.0, rows().lines.len() as u64 - ahead.1);
         let other = check_with(exercise, None, 2);
         let number = super::instants::ask(dir, base, 2).unwrap();
         let begun = Reading::now();
@@ -811,7 +814,7 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
             std::thread::sleep(Duration::from_millis(1));
         }
         let standing = (plain, String::from_utf8(standing).unwrap());
-        let missing = (skipped, skipping, grown, trace);
+        let missing = (skipped, skipping, grown, trace, ended);
         (
             standing, tapped, whole, failing, passing, reused, other, missing,
         )
@@ -822,7 +825,7 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         "{second:?}"
     );
     let (standing, tapped, whole, failing, passing, reused, other, missing) = judged;
-    let (skipped, skipping, grown, (requests, tried)) = missing;
+    let (skipped, skipping, grown, (requests, tried), ended) = missing;
     assert_eq!(
         (skipped, &skipping.missed, skipping.exact, grown),
         (0, &vec![key], skipping.read - 1, skipping.read - 1),
@@ -888,6 +891,20 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         (reused, &tally.other, tally.exact),
         (0, &vec![key], 0),
         "a reuse that met other bytes exits 0 behind a record that holds the key: {tally:?}"
+    );
+    let (requests, tried, grown) = ended;
+    let met = tried.iter().position(|(tried, _)| *tried == key);
+    let met = met.expect("the key with other bytes is a filled key");
+    let refilled_ahead =
+        (tried[..met].iter()).flat_map(|&(tried, _)| [(Op::Get, tried), (Op::Fill, tried)]);
+    assert_eq!(
+        (requests, grown),
+        (
+            refilled_ahead.chain([(Op::Get, key)]).collect::<Vec<_>>(),
+            met as u64
+        ),
+        "the reuse ends at the read that met other bytes: that key is sent no fill, no request follows it, \
+         and the ledger grows by the refills ahead of it alone"
     );
     assert_eq!(
         (other.0, verdict(&other.1)),

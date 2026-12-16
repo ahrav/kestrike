@@ -103,7 +103,9 @@ type At<'a> = (&'a Path, &'a Base, u64);
 
 /// A command's clock and its pause: the wait between two refills of its stream and between two reads or two
 /// asks for the owner's record. The watcher of a fill and the fill's wait for that watcher's relay sleep on
-/// the host's clock: the watcher runs on a thread of its own, which the command's pause does not cross.
+/// the host's clock: the watcher runs on a thread of its own, which the command's pause does not cross. `reuse`
+/// takes a clock and no pause: its limits are read from that clock, and its wait between two reads for the
+/// answer to an ask sleeps on the host's clock.
 pub(crate) type Timing<'t> = (
     &'t mut dyn FnMut() -> Option<u64>,
     &'t mut dyn FnMut(Duration),
@@ -245,8 +247,9 @@ fn refill(
 }
 
 /// `streamed` refills, behind the pattern's last act, each key that [`filled`] reads from the ledger, at its row's
-/// version: `given.rounds` rounds with one `pause` of `given.pace_ms` behind each refill, until a call ends with
-/// no reply.
+/// version: `given.rounds` rounds with one `pause` of `given.pace_ms` between two refills and none behind the
+/// last, until a call ends with no reply. It holds the ledger from its first refill to its return, so it sleeps
+/// no pace with the ledger held behind a stream it sent whole.
 fn streamed<C: Call>(
     exercise: &Exercise,
     given: &Given,
@@ -266,10 +269,14 @@ fn streamed<C: Call>(
     if keys.is_empty() {
         return Ok(());
     }
+    let pace = Duration::from_millis(given.pace_ms);
+    let mut sent = false;
     for _ in 0..given.rounds {
         for row in &keys {
+            if std::mem::replace(&mut sent, true) {
+                pause(pace);
+            }
             refill(&mut call, &mut book, pattern, *row, session)?;
-            pause(Duration::from_millis(given.pace_ms));
         }
     }
     Ok(())
@@ -536,8 +543,8 @@ pub(crate) struct Reused {
 
 /// `tried` reads each of `keys` once in order, leaves a key that misses as it is and refills a key whose hit holds
 /// the pattern's bytes at its row's version. It ends at the first hit with other bytes. With `covering` it asks
-/// the owner behind each refill, each ask with a limit of its own, and ends once the owner states every range
-/// covered.
+/// the owner behind each refill, each ask with a limit of its own read from `covering`'s clock and a wait on the
+/// host's clock between two reads for its answer, and ends once the owner states every range covered.
 fn tried(
     (call, book): (&mut dyn Call, &mut Book),
     (pattern, keys, session): (&Pattern, &[(u64, u64)], u64),
