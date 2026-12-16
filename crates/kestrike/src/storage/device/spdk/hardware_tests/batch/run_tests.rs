@@ -16,7 +16,7 @@ use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
-use super::requests::{Batch, Row, fills, hits};
+use super::requests::{Batch, REFUSED, Row, fills, hits};
 use super::run::{Bench, Ran, Runner, Stretch, refused, sent, served};
 use super::sums::Room;
 use crate::storage::device::sim::{Captured, Media, SimControl};
@@ -1091,7 +1091,7 @@ fn a_batch_that_does_not_fit_starts_no_stretch() {
     assert_eq!(ran.lines.len(), 2, "{out}");
 }
 
-/// A reservation that is refused is the cut `memory`, which a stretch returns ahead of its open: the rows of the fills, the rows of the hits, the slots and the flights of a count whose room passes the address space are each refused with nothing allocated, and a count that fits is given room for every row. The allocator's own refusal takes the same arm; no case can make it refuse.
+/// A count whose room passes the address space is refused with the cut `memory` ahead of the allocator: the rows of the fills, the rows of the hits, the slots of a room and the sums of its reads. A count that fits is given room for every row, slot and flight, and holds none yet.
 #[test]
 fn a_count_whose_room_passes_the_address_space_is_the_cut_memory() {
     let batch = batch(Row::Hit, 7, (24, 8), 8);
@@ -1099,7 +1099,7 @@ fn a_count_whose_room_passes_the_address_space_is_the_cut_memory() {
     assert_eq!(fills(&batch.pattern, u64::MAX).err(), memory);
     assert_eq!(hits(&batch.pattern, 24, u64::MAX).err(), memory);
     assert_eq!(Room::reserved(usize::MAX, 8).err(), memory, "the slots");
-    assert_eq!(Room::reserved(8, usize::MAX).err(), memory, "the flights");
+    assert_eq!(Room::reserved(8, usize::MAX).err(), memory, "the sums");
     let rows = hits(&batch.pattern, 24, 500).unwrap();
     assert_eq!(rows.len(), 500);
     let Ok(room) = Room::reserved(500, 8) else {
@@ -1107,6 +1107,42 @@ fn a_count_whose_room_passes_the_address_space_is_the_cut_memory() {
     };
     assert!(room.slots.capacity() >= 500 && room.flights.capacity() >= 8);
     assert!(room.slots.is_empty() && room.flights.is_empty());
+}
+
+/// Each reservation of a run can be refused, and its refusal is the cut `memory` ahead of its stretch's open. A stretch asks for five: its rows, the two vectors of its reads' sums, its slots and its flights. The case refuses each in turn, as the allocator would. One of the fill stretch ends the run behind the zeroing with no open: the zeroing's driver is the only one that ran. One of the hit stretch ends the run behind the fill stretch's clean stop, whose owner file stands, with the cold open alone and no driver standing. Either prints no line. A run that is refused nothing asks for five reservations a stretch and no more.
+#[test]
+fn a_refused_reservation_cuts_the_run_ahead_of_its_stretch_s_open() {
+    const EACH: u32 = 5;
+    for (row, stretches) in [(Row::Fill, 1), (Row::Hit, 2)] {
+        let batch = batch(row, 7, (24, 64), 8);
+        for refused in 0..EACH * stretches {
+            let scratch = Scratch::new();
+            REFUSED.set(Some(refused));
+            let ran = acted(&batch, scratch.path(), Acts::default());
+            let asked = REFUSED.take();
+            assert_eq!(asked, None, "{row:?} {refused}: the reservation was asked");
+            let cut = ran.ran.cut.as_ref();
+            assert_eq!(cut, Some(&Cut::new("memory")), "{row:?} {refused}");
+            assert!(ran.ran.lines.is_empty(), "{row:?} {refused}");
+            assert!(ran.text.is_empty(), "{row:?} {refused}: {}", ran.text);
+            let opened: Vec<Opened> = ran.ran.opens.iter().map(|open| open.open).collect();
+            if refused < EACH {
+                assert!(opened.is_empty(), "{row:?} {refused}: {opened:?}");
+                assert_eq!(ran.sessions.len(), 1, "{refused}: the zeroing's driver");
+            } else {
+                assert_eq!(opened, [Opened::Cold], "{row:?} {refused}");
+                assert_eq!(ran.sessions.len(), 2, "{refused}: the fill tenure's too");
+                let (_, session, _) = owner_of(scratch.path());
+                assert_eq!(Some(session), ran.ran.opens[0].session, "{refused}");
+            }
+        }
+        let scratch = Scratch::new();
+        REFUSED.set(Some(EACH * stretches));
+        let whole = acted(&batch, scratch.path(), Acts::default());
+        let left = REFUSED.take();
+        assert_eq!(left, Some(0), "{row:?}: five reservations a stretch");
+        assert_eq!(whole.ran.cut, None, "{row:?}");
+    }
 }
 
 /// One entry below a directory: its path from there, its inode number, its mode and, for a file, its bytes.

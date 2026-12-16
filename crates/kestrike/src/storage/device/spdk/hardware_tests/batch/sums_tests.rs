@@ -283,7 +283,7 @@ fn rows_of(keys: &[u64]) -> Vec<timed::Row> {
     keys.iter().map(row).collect()
 }
 
-/// Through the timed loop's closed mode, four requests are in flight together and each turn's four end from the last started to the first, and the digest is the digest of the rows in their own order. The slots and the flights stand in a room reserved for the ten starts and the four flights, and neither grows past it.
+/// Through the timed loop's closed mode, four requests are in flight together and each turn's four end from the last started to the first, and the digest is the digest of the rows in their own order. The slots and the flights stand in a room reserved for the ten starts and the four flights, and neither moves from it nor passes it: both vectors stand behind the loop where they were reserved, with every slot inside the room's count.
 #[test]
 fn the_digest_of_requests_that_end_out_of_order_is_the_digest_of_the_rows_in_order() {
     let keys = [0u64, 1, 2, 3, 5, 6, 7, 8, 10, 11];
@@ -295,17 +295,17 @@ fn the_digest_of_requests_that_end_out_of_order_is_the_digest_of_the_rows_in_ord
         slots,
         flights,
     } = room;
-    let held = (slots.as_ptr(), slots.capacity(), flights.capacity());
-    assert!(held.1 >= keys.len() && held.2 >= 4, "{held:?}");
+    let (held, room) = (
+        (slots.as_ptr(), flights.as_ptr()),
+        (slots.capacity(), flights.capacity()),
+    );
+    assert!(room.0 >= keys.len() && room.1 >= 4, "{room:?}");
     let mut ops = Slotted::roomed(Reversed::default(), &sums, &CLASSES, (slots, flights));
     let mut ended = Vec::new();
     let ran = looped(&mut ops, &rows_of(&keys), 4, &mut ended);
     assert!(ran.is_ok(), "{ran:?}");
-    assert_eq!(
-        ops.slots().as_ptr(),
-        held.0,
-        "the slots stand where they were reserved"
-    );
+    assert_eq!(ops.stands(), held, "both stand where they were reserved");
+    assert!(ops.slots().len() <= room.0, "the slots pass their room");
     assert_eq!(
         ended,
         [3, 2, 1, 0, 8, 7, 6, 5, 11, 10],

@@ -149,7 +149,7 @@ impl<'a, R: Rig<'a>> Rig<'a> for Summed<'_, R> {
 }
 
 /// A request in flight: its id, its slot and the request.
-type Flight = (u64, usize, Request);
+pub(super) type Flight = (u64, usize, Request);
 
 /// The room of one stretch's requests: the sums of its reads, the slots of its starts and its flights. A run reserves it ahead of the stretch's open, so a reservation that is refused cuts the run with no tenure standing, and the requests allocate none of it as they start and end.
 pub(super) struct Room {
@@ -203,6 +203,11 @@ impl<'o, O: Ops> Slotted<'o, O> {
     /// The slots of every request started so far, in the order of the starts.
     pub(super) fn slots(&self) -> &[Option<Slot>] {
         &self.slots
+    }
+
+    /// Where the slots and the flights stand in memory, for a case that holds both to the room they were given.
+    pub(super) fn stands(&self) -> (*const Option<Slot>, *const Flight) {
+        (self.slots.as_ptr(), self.flights.as_ptr())
     }
 
     fn moved(&mut self, request: Request, outcome: Outcome) -> Option<Slot> {
