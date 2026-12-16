@@ -45,9 +45,13 @@
 //!
 //! The samples file opens with one header line, which repeats the tape header's kind, seed and workload digest,
 //! names the commit under `built_from` and states under `facts` the device's block, the longest command, the
-//! commands of the longest object and, as its last member `plan_sha256`, the SHA-256 of the plan file's bytes as
-//! the case read them, so a reader that prints the plan of the workload again can tell whether the case ran by
-//! it. The parts `open`, `read-1`, `read`, `write-1` and `write` follow, each
+//! commands of the longest object, `plan_sha256`, the SHA-256 of the plan file's bytes as the case read them, so
+//! a reader that prints the plan of the workload again can tell whether the case ran by it, and as its last
+//! member `tape_sha256`, the SHA-256 of the tape file's bytes as the case read them, whole, ahead of the cut at
+//! `steady_s`. A key sets the device offset of its read and no row of the samples file carries the key, so the
+//! plan's digest binds the span and the sizes, and the tape's binds the keys: a reader that builds the tape of the
+//! workload and the header's seed again can tell whether the case read those keys. The parts `open`, `read-1`,
+//! `read`, `write-1` and `write` follow, each
 //! opened by `{"part":NAME,"depth":D,"begin_us":N}` and closed by `{"part":NAME,"end_us":N}` around its rows
 //! `[intended_us,start_us,end_us,op,class,outcome]`. `open` holds the tape's open section for `steady_s` in the
 //! tape's order, a key of the population as a read and a key above it as a write. A rate part holds its depth in
@@ -221,6 +225,8 @@ struct Tape {
     load: Vec<Request>,
     open: Vec<Request>,
     saturation: Vec<Request>,
+    /// The SHA-256 of the whole text the tape was read from, in 64 lowercase hexadecimal digits.
+    sha256: String,
 }
 
 impl Tape {
@@ -292,6 +298,10 @@ impl Tape {
             load,
             open,
             saturation,
+            sha256: Sha256::digest(text.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
         })
     }
 }
@@ -919,8 +929,8 @@ unsafe fn run<D: Disk>(
     out: &mut impl Write,
 ) -> Result<(), String> {
     let header = format!(
-        "{{\"raw\":\"volume\",{},\"built_from\":\"{commit}\",\"facts\":{{\"sector_bytes\":{},\"transfer_bytes\":{},\"large_commands\":{},\"plan_sha256\":\"{}\"}}}}",
-        tape.members, shape.sector, shape.transfer, shape.large_commands, plan.sha256
+        "{{\"raw\":\"volume\",{},\"built_from\":\"{commit}\",\"facts\":{{\"sector_bytes\":{},\"transfer_bytes\":{},\"large_commands\":{},\"plan_sha256\":\"{}\",\"tape_sha256\":\"{}\"}}}}",
+        tape.members, shape.sector, shape.transfer, shape.large_commands, plan.sha256, tape.sha256
     );
     // SAFETY: the caller's promise for this call is the rig's, which is dropped where the call returns, behind
     // the prefill's or a part's last completion.
