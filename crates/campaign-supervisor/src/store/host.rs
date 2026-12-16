@@ -1453,21 +1453,11 @@ impl HeldDir {
         ListFile::beneath(self, name, true)
     }
 
-    /// `trim` returns `Ok(())` when opening `name` reports `NotFound`.
-    ///
-    /// # Errors
-    ///
-    /// As [`trim_host`].
-    pub fn trim(&self, name: &super::Name, bound: u64) -> io::Result<()> {
+    pub fn listed(&self, name: &super::Name) -> io::Result<Option<ListFile<'_>>> {
         match ListFile::beneath(self, name, false) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            opened => opened?.trim(bound),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            opened => opened.map(Some),
         }
-    }
-
-    /// `append` creates the list when `name` is vacant.
-    pub fn append(&self, name: &super::Name, bytes: &[u8]) -> io::Result<()> {
-        self.list(name)?.append(bytes)
     }
 
     pub fn clear_staged(&self, name: &super::Name) -> io::Result<()> {
@@ -1895,6 +1885,18 @@ impl<'a> ListFile<'a> {
         }
         file.set_len(end)?;
         step::call(Step::Sync, || file.sync_all())
+    }
+
+    pub fn read(&self, bound: u64) -> Result<Vec<u8>, Unreadable> {
+        use std::os::unix::fs::FileExt;
+        let file = &self.file;
+        let length = step::call(Step::Stat, || file.metadata())?.len();
+        if length > bound {
+            return Err(Unreadable::Oversize);
+        }
+        let mut bytes = vec![0; usize::try_from(length).map_err(io::Error::other)?];
+        step::call(Step::Read, || file.read_exact_at(&mut bytes, 0))?;
+        Ok(bytes)
     }
 
     pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {

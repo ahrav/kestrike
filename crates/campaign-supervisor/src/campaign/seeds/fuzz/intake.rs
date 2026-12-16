@@ -50,7 +50,7 @@ use super::super::{Error, KEYS, OTHER, held, key};
 use super::{Ended, Filing, Job, Session, Slot, entry, form, store, tail_of};
 use crate::record::{Digest, Provenance, Text};
 use crate::sim::input::{RECORD, Tag};
-use crate::store::{Found, HeldDir, Identity, Name, Opened, Unreadable};
+use crate::store::{Found, HeldDir, Identity, ListFile, Name, Opened, Unreadable};
 
 /// How long a rerun, and the control worker, may run.
 pub(super) const RERUN: Duration = Duration::from_secs(600);
@@ -500,8 +500,14 @@ fn line(id: &str, record: &Value) -> String {
 
 /// The IDs `findings.jsonl` under `base` lists.
 fn listed(base: &HeldDir) -> Result<BTreeSet<String>, Error> {
-    let bytes = base.read(&entry("findings.jsonl"), LIST_BOUND)?;
-    Ok(String::from_utf8_lossy(&bytes.unwrap_or_default())
+    let list = base.listed(&entry("findings.jsonl"));
+    let list = list.map_err(Unreadable::from)?;
+    list.as_ref().map_or(Ok(BTreeSet::new()), ids)
+}
+
+fn ids(list: &ListFile<'_>) -> Result<BTreeSet<String>, Error> {
+    let bytes = list.read(LIST_BOUND)?;
+    Ok(String::from_utf8_lossy(&bytes)
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter_map(|line| line["id"].as_str().map(str::to_owned))
@@ -514,9 +520,15 @@ fn listed(base: &HeldDir) -> Result<BTreeSet<String>, Error> {
 /// synced as [`published`] syncs it, and gives each directory's key the
 /// count 1 in `keys` when it has none.
 pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Result<(), Error> {
-    let list = entry("findings.jsonl");
-    base.trim(&list, LIST_BOUND).map_err(held)?;
-    let listed = listed(base)?;
+    let file = entry("findings.jsonl");
+    let mut list = base.listed(&file).map_err(held)?;
+    let listed = match list.as_mut() {
+        Some(list) => {
+            list.trim(LIST_BOUND).map_err(held)?;
+            ids(list)?
+        }
+        None => BTreeSet::new(),
+    };
     let Some(failures) = directory(base, OsStr::new("failures"))? else {
         return Ok(());
     };
@@ -540,7 +552,11 @@ pub(super) fn repaired(base: &HeldDir, keys: &mut BTreeMap<String, u64>) -> Resu
         if !listed.contains(&*name) {
             failures.sync().map_err(held)?;
             let line = line(&name, &record);
-            base.append(&list, line.as_bytes()).map_err(held)?;
+            if list.is_none() {
+                list = Some(base.list(&file).map_err(held)?);
+            }
+            let appended = list.as_mut().map(|list| list.append(line.as_bytes()));
+            appended.transpose().map_err(held)?;
             printed(&line);
         }
         keys.entry(key).or_insert(1);

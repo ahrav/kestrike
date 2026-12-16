@@ -4985,3 +4985,62 @@ fn a_publication_whose_rename_fails_leaves_its_key_free_for_the_next_filing() {
     assert_eq!(count(&plan.root, "a claim"), Some(2));
     assert_eq!(findings(&plan.root).len(), 1);
 }
+
+#[test]
+fn the_judgment_reads_the_findings_list_through_an_admitted_handle() {
+    session!(case, plan, worker, session);
+    let control = control(&plan.root);
+    let stored = claimed(&session, PLANTED);
+    let filed = Filed {
+        key: stored.key,
+        rerun: Some("reproduced"),
+        cut: false,
+    };
+    let list = plan.root.join("control/findings.jsonl");
+    let link = case.root.join("link");
+    std::fs::hard_link(&list, &link).unwrap();
+    let linked = caught(&control, &filed);
+    let refused = |held: &Result<bool, Error>, reason: &str| match held {
+        Err(Error::Unreadable(Unreadable::Io(error))) => error.to_string().contains(reason),
+        _ => false,
+    };
+    assert!(refused(&linked, "2 links"), "{linked:?}");
+    std::fs::remove_file(&link).unwrap();
+    let elsewhere = control.list(&entry("findings.jsonl")).unwrap();
+    let busy = caught(&control, &filed);
+    assert!(refused(&busy, "open as a list elsewhere"), "{busy:?}");
+    drop(elsewhere);
+    assert!(caught(&control, &filed).unwrap());
+}
+
+#[test]
+fn a_repair_reads_the_list_it_admitted_whatever_list_takes_its_name() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    let (list, aside) = (plan.root.join("findings.jsonl"), case.root.join("aside"));
+    let line = std::fs::read(&list).unwrap();
+    std::fs::write(&list, b"").unwrap();
+    let (from, to, swapped, mut opens) = (list.clone(), aside.clone(), line.clone(), 0);
+    let observe = move |step| {
+        opens += usize::from(step == Step::Open);
+        if step == Step::Open && opens == 2 {
+            std::fs::rename(&from, &to).unwrap();
+            std::fs::write(&from, &swapped).unwrap();
+        }
+    };
+    let mut keys = BTreeMap::new();
+    let repair = || repaired(session.root, &mut keys);
+    let held = crate::store::fixture::observed(observe, repair);
+    assert!(
+        aside.exists(),
+        "premise: the repair reached its second open"
+    );
+    assert!(matches!(&held, Err(Error::Held(_))), "{held:?}");
+    assert_eq!(std::fs::read(&aside).unwrap(), b"");
+    assert_eq!(std::fs::read(&list).unwrap(), line);
+}
