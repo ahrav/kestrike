@@ -1454,116 +1454,121 @@ fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_
     );
 }
 
+/// `json_strings` returns a scalar string as a singleton vector and preserves array order when reading a
+/// Cargo JSON message.
 #[cfg(not(spdk_sys_asan))]
-#[test]
-fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_reruns_the_checks() {
-    use std::time::{Duration, SystemTime};
-    let tree = Tree::new("warm-archives");
-    let root = &tree.0;
-    let pc = std::env::var("SPDK_PKG_CONFIG_PATH")
-        .unwrap_or_else(|_| "/usr/local/lib/pkgconfig".to_string());
-    let variable = |name: &str| {
-        let output = Command::new("pkg-config")
-            .arg(std::format!("--variable={name}"))
-            .arg("libdpdk")
-            .env("PKG_CONFIG_PATH", &pc)
-            .env("PKG_CONFIG_LIBDIR", &pc)
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "pkg-config --variable={name}");
-        PathBuf::from(String::from_utf8(output.stdout).unwrap().trim_end())
-    };
-    let (libdir, includedir) = (variable("libdir"), variable("includedir"));
-    let prefix = libdir.parent().unwrap();
-    assert_eq!(
-        includedir.parent(),
-        Some(prefix),
-        "{}",
-        includedir.display()
-    );
-    let copy = root.join("prefix");
-    std::fs::create_dir(&copy).unwrap();
-    for directory in [&libdir, &includedir] {
-        let copied = Command::new("cp")
-            .arg("-RL")
-            .arg(directory)
-            .arg(&copy)
-            .status()
-            .unwrap();
-        assert!(copied.success(), "{}", directory.display());
-    }
-    let lib = copy.join(libdir.file_name().unwrap());
-    let (from, to) = (prefix.to_str().unwrap(), copy.to_str().unwrap());
-    let modules = root.join("pkgconfig");
-    std::fs::create_dir(&modules).unwrap();
-    for directory in std::env::split_paths(&pc) {
-        let Ok(entries) = std::fs::read_dir(&directory) else {
-            continue;
-        };
-        for entry in entries {
-            let file = entry.unwrap().path();
-            let rewritten = modules.join(file.file_name().unwrap());
-            if file.extension() != Some(OsStr::new("pc")) || rewritten.exists() {
-                continue;
+fn json_strings(line: &str, member: &str) -> Vec<String> {
+    let (_, rest) = line
+        .split_once(&std::format!("\"{member}\":"))
+        .unwrap_or_else(|| std::panic!("no member {member} in {line}"));
+    let mut strings = Vec::new();
+    let mut characters = rest.chars();
+    let mut list = false;
+    loop {
+        match characters.next() {
+            Some('[') => list = true,
+            Some(',') if list => {}
+            Some('"') => {
+                let mut string = String::new();
+                loop {
+                    match characters.next() {
+                        Some('"') => break,
+                        Some('\\') => match characters.next() {
+                            Some(escaped @ ('"' | '\\')) => string.push(escaped),
+                            other => std::panic!("the escape {other:?} in {line}"),
+                        },
+                        Some(character) => string.push(character),
+                        None => std::panic!("an open string in {line}"),
+                    }
+                }
+                strings.push(string);
+                if !list {
+                    return strings;
+                }
             }
-            let text = std::fs::read_to_string(&file).unwrap();
-            std::fs::write(&rewritten, text.replace(from, to)).unwrap();
+            Some(']') if list => return strings,
+            other => std::panic!("{other:?} in the member {member} of {line}"),
         }
     }
-    let started = |words: &[&str], digest: &str| {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-        let output = Command::new(cargo)
-            .args(words)
-            .args(["--locked", "--offline", "-p", "spdk-sys"])
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .env("CARGO_TARGET_DIR", root.join("target"))
-            .env("SPDK_PKG_CONFIG_PATH", &modules)
-            .env("SPDK_SYS_ARCHIVES", digest)
-            .env_remove("SPDK_SYS_BINDINGS_ONLY")
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        (output.status.success(), stderr)
-    };
-    let build = |digest: &str| started(&["build"], digest);
-    let (passed, stderr) = build("measured");
-    assert!(passed, "the install's copy builds:\n{stderr}");
-    let outs: Vec<PathBuf> = std::fs::read_dir(root.join("target/debug/build"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path().join("out"))
-        .filter(|out| out.join("link-plan.txt").exists())
-        .collect();
-    assert_eq!(outs.len(), 1, "{outs:?}");
-    let plan = std::fs::read_to_string(outs[0].join("link-plan.txt")).unwrap();
-    let planned: Vec<&Path> = plan
-        .lines()
-        .filter_map(|line| {
-            let whole = line.strip_prefix("archive ");
-            whole.or_else(|| line.strip_prefix("static "))
-        })
-        .map(Path::new)
-        .collect();
-    assert!(!planned.is_empty(), "{plan}");
-    for archive in planned {
-        let installed = std::fs::read(archive).unwrap();
-        let copy = outs[0].join("archives").join(archive.file_name().unwrap());
-        let copied = std::fs::read(&copy).ok();
-        assert!(
-            copied.as_ref() == Some(&installed),
-            "{} is no copy of {}",
-            copy.display(),
-            archive.display()
-        );
+}
+
+/// `Script` holds the output directory, link lines and link search paths that Cargo reports for this
+/// crate's build script.
+#[cfg(not(spdk_sys_asan))]
+struct Script {
+    out: PathBuf,
+    libs: Vec<String>,
+    paths: Vec<String>,
+}
+
+#[cfg(not(spdk_sys_asan))]
+impl Script {
+    /// `planned` pairs each archive of `link-plan.txt` with the file its link line names in the copies'
+    /// directory.
+    fn planned(&self) -> Vec<(PathBuf, PathBuf)> {
+        let plan = std::fs::read_to_string(self.out.join("link-plan.txt")).unwrap();
+        let planned: Vec<PathBuf> = plan
+            .lines()
+            .filter_map(|line| {
+                let whole = line.strip_prefix("archive ");
+                whole.or_else(|| line.strip_prefix("static "))
+            })
+            .map(PathBuf::from)
+            .collect();
+        let named: Vec<&str> = self
+            .libs
+            .iter()
+            .filter_map(|lib| lib.strip_prefix("static:"))
+            .map(|lib| lib.split_once('=').unwrap().1)
+            .collect();
+        assert!(!planned.is_empty(), "{plan}");
+        assert_eq!(planned.len(), named.len(), "{plan}{named:?}");
+        let copies = self.out.join("archives");
+        let copy = |name: &&str| copies.join(std::format!("lib{name}.a"));
+        planned.into_iter().zip(named.iter().map(copy)).collect()
     }
-    let source = root.join("init.c");
-    let object = root.join("init.o");
+
+    fn copy(&self, file: &str) -> PathBuf {
+        let planned = self.planned();
+        let named =
+            |(archive, _): &(PathBuf, PathBuf)| archive.file_name() == Some(OsStr::new(file));
+        planned.into_iter().find(named).unwrap().1
+    }
+}
+
+#[cfg(not(spdk_sys_asan))]
+struct Ran {
+    passed: bool,
+    stderr: String,
+    script: Option<Script>,
+}
+
+#[cfg(not(spdk_sys_asan))]
+struct Warm {
+    tree: Tree,
+    lib: PathBuf,
+    modules: std::ffi::OsString,
+}
+
+#[cfg(not(spdk_sys_asan))]
+const ONE_PATCH: &str =
+    "libspdk_env_dpdk.a's member init.o defines spdk_env_init and names ERR_print_errors_fp";
+
+#[cfg(not(spdk_sys_asan))]
+fn one_patch_archive(scratch: &Path, archive: &Path) {
+    use std::time::{Duration, SystemTime};
+    let (source, object) = (scratch.join("init.c"), scratch.join("init.o"));
     std::fs::write(
         &source,
         "void ERR_print_errors_fp(void *);\nint spdk_env_init(void *opts) { ERR_print_errors_fp(opts); return 0; }\n",
     )
     .unwrap();
-    let archive = lib.join("libspdk_env_dpdk.a");
-    std::fs::remove_file(&archive).unwrap();
+    match std::fs::remove_file(archive) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            std::panic!("{}: {error}", archive.display())
+        }
+        _ => {}
+    }
     for (program, words) in [
         (
             "cc",
@@ -1584,27 +1589,289 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
         assert!(made.success(), "{program}");
     }
     let old = SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
-    let opened = std::fs::File::options().write(true).open(&archive).unwrap();
+    let opened = std::fs::File::options().write(true).open(archive).unwrap();
     opened.set_modified(old).unwrap();
-    drop(opened);
-    let (passed, stderr) = build("measured");
-    assert!(passed, "the same digest reruns no check:\n{stderr}");
-    let reran = stderr.contains("Compiling spdk-sys");
-    assert!(
-        !reran,
-        "the older archive reran the build script:\n{stderr}"
+}
+
+#[cfg(not(spdk_sys_asan))]
+impl Warm {
+    fn new(case: &str) -> Self {
+        let tree = Tree::new(case);
+        let root = &tree.0;
+        let pc = std::env::var("SPDK_PKG_CONFIG_PATH")
+            .unwrap_or_else(|_| "/usr/local/lib/pkgconfig".to_string());
+        let variable = |name: &str| {
+            let output = Command::new("pkg-config")
+                .arg(std::format!("--variable={name}"))
+                .arg("libdpdk")
+                .env("PKG_CONFIG_PATH", &pc)
+                .env("PKG_CONFIG_LIBDIR", &pc)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "pkg-config --variable={name}");
+            PathBuf::from(String::from_utf8(output.stdout).unwrap().trim_end())
+        };
+        let (libdir, includedir) = (variable("libdir"), variable("includedir"));
+        let prefix = libdir.parent().unwrap();
+        assert_eq!(
+            includedir.parent(),
+            Some(prefix),
+            "{}",
+            includedir.display()
+        );
+        let copy = root.join("prefix");
+        let lib = copy.join(libdir.file_name().unwrap());
+        std::fs::create_dir_all(&lib).unwrap();
+        for entry in std::fs::read_dir(&libdir).unwrap() {
+            let file = entry.unwrap().path();
+            if file.extension() == Some(OsStr::new("a")) {
+                std::fs::copy(&file, lib.join(file.file_name().unwrap())).unwrap();
+            }
+        }
+        let copied = Command::new("cp")
+            .arg("-RL")
+            .arg(&includedir)
+            .arg(&copy)
+            .status()
+            .unwrap();
+        assert!(copied.success(), "{}", includedir.display());
+        let (from, to) = (prefix.to_str().unwrap(), copy.to_str().unwrap());
+        let modules = root.join("pkgconfig");
+        std::fs::create_dir(&modules).unwrap();
+        for directory in std::env::split_paths(&pc) {
+            let Ok(entries) = std::fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries {
+                let file = entry.unwrap().path();
+                let rewritten = modules.join(file.file_name().unwrap());
+                if file.extension() != Some(OsStr::new("pc")) || rewritten.exists() {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&file).unwrap();
+                std::fs::write(&rewritten, text.replace(from, to)).unwrap();
+            }
+        }
+        Self {
+            tree,
+            lib,
+            modules: modules.into_os_string(),
+        }
+    }
+
+    fn cargo(&self, words: &[&str], digest: &str, searched: Option<&Path>) -> Ran {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let mut command = Command::new(cargo);
+        command
+            .args(words)
+            .args(["--locked", "--offline", "-p", "spdk-sys"])
+            .arg("--message-format=json-render-diagnostics")
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .env("CARGO_TARGET_DIR", self.tree.0.join("target"))
+            .env("SPDK_PKG_CONFIG_PATH", &self.modules)
+            .env("SPDK_SYS_ARCHIVES", digest)
+            .env_remove("SPDK_SYS_BINDINGS_ONLY");
+        if let Some(searched) = searched {
+            let inherited = match std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+                Ok(encoded) => encoded.split('\x1f').map(String::from).collect(),
+                Err(_) => std::env::var("RUSTFLAGS").map_or_else(
+                    |_| Vec::new(),
+                    |flags| flags.split_whitespace().map(String::from).collect(),
+                ),
+            };
+            let flags: Vec<String> = inherited
+                .into_iter()
+                .filter(|flag: &String| !flag.is_empty())
+                .chain([
+                    "-L".to_string(),
+                    std::format!("native={}", searched.display()),
+                ])
+                .collect();
+            command
+                .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
+                .env_remove("RUSTFLAGS");
+        }
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let scripts: Vec<&str> = stdout
+            .lines()
+            .filter(|line| line.contains(r#""reason":"build-script-executed""#))
+            .collect();
+        assert!(scripts.len() <= 1, "{stdout}");
+        let script = scripts.first().map(|line| Script {
+            out: PathBuf::from(json_strings(line, "out_dir").remove(0)),
+            libs: json_strings(line, "linked_libs"),
+            paths: json_strings(line, "linked_paths"),
+        });
+        Ran {
+            passed: output.status.success(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            script,
+        }
+    }
+
+    fn built(&self) -> Script {
+        let built = self.cargo(&["build"], "measured", None);
+        assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
+        built.script.expect("Cargo reports the build script's run")
+    }
+
+    fn one_patch(&self) {
+        one_patch_archive(&self.tree.0, &self.lib.join("libspdk_env_dpdk.a"));
+    }
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_reruns_the_checks() {
+    use std::os::unix::fs::MetadataExt;
+    let warm = Warm::new("warm-archives");
+    let script = warm.built();
+    let copies = script.out.join("archives");
+    assert_eq!(
+        script.paths,
+        [
+            std::format!("native={}", copies.display()),
+            std::format!("native={}", script.out.display())
+        ],
+        "the link searches the copies' directory and the shim's"
     );
-    let (linked, stderr) = started(&["test", "--lib", "--no-run"], "measured");
+    for (archive, copy) in script.planned() {
+        let installed = std::fs::read(&archive).unwrap();
+        let copied = std::fs::read(&copy).ok();
+        assert!(
+            copied.as_ref() == Some(&installed),
+            "{} is no copy of {}",
+            copy.display(),
+            archive.display()
+        );
+        let (installed, copied) = (
+            std::fs::metadata(&archive).unwrap(),
+            std::fs::metadata(&copy).unwrap(),
+        );
+        assert_ne!(
+            (installed.dev(), installed.ino()),
+            (copied.dev(), copied.ino()),
+            "{} is a link to {}",
+            copy.display(),
+            archive.display()
+        );
+        let named = warm.lib.join(copy.file_name().unwrap());
+        assert!(
+            !named.exists(),
+            "the install holds {}, a file of the link line's name",
+            named.display()
+        );
+    }
+    warm.one_patch();
+    let again = warm.cargo(&["build"], "measured", None);
     assert!(
-        linked,
-        "a link behind the restored archive reads it:\n{stderr}"
+        again.passed,
+        "the same digest reruns no check:\n{}",
+        again.stderr
     );
-    let (passed, stderr) = build("measured-again");
     assert!(
-        !passed,
-        "a changed digest admits the replaced archive:\n{stderr}"
+        !again.stderr.contains("Compiling spdk-sys"),
+        "the older archive reran the build script:\n{}",
+        again.stderr
     );
-    let reason =
-        "libspdk_env_dpdk.a's member init.o defines spdk_env_init and names ERR_print_errors_fp";
-    assert!(stderr.contains(reason), "{stderr}");
+    let linked = warm.cargo(&["test", "--lib", "--no-run"], "measured", None);
+    assert!(
+        linked.passed,
+        "a link behind the restored archive reads it:\n{}",
+        linked.stderr
+    );
+    let refused = warm.cargo(&["build"], "measured-again", None);
+    assert!(
+        !refused.passed,
+        "a changed digest admits the replaced archive:\n{}",
+        refused.stderr
+    );
+    assert!(refused.stderr.contains(ONE_PATCH), "{}", refused.stderr);
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_list_of_metadata_directories_reruns_no_check_while_each_stands_unchanged() {
+    let mut warm = Warm::new("metadata-list");
+    let behind = warm.tree.0.join("pkgconfig-behind");
+    std::fs::create_dir(&behind).unwrap();
+    warm.modules = std::env::join_paths([PathBuf::from(&warm.modules), behind]).unwrap();
+    warm.built();
+    let again = warm.cargo(&["build"], "measured", None);
+    assert!(again.passed, "{}", again.stderr);
+    assert!(
+        !again.stderr.contains("Compiling spdk-sys"),
+        "a list of two metadata directories reran the build script:\n{}",
+        again.stderr
+    );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_link_behind_a_missing_copy_reruns_the_checks_on_the_install_s_archive() {
+    let warm = Warm::new("missing-copy");
+    let copy = warm.built().copy("libspdk_env_dpdk.a");
+    warm.one_patch();
+    std::fs::remove_file(&copy).unwrap();
+    let linked = warm.cargo(&["test", "--lib", "--no-run"], "measured", None);
+    assert!(
+        !linked.passed && linked.stderr.contains(ONE_PATCH),
+        "a link behind the missing {} ran no check on the install's archive:\n{}",
+        copy.display(),
+        linked.stderr
+    );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_link_reads_the_checked_copy_behind_an_earlier_search_path_that_holds_the_archive_s_name() {
+    let warm = Warm::new("earlier-search-path");
+    let searched = warm.tree.0.join("searched");
+    std::fs::create_dir(&searched).unwrap();
+    let archive = searched.join("libspdk_env_dpdk.a");
+    one_patch_archive(&warm.tree.0, &archive);
+    let linked = warm.cargo(&["test", "--lib", "--no-run"], "measured", Some(&searched));
+    assert!(
+        linked.passed,
+        "the link read {}, which defines spdk_env_init alone and which no check read:\n{}",
+        archive.display(),
+        linked.stderr
+    );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_refused_rerun_leaves_the_copies_and_the_plan_of_the_last_run_that_passed() {
+    let warm = Warm::new("refused-rerun");
+    let script = warm.built();
+    let copy = script.copy("libspdk_env_dpdk.a");
+    let plan = script.out.join("link-plan.txt");
+    let checked = (std::fs::read(&copy).unwrap(), std::fs::read(&plan).unwrap());
+    warm.one_patch();
+    let refused = warm.cargo(&["build"], "measured-again", None);
+    assert!(!refused.passed, "{}", refused.stderr);
+    assert!(refused.stderr.contains(ONE_PATCH), "{}", refused.stderr);
+    let left = (std::fs::read(&copy).unwrap(), std::fs::read(&plan).unwrap());
+    assert!(
+        left == checked,
+        "the refused run changed {} or {}",
+        copy.display(),
+        plan.display()
+    );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_refuses_a_thin_archive_of_the_install_by_its_path() {
+    let warm = Warm::new("thin-archive");
+    let archive = warm.lib.join("librte_eal.a");
+    std::fs::write(&archive, "!<thin>\n").unwrap();
+    let refused = warm.cargo(&["build"], "measured", None);
+    assert!(!refused.passed, "the build links a thin archive");
+    let named = std::format!(
+        "{} opens with \"!<thin>\\n\", not the `!<arch>` magic",
+        archive.display()
+    );
+    assert!(refused.stderr.contains(&named), "{}", refused.stderr);
 }

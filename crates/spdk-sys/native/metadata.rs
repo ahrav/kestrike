@@ -138,8 +138,8 @@ enum Token<'a> {
 
 /// Classifies a token, refusing any the plan does not recognize.
 ///
-/// Library search paths come from libdpdk's libdir, so the plan ignores
-/// SPDK's `-L` entries, which also name its build tree. The Rust link supplies
+/// The plan resolves archive names against libdpdk's `libdir`. A `-L` entry
+/// classifies as [`Token::Ignored`]: SPDK's entries also name its build tree. The Rust link supplies
 /// `-lpthread` and `--as-needed`, and the binary resolves every DPDK symbol
 /// statically, so the plan ignores `-pthread`, `--as-needed` and
 /// `--export-dynamic`. Every other token names one library, as `-l<name>` or
@@ -235,6 +235,12 @@ pub fn check_archive_members(archive: &Path, opening: &[u8]) -> Result<(), Strin
         archive.display(),
         String::from_utf8_lossy(opening)
     ))
+}
+
+/// The link name of the build script's checked copy of the install's archive
+/// `lib<archive>.a`.
+pub fn checked_name(archive: &str) -> String {
+    std::format!("spdk_sys_checked_{archive}")
 }
 
 /// Checks `symbols`, the `nm --format=posix` listing of the install's

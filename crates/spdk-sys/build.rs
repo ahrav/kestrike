@@ -58,6 +58,14 @@ const SPDK_SYSTEM_MODULE: &str = "spdk_syslibs";
 const DPDK_MODULE: &str = "libdpdk";
 /// The install records and generated outputs, relative to the crate.
 const GENERATED: &str = "src/generated";
+/// The linker searches `OUT_DIR/archives` for the plan's checked archives.
+const COPIES: &str = "archives";
+const STAGED: &str = "archives.staged";
+
+struct Archive {
+    copy: PathBuf,
+    installed: PathBuf,
+}
 
 fn main() {
     println!("cargo::rerun-if-env-changed=SPDK_PKG_CONFIG_PATH");
@@ -72,7 +80,9 @@ fn main() {
     }
     let pc_path =
         env::var("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|_| DEFAULT_PKG_CONFIG_PATH.into());
-    println!("cargo::rerun-if-changed={pc_path}");
+    for directory in env::split_paths(&pc_path).filter(|entry| !entry.as_os_str().is_empty()) {
+        println!("cargo::rerun-if-changed={}", directory.display());
+    }
     let pc = PkgConfig { path: pc_path };
 
     let [nvme, env_dpdk] = SPDK_MODULES;
@@ -138,31 +148,35 @@ fn main() {
     let plan = metadata::link_plan(&spdk_libs, &dpdk_libs, &libdir, sanitizer)
         .unwrap_or_else(|reason| fail(&reason));
     let out = PathBuf::from(env::var("OUT_DIR").unwrap_or_else(|_| fail("OUT_DIR is unset")));
-    let linked = linked_archives(&libdir, &plan, &out);
-    let installed = |reason: String| {
-        let (copy, install) = (linked.display().to_string(), libdir.display().to_string());
-        reason.replace(&copy, &install)
+    let staged = staged_archives(&libdir, &plan, &out);
+    let archive = |name: &str| Archive {
+        copy: staged.join(copy_file(name)),
+        installed: libdir.join(format!("lib{name}.a")),
     };
-    let nvme_archive = linked.join("libspdk_nvme.a");
-    check_nvme_listener(&nvme_archive).unwrap_or_else(|reason| fail(&installed(reason)));
-    let env_archive = linked.join("libspdk_env_dpdk.a");
+    check_nvme_listener(&archive("spdk_nvme")).unwrap_or_else(|reason| fail(&reason));
+    let env_archive = archive("spdk_env_dpdk");
     archive_symbols(&env_archive)
-        .and_then(|symbols| metadata::check_env_init_log(&env_archive, &symbols))
-        .unwrap_or_else(|reason| fail(&installed(reason)));
+        .and_then(|symbols| metadata::check_env_init_log(&env_archive.installed, &symbols))
+        .unwrap_or_else(|reason| fail(&reason));
+    let linked = out.join(COPIES);
     println!("cargo::rustc-link-search=native={}", linked.display());
-    println!("cargo::rustc-link-search=native={}", libdir.display());
     let mut recorded = String::new();
-    for archive in &plan.archives {
-        println!("cargo::rustc-link-lib=static:+whole-archive,-bundle={archive}");
-        let file = libdir.join(format!("lib{archive}.a"));
+    let tracked = |name: &str| {
+        let file = libdir.join(format!("lib{name}.a"));
         println!("cargo::rerun-if-changed={}", file.display());
-        let _ = writeln!(recorded, "archive {}", file.display());
+        let copy = linked.join(copy_file(name));
+        println!("cargo::rerun-if-changed={}", copy.display());
+        file
+    };
+    for archive in &plan.archives {
+        let name = metadata::checked_name(archive);
+        println!("cargo::rustc-link-lib=static:+whole-archive,-bundle={name}");
+        let _ = writeln!(recorded, "archive {}", tracked(archive).display());
     }
     for archive in &plan.bundled {
-        println!("cargo::rustc-link-lib=static:-bundle={archive}");
-        let file = libdir.join(format!("lib{archive}.a"));
-        println!("cargo::rerun-if-changed={}", file.display());
-        let _ = writeln!(recorded, "static {}", file.display());
+        let name = metadata::checked_name(archive);
+        println!("cargo::rustc-link-lib=static:-bundle={name}");
+        let _ = writeln!(recorded, "static {}", tracked(archive).display());
     }
     for lib in &plan.system {
         println!("cargo::rustc-link-lib=dylib={lib}");
@@ -174,18 +188,23 @@ fn main() {
             install.record.display()
         );
     }
-    fs::write(out.join("link-plan.txt"), recorded)
-        .unwrap_or_else(|e| fail(&format!("writing the link plan: {e}")));
 
-    let compiled = compile_shim(&out, &generated, &cflags, &linked, sanitizer);
+    let compiled = compile_shim(
+        &out,
+        &generated,
+        &cflags,
+        &archive("rte_bus_pci"),
+        sanitizer,
+    );
     // A header mismatch can also break the shim compile, so the
     // generation-input check reports before the compile error, naming the
     // installed headers' digest and the record it differs from, or the
     // generator digest and the bindings file it differs from.
     check_generation_inputs(headers, generator, &target, &install, &generated);
     if let Err(e) = compiled {
-        fail(&format!("compiling the native shim: {}", installed(e)));
+        fail(&format!("compiling the native shim: {e}"));
     }
+    publish(&staged, &linked, &out.join("link-plan.txt"), &recorded);
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=spdk_sys_shim");
     // The registry tests link their probes with the rustc that builds this crate.
@@ -193,29 +212,56 @@ fn main() {
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");
 }
 
-/// The NVMe and env checks read the same archive copies the linker uses, even if the installed archives change after validation.
-fn linked_archives(libdir: &Path, plan: &metadata::LinkPlan, out: &Path) -> PathBuf {
-    let linked = out.join("archives");
-    match fs::remove_dir_all(&linked) {
+fn copy_file(archive: &str) -> String {
+    format!("lib{}.a", metadata::checked_name(archive))
+}
+
+fn staged_archives(libdir: &Path, plan: &metadata::LinkPlan, out: &Path) -> PathBuf {
+    let staged = out.join(STAGED);
+    match fs::remove_dir_all(&staged) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            fail(&format!("emptying {}: {e}", staged.display()))
+        }
+        _ => {}
+    }
+    fs::create_dir(&staged).unwrap_or_else(|e| fail(&format!("making {}: {e}", staged.display())));
+    for archive in plan.archives.iter().chain(&plan.bundled) {
+        let installed = libdir.join(format!("lib{archive}.a"));
+        let copy = staged.join(copy_file(archive));
+        let copied = fs::metadata(&installed)
+            .and_then(|entry| entry.modified())
+            .and_then(|modified| fs::copy(&installed, &copy).map(|_| modified))
+            .and_then(|modified| {
+                let mut opening = [0; 8];
+                let mut file = fs::File::open(&copy)?;
+                file.read_exact(&mut opening)?;
+                // Cargo reruns the build script when a path listed by `rerun-if-changed` has a
+                // modification time later than the script's last start.
+                file.set_modified(modified).map(|()| opening)
+            });
+        let opening =
+            copied.unwrap_or_else(|e| fail(&format!("copying {}: {e}", installed.display())));
+        metadata::check_archive_members(&installed, &opening)
+            .unwrap_or_else(|reason| fail(&reason));
+    }
+    staged
+}
+
+/// The build script calls `publish` only after all checks pass, so a failed check leaves the previous
+/// successful run's archives and link plan intact.
+fn publish(staged: &Path, linked: &Path, plan: &Path, recorded: &str) {
+    match fs::remove_dir_all(linked) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             fail(&format!("emptying {}: {e}", linked.display()))
         }
         _ => {}
     }
-    fs::create_dir(&linked).unwrap_or_else(|e| fail(&format!("making {}: {e}", linked.display())));
-    for archive in plan.archives.iter().chain(&plan.bundled) {
-        let name = format!("lib{archive}.a");
-        let (installed, copy) = (libdir.join(&name), linked.join(&name));
-        fs::copy(&installed, &copy)
-            .unwrap_or_else(|e| fail(&format!("copying {}: {e}", installed.display())));
-        let mut opening = [0; 8];
-        fs::File::open(&copy)
-            .and_then(|mut file| file.read_exact(&mut opening))
-            .unwrap_or_else(|e| fail(&format!("reading the copy of {}: {e}", installed.display())));
-        metadata::check_archive_members(&installed, &opening)
-            .unwrap_or_else(|reason| fail(&reason));
-    }
-    linked
+    fs::rename(staged, linked)
+        .unwrap_or_else(|e| fail(&format!("moving the checked copies into place: {e}")));
+    let written = plan.with_extension("txt.staged");
+    fs::write(&written, recorded)
+        .and_then(|()| fs::rename(&written, plan))
+        .unwrap_or_else(|e| fail(&format!("writing the link plan: {e}")));
 }
 
 /// Emits the bindings of the install record `name` and no native build. The
@@ -271,7 +317,7 @@ fn compile_shim(
     out: &Path,
     generated: &Path,
     cflags: &[String],
-    libdir: &Path,
+    bus: &Archive,
     sanitizer: Option<&str>,
 ) -> Result<(), String> {
     let debug = env::var("DEBUG").as_deref() == Ok("true");
@@ -306,7 +352,7 @@ fn compile_shim(
         .map(|source| compile(source, None))
         .collect();
     let mut failure = None;
-    match pci_bus_size(libdir) {
+    match pci_bus_size(bus) {
         Ok(size) => compiles.push(compile(
             REGISTRY_SOURCE,
             Some(format!("-DSPDK_SYS_PCI_BUS_SIZE={size}")),
@@ -487,8 +533,9 @@ fn check_generation_inputs(
     );
 }
 
-fn check_nvme_listener(archive: &Path) -> Result<(), String> {
+fn check_nvme_listener(archive: &Archive) -> Result<(), String> {
     let symbols = archive_symbols(archive)?;
+    let installed = archive.installed.display();
     let mut driver = false;
     for record in symbols.lines() {
         let mut fields = record.split_whitespace();
@@ -496,15 +543,14 @@ fn check_nvme_listener(archive: &Path) -> Result<(), String> {
             (Some("nvme_driver_init"), Some("T")) => driver = true,
             (Some("spdk_pci_event_listen"), Some(_)) => {
                 return Err(format!(
-                    "{} holds the PCI uevent listener symbol; rebuild with crates/spdk-sys/native/install.sh",
-                    archive.display(),
+                    "{installed} holds the PCI uevent listener symbol; rebuild with crates/spdk-sys/native/install.sh",
                 ));
             }
             _ => {}
         }
     }
     if !driver {
-        return Err(format!("{} defines no nvme_driver_init", archive.display()));
+        return Err(format!("{installed} defines no nvme_driver_init"));
     }
     Ok(())
 }
@@ -512,35 +558,36 @@ fn check_nvme_listener(archive: &Path) -> Result<(), String> {
 /// `archive_symbols` returns the UTF-8 `nm --format=posix` listing of
 /// `archive` on success. A failed run, nonempty stderr and a listing that is
 /// not UTF-8 are errors.
-fn archive_symbols(archive: &Path) -> Result<String, String> {
+fn archive_symbols(archive: &Archive) -> Result<String, String> {
+    let installed = archive.installed.display().to_string();
     let output = Command::new("nm")
         .arg(bfd_target())
         .arg("--format=posix")
-        .arg(archive)
+        .arg(&archive.copy)
         .output()
-        .map_err(|e| format!("running nm on {}: {e}", archive.display()))?;
+        .map_err(|e| format!("running nm on {installed}: {e}"))?;
     if !output.status.success() || !output.stderr.is_empty() {
+        let said = String::from_utf8_lossy(&output.stderr)
+            .replace(&archive.copy.display().to_string(), &installed);
         return Err(format!(
-            "reading symbols of {}: {}: {}",
-            archive.display(),
+            "reading symbols of {installed}: {}: {}",
             output.status,
-            String::from_utf8_lossy(&output.stderr).trim(),
+            said.trim(),
         ));
     }
-    String::from_utf8(output.stdout)
-        .map_err(|e| format!("reading symbols of {}: {e}", archive.display()))
+    String::from_utf8(output.stdout).map_err(|e| format!("reading symbols of {installed}: {e}"))
 }
 
 /// The size of the exported `rte_pci_bus` object, which the registry
 /// query's view of the PCI bus must match.
-fn pci_bus_size(libdir: &Path) -> Result<String, String> {
-    let archive = libdir.join("librte_bus_pci.a");
+fn pci_bus_size(archive: &Archive) -> Result<String, String> {
+    let installed = archive.installed.display();
     let output = Command::new("nm")
         .arg(bfd_target())
         .args(["-S", "--defined-only"])
-        .arg(&archive)
+        .arg(&archive.copy)
         .output()
-        .map_err(|e| format!("running nm on {}: {e}", archive.display()))?;
+        .map_err(|e| format!("running nm on {installed}: {e}"))?;
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .find_map(|line| {
@@ -549,7 +596,7 @@ fn pci_bus_size(libdir: &Path) -> Result<String, String> {
                 (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
             (kind == "D" && name == "rte_pci_bus").then(|| format!("0x{size}"))
         })
-        .ok_or_else(|| format!("{} defines no rte_pci_bus object", archive.display()))
+        .ok_or_else(|| format!("{installed} defines no rte_pci_bus object"))
 }
 
 /// The `--target` option naming the target's object format for `ar` and
