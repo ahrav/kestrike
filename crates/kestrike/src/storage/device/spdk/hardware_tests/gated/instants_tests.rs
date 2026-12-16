@@ -906,3 +906,55 @@ fn the_ranges_of_a_fill_in_flight_leave_out_an_extent_held_when_it_was_taken_and
     );
     drop(filling);
 }
+
+#[test]
+fn the_watch_looks_for_an_ask_once_in_the_ask_period_of_the_turn_clock() {
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let watch = Watch::of(&dir, &base, (1, KEYS), None, Box::new(|| ())).unwrap();
+    let _watching = watching(watch);
+    let tenure = Handed {
+        storage: &storage,
+        dir: &dir,
+        of: (1, (7 << 32) + 1),
+        published: Cell::new(0),
+    };
+    let answered = |now_us: u64| {
+        tenure.turn(now_us, Counts::default(), VolumeReport::default());
+        let answer = tenure.record().and_then(|record| record.ask);
+        (tenure.published.get(), answer)
+    };
+    assert_eq!(ask(&dir, &base, 1), Ok(1));
+    assert_eq!(
+        answered(ASK_PERIOD_US - 1),
+        (0, None),
+        "a turn inside the first period reads no ask"
+    );
+    assert_eq!(
+        answered(ASK_PERIOD_US),
+        (1, Some(1)),
+        "the turn at the period answers"
+    );
+    assert_eq!(ask(&dir, &base, 1), Ok(2));
+    for inside in [ASK_PERIOD_US, 2 * ASK_PERIOD_US - 1] {
+        assert_eq!(
+            answered(inside),
+            (1, Some(1)),
+            "{inside}: the second ask stands unread inside the period of the look that answered"
+        );
+    }
+    assert_eq!(answered(2 * ASK_PERIOD_US), (2, Some(2)));
+    assert_eq!(
+        answered(3 * ASK_PERIOD_US),
+        (2, Some(2)),
+        "a look that finds no ask above the answered one publishes nothing"
+    );
+    assert_eq!(ask(&dir, &base, 1), Ok(3));
+    assert_eq!(
+        answered(4 * ASK_PERIOD_US - 1),
+        (2, Some(2)),
+        "a look that found no ask begins a period too"
+    );
+    assert_eq!(answered(4 * ASK_PERIOD_US), (3, Some(3)));
+}
