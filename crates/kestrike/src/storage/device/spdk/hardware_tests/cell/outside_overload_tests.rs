@@ -1,6 +1,6 @@
 //! The flood drives one owner's storage path above the sealed `ebs` fill and invalidation rates. Each case totals outcomes by operation and refusals by storage error. It also reports peak operations in flight, peak outstanding device commands, and the number of owner polls. Each simulated device tick completes all outstanding commands. The clock for open rows advances by [`TICK_US`] per owner poll.
 //!
-//! The crate runs the assertions by default. Set `OUTSIDE_FLOOD` to run the sweeps and `OUTSIDE_FLOOD_TAPE` to run the two cases that read a tape.
+//! The crate runs the assertions by default. Set `OUTSIDE_FLOOD` to run the sweeps and `OUTSIDE_FLOOD_TAPE` to run the two cases that read a tape. With `OUTSIDE_FLOOD_SCENE` set, the eviction sweep runs the one scene of that name.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -25,6 +25,8 @@ const TICK_US: u64 = 350;
 const SEALED_FILLS_PER_S: u64 = 60;
 
 const SEALED_CONCURRENCY: u32 = 8;
+
+mod evict;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Marks {
@@ -206,6 +208,11 @@ struct Watched<'t, 's, 'a> {
     most_in_flight: usize,
     most_retired_units: u64,
     most_in_flight_units: u64,
+    /// The fewest residents a settle read since the last `rebased`.
+    least_members: usize,
+    most_members: usize,
+    /// The sum and the count of the resident counts the settles read since the last `rebased`.
+    members_read: (u64, u64),
     /// With `Some((draws, most))`, each command completes 1 to `most` device ticks after its submit, by a seeded draw.
     jitter: Option<(SplitMix64, u64)>,
 }
@@ -235,12 +242,18 @@ impl Watched<'_, '_, '_> {
         if let Some(domain) = self.domain() {
             self.most_retired_units = self.most_retired_units.max(domain.retired_units);
             self.most_in_flight_units = self.most_in_flight_units.max(domain.in_flight_units);
+            self.least_members = self.least_members.min(domain.members);
+            self.most_members = self.most_members.max(domain.members);
+            let (sum, count) = self.members_read;
+            self.members_read = (sum + domain.members as u64, count + 1);
         }
     }
 
     fn rebased(&mut self) {
         (self.polls, self.most_outstanding, self.most_in_flight) = (0, 0, 0);
         (self.most_retired_units, self.most_in_flight_units) = (0, 0);
+        self.least_members = usize::MAX;
+        (self.most_members, self.members_read) = (0, (0, 0));
         self.ops.causes.clear();
     }
 
@@ -311,6 +324,9 @@ fn with_owner<T>(
         most_in_flight: 0,
         most_retired_units: 0,
         most_in_flight_units: 0,
+        least_members: usize::MAX,
+        most_members: 0,
+        members_read: (0, 0),
         jitter: None,
     };
     body(&mut watched)
@@ -425,8 +441,9 @@ fn loaded(
     );
     if let Some(domain) = watched.domain() {
         println!(
-            "FLOOD case={name} domain free_units={} claimable_units={} retired_units={} retired_limit={} evicting_units={} members={} free_slots={} low_units={} longest_run={} totals={:?}",
+            "FLOOD case={name} domain free_units={} placeable_units={} claimable_units={} retired_units={} retired_limit={} evicting_units={} members={} free_slots={} low_units={} longest_run={} totals={:?}",
             domain.free_units,
+            domain.placeable_units,
             domain.claimable_units,
             domain.retired_units,
             domain.retired_limit,
