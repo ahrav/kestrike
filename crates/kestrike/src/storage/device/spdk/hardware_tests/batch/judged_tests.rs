@@ -55,11 +55,24 @@ pub(super) fn given(row: Row, state: &Path) -> Given {
     }
 }
 
+/// The `BATCH` line `measure` prints for `row` over the batch of [`given`], and a `WORK` line.
+pub(super) fn lines(row: Row) -> (String, &'static str) {
+    let count = match row {
+        Row::Fill => 24,
+        Row::Hit => 64,
+    };
+    let word = row.word();
+    let batch = format!(
+        "BATCH {{\"row\": \"{word}\", \"seed\": 7, \"count\": {count}, \"concurrency\": 8}}"
+    );
+    (batch, "WORK 0a1b2c3d")
+}
+
 /// The record `measure` writes for a whole run of `row` whose counted work stood behind an open of `open`.
-fn written(row: Row, open: Opened) -> Value {
+pub(super) fn written(row: Row, open: Opened) -> Value {
     let given = given(row, Path::new("/var/lib/kestrike/batch"));
-    let lines = ("BATCH {\"row\": \"hit\"}", "WORK 0a1b2c3d");
-    let line = record::line(&given, &opened(open), lines, false);
+    let (batch, work) = lines(row);
+    let line = record::line(&given, &opened(open), (&batch, work), false);
     serde_json::from_str(line.strip_suffix('\n').unwrap()).unwrap()
 }
 
@@ -159,16 +172,27 @@ fn an_output_that_refuses_the_result_line_exits_1() {
     assert_eq!(judging(&var, &mut Shut), 1);
 }
 
-/// The reason `judged:lines`: a record that lacks a printed line, or whose `WORK` line holds no digest, reads not ok at exit 0, and that reason stands ahead of the open's.
+/// The reason `judged:lines`: a record that lacks a printed line, whose `BATCH` line holds no object of the record's row, or whose `WORK` line holds another text than eight lowercase hexadecimal digits reads not ok at exit 0, and that reason stands ahead of the open's. A digest of eight zeros is a digest.
 #[test]
 fn a_record_with_a_line_absent_or_an_empty_work_digest_reads_judged_lines() {
-    let lacking: [(&str, Value); 6] = [
+    let lacking: [(&str, Value); 17] = [
         ("batch", Value::Null),
         ("batch", "WORK 0a1b2c3d".into()),
+        ("batch", "BATCH ".into()),
+        ("batch", "BATCH 7".into()),
+        ("batch", "BATCH [\"hit\"]".into()),
+        ("batch", "BATCH {\"seed\": 7}".into()),
+        ("batch", "BATCH {\"row\": \"fill\"}".into()),
+        ("batch", "BATCH{\"row\": \"hit\"}".into()),
         ("work", Value::Null),
         ("work", "WORK ".into()),
         ("work", "WORK".into()),
         ("work", 7.into()),
+        ("work", "WORK         ".into()),
+        ("work", "WORK 0a1b2c3".into()),
+        ("work", "WORK 0a1b2c3d4".into()),
+        ("work", "WORK 0a1b2c3g".into()),
+        ("work", "WORK 0A1B2C3D".into()),
     ];
     for (member, value) in lacking {
         for open in [Opened::Warm, Opened::Cold] {
@@ -177,10 +201,15 @@ fn a_record_with_a_line_absent_or_an_empty_work_digest_reads_judged_lines() {
             let (_scratch, status, out) = judged(Some(&format!("{record}\n")));
             let result = printed(&out);
             let read = (status, &result["ok"], &result["reason_code"]);
-            assert_eq!(read, (0, &false.into(), &"judged:lines".into()), "{member}");
+            let lines = (0, &false.into(), &"judged:lines".into());
+            assert_eq!(read, lines, "{member}: {value}");
             assert_eq!(result["open"], open.word());
         }
     }
+    let mut zero = written(Row::Hit, Opened::Warm);
+    zero["work"] = "WORK 00000000".into();
+    let (_scratch, status, out) = judged(Some(&format!("{zero}\n")));
+    assert_eq!((status, &printed(&out)["ok"]), (0, &true.into()), "zeros");
     let mut gone = written(Row::Fill, Opened::Cold);
     gone.as_object_mut().unwrap().remove("work");
     let (_scratch, status, out) = judged(Some(&format!("{gone}\n")));
@@ -263,6 +292,35 @@ fn no_readable_record_of_the_cycle_exits_1_with_no_line() {
         (1, String::new()),
         "a directory at the name"
     );
+    let name = record::name(RUN, CYCLE);
+    let failed = format!("judged:cut: no readable {name} stands: InvalidData");
+    assert_eq!(
+        stood(scratch.path(), &name),
+        Err(failed),
+        "the read's error"
+    );
+}
+
+const OWN: &str = include_str!("judged.rs");
+
+/// The case ignores the signal of a file-size limit ahead of the checker's write, so a standard output at its size limit gives exit 1 and no death by the signal: the case ends the process with the status of `command`, which calls the cell's `limits_as_errors` and, behind its success alone, `judging` on standard output. `judging`, which the harness's cases call, changes no disposition.
+#[test]
+fn the_case_ignores_the_file_size_signal_ahead_of_the_checker_s_write() {
+    let body = |from: &str| {
+        let text = &OWN[OWN.find(from).unwrap_or_else(|| panic!("{from}"))..];
+        let text = &text[..text.find("\n}\n").expect("the body's end")];
+        text.split_whitespace().collect::<String>()
+    };
+    let command = body("\nfn command(");
+    let limited = "{matchlimits_as_errors(){Ok(())=>judging(var,&mutPrinted),Err(reason)=>{";
+    assert!(command.contains(limited), "{command}");
+    assert!(command.ends_with("2}}"), "{command}");
+    let case = body("\nfn judged() {");
+    let ended = "{entered();std::process::exit(command(&|name|std::env::var_os(name)));";
+    assert!(case.ends_with(ended), "{case}");
+    assert!(!body("\npub(super) fn judging(").contains("limits_as_errors"));
+    assert_eq!(OWN.matches("limits_as_errors()").count(), 1);
+    assert_eq!(OWN.matches("judging(var, ").count(), 1, "one call");
 }
 
 /// A missing or refused variable exits 2 with no line.

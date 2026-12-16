@@ -1,21 +1,24 @@
 //! `measure` without a device: the refusals ahead of any act, the kind's gate, the record of a run that ran whole and of no other, the command's status, and the frame's text beside the cell's.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 
 use serde_json::Value;
 
-use super::super::cell::binding::{Binder, Host, attached};
+use super::super::cell::binding::{Binder, Host, OwnerLock, attached};
 use super::super::cell::measure::{Steps, ebs, kind_gate};
-use super::super::cell::owner::Opened;
+use super::super::cell::owner::{Cut, Opened, Refused};
 use super::super::cell::state;
 use super::given::given;
 use super::given_tests::Inputs;
 use super::judged_tests::{self, opened};
-use super::measure::{Closing, bound, measured, recorded, sealed};
+use super::measure::{Closing, Rigs, bound, measured, recorded, sealed};
 use super::record;
 use super::requests::Row;
-use super::run_tests::Scratch;
+use super::run::{self, Bench};
+use super::run_tests::{Scratch, batch};
 use crate::oracle::guard_tests::tokens;
+use crate::storage::owner_fixture::TestPlatform;
 
 /// The standing admission behind a count of its calls: the gate asks it once for each run that reaches the binder.
 fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String> + '_ {
@@ -25,28 +28,35 @@ fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String
     }
 }
 
-/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: the binder is never asked and the state directory is not made.
+/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals.
 #[test]
 fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
-    let refused = [
-        Inputs::new("ebs").without("ROW"),
-        Inputs::new("ebs").without("SEED"),
-        Inputs::new("ebs").without("FILLS"),
-        Inputs::new("ebs").without("HITS"),
-        Inputs::new("ebs").without("WORKLOAD"),
-        Inputs::new("ebs").without("STATE"),
-        Inputs::new("ebs").with("ROW", "load"),
-        Inputs::new("ebs").with("FILLS", "0"),
-    ];
-    for inputs in refused {
-        let made = Cell::new(0);
-        assert_eq!(measured(&inputs.var(), &counted(&made)), 2);
-        assert_eq!(made.get(), 0, "the binder is not asked");
-        assert!(!inputs.state().exists(), "the state directory is not made");
-    }
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::batch::measure_tests::",
+        "a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act",
+    );
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        let refused = [
+            Inputs::new("ebs").without("ROW"),
+            Inputs::new("ebs").without("SEED"),
+            Inputs::new("ebs").without("FILLS"),
+            Inputs::new("ebs").without("HITS"),
+            Inputs::new("ebs").without("WORKLOAD"),
+            Inputs::new("ebs").without("STATE"),
+            Inputs::new("ebs").with("ROW", "load"),
+            Inputs::new("ebs").with("FILLS", "0"),
+        ];
+        for inputs in refused {
+            assert!(given(&inputs.var()).is_err(), "the inputs' refusal");
+            let made = Cell::new(0);
+            assert_eq!(measured(&inputs.var(), &counted(&made)), 2);
+            assert_eq!(made.get(), 0, "the binder is not asked");
+            assert!(!inputs.state().exists(), "the state directory is not made");
+        }
+    });
 }
 
-/// A workload file whose kind is not `ebs` is refused by the cell's gate under the cell's admission, with the gate's words and exit 2, and so is an ENI. The gate refuses the kind word that `given` read of each such file behind one call of the admission, admits `ebs`, and refuses an ENI with the admission unasked; `bound` returns the gate's status with nothing written. The text of `bound` holds the word it hands the gate.
+/// A workload file whose kind is not `ebs` is refused by the cell's gate under the cell's admission, with the gate's words and exit 2, and so is an ENI. The gate refuses the kind word that `given` read of each such file behind one call of the admission, admits `ebs`, and refuses an ENI with the admission unasked; `bound` returns the gate's status with nothing written.
 #[test]
 fn a_workload_of_another_kind_is_refused_by_the_standing_gate_with_nothing_written() {
     let gate = |inputs: &Inputs| {
@@ -338,6 +348,7 @@ fn each_stretch_runs_over_the_rig_of_the_cell_s_bench() {
         &draw,
         &[
             "self.stopped()?",
+            "self.drawn.clear()",
             "Sessions::new(self.lock)",
             "sessions.draw(opens)?",
             "self.drawn=sessions.drawn",
@@ -350,6 +361,40 @@ fn each_stretch_runs_over_the_rig_of_the_cell_s_bench() {
     );
     let held = body(OWN, "    fn held(&mut self)", end);
     assert!(held.ends_with("{Sessions::new(self.lock).held()"), "{held}");
+}
+
+/// Behind a stretch that left a driver's stop unproven the rigs make no further act: a run over them is cut by the guard ahead of its zeroing, with no open and no line, and a draw is refused with the queue as it stood. A draw that is refused for its count leaves no session of an earlier draw queued, as the cell's sessions leave none. The rigs stand over an environment that makes no native call, a heap arena and the owner lock of a scratch directory.
+#[test]
+fn rigs_behind_an_unproven_stop_refuse_every_stretch_and_draw() {
+    let scratch = Scratch::new();
+    let mut lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let batch = batch(Row::Hit, 7, (24, 64), 8);
+    let arena = batch.shape.arena(TestPlatform::heap(4096));
+    let env = crate::native::Environment::detached();
+    let mut rigs = Rigs {
+        lock: &mut lock,
+        env: &env,
+        arena: &arena,
+        drawn: VecDeque::from([Err(Refused::new("an earlier draw's"))]),
+        serial: String::new(),
+        run: "batch-7".to_owned(),
+        cycle: 4,
+        bytes: batch.shape.bytes,
+        depth: batch.shape.values().table_depth,
+        unstopped: true,
+        io: None,
+        started: Vec::new(),
+    };
+    let unproven = Cut::unproven("a driver's stop is unproven");
+    let mut out = Vec::new();
+    let ran = run::sent(&mut rigs, scratch.path(), &batch, || Some(0), &mut out);
+    assert_eq!(ran.cut.as_ref(), Some(&unproven));
+    assert!(ran.opens.is_empty() && ran.lines.is_empty() && out.is_empty());
+    assert_eq!(rigs.draw(1), Err(unproven));
+    assert_eq!(rigs.drawn.len(), 1, "the guard stands ahead of the queue");
+    rigs.unstopped = false;
+    assert_eq!(rigs.draw(usize::MAX), Err(Cut::new("sessions")));
+    assert!(rigs.drawn.is_empty(), "no session of the earlier draw");
 }
 
 /// The case holds the callback of SPDK's log ahead of every other act of `command`: `command` is the hold, the queued run, the hold's drop and the status, under one safety note, and the case alone calls it. `measured` reads the CPUs of its thread into the shape behind the inputs' check and ahead of `bound`, which hands the shape to the environment's start.
@@ -377,7 +422,7 @@ fn the_command_holds_the_log_ahead_of_the_run() {
         &measured,
         &[
             "limits_as_errors().and_then(|()|children_awaited())",
-            "letmutgiven=matchgiven(var){",
+            "letmutgiven=matchgiven(var){Ok(given)=>given,Err(reason)=>returnusage(&reason),};",
             "matchcpus().and_then(|pair|startable(&pair).map(|()|pair)){",
             "Ok(pair)=>given.batch.shape.cpus=Some(pair),Err(reason)=>returnusage(&reason),}",
             "own_euid()!=0",

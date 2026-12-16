@@ -30,11 +30,11 @@ pub(super) fn retired(dir: &Path, name: &str) -> Result<(), String> {
     }
 }
 
-/// `published` publishes `line` at `name` in `dir` through the cell's [`state::publish`]. Behind a failed publication it asks for the removal of the entry at the name, unless another writer's file stands there.
+/// `published` publishes `line` at `name` in `dir` through the cell's [`state::publish`]. Behind a failed publication it retires the record at the name as [`retired`] does, so no record of this run and cycle stands for the checker: a regular file at the name is removed, and an entry that is no regular file stays. Another writer's file that the publication found at the name stays as well.
 ///
 /// # Errors
 ///
-/// The kind of the publication's error, and behind it the kind of the removal's error where that failed too and an entry may stand at the name.
+/// The kind of the publication's error, and behind it the refusal of the entry's retirement where an entry stays at the name.
 pub(super) fn published(dir: &Path, name: &str, line: &str) -> Result<(), String> {
     let Err(error) = state::publish(dir, name, line.as_bytes()) else {
         return Ok(());
@@ -42,15 +42,15 @@ pub(super) fn published(dir: &Path, name: &str, line: &str) -> Result<(), String
     let refused = format!("{:?}", error.kind());
     let removed = match state::replaced(&error) {
         true => Ok(()),
-        false => state::remove(dir, name),
+        false => retired(dir, name),
     };
     Err(match removed {
         Ok(()) => refused,
-        Err(kept) => format!("{refused}; the entry's removal: {:?}", kept.kind()),
+        Err(kept) => format!("{refused}; the entry's removal: {kept}"),
     })
 }
 
-/// The record's line. `open` is the record of the open ahead of the counted work, `lines` the `BATCH` and the `WORK` line as printed, and `shipped_tick` whether the storage's install run is the cell's shipped one. `workload` names the kind word and the SHA-256 of the workload file whose sizes the run took.
+/// The record's line. `open` is the record of the open ahead of the counted work, `lines` the `BATCH` and the `WORK` line as printed, and `shipped_tick` whether the storage's install run is the cell's shipped one. The record's member `workload` holds the kind word and the SHA-256 that `given` read of the workload file whose sizes the run took.
 pub(super) fn line(
     given: &Given,
     open: &OpenRecord,
@@ -82,7 +82,7 @@ pub(super) struct Read {
     pub(super) row: Row,
     pub(super) open: String,
     pub(super) reason_code: String,
-    pub(super) format_version: Value,
+    pub(super) format_version: u64,
     pub(super) batch: Option<String>,
     pub(super) work: Option<String>,
 }
@@ -96,10 +96,7 @@ pub(super) fn read(text: &str) -> Option<Read> {
         row: Row::parse(&word("row")?)?,
         open: word("open")?,
         reason_code: word("reason_code")?,
-        format_version: record
-            .get("format_version")
-            .filter(|version| version.is_u64())?
-            .clone(),
+        format_version: record.get("format_version").and_then(Value::as_u64)?,
         batch: word("batch"),
         work: word("work"),
     })

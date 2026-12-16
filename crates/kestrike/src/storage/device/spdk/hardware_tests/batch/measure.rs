@@ -34,20 +34,20 @@ use crate::native::{DmaReport, Environment};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{BufferArena, warm_cycle};
 
-/// The rigs of a batch over the bound volume. Each stretch runs over a fresh [`Spdk`] that borrows the owner lock shared, and the draw borrows the lock exclusively between two stretches. `unstopped` is set once a stretch left a registration or an unproven driver stop behind; the rigs then refuse every further stretch and draw.
-struct Rigs<'a, 'l> {
-    lock: &'l mut OwnerLock,
-    env: &'a Environment,
-    arena: &'a BufferArena<TestPlatform>,
-    drawn: VecDeque<Result<Queued, Refused>>,
-    serial: String,
-    run: String,
-    cycle: u64,
-    bytes: u64,
-    depth: u16,
-    unstopped: bool,
-    io: Option<serde_json::Value>,
-    started: Vec<DmaReport>,
+/// The rigs of a batch over the bound volume. Each stretch runs over a fresh [`Spdk`] that borrows the owner lock shared, and the draw borrows the lock exclusively between two stretches. `unstopped` is set once a stretch left a registration or an unproven driver stop behind; the rigs then refuse every further stretch and draw. A draw behind the guard clears the queue first, as the cell's sessions do, so one that is refused leaves no session of an earlier draw queued.
+pub(super) struct Rigs<'a, 'l> {
+    pub(super) lock: &'l mut OwnerLock,
+    pub(super) env: &'a Environment,
+    pub(super) arena: &'a BufferArena<TestPlatform>,
+    pub(super) drawn: VecDeque<Result<Queued, Refused>>,
+    pub(super) serial: String,
+    pub(super) run: String,
+    pub(super) cycle: u64,
+    pub(super) bytes: u64,
+    pub(super) depth: u16,
+    pub(super) unstopped: bool,
+    pub(super) io: Option<serde_json::Value>,
+    pub(super) started: Vec<DmaReport>,
 }
 
 impl Rigs<'_, '_> {
@@ -112,6 +112,7 @@ impl<'a> Bench<'a> for Rigs<'a, '_> {
 
     fn draw(&mut self, opens: usize) -> Result<(), Cut> {
         self.stopped()?;
+        self.drawn.clear();
         let mut sessions = Sessions::new(self.lock);
         sessions.draw(opens)?;
         self.drawn = sessions.drawn;

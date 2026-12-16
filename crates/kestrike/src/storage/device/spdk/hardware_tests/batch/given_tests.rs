@@ -3,7 +3,9 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use super::super::cell::measure::clock_us;
 use super::super::cell::ops::Class;
+use super::super::cell::pattern::Pattern;
 use super::super::cell::tools::sha256_of;
 use super::given::given;
 use super::requests::{Batch, Row};
@@ -70,18 +72,27 @@ impl Inputs {
     }
 }
 
-/// `given` takes the row, the seed and the two counts as stated, and of the workload file the classes, the weights, the population and the concurrency, with the file's kind word and SHA-256. The seed is any 64-bit number, in the file's seed list or not. The shape holds no CPUs, which the command reads on the thread that runs the owner.
+/// `given` takes the row, the seed and the two counts as stated, and of the workload file the classes, the weights, the population and the concurrency, with the file's kind word and SHA-256. The seed is any 64-bit number, in the file's seed list or not. The pattern is the cell's pattern of the seed over the fills, the file's classes and the file's weights. The limit is the clock's reading at the call and `KESTRIKE_CELL_LIMIT_S` seconds. The shape holds no CPUs, which the command reads on the thread that runs the owner.
 #[test]
 fn given_takes_the_sizes_the_weights_the_population_and_the_concurrency_of_the_workload() {
     let inputs = Inputs::new("ebs").with("SEED", u64::MAX.to_string());
+    let before = clock_us().unwrap();
     let given = given(&inputs.var()).unwrap();
+    let after = clock_us().unwrap();
     let batch = &given.batch;
+    let start = batch.limit_us - 60 * 1_000_000;
+    assert!(
+        before <= start && start <= after,
+        "{before} {start} {after}"
+    );
     assert_eq!((batch.row, batch.fills, batch.hits), (Row::Hit, 8, 20));
     assert_eq!((batch.pattern.seed, batch.count()), (u64::MAX, 20));
     let class = |metadata, body| Class { metadata, body };
     let classes = [class(64, 4096), class(256, 200_000)];
     assert_eq!(batch.shape.classes, classes);
     assert_eq!(batch.pattern.classes(), classes);
+    let weighted = Pattern::new(u64::MAX, 8, classes.to_vec(), &[1, 3]).unwrap();
+    assert_eq!(batch.pattern, weighted, "the file's weights");
     let shape = &batch.shape;
     assert_eq!((shape.keys, shape.concurrency, shape.bytes), (8, 2, BYTES));
     assert!(shape.cpus.is_none() && shape.record.is_none());
@@ -96,6 +107,28 @@ fn given_takes_the_sizes_the_weights_the_population_and_the_concurrency_of_the_w
     assert_eq!((fill.row, fill.count()), (Row::Fill, 8));
 }
 
+/// The fills are the count the variable states, below the workload's population as well as at it: the batch, its count and its pattern hold the fills, and the shape holds the population. The pattern's classes follow the file's weights: a file whose first class weighs nothing gives every key the second class.
+#[test]
+fn the_fills_are_the_variable_s_and_the_shape_s_keys_the_population() {
+    let fewer = Inputs::new("ebs").with("ROW", "fill").with("FILLS", "5");
+    let fewer = given_of(fewer).unwrap();
+    assert_eq!((fewer.fills, fewer.count(), fewer.pattern.keys), (5, 5, 5));
+    assert_eq!(fewer.shape.keys, 8, "the population");
+    let hit = given_of(Inputs::new("ebs").with("FILLS", "5")).unwrap();
+    assert_eq!((hit.fills, hit.count(), hit.pattern.keys), (5, 20, 5));
+    assert_eq!(hit.shape.keys, 8, "the population");
+    let inputs = Inputs::new("ebs");
+    assert_eq!(WORKLOAD.matches("\"weights\": [1, 3]").count(), 1);
+    let one = WORKLOAD
+        .replace("made-warm", "ebs")
+        .replace("\"weights\": [1, 3]", "\"weights\": [0, 3]");
+    let path = inputs.dir().join("one.json");
+    std::fs::write(&path, one).unwrap();
+    let one = given_of(inputs.with("WORKLOAD", path)).unwrap();
+    let drawn: Vec<usize> = (0..8).map(|key| one.pattern.class(key)).collect();
+    assert_eq!(drawn, [1; 8], "the one weighted class");
+}
+
 fn given_of(inputs: Inputs) -> Result<Batch, String> {
     given(&inputs.var()).map(|given| given.batch)
 }
@@ -105,12 +138,17 @@ fn given_of(inputs: Inputs) -> Result<Batch, String> {
 fn given_takes_neither_the_rate_the_durations_nor_the_seed_list() {
     let inputs = Inputs::new("ebs");
     let first = given(&inputs.var()).unwrap();
-    let other = WORKLOAD
-        .replace("made-warm", "ebs")
-        .replace("\"requests_per_second\": 3", "\"requests_per_second\": 9")
-        .replace("\"steady_s\": 2", "\"steady_s\": 5")
-        .replace("\"refill_cap_s\": 60", "\"refill_cap_s\": 61")
-        .replace("\"seeds\": [34]", "\"seeds\": [1, 2]");
+    let changed = [
+        ("\"requests_per_second\": 3", "\"requests_per_second\": 9"),
+        ("\"steady_s\": 2", "\"steady_s\": 5"),
+        ("\"refill_cap_s\": 60", "\"refill_cap_s\": 61"),
+        ("\"seeds\": [34]", "\"seeds\": [1, 2]"),
+    ];
+    let mut other = WORKLOAD.replace("made-warm", "ebs");
+    for (from, to) in changed {
+        assert_eq!(other.matches(from).count(), 1, "{from}");
+        other = other.replace(from, to);
+    }
     let path = inputs.dir().join("other.json");
     std::fs::write(&path, &other).unwrap();
     let second = given(&inputs.with("WORKLOAD", path).var()).unwrap();
@@ -157,6 +195,10 @@ fn a_missing_or_refused_variable_is_named() {
         ("WORKLOAD", "workload.json"),
         ("WORKLOAD", "/nowhere/workload.json"),
         ("STATE", "/var/lib/kestrike/../state"),
+        ("STATE", "/var/lib/kestrike/state/"),
+        ("STATE", "/var/lib/kestrike//state"),
+        ("STATE", "/var/lib/kestrike/./state"),
+        ("STATE", "/var/lib/kestrike/state/."),
     ];
     for (short, value) in refused {
         let refused = given_of(Inputs::new("ebs").with(short, value));
@@ -194,6 +236,30 @@ fn a_missing_or_refused_variable_is_named() {
     );
 
     let inputs = Inputs::new("ebs");
+    std::fs::create_dir(inputs.state()).unwrap();
+    let kept = inputs.state().join("cell-samples");
+    std::fs::copy(inputs.dir().join("workload.json"), &kept).unwrap();
+    let refused = given_of(inputs.with("WC_MANIFEST", kept));
+    assert_eq!(
+        refused.err(),
+        Some(named("WC_MANIFEST")),
+        "a manifest at a name the cell keeps"
+    );
+
+    let inputs = Inputs::new("ebs");
+    std::fs::create_dir(inputs.state()).unwrap();
+    let kept = inputs.state().join("cell-record");
+    std::fs::copy(inputs.dir().join("workload.json"), &kept).unwrap();
+    let link = inputs.dir().join("link");
+    std::os::unix::fs::symlink(inputs.state(), &link).unwrap();
+    let refused = given_of(inputs.with("STATE", link).with("WORKLOAD", kept));
+    assert_eq!(
+        refused.err(),
+        Some(named("WORKLOAD")),
+        "a kept name of the directory the state's link names"
+    );
+
+    let inputs = Inputs::new("ebs");
     let unparsed = inputs.dir().join("unparsed.json");
     std::fs::write(&unparsed, "{}").unwrap();
     let refused = given_of(inputs.with("WORKLOAD", unparsed)).unwrap_err();
@@ -213,4 +279,29 @@ fn row_hit_refuses_a_volume_whose_shape_has_no_warm_guard() {
     assert_eq!(hit.err(), Some("KESTRIKE_CELL_BYTES".to_owned()));
     let guarded = given_of(Inputs::new("ebs")).unwrap();
     assert!(matches!(guarded.shape.guard(), Ok(Some(_))));
+}
+
+/// A volume too small for the shape's metadata is refused under `KESTRIKE_CELL_BYTES`, which the batch holds to no member of the workload file, and a population whose metadata passes the engine's budget is refused under the workload file's variable with the shape's reason.
+#[test]
+fn a_volume_or_a_shape_that_cannot_attach_is_refused_ahead_of_any_act() {
+    let small = Inputs::new("ebs").with("ROW", "fill").with("BYTES", "4096");
+    let refused = given_of(small).unwrap_err();
+    assert!(
+        refused.starts_with("KESTRIKE_CELL_BYTES: bytes: "),
+        "{refused}"
+    );
+    let inputs = Inputs::new("ebs").with("ROW", "fill");
+    assert_eq!(WORKLOAD.matches("\"population_objects\": 8").count(), 1);
+    let populous = WORKLOAD.replace("made-warm", "ebs").replace(
+        "\"population_objects\": 8",
+        "\"population_objects\": 30000000",
+    );
+    let path = inputs.dir().join("populous.json");
+    std::fs::write(&path, populous).unwrap();
+    let wide = (3u64 << 40).to_string();
+    let refused = given_of(inputs.with("WORKLOAD", path).with("BYTES", wide)).unwrap_err();
+    assert!(
+        refused.starts_with("KESTRIKE_CELL_WORKLOAD: storage: "),
+        "{refused}"
+    );
 }
