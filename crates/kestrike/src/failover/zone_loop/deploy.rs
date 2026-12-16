@@ -249,6 +249,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// Opens the deploy phase with a fresh gate; admission waits for [`ZoneLoop::rebuild_deploy`] to take the
     /// controller's action log and its standing moves outside the gate. A reopened phase carries no move of the
     /// earlier gate: the controller's record is their one source ([`Gate::rebuild`]).
+    /// The gate of a reopened phase inherits the halt that the earlier gate latched ([`Gate::succeeding`]).
     ///
     /// ```compile_fail,E0599
     /// # use kestrike::failover::reconcile::StandbyGate;

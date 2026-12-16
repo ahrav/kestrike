@@ -199,6 +199,8 @@ pub enum Command {
     /// A forward wave whose target is a retained earlier artifact. Once the gate installs it, it also clears a
     /// latched halt. A repeat of the installed release and authorization, and an earlier color of the installed
     /// release, return `Accepted` without an install and leave the halt.
+    /// A halted, rebuilt gate with no active wave returns `Accepted` and preserves the halt when a current `Rollback`
+    /// repeats the release and authorization [`Gate::succeeding`] carried, or names an earlier color of that release.
     Rollback {
         release: Release,
         authorization: Authorization,
@@ -984,6 +986,10 @@ pub struct Gate {
     /// A tick read a name that the full set had no place for. Such a name can leave the reports unseen, so the
     /// gate refuses every restart and transfer [`Reason::Inventory`] from that tick on.
     unkept: bool,
+    /// The release and authorization that [`Gate::succeeding`] carries from the replaced gate.
+    /// On a rebuilt gate, `start` returns `Accepted` and keeps `halt` for a current `Rollback` that repeats this pair.
+    /// A current `Rollback` of an earlier color of this release also returns `Accepted` and keeps `halt`.
+    /// A `Resume` and an installed `Rollback` clear `halt` and this field.
     carried_wave: Option<(Release, Authorization)>,
 }
 
@@ -1027,6 +1033,9 @@ impl Gate {
         }
     }
 
+    /// On a reopened deploy phase, the replacement gate inherits `earlier`'s halt.
+    /// With a halt, the replacement gate carries `earlier.wave`'s release and authorization if `earlier.wave` is
+    /// `Some`, or `earlier.carried_wave` if `earlier.wave` is `None`.
     pub fn succeeding(bounds: Bounds, earlier: &Gate) -> Self {
         let installed = (earlier.wave.as_ref())
             .map(|started| (started.release.clone(), started.authorization))

@@ -650,6 +650,8 @@ pub enum ReconcileError {
     /// stored layout of an open receipt to issue, or the layout of the successor [`Reconciler::supersede`] was
     /// given; or [`Provider::admits`] rejects the stored layout of an open receipt to issue. The layout checks refuse
     /// the same layout again.
+    /// [`Layout::check_listed`] rejects the volume record's layout at step 6 of [`Reconciler::create_replacement`].
+    /// That check reads the capacity and layout tag [`Provider::read_volume`] returns for the recorded volume.
     Layout(LayoutRefusal),
     /// The standby population refuses the candidate or the slot.
     Population(PopulationRefusal),
@@ -674,6 +676,8 @@ pub enum ReconcileError {
     ForeignVolume,
     /// `Unlisted` indicates that [`Provider::read_volume`] returned incomplete information about the volume's
     /// capacity or tagged layout.
+    /// If [`Provider::read_volume`] fails, [`Reconciler::create_replacement`] returns `Unlisted` and the receipt
+    /// retains the recorded volume.
     Unlisted,
 }
 
@@ -1653,6 +1657,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// [`Provider::admits`] refuses an open receipt's layout, the step returns [`ReconcileError::Layout`] before
     /// the issue write. If step 6's check refuses the layout, `create_replacement` returns
     /// [`ReconcileError::Layout`] with the volume recorded in the receipt;
+    /// [`ReconcileError::Unlisted`] if step 6's [`Provider::read_volume`] fails, with the volume recorded in the receipt;
     /// [`ReconcileError::Stale`] for a created receipt whose generation the shard record already holds;
     /// [`ReconcileError::Stale`] for an open receipt past its generation before any write or provider call, and for an
     /// issued receipt past its generation after step 4, by either shard read; [`ReconcileError::Create`]

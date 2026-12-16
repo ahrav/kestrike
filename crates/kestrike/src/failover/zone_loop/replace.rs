@@ -34,6 +34,7 @@
 //!   actuation's first step (`ZoneLoop::keep_refusals`) and asks again on each actuation. A refusal the provider
 //!   withdraws remains in effect through that actuation's steps. On the next survey, `zone_loop::plan` applies
 //!   its ordinary unit rule to the receipt (REPLACE).
+//!   `ZoneLoop::decide` keeps the refusal `Provider::admits` gives the open receipt its start writes, held or unheld.
 //!   A step whose `Reconciler::create_attempt` returns ahead of the provider returns its call to that budget.
 //!   When `create_attempt` returns before calling the provider and before attempting a store write, the step
 //!   leaves a unit of write budget available to later steps.

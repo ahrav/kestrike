@@ -78,6 +78,7 @@ use crate::client::Client;
 use crate::clock::{Clock, SystemClock};
 use crate::ec2::pages::serves;
 use crate::ec2::query;
+use crate::ec2::volumes::{listed_layout, one_volume};
 use crate::ec2::xml::Element;
 use crate::wire::{Reply, Wire};
 
@@ -366,21 +367,14 @@ impl<W: Wire, C: Clock> Provider for VolumeActions<W, C> {
         }
     }
 
+    /// Sends one `DescribeVolumes` request for `volume` and returns the
+    /// row's capacity and the layout stated in its `tagSet`. A row that
+    /// holds an unreadable tag item returns `None` for the layout.
+    /// `read_volume` returns `Unlisted` if the exchange fails, the reply does
+    /// not identify the last page, or `volumeSet` does not contain exactly
+    /// one item with `volumeId` equal to `volume`.
     fn read_volume(&mut self, volume: VolumeId) -> Result<ListedLayout, Unlisted> {
-        let params = [("VolumeId.1", volume.as_str())];
-        let reply = send(&mut self.client, DESCRIBE_VOLUMES, &params);
-        let document = reply.and_then(|reply| query::document(&reply, DESCRIBE_VOLUMES));
-        let document = document.ok_or(Unlisted)?;
-        if !matches!(query::next_token(&document), Ok(None)) {
-            return Err(Unlisted);
-        }
-        let [listed] = document.items("volumeSet").ok_or(Unlisted)? else {
-            return Err(Unlisted);
-        };
-        if listed.text_of("volumeId") != Some(volume.as_str()) {
-            return Err(Unlisted);
-        }
-        crate::ec2::volumes::listed_layout(listed)
+        one_volume(&mut self.client, &volume, listed_layout)
     }
 }
 
