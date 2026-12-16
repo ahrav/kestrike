@@ -5,8 +5,7 @@
 //! reports a call of the spawner under a live guard of its caller. If a source's sole item is a
 //! macro call with zero outer attributes and a path ending in `head_form`, the scan reads the
 //! call's tokens as items. The two definition cases check by syntax alone that the head form's `head_form!` in `binding.rs`
-//! expands to its call's tokens, that the start form's in `binding_start.rs` expands to nothing,
-//! and that those two files alone define or rename a macro of that name.
+//! expands to its call's tokens and that the start form's in `binding_start.rs` expands to nothing.
 
 mod planted;
 mod rows;
