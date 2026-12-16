@@ -1100,6 +1100,63 @@ fn refusing_behind(
     ran_within(&mut command, scratch, Duration::from_secs(20))
 }
 
+fn refusing_with_an_owned_summary(scratch: &Path, evidence: &Path, reason: &str) -> Ran {
+    let prelude = "OWN_SUMMARY=$EVIDENCE/summary.md\n";
+    refusing_behind(scratch, evidence, reason, prelude, None).expect("fail ended within 20 seconds")
+}
+
+#[track_caller]
+fn assert_summary_line(line: Option<&str>, lead: &str, evidence: &Path) {
+    let named = evidence.join("summary.md").display().to_string();
+    assert!(
+        line.is_some_and(|line| line.starts_with(lead) && line.contains(&named)),
+        "{line:?}"
+    );
+}
+
+#[test]
+fn a_fifo_at_an_owned_summary_that_the_unlink_leaves_ends_fail_with_its_line_and_no_write() {
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: uid 0 unlinks an entry of a directory of mode 0500");
+        return;
+    }
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).expect("the evidence directory is made");
+    let fifo = evidence.join("summary.md");
+    mknodat(CWD, &fifo, FileType::Fifo, Mode::from_raw_mode(0o600), 0).expect("the FIFO is made");
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o500))
+        .expect("the evidence directory loses its write bit");
+    let reason = "a refusal of the lane";
+    let Ran { code, out, err } = refusing_with_an_owned_summary(&scratch.0, &evidence, reason);
+    fs::set_permissions(&evidence, fs::Permissions::from_mode(0o700))
+        .expect("the evidence directory takes its write bit back");
+    assert_eq!((code, out), (Some(1), format!("::error::{reason}\n")));
+    assert_eq!(err.lines().count(), 2, "{err}");
+    let lead = "rust-lane.sh: the lane could not unlink summary.md in the evidence and wrote no \
+                line there: ";
+    assert_summary_line(err.lines().nth(1), lead, &evidence);
+    let status = fs::symlink_metadata(&fifo).expect("the FIFO stands");
+    assert!(status.file_type().is_fifo(), "{:?}", status.file_type());
+    assert!(!scratch.0.join("summary.md").exists(), "{err}");
+}
+
+#[test]
+fn an_owned_summary_that_fail_cannot_create_ends_fail_with_its_line() {
+    let scratch = Scratch::new();
+    let evidence = scratch.0.join("absent");
+    let reason = "a refusal of the lane";
+    let Ran { code, out, err } = refusing_with_an_owned_summary(&scratch.0, &evidence, reason);
+    assert_eq!((code, out), (Some(1), format!("::error::{reason}\n")));
+    assert_eq!(err.lines().count(), 2, "{err}");
+    let lead = "rust-lane.sh: the lane could not create summary.md in the evidence for its \
+                refusal: ";
+    assert_summary_line(err.lines().nth(1), lead, &evidence);
+    assert!(!evidence.exists(), "the evidence directory was made");
+    assert!(!scratch.0.join("summary.md").exists(), "{err}");
+}
+
 pub(crate) fn entry(path: &Path) -> String {
     match fs::symlink_metadata(path) {
         Err(error) => format!("no entry ({})", error.kind()),
@@ -1265,9 +1322,10 @@ fn an_entry_put_at_failure_txt_behind_fail_s_unlink_stays_and_fail_ends_with_the
 /// 5.2 searches the standard path. The stand-in `rm` on `PATH` appends its arguments to
 /// rm-calls.txt. Invoking the stand-in by name before `fail` caches its path under `rm` in Bash's
 /// command hash. If `fail` resolves `rm` to the cached stand-in, the stale `failure.txt` remains,
-/// and rm-calls.txt names that file.
-#[test]
-fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
+/// and rm-calls.txt names that file. With `owned`, `fail` owns `summary.md` in the evidence
+/// directory. If `fail` resolves `rm` to the cached stand-in for `summary.md`, the stale
+/// `summary.md` remains, and rm-calls.txt names that file.
+fn assert_fail_unlinks_by_the_standard_path_s_rm(owned: bool) {
     let scratch = Scratch::new();
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
@@ -1280,9 +1338,14 @@ fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$PWD/rm-calls.txt\"\n",
     );
     let reason = "a refusal of the lane";
-    let prelude = "rm -f -- \"$EVIDENCE/primed\"\n";
+    let mut prelude = "rm -f -- \"$EVIDENCE/primed\"\n".to_owned();
+    if owned {
+        fs::write(evidence.join("summary.md"), "- a stale line\n")
+            .expect("the stale summary is written");
+        prelude.push_str("OWN_SUMMARY=$EVIDENCE/summary.md\n");
+    }
     let Ran { code, out, err } =
-        refusing_behind(&scratch.0, &evidence, reason, prelude, Some(&bin))
+        refusing_behind(&scratch.0, &evidence, reason, &prelude, Some(&bin))
             .expect("fail ended within 20 seconds");
     assert_eq!(
         (code, out, err),
@@ -1296,6 +1359,25 @@ fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
         entry(&evidence.join("failure.txt")),
         format!("a file of 1 links holding {:?}", format!("{reason}\n"))
     );
+    if owned {
+        assert_eq!(
+            entry(&evidence.join("summary.md")),
+            format!(
+                "a file of 1 links holding {:?}",
+                format!("- red: {reason}\n")
+            )
+        );
+    }
+}
+
+#[test]
+fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_failure_txt() {
+    assert_fail_unlinks_by_the_standard_path_s_rm(false);
+}
+
+#[test]
+fn a_path_rm_the_shell_ran_by_name_ahead_of_fail_unlinks_no_owned_summary() {
+    assert_fail_unlinks_by_the_standard_path_s_rm(true);
 }
 
 /// `staging` is a `command` function for `refusing_behind`: it records in staged.txt the name
