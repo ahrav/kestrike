@@ -2444,7 +2444,7 @@ impl Gate {
         }
     }
 
-    pub(crate) fn unpaired(&self, observation: &Observation<'_>) -> bool {
+    fn unpaired(&self, observation: &Observation<'_>) -> bool {
         !self.moves.is_empty() && !observation.inputs.inventory
     }
 
