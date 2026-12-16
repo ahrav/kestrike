@@ -2263,7 +2263,8 @@ quint() {
   local kind=run lead word found
   local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
-  local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY)
+  local -a own=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY
+    -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS)
   local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
   # A reused EVIDENCE directory can contain `cargo-config.json` and `config.txt` from an earlier run.
   local -a records=(results.json quint.exit quint.argv report.json receipt.json credit.json exit.txt failure.txt

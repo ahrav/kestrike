@@ -2035,6 +2035,43 @@ fn the_lane_reads_an_unborn_head_as_no_commit_beside_a_tag_named_head() {
     );
 }
 
+/// Git refuses `--literal-pathspecs` beside another pathspec mode that the environment sets.
+#[test]
+fn a_join_lists_tracked_entries_under_each_exported_pathspec_mode() {
+    for name in [
+        "GIT_LITERAL_PATHSPECS",
+        "GIT_GLOB_PATHSPECS",
+        "GIT_NOGLOB_PATHSPECS",
+        "GIT_ICASE_PATHSPECS",
+    ] {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        let held = root.join("held");
+        directory(&held.join("shards"), 0o700);
+        let mut join = quint(&lane, &root, &["quint", "join"]);
+        join.env("EVIDENCE", &held).env(name, "1");
+        let step = lane.run(join);
+        assert_eq!(step.code, Some(0), "{name}: {}", shown(&step));
+        assert_eq!(calls(&lane), "judge\n", "{name}");
+        written(&held.join("report.json"), "tracked\n");
+        git(&lane, &root, &["add", "held/report.json"]);
+        let mut join = quint(&lane, &root, &["quint", "join"]);
+        join.env("EVIDENCE", &held).env(name, "1");
+        let step = lane.run(join);
+        assert_eq!(step.code, Some(1), "{name}: {}", shown(&step));
+        assert_eq!(
+            step.stderr,
+            format!(
+                "::error::a Quint join removes the earlier records under EVIDENCE, and Git tracks \
+                 held/report.json under {}\n",
+                held.display()
+            ),
+            "{name}"
+        );
+        assert_eq!(read(&held.join("report.json")), "tracked\n", "{name}");
+    }
+}
+
 /// The join uses the checkout's index to decide whether cleanup would remove a tracked file.
 #[test]
 fn the_lane_reads_its_checkout_under_five_exported_variables_that_name_another_repository() {
