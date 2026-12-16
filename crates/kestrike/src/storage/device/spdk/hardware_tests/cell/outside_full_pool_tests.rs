@@ -1,4 +1,4 @@
-//! When `OUTSIDE_PROBE` is set, the probe exercises a full simulated pool with the soak's headroom watermark and a key space larger than the pool. It fills on misses and calls `Storage::maintain` once per turn. For each window of published bytes, it reports ledger shares of payload, free and placeable units, victims per fill, refused fills, write placement, and elapsed time in `Storage::maintain`.
+//! The probe exercises a full simulated pool with the soak's headroom watermark and a key space larger than the pool. It fills on misses and calls `Storage::maintain` once per turn. For each window of published bytes, it reports ledger shares of payload, free and placeable units, victims per fill, refused fills, write placement, and elapsed time in `Storage::maintain`. One case runs with the crate's cases on a 256 MiB pool and asserts the full pool's readings. The other case takes its settings from the environment and runs when `OUTSIDE_PROBE` is set.
 
 use std::time::Instant;
 
