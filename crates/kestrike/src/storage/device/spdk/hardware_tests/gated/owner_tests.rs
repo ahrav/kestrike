@@ -2795,33 +2795,6 @@ fn a_placement_the_filesystem_or_the_kernel_refuses_panics_with_the_refuser_s_na
     }
 }
 
-/// For the calling thread's lifetime, the filter answers `renameat2` with `ENOSYS` and allows every other system
-/// call.
-fn answer_renameat2_with_enosys() {
-    let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
-        code: code as u16,
-        jt,
-        jf: 0,
-        k,
-    };
-    // The system call's number is the first word of `seccomp_data`.
-    let filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-        statement(
-            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
-            1,
-            libc::SYS_renameat2 as u32,
-        ),
-        statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-        statement(
-            libc::BPF_RET,
-            0,
-            libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32,
-        ),
-    ];
-    crate::seccomp::install(&filter, 0);
-}
-
 /// A dedicated child isolates filter installation from the test runner.
 #[test]
 fn a_placement_whose_system_call_answers_enosys_is_refused_by_the_kernel_s_name_and_leaves_the_state_directory()
@@ -2837,7 +2810,7 @@ fn a_placement_whose_system_call_answers_enosys_is_refused_by_the_kernel_s_name_
             let unfiltered = StandIn::placed(&state, None).map(|stand_in| stand_in.holds(&lock));
             let filtered = std::thread::scope(|threads| {
                 let filtered = threads.spawn(|| {
-                    answer_renameat2_with_enosys();
+                    crate::bind::tool_tests::refuse(libc::SYS_renameat2, libc::ENOSYS);
                     let refused = StandIn::placed(&state, None).err();
                     refused.map(|refused| (refused.kind(), refused.to_string()))
                 });
