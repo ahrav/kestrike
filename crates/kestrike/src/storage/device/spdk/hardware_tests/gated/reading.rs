@@ -29,7 +29,9 @@
 //!   passed the write on qualifies its start and length, which the write's line states, its pieces are one
 //!   unit, which reads whole as it stood or whole as that write's; a third image and a mix of the two fail.
 //!   Every other write with no recorded terminal is judged piece by piece, whatever its length: no length of a
-//!   buffer makes a unit. No piece under such a write passes unread. The report lists the writes compared
+//!   buffer makes a unit. No piece under such a write passes unread, and a record in which a shorter piece of
+//!   a write of any fate but a refusal lies over a longer settled one at its end does not replay. The report
+//!   lists the writes compared
 //!   whole and those compared by piece apart, and counts each piece under a write of the record that the
 //!   reading does not judge.
 
@@ -229,9 +231,10 @@ struct Stood {
     later: Vec<Settled>,
     /// The most bytes a completed write settled at the piece since the piece was last open.
     extent: u32,
-    /// Whether the shorter last piece of a write that the device took, or may have taken with no failure
-    /// stated, lies over a longer settled piece, whose remaining bytes no digest holds. A write that completes
-    /// whole over the piece at its full extent clears it.
+    /// Whether the shorter last piece of a write that the device took, may have taken or failed lies over a
+    /// longer settled piece, whose remaining bytes no digest holds. A write that completes whole over the
+    /// piece at its full extent clears it, and so does a write that fails over the whole piece, which opens
+    /// it.
     unheld: bool,
 }
 
@@ -252,9 +255,8 @@ impl Stood {
 /// pass it on, and the device may have taken it or not. A qualified write whose completion states another
 /// outcome than a whole transfer is judged the same way, against both images: its line states that the
 /// profile of its attach gives it as one unit that lands whole or not at all. Any other write with such a
-/// completion opens its pieces, and so does a shorter last piece of such a write over a longer settled one:
-/// the record says nothing of which of those bytes the device holds, and an open piece is left out and
-/// counted as unjudged.
+/// completion opens the pieces it covers at their full extent: the record says nothing of which of those
+/// bytes the device holds, and an open piece is left out and counted as unjudged.
 ///
 /// A qualified write that is judged against both images and covers a settled piece is judged as one unit with
 /// all of its pieces, those no completed write stands under among them. A write with no recorded terminal
@@ -262,9 +264,10 @@ impl Stood {
 /// judged at each settled piece alone. A piece under writes of the record that no completed write stands
 /// under, outside such a unit, is unjudged too.
 ///
-/// `None` where, at the record's end, the shorter last piece of a write that the device took, or may have
-/// taken with no failure stated, lies over a longer settled piece, whose remaining bytes no digest holds. A
-/// later write that completes whole over such a piece settles it again.
+/// `None` where, at the record's end, the shorter last piece of a write that the device took, may have taken
+/// or failed lies over a longer settled piece, whose remaining bytes no digest holds: opened, the piece would
+/// pass those bytes of a completed write unread. A later write that completes whole over such a piece settles
+/// it again, and one that fails over the whole piece opens it.
 fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64)> {
     let mut pieces: BTreeMap<u64, Stood> = BTreeMap::new();
     for (number, write) in writes.iter().enumerate() {
@@ -294,8 +297,10 @@ fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64)> {
                         later: Vec::new(),
                     }
                 }
-                Fate::Flying if shorter => stood.unheld = true,
-                _ if both && !shorter => stood.later.push(piece),
+                // A shorter piece over a longer settled one leaves the settled write's remaining bytes under no
+                // digest, whether the device may have taken the write or failed it.
+                _ if shorter => stood.unheld = true,
+                _ if both => stood.later.push(piece),
                 _ => *stood = Stood::default(),
             }
         }

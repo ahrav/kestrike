@@ -308,12 +308,23 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
         refused.contains("a shorter piece over a settled one"),
         "a shorter write the device may have taken: {refused}"
     );
+    // A shorter write that failed leaves the settled write's remaining bytes under no digest as well: opened,
+    // the piece would pass them unread. A write that fails over the whole piece, and that the profile does
+    // not qualify, opens it.
     let failed = [&flying[..], &[completed(1, false)]].concat();
-    let (_, open, unjudged) = replayed(&record(&failed)).unwrap();
+    let refused = replayed(&record(&failed)).unwrap_err();
+    assert!(
+        refused.contains("a shorter piece over a settled one"),
+        "a shorter write that failed: {refused}"
+    );
+    let mut plain = write(2, 0, &piece(9));
+    plain["qualified"] = json!(false);
+    let opened = [&failed[..], &[plain, completed(2, false)]].concat();
+    let (_, open, unjudged) = replayed(&record(&opened)).unwrap();
     assert_eq!(
         (open, unjudged),
         (Vec::new(), 1),
-        "a shorter write that failed opens the piece"
+        "a write that failed over the whole piece opens it"
     );
     // A shorter piece over a longer settled one refuses the replay only while no digest holds the piece's
     // remaining bytes. A later write that completes whole over the piece settles it again; a second shorter
