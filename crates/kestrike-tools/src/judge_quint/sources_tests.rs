@@ -16,9 +16,9 @@ use crate::git::{REPOSITORY_VARIABLES, git_spawned};
 use crate::kani::{COMPILED, MANIFESTS};
 use crate::paths::tests::Scratch;
 use crate::process::{self, Interrupt};
-#[cfg(target_os = "linux")]
-use crate::red_green::evidence::tests::Lease;
 use crate::red_green::evidence::tests::mkfifo;
+#[cfg(target_os = "linux")]
+use crate::red_green::evidence::tests::{Lease, write_leased};
 
 const GIT_LIMIT: Duration = Duration::from_secs(30);
 
@@ -1352,19 +1352,12 @@ fn the_tools_guide_states_the_leased_single_file_s_retry_and_its_end_at_the_git_
 #[cfg(target_os = "linux")]
 #[test]
 fn a_single_built_file_whose_write_lease_outlasts_the_bound_is_a_refusal_that_names_it() {
-    use std::os::fd::AsRawFd;
-    const F_SETSIG: libc::c_int = 10;
     let checkout = committed();
     let head = checkout.head();
     checkout.cached("scripts/tool.sh");
     let full = checkout.top.join("scripts/tool.sh");
     let held = File::open(&full).expect("the leased file opens");
-    // SAFETY: `held` stays open across both calls, and each command takes an integer argument.
-    let taken = unsafe {
-        libc::fcntl(held.as_raw_fd(), F_SETSIG, libc::SIGURG) == 0
-            && libc::fcntl(held.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK) == 0
-    };
-    if !taken {
+    if !write_leased(&held, &full) {
         eprintln!("the filesystem refuses a write lease, so the property is not exercised");
         return;
     }
