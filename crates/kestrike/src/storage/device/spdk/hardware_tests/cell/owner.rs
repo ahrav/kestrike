@@ -332,6 +332,10 @@ impl Shape {
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
         volume.block_roots = self.roots()?;
+        if let Some(marks) = super::outside_overload_tests::MARKS.get() {
+            volume.reserve_units = marks.reserve_units;
+            volume.maintenance = Some(marks.watermarks);
+        }
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
         if let Some(cpus) = self.cpus {

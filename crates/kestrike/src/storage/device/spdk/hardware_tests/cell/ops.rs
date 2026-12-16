@@ -281,6 +281,24 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) keep_hits: bool,
     /// With `keep_hits`, a read's `Done` sets `verified` to `Some` for a complete read under the requested key and to `None` for every other end. The caller takes `verified` after the `settle` that reports that get: in the `Done` turn, or in a later turn for a get that drains. `verified` is one slot and holds the bytes of one get in flight.
     pub(crate) verified: Option<Verified>,
+    /// Each end that reads `Refused` or `Error` adds one under the name of its place and the storage error that made it.
+    pub(crate) causes: std::collections::BTreeMap<String, u64>,
+    /// A positive value funds one `Storage::maintain` call of that many steps in each `settle`, as the owner endpoint funds one a poll; zero makes none, as the cell's composition does.
+    pub(crate) maintain_work: usize,
+    pub(crate) maintained: Maintenance,
+}
+
+/// The counts of the `Storage::maintain` calls a [`Local`] made: calls that returned a report, victims evicted, calls that ended on their allowance, calls that reported more work, removals the suffix refused, members a lease held, and calls that returned an error.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Maintenance {
+    pub(crate) calls: u64,
+    pub(crate) evicted: u64,
+    pub(crate) short_budget: u64,
+    pub(crate) more_work: u64,
+    pub(crate) suffix_refused: u64,
+    pub(crate) held: u64,
+    pub(crate) blocked: u64,
+    pub(crate) errors: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -324,7 +342,34 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             prepared: None,
             keep_hits: false,
             verified: None,
+            causes: std::collections::BTreeMap::new(),
+            maintain_work: 0,
+            maintained: Maintenance::default(),
         })
+    }
+
+    fn noted(&mut self, place: &str, error: &dyn std::fmt::Debug) {
+        *self.causes.entry(format!("{place}:{error:?}")).or_default() += 1;
+    }
+
+    fn maintain(&mut self) {
+        if self.maintain_work == 0 {
+            return;
+        }
+        let mut work = WorkBudget::new(self.maintain_work);
+        match self.storage.maintain(&mut work) {
+            Ok(crate::storage::Maintained::Open(report)) => {
+                let counted = &mut self.maintained;
+                counted.calls += 1;
+                counted.evicted += report.evicted as u64;
+                counted.short_budget += u64::from(report.budget_exhausted);
+                counted.more_work += u64::from(report.more_work);
+                counted.suffix_refused += report.suffix_refused as u64;
+                counted.held += report.held as u64;
+                counted.blocked += u64::from(report.blocked_by_readers_or_io);
+            }
+            Ok(crate::storage::Maintained::Closed(_)) | Err(_) => self.maintained.errors += 1,
+        }
     }
 
     fn reclaim(&mut self) {
@@ -376,10 +421,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         let lease = match self.reader.lookup(&key_bytes(key), TRIES, &mut budget()) {
             Ok(lease) => lease,
             Err(LookupError::Missing | LookupError::Expired) => return Some(Outcome::Miss),
-            Err(LookupError::Contended | LookupError::LeaseLimit | LookupError::RetainLimit) => {
-                return Some(Outcome::Refused);
+            Err(error) => {
+                self.noted("get.lookup", &error);
+                return Some(match error {
+                    LookupError::Contended | LookupError::LeaseLimit | LookupError::RetainLimit => {
+                        Outcome::Refused
+                    }
+                    _ => Outcome::Error,
+                });
             }
-            Err(_) => return Some(Outcome::Error),
         };
         match self.volume.read(lease, u64::MAX) {
             Ok(op) => {
@@ -399,7 +449,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 }
                 None
             }
-            Err(refused) => Some(unread(refused.refusal)),
+            Err(refused) => {
+                self.noted("get.read", &refused.refusal);
+                Some(unread(refused.refusal))
+            }
         }
     }
 
@@ -411,6 +464,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     ) -> Option<Outcome> {
         let Request { key, version, .. } = request;
         if self.staged.saturating_add(class.staged()) > self.staged_limit {
+            self.noted("fill.staged", &"limit");
             return Some(Outcome::Refused);
         }
         self.reclaim();
@@ -421,21 +475,30 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             &mut budget(),
         ) {
             Ok(attempt) => attempt,
-            Err(
-                BeginError::BudgetExhausted
-                | BeginError::Contended
-                | BeginError::InProgress
-                | BeginError::FillSlotsFull,
-            ) => return Some(Outcome::Refused),
-            Err(_) => return Some(Outcome::Error),
+            Err(error) => {
+                self.noted("fill.begin", &error);
+                return Some(match error {
+                    BeginError::BudgetExhausted
+                    | BeginError::Contended
+                    | BeginError::InProgress
+                    | BeginError::FillSlotsFull => Outcome::Refused,
+                    _ => Outcome::Error,
+                });
+            }
         };
         let (metadata, body) = (Some(class.metadata), Some(class.body));
-        let Decision::Admit(admitted) = self.storage.decide_admission(metadata, body) else {
+        let decision = self.storage.decide_admission(metadata, body);
+        let Decision::Admit(admitted) = decision else {
+            self.noted("fill.admission", &decision);
             self.departed = true;
             return Some(Outcome::Refused);
         };
         let reserved = attempt.reserve_storage(admitted, metadata, body, TRIES, &mut budget());
         self.departed |= reserved.is_err();
+        if let Err(error) = &reserved {
+            let error = format!("{error:?}");
+            self.noted("fill.reserve", &error.as_str());
+        }
         match reserved {
             Ok(fill) => {
                 self.staged += bytes.len();
@@ -467,14 +530,15 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             .invalidate(&key_bytes(key), TRIES, &mut budget())
         {
             Ok(_) => {}
-            Err(
-                InvalidateError::BudgetExhausted
-                | InvalidateError::Contended
-                | InvalidateError::History,
-            ) => {
-                return Some(Outcome::Refused);
+            Err(error) => {
+                self.noted("invalidate", &error);
+                return Some(match error {
+                    InvalidateError::BudgetExhausted
+                    | InvalidateError::Contended
+                    | InvalidateError::History => Outcome::Refused,
+                    _ => Outcome::Error,
+                });
             }
-            Err(_) => return Some(Outcome::Error),
         }
         self.marks.feed += 1;
         match self.storage.advance_coverage(self.marks.feed) {
@@ -482,7 +546,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 self.settling.push(id);
                 None
             }
-            Err(_) => Some(Outcome::Error),
+            Err(error) => {
+                self.noted("invalidate.coverage", &error);
+                Some(Outcome::Error)
+            }
         }
     }
 
@@ -501,6 +568,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             drop(bytes);
             self.departed = true;
             if matches!(stage, Stage::Failed) {
+                self.noted("fill.stage", &"failed");
                 ended.push((id, Outcome::Error));
                 continue;
             }
@@ -509,13 +577,19 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                     drop(lease);
                     self.settling.push(id);
                 }
-                Err(
-                    FillPublishError::IndexFull
-                    | FillPublishError::Contended
-                    | FillPublishError::BudgetExhausted
-                    | FillPublishError::History,
-                ) => ended.push((id, Outcome::Refused)),
-                Err(_) => ended.push((id, Outcome::Error)),
+                Err(error) => {
+                    self.noted("fill.publish", &error);
+                    ended.push((
+                        id,
+                        match error {
+                            FillPublishError::IndexFull
+                            | FillPublishError::Contended
+                            | FillPublishError::BudgetExhausted
+                            | FillPublishError::History => Outcome::Refused,
+                            _ => Outcome::Error,
+                        },
+                    ));
+                }
             }
         }
     }
@@ -699,6 +773,7 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         self.reclaim();
         let _ = self.storage.certify(&mut budget());
         let _ = self.storage.service(&mut budget());
+        self.maintain();
         let journaled = match self.settling.is_empty() {
             true => Some(false),
             false => journaled(self.storage),
