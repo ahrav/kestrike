@@ -282,7 +282,9 @@ removes it before it lists anything. A sweep appends a line under the
 list's exclusive lock, which it holds until the line is synced or cut
 away again, and `confirm` reads the list under its shared lock, so
 `confirm` counts only lines that outlasted their append. Each waits up
-to five seconds for the other's lock and then ends held. A run in progress at the kill whose
+to five seconds for the other's lock and then ends held. Once it holds
+the lock, each requires `suspects.jsonl` to give the file it opened and
+ends held where the name gives another file. A run in progress at the kill whose
 number the last write holds is not run again and is counted nowhere.
 
 `confirm` admits each listed suspect it has not read yet as a supervised
@@ -1275,15 +1277,35 @@ one's output file by its name in a directory it holds, which is
 the process in that directory through the handle, and reads the file's
 length, its counts line and its first line through the descriptor it
 created. An output file whose last link is removed counts as past the
-output bound. `run.json`, the corpus counts and the pruning of run
+output bound. Once a worker or the merge has ended, the run compares
+`runs/N` beneath the root with the run directory it holds, and once a
+rerun has ended, `failures/ID.tmp` with the staged directory it holds.
+Another entry at the name ends the run with exit 4: the process's files
+stay where it wrote them, and nothing is counted, filed, adopted or
+renamed. Each comparison reads the name at one moment, so a name that is
+put back ahead of the process's end passes. `run.json`, the corpus counts and the pruning of run
 directories go by the root's path.
+
+Intake reads a failure's bundle identity, its claim, its input and, for
+a new key, its bundle at separate moments. Behind the input's read, and
+again behind the bundle's read ahead of the staged directory's creation,
+each earlier read must stand: its name gives the same file, or stays
+vacant where intake found none. A change ends the run with exit 4 with
+nothing counted, staged or removed, and the next start files the set
+that stands. A rerun's verdict reads the rerun's claim and bundle under
+the same rule. The cleanup of a filed failure removes a second hard link
+of a file it removes from the artifact directory.
 
 `findings.jsonl` is a regular file with one link. A FIFO, a symlink or a
 second hard link at its name ends the run with exit 4 and leaves the
 entry as it is, and so does a last record without its newline that
 passes 16 MiB. A publication trims and appends through one open of the
 list, and ends the run with exit 4 where the name gives another file
-behind its append.
+behind its append. A start's repair trims, reads and appends through one
+such open, and the control's judgment reads through one. Where a
+publication ends with another entry at `failures/ID` than the directory
+intake staged, each later failure of that key in the run ends its
+intake with exit 4, with its files kept and no repeat counted.
 
 A run goes through these steps:
 
@@ -1575,7 +1597,7 @@ it holds every finding and the missed control's `control/`.
 | 1 | the planted control was missed: its worker passed, failed another way, was killed at its 600-second or 64 MiB bound, or its rerun did not reproduce it. `alarm` is set in `fuzz.json` and stays set, and no fuzz worker started. The checks let a known failure through, so a run that found nothing proves nothing until this is explained. Every later run of the root exits 4 before it takes a run number, so `control/` keeps what the missed control left |
 | 2 | refused arguments, a root or archive path with a byte outside `A-Za-z0-9/._=,-`, a root inside the archive, a root that [the host requirements](#host-requirements) refuse, a cgroup root path that is relative, holds a `..` component or holds a non-printable byte, an archive inside the root, an archive that verification rejects, an archived worker that refuses the merge probe, workers whose summed limits reach a limit of the cgroup root or of an ancestor, or a control worker that printed no `inline 8-bit counters` line: the archive's worker has no coverage counters |
 | 3 | another command holds the root or the cgroup root |
-| 4 | a held record: a swap record or corpus directories that step 1 refuses, a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory or that left its name during its intake, a symlink at `failures/`, `corpus/`, `corpus.new/`, `corpus.intake/` or a run's directory where intake opens it, a `findings.jsonl` that is no regular file of one link, a `control/` that another entry replaced during the control, a file an earlier run left in `corpus.intake/` whose name the corpus holds, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
+| 4 | a held record: a swap record or corpus directories that step 1 refuses, a corpus past 65,536 files or with an entry that is no regular file, a root whose key table is full, a root whose `alarm` is set, a cgroup root without the cpu, memory and pids controllers, a worker or a worker cgroup that cannot start, a merge probe that cannot run or passes 60 seconds, a failure file of a worker that is no regular file or passes 64 MiB, an artifact directory that is no directory or that left its name during its intake, a symlink at `failures/`, `corpus/`, `corpus.new/`, `corpus.intake/` or a run's directory where intake opens it, a `findings.jsonl` that is no regular file of one link, a `control/` that another entry replaced during the control, a `runs/N` that another entry replaced while a worker or the merge ran, a `failures/ID.tmp` that another entry replaced while its rerun ran, a failure's claim, input or bundle that changed between two of intake's reads, a key whose publication was refused earlier in the run, a file an earlier run left in `corpus.intake/` whose name the corpus holds, a corpus that intake cannot list or read, a merge output that cannot be listed, an archive whose verification fails for another cause or that changed during the run, or a failed write. Inspect before retrying |
 
 ## Run a supervised campaign
 
