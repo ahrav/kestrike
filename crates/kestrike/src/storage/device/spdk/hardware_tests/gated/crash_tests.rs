@@ -1936,4 +1936,53 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         &mut out,
     );
     assert_eq!(malformed, 1, "no IOMMU allowed and a malformed mark");
+    let unmarked = Cycle::new();
+    let start = start_record(
+        unmarked.base(),
+        1,
+        FIRST_BOOT,
+        (1_000_000, None, None),
+        true,
+    );
+    state::publish(unmarked.dir(), &record_name("start", 1), start.as_bytes()).unwrap();
+    let unknown = |no_iommu: bool| {
+        let live = super::super::cell::units::unit_name(unmarked.base(), 1);
+        let (units, mut out) = (Signalled(vec![live], true), Vec::new());
+        let custody = (None, no_iommu);
+        let released = |_: &str, _: u64| true;
+        kill_run(
+            unmarked.base(),
+            units,
+            &mut clock_us,
+            released,
+            custody,
+            &mut out,
+        )
+    };
+    assert_eq!(
+        (unknown(true), unknown(false)),
+        (1, 0),
+        "a signalled unit and a released device behind an unreadable boot id: a cut where no IOMMU is allowed"
+    );
+    std::fs::remove_file(unmarked.dir().join(super::super::cell::record::IDENTITY)).unwrap();
+    let (asked, mut out) = (Cell::new(false), Vec::new());
+    let release = |_: &str, _: u64| {
+        asked.set(true);
+        true
+    };
+    let custody = (Some(FIRST_BOOT), false);
+    let none = Signalled(Vec::new(), true);
+    let unidentified = kill_run(
+        unmarked.base(),
+        none,
+        &mut clock_us,
+        release,
+        custody,
+        &mut out,
+    );
+    assert_eq!(
+        (unidentified, asked.get(), out.is_empty()),
+        (2, false, true),
+        "no identity record and no live unit: the standing stop's exit 2, with no release and no line"
+    );
 }
