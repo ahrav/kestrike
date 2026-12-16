@@ -1459,11 +1459,12 @@ const SCOPED: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
 
 /// The sources of [`SCOPED`]: both crates hold `dup::t`, each with a body of its own, and `aux`
 /// alone holds `gone::t`. The manifest of `k` roots a target `unit` in the library's sources.
-const SCOPED_SOURCES: [(&str, &str); 3] = [
+const SCOPED_SOURCES: [(&str, &str); 4] = [
     (
         "crates/k/Cargo.toml",
         "[package]\nname = \"k\"\n\n[[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n",
     ),
+    ("crates/aux/Cargo.toml", "[package]\nname = \"aux\"\n"),
     (
         "crates/k/src/lib.rs",
         "mod m {\n    #[test]\n    fn t() {}\n}\nmod dup {\n    #[test]\n    fn t() {\n        assert!(kernel())\n    }\n}\n",
