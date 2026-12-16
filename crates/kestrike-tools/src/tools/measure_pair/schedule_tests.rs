@@ -4,7 +4,7 @@
 
 use super::super::driven;
 use super::super::fixtures::{
-    Desk, SEED, WORKLOAD, counted, driver, driver_of, member, rows, text, with, workload,
+    Desk, SEED, WORKLOAD, counted, driver, driver_of, member, number, rows, text, with, workload,
 };
 use super::super::rows::lines;
 use super::super::run::in_flight;
@@ -27,6 +27,27 @@ const SPARE: &str = "the workload file's restart_span_s is above its steady_s, s
                      hold open rows that no steady phase reads";
 const LATE: &str = "is started at or behind the phase's begin_us plus the workload file's \
                     saturation_s";
+const BACKWARD: &str = "is started ahead of the row before it";
+
+/// `lines` with the rows `at` and `at + 1` holding each other's key, bytes and compared, their
+/// stamps and the rest as they were: two requests of a closed loop in the other order.
+fn exchanged(lines: &[String], at: usize) -> Vec<String> {
+    let places = [4, 5, 7].into_iter();
+    places.fold(lines.to_vec(), |mut turned, place| {
+        turned[at] = with(&turned[at], place, member(&lines[at + 1], place));
+        turned[at + 1] = with(&turned[at + 1], place, member(&lines[at], place));
+        turned
+    })
+}
+
+/// `lines` with the closed-loop row `at` intended, first tried and started `add` microseconds
+/// later, its end as it was.
+fn started_later(lines: &[String], at: usize, add: u64) -> Vec<String> {
+    let later = [0, 1, 8].into_iter();
+    later.fold(lines.to_vec(), |lines, place| {
+        raised(&lines, at, place, add)
+    })
+}
 
 /// The last load row of `lines`, at `last`, again, started behind the end of every other load
 /// row, so the phase holds no more requests in flight with it.
@@ -89,7 +110,8 @@ fn closed(mut lines: Vec<String>, changes: &[(&str, i64)]) -> Vec<String> {
 /// miss; a miss
 /// with no fill row behind it, ahead of another GET and as the phase's last row; the order of
 /// the saturation rows in the section's second pass; a row's bytes in each phase, in a steady
-/// miss and in a steady fill; the requests in flight in each closed loop; the saturation phase's span
+/// miss and in a steady fill; a row of each closed loop started ahead of the row before it, in a
+/// file that holds no more requests in flight for it; the requests in flight in each closed loop; the saturation phase's span
 /// and a saturation row started at the phase's begin plus `saturation_s`; a hit's
 /// compared bytes in `steady` and in `saturation`; each count of the closing line, and a hit's
 /// compared bytes whose sum with the others passes a `u64`, under the closing count that a
@@ -154,7 +176,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         ),
         (headed("\"seed\":1", "\"seed\":2"), row(load.start, bytes)),
         (
-            edited(&base, |lines| lines.swap(load.start, load.start + 1)),
+            exchanged(&base, load.start),
             row(load.start, "is not the tape's load row"),
         ),
         (
@@ -215,7 +237,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             row(fill + 1, UNANSWERED),
         ),
         (
-            edited(&base, |lines| lines.swap(turn, turn + 1)),
+            exchanged(&base, turn),
             row(turn, "is not the tape's saturation row"),
         ),
         (raised(&base, load.start, 5, 1), row(load.start, bytes)),
@@ -227,6 +249,14 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             row(saturation.start + 70, bytes),
         ),
         (raised(&base, load.start + 5, 2, 10), flown("load")),
+        (
+            started_later(&base, load.start + 4, 11),
+            row(load.start + 5, BACKWARD),
+        ),
+        (
+            started_later(&base, saturation.start + 4, 2_501),
+            row(saturation.start + 5, BACKWARD),
+        ),
         (
             raised(&base, saturation.start + 5, 2, 2_500),
             flown("saturation"),
@@ -280,6 +310,16 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         cases.push((lines, whole(COUNTS)));
     }
     let desk = Desk::new();
+    // A row started behind the start of the row after it crowds no slot: without the
+    // comparison of the starts each of the two files is taken.
+    for at in [load.start + 4, saturation.start + 4] {
+        let add = if at < load.end { 11 } else { 2_501 };
+        let later = started_later(&base, at, add);
+        let phase = if at < load.end { &load } else { &saturation };
+        let flights = later[phase.clone()].iter();
+        let flights = flights.map(|line| (number(line, 1), number(line, 2)));
+        assert!(in_flight(flights) <= 4, "the later start crowds no slot");
+    }
     for (lines, reason) in cases {
         let ended = desk.lines(&lines, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{reason}");
@@ -319,7 +359,7 @@ fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
 /// fixture with one steady GET over, a saturation phase a microsecond short, a saturation row
 /// started at the phase's begin plus `saturation_s`, one more hit in
 /// its closing line, a steady fill left out, the last steady row read as a miss with no fill
-/// behind it, a fill of another key, or a fifth request in
+/// behind it, a fill of another key, a load row started ahead of the row before it, or a fifth request in
 /// flight in the load phase is refused for less than 4 KiB, and with a fifth request in
 /// flight in the saturation phase for less than 32 KiB, the two edges a row of the two sweeps.
 /// The command exits 1 with no line for each file.
@@ -405,6 +445,12 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
             WORKLOAD,
             raised(&base, fill, 4, 1),
             row(fill, UNANSWERED),
+            1 << 12,
+        ),
+        (
+            WORKLOAD,
+            started_later(&base, load.start + 4, 11),
+            row(load.start + 5, BACKWARD),
             1 << 12,
         ),
         (

@@ -36,7 +36,8 @@ outcome: a hit row expects the steady GETs of a key of the population, every GET
 gate's file, the large row those of the large object, and the fills' row the steady GETs of a
 key outside the population with their fills; the note names both counts.
 A driver's file is refused where its header, its rows or its counts differ from the tape of the
-workload file and the header's seed, where a closed loop holds more requests in flight than the
+workload file and the header's seed, where a row of a closed loop starts ahead of the row before
+it or the loop holds more requests in flight than the
 workload file's concurrency, where the saturation phase spans less than its saturation_s or a
 row of it starts at or behind its begin plus saturation_s, where
 it holds no closing line, and where it ends in a failed line, which the refusal names. Beside a
