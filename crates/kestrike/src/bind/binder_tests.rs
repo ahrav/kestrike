@@ -618,7 +618,7 @@ pub(super) fn bind_eni(
 
 /// A fixture with a second, unrelated dataplane ENI, which no bind may touch.
 pub(super) fn with_secondary() -> (Fixture, FakeMetadata) {
-    with_secondary_under(&std::env::temp_dir())
+    with_secondary_under(&super::fixture::temp_base())
 }
 
 /// [`with_secondary`] with the fixture's tree under `base`.
@@ -4919,7 +4919,7 @@ fn child_or_parent(
         return child(Path::new(&base));
     }
     assert_exited_children_wait();
-    let base = crate::scratch::own_dir(&std::env::temp_dir(), prefix, 0o700);
+    let base = crate::scratch::own_dir(&super::fixture::temp_base(), prefix, 0o700);
     let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parent(&base)))
         .unwrap_or_else(|payload| {
             let kept = base.display();
@@ -5056,7 +5056,7 @@ fn child_or_parent_refuses_a_process_whose_exited_children_do_not_wait() {
 #[test]
 fn a_stale_scratch_base_in_the_environment_leaves_the_teardown_case_to_run_in_its_child() {
     use super::replay_control::{TEARDOWN_BODY, TEARDOWN_CASE};
-    let outputs = crate::scratch::own_dir(&std::env::temp_dir(), "stale-base-case", 0o700);
+    let outputs = crate::scratch::own_dir(&super::fixture::temp_base(), "stale-base-case", 0o700);
     let stale = outputs.join("absent-base");
     let absent = matches!(fs::symlink_metadata(&stale), Err(ref error) if error.kind() == io::ErrorKind::NotFound);
     let started = start_one_test_polled(
