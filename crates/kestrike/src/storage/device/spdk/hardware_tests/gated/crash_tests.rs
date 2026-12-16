@@ -424,6 +424,13 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
         if instant == Instant::PayloadWrite {
             assert_eq!(ranges, 1, "the fill in flight held one extent: {record:?}");
         }
+        if instant == Instant::SuffixWrite && record.in_flight.is_none() {
+            assert_eq!(
+                (ranges, tally.read),
+                (0, keys),
+                "a hold with no fill in flight names no range, and its reuse tries each filled key once: {record:?}"
+            );
+        }
     }
 }
 
