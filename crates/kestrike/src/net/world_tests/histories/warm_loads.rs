@@ -156,10 +156,12 @@
 //! the removal's record, and the write of its block waits on the halted
 //! device. A proven stop ends the tenure and drops that write, so the
 //! media keeps the suffix as it stood at the halt, and the successor's
-//! load reads key 2's captured entry whole. Under the default quiesce the
-//! block lands, and the load replays the removal and drops the entry ahead
-//! of the conversion. The successor bumps the record, fences the stored
-//! pages, loads warm under their coverage, installs the fencing and GETs
+//! load reads key 2's captured entry whole. A tenure whose device resumes
+//! ahead of a close under the default quiesce lands the block, and the
+//! load replays the removal and drops the entry ahead of the conversion;
+//! the planted row `removal-landed` holds that ending. The successor bumps
+//! the record, fences the stored pages, loads warm under their coverage,
+//! installs the fencing and GETs
 //! each published key. Witnesses: the INVALIDATE was acknowledged; the
 //! write of the block that carried key 2 was the one command the device
 //! held, and its unit read its earlier bytes after the stop; key 2's
@@ -1351,8 +1353,11 @@ fn relaunch_through_past(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     premised(world, restored, RESTORED_OVER)
 }
 
-/// Issues no GET after a probe read the successor's load, since no
-/// successor lives. Otherwise GETs each key the first tenure published from
+/// Issues no GET where `Warm::probed` holds a probe's result in place of a
+/// successor's load, as after the capped tenure's probe with no relaunch or
+/// a probe whose load was refused `Unloadable`, since no successor lives; a
+/// probe that ended `Open` ahead of a relaunch leaves the GETs to the
+/// successor. Otherwise GETs each key the first tenure published from
 /// the successor through client 0, one at a time, and keeps the keys whose GET completed with their
 /// exact bytes and the keys whose GET ended `Missing` with no byte. `misread` judges each decided GET first, and a failure it
 /// reports ends the history through `misread_failed`. Each GET is issued once client 0's earlier requests have left
@@ -1891,10 +1896,15 @@ fn relaunch_offered(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// served its exact bytes, a miss for every other. Key 2 also counts as
 /// restored where the probe under the successor's coverage held it at its
 /// load's end, so an entry the load restored and a later turn dropped
-/// keeps its row. The whole verdict is judged: any violation fails the run
-/// under its rule, and a pass marks the two checks once it activated
-/// Restart and History. The omission and the read with no byte are marked
-/// ahead of the verdict.
+/// keeps its row. The rows stand in one script, and `check` admits at
+/// most `MAX_KEYS` keys a history. The omission and the read with no byte
+/// are marked, where the run observed them, before the verdict is
+/// recorded, so a control's premise can form. The whole verdict is judged:
+/// a violation fails the run under its rule once every premise the plan
+/// declares is marked, and otherwise ends it Unsuccessful under the first
+/// unmarked premise; a verdict that names no violation and does not
+/// activate Restart and History ends it Unsuccessful under `UNJUDGED`; a
+/// pass that activated both marks the two checks.
 fn covered_judged(world: &mut Mixed<'_, '_, '_>, handed: Option<u8>) -> u64 {
     let storage = world.storage();
     let warm = world.history.warm.as_ref().expect("the warm-load state");
@@ -3133,7 +3143,8 @@ pub(crate) mod tests {
     }
 
     /// Each history of the family ends as it declares under each pinned
-    /// root, with its required checks fired, and its bundle replays equal.
+    /// root, and its bundle replays equal; a history that declares a pass
+    /// also fires its bundle's required checks.
     /// The case runs every pair before it fails and names each pair that
     /// departed with its ending and each pair whose run panicked, so a tree
     /// that changes the endings of two histories shows both.
