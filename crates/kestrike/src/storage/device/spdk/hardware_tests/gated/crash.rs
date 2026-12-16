@@ -5,7 +5,8 @@
 //! Invariants:
 //!
 //! - STANDING-FIRST: `fill` and `check` run the cell's standing fill and check through the seams those take, and
-//!   `kill` runs the standing stop over units that kill. No file of the cell changes.
+//!   `kill` runs the standing stop's own parts, its lock, its wait, its release and its final scan, over units
+//!   that kill. No file of the cell changes.
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
 //!   unchanged, in the order they were asked.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
@@ -1533,6 +1534,8 @@ impl Signals for Systemd {
     }
 }
 
+/// What the units of a `kill` noted: the units that took the signal, and the count of live units in the last
+/// listing.
 #[derive(Default)]
 struct Killed {
     units: Vec<String>,
@@ -1562,8 +1565,9 @@ impl<S: Signals> Units for Killing<'_, S> {
 }
 
 /// `kill_command` runs `kill` behind the guard of the exercise's other commands, which admits fewer spellings of
-/// the state path than the standing stop's guard of a recovery, over the binder of a stop; the lock, the wait and
-/// the release of the device are the standing stop's.
+/// the state path than the standing stop's guard of a recovery, over the binder of a stop. Its release is the
+/// standing release's two parts, the settlement and the `RELEASE` line, with the line written into the buffer
+/// that `kill_run` prints behind its `KILL` lines.
 pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     let host = Host::system();
     let caller = (own_euid(), &host);
@@ -1594,18 +1598,27 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
 /// The lifecycle lock and whether [`commands::alone`] ended a unit, with the identity read under that lock.
 type Identified = (std::fs::File, bool, Result<String, String>);
 
-/// `kill_run` is the standing stop's run over units that kill, so the stop's lifecycle lock, its wait for each
-/// unit's end, its release with the `RELEASE` line and its order are the standing ones. The standing stop exits
-/// 1 behind a start that left no clean end record, as every killed start does, so `kill_run` reads its own exit:
-/// 2 where the stop exits 2; 0 where a unit took the signal, the last listing shows no live unit, `release`
-/// answered that the device is released and no custody mark stands; and 1 otherwise, with each reason told.
+/// `kill_run` runs the standing stop's parts over units that kill, in the stop's order: the stop's lifecycle
+/// lock ([`commands::alone`]), and its wait for each unit's end, its release and its final scan of the start
+/// history ([`commands::stopped`]). It reads the identity record once, under the lock. Where none stands it
+/// drops the lock and hands the run to the standing stop whole ([`commands::stop_run`]), which releases nothing
+/// there: that stop's exit 2 stays 2 where no unit took the signal, and every other outcome of that path is a
+/// cut.
 ///
-/// `kill_run` emits the `KILL` lines first, followed by the bytes from `release`, then `CUSTODY`.
+/// The standing stop exits 1 behind a start that left no clean end record, as every killed start does, so
+/// `kill_run` reads its own exit: 0 where a unit took the signal, the last listing shows no live unit, the
+/// lock, the wait and the final scan each passed, `release` ran and answered that the device is released, no
+/// custody mark stands and every line was written; and 1 otherwise, with each reason told.
+///
+/// It writes nothing while the stop works. Behind the release it writes one `KILL` line for each unit that took
+/// the signal, then the `RELEASE` line that `release` left in its buffer, then `CUSTODY`; a line that cannot be
+/// written is a cut.
 ///
 /// Where no IOMMU is allowed and the boot's id is read, an early tenure stands under the stop mark of its boot,
-/// which a kill leaves, and the standing release then leaves the device bound. That mark and that device are no
-/// cut: `kill_run` prints `CUSTODY` with both facts and exits 0 behind a signalled unit that ended. It clears no
-/// mark, so the next bind waits for the host's next boot. A mark of another kind stays a cut.
+/// which a kill leaves, and the standing release then leaves the device bound. Where `release` ran and was
+/// refused under that mark, the mark and the device are no cut: `kill_run` prints `CUSTODY` with both facts and
+/// exits 0 behind a signalled unit that ended. A release that did not run is a cut under that mark too. It
+/// clears no mark, so the next bind waits for the host's next boot. A mark of another kind stays a cut.
 pub(crate) fn kill_run<S: Signals>(
     base: &Base,
     units: S,
