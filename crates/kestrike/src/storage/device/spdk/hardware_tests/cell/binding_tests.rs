@@ -11046,7 +11046,7 @@ super::binding::head_form! {
         let binder = bound.binder();
         let model = binder.host().sys().join("class/nvme/nvme1/model");
         std::fs::remove_file(model).unwrap();
-        let gated = super::super::gated::commands::Cased(binder);
+        let gated = super::super::gated::commands::Cased(binder, Default::default());
         let unread = gated.located(SERIAL).unwrap_err();
         assert_eq!(unread.unread.as_deref(), Some(MODEL));
         assert!(!unread.absent);
