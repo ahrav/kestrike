@@ -3089,11 +3089,14 @@ const LINE_BOUND: u64 = 16 * BLOCK_BOUND;
 /// line after `from` that is no suspect.
 /// [`Error::Held`] when an append still holds the list's lock after
 /// [`crate::store::LIST_WAIT`].
+/// `suspects` returns an error if `suspects.jsonl` resolves to a file
+/// other than the one the reader locked.
 pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize), Error> {
-    let Some(file) = crate::store::opened_host(&root.join("suspects.jsonl"))? else {
+    let path = root.join("suspects.jsonl");
+    let Some(file) = crate::store::opened_host(&path)? else {
         return Ok((Vec::new(), 0));
     };
-    file.shared(crate::store::LIST_WAIT)
+    file.shared(crate::store::LIST_WAIT, &path)
         .map_err(|error| Error::Held(format!("suspects.jsonl: {error}")))?;
     let mut file = BufReader::new(file);
     let mut suspects = Vec::new();

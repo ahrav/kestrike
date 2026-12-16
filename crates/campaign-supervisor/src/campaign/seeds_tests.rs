@@ -3114,6 +3114,39 @@ fn a_read_beside_an_append_whose_sync_fails_counts_no_line_the_append_rolls_back
 }
 
 #[test]
+fn a_read_that_waited_for_the_lock_refuses_a_list_whose_name_gives_another_file() {
+    use crate::step::Step;
+    let case = Case::new();
+    let (file, aside) = (case.root.join("suspects.jsonl"), case.root.join("aside"));
+    let line = json!({"campaign": "host", "profile": "upload", "run": 4, "counts": {"turns": 64}, "seed": 104, "build": "b0"});
+    crate::store::append_host(&file, format!("{line}\n").as_bytes()).unwrap();
+    let held = crate::store::list_host(&file).unwrap();
+    let (opened, opens) = std::sync::mpsc::channel();
+    let read = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let mut sent = false;
+            let observe = move |step| {
+                if step == Step::Stat && !std::mem::replace(&mut sent, true) {
+                    opened.send(()).unwrap();
+                }
+            };
+            crate::store::fixture::observed(observe, || {
+                suspects(&case.root, 0).map(|(listed, lines)| (listed.len(), lines))
+            })
+        });
+        opens.recv().unwrap();
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::write(&file, b"").unwrap();
+        drop(held);
+        waiting.join().unwrap()
+    });
+    assert!(
+        matches!(&read, Err(Error::Held(reason)) if reason.contains("suspects.jsonl")),
+        "{read:?}"
+    );
+}
+
+#[test]
 fn suspects_take_the_open_s_enoent_alone_as_no_list() {
     use crate::step::{Outcome, Step};
     let case = Case::new();

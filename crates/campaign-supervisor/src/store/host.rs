@@ -1719,6 +1719,21 @@ pub(super) fn locked(
     }
 }
 
+pub(super) fn gives(path: &Path, file: &fs::File) -> io::Result<bool> {
+    let opened = file.metadata()?;
+    let named = step::call(Step::Check, || match path.symlink_metadata() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        status => status.map(|status| Some((status.dev(), status.ino()))),
+    })?;
+    Ok(named == Some((opened.dev(), opened.ino())))
+}
+
+pub(super) fn renamed(path: &Path) -> io::Error {
+    let path = path.display();
+    let reason = format!("{path} gives another entry than the list this handle opened");
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
 /// Applies [`ListFile::trim`] to the list at `path`, and returns `Ok` for
 /// an open that reports `NotFound`.
 ///
@@ -1808,7 +1823,11 @@ impl<'a> ListFile<'a> {
             let reason = format!("{} is open as a list elsewhere", path.display());
             return Err(io::Error::new(io::ErrorKind::ResourceBusy, reason));
         }
-        Ok(Self { file, path, dir })
+        let list = Self { file, path, dir };
+        if !wait.is_zero() {
+            list.standing()?;
+        }
+        Ok(list)
     }
 
     /// The directory sync makes the list's directory entry durable after
@@ -1820,23 +1839,21 @@ impl<'a> ListFile<'a> {
         }
     }
 
-    /// For a list opened beneath a held directory, `standing` returns
-    /// `InvalidData` when the list's name gives another entry than the
-    /// opened file.
     fn standing(&self) -> io::Result<()> {
-        let Some(dir) = self.dir else {
-            return Ok(());
+        let named = match self.dir {
+            None => gives(&self.path, &self.file)?,
+            Some(dir) => {
+                let name = CString::new(self.path.as_os_str().as_encoded_bytes())
+                    .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+                let opened = self.file.metadata()?;
+                let named = step::call(Step::Check, || sys::present(&dir.0, &name))?;
+                named == Some((opened.dev(), opened.ino()))
+            }
         };
-        let name = CString::new(self.path.as_os_str().as_encoded_bytes())
-            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-        let opened = self.file.metadata()?;
-        let named = step::call(Step::Check, || sys::present(&dir.0, &name))?;
-        if named == Some((opened.dev(), opened.ino())) {
-            return Ok(());
+        match named {
+            true => Ok(()),
+            false => Err(renamed(&self.path)),
         }
-        let path = self.path.display();
-        let reason = format!("{path} gives another entry than the list the append opened");
-        Err(io::Error::new(io::ErrorKind::InvalidData, reason))
     }
 
     /// If an interrupted append leaves a trailing partial record, `trim`

@@ -126,12 +126,17 @@ impl Opened {
     /// `ResourceBusy` when another open still holds the file's exclusive
     /// `flock` after `wait` has elapsed. `shared` propagates other lock
     /// errors.
-    pub(crate) fn shared(&self, wait: std::time::Duration) -> io::Result<()> {
-        if super::host::locked(wait, || self.file.try_lock_shared())? {
-            return Ok(());
+    /// `shared` fails if `path` resolves to a different file than the one
+    /// opened.
+    pub(crate) fn shared(&self, wait: std::time::Duration, path: &Path) -> io::Result<()> {
+        if !super::host::locked(wait, || self.file.try_lock_shared())? {
+            let reason = "another open holds the file's exclusive lock";
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, reason));
         }
-        let reason = "another open holds the file's exclusive lock";
-        Err(io::Error::new(io::ErrorKind::ResourceBusy, reason))
+        match super::host::gives(path, &self.file)? {
+            true => Ok(()),
+            false => Err(super::host::renamed(path)),
+        }
     }
 
     /// The file's permission bits now, read from its descriptor.

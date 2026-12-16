@@ -915,3 +915,32 @@ fn an_output_measures_the_file_it_holds_and_gives_no_length_once_no_name_links_t
     assert_eq!(output.written().expect("the status query"), None);
     assert_eq!(fs::read(&path).expect("the name reads"), b"another file");
 }
+
+#[test]
+fn an_append_that_waited_for_the_lock_refuses_a_list_whose_name_gives_another_file() {
+    let case = Case::new();
+    let (path, aside) = (case.root.join("suspects.jsonl"), case.root.join("aside"));
+    fs::write(&path, b"first\n").expect("the file");
+    let held = super::list_host(&path).expect("the list opens");
+    let (opened, opens) = std::sync::mpsc::channel();
+    let appended = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            let mut sent = false;
+            let observe = move |step| {
+                if step == Step::Stat && !std::mem::replace(&mut sent, true) {
+                    opened.send(()).expect("the case waits for the open");
+                }
+            };
+            observed(observe, || super::append_host(&path, b"line\n"))
+        });
+        opens.recv().expect("the append opened the list");
+        fs::rename(&path, &aside).expect("the list moves aside");
+        fs::write(&path, b"other\n").expect("another file at the name");
+        drop(held);
+        waiting.join().expect("the append returns")
+    });
+    let refused = appended.expect_err("the append refuses the list that left its name");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(fs::read(&aside).expect("the moved list reads"), b"first\n");
+    assert_eq!(fs::read(&path).expect("the name reads"), b"other\n");
+}
