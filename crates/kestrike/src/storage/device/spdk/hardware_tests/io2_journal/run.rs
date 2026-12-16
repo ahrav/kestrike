@@ -6,7 +6,7 @@
 //!
 //! The run writes a samples file a span, each with the tape's header and the five phases the judge reads: the first holds the load's fills under `load` and the span "journal" under `steady`, the second the span "journal-capture" under `steady`, and every other phase is opened and closed with no row.
 //!
-//! The zeroing is the cell's, over the cell's prefix of the tenure's shape: the roots, the checkpoint slots and the journal's first blocks. A journal block of the tenure's plan past that prefix keeps what the device held; the run writes each block it seals and reads none back.
+//! The zeroing is the cell's, over the cell's prefix of the tenure's shape: the roots, the checkpoint slots and the journal's first blocks. A journal block of the tenure's plan past that prefix keeps what the device held; the run writes there only blocks its log sealed, and reads none back.
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
@@ -132,7 +132,7 @@ fn charged<'r>(charges: &[u64], mut rows: impl Iterator<Item = &'r Row>) -> Opti
 ///
 /// # Errors
 ///
-/// `tape` for a tape of another rate, a load of another count than the population or an open section short of the steady rows; `tape: a row fills a filled key` where a load row is not the fill of the next key or a steady row is neither a get of a loaded key nor a get of the next new key; `tape: a row of a class the shape does not hold`; and `shape` with the reason for a volume past its first 64 GiB, for a tenure the shape's volume does not admit, or for one whose payload does not hold the load and both spans' new keys, so that every key the run fills lies inside the shape's volume.
+/// `tape` for a tape of another rate, a load of another count than the population or an open section short of the steady rows; `tape: a row fills a filled key` where a load row is not the fill of the next key or a steady row is neither a get of a loaded key nor a get of the next new key; `tape: a row of a class the shape does not hold` for a load row or a steady row of such a class; and `shape` with the reason for a volume past its first 64 GiB, for a tenure the shape's volume does not admit, or for one whose payload does not hold the load and both spans' new keys, so that every key the run fills lies inside the shape's volume.
 fn fitted(plan: &Plan, tape: &Tape) -> Result<(Planned, u64), Cut> {
     let same = tape.rate() == plan.rate && tape.load().len() as u64 == plan.population;
     let steady = steady(plan, tape).filter(|_| same);
@@ -161,12 +161,16 @@ fn fitted(plan: &Plan, tape: &Tape) -> Result<(Planned, u64), Cut> {
     let planned = blocks(&shape, keys).and_then(|blocks| Planned::new(&shape, blocks + 1));
     let planned = planned.map_err(shaped)?;
     let (offered, charges) = planned.room().map_err(shaped)?;
+    let classed = |row: &Row| row.request.class < charges.len();
+    if !tape.load().iter().chain(steady).all(classed) {
+        return Err(Cut::new("tape: a row of a class the shape does not hold"));
+    }
     let new = steady
         .iter()
         .filter(|row| row.request.key >= plan.population);
     let need = (charged(&charges, tape.load().iter()).zip(charged(&charges, new)))
         .and_then(|(load, new)| load.checked_add(new.checked_mul(2)?));
-    let need = need.ok_or_else(|| Cut::new("tape: a row of a class the shape does not hold"))?;
+    let need = need.ok_or_else(|| shaped("payload: the charge past u128".to_owned()))?;
     if need > u128::from(offered) {
         return Err(shaped(format!(
             "payload: the load and both spans' new keys charge {need} units of {offered}"

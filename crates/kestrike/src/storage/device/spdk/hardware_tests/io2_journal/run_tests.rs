@@ -487,7 +487,7 @@ fn a_pass_that_stays_behind_the_capture_span_cuts_the_run_a_gap_behind_its_close
     assert!(!ran.intact && !ran.stands() && !ran.capture_stands());
 }
 
-/// The 95 percent rule's two sides, by the io2 case's rule for a span: a pass in flight for exactly 95 percent of the capture span holds it and its lines stand, a pass a microsecond of the span below that does not, and a microsecond of released time stands the span's lines down whatever its share. A span whose record count rose by another number than its acknowledged fills is not recorded, and its lines do not stand; for the load or the span "journal" that stands every line of the run down. A pass that did not run intact to its end stands the capture span's lines down alone, and a cut run every line.
+/// The 95 percent rule's two sides, by the io2 case's rule for a span: a pass in flight for exactly 95 percent of the capture span holds it and its lines stand, a pass a microsecond of the span below that does not, and a microsecond of released time stands the span's lines down whatever its share. A span whose record count rose by another number than its acknowledged fills is not recorded, and its lines do not stand; for the load or the span "journal" that stands every line of the run down. A pass that did not run intact to its end stands the capture span's lines down alone, and a cut run every line. A stretch that did not close, or a samples file with a phase left open, stands down the lines it carries: the capture span's alone for the capture span and the second file, every line for the load and the first file.
 #[test]
 fn a_span_is_held_at_95_percent_in_flight_and_not_a_microsecond_below() {
     assert_eq!(SHARE_PERCENT, 95);
@@ -533,6 +533,24 @@ fn a_span_is_held_at_95_percent_in_flight_and_not_a_microsecond_below() {
     whole.intact = false;
     assert_eq!((whole.stands(), whole.capture_stands()), (true, false));
     (whole.intact, whole.cut) = (true, Some(Cut::new("a made cut")));
+    assert_eq!((whole.stands(), whole.capture_stands()), (false, false));
+    whole.cut = None;
+
+    let three = whole.closed.clone();
+    whole.closed = three[..2].to_vec();
+    assert_eq!((whole.stands(), whole.capture_stands()), (true, false));
+    whole.closed = three[1..].to_vec();
+    assert_eq!((whole.stands(), whole.capture_stands()), (false, false));
+    whole.closed = three;
+    let unclosed = || {
+        let mut samples = Samples::bounded(FILE_LIMIT);
+        samples.begin("load", 0, None).unwrap();
+        samples
+    };
+    let kept = std::mem::replace(&mut whole.capture, unclosed());
+    assert_eq!((whole.stands(), whole.capture_stands()), (true, false));
+    whole.capture = kept;
+    whole.journal = unclosed();
     assert_eq!((whole.stands(), whole.capture_stands()), (false, false));
 }
 
@@ -584,6 +602,9 @@ fn a_tape_the_run_cannot_play_cuts_it_ahead_of_the_zeroing() {
     classless.shape.classes.truncate(1);
     let unheld = "tape: a row of a class the shape does not hold";
     assert_eq!(cut(&classless, TAPE), unheld);
+    let hit = TAPE.replace("[0,\"get\",4,1,1]", "[0,\"get\",4,2,1]");
+    assert_ne!(hit, TAPE, "premise: the row stands in the golden tape");
+    assert_eq!(cut(&plan, &hit), unheld, "a steady row of a loaded key");
     let mut small = plan.clone();
     small.shape.bytes = 12 << 20;
     let short = cut(&small, TAPE);
