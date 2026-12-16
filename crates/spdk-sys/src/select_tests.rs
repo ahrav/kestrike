@@ -1121,6 +1121,8 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
         ("MAKEFLAGS", "DESTDIR=/elsewhere"),
         ("GNUMAKEFLAGS", "-e"),
         ("MAKEFILES", "/elsewhere.mk"),
+        ("PIP_ROOT", "/elsewhere"),
+        ("PIP_CONFIG_FILE", "/elsewhere.conf"),
         ("CONFIG_PREFIX", "/elsewhere"),
         ("CONFIG_LIBDIR", ""),
         ("bindir", "/elsewhere/bin"),
