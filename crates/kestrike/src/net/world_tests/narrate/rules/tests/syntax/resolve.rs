@@ -50,6 +50,28 @@ impl Corpus {
             .iter()
             .map(|file| (file.path.as_str(), &file.possible_modules))
             .collect();
+        // Rust rejects cyclic `include!` expansion, and a file that its own
+        // includes reach would keep itself live in the dead-route pass.
+        let graph: BTreeMap<&str, &[String]> = files
+            .iter()
+            .map(|file| (file.path.as_str(), file.includes.as_slice()))
+            .collect();
+        let mut cycle_errors = Vec::new();
+        for (start, includes) in &graph {
+            let mut stack: Vec<&str> = includes.iter().map(String::as_str).collect();
+            let mut seen = BTreeSet::new();
+            while let Some(next) = stack.pop() {
+                if next == *start {
+                    cycle_errors.push(format!("{start}: an include! cycle reaches the file"));
+                    break;
+                }
+                if seen.insert(next)
+                    && let Some(more) = graph.get(next)
+                {
+                    stack.extend(more.iter().map(String::as_str));
+                }
+            }
+        }
         // A file that only known-false routes reach contributes no owner,
         // diagnostic or include, so the map is read again without the dead
         // files until the dead set holds.
@@ -90,6 +112,7 @@ impl Corpus {
             }
             dead = next;
         };
+        module_errors.extend(cycle_errors);
         module_errors.sort_unstable();
         module_errors.dedup();
         // A file that every route reaches through a known-false `mod`

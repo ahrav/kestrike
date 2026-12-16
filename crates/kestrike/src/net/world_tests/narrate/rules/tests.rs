@@ -5152,3 +5152,31 @@ fn an_included_file_stands_in_its_invocation_module() {
         "{report:?}"
     );
 }
+
+#[test]
+fn an_include_cycle_fails_the_scan() {
+    let root = (
+        "lib.rs",
+        "#[cfg(any())] mod hidden;\n#[cfg(any())] mod first;",
+    );
+    let hidden = (
+        "hidden.rs",
+        "::core::include!(\"hidden.rs\");\npub fn run() { Failure::Violation(0, \"hidden\"); }",
+    );
+    let first = (
+        "first.rs",
+        "::core::include!(\"second.rs\");\npub fn run() { Failure::Violation(0, \"first\"); }",
+    );
+    let second = ("second.rs", "::core::include!(\"first.rs\");");
+    let report = ast_fixture(&[root, hidden, first, second], false).scan();
+    for path in ["first.rs", "hidden.rs", "second.rs"] {
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure
+                    .ends_with(&format!("{path}: an include! cycle reaches the file"))),
+            "{report:?}"
+        );
+    }
+}
