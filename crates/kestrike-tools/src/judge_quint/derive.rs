@@ -7,6 +7,8 @@
 //! constants, and a second-turn refusal replaces the first turn's. The receipt takes each digest
 //! from the rule's single read of the file, so the digest covers the bytes judged.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::cases::Reads;
@@ -21,6 +23,7 @@ use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Code, Error, Refusal};
 use crate::json::{self, Object, Value};
 use crate::ownership::{is_dir, is_file};
+use crate::paths::pure_bytes;
 use crate::python::hexdigest;
 use crate::quint_check::Case;
 use crate::text::Text;
@@ -277,15 +280,13 @@ struct Inputs {
     constants: Value,
 }
 
-fn digest_of(directory: &Path, below: &Path, reads: &Reads) -> Result<String, Error> {
-    match reads.digest(below) {
-        Some(digest) => Ok(digest.to_owned()),
-        None => Ok(read_below(directory, below)?.digest().to_owned()),
-    }
-}
-
 fn regular(path: &Path) -> Result<bool, Error> {
     is_file(path).map_err(|error| Error::Os(error.into_error()))
+}
+
+fn regular_below(directory: &Path, below: &Path) -> Result<bool, Error> {
+    let pure = pure_bytes(directory.as_os_str().as_bytes());
+    regular(&Path::new(OsStr::from_bytes(&pure)).join(below))
 }
 
 fn texts(lines: impl IntoIterator<Item = Text>) -> Vec<Value> {
@@ -308,17 +309,19 @@ fn second_turn(
     let mut pins = None;
     for name in EVIDENCE_FILES {
         let below = Path::new(name);
-        if !regular(&evidence.join(below))? {
-            continue;
-        }
-        if name == "pins.txt" {
-            let read = read_below(evidence, below)?;
-            named.insert(name, Value::String(Text::from(read.digest())));
-            pins = Some(read);
-        } else {
-            let digest = digest_of(evidence, below, reads)?;
-            named.insert(name, Value::String(Text::from(digest)));
-        }
+        let saved = reads.digest(below).filter(|_| name != "pins.txt");
+        let digest = match saved {
+            Some(digest) => digest.to_owned(),
+            None if !regular(&evidence.join(below))? => continue,
+            None if name == "pins.txt" => {
+                let read = read_below(evidence, below)?;
+                let digest = read.digest().to_owned();
+                pins = Some(read);
+                digest
+            }
+            None => read_below(evidence, below)?.digest().to_owned(),
+        };
+        named.insert(name, Value::String(Text::from(digest)));
     }
     taken.inputs = named;
     let (top, registry) = (bound.top, bound.registry);
@@ -332,13 +335,16 @@ fn second_turn(
                 .insert(record, Value::String(Text::from(digest)));
         }
     }
-    if regular(&registry.join(REGISTRY))? {
-        let digest = match &judged.registry {
-            Some((_, digest)) => digest.clone(),
-            None => read_below(registry, Path::new(REGISTRY))?
+    let digest = match &judged.registry {
+        Some((_, digest)) => Some(digest.clone()),
+        None if regular_below(registry, Path::new(REGISTRY))? => Some(
+            read_below(registry, Path::new(REGISTRY))?
                 .digest()
                 .to_owned(),
-        };
+        ),
+        None => None,
+    };
+    if let Some(digest) = digest {
         taken
             .inputs
             .insert(REGISTRY, Value::String(Text::from(digest)));
@@ -348,11 +354,14 @@ fn second_turn(
             .to_os()
             .map(PathBuf::from)
             .ok_or_else(|| Error::Value(format!("{} names no file", name.repr())))?;
-        if regular(&top.join(path))? {
-            let digest = read.map_err(rebuilt)?;
-            taken
-                .inputs
-                .insert(name.clone(), Value::String(Text::from(digest)));
+        match read {
+            Ok(digest) => {
+                taken
+                    .inputs
+                    .insert(name.clone(), Value::String(Text::from(digest)));
+            }
+            Err(error) if regular(&top.join(path))? => return Err(rebuilt(error)),
+            Err(_) => {}
         }
     }
     for path in judge_files() {
