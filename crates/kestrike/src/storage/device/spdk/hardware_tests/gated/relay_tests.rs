@@ -1,6 +1,6 @@
 use super::super::cell::cap::Capped;
 use super::relay::{Relayed, Sampled};
-use crate::storage::device::loss_pairing::{gone, reports, reset};
+use crate::storage::device::loss_pairing::{Subject, reports};
 use crate::storage::device::sim::{
     Mode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, Unwind, sim,
 };
@@ -29,27 +29,31 @@ fn relayed() -> (Relayed<SimDisk>, SimControl) {
 
 #[test]
 fn the_sampling_wrapper_forwards_its_simulated_device_s_loss_and_word() {
-    let (disk, control) = simulated();
-    let mut disk = Sampled::new(disk);
-    reports::<Sampled<SimDisk>>(&mut disk, gone(&control), reset(&control));
+    reports::<Sampled<SimDisk>>(|| {
+        let (disk, control) = simulated();
+        Subject::simulated(Sampled::new(disk), control)
+    });
 }
 
 #[test]
 fn the_relay_s_word_reads_the_loss_of_the_driver_it_samples() {
-    let (mut disk, control) = relayed();
-    reports::<Relayed<SimDisk>>(&mut disk, gone(&control), reset(&control));
+    reports::<Relayed<SimDisk>>(|| {
+        let (disk, control) = relayed();
+        Subject::simulated(disk, control)
+    });
 }
 
 #[test]
 #[should_panic(expected = "a word taken behind the fault misses the loss")]
 fn a_relay_over_a_driver_whose_word_behind_the_fault_no_loss_sets_fails_the_loss_pairing() {
     use crate::storage::device::disk_contract_control_tests::{Broken, fresh_at_fault};
-    let (disk, control) = fresh_at_fault();
-    let cap = disk.geometry().capacity;
-    let capped = Capped::new(disk, cap)
-        .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
-    let mut disk = Relayed::over(capped);
-    reports::<Relayed<Broken>>(&mut disk, gone(&control), reset(&control));
+    reports::<Relayed<Broken>>(|| {
+        let (disk, control) = fresh_at_fault();
+        let cap = disk.geometry().capacity;
+        let capped = Capped::new(disk, cap)
+            .unwrap_or_else(|(refusal, _)| panic!("the cap fits the device: {refusal:?}"));
+        Subject::simulated(Relayed::over(capped), control)
+    });
 }
 
 fn pick(disk: &mut Relayed<SimDisk>) {

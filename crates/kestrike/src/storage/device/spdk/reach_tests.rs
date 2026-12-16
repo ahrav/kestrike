@@ -3226,16 +3226,18 @@ unsafe impl Disk for Recording<'_> {
 
 #[test]
 fn the_recording_wrapper_forwards_its_scripted_driver_s_loss_and_word() {
-    SCRIPT.take();
-    let disk = SpdkDisk::<Scripted>::scripted(
-        "scripted:recording-loss-pairing",
-        super::disk_tests::limits(4),
-    );
-    crate::storage::device::loss_pairing::reports::<Recording<'_>>(
-        &mut Recording(disk),
-        |disk| super::disk_tests::refuse_submit_as_gone(&mut disk.0),
-        |disk| disk.quiesce(),
-    );
+    let mut made = 0;
+    crate::storage::device::loss_pairing::reports::<Recording<'_>>(|| {
+        SCRIPT.take();
+        made += 1;
+        let address = format!("scripted:recording-loss-pairing-{made}");
+        let disk = SpdkDisk::<Scripted>::scripted(&address, super::disk_tests::limits(4));
+        crate::storage::device::loss_pairing::Subject::new(
+            Recording(disk),
+            |disk| super::disk_tests::refuse_submit_as_gone(&mut disk.0),
+            |disk| disk.quiesce(),
+        )
+    });
 }
 
 type Cold<'s, 'a, 'l> =

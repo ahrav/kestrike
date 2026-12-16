@@ -2076,11 +2076,12 @@ fn late_store(
 
 #[test]
 fn a_late_store_wrapper_forwards_its_simulated_device_s_loss_and_word() {
-    let (disk, control) = sim(config(37, Mode::Direct));
-    let (target, at_pick) = (CommandToken::from_raw(0), false);
-    let mut disk = late_store(disk, control.clone(), target, Late::AtStop, at_pick);
-    let (fault, stop) = (loss_pairing::gone(&control), loss_pairing::reset(&control));
-    loss_pairing::reports::<LateStore>(&mut disk, fault, stop);
+    loss_pairing::reports::<LateStore>(|| {
+        let (disk, control) = sim(config(37, Mode::Direct));
+        let (target, at_pick) = (CommandToken::from_raw(0), false);
+        let disk = late_store(disk, control.clone(), target, Late::AtStop, at_pick);
+        loss_pairing::Subject::simulated(disk, control)
+    });
 }
 
 /// Runs the shared contract over the given device with one late access to

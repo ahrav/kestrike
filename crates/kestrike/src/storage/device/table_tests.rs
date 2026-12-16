@@ -2959,16 +2959,20 @@ unsafe impl super::Disk for Silent {
 
 #[test]
 fn the_recording_wrapper_forwards_its_simulated_device_s_loss_and_word() {
-    use super::loss_pairing::{gone, reports, reset};
-    let (disk, control) = sim(config(37));
-    reports::<Recording>(&mut Recording(disk), gone(&control), reset(&control));
+    use super::loss_pairing::{Subject, reports};
+    reports::<Recording>(|| {
+        let (disk, control) = sim(config(37));
+        Subject::simulated(Recording(disk), control)
+    });
 }
 
 #[test]
 fn the_silent_wrapper_forwards_its_simulated_device_s_loss_and_word() {
-    use super::loss_pairing::{gone, reports, reset};
-    let (disk, control) = sim(config(37));
-    reports::<Silent>(&mut Silent(disk), gone(&control), reset(&control));
+    use super::loss_pairing::{Subject, reports};
+    reports::<Silent>(|| {
+        let (disk, control) = sim(config(37));
+        Subject::simulated(Silent(disk), control)
+    });
 }
 
 #[test]

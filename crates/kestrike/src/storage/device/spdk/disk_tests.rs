@@ -1829,13 +1829,14 @@ fn read_then_submit(disk: &mut SpdkDisk<'_, Scripted>) -> Option<RefusalReason> 
 
 #[test]
 fn the_scripted_driver_s_word_reads_the_loss_a_refused_submit_latches_behind_its_stop() {
-    SCRIPT.take();
-    let mut disk = SpdkDisk::<Scripted>::scripted("scripted:loss-pairing", limits(4));
-    super::super::loss_pairing::reports::<SpdkDisk<'_, Scripted>>(
-        &mut disk,
-        refuse_submit_as_gone,
-        |disk| disk.quiesce(),
-    );
+    let mut made = 0;
+    super::super::loss_pairing::reports::<SpdkDisk<'_, Scripted>>(|| {
+        SCRIPT.take();
+        made += 1;
+        let address = format!("scripted:loss-pairing-{made}");
+        let disk = SpdkDisk::<Scripted>::scripted(&address, limits(4));
+        super::super::loss_pairing::Subject::new(disk, refuse_submit_as_gone, |disk| disk.quiesce())
+    });
 }
 
 pub(super) fn refuse_submit_as_gone(disk: &mut SpdkDisk<'_, Scripted>) {

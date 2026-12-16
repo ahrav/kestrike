@@ -284,6 +284,16 @@ fn block_comment_end(source: &str, mut at: usize) -> usize {
 /// tick and its name. Raw identifiers and raw lifetimes lose their `r#`
 /// prefix.
 pub(crate) fn tokens(source: &str) -> Vec<&str> {
+    projected(source, false)
+}
+
+/// Splits `source` as [`tokens`] does, except that each closed string or char literal, with its prefix and
+/// suffix, yields one token of its source text.
+pub(crate) fn literal_tokens(source: &str) -> Vec<&str> {
+    projected(source, true)
+}
+
+fn projected(source: &str, literals: bool) -> Vec<&str> {
     let mut out = Vec::new();
     let mut at = 0;
     while at < source.len() {
@@ -291,6 +301,7 @@ pub(crate) fn tokens(source: &str) -> Vec<&str> {
         let text = &source[at..end];
         match kind {
             Lexeme::Space | Lexeme::Comment => {}
+            Lexeme::Str { .. } | Lexeme::Char if literals => out.push(text),
             Lexeme::Str { .. } => {
                 if text.starts_with("b\"") || text.starts_with("c\"") {
                     out.push(&text[..1]);
@@ -928,7 +939,23 @@ fn cooked_prefixes_share_a_lexeme_and_project_a_separate_token() {
     ] {
         assert_eq!(lexeme(text, 0), (kind, text.len()), "{text}");
         assert_eq!(tokens(text), [mark, placeholder], "{text}");
+        assert_eq!(literal_tokens(text), [text], "{text}");
     }
+}
+
+#[test]
+fn literal_tokens_differ_from_tokens_only_at_closed_literals() {
+    let source = "f(b\"a\"x, 'c', r#\"d\"#, b'e', 'g, \"h";
+    let kept = ["b\"a\"x", "'c'", "r#\"d\"#", "b'e'"];
+    let open = ["'", "g", ",", UNTERMINATED];
+    let head = [
+        "f", "(", kept[0], ",", kept[1], ",", kept[2], ",", kept[3], ",",
+    ];
+    assert_eq!(literal_tokens(source), [&head[..], &open[..]].concat());
+    let erased = [
+        "f", "(", "b", "\"\"", ",", "''", ",", "\"\"", ",", "b", "''", ",",
+    ];
+    assert_eq!(tokens(source), [&erased[..], &open[..]].concat());
 }
 
 #[test]
