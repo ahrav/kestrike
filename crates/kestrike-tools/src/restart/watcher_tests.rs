@@ -1890,11 +1890,19 @@ fn the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_el
     let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
     rustix::fs::mknodat(rustix::fs::CWD, &named, rustix::fs::FileType::Fifo, mode, 0)
         .expect("a FIFO is made");
+    rustix::fs::chmodat(rustix::fs::CWD, &named, mode, rustix::fs::AtFlags::empty())
+        .expect("the FIFO's mode is set");
     let reading = File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(&named);
     let reading = OwnedFd::from(reading.expect("the FIFO's read end opens"));
+    let found = rustix::fs::fstat(&reading).expect("the opened file's record reads");
+    assert_eq!(
+        found.st_mode & (libc::S_IFMT | 0o7777),
+        libc::S_IFIFO | mode.bits(),
+        "the opened file is a FIFO whose owner alone reads and writes it"
+    );
     let writing = File::options().write(true).open(&named);
     let writing = writing.expect("the FIFO's write end opens");
     let unsupported = unwaited(writing.as_raw_fd(), b".") == -1
