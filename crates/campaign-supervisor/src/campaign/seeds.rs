@@ -2667,7 +2667,7 @@ pub(super) fn sweep(plan: &Plan) -> Result<Value, Error> {
     // A sweep killed during an append leaves a record without its newline
     // at the end of the list. It is cut here, under the root's lock, so
     // the next append starts a line; the reader passes it over until then.
-    crate::store::trim_host(&plan.root.join("suspects.jsonl")).map_err(held)?;
+    crate::store::trim_host(&plan.root.join("suspects.jsonl"), LINE_BOUND + 1).map_err(held)?;
     // A cgroup root another sweep holds is busy, as a held sweep root is.
     let cgroup = pen::claim(&plan.cgroup)
         .map_err(held)?
@@ -3085,13 +3085,8 @@ const LINE_BOUND: u64 = 16 * BLOCK_BOUND;
 /// A `suspects.jsonl` that cannot be read, a line past the bound, or a
 /// line after `from` that is no suspect.
 pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize), Error> {
-    let file = match crate::store::open_host(&root.join("suspects.jsonl")) {
-        Err(crate::store::Unreadable::Io(error))
-            if error.kind() == std::io::ErrorKind::NotFound =>
-        {
-            return Ok((Vec::new(), 0));
-        }
-        file => file?,
+    let Some(file) = crate::store::opened_host(&root.join("suspects.jsonl"))? else {
+        return Ok((Vec::new(), 0));
     };
     let mut file = BufReader::new(file);
     let mut suspects = Vec::new();
