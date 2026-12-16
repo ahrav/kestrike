@@ -1678,6 +1678,20 @@ fn a_count_that_moves_across_every_closing_pass_fails_the_walk_at_the_bound() {
     );
 }
 
+/// The count moves across each of the first sixteen passes and stands
+/// across the seventeenth, as on a host where unrelated tasks start during
+/// sixteen windows in a row: the one quiet window ends the walk.
+#[test]
+fn a_count_that_moves_across_sixteen_passes_and_then_stands_ends_the_walk() {
+    let counts: Vec<Option<u64>> = (0..=16).chain([16]).map(Some).collect();
+    let (ended, calls) = close(&counts, true);
+    let made = |call: &str| calls.iter().filter(|made| **made == call).count();
+    assert_eq!(
+        (ended, made("pass"), made("wait"), made("count")),
+        (true, 17, 17, 18)
+    );
+}
+
 #[test]
 fn the_count_of_entered_tasks_is_the_number_on_the_processes_line_of_stat() {
     let stat = "cpu  10 0 20 300 0 0 0 0 0 0\nintr 5 1 2\nctxt 99\nbtime 1700000000\n\
