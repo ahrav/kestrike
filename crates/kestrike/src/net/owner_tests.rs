@@ -152,6 +152,10 @@ thread_local! {
     /// differently, by position in the batch.
     pub(super) static RELABEL: std::cell::RefCell<Vec<(usize, Relabel)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+
+    /// While set on this thread, a [`Mux`] receive hands each link every slot of the batch the earlier links
+    /// left, as a socket hands a batch to the senders whose datagrams wait.
+    pub(super) static LEND_SLOTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// While a swallow is pending, the next [`Mux`] receive that fills a slot
@@ -243,7 +247,12 @@ impl<'a> Datagrams<'a> for Mux<'a> {
         let mut got = 0;
         let links = self.ends.iter_mut().chain(&mut self.strangers).zip(sources);
         for (at, (end, peer)) in links.enumerate() {
-            let room = share.min(into.len().min(meta.len()) - got);
+            let left = into.len().min(meta.len()) - got;
+            let room = if LEND_SLOTS.get() {
+                left
+            } else {
+                share.min(left)
+            };
             // As the receive contract requires, every lease handed back
             // counts: a later link's call error ends the batch with the
             // count so far, and only the first link's error fails the call.

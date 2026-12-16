@@ -12,7 +12,7 @@ use super::datagram::MAX_DATAGRAM;
 use super::fetch::Outcome;
 use super::frame::{Kind, Status};
 use super::owner::{DropReason, OwnerConfig};
-use super::owner_tests::{OWNER, PRINCIPALS, payload};
+use super::owner_tests::{LEND_SLOTS, OWNER, PRINCIPALS, payload};
 use super::put::PutConfig;
 use super::put_tests::{Scene, cancel, error, prepare, request, scene_with};
 use super::requests::RequestId;
@@ -58,6 +58,10 @@ struct Flood {
     cancels_at: Option<u64>,
     /// Milliseconds the flooding peer's BEGIN asks for its upload.
     flood_wait_ms: u32,
+    /// The multiplexer hands a link every slot of a receive batch the earlier link left.
+    lends_slots: bool,
+    /// The first turn and the count of the turns in which the device completes no command.
+    stall: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +80,8 @@ struct Seen {
     debited: u64,
     /// Turns whose debit left less than one fragment of the budget.
     spent_turns: u64,
+    /// The copy budget's debit in each of the first 40 of those turns.
+    first_debits: Vec<usize>,
     flood_errors: Vec<Status>,
     /// Frames the owner sent the flooding peer in those turns, by kind and status.
     answers: BTreeMap<String, u64>,
@@ -104,6 +110,13 @@ fn turn(scene: &mut Scene<'_, '_>) {
     scene.turn_with(&mut [(Actor::Client(0), &mut |clients, _, now| {
         let _ = clients[0].poll(now);
     })]);
+}
+
+/// One turn in which the device completes no command: client 0's poll, then the links and the owner.
+fn stalled_turn(scene: &mut Scene<'_, '_>) {
+    let now = scene.turn * 100;
+    let _ = scene.clients[0].poll(now);
+    scene.polls(1);
 }
 
 /// Brings the flooding peer's upload to READY and delivers the fragments it will resend: fragments 1 to 3, held
@@ -226,7 +239,24 @@ impl Frames {
     }
 }
 
+/// Sets the multiplexer's slot lending on this thread and clears it on drop.
+struct Lending;
+
+impl Lending {
+    fn set(on: bool) -> Self {
+        LEND_SLOTS.set(on);
+        Self
+    }
+}
+
+impl Drop for Lending {
+    fn drop(&mut self) {
+        LEND_SLOTS.set(false);
+    }
+}
+
 fn run(flood: Flood) -> Seen {
+    let _lending = Lending::set(flood.lends_slots);
     let mut seen = None;
     scene_with(config(flood), &PRINCIPALS, |mut scene| {
         let (at, serial, flood_object, kept) = arm(&mut scene, flood.kept, flood.flood_wait_ms);
@@ -260,6 +290,7 @@ fn run(flood: Flood) -> Seen {
         let (mut next, mut turns) = (0u32, 0u64);
         let (mut debited, mut spent_turns) = (0u64, 0u64);
         let mut flood_errors = Vec::new();
+        let mut first_debits = Vec::new();
         let mut answers = BTreeMap::new();
         let mut bytes = Vec::new();
         let decided = |scene: &Scene<'_, '_>| match (put, get) {
@@ -276,13 +307,23 @@ fn run(flood: Flood) -> Seen {
                 scene.inject(FLOODER, &stop);
             }
             frames.send(&mut scene, flood);
-            turn(&mut scene);
+            if flood
+                .stall
+                .is_some_and(|(first, count)| (first..first + count).contains(&turns))
+            {
+                stalled_turn(&mut scene);
+            } else {
+                turn(&mut scene);
+            }
             if let Some(get) = get {
                 while let Some(fragment) = scene.clients[0].take(get) {
                     bytes.extend_from_slice(fragment.bytes());
                 }
             }
             let copied = scene.owner.put_turn_copy_bytes();
+            if first_debits.len() < 40 {
+                first_debits.push(copied);
+            }
             debited += copied as u64;
             spent_turns += u64::from(flood.copy_bytes - copied < FRAGMENT);
             for header in scene.sent(FLOODER) {
@@ -324,6 +365,7 @@ fn run(flood: Flood) -> Seen {
             declined,
             debited,
             spent_turns,
+            first_debits,
             flood_errors,
             answers,
             exact,
@@ -348,6 +390,8 @@ fn resends(copy_bytes: usize, batch: u32, resends_a_turn: usize, kept: Kept) -> 
         reads: false,
         cancels_at: None,
         flood_wait_ms: 1_000,
+        lends_slots: false,
+        stall: None,
     }
 }
 
@@ -356,7 +400,8 @@ fn row(label: &str, flood: Flood) -> Seen {
     if printing() {
         println!(
             "row {label} copy_bytes={} batch={} resends_a_turn={} kept={:?} gets_a_turn={} begins_a_turn={} \
-             object_fragments={} wait_us={} reads={} cancels_at={:?} flood_wait_ms={} | upload={:?} \
+             object_fragments={} wait_us={} reads={} cancels_at={:?} flood_wait_ms={} lends_slots={} stall={:?} | \
+             upload={:?} \
              read={:?} turns={} resends_sent={} declined={} debited={} spent_turns={} flood_errors={:?} \
              answers={:?} exact={} recovered={} put={:?}",
             flood.copy_bytes,
@@ -370,6 +415,8 @@ fn row(label: &str, flood: Flood) -> Seen {
             flood.reads,
             flood.cancels_at,
             flood.flood_wait_ms,
+            flood.lends_slots,
+            flood.stall,
             seen.upload,
             seen.read,
             seen.turns,
@@ -383,6 +430,9 @@ fn row(label: &str, flood: Flood) -> Seen {
             seen.recovered,
             seen.put,
         );
+        if flood.stall.is_some() {
+            println!("debits {label} {:?}", seen.first_debits);
+        }
     }
     seen
 }
@@ -411,6 +461,36 @@ fn outside_flood_resends_against_the_copy_budget() {
             ..resends(2 * MAX_DATAGRAM, 8, 2, Kept::Held)
         };
         row("remainder-by-size", flood);
+    }
+    for resends_a_turn in [0, 4, 6, 7, 8] {
+        let flood = Flood {
+            lends_slots: true,
+            ..resends(OWNER.put.copy_bytes, 8, resends_a_turn, Kept::Held)
+        };
+        row("lent-slots", flood);
+        for count in [2, 10, 50] {
+            let stalled = Flood {
+                stall: Some((0, count)),
+                ..flood
+            };
+            row("lent-slots-stalled", stalled);
+        }
+    }
+    for fragments in [4, 6, 7] {
+        for resends_a_turn in [fragments, 8] {
+            let flood = Flood {
+                lends_slots: true,
+                ..resends(fragments * FRAGMENT, 8, resends_a_turn, Kept::Held)
+            };
+            row("lent-slots-below-batch", flood);
+        }
+    }
+    for resends_a_turn in [0, 4] {
+        let stalled = Flood {
+            stall: Some((0, 10)),
+            ..resends(OWNER.put.copy_bytes, 8, resends_a_turn, Kept::Held)
+        };
+        row("stalled", stalled);
     }
     let stopping = resends(3 * FRAGMENT, 8, 3, Kept::Held);
     for flood_wait_ms in [1_000, 30_000] {
@@ -515,6 +595,49 @@ fn one_peers_resends_at_the_copy_budget_stop_the_other_peers_upload() {
             "{kept:?}: an upload after the flood publishes"
         );
     }
+}
+
+/// With the multiplexer lending slots, the flooding peer delivers a whole receive batch of eight resends in each
+/// turn client 0 sends nothing. A copy budget of seven fragments, one below the batch, is then debited whole and
+/// client 0's upload ends `Unknown` at its deadline. Under the fixture's budget of eight fragments each datagram
+/// of client 0 takes a slot from the resends, so the upload keeps its turns; behind a device stall of ten turns
+/// it publishes later than the same stall alone.
+#[test]
+fn a_copy_budget_below_the_batch_stops_the_upload_and_the_fixtures_budget_delays_it() {
+    let lent = |fragments: usize, resends_a_turn: usize, stall: Option<(u64, u64)>| {
+        run(Flood {
+            lends_slots: true,
+            stall,
+            ..resends(fragments * FRAGMENT, 8, resends_a_turn, Kept::Held)
+        })
+    };
+    assert_eq!(
+        OWNER.put.copy_bytes,
+        8 * FRAGMENT,
+        "premise: the fixture's budget is its batch"
+    );
+    let below = lent(7, 8, None);
+    assert_eq!(
+        (below.upload, below.exact, below.spent_turns),
+        (Some(UploadOutcome::Unknown), false, below.turns),
+        "{below:?}"
+    );
+    let published = (Some(UploadOutcome::Published), true);
+    let (alone, flooded) = (lent(8, 0, None), lent(8, 8, None));
+    assert_eq!((alone.upload, alone.exact), published, "{alone:?}");
+    assert_eq!(
+        (flooded.upload, flooded.exact, flooded.turns),
+        (published.0, published.1, alone.turns),
+        "{flooded:?}"
+    );
+    let stall = Some((0, 10));
+    let (alone, flooded) = (lent(8, 0, stall), lent(8, 8, stall));
+    assert_eq!((alone.upload, alone.exact), published, "{alone:?}");
+    assert_eq!((flooded.upload, flooded.exact), published, "{flooded:?}");
+    assert!(
+        flooded.turns > alone.turns + 10,
+        "behind the stall the upload waits for its client's retry: {flooded:?} against {alone:?}"
+    );
 }
 
 /// The flooding peer's resends debit the copy budget only while its upload is live: once it cancels the upload,
