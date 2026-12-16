@@ -7,6 +7,9 @@
 # process streams every record and its header in order.
 set -euo pipefail
 export LC_ALL=C
+# Under a CDPATH a relative `cd` searches its entries first and prints the directory it enters. The `cd` below
+# enters this script's directory and prints nothing, so the digest is the one line the script prints.
+unset CDPATH
 cd "$(dirname "$0")"
 includedir=$1
 shift

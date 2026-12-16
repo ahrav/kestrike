@@ -534,8 +534,10 @@ fn every_record_names_an_output_and_every_output_is_named() {
     }
 }
 
-#[test]
-fn the_pins_name_each_recorded_digest_under_its_own_label() {
+/// The header digest the selected install record holds and the generator digest the bindings of
+/// its output record, in that order. The build held the output of `native/header-digest.sh` and
+/// of `native/generator-digest.sh` to these two.
+fn selected_digests() -> (&'static str, &'static str) {
     let bindings = include_str!(concat!(env!("SPDK_SYS_GENERATED"), "/bindings.rs"));
     let install = include_str!(env!("SPDK_SYS_INSTALL"));
     let recorded = |text: &'static str, prefix: &str| {
@@ -543,8 +545,15 @@ fn the_pins_name_each_recorded_digest_under_its_own_label() {
             .find_map(|line| line.strip_prefix(prefix))
             .unwrap()
     };
-    let header = recorded(install, "Header digest: ");
-    let generator = recorded(bindings, GENERATOR_DIGEST);
+    (
+        recorded(install, "Header digest: "),
+        recorded(bindings, GENERATOR_DIGEST),
+    )
+}
+
+#[test]
+fn the_pins_name_each_recorded_digest_under_its_own_label() {
+    let (header, generator) = selected_digests();
     assert_ne!(header, generator, "the two inputs share one digest");
     let pins = crate::PINS;
     assert!(
@@ -555,6 +564,68 @@ fn the_pins_name_each_recorded_digest_under_its_own_label() {
         pins.ends_with(&format!("generator digest {generator}.")),
         "{pins} names no generator digest {generator}"
     );
+}
+
+/// What `pkg-config` prints for `query` from the metadata directory the build script reads: the
+/// one `SPDK_PKG_CONFIG_PATH` names, or `/usr/local/lib/pkgconfig` where the variable is unset.
+fn install_metadata(query: &[&str]) -> String {
+    let directory =
+        std::env::var("SPDK_PKG_CONFIG_PATH").unwrap_or_else(|_| "/usr/local/lib/pkgconfig".into());
+    let output = Command::new("pkg-config")
+        .args(query)
+        .env("PKG_CONFIG_PATH", &directory)
+        .env("PKG_CONFIG_LIBDIR", &directory)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "pkg-config {query:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+/// The build script and `regenerate.sh` start `native/header-digest.sh` and
+/// `native/generator-digest.sh` from the crate's directory by those relative paths, and read what
+/// each prints as one digest. Under a `CDPATH`, a relative `cd` searches the variable's entries
+/// first and prints the directory it enters. Started that way under `CDPATH=.`, whose entry
+/// resolves to the crate itself, and under a `CDPATH` that names a directory holding an empty
+/// `native/`, each script exits 0 and prints the digest the build held it to and nothing else: the
+/// header digest of the selected install record, and the generator digest its output's bindings
+/// record.
+#[test]
+fn each_digest_script_prints_its_one_digest_under_a_cdpath() {
+    let (header, generator) = selected_digests();
+    let includedir = install_metadata(&["--variable=includedir", "libdpdk"]);
+    let cflags = install_metadata(&["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"]);
+    let header_args: Vec<&str> = core::iter::once(includedir.as_str())
+        .chain(cflags.split_whitespace())
+        .collect();
+    let other = Path::new(env!("OUT_DIR")).join("cdpath");
+    fs::create_dir_all(other.join("native")).unwrap();
+    let scripts: [(&str, &[&str], &str); 2] = [
+        ("native/header-digest.sh", &header_args, header),
+        ("native/generator-digest.sh", &[], generator),
+    ];
+    for cdpath in [Path::new("."), other.as_path()] {
+        for (script, args, digest) in scripts {
+            let output = Command::new("bash")
+                .arg(script)
+                .args(args)
+                .current_dir(crate_dir())
+                .env("CDPATH", cdpath)
+                .output()
+                .unwrap();
+            let printed = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(
+                (output.status.code(), printed.as_str()),
+                (Some(0), format!("{digest}\n").as_str()),
+                "{script} under CDPATH={}: {}",
+                cdpath.display(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
 }
 
 /// Every generated output, not only the one this host selects, carries the
