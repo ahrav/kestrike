@@ -559,6 +559,10 @@ fn macro_constants_reach_the_scopes_that_invoke_a_macro() {
             "6:13: a macro's input declares the rule constant",
         ),
         (
+            "fn caller() {\nmacro_rules! choose { () => { use crate::names::rule; }; }\nlet rule = \"old\";\n{\nchoose!();\nFailure::Violation(0, rule);\n}\n}",
+            "7:1: a macro's input declares the rule constant",
+        ),
+        (
             "fn caller() {\nmacro_rules! hide { () => { const rule: &str = \"hidden\"; }; }\nfn inner(rule: &str) {\n{\nhide!();\nViolation { rule };\n}\n}\ninner(\"old\");\n}",
             "7:13: a macro's input declares the rule constant",
         ),
@@ -729,6 +733,15 @@ fn an_out_of_line_module_under_a_block_macro_fails_the_scan() {
     assert_eq!(
         report.failures,
         ["b.rs:1:11: an enclosing block's macro can declare constants of this module"]
+    );
+    let importing = "fn caller() {\nmacro_rules! choose { () => { use crate::names::rule; }; }\n#[path = \"inner.rs\"]\nmod inner;\n}";
+    let called =
+        "fn send(rule: &str) {\nchoose!();\nViolation { rule };\n}\nfn run() {\nsend(\"old\");\n}";
+    let report = ast_fixture(&[("lib.rs", importing), ("inner.rs", called)], false).scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(
+        report.failures,
+        ["inner.rs:3:13: an enclosing block's macro can declare constants of this module"]
     );
 }
 
