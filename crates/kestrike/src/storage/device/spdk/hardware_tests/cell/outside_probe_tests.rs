@@ -130,9 +130,17 @@ fn one(ops: &mut impl Ops, control: &SimControl, id: u64, request: Request) -> (
     (ended[0].1, counted)
 }
 
-/// One operation runs alone on the device. The case prints its commands by kind and its device round trips: a step is one device tick, which completes every outstanding command, and one volume poll.
+/// The commands of the large class under each shape: its record of 241,664 device bytes over the shape's buffer length.
+fn large_commands(name: &str) -> u32 {
+    match name {
+        "cell" | "ahead7" => 15,
+        "buf128k" | "buf128k-ahead1" => 2,
+        _ => 1,
+    }
+}
+
+/// One operation runs alone on the device. A hit of each class reads its record's device bytes in one command, the large class in its record's bytes over the buffer length, and a fill writes by the same count. The case prints each operation's commands by kind and its device round trips: a step is one device tick, which completes every outstanding command, and one volume poll.
 #[test]
-#[ignore = "outside probe: prints counts"]
 fn outside_probe_counts_commands_and_round_trips() {
     for (name, record) in shapes() {
         let shape = shaped(64, record);
@@ -146,9 +154,19 @@ fn outside_probe_counts_commands_and_round_trips() {
         let control = rig.control().cloned().expect("an attached disk");
         let classes = shape.classes.clone();
         let mut ops = Local::new(&mut rig, &mut tenure, SEED, &classes).expect("a reader");
+        let commands = |key: u64| match key % 4 {
+            2 => large_commands(name),
+            _ => 1,
+        };
+        let device_bytes = [12_288, 16_384, 241_664, 8192];
         for key in 0..8u64 {
             let (outcome, counted) = one(&mut ops, &control, key, request(Op::Fill, key));
             assert_eq!(outcome, Outcome::Acked);
+            assert_eq!(
+                (counted.writes, counted.write_bytes, counted.reads),
+                (commands(key), device_bytes[(key % 4) as usize], 0),
+                "{name} fill {key}"
+            );
             let class = classes[(key % 4) as usize];
             println!(
                 "PROBE shape={name} op=fill class={} body={} {counted:?}",
@@ -156,9 +174,15 @@ fn outside_probe_counts_commands_and_round_trips() {
                 class.body
             );
         }
+        let read_bytes = [8704, 16_384, 241_664, 8192];
         for key in 0..8u64 {
             let (outcome, counted) = one(&mut ops, &control, 100 + key, request(Op::Get, key));
             assert_eq!(outcome, Outcome::Hit);
+            assert_eq!(
+                (counted.reads, counted.read_bytes, counted.writes),
+                (commands(key), read_bytes[(key % 4) as usize], 0),
+                "{name} get {key}"
+            );
             let class = classes[(key % 4) as usize];
             println!(
                 "PROBE shape={name} op=get class={} body={} {counted:?}",
@@ -167,6 +191,11 @@ fn outside_probe_counts_commands_and_round_trips() {
             );
         }
     }
+}
+
+/// The timing cases run where `OUTSIDE_PROBE` is set and return at once where it is unset, so a run of the crate's cases takes no time for them.
+fn asked() -> bool {
+    std::env::var_os("OUTSIDE_PROBE").is_some()
 }
 
 fn bounds(phase: &'static str, filling: bool) -> Bounds {
@@ -182,8 +211,10 @@ fn bounds(phase: &'static str, filling: bool) -> Bounds {
 
 /// The owner loop runs the load and a closed loop of hits at the workload's concurrency against the simulated device, under a wall clock. The device completes every command at the next tick, so the rates hold the loop's processor time and the device model's copies.
 #[test]
-#[ignore = "outside probe: prints rates"]
 fn outside_probe_times_the_owner_loop_with_no_device_latency() {
+    if !asked() {
+        return;
+    }
     let keys: u64 = std::env::var("OUTSIDE_PROBE_KEYS")
         .ok()
         .and_then(|keys| keys.parse().ok())
@@ -322,8 +353,10 @@ impl Slicewise {
 
 /// The record's generator figure in both forms: 67,108,864 pattern bytes compared in pieces of 16,384 bytes between two readings of a wall clock, as `measure::generated` compares them.
 #[test]
-#[ignore = "outside probe: prints times"]
 fn outside_probe_times_the_pattern_compare_in_both_forms() {
+    if !asked() {
+        return;
+    }
     let bytes = content(SEED, 0, 1, PATTERN_BYTES);
     for run in 0..5 {
         let mut slicewise = std::hint::black_box(Slicewise::new(SEED, 0, 1));
@@ -523,8 +556,10 @@ fn number(name: &str, default: u64) -> u64 {
 
 /// The load, the steady tape and the saturation of a measured run through the cell's read and write paths, under the simulated device's clock. The device terms come from `OUTSIDE_PROBE_READ` and `OUTSIDE_PROBE_WRITE` (`base_us,bytes_per_us,sigma`); the owner loop takes no time on this clock.
 #[test]
-#[ignore = "outside probe: prints rows"]
 fn outside_probe_runs_the_phases_under_a_device_clock() {
+    if !asked() {
+        return;
+    }
     let population = number("OUTSIDE_PROBE_KEYS", 4000);
     let rate = number("OUTSIDE_PROBE_RATE", 1200);
     let steady_s = number("OUTSIDE_PROBE_STEADY_S", 20);
@@ -689,9 +724,8 @@ fn outside_probe_runs_the_phases_under_a_device_clock() {
     }
 }
 
-/// The load's device writes in submit order: how many begin where the write submitted before them ended, and how many begin at the end of one of the last eight distinct runs, the closed loop's concurrency.
+/// The load's device writes in submit order cover one span of the device with no hole, and under a shape of one command an object each write begins where the write submitted before it ended. The case prints how many writes follow the one before them and how many begin at the end of one of the last eight distinct runs, the closed loop's concurrency.
 #[test]
-#[ignore = "outside probe: prints the write order"]
 fn outside_probe_prints_the_order_of_the_loads_writes() {
     let keys = number("OUTSIDE_PROBE_KEYS", 800);
     for (name, record) in shapes() {
@@ -768,6 +802,14 @@ fn outside_probe_prints_the_order_of_the_loads_writes() {
             (span.0.min(start), span.1.max(end))
         });
         let bytes: u64 = writes.iter().map(|&(start, end)| end - start).sum();
+        assert_eq!(
+            bytes,
+            high - low,
+            "{name}: the load's writes cover one span"
+        );
+        if large_commands(name) == 1 {
+            assert_eq!(follows + 1, writes.len(), "{name}: one run of writes");
+        }
         println!(
             "PROBE shape={name} load_writes={} bytes={bytes} span={low}..{high} follows_previous={follows} continues_one_of_eight={continued} runs={runs} ascending_steps={ascending}",
             writes.len()
