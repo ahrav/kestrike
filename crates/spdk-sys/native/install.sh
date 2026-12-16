@@ -23,11 +23,14 @@
 #
 # `build` clones SPDK_URL (default https://github.com/spdk/spdk) into a fresh
 # tree and checks out SPDK_COMMIT with its dpdk submodule at DPDK_COMMIT and
-# its isa-l and isa-l-crypto submodules. It applies
-# native/patches/*.patch in name order to the tree's files and leaves each
+# its isa-l and isa-l-crypto submodules. It applies the patch set, each entry
+# of native/patches whose name ends in `.patch`, in the byte order of the names
+# in the C locale, to the tree's files and leaves each
 # index as the checkout made it: a patch names a file by its path from the
 # SPDK root, and the SPDK index holds no file of a submodule
-# (`dpdk/drivers/net/ena/ena_ethdev.c`). `build` then configures with the
+# (`dpdk/drivers/net/ena/ena_ethdev.c`). `build` and `measure` refuse a
+# native/patches they cannot list and a patch they cannot read. `build` then
+# configures with the
 # options
 # crates/spdk-sys/src/lib.rs names, `--prefix=PREFIX` and each
 # CONFIGURE_OPTION (`--target-arch=x86-64-v2`, `--enable-asan`), builds with
@@ -110,9 +113,36 @@ absolute() {
   done
 }
 
+# The patch set is each entry of native/patches whose name ends in `.patch` and begins with no dot, in the byte
+# order of the names in the C locale. `patch_set` lists the directory once in a shell and its subshells, so within
+# `build` the apply and each digest read one listing. `find` lists and `sort` orders, so no setting of this shell's
+# pathname expansion (GLOBIGNORE, GLOBSORT, nullglob) selects or orders the set, and the directory is read by its
+# path from crates/spdk-sys, the directory the script stands in. A directory that cannot be listed ends the
+# calling shell: a failed listing is no empty set.
+PATCHES=()
+PATCHES_LISTED=
+patch_set() {
+  [ -z "$PATCHES_LISTED" ] || return 0
+  mapfile -d '' -t PATCHES < <(find native/patches/ -mindepth 1 -maxdepth 1 -name '*.patch' ! -name '.*' -printf '%f\0' \
+    | LC_ALL=C sort -z)
+  # `$!` names the process substitution above, whose exit status under `pipefail` is the listing's.
+  wait $! || die "native/patches cannot be listed"
+  PATCHES_LISTED=1
+}
+
+# `patches` prints the digest of the patch set: the sha256 of the set's `sha256sum` lines, each file named
+# `patches/<name>`. `cd -P` enters `native` from the directory the script stands in, where a plain `cd` would go
+# through the path that directory had at the script's start. A patch that cannot be hashed ends the calling
+# shell, so the lines name every patch of the listing.
 patches() {
-  (shopt -s nullglob; cd native && export LC_ALL=C && for patch in patches/*.patch; do sha256sum "$patch"; done) \
-    | sha256sum | cut -c1-64
+  local lines=
+  patch_set
+  if [ "${#PATCHES[@]}" -gt 0 ]; then
+    lines=$(cd -P native && LC_ALL=C sha256sum -- "${PATCHES[@]/#/patches/}") \
+      || die "a patch of native/patches cannot be hashed"
+    lines+=$'\n'
+  fi
+  printf '%s' "$lines" | sha256sum | cut -c1-64
 }
 
 build_inputs() {
@@ -131,14 +161,16 @@ build_inputs() {
 
 measure() (
   local libdir=$1 includedir=$2 dir=$3 scratch digests archives slice files jobs=() job i compilers sums=() line
-  local spdk=() rte=() lines
+  local spdk=() rte=() lines patches
   scratch=$(mktemp -d)
   trap 'wait; rm -rf "$scratch"' EXIT
   (
     { grep '^#define SPDK_CONFIG_' "$includedir/spdk/config.h" \
         && grep '^#define RTE_MACHINE ' "$includedir/rte_build_config.h"; } \
       > "$dir/native-configure.txt" || die "the install records no configure settings"
-    echo "Patches: $(patches)"
+    # The assignment carries the exit status of `patches`, which a command substitution inside `echo` would drop.
+    patches=$(patches) || exit 1
+    echo "Patches: $patches"
     echo "Build inputs: $(build_inputs "$libdir/../share/spdk-sys/build-inputs.txt")"
     echo "Configure: $(sha256sum < "$dir/native-configure.txt" | cut -c1-64)"
   ) > "$scratch/digests" &
@@ -242,7 +274,7 @@ record() (
 )
 
 build() (
-  local spelled=$1 prefix part tree spdk dpdk option variable variables=()
+  local spelled=$1 prefix part tree spdk dpdk option variable variables=() patch
   shift
   # The build measures and records PREFIX, so the installation goes there and nowhere else.
   for option; do
@@ -268,15 +300,13 @@ build() (
   dpdk=$(git -C "$tree/spdk/dpdk" rev-parse HEAD)
   [ "$spdk" = "$SPDK_COMMIT" ] && [ "$dpdk" = "$DPDK_COMMIT" ] \
     || die "the tree holds SPDK $spdk and DPDK $dpdk, not $SPDK_COMMIT and $DPDK_COMMIT"
-  # The glob gives each patch as one word, in the C locale's name order. A patch that does not apply ends the
-  # build here, ahead of configure.
-  (
-    export LC_ALL=C
-    shopt -s nullglob
-    for patch in "$PWD"/native/patches/*.patch; do
-      git -C "$tree/spdk" apply "$patch"
-    done
-  )
+  # `patch_set` lists the set here, once for this build: the loop applies it, and `measure` digests the same
+  # listing below. Each patch is one word and reaches `git apply` on standard input, read by the path the digest
+  # reads it by. A patch that does not apply ends the build here, ahead of configure.
+  patch_set
+  for patch in "${PATCHES[@]}"; do
+    git -C "$tree/spdk" apply < "native/patches/$patch" || die "native/patches/$patch does not apply"
+  done
   (cd "$tree/spdk" && ./configure "${CONFIGURE[@]}" "--prefix=$prefix" "$@" && make -j"$(nproc)" "${variables[@]}" \
     && make install)
   mkdir -p "$prefix/share/spdk-sys"
