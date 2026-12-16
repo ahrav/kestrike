@@ -88,9 +88,11 @@ block device.
   its check at a commit the head reaches, a held property one of whose
   compared items differs from that commit's, a ledger the base holds and the
   head lacks, and a line the base's list holds and the head's lacks. Against
-  the merge base it also refuses a change under a standing credit: a changed
-  item under a `credited` row, its `witness` and `mutant` among them, unless
-  the head's row reads `open`; a changed item under a `held-bounded` property
+  the merge base it also refuses a change under a standing credit: a
+  `credited` row of which a member other than its `status` or an item of its
+  record differs, unless the head's row reads `open`; a row that comes to
+  read `credited` where its record or an expected outcome of a case that
+  record names differs; a changed item under a `held-bounded` property
   that links its record, unless the head resets it to `unchecked` or brings a
   check at another commit; a row that reads `credited` where a file under the
   base's `frozen_paths` is not held as the base holds it (a tracked file that
