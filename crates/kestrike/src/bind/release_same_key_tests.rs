@@ -907,6 +907,10 @@ fn a_route_with_an_encapsulation_holds_every_key_of_its_destination_and_is_not_t
 /// holding a program's annotation.
 const ANNOTATED: &str = "a route with a program's annotation";
 
+/// What a refusal of the route read calls a line of the ENI's own listing
+/// that the reader cannot read.
+const UNREAD: &str = "a line of the device's own listing";
+
 /// `ip` prints a program's annotation as it stands, with its spaces and its
 /// newlines, so a release's route read takes no word of a route the reader
 /// marks as holding one and refuses: the release fails at its `network`
@@ -917,6 +921,17 @@ const ANNOTATED: &str = "a route with a program's annotation";
 /// a second line; or in the ENI's own listing alone, as a listing of
 /// several replies can leave it. The controls release: the same routes
 /// with a tunnel encapsulation that names no program, or with none.
+///
+/// An annotation's newline can also end a line ahead of the program's
+/// name, where the reader has no route to mark and cannot read the line,
+/// and the words behind the newline then read as a route of the ENI: here
+/// as the recorded prefix route, which the ENI does not hold, beside the
+/// other device's route under its key. The read refuses the line it cannot
+/// read, where a read that passed over it would leave the recorded route
+/// with no command and the release `Ok`. Its controls: the same listing
+/// with the name `audit` ahead of the newline, a route the reader marks,
+/// and the listing with neither line, beside which the release appends the
+/// recorded route.
 #[test]
 fn a_release_beside_a_route_with_a_program_s_annotation_fails_its_read_with_the_record_kept() {
     let released = |own: &str, host: &str| {
@@ -973,6 +988,45 @@ fn a_release_beside_a_route_with_a_program_s_annotation_fails_its_read_with_the_
             seen.runs
         );
     }
+    let cut = |own: &str| released_beside(&format!("{own}{OWN_LOCAL}"), OTHER_PREFIX, &[]);
+    let outcome = |seen: &Released| {
+        let answer = match &seen.answer {
+            Ok(()) => "released",
+            Err(error) if !seen.failed_ahead_of_the_routes() || !error.contains("InvalidData") => {
+                "another failure"
+            }
+            Err(error) if error.contains(UNREAD) => "an unread line",
+            Err(error) if error.contains(ANNOTATED) => "an annotated route",
+            Err(_) => "another refusal",
+        };
+        (answer, seen.kept, seen.route_commands().len())
+    };
+    let neither = cut("");
+    assert_eq!(
+        [
+            outcome(&cut(&format!(
+                "10.60.0.0/16  encap bpf in \n{PREFIX_ROUTE} \n"
+            ))),
+            outcome(&cut(&format!(
+                "10.60.0.0/16  encap bpf in audit\n{PREFIX_ROUTE} \n"
+            ))),
+            outcome(&neither),
+        ],
+        [
+            ("an unread line", true, 0),
+            ("an annotated route", true, 0),
+            ("released", false, 1),
+        ],
+        "(the release's answer, the record kept, its route commands) where the ENI's own listing holds: \
+         a line that ends ahead of the program's name and the recorded route's words behind it, the same \
+         with the name, neither line"
+    );
+    assert_eq!(
+        neither.route_commands(),
+        [route("append", PREFIX_ROUTE)],
+        "{:?}",
+        neither.runs
+    );
 }
 
 /// A multipath route whose every next hop is on the ENI is the ENI's, and a

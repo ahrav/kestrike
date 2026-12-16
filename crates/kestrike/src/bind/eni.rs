@@ -2765,7 +2765,10 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   so no word behind the program's name can be told from the route's
 ///   own, and the read takes none: a route the reader marks as holding a
 ///   program's annotation, in the ENI's own listing or in the complete
-///   listing, of any type and on any device, refuses the read. A host that
+///   listing, of any type and on any device, refuses the read. An
+///   annotation's newline can end a line ahead of the program's name,
+///   where the reader has no route to mark: a line of either listing that
+///   the reader cannot read refuses the read as well. A host that
 ///   holds an IPv4 route with a program releases no ENI, as it binds none,
 ///   until that route is gone.
 /// - An ENI whose own link word holds `@` or the replacement character.
@@ -2954,8 +2957,10 @@ impl<'o> HostRoutes<'o> {
     /// the device's own routes, then the link lines, each led by its
     /// device's index, then the complete listing. A line of the device's
     /// own listing that a strict read refuses is no route a capture
-    /// records, and the read passes over it unless the reader marks it as
-    /// holding a program's annotation.
+    /// records, and the read passes over it where the loose read takes it
+    /// for a route with no program's annotation. A line the loose read
+    /// cannot read either may end inside an annotation, whose next line
+    /// then reads as a route of its own, and refuses the read.
     ///
     /// A route of the complete listing is the ENI's where it is of no
     /// device-less type, holds no `encap` block, and names the ENI's device
@@ -2971,7 +2976,7 @@ impl<'o> HostRoutes<'o> {
     ///
     /// # Errors
     ///
-    /// `InvalidData` for a line of the complete listing that
+    /// `InvalidData` for a line of either route listing that the loose
     /// [`RouteWords::read`] cannot read, for a route of either listing
     /// that the reader marks as holding a program's annotation, for a
     /// second link line led by
@@ -3078,12 +3083,14 @@ impl<'o> HostRoutes<'o> {
             if section == Section::Own {
                 match RouteWords::read(&listed, true) {
                     Some(route) => own.push(route.words),
-                    None if RouteWords::read(&listed, false)
-                        .is_some_and(|route| route.annotated) =>
-                    {
-                        return Err(annotated());
-                    }
-                    None => {}
+                    None => match RouteWords::read(&listed, false) {
+                        // An annotation's newline can end the line ahead of the program's name, where
+                        // the reader has no route to mark, and the words behind the newline then read
+                        // as a route of the device.
+                        None => return Err(unreadable("a line of the device's own listing", line)),
+                        Some(route) if route.annotated => return Err(annotated()),
+                        Some(_) => {}
+                    },
                 }
                 continue;
             }

@@ -1231,7 +1231,7 @@ impl<K: Kernel> Binder<K> {
     /// first route there: the recorded route then gets no command where the device's own
     /// listing already holds it, and `route append` where it does not, which
     /// adds it behind the other route. A failed read of the routes, a
-    /// line of the complete listing the reader cannot read, a read whose
+    /// line of either route listing the reader cannot read, a read whose
     /// link lines stand out of their order or lead two lines with `index`,
     /// a read that lists no device at `index` and one that lists another
     /// device holding `if<index>` fail the step

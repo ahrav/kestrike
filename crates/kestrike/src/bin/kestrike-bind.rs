@@ -194,8 +194,8 @@
 //! appended route on its rerun and runs no command for it; where the other
 //! device's route is gone by then and the ENI holds another route under
 //! that destination, type of service and metric, the rerun's replace is
-//! refused until that other route of the ENI is removed. A read that fails, a line of the
-//! host's route listing that release cannot read, or a link listing out of
+//! refused until that other route of the ENI is removed. A read that fails, a line of
+//! either route listing that release cannot read, or a link listing out of
 //! its order, as a link whose alias holds a newline prints one, fails the
 //! release at its
 //! `network` step before any route command, with the mappings file kept;
