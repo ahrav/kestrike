@@ -2622,8 +2622,7 @@ impl Index {
                             tail,
                             self.is_failure_impl,
                             in_import,
-                        )
-                            || definition && word == "Self" && self_violation(tail);
+                        ) || definition && word == "Self" && self_violation(tail);
                         if word == "include"
                             && matches!(tail.first(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
                         {
