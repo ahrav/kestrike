@@ -1556,24 +1556,8 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     kill_run(&base, units, &mut clock_us, release, custody, &mut Printed)
 }
 
-/// `stood` holds the lifecycle lock from the identity read through [`commands::stopped`] and returns it.
-///
-/// # Errors
-///
-/// `stood` propagates lock acquisition, identity read, unit wait, and final scan errors.
-fn stood(
-    base: &Base,
-    units: &mut dyn Units,
-    clock: &mut dyn FnMut() -> Option<u64>,
-    release: impl FnOnce(&str, u64) -> bool,
-) -> Result<std::fs::File, String> {
-    let (cycle, before) = commands::alone(base, units, clock)?;
-    let serial = super::super::cell::exercise::identity_serial(&base.state, base)?;
-    commands::stopped(base, units, (clock, before), |limit| {
-        release(&serial, limit)
-    })?;
-    Ok(cycle)
-}
+/// The lifecycle lock and whether [`commands::alone`] ended a unit, with the identity read under that lock.
+type Identified = (std::fs::File, bool, Result<String, String>);
 
 /// `kill_run` is the standing stop's run over units that kill, so the stop's lifecycle lock, its wait for each
 /// unit's end, its release with the `RELEASE` line and its order are the standing ones. The standing stop exits
@@ -1607,23 +1591,34 @@ pub(crate) fn kill_run<S: Signals>(
         units,
         killed: &killed,
     };
-    let stood = match super::super::cell::exercise::identity_serial(&base.state, base) {
-        Ok(_) => stood(base, &mut killing, clock, noting).map(Some),
-        Err(_) => match commands::stop_run(base, &mut killing, clock, noting, (boot, no_iommu)) {
-            2 => return 2,
-            _ => Ok(None),
-        },
-    };
-    let (cycle, unstood) = match stood {
-        Ok(cycle) => (cycle, None),
+    let locked = commands::alone(base, &mut killing, clock).map(|(cycle, before)| -> Identified {
+        let serial = super::super::cell::exercise::identity_serial(&base.state, base);
+        (cycle, before, serial)
+    });
+    let (cycle, unstood) = match locked {
         Err(why) => (None, Some(why)),
+        Ok((cycle, before, Ok(serial))) => {
+            let timed = (&mut *clock, before);
+            let stopped =
+                commands::stopped(base, &mut killing, timed, |limit| noting(&serial, limit));
+            (Some(cycle), stopped.err())
+        }
+        Ok((cycle, _, Err(why))) => {
+            drop(cycle);
+            let whole = commands::stop_run(base, &mut killing, clock, noting, (boot, no_iommu));
+            if whole == 2 && killed.borrow().units.is_empty() {
+                return 2;
+            }
+            let cut = format!("{why}: the standing stop exited {whole} and kill released nothing");
+            (None, Some(cut))
+        }
     };
     let killed = killed.into_inner();
-    let held = commands::custody_exit(0, &base.state, boot, no_iommu) != 0;
-    let mark = held.then(|| match marked(&base.state, boot.unwrap_or("")) {
-        Err(mark) => mark,
-        Ok(()) => "the host's boot id is unreadable".to_owned(),
-    });
+    let mark = match marked(&base.state, boot.unwrap_or("")) {
+        Err(mark) => Some(mark),
+        Ok(()) if boot.is_none() && no_iommu => Some("the host's boot id is unreadable".to_owned()),
+        Ok(()) => None,
+    };
     let own = boot.filter(|_| no_iommu).is_some_and(|boot| {
         let standing = state::read_bounded(&base.state, STOP_MARK, boot.len() + 1);
         standing.is_ok_and(|standing| standing.as_deref() == Some(boot.as_bytes()))

@@ -3352,3 +3352,51 @@ fn kill_under_the_boot_s_own_mark_exits_0_behind_a_refused_release_and_1_where_n
          third with no identity record"
     );
 }
+
+#[test]
+fn kill_chooses_its_path_on_the_one_read_of_the_identity_record_under_the_lifecycle_lock() {
+    let identity = super::super::cell::record::IDENTITY;
+    let run = |cycle: &Cycle, live: bool, first: &mut dyn FnMut()| {
+        let (base, dir) = (cycle.base(), cycle.dir());
+        let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+        state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+        let unit = super::super::cell::units::unit_name(base, 1);
+        let units = Trailed {
+            units: Signalled(live.then_some(unit).into_iter().collect(), true),
+            signalled: false,
+            trail: || std::fs::write(dir.join("cell-start.x"), b"").unwrap(),
+        };
+        let (asked, mut out) = (Cell::new(false), Vec::new());
+        let release = |_: &str, _: u64, _: &mut Vec<u8>| {
+            asked.set(true);
+            true
+        };
+        let mut first = Some(first);
+        let mut clock = || {
+            if let Some(first) = first.take() {
+                first();
+            }
+            clock_us()
+        };
+        let custody = (Some(FIRST_BOOT), false);
+        let exit = kill_run(base, units, &mut clock, release, custody, &mut out);
+        (exit, asked.get(), out.is_empty())
+    };
+    let leaving = Cycle::new();
+    let left = run(&leaving, false, &mut || {
+        std::fs::remove_file(leaving.dir().join(identity)).unwrap();
+    });
+    let arriving = Cycle::new();
+    let record = state::read(arriving.dir(), identity).unwrap().unwrap();
+    std::fs::remove_file(arriving.dir().join(identity)).unwrap();
+    let arrived = run(&arriving, true, &mut || {
+        state::publish(arriving.dir(), identity, record.as_bytes()).unwrap();
+    });
+    assert_eq!(
+        [left, arrived],
+        [(2, false, true), (1, true, false)],
+        "the clock's first reading stands ahead of the lifecycle lock. The first row removes the identity \
+         record there with no live unit: the standing stop's exit 2. The second row publishes it there, \
+         and the scan behind the signal refuses the start history: a cut"
+    );
+}
