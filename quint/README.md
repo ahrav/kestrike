@@ -2267,10 +2267,16 @@ of each `complete`. The publication proof, which refuses a cut across a
 change the suffix did not record, a stage's unit writes and the journal lie
 outside the model and the replay.
 
-A driver that drops a `scan` or a `release` fails at that state, a trace with
-one recorded value changed fails at the state it changes, a trace of another
-model text is refused as `fixture model digest`, and a trace whose state
-count differs from its steps as `fixture steps`. The `capture-replay` case
+A driver that drops a `scan` or a `release` fails at that state, each of
+twenty recorded values changed alone fails its trace at the state it changes,
+a recipe entry that names its recorded action with another slot or unit fails
+at the driver's reading that refuses it (the release's returned-slot check and
+the unit map's guard at `bind`), a trace of another model text is refused as
+`fixture model digest`, and a trace whose state count differs from its steps
+as `fixture steps`. Which of the two readings of `t0` the comparison takes
+while a pass is in flight has no committed control: the two are equal on
+every committed trace, and one mutant run, committed nowhere, failed by
+`reuse: state 3: t0`. The `capture-replay` case
 makes the traces again with `capture_fixtures`, requires each to equal its
 committed fixture byte for byte and replays them, so a changed model fails
 it. The replay is a simulation result: it shows agreement on these four

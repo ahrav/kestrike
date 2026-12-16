@@ -355,12 +355,15 @@ impl<'s> Replay<'s> {
                 // is the index of the state the step produces.
                 let key = object(slot as i64);
                 let (owner, entry) = observed_completed(storage, key);
+                if entry.slot() != slot {
+                    return Err("bind took another slot".into());
+                }
                 // The unit's earlier reservation took this extent, and no other unit's did.
                 let units = &self.names.units;
                 let other = (units.iter())
                     .any(|(known, words)| (*known == unit) != (*words == entry.extents));
-                if entry.slot() != slot || other {
-                    return Err("bind took another slot or another extent".into());
+                if other {
+                    return Err("bind took another extent".into());
                 }
                 self.names.units.insert(unit, entry.extents.clone());
                 self.names.entries.insert(i as i64, entry);
@@ -713,8 +716,8 @@ fn a_driver_that_drops_a_scan_or_a_release_fails_at_that_state() {
     }
 }
 
-/// A trace with one recorded value changed fails at the state it changes, on the component the value belongs
-/// to.
+/// Each of twenty recorded values, changed alone, fails its trace at the state it changes, on the component the
+/// value belongs to.
 #[test]
 fn an_altered_capture_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
@@ -787,7 +790,9 @@ fn an_altered_capture_trace_fails_at_the_state_it_changes() {
 }
 
 /// A trace of another model text, a trace whose state count differs from its steps and a trace off its
-/// declared recipe are refused before or at the step.
+/// declared recipe are refused before or at the step. A recipe entry that names its recorded action with
+/// another slot or unit reaches the driver, which refuses it by the reading it fails: the release's
+/// returned-slot check and the unit map's guard at `bind`.
 #[test]
 fn a_capture_trace_of_another_model_text_state_count_or_recipe_is_refused() {
     let stale = altered(fixture("reuse"), |trace| {
@@ -819,6 +824,15 @@ fn a_capture_trace_of_another_model_text_state_count_or_recipe_is_refused() {
             replay(&undeclared, Driver::Faithful).unwrap_err(),
             format!("state {}: recipe", index + 1)
         );
+    }
+    for (index, entry, error) in [
+        (4, "release(1)", "state 5: release returned the slots [0]"),
+        (5, "bind(1,1)", "state 6: bind took another extent"),
+    ] {
+        let argued = altered(fixture("reuse"), |trace| {
+            trace["#meta"]["capture"]["recipe"][index] = entry.into();
+        });
+        assert_eq!(replay(&argued, Driver::Faithful).unwrap_err(), error);
     }
     let renamed = altered(fixture("reuse"), |trace| {
         trace["states"][8]["mbt::actionTaken"] = "complete".into();
