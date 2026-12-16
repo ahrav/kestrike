@@ -8596,9 +8596,14 @@ pub(crate) fn on_driver(host: &Host, bdf: &str, driver: &str) -> PathBuf {
 
 impl Bound {
     pub(crate) fn on(driver: &str) -> Self {
-        let scratch = Scratch::new();
+        Self::in_scratch(Scratch::new(), driver)
+    }
+
+    /// `in_scratch` sets the state directory to mode 0700, which clears an inherited set-group-ID bit, so `release` creates its handoff directory at mode 0700.
+    fn in_scratch(scratch: Scratch, driver: &str) -> Self {
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();
+        std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
         let sample = Record::sample();
         let pair = sample.pair();
         let host = made_host(scratch.path(), pair.0, pair.1);
@@ -8654,6 +8659,38 @@ fn names(entries: &[&str]) -> Vec<std::ffi::OsString> {
 
 fn overrides(restored: &str, untouched: &str) -> (String, String) {
     (restored.to_owned(), untouched.to_owned())
+}
+
+/// A scratch root made in a set-group-ID directory inherits the bit. The fixture sets its state directory to mode 0700, so `release` creates its handoff directory at mode 0700 and admits it.
+#[test]
+fn a_release_under_a_set_group_id_scratch_root_admits_the_handoff_it_creates() {
+    let _quiet = spawn_quiet();
+    let outer = Scratch::new();
+    let parent = outer.path().join("set-group-id");
+    super::owner_tests::private(&parent);
+    std::fs::set_permissions(&parent, PermissionsExt::from_mode(0o2700)).unwrap();
+    let bound = Bound::in_scratch(Scratch::under(&parent), "nvme");
+    let mode = |dir: &std::path::Path| {
+        let meta = std::fs::symlink_metadata(dir).unwrap();
+        std::os::unix::fs::MetadataExt::mode(&meta) & 0o7777
+    };
+    let root = mode(bound.scratch.path());
+    assert_eq!(root, 0o2700, "premise: the scratch root inherits the bit");
+    let created = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (noted, handoff) = (created.clone(), bound.state.join(HANDOFF));
+    let at_the_write = move |reached: Handing| {
+        if reached == Handing::Held {
+            noted.set(Some(mode(&handoff)));
+        }
+    };
+    let binder = bound.binder();
+    let released = handing(at_the_write, || freed(|| binder.release(SERIAL, None)));
+    assert_eq!(released.as_ref(), Ok(&bound.recorded));
+    assert_eq!(created.get(), Some(0o700), "the handoff directory's mode");
+    assert_eq!(mode(&bound.state), 0o700, "the state directory's mode");
+    assert_eq!(listing(&bound.state), names(&["bind.lock"]));
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    drop(locked(&bound.state));
 }
 
 /// A second cell command finds the owner lock taken at every record step of a release, from the write of the handoff copy behind the admission to the sync behind the removal of the cell's record, so its release and its bind are refused and the record stands as admitted until the release removes it.
