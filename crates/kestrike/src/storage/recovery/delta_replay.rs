@@ -548,7 +548,8 @@ pub fn bytes(blocks: u64) -> Option<usize> {
 /// Replays the records of `ancestry` from `cut` after `entries`, for the reader of session `reader` over the delta
 /// region of `layout`: `entries` followed by the inserts each record applies, in replay order, the end of each level,
 /// `entries` first, and the report without supersession. An insert that does not fit `limits` for the reader is a
-/// hole. `read` fills the buffer with LSN `lsn`'s unit and returns whether it did, once per LSN of each suffix's
+/// hole at its record, and a REPLACE whose insert is such a hole still excludes its old identity (FRONTIER). `read`
+/// fills the buffer with LSN `lsn`'s unit and returns whether it did, once per LSN of each suffix's
 /// [`lsns`], oldest suffix first, LSNs ascending: blocks after a hole are still read for their exclusions; a failed
 /// read is `Unread`. A suffix longer than the region is read to the region's end, which is then unread, and a record
 /// still open at a suffix's end is damage.
@@ -623,15 +624,16 @@ fn records(
                     Record::Remove { identity, .. } => (Some(identity), None),
                     Record::Replace { old, new, .. } => (Some(old), Some(new)),
                 };
+                // FRONTIER: a whole record excludes its removed identity whatever the check of its insert finds.
+                #[cfg(test)]
+                let removed = removed.filter(|_| !planted(Plant::NoExclusion));
+                load.excluded.extend(removed);
                 #[cfg(test)]
                 let inserted = inserted.filter(|_| !planted(Plant::DropInserts));
                 if let Some(cause) = (inserted.as_ref()).and_then(|entry| ranged(entry).err()) {
                     failed.get_or_insert((BlockHole::Content, cause == LoadCause::Limit));
                     continue;
                 }
-                #[cfg(test)]
-                let removed = removed.filter(|_| !planted(Plant::NoExclusion));
-                load.excluded.extend(removed);
                 #[cfg(test)]
                 let first = first.filter(|_| !planted(Plant::SkipHoles));
                 #[cfg(test)]

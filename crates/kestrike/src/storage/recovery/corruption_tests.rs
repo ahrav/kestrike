@@ -216,8 +216,8 @@ fn class_labels() -> Vec<&'static str> {
 enum Action {
     /// The reader proceeds and loses nothing beyond what the damage destroyed.
     Recover,
-    /// The damaged unit, or the damaged record of a decoded delta block, yields nothing, and the load continues without
-    /// what depends on it.
+    /// The damaged unit, or the damaged record of a decoded delta block, yields nothing, except that a REPLACE that
+    /// decoded whole still excludes its old identity, and the load continues without what depends on it.
     Skip,
     /// The load or the attach ends with a typed outcome and installs nothing.
     Refuse,
