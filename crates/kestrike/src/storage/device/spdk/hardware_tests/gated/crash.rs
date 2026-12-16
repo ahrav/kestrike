@@ -1013,6 +1013,15 @@ pub(super) fn ruled(
         let ordinal = start.ordinal;
         format!("the owner of start {ordinal} acknowledged acts and left no record of what it owes")
     });
+    let overowed = interrupted.iter().find_map(|start| {
+        let record = start.record.as_ref()?;
+        let (ordinal, acked, owed) = (start.ordinal, record.acked, record.owed);
+        (owed > acked).then(|| {
+            format!(
+                "the record of start {ordinal} counts {owed} owed acts among {acked} acknowledged acts"
+            )
+        })
+    });
     let differ = (counted != Some(noted)).then(|| {
         format!("the standing check counts {counted:?} missed fills and its reads show {noted}")
     });
@@ -1030,6 +1039,7 @@ pub(super) fn ruled(
     });
     let cut = unreached(latest, reused, stream, ledger)
         .or(unrecorded)
+        .or(overowed)
         .or(short)
         .or(differ);
     let other = reused.is_some_and(|reused| !reused.other.is_empty());

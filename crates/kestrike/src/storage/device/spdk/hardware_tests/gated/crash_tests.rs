@@ -1820,6 +1820,43 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
 }
 
 #[test]
+fn a_record_that_counts_more_owed_acts_than_acknowledged_acts_is_no_result() {
+    let ledger = rows_of(&[(Op::Fill, 9, 1, SESSION); 4]);
+    let unmissed = BTreeSet::new();
+    let rule = |owed: u64| {
+        let mut record = held_record("asked", (0, 0), &[]);
+        record.owed = owed;
+        let interrupted = Interrupted {
+            ordinal: 1,
+            session: Some(SESSION),
+            armed: None,
+            record: Some(record),
+        };
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        let read = (&ledger, ONE, None);
+        ruled(&[interrupted], None, read, &unmissed, (result, report))
+    };
+    let (report, verdict) = rule(4);
+    assert_eq!(
+        (verdict.is_ok(), &report["no_result"], &report["owed"]),
+        (true, &Value::Null, &json!(4)),
+        "a record that counts each of its 4 acknowledged acts as owed is judged"
+    );
+    let (report, verdict) = rule(5);
+    let over = verdict.expect_err("a record of 5 owed acts among 4 acknowledged acts is no result");
+    assert!(
+        over.contains("start 1 counts 5 owed acts among 4 acknowledged acts"),
+        "a record that counts an owed act beyond its acknowledged acts binds no row: {over}"
+    );
+    assert_eq!(
+        (&report["result"], report["no_result"].as_str()),
+        (&Value::Null, Some(over.as_str())),
+        "and the report holds the reason in place of a result"
+    );
+}
+
+#[test]
 fn a_check_whose_report_names_another_ordinal_cycle_or_run_behind_the_standing_check_exits_1_and_leaves_its_bytes()
  {
     let cycle = Cycle::new();
