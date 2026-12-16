@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
-use super::declarations::{inline_spans, masked_name_end, outermost, spaces};
+use super::declarations::{disabled, inline_spans, masked_name_end, outermost, spaces};
 use super::generated::KEYWORDS;
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::{production_text::closing, rust_text};
@@ -211,19 +211,6 @@ fn outside(modules: &[Range<usize>]) -> impl FnMut(usize) -> bool {
 pub(super) struct Placed {
     pub span: Range<usize>,
     pub test: bool,
-}
-
-static NEVER: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"#\[{SPACE}*cfg{SPACE}*\({SPACE}*(?:any{SPACE}*\({SPACE}*\)|false){SPACE}*\){SPACE}*\]"
-    ))
-});
-
-/// `disabled` checks the masked attribute text in `run` for `#[cfg(any())]` or
-/// `#[cfg(false)]`, allowing white space between tokens. Both conditions evaluate to `false`
-/// in every build, so Rust excludes the annotated item.
-pub(super) fn disabled(run: &str) -> bool {
-    NEVER.is_match(run)
 }
 
 /// `identifier` returns the `r#` flag and the leading identifier text after the optional

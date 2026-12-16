@@ -1,5 +1,6 @@
 //! Test ids select module scopes by the declarations reachable from each crate root, from a
-//! package's first root alone, or from the root of one integration target. The tools crate's
+//! package's first root alone, from its binary root alone, or from the root of one integration
+//! target. The tools crate's
 //! build script declares that crate's tool modules and cases, and `generated` reads them by the
 //! script's rule.
 

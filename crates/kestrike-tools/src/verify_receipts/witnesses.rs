@@ -71,7 +71,8 @@ fn decoded(path: &Path) -> Result<String, Fault> {
     })
 }
 
-/// The text of a target's Rust root as [`source_text`] reads it. A carriage return with no line
+/// The text of a target's Rust root as [`source_text`] reads it, without one byte order mark
+/// at its start, which Rust drops too. A carriage return with no line
 /// feed behind it is refused: Rust reads on through it inside a line comment, so taking it for
 /// a line end would list the comment's rest as code. A manifest is read by [`source_text`].
 ///
@@ -94,7 +95,9 @@ fn root_text(path: &Path) -> Result<String, Fault> {
 }
 
 /// `tree_targets` collects names from `crates/<crate>/Cargo.toml` wherever a matching `name`
-/// line directly precedes a `path` line for `src/<word>.rs`.
+/// line directly precedes a `path` line for `src/<word>.rs`. It is a query of the manifest's
+/// text that takes such lines from any table; the readers take a target's root from
+/// [`rooting`], which reads the target's own table.
 ///
 /// # Errors
 ///
@@ -165,14 +168,19 @@ impl LibtestRoot {
     }
 }
 
-/// The library target, the crate's name with `_` for each `-`, and a target of [`tree_targets`]
-/// root in the crate's first root, `lib.rs` ahead of `main.rs`, with each sibling `include!`
-/// spliced, and resolve their modules under `crates/<crate>/src`. Any other target is
+/// The library target, the crate's name with `_` for each `-`, roots in the crate's first root,
+/// `lib.rs` ahead of `main.rs`, and is read with no manifest read. Every other target is rooted
+/// by [`rooting`], the classifier the admission uses: a target of the library's sources at
+/// `src/lib.rs` or at another file of `src` reads the crate's first root, which holds the
+/// library's module tree, and a target at `src/main.rs` reads that root alone; each is read
+/// with its sibling `include!` spliced and resolves its modules under `crates/<crate>/src`. Any other target is
 /// `crates/<crate>/tests/<target>.rs` and resolves its modules under `crates/<crate>/tests`,
 /// where the crate's manifest builds the target at that file by [`rooting`]: a file of the
 /// target's name that the manifest does not build, or builds from another path, is no root.
 /// Each root is read as Rust source: one that holds a carriage return with no line feed behind
-/// it is refused, since Rust reads on through it inside a line comment.
+/// it is refused, since Rust reads on through it inside a line comment. That refusal is a
+/// `ValueError` fault for `tests/<target>.rs` and an `OSError` fault for a root of `src` or a
+/// sibling file it includes.
 /// The root `tests/tools.rs` of a tools package holds the case declarations of [`spliced`] in
 /// the place of its include. No library root includes a module list of the tools crate's build
 /// script: a walk from the tools crate's library root reads `src/tools/mod.rs` spliced.

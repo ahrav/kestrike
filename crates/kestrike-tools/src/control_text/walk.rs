@@ -22,7 +22,8 @@ pub enum Start<'t> {
     /// Each root of each package the selector names, `lib.rs` and then `main.rs`.
     Roots,
     /// The first root of the one package named, `lib.rs` ahead of `main.rs`: the root of its
-    /// library target and of each target of the library's sources.
+    /// library target and of a target of the library's sources whose manifest path is not
+    /// `src/main.rs`.
     Library,
     /// The binary root of the one package named, `main.rs`: the root of a target whose manifest
     /// path is that file.

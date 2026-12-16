@@ -61,6 +61,10 @@ enum Root {
     Target(String),
 }
 
+/// The name a test id's last segment holds, or `None` for an empty one, which names no
+/// function. The free [`declares_test`] refuses such an id as the [`Reader`] does; the free
+/// [`control_text`] refuses an id that ends at a separator and keeps the matcher's answer for
+/// the empty id, which a recorded case holds.
 fn leaf(test: &str) -> Option<&str> {
     let name = test.rsplit("::").next().unwrap_or(test);
     (!name.is_empty()).then_some(name)

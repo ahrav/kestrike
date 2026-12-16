@@ -1,4 +1,7 @@
-//! [`rooting`] resolves a required target's source root from the crate manifest.
+//! [`rooting`] resolves a required target's source root from the crate manifest. A target is
+//! rooted by its own declaration alone: the `[lib]` table, a `[[test]]` or `[[bin]]` table of
+//! its name, or the file Cargo infers for it. A declaration the readers take no root from is
+//! a refusal with its reason, and no file is guessed for it.
 
 use std::path::Path;
 
@@ -20,16 +23,28 @@ pub(super) enum Rooting {
     First,
     /// The crate's binary root: the target's one table names `src/main.rs`.
     Binary,
+    /// The target's one table names the file held here, a file directly in `src` that is
+    /// neither `lib.rs` nor `main.rs`. A holder and the listing reader read the crate's roots
+    /// for it; a place another crate's list gives is refused.
     Source(String),
+    /// `tests/<target>.rs`: a `[[test]]` table of the target's name names that file, or Cargo
+    /// infers it, for a table with no path or with automatic discovery on, where that file
+    /// stands and `tests/<target>/main.rs` does not.
     Tests,
+    /// The target's root is the file held here, which no reader follows: the path its table
+    /// writes, or `tests/<target>/main.rs` where Cargo infers that file.
     Elsewhere(String),
     /// `Unbuilt` means the named test target at `tests/<target>.rs` falls outside the set the
     /// manifest builds.
     Unbuilt,
+    /// The manifest declares the target in a form no reader takes a root from. The text is the
+    /// clause of the refusal behind `the manifest of <crate>`.
     Unread(String),
 }
 
 impl Rooting {
+    /// The words that refuse a reader of `tests/<target>.rs` for `target` of `krate`, with
+    /// `read` for what that reader takes from the file, or `None` for a rooting it reads.
     pub(super) fn refusal(&self, krate: &str, target: &str, read: &str) -> Option<String> {
         match self {
             Self::Elsewhere(path) => Some(format!(
@@ -205,6 +220,20 @@ fn library(declared: &Declared, target: &str) -> Rooting {
     }
 }
 
+/// `rooting` returns how the manifest of the crate `krate` roots `target`, read as TOML from
+/// the target's own tables. For a target named as the crate's library it reads the `[package]`
+/// and `[lib]` tables; a caller that reads the library with no manifest tests
+/// [`names_library`] ahead of the call. The 2015 edition's rule that a written test table
+/// turns automatic discovery off is not read: `package.autotests` alone decides.
+///
+/// # Errors
+///
+/// `rooting` returns the manifest's read faults and the fault of the status lookup of
+/// `tests/<target>.rs` or `tests/<target>/main.rs`; a `ValueError` fault that names the
+/// manifest where it is no TOML document, holds no `[package]` table, or holds a
+/// `package.name`, `package.autotests`, `lib`, `test` or `bin` member or a target's `name` of
+/// another type than Cargo reads; and a `ValueError` fault if `krate` or `target` is empty,
+/// equals `.` or `..`, or contains `/` or NUL.
 pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, Fault> {
     let target = component(target, "target")?;
     let package = top.join("crates").join(component(krate, "crate")?);

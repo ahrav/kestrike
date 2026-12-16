@@ -481,8 +481,8 @@ impl<'a> Catalog<'a> {
     ///
     /// # Errors
     ///
-    /// `origin` propagates [`rooting`] faults when a manifest read fails or when a crate or
-    /// target names no directory entry.
+    /// `origin` propagates [`rooting`] faults when a manifest read fails, when the manifest is
+    /// no TOML package declaration, or when a crate or target names no directory entry.
     fn origin(&mut self, place: Place<'_>, holder: bool) -> Result<Read, Fault> {
         let (Some(krate), Some(target)) = (place.krate.to_str(), place.target.to_str()) else {
             return Ok(Read::Nothing);
@@ -656,8 +656,8 @@ type Jobs<'j> = (&'j [Text], &'j dyn Fn(&str) -> Option<&'j WorkflowJob>);
 
 impl Catalog<'_> {
     /// `unresolved` returns why the cited `test` names no one test function where `resolved`
-    /// places it, or `None` for a test that does and for one no rule places. A test that
-    /// another crate's list places in a target its manifest builds elsewhere than
+    /// places it, or `None` for a test that does and for one no rule places. A test whose
+    /// place, a holder's or another crate's, is a target its manifest builds elsewhere than
     /// `tests/<target>.rs`, or does not build, is refused with that reason. A test of a lane
     /// that runs one crate's library is asked of each root of its holder's crate.
     ///
