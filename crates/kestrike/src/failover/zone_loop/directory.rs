@@ -218,10 +218,10 @@ mod sealed {
 /// let _ = HostProjection::project(Vec::new());
 /// ```
 ///
-/// ```compile_fail,E0061
+/// ```compile_fail,E0603
 /// use kestrike::failover::zone_loop::directory::*;
-/// fn build<P: Projection>() {
-///     let _ = P::project(Vec::new());
+/// fn build<P: Projection>(permit: kestrike::failover::zone_loop::directory::sealed::Permit) {
+///     let _ = P::project(Vec::new(), permit);
 /// }
 /// ```
 pub trait Projection: sealed::Sealed {
