@@ -4085,6 +4085,7 @@
             "storage::record::header_tests::negative_control_an_offset_skipping_reference_exposes_a_wrong_offset_extent",
             "storage::record::header_tests::session_predicate_rejects_foreign_or_future_sessions",
             "storage::record::key_bits_tests::admits_refuses_identities_that_differ_in_one_key_bit_at_every_position",
+            "storage::record::key_bits_tests::the_unchanged_header_verifies_and_equal_identities_are_admitted",
             "storage::record::layout_tests::a_planted_local_count_mutant_fails_the_division_rule",
             "storage::record::layout_tests::a_planted_window_count_mutant_fails_the_division_rule",
             "storage::record::layout_tests::every_chunk_length_lays_out_its_boundary_payloads",
