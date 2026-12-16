@@ -179,9 +179,26 @@ MOUNT_CASE=(
 )
 # QUINT_UNCHECKED is nonempty from the start of a Quint lane until `quint` has checked EVIDENCE. A nonempty
 # QUINT_UNCHECKED keeps EVIDENCE read-only for the lane, including its failure and signal handlers.
+# QUINT_PHYSICAL is the physical path of EVIDENCE for a Quint lane: the deepest existing entry, resolved, and
+# the remaining steps of EVIDENCE as named. It is empty where that entry cannot be entered.
 QUINT_UNCHECKED=
-[ "${1:-}" != quint ] || QUINT_UNCHECKED=1
-[ -n "$QUINT_UNCHECKED" ] || mkdir -p "$EVIDENCE"
+QUINT_PHYSICAL=
+if [ "${1:-}" = quint ]; then
+  QUINT_UNCHECKED=1
+  QUINT_STANDING=$EVIDENCE
+  QUINT_ABSENT=
+  while [ -n "$QUINT_STANDING" ] && [ ! -e "$QUINT_STANDING" ] && [ ! -L "$QUINT_STANDING" ]; do
+    QUINT_ABSENT=/${QUINT_STANDING##*/}$QUINT_ABSENT
+    QUINT_STANDING=${QUINT_STANDING%/*}
+  done
+  if QUINT_STANDING=$(CDPATH= cd -P -- "${QUINT_STANDING:-/}" 2>/dev/null && pwd -P && printf x); then
+    QUINT_PHYSICAL=${QUINT_STANDING%$'\nx'}
+    QUINT_PHYSICAL=${QUINT_PHYSICAL%/}$QUINT_ABSENT
+    : "${QUINT_PHYSICAL:=/}"
+  fi
+else
+  mkdir -p "$EVIDENCE"
+fi
 trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 [ "${1:-}" != summary ] || trap - ERR
 
@@ -289,36 +306,20 @@ deadline() {
   return "$code"
 }
 
-# `quint_evidence` prints the physical path of EVIDENCE followed by `x`. It resolves the deepest existing
-# entry and appends the remaining steps of EVIDENCE as named.
-quint_evidence() {
-  local standing=$EVIDENCE absent= full
-  while [ -n "$standing" ] && [ ! -e "$standing" ] && [ ! -L "$standing" ]; do
-    absent=/${standing##*/}$absent
-    standing=${standing%/*}
-  done
-  standing=$(CDPATH= cd -P -- "${standing:-/}" 2>/dev/null && pwd -P && printf x) || return 1
-  standing=${standing%$'\nx'}
-  full=${standing%/}$absent
-  printf '%sx' "${full:-/}"
-}
-
-# `quint_refused` reports `$1` on standard error and exits 1. It attempts to append `- red: $1` when the
-# resolved summary path lies outside EVIDENCE and its final entry is a non-symlink or is missing.
-quint_refused() {
-  local held summary=.
-  echo "::error::$1" >&2
-  [[ $GITHUB_STEP_SUMMARY != */* ]] || summary=${GITHUB_STEP_SUMMARY%/*}
-  held=$(quint_evidence) || exit 1
-  summary=$(CDPATH= cd -P -- "${summary:-/}" 2>/dev/null && pwd -P && printf x) || exit 1
-  held=${held%x} summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
-  [ -L "$summary" ] || [[ $summary == "${held%/}"/* ]] || printf -- '- red: %s\n' "$1" >> "$summary" || true
-  exit 1
-}
-
 fail() {
-  local unwritten
-  [ -z "${QUINT_UNCHECKED-}" ] || quint_refused "$1"
+  local unwritten summary=.
+  # While QUINT_UNCHECKED is nonempty, fail writes `::error::$1` to standard error. If QUINT_PHYSICAL is
+  # nonempty, fail attempts to append `- red: $1` when the resolved summary path lies outside EVIDENCE and its
+  # final entry is a non-symlink or is missing.
+  if [ -n "${QUINT_UNCHECKED-}" ]; then
+    echo "::error::$1" >&2
+    [ -n "${QUINT_PHYSICAL-}" ] || exit 1
+    [[ $GITHUB_STEP_SUMMARY != */* ]] || summary=${GITHUB_STEP_SUMMARY%/*}
+    summary=$(CDPATH= cd -P -- "${summary:-/}" 2>/dev/null && pwd -P && printf x) || exit 1
+    summary=${summary%$'\nx'}/${GITHUB_STEP_SUMMARY##*/}
+    [ -L "$summary" ] || [[ $summary == "${QUINT_PHYSICAL%/}"/* ]] || printf -- '- red: %s\n' "$1" >> "$summary" || true
+    exit 1
+  fi
   echo "::error::$1"
   # `command -p` uses the system's standard search path, independent of the caller's `PATH`, and `set +h` keeps
   # each lookup off the command hash, which Bash 5.1 reads ahead of the standard path.
@@ -2284,10 +2285,10 @@ quint() {
     refusal="$lead, and $EVIDENCE holds a .. step"
   elif [ "$EVIDENCE" -ef . ]; then
     refusal="$lead, and $EVIDENCE is the checkout's top"
-  elif ! resolved=$(quint_evidence); then
+  elif [ -z "$QUINT_PHYSICAL" ]; then
     refusal="EVIDENCE cannot be entered at $EVIDENCE, whose earlier records a Quint $kind removes"
   else
-    resolved=${resolved%x}
+    resolved=$QUINT_PHYSICAL
     # A run removes entries anywhere under EVIDENCE. A join removes and writes only the `joined` entries.
     paths=("$resolved")
     if [ "$kind" = join ]; then
@@ -2352,7 +2353,7 @@ quint() {
       done
     fi
   fi
-  [ -z "$refusal" ] || quint_refused "$refusal"
+  [ -z "$refusal" ] || fail "$refusal"
   QUINT_UNCHECKED=
   mkdir -p -- "$EVIDENCE" || fail "the Quint lane could not make EVIDENCE at $EVIDENCE"
   if [ "$kind" = join ]; then
