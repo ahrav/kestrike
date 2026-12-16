@@ -1,15 +1,19 @@
 //! The inputs of `measure`: what `given` takes of the variables and of the workload file, and each variable it refuses ahead of any act.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use super::super::cell::binding::{self, OwnerLock};
 use super::super::cell::measure::clock_us;
 use super::super::cell::ops::Class;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::tools::sha256_of;
-use super::given::given;
+use super::given::{given, held_inputs};
 use super::requests::{Batch, Row};
-use super::run_tests::Scratch;
+use super::run_tests::{Scratch, start_form};
 
 /// The cell's fixture workload: two classes with the weights 1 and 3, 8 objects and 2 requests in flight.
 const WORKLOAD: &str = include_str!("../cell/fixtures/workload.json");
@@ -133,7 +137,7 @@ fn given_of(inputs: Inputs) -> Result<Batch, String> {
     given(&inputs.var()).map(|given| given.batch)
 }
 
-/// An input that is the entry at a name the state directory keeps is refused under any path name. A hard link of the workload file, and of the manifest, at a name of the cell's records or of this module's has the file's device and inode, and `given` names the variable whose file it is, though the file's own path stands in another directory under a name of its own. A hard link at a name the state directory does not keep, a symbolic link to the file at a kept name, and a copy of the file there are no such entry, and the inputs pass.
+/// An input that is the entry at a name the state directory keeps is refused under any path name. A hard link of the workload file, and of the manifest, at a name of the cell's records or of this module's has the file's device and inode, and `given` names the variable whose file it is, though the file's own path stands in another directory under a name of its own. A hard link at a name the state directory does not keep, one at such a name that is no text, a symbolic link to the file at a kept name, and a copy of the file there are no such entry, and the inputs pass.
 #[test]
 fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
     let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
@@ -165,7 +169,176 @@ fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
             assert!(given(&inputs.var()).is_ok(), "{name} {short}: a copy");
             std::fs::hard_link(&file, inputs.state().join("notes")).unwrap();
             assert!(given(&inputs.var()).is_ok(), "{name} {short}: a free name");
+            let no_text = std::ffi::OsStr::from_bytes(b"notes\xff");
+            std::fs::hard_link(&file, inputs.state().join(no_text)).unwrap();
+            assert!(given(&inputs.var()).is_ok(), "{name} {short}: no text");
         }
+    }
+}
+
+/// A name the state directory keeps is refused for a state directory that is yet to be made as for one that stands, where a link stands above it: the directory's path is resolved through its deepest level that stands. A manifest named at a kept name of that directory, by the path the link leads to, is refused, and one at a free name there is taken.
+#[test]
+fn a_kept_name_of_a_state_directory_yet_to_be_made_is_refused_through_a_link_above_it() {
+    let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
+    let place = |manifest: &str| {
+        let inputs = Inputs::new("ebs");
+        let (real, link) = (inputs.dir().join("real"), inputs.dir().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let inputs = inputs.with("STATE", link.join("state"));
+        inputs.with("WC_MANIFEST", real.join("state").join(manifest))
+    };
+    let refused = given(&place("cell-samples").var()).map(drop);
+    assert_eq!(refused.err(), named("WC_MANIFEST"));
+    assert!(given(&place("notes").var()).is_ok(), "a free name");
+}
+
+/// Behind the admission the inputs are read again against the directory the admission lock holds. `given` takes inputs whose state directory is yet to be made; a state directory that then stands at the path with a hard link of the workload file, or of the manifest, at a kept name is the one the lock is taken on, and `held_inputs` names the variable whose file it is. With the links gone it passes. Once another directory has taken the state directory's path, `held_inputs` still reads the directory the lock holds: a link at a kept name there is refused, and one in the directory at the path is not read.
+#[test]
+fn the_inputs_are_read_again_against_the_directory_the_lock_holds() {
+    let named = |short: &str| Err(format!("KESTRIKE_CELL_{short}"));
+    let inputs = Inputs::new("ebs");
+    let (workload, manifest) = (inputs.dir().join("workload.json"), inputs.dir().join("wc"));
+    std::fs::write(&manifest, "{}").unwrap();
+    let inputs = inputs.with("WC_MANIFEST", &manifest);
+    let given = given(&inputs.var()).unwrap();
+    assert_eq!(given.workload, workload);
+    let state = inputs.state();
+    std::fs::create_dir(&state).unwrap();
+    std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let held = binding::held_state(&lock);
+    assert_eq!(held_inputs(&given, &held), Ok(()));
+    std::fs::hard_link(&workload, state.join("cell-record")).unwrap();
+    assert_eq!(held_inputs(&given, &held), named("WORKLOAD"));
+    std::fs::remove_file(state.join("cell-record")).unwrap();
+    std::fs::hard_link(&manifest, state.join("cell-samples")).unwrap();
+    assert_eq!(held_inputs(&given, &held), named("WC_MANIFEST"));
+    std::fs::remove_file(state.join("cell-samples")).unwrap();
+    assert_eq!(held_inputs(&given, &held), Ok(()));
+    if start_form() {
+        return;
+    }
+    let aside = inputs.dir().join("aside");
+    std::fs::rename(&state, &aside).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    std::fs::hard_link(&workload, state.join("cell-record")).unwrap();
+    assert_eq!(
+        held_inputs(&given, &held),
+        Ok(()),
+        "the directory at the path"
+    );
+    std::fs::hard_link(&workload, aside.join("cell-record")).unwrap();
+    assert_eq!(
+        held_inputs(&given, &held),
+        named("WORKLOAD"),
+        "the held one"
+    );
+}
+
+const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
+
+/// Binds the directory `from` over the directory `over`, or says why the namespace does not.
+fn bound_over(from: &Path, over: &Path) -> Result<(), String> {
+    let mut mount = std::process::Command::new("mount");
+    let ran = mount.arg("--bind").args([from, over]).output();
+    match ran {
+        Ok(ran) if ran.status.success() => Ok(()),
+        Ok(ran) => Err(String::from_utf8_lossy(&ran.stderr).trim().to_owned()),
+        Err(error) => Err(format!("mount does not start: {:?}", error.kind())),
+    }
+}
+
+/// The body of the case below, in its mount namespace. It returns the premise that failed where the namespace binds no directory.
+fn inputs_through_second_mounts_are_refused() -> Result<(), String> {
+    let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
+    let inputs = Inputs::new("ebs");
+    let (state, file) = (inputs.state(), inputs.dir().join("workload.json"));
+    let (alias, store) = (inputs.dir().join("alias"), inputs.dir().join("store"));
+    for dir in [
+        &state,
+        &state.join("soak-store"),
+        &state.join("notes"),
+        &alias,
+        &store,
+    ] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    for entry in ["cell-record", "soak-store/record", "notes/workload.json"] {
+        std::fs::copy(&file, state.join(entry)).unwrap();
+    }
+    bound_over(&state, &alias)?;
+    bound_over(&state.join("soak-store"), &store)?;
+    let taken = |path: PathBuf, short: &'static str| {
+        let inputs = Inputs::new("ebs").with("STATE", &state).with(short, path);
+        given(&inputs.var()).map(drop).err()
+    };
+    for short in ["WORKLOAD", "WC_MANIFEST"] {
+        let refused = named(short);
+        assert_eq!(
+            taken(alias.join("cell-record"), short),
+            refused,
+            "a kept name"
+        );
+        let below = alias.join("soak-store/record");
+        assert_eq!(taken(below, short), refused, "below a kept directory");
+        assert_eq!(
+            taken(store.join("record"), short),
+            refused,
+            "a kept directory"
+        );
+        assert_eq!(
+            taken(alias.join("notes/workload.json"), short),
+            None,
+            "free"
+        );
+    }
+    for mounted in [&alias, &store] {
+        let unmounted = std::process::Command::new("umount").arg(mounted).status();
+        assert!(unmounted.is_ok_and(|ended| ended.success()), "{mounted:?}");
+    }
+    Ok(())
+}
+
+/// An input that is reached through a second mount is refused where it is an entry the state directory keeps, though no name of its path is one: at a kept name through a second mount of the state directory, below a directory the cell keeps through that mount, and below a second mount of such a directory itself. A file at a free name through the second mount is taken. The case binds the directories in a mount namespace of a child of its own, and says that it is skipped where the host gives no such namespace or binds no directory there.
+#[test]
+fn an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_keeps_it() {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::batch::given_tests::",
+        "an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_keeps_it",
+    );
+    let passed = format!("passed {id}");
+    if is_child(id) {
+        report(&entered(id));
+        match inputs_through_second_mounts_are_refused() {
+            Ok(()) => report(&passed),
+            Err(premise) => report(&format!("skipped {premise}")),
+        }
+        return;
+    }
+    let skipped = |premise: &str| eprintln!("skipped: inputs through a second mount: {premise}");
+    let mut probe = std::process::Command::new("unshare");
+    match probe.args(UNSHARE).arg("true").output() {
+        Ok(probed) if probed.status.success() => {}
+        Ok(probed) => {
+            let said = String::from_utf8_lossy(&probed.stderr);
+            return skipped(&format!("unshare refuses its namespaces: {}", said.trim()));
+        }
+        Err(error) => return skipped(&format!("unshare does not start: {:?}", error.kind())),
+    }
+    let child = ExactChild::spawn_under("unshare", &UNSHARE, id, &[]);
+    let child = child.unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"));
+    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+    match &outcome {
+        Outcome::Completed { reports } if reports.contains(&passed) => {}
+        Outcome::Completed { reports } => {
+            let premise = reports
+                .iter()
+                .find_map(|line| line.strip_prefix("skipped "));
+            skipped(premise.unwrap_or_else(|| panic!("{id} in a namespace child: {outcome:?}")));
+        }
+        _ => panic!("{id} in a namespace child: {outcome:?}"),
     }
 }
 

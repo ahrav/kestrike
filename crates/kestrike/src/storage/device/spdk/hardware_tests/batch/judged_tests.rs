@@ -50,6 +50,7 @@ pub(super) fn given(row: Row, state: &Path) -> Given {
     Given {
         base,
         batch: batch(row, 7, (24, 64), 8),
+        workload: "/etc/kestrike/workload.json".into(),
         kind: "ebs".to_owned(),
         workload_sha256: "5".repeat(64),
     }

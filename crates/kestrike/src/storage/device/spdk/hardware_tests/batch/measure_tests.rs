@@ -37,7 +37,7 @@ fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String
     }
 }
 
-/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals.
+/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals.
 #[test]
 fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     let id = concat!(
@@ -61,6 +61,19 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
             assert_eq!(measured(&inputs.var(), &counted(&made)), 2);
             assert_eq!(made.get(), 0, "the binder is not asked");
             assert!(!inputs.state().exists(), "the state directory is not made");
+        }
+        for short in ["WORKLOAD", "WC_MANIFEST"] {
+            let inputs = Inputs::new("ebs");
+            let file = inputs.dir().join("workload.json");
+            std::fs::create_dir(inputs.state()).unwrap();
+            let kept = inputs.state().join("cell-record");
+            std::fs::hard_link(&file, &kept).unwrap();
+            let inputs = inputs.with(short, &file);
+            let made = Cell::new(0);
+            assert_eq!(measured(&inputs.var(), &counted(&made)), 2, "{short}");
+            assert_eq!(made.get(), 0, "{short}: the binder is not asked");
+            let left: Vec<_> = std::fs::read_dir(inputs.state()).unwrap().collect();
+            assert!(kept.exists() && left.len() == 1, "{short}: the entry stays");
         }
     });
 }
@@ -500,6 +513,7 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
         &own,
         &[
             "admit(",
+            "ifletErr(reason)=held_inputs(given,&binding::held_state(&lock)){returnusage(&reason);}",
             "ifletErr(reason)=record::retired(&binding::held_state(&lock),&name){returnusage(",
             "begun(",
             "lines=ran.lines;",

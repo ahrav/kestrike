@@ -27,7 +27,7 @@ use super::super::cell::phases;
 use super::super::cell::said::{entered, said};
 use super::super::cell::samples::Samples;
 use super::super::cell::tools::{Printed, children_awaited, limits_as_errors};
-use super::given::{Given, USAGE, given};
+use super::given::{Given, USAGE, given, held_inputs};
 use super::record;
 use super::run::{self, Bench, Runner, Stretch};
 use crate::native::{DmaReport, Environment};
@@ -270,7 +270,7 @@ pub(super) fn recorded(dir: Option<&Path>, name: &str, sealed: Result<String, Ve
     i32::from(written.is_err())
 }
 
-/// `bound` passes the kind's gate, binds the volume as the cell's measure command does, runs the batch inside the frame, releases the volume and publishes the record of a run that ran whole. It returns the command's status. The shape of `given` holds the CPUs of the thread that runs the owner, which [`measured`] reads into it: the environment's start refuses a shape that holds none.
+/// `bound` passes the kind's gate, binds the volume as the cell's measure command does, runs the batch inside the frame, releases the volume and publishes the record of a run that ran whole. Behind the admission and ahead of its first removal in the state directory it reads the inputs again, by [`held_inputs`], against the directory the admission lock holds. It returns the command's status. The shape of `given` holds the CPUs of the thread that runs the owner, which [`measured`] reads into it: the environment's start refuses a shape that holds none.
 pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> i32 {
     let binder = match kind_gate(var, host, &given.base.state, &given.kind, kind) {
         Ok(binder) => binder,
@@ -291,6 +291,10 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
         ..given.base.clone()
     };
     let name = record::name(&base.run, base.cycle);
+    // The inputs are read again against the directory the admission lock holds, ahead of the first removal there.
+    if let Err(reason) = held_inputs(given, &binding::held_state(&lock)) {
+        return usage(&reason);
+    }
     if let Err(reason) = record::retired(&binding::held_state(&lock), &name) {
         return usage(&format!("KESTRIKE_CELL_STATE: {reason}"));
     }
