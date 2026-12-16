@@ -34,9 +34,9 @@ use super::instants::Given;
 use super::owner::{Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use super::reading::{
-    Driven, Failed, Found, Judged, Medium, Observed, Open, Prebind, READING, Report, Road, Settled,
-    Start, UNREAD, UNSTORED, Wait, compared, direct, launched, observed, refusal, replayed,
-    standing, taken, timed,
+    Driven, Failed, Found, Judged, Medium, Observed, Open, Owed, Prebind, READING, Report, Road,
+    Settled, Start, UNREAD, UNSTORED, Wait, compared, direct, launched, observed, refusal,
+    replayed, standing, taken, timed,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::ROOT_UNITS;
@@ -44,7 +44,7 @@ use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl}
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena_with, attached, config_for};
 use crate::storage::{
-    CommandToken, DeviceRange, DeviceStatus, Disk, Operation, PoolKind, QuiesceStatus,
+    BufferArena, CommandToken, DeviceRange, DeviceStatus, Disk, Operation, PoolKind, QuiesceStatus,
     RefusalReason, SubmitRefusal,
 };
 
@@ -2657,6 +2657,29 @@ impl<'a> Tenure<'a, Sim<'a>> for By<'_> {
     }
 }
 
+/// `owing` runs a cycle over the simulated disk as far as the owner of its second start that owes the reading:
+/// a first tenure over `arena` that a kill cut, and the second start's reading at its bind step through a
+/// kernel node that refuses each read. It returns a second boot's rig over `fresh`, the first tenure's
+/// adapter, the reading the owner of the start 2 owes, and the pieces the record settles.
+fn owing<'a>(
+    setup: &Setup,
+    arena: &BufferArena<TestPlatform>,
+    fresh: &'a BufferArena<TestPlatform>,
+) -> (Sim<'a>, Doubled, Owed, Vec<Judged>) {
+    let (mut rig, _) = rig(arena);
+    let (settled, doubled) = interrupted(setup, &mut rig);
+    let scratch = Scratch::new();
+    let host = hosted(&scratch);
+    let medium = rig.media.borrow().clone();
+    let refusing = prebind(&host, &medium, Fault::Refused);
+    bound(setup, &scratch, &host, Some(refusing));
+    let owed = recorded(&base(&setup.state), 2, Armed::Later(HELD, 1));
+    let Ok(Arming::Owed(owed)) = owed else {
+        panic!("the owner of the start 2 owes the reading");
+    };
+    (rebooted(&rig, fresh), doubled, owed, settled)
+}
+
 /// READ-FIRST on the second road: where the kernel's node refuses its reads, the start's report states it and
 /// reads `check:reading`, and the start's owner owes the reading. Its tenure reads every settled piece through
 /// the driver it attached, ahead of that driver's first write, and the whole report stands when the cache
@@ -2665,17 +2688,9 @@ impl<'a> Tenure<'a, Sim<'a>> for By<'_> {
 fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
-    let (mut rig, _) = rig(&arena);
-    let (settled, doubled) = interrupted(&setup, &mut rig);
-    let (scratch, dir) = (Scratch::new(), setup.state.as_path());
-    let host = hosted(&scratch);
-    let medium = rig.media.borrow().clone();
-    bound(
-        &setup,
-        &scratch,
-        &host,
-        Some(prebind(&host, &medium, Fault::Refused)),
-    );
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, doubled, mut owed, settled) = owing(&setup, &arena, &fresh);
+    let dir = setup.state.as_path();
     let refused = standing(dir).unwrap().expect("the start's report");
     assert_eq!((refused.road, refused.observed.read), (Road::Kernel, 0));
     assert_eq!(refused.settled, settled.len() as u64);
@@ -2688,11 +2703,6 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
         matches!(other, Arming::Plain),
         "another start's owner owes none"
     );
-    let Arming::Owed(mut owed) = recorded(&base(dir), 2, Armed::Later(HELD, 1)).unwrap() else {
-        panic!("the owner of the start 2 owes the reading");
-    };
-    let fresh = shape().arena(TestPlatform::heap(4096));
-    let mut rig = rebooted(&rig, &fresh);
     let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
     let (attached, ticked) = (Rc::clone(&devices), Rc::clone(&devices));
     rig.watch = Some(Box::new(move |control| {
@@ -2741,6 +2751,78 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
         matches!(arming, Arming::Plain),
         "a whole reading is made once"
     );
+}
+
+const UNWOUND: &str = "storage::device::spdk::hardware_tests::gated::reading_tests::\
+                       a_reading_that_unwinds_under_the_owner_s_guard_ends_the_process_ahead_of_a_second_read";
+/// The variable that names, for the child of [`UNWOUND`], the directory it leaves its marks in.
+const UNWOUND_MARKS: &str = "KESTRIKE_GATED_READING_MARKS";
+
+/// The owner's adapter makes its reading under a guard that ends the process where the reading unwinds: a read
+/// may then be with the device, so no caller that contains the unwind may submit to that driver again. The
+/// case runs itself in a child. There the owner of the start 2 owes the reading, and its turn between two
+/// looks for the first read's completion marks the count of reads the device took and panics. Around the
+/// tenure the child contains unwinds, as a caller could, and behind a contained one it marks that and makes
+/// the reading a second time, marking each read it is asked for. The child ends by the abort's signal, with
+/// one read with the device at the unwind and with neither later mark: no caller came back from the unwind,
+/// and nothing made a second read.
+#[test]
+fn a_reading_that_unwinds_under_the_owner_s_guard_ends_the_process_ahead_of_a_second_read() {
+    if !crate::exact_child::is_child(UNWOUND) {
+        let marks = Scratch::new();
+        let env = [(UNWOUND_MARKS, marks.path().to_str().unwrap())];
+        let child = crate::exact_child::ExactChild::spawn(UNWOUND, &env).unwrap();
+        let outcome = child.finish(std::time::Instant::now() + Duration::from_secs(120));
+        let crate::exact_child::Outcome::Crashed { signal, stderr, .. } = &outcome else {
+            panic!("the child did not end by a signal: {outcome:?}");
+        };
+        assert_eq!(*signal, libc::SIGABRT, "the guard's abort: {stderr:?}");
+        let mark = |name: &str| std::fs::read_to_string(marks.path().join(name)).ok();
+        assert_eq!(
+            mark("outstanding").as_deref(),
+            Some("1"),
+            "one read was with the device when the reading unwound: {stderr:?}"
+        );
+        assert_eq!(
+            mark("contained"),
+            None,
+            "no caller came back from the unwind"
+        );
+        assert_eq!(mark("second"), None, "no second read");
+        return;
+    }
+    let marks = std::env::var_os(UNWOUND_MARKS).expect("the parent's directory");
+    let marks = std::path::PathBuf::from(marks);
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, doubled, mut owed, _) = owing(&setup, &arena, &fresh);
+    let devices: Rc<RefCell<Vec<SimControl>>> = Rc::default();
+    let (attached, asked) = (Rc::clone(&devices), Rc::clone(&devices));
+    rig.watch = Some(Box::new(move |control| {
+        attached.borrow_mut().extend(control.cloned());
+    }));
+    let at_turn = marks.join("outstanding");
+    owed.turn = Box::new(move || {
+        let reads: usize = (asked.borrow().iter())
+            .map(|control| control.accepted(Operation::Read))
+            .sum();
+        std::fs::write(&at_turn, reads.to_string()).unwrap();
+        panic!("the reading's turn unwinds with its read outstanding");
+    });
+    let run = Run {
+        pattern: super::commands::counted(&acts()),
+        ..Run::of(2)
+    };
+    let tenure = || hold::tenured(&mut rig, doubled, Arming::Owed(owed), By(&setup, run));
+    let contained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(tenure));
+    // Reached only where nothing ended the process: a caller that contained the unwind goes on, and reads.
+    std::fs::write(marks.join("contained"), contained.is_err().to_string()).unwrap();
+    let again = |settled: &[Judged]| {
+        std::fs::write(marks.join("second"), settled.len().to_string()).unwrap();
+        Observed::default()
+    };
+    let _ = taken(&setup.state, &start(2), Road::Attach, again);
 }
 
 /// The second road's read of one unit through a driver. A whole read gives the device's bytes. A read the
