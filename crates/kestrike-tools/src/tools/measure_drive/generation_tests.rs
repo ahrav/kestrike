@@ -12,11 +12,12 @@ use std::ops::Range;
 use super::{Admission, Client, Decided, Decision, StandIn};
 use super::{client, samples, span_tests, tape};
 
-/// What the driver of this thread did with content, in its order: the key of each content it
-/// generated and of each PUT of a new key it offered.
+/// What the driver of this thread did with content, in its order: each content it generated,
+/// by its key and the capacity of the buffer the driver handed the generator for it, and the key
+/// of each PUT of a new key it offered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Event {
-    Generated(u64),
+    Generated(u64, usize),
     Put(u64),
 }
 
@@ -28,9 +29,9 @@ mod content {
     pub(super) use super::super::content::difference;
     use super::{Event, TRACE};
 
-    /// The crate's generator behind a record of the key.
+    /// The crate's generator behind a record of the key and of the buffer it was handed.
     pub(super) fn fill(out: &mut Vec<u8>, key: u64, bytes: usize) {
-        TRACE.with_borrow_mut(|trace| trace.push(Event::Generated(key)));
+        TRACE.with_borrow_mut(|trace| trace.push(Event::Generated(key, out.capacity())));
         super::super::content::fill(out, key, bytes);
     }
 }
@@ -51,7 +52,7 @@ const LOADED: u64 = 12;
 
 /// The count of contents the driver has generated for the keys `of` takes.
 fn generated(of: impl Fn(u64) -> bool) -> usize {
-    let counted = |event: &&Event| matches!(event, Event::Generated(key) if of(*key));
+    let counted = |event: &&Event| matches!(event, Event::Generated(key, _) if of(*key));
     TRACE.with_borrow(|trace| trace.iter().filter(counted).count())
 }
 
@@ -65,8 +66,10 @@ struct Shut {
     inner: StandIn,
     /// The offers of the PUT of key 0, the load's first fill, that are answered `busy`.
     busy_load: usize,
-    /// Each PUT of a new key is answered `busy` until the clock reads this.
+    /// Each PUT of a new key is answered `busy` until the clock reads this, and again while it
+    /// reads inside `shut_us`.
     open_us: u64,
+    shut_us: Range<u64>,
     /// A turn that takes the clock into this span lasts until the span's end, so every request
     /// that comes due meanwhile is offered in one pass behind it.
     long_us: Range<u64>,
@@ -98,7 +101,8 @@ impl Client for Shut {
         }
         if new(key) {
             TRACE.with_borrow_mut(|trace| trace.push(Event::Put(key)));
-            if self.inner.now_us() < self.open_us {
+            let now_us = self.inner.now_us();
+            if now_us < self.open_us || self.shut_us.contains(&now_us) {
                 self.busy += 1;
                 return Admission::Busy;
             }
@@ -185,7 +189,48 @@ fn each_fill_generates_its_content_at_its_own_first_offer() {
     assert!(offered.len() >= 2, "{offered:?}");
     for pair in offered {
         if let Event::Put(key) = pair[1] {
-            assert_eq!(pair[0], Event::Generated(key), "ahead of the PUT of {key}");
+            assert!(
+                matches!(pair[0], Event::Generated(ahead, _) if ahead == key),
+                "{:?} ahead of the PUT of {key}",
+                pair[0]
+            );
         }
     }
+}
+
+#[test]
+fn the_run_keeps_one_spare_buffer_and_no_buffer_of_an_earlier_backlog() {
+    // The tape's first new keys miss at 0.53, 0.57, 0.73 and 0.87 seconds. The client takes no
+    // fill of a new key until 0.65 seconds, so the fills of the first two wait together and are
+    // admitted together, and none again from 0.7 seconds to one second, so the next two wait
+    // together as well.
+    let first = [LOADED, LOADED + 1];
+    let next = [LOADED + 2, LOADED + 3];
+    let (client, trace) = runs(Shut {
+        open_us: 650_000,
+        shut_us: 700_000..1_000_000,
+        ..Shut::default()
+    });
+    assert!(client.busy > 4, "{} offers answered busy", client.busy);
+    // The place in the driver's order of the generation of the fill of `key`, the key's first
+    // content of the run, and the capacity of the buffer the generator was handed for it.
+    let handed = |key: u64| {
+        let fills = trace
+            .iter()
+            .enumerate()
+            .filter_map(|(at, event)| match event {
+                Event::Generated(named, capacity) if *named == key => Some((at, *capacity)),
+                _ => None,
+            });
+        fills.min().expect("the key's fill")
+    };
+    // Both fills of the first backlog were admitted ahead of the next two fills' generation.
+    let offered = |key: u64| trace.iter().rposition(|event| *event == Event::Put(key));
+    let last = first.map(|key| offered(key).expect("the fill's PUT"));
+    assert!(last.iter().all(|at| *at < handed(next[0]).0), "{trace:?}");
+    // The first of the next two fills is generated into the run's one spare buffer. The second
+    // is generated while the first waits with that buffer, so it is handed a buffer with no
+    // allocation: the run kept no second buffer of the two it had admitted.
+    assert!(handed(next[0]).1 > 0, "the spare buffer serves the first");
+    assert_eq!(handed(next[1]).1, 0, "no kept buffer serves the second");
 }
