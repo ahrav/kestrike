@@ -10,11 +10,17 @@
 //!   unchanged, in the order they were asked.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session.
-//! - NO-RESULT: `check` prints `RESULT` only for a cycle whose interrupted start reached its instant and whose
-//!   reuse covered the recorded ranges or ended at a hit with other bytes; it then leaves the standing verdict as
-//!   it reads unless a rule of its own fails. A cycle is no result too where it was given an instant and has no
-//!   interrupted start, where an interrupted session holds rows and left no record, and where a session's rows
-//!   number fewer than its record's acknowledged acts less one.
+//! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
+//!   passes the standing check's lines through. Behind an interrupted start it prints `RESULT` only for a cycle
+//!   whose records it can place, and then leaves the standing verdict as it reads unless a rule of its own
+//!   fails: `check:1` for a hit with other bytes in the reuse record, whatever the standing verdict reads, and
+//!   else `check:missed-fill` where the standing verdict holds. A cycle is no result where the judged start was
+//!   given an instant and has no interrupted start; where the interrupted start was armed with an instant and
+//!   its owner left no record, or the record shows that the instant was not reached; where the reuse left a
+//!   recorded range uncovered and met no other bytes; where the standing report, the reuse record or an owner's
+//!   record is not the judged cycle's own; where an interrupted session holds rows and left no record, or its
+//!   rows cannot be placed against its record's acknowledged acts; where the two counts of missed fills differ;
+//!   and where the start that the standing check judged is unknown.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -708,13 +714,16 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 ///
 /// It asks the owner for the covered ranges only where the interrupted start's record names a range and that
 /// start was armed with a held instant; else it tries each key once. It exits 2 for a state directory it cannot
-/// hold and for a refused input or record of the cycle; 0 once every recorded range is covered, behind its one
-/// pass with none to cover, and behind a hit with other bytes, which it names and its record holds for `check`
-/// to fail the cycle on; and 1 for what it could not judge: a last start whose open was refused, whose owner has
-/// ended or whose end record is refused; a cycle with no ledger; a range that stays uncovered behind the pass;
-/// an owner that refuses, answers a refill with no acknowledgment or answers under another session than the
-/// open record's; an ask that no record answers inside its limit; or a channel, a ledger or a publication of
-/// the record that fails.
+/// hold and for a refused input or record of the cycle: behind a serving owner also for an absent pattern
+/// record, a ledger that cannot be opened, a ledger whose rows are not the pattern's acts and refills of them,
+/// and a ledger that holds a row under a session above the last open's. It exits 0 once every recorded range is
+/// covered, behind its one pass with none to cover, and behind a hit with other bytes, which it names and its
+/// record holds for `check` to fail the cycle on. It exits 1 for what it could not judge: a last start whose
+/// open was refused, whose owner has ended or whose end record is refused, each decided ahead of the pattern
+/// record and the ledger; a cycle with no ledger; a range that stays uncovered behind the pass; an owner that
+/// refuses, answers a refill with no acknowledgment or answers under another session than the open record's;
+/// an ask that no record answers inside its limit; an answer that [`stated`] refuses; or a channel, an append
+/// to the ledger or a publication of the record that fails.
 pub(crate) fn reusing<C: Call>(
     exercise: &Exercise,
     owner: u32,
@@ -981,9 +990,11 @@ pub(super) fn unreached(
 /// invalidation. A miss fails where the key's last binding row is a fill, in whichever interrupted session it
 /// lies. It passes where that row is an invalidation and where the key has no binding row.
 ///
-/// `flight` names an invalidation that the pattern's fill had sent and the owner had not acknowledged when the
-/// fill was cut: the count of the pattern's rows in the ledger, and the key. The owner may have applied it, so it
-/// binds as an invalidation behind those rows.
+/// `flight` names the first act of the pattern that has no ledger row, where that act is an invalidation and
+/// [`in_flight`] does not rule it out: the count of the pattern's rows in the ledger, and the key. The rule
+/// proves neither that the fill sent it nor that the owner took it; the owner may have applied it, or may have
+/// acknowledged it with its row lost to the kill, so it binds as an invalidation behind those rows. It excuses
+/// a miss of its key and forbids no hit.
 pub(super) fn misses(
     ledger: &Ledger,
     sessions: &[(u64, u64)],
@@ -1143,7 +1154,10 @@ pub(super) fn read_start(
 ///
 /// `judged` returns the reason a cycle is no result: [`ruled`]'s reason, behind the rewritten report; that the
 /// last start was given an instant and stands behind no interrupted start; that the cycle's last start is
-/// another than `read`; or the refusal of a record, the ledger or the report's publication.
+/// another than `read`, or answered under another session than its accepted open names (behind a refused open
+/// the standing check adopts an owner, whose session is not compared); that the standing report is not the
+/// judged start's own, as [`reported`] reads it; or the refusal of a record, the ledger or the report's
+/// publication.
 fn judged(
     exercise: &Exercise,
     read: u64,
@@ -1209,19 +1223,22 @@ fn judged(
 ///
 /// `interrupted` holds every interrupted start of the cycle, oldest first, and is not empty; its last start is
 /// the one the judged start stands behind, whose instant and reuse [`unreached`] judges. The cycle is no result
-/// where `unreached` names a reason; where an interrupted session holds ledger rows and its owner left no
-/// record, so what that session owes is unknown; where an interrupted session's rows number fewer than its
-/// record's acknowledged acts less one, since a kill can cost the ledger the row of the last acknowledgment and
-/// no other, so the rows of a shorter ledger cannot be placed; and where the count of filled keys among `missed`
-/// is another than the report's `missed_fills`: the two are one count taken twice, so a difference is a fault of
-/// the harness's own account. The result reads `check:1` where the reuse record names a hit with other bytes,
-/// whatever the standing verdict reads; where the standing verdict holds and [`misses`] counts a miss that
-/// fails, it reads `check:missed-fill`. `flight` is the invalidation in flight that [`misses`] takes.
+/// where [`admitted`] refuses the reuse record, which then counts for no rule; where `unreached` names a
+/// reason; where an interrupted session holds ledger rows and its owner left no record, so what that session
+/// owes is unknown; where an interrupted session's rows cannot be placed against its record's acknowledged
+/// acts; and where the count of filled keys among `missed` is another than the report's `missed_fills`: the two
+/// are one count taken twice, so a difference is a fault of the harness's own account. The result reads
+/// `check:1` where the reuse record names a hit with other bytes, whatever the standing verdict reads; where
+/// the standing verdict holds and [`misses`] counts a miss that fails, it reads `check:missed-fill`. `flight`
+/// is the invalidation in flight that [`misses`] takes.
 ///
-/// The cycle yields no result when [`admitted`] rejects the reuse record.
-///
-/// When a session wrote a pattern act and has exactly one fewer row than its record's `acked`, the missing row
-/// must fit within the fill's rows, before any later command's row.
+/// A session's rows are placed where they number its record's acknowledged acts or more, and where they number
+/// one fewer and end inside its fill's rows: a kill can cost the ledger the row of the last acknowledgment and
+/// no other. The fill's rows of a session are the pattern's acts that the ledger holds as its first rows and,
+/// behind a pattern the ledger holds whole, at most the armed rounds of the fill's own stream. A row of the
+/// session behind those is a later command's, and the absent row then has no known place. A session that wrote
+/// no act of the pattern keeps the one-row allowance, and rows two or more below the acknowledged acts are
+/// placed nowhere.
 pub(super) fn ruled(
     interrupted: &[Interrupted],
     reused: Option<&Reused>,
@@ -1381,9 +1398,11 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 /// [`Tap`] and its lines held back, and then judges the cycle as [`judged`] does, in the directory that hold pins
 /// and for the start that [`read_start`] names: the one the standing check judged. Where [`judged`] refuses the
 /// cycle ahead of its rules, `checking` voids the report of that start and of no other; where the start that the
-/// standing check judged is unknown, it voids none. It exits as the standing check where that exits above 0,
-/// and passes that check's lines through. It exits 1 and prints no `RESULT` for a cycle that is no result, and
-/// else exits 0 behind `RESULT` and `CLOCK`.
+/// standing check judged is unknown, it voids none. It exits 2 for a state directory it cannot hold, for an
+/// input that lies inside it and for a start history it cannot read ahead of the standing check. It exits as
+/// the standing check where that exits above 0, and passes that check's lines through. It exits 1 and prints
+/// no `RESULT` for a cycle that is no result and where a line cannot be written, and else exits 0 behind
+/// `RESULT` and `CLOCK`.
 pub(crate) fn checking<C: Call>(
     mut exercise: Exercise,
     owner: u32,
