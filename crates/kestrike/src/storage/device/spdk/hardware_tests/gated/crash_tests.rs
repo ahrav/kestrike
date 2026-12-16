@@ -1807,6 +1807,7 @@ const SESSION: u64 = (1 << 32) | 2;
 const ONE: Stream = Stream {
     acts: 1,
     refilled: 1,
+    written: 1,
 };
 
 fn rows_of(acts: &[(Op, u64, u64, u64)]) -> Ledger {
@@ -1997,6 +1998,7 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
             Stream {
                 acts: 10,
                 refilled: 3,
+                written: 10,
             },
             &rows_of(&stream[..rows]),
         );
@@ -2069,7 +2071,8 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
             None,
             Stream {
                 acts: 10,
-                refilled: 3
+                refilled: 3,
+                written: 10,
             },
             &rows_of(&mixed)
         ),
@@ -2094,10 +2097,15 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         (Op::Fill, 4, 1, SESSION),
     ];
     let (ledger, missed) = (rows_of(&acts), BTreeSet::from([0]));
+    let pattern = Stream {
+        acts: 3,
+        refilled: 1,
+        written: 3,
+    };
     let rule = |standing: &str, counted: u64, reused: Option<&Reused>| {
         let result = json!({"ok": standing == "opened warm", "reason_code": standing});
         let report = json!({"missed_fills": counted, "result": result});
-        let read = (&ledger, ONE, None);
+        let read = (&ledger, pattern, None);
         let (report, verdict) = ruled(
             std::slice::from_ref(&interrupted),
             reused,
@@ -2146,7 +2154,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
     ended.other = vec![3];
     let result = json!({"ok": true, "reason_code": "opened warm"});
     let report = json!({"missed_fills": 1, "result": result});
-    let read = (&ledger, ONE, None);
+    let read = (&ledger, pattern, None);
     let held = [held];
     let (report, verdict) = ruled(&held, Some(&ended), read, &missed, (result, report));
     assert_eq!(
@@ -2203,18 +2211,103 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         let ledger = rows_of(&[(Op::Fill, 9, 1, SESSION); 4][..rows]);
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
-        let read = (&ledger, ONE, None);
+        let whole = Stream {
+            acts: 4,
+            refilled: 1,
+            written: rows as u64,
+        };
+        let read = (&ledger, whole, None);
         let recorded = std::slice::from_ref(&interrupted);
         ruled(recorded, None, read, &unmissed, (result, report)).1
     };
     assert!(
         counted(4).is_ok() && counted(3).is_ok(),
-        "rows equal to the record's acknowledged acts, and one below them, are judged"
+        "rows equal to the record's acknowledged acts, and one below them inside the pattern's acts, are judged"
     );
     let short = counted(2).unwrap_err();
     assert!(
         short.contains("holds 2 rows") && short.contains("counts 4 acknowledged acts"),
         "rows two below the record's acknowledged acts cannot be placed: {short}"
+    );
+}
+
+#[test]
+fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behind_a_later_command_s_row()
+ {
+    let payload = "payload-write-outstanding";
+    let unmissed = BTreeSet::new();
+    let two = Stream {
+        acts: 2,
+        refilled: 1,
+        written: 2,
+    };
+    let rule = |word: &str, stream: Stream, rows: &[(Op, u64, u64, u64)]| {
+        let mut record = match word {
+            "" | "streaming" => held_record("asked", (1, 1), &[]),
+            held => held_record(held, (1, 0), &[]),
+        };
+        record.ask = (word == "streaming").then_some(1);
+        let interrupted = Interrupted {
+            ordinal: 1,
+            session: Some(SESSION),
+            armed: (!word.is_empty()).then(|| armed(word, (word == "streaming").then_some(2))),
+            record: Some(record),
+        };
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": result});
+        let read = (&rows_of(rows), stream, None);
+        ruled(&[interrupted], None, read, &unmissed, (result, report)).1
+    };
+    let own = [(Op::Fill, 9, 1, SESSION); 4];
+    for word in ["", payload] {
+        let whole = Stream {
+            acts: 4,
+            refilled: 1,
+            written: 3,
+        };
+        assert!(
+            rule(word, whole, &own[..3]).is_ok(),
+            "{word}: 3 rows inside the pattern's 4 acts lack the row of the 4th acknowledgment alone"
+        );
+        assert!(
+            rule(word, two, &own).is_ok(),
+            "{word}: a row for each of the 4 acknowledged acts is judged with rows behind the pattern's"
+        );
+        let later = rule(word, two, &own[..3]).err().unwrap_or_default();
+        assert!(
+            later.contains("holds 3 rows of the session of start 1")
+                && later.contains("a later command's rows stand behind its fill's"),
+            "{word}: a row behind the pattern's 2 acts is a later command's, so the absent row has no \
+             place: {later}"
+        );
+    }
+    assert!(
+        rule("streaming", two, &own[..3]).is_ok(),
+        "a row behind the pattern's 2 acts is the stream's own where the start was armed with 2 rounds"
+    );
+    let cut = Stream {
+        acts: 4,
+        refilled: 1,
+        written: 2,
+    };
+    for word in ["", payload, "streaming"] {
+        let later = rule(word, cut, &own[..3]).err().unwrap_or_default();
+        assert!(
+            later.contains("a later command's rows stand behind its fill's"),
+            "{word}: a row behind a pattern that the ledger holds 2 of 4 acts of is a later command's, \
+             whatever the start was armed with: {later}"
+        );
+    }
+    let earlier = [
+        (Op::Fill, 9, 1, SESSION - 1),
+        (Op::Fill, 8, 1, SESSION - 1),
+        (Op::Fill, 9, 1, SESSION),
+        (Op::Fill, 8, 1, SESSION),
+        (Op::Fill, 9, 1, SESSION),
+    ];
+    assert!(
+        rule("", two, &earlier).is_ok(),
+        "a session that wrote no act of the pattern lacks the row of its last acknowledgment alone"
     );
 }
 

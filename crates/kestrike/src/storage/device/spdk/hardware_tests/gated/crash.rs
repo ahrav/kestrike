@@ -836,11 +836,13 @@ fn covered(interrupted: &Interrupted, reused: Option<&Reused>) -> u64 {
 }
 
 /// The shape of a cycle's stream: the count of the pattern's acts, behind which the stream's refills follow in
-/// the ledger, and the count of keys that one round of the stream refills.
+/// the ledger, the count of keys that one round of the stream refills, and the count of the pattern's acts that
+/// stand in the ledger, as its first rows and in the pattern's order.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Stream {
     pub(super) acts: u64,
     pub(super) refilled: u64,
+    pub(super) written: u64,
 }
 
 /// `unreached` names why a cycle behind `interrupted` is no result, where it is none: the start was armed with an
@@ -852,7 +854,7 @@ pub(super) struct Stream {
 pub(super) fn unreached(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
-    Stream { acts, refilled }: Stream,
+    Stream { acts, refilled, .. }: Stream,
     ledger: &Ledger,
 ) -> Option<String> {
     let (start, instant) = (interrupted.ordinal, interrupted.instant()?);
@@ -1087,9 +1089,13 @@ fn judged(
     let reused: Option<Reused> = recorded(dir, "reuse", last, base)?;
     let ledger = Book::open(dir, &exercise.header())?.map(|(ledger, _)| ledger);
     let ledger = ledger.ok_or("the cycle holds no ledger")?;
+    let acts = pattern.steps().count() as u64;
+    let lacking = unwritten(&pattern, &ledger);
+    let written = lacking.and_then(|act| pattern.steps().position(|step| step == act));
     let stream = Stream {
-        acts: pattern.steps().count() as u64,
+        acts,
         refilled: instants::refilled(&pattern),
+        written: written.map_or(acts, |written| written as u64),
     };
     let flight = unwritten(&pattern, &ledger)
         .filter(|act| act.op == Op::Invalidate)
@@ -1117,6 +1123,9 @@ fn judged(
 /// fails, it reads `check:missed-fill`. `flight` is the invalidation in flight that [`misses`] takes.
 ///
 /// The cycle yields no result when [`admitted`] rejects the reuse record.
+///
+/// When a session wrote a pattern act and has exactly one fewer row than its record's `acked`, the missing row
+/// must fit within the fill's rows, before any later command's row.
 pub(super) fn ruled(
     interrupted: &[Interrupted],
     reused: Option<&Reused>,
@@ -1146,15 +1155,35 @@ pub(super) fn ruled(
     });
     let short = interrupted.iter().find_map(|start| {
         let acked = start.record.as_ref()?.acked;
-        let acted = |line: &&Line| Some(line.session) == start.session;
-        let rows = ledger.lines.iter().filter(acted).count() as u64;
-        let ordinal = start.ordinal;
-        (rows + 1 < acked).then(|| {
-            format!(
-                "the ledger holds {rows} rows of the session of start {ordinal}, whose record counts \
-                 {acked} acknowledged acts"
-            )
-        })
+        let acted = |(_, line): &(u64, &Line)| Some(line.session) == start.session;
+        let rows = (0..).zip(&ledger.lines).filter(acted);
+        let (acts, behind) = rows.fold((0_u64, 0_u64), |(acts, behind), (at, _)| {
+            match at < stream.written {
+                true => (acts + 1, behind),
+                false => (acts, behind + 1),
+            }
+        });
+        let rounds = (start.armed.as_ref()).and_then(|armed| armed.rounds);
+        // The fill owns the session's rows among the pattern's acts that the ledger holds, followed, behind a
+        // pattern it wrote whole, by at most `streamed` refills of the fill's stream. A row of the session past
+        // those belongs to a later command.
+        let whole = stream.written == stream.acts;
+        let streamed = match whole {
+            true => rounds.unwrap_or(0).saturating_mul(stream.refilled),
+            false => 0,
+        };
+        let (rows, ordinal) = (acts + behind, start.ordinal);
+        let held = format!("the ledger holds {rows} rows of the session of start {ordinal}");
+        match (rows + 1).cmp(&acked) {
+            std::cmp::Ordering::Less => Some(format!(
+                "{held}, whose record counts {acked} acknowledged acts"
+            )),
+            std::cmp::Ordering::Equal if acts > 0 && behind > streamed => Some(format!(
+                "{held}, one below its record's {acked} acknowledged acts, and a later command's rows \
+                 stand behind its fill's"
+            )),
+            _ => None,
+        }
     });
     let cut = foreign
         .or_else(|| unreached(latest, reused, stream, ledger))
