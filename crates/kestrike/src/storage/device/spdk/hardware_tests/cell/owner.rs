@@ -35,6 +35,14 @@ thread_local! {
     pub(super) static HEADROOM: std::cell::Cell<Option<(u32, u64)>> = const { std::cell::Cell::new(None) };
     /// The delta blocks a layout holds past its checkpoint slots. While it holds `None`, a layout holds `DELTA_UNITS`.
     pub(super) static DELTA: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// `BUDGET` sets the engine budget of a plan's storage configuration; `None` selects `ENGINE_BUDGET`.
+    pub(super) static BUDGET: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// A warm load retains a guard whose byte count is at or below `GUARD`'s limit; `None` selects `GUARD_LIMIT`.
+    pub(super) static GUARD: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// While `UNBOUNDED` holds `true`, `waited` keeps attempting past the rig's patience.
+    pub(super) static UNBOUNDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `HELPERS` sets the recovery helper threads of a plan; `None` keeps the fixture's count.
+    pub(super) static HELPERS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
 /// Sets the headroom watermark by the soak's rule: the structural floor of `promises` fills under a retired allowance of `allowance` charges of the largest object, with one free slot kept. The soak takes one promise and one charge.
@@ -341,6 +349,9 @@ impl Shape {
         let guard = usize::try_from(words)
             .ok()
             .and_then(|words| words.checked_mul(8));
+        if let Some(limit) = GUARD.with(std::cell::Cell::get) {
+            return Ok(guard.filter(|&guard| guard <= limit));
+        }
         Ok(guard.filter(|&guard| guard <= GUARD_LIMIT))
     }
 
@@ -365,6 +376,10 @@ impl Shape {
         volume.block_roots = self.roots()?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
+        if let Some(helpers) = HELPERS.with(std::cell::Cell::get) {
+            volume.recovery.helpers = helpers;
+            volume.recovery.jobs = jobs.max(helpers);
+        }
         if let Some(cpus) = self.cpus {
             volume.recovery.cpus = cpus.recovery();
         }
@@ -382,7 +397,7 @@ impl Shape {
         }
         let mut config = StorageConfig {
             page_size: 4096,
-            engine_budget: ENGINE_BUDGET,
+            engine_budget: BUDGET.with(std::cell::Cell::get).unwrap_or(ENGINE_BUDGET),
             body_cap: (self.classes.iter())
                 .map(|class| class.body)
                 .max()
@@ -906,7 +921,7 @@ impl OwnerFile {
 
 fn waited<'a, R: Rig<'a>, T>(mut attempt: impl FnMut() -> Option<T>) -> Option<T> {
     let (started, mut polls) = (Instant::now(), 0);
-    while R::PATIENCE.allows(polls, started.elapsed()) {
+    while UNBOUNDED.with(std::cell::Cell::get) || R::PATIENCE.allows(polls, started.elapsed()) {
         if let Some(done) = attempt() {
             return Some(done);
         }
