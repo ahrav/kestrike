@@ -54,7 +54,7 @@ use super::super::cell::cap::Capped;
 use super::super::cell::commands::told;
 use super::super::cell::exercise::{entered, last_start, record_name};
 use super::super::cell::inputs::Base;
-use super::super::cell::measure::{node_serial, read_label, shown_attribute};
+use super::super::cell::measure::{node_serial, read_label, shown_attribute, shown_identity};
 use super::super::cell::owner::{CellRig, Refused};
 use super::super::cell::rules::Composition;
 use super::super::cell::state;
@@ -1012,14 +1012,16 @@ struct Node {
 }
 
 /// `node` opens the block node `namespace` of `host` and admits it only where the opened file is a block
-/// device whose numbers are the namespace's and whose serial is `serial`, as the cell's own read does.
+/// device whose numbers are the namespace's and whose serial is `serial`, as the cell's own read does. The
+/// serial is the device's identity as the cell reads one: the field less its line feed and its trailing
+/// blanks, and no other byte, so a field that differs from `serial` ahead of its last letter is another's.
 fn node(host: &Host, namespace: &str, serial: &str, open: Open) -> Result<Node, String> {
     let opened = open(&host.dev().join(namespace))
         .map_err(|error| format!("the node {namespace} does not open: {:?}", error.kind()))?;
     let number = format!("{}:{}", libc::major(opened.rdev), libc::minor(opened.rdev));
     let sys = host.sys();
     let numbered = shown_attribute(sys, &sys.join("block").join(namespace).join("dev"));
-    let own = shown_attribute(sys, &node_serial(sys, opened.rdev));
+    let own = shown_identity(sys, &node_serial(sys, opened.rdev));
     if !opened.block || numbered != Some(number) || own.as_deref() != Some(serial) {
         return Err(format!(
             "the node {namespace} is no block device of the namespace's numbers and the volume's serial"

@@ -2211,6 +2211,9 @@ enum Fault {
     Renumbered,
     /// Each read waits until the double is dropped.
     Held,
+    /// The host's entry of the node's serial holds a blank ahead of the volume's serial: by the cell's reading
+    /// of a device's identity, which takes off the field's line feed and trailing blanks alone, another serial.
+    Blanked,
 }
 
 fn hosted(scratch: &Scratch) -> Host {
@@ -2271,9 +2274,14 @@ fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
     // The other numbers a renumbered node gives name a device of the same serial, so that row is refused by
     // the numbers alone.
     let other = host.sys().join("dev/block/259:2/device");
+    let blanked = format!(" {SERIAL}\n");
+    let own = match fault {
+        Fault::Blanked => blanked.as_str(),
+        _ => SERIAL,
+    };
     let named = [
         (&entry, "dev", "259:1\n"),
-        (&device, "serial", SERIAL),
+        (&device, "serial", own),
         (&other, "serial", SERIAL),
     ];
     for (dir, name, text) in named {
@@ -2540,6 +2548,7 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
         ("a regular file", Fault::Regular, SERIAL, numbered),
         ("other numbers", Fault::Renumbered, SERIAL, numbered),
         ("another serial", Fault::None, "vol-of-another", numbered),
+        ("a serial behind a blank", Fault::Blanked, SERIAL, numbered),
         (
             "a refused read",
             Fault::Refused,
