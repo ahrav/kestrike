@@ -263,6 +263,12 @@ fn the_scan_refuses_each_way_out_of_the_four_roots_and_takes_the_forms_the_drive
             "fn f() -> u32 { if true { drop(stringify!(std::)) } libc::getpid() as u32 }",
             "line 1: a path under libc",
         ),
+        // A `use` inside a block binds no name: the path of line 1 is refused, ahead of the
+        // nested `use` of line 2.
+        (
+            "fn f() { io::empty(); }\nfn g() { use std::io; }",
+            "line 1: a path under io",
+        ),
     ] {
         assert_eq!(scan(planted), Err(refusal.to_owned()), "{planted}");
     }
