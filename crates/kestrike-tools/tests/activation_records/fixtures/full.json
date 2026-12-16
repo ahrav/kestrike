@@ -1,0 +1,111 @@
+{
+  "runbook": {
+    "path": "docs/runbooks/failover/RB-activation.md",
+    "revision": 4,
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "marked_step": 9
+  },
+  "steps": [
+    {
+      "step": 1,
+      "title": "The supervisor retries",
+      "taken_at": "0123456789abcdef0123456789abcdef01234567",
+      "precondition": {"holds": true, "reading": "the change bears on step 1"},
+      "result": "holds",
+      "evidence": [
+        {"shows": "step 1's condition on the host pair", "record": "exercises.jsonl", "run": "owner-supervised-1"},
+        {"shows": "the reading of step 1's precondition", "record": "decisions.jsonl", "id": "ruling-step-1"}
+      ],
+      "prepared_by": "campaign-seat-a"
+    },
+    {
+      "step": 2,
+      "title": "The settle time covers a detach",
+      "taken_at": "0123456789abcdef0123456789abcdef01234567",
+      "precondition": {"holds": true, "reading": "the change bears on step 2"},
+      "result": "holds",
+      "evidence": [
+        {"shows": "step 2's condition on the host pair", "record": "exercises.jsonl", "run": "owner-supervised-2"},
+        {"shows": "the reading of step 2's precondition", "record": "decisions.jsonl", "id": "ruling-step-2"}
+      ],
+      "prepared_by": "campaign-seat-a"
+    },
+    {
+      "step": 3,
+      "title": "Every host has its storage",
+      "taken_at": "0123456789abcdef0123456789abcdef01234567",
+      "precondition": {"holds": true, "reading": "the change bears on step 3"},
+      "result": "holds",
+      "evidence": [
+        {"shows": "step 3's condition on the host pair", "record": "exercises.jsonl", "run": "owner-supervised-3"},
+        {"shows": "the reading of step 3's precondition", "record": "decisions.jsonl", "id": "ruling-step-3"}
+      ],
+      "prepared_by": "campaign-seat-a"
+    },
+    {
+      "step": 4,
+      "title": "The service has a report source",
+      "taken_at": "0123456789abcdef0123456789abcdef01234567",
+      "precondition": {"holds": false, "reading": "the change wires no service"},
+      "result": "precondition-false",
+      "evidence": [
+        {"shows": "the change wires no service", "record": "decisions.jsonl", "id": "ruling-step-4"}
+      ],
+      "prepared_by": "campaign-seat-a"
+    },
+    {
+      "step": 5,
+      "title": "Operator commands exist",
+      "taken_at": "0123456789abcdef0123456789abcdef01234567",
+      "precondition": {"holds": true, "reading": "the change bears on step 5"},
+      "result": "blocked",
+      "evidence": [
+        {"shows": "the command of step 5 reads blocked", "record": "exercises.jsonl", "run": 5}
+      ],
+      "prepared_by": "campaign-seat-a"
+    },
+    {
+      "step": 6,
+      "title": "Registrant room",
+      "taken_at": "0123456789abcdef0123456789abcdef01234567",
+      "precondition": {"holds": true, "reading": "the change bears on step 6"},
+      "result": "holds",
+      "evidence": [
+        {"shows": "step 6's condition on the host pair", "record": "exercises.jsonl", "run": "owner-supervised-6"},
+        {"shows": "the reading of step 6's precondition", "record": "decisions.jsonl", "id": "ruling-step-6"}
+      ],
+      "prepared_by": "campaign-seat-a"
+    },
+    {
+      "step": 7,
+      "title": "A planned request has a bound",
+      "taken_at": "0123456789abcdef0123456789abcdef01234567",
+      "precondition": {"holds": true, "reading": "the change bears on step 7"},
+      "result": "holds",
+      "evidence": [
+        {"shows": "step 7's condition on the host pair", "record": "exercises.jsonl", "run": "owner-supervised-7"},
+        {"shows": "the reading of step 7's precondition", "record": "decisions.jsonl", "id": "ruling-step-7"}
+      ],
+      "prepared_by": "campaign-seat-a"
+    },
+    {
+      "step": 8,
+      "title": "A warm restart reads a trusted clock",
+      "taken_at": "0123456789abcdef0123456789abcdef01234567",
+      "precondition": {"holds": true, "reading": "the change bears on step 8"},
+      "result": "holds",
+      "evidence": [
+        {"shows": "step 8's condition on the host pair", "record": "exercises.jsonl", "run": "owner-supervised-8"},
+        {"shows": "the reading of step 8's precondition", "record": "decisions.jsonl", "id": "ruling-step-8"}
+      ],
+      "prepared_by": "campaign-seat-a"
+    }
+  ],
+  "step11": {
+    "step": 9,
+    "record": "the record of steps 1 to 8, handed over unsigned",
+    "decides": "whether the change ships",
+    "handed_to": ["escalation_owner", "approver"],
+    "signed_by": []
+  }
+}
