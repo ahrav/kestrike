@@ -1048,7 +1048,8 @@ struct Relocated {
 
 /// `relocated` builds the two installs of a [`Relocated`] under `first` and `second` of the lane
 /// and takes the record's head from the first, by the digest script's call without prefixes. It
-/// writes no record file.
+/// panics unless that digest is the one [`summed`] computes from the first's files, so each case
+/// that builds on the pair compares against a value the files give. It writes no record file.
 fn relocated(lane: &Lane, krate: PathBuf) -> Relocated {
     relocatable_pkg_config(lane);
     let (first, second) = (lane.path("first"), lane.path("second"));
@@ -1058,6 +1059,11 @@ fn relocated(lane: &Lane, krate: PathBuf) -> Relocated {
     }
     let machine = machine();
     let digest = digest(lane, &krate, None, &first);
+    assert_eq!(
+        digest,
+        summed(&first, None),
+        "the script's raw digest of the first install is not the one its files give"
+    );
     let root = shown(&first.join("include"));
     let head = relocatable_head(&machine, &root, &digest);
     let record = krate.join(format!(
@@ -1109,6 +1115,7 @@ fn two_installs_that_differ_in_their_prefix_alone_digest_alike_and_record() {
     let pair = relocated(&lane, digest_crate(&lane));
     assert_eq!(pair.digest, summed(&pair.first, None));
     let raw = digest(&lane, &pair.krate, None, &pair.second);
+    assert_eq!(raw, summed(&pair.second, None));
     assert_ne!(
         raw, pair.digest,
         "the two installs' raw headers digest alike, so they name no prefix"
@@ -1158,7 +1165,8 @@ fn summed(install: &Path, prefixes: Option<[&str; 2]>) -> String {
 /// the call that names the install's prefix as both prefixes prints the same value. A second
 /// header that names the prefix holds a NUL byte and ends without a line feed, so a filter that
 /// drops the one or adds the other changes the digest of the call that replaces the prefix. A
-/// call that names as the install's a prefix no header holds prints the raw digest too.
+/// call that names as the install's a prefix no header holds, a directory beside the install in
+/// the lane, prints the raw digest too.
 #[test]
 fn an_install_at_its_record_s_prefix_digests_as_its_raw_bytes() {
     let lane = Lane::new();
@@ -1175,12 +1183,8 @@ fn an_install_at_its_record_s_prefix_digests_as_its_raw_bytes() {
     let moved = digest(&lane, &krate, Some([&prefix, "/usr/local"]), &install);
     assert_eq!(moved, summed(&install, Some([&prefix, "/usr/local"])));
     assert_ne!(moved, raw, "the header names the install's prefix");
-    let absent = digest(
-        &lane,
-        &krate,
-        Some(["/no/such/prefix", "/usr/local"]),
-        &install,
-    );
+    let beside = shown(&lane.path("absent"));
+    let absent = digest(&lane, &krate, Some([&beside, "/usr/local"]), &install);
     assert_eq!(
         absent, raw,
         "a header names a prefix that is not the install's"
@@ -1229,32 +1233,77 @@ fn a_prefix_is_replaced_as_the_bytes_it_holds_and_only_behind_a_quote() {
 }
 
 /// The digest's header set is the files `cc` lists under the include root, and the root is
-/// compared as the bytes it holds. The install's include root holds a `.`, and its
-/// `spdk/version.h` includes a header beside the install, under a directory whose path differs
-/// from the include root in the byte at that `.` alone. `cc` lists that header, and a script that
-/// read the root as a pattern would hash it under its whole path. The script prints the digest
-/// computed here from the install's own three headers, and with the prefix of a twin that
-/// includes the same header as the record's, the twin's raw digest.
+/// compared as the bytes it holds, from the first byte of a path and up to a slash. The install's
+/// include root holds a `.`, and its `spdk/version.h` includes three headers outside that root:
+/// one under a directory whose path differs from the include root in the byte at that `.` alone,
+/// one under the install's `include-x`, whose path opens with the root's bytes and no slash
+/// behind them, and one under a directory of the lane whose path ends in the whole include root.
+/// `cc` lists each of the three: the script prints for each, with its directory as the include
+/// root, the digest of that one header. A script that read the root as a pattern, without its
+/// slash or anywhere in a path would hash one of them with the install's. The script prints the
+/// digest computed here from the install's own three headers, and with the prefix of a twin that
+/// includes the same headers as the record's, the twin's raw digest. Where `cc` lists no file
+/// under the include root, the script exits 1 and prints no digest.
 #[test]
 fn a_header_beside_an_include_root_with_a_dot_stays_out_of_the_digest() {
     let lane = Lane::new();
     let krate = digest_crate(&lane);
     let (install, twin) = (lane.path("opt.d/spdk"), lane.path("first"));
-    let beside = lane.path("optXd/spdk/include");
-    made(&beside);
-    let beside = beside.join("beside.h");
-    written(&beside, "#define BESIDE 1\n");
-    let including = format!("#include \"{}\"\n", shown(&beside));
+    let root = install.join("include");
+    let deep = format!("{}{}", shown(&lane.path("deep")), shown(&root));
+    let outside = [
+        lane.path("optXd/spdk/include").join("beside.h"),
+        install.join("include-x/sibling.h"),
+        Path::new(&deep).join("deep.h"),
+    ];
+    for header in &outside {
+        made(header.parent().expect("a header stands in a directory"));
+        written(header, "#define OUTSIDE 1\n");
+    }
+    made(&twin.join("include-x"));
+    written(&twin.join("include-x/sibling.h"), "#define OUTSIDE 1\n");
     for install in [&install, &twin] {
-        let config = build_config(&shown(install), "");
-        relocatable_install(&lane, &krate, install, &config);
+        let prefix = shown(install);
+        let including = format!(
+            "#include \"{}\"\n#include \"{prefix}/include-x/sibling.h\"\n#include \"{}\"\n",
+            shown(&outside[0]),
+            shown(&outside[2])
+        );
+        relocatable_install(&lane, &krate, install, &build_config(&prefix, ""));
         written(&install.join("include/spdk/version.h"), &including);
+    }
+    let listed_under = |directory: &Path| {
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/header-digest.sh"))
+            .arg(directory)
+            .arg(format!("-I{}", root.display()))
+            .args(RELOCATABLE_FLAGS.split(' '));
+        lane.run(command)
+    };
+    for header in &outside {
+        let step = listed_under(header.parent().expect("a header stands in a directory"));
+        assert_eq!(step.code, Some(0), "{}", step.stderr);
+        let name = header.file_name().expect("a header has a name");
+        let mut stream = name.as_bytes().to_vec();
+        stream.push(0);
+        stream.extend_from_slice(read(header).as_bytes());
+        let alone = format!("{}\n", hexdigest(&stream));
+        assert_eq!(step.stdout, alone, "cc does not list {}", header.display());
     }
     let listed = digest(&lane, &krate, None, &install);
     assert_eq!(listed, summed(&install, None));
     let prefixes = [shown(&install), shown(&twin)];
     let moved = digest(&lane, &krate, Some([&prefixes[0], &prefixes[1]]), &install);
     assert_eq!(moved, digest(&lane, &krate, None, &twin));
+    let empty = lane.path("empty");
+    made(&empty);
+    let step = listed_under(&empty);
+    refused(
+        &step,
+        &format!("cc lists no header under {}\n", shown(&empty)),
+    );
+    assert_eq!(step.stdout, "", "{}", step.stderr);
 }
 
 /// The digest script refuses a listing in which `cc` escapes a name, since a listing split at its
@@ -1542,6 +1591,49 @@ fn a_flag_that_holds_a_no_break_space_stays_one_word_for_record() {
         &step,
         &format!("not this install's `{}`", with(&second, whole)),
     );
+}
+
+/// `install.sh record` reads a record's include root from the first `-I` token of its line other
+/// than `-Inative`, also where a later token would give another answer. The stand-in `pkg-config`
+/// prints a second include root, `/b/include`, behind the pair's flags, and each record's line
+/// holds it in the same place. In the first row the record's first root is the first install's
+/// include root: `record` takes the first's prefix as the record's, accepts the record that
+/// holds the first's digest and refuses the one that holds the second's raw digest. In the second
+/// row the record's first root ends in another name than `include` and the later one ends in
+/// `/include`: the line gives no prefix, and `record` accepts the record that holds the raw
+/// digest and refuses the other. A reading that took the later root would replace the second's
+/// prefix by `/b` and accept neither record of either row.
+#[test]
+fn a_record_line_of_several_include_roots_gives_its_first_to_record() {
+    let lane = Lane::new();
+    let pair = relocated(&lane, digest_crate(&lane));
+    let machine = machine();
+    let raw = summed(&pair.second, None);
+    assert_ne!(raw, pair.digest, "the header names no prefix");
+    let first = format!("{}/include", shown(&pair.first));
+    let rows = [
+        (first.as_str(), &pair.digest, &raw),
+        ("/elsewhere/xinclude", &raw, &pair.digest),
+    ];
+    for (root, taken, other) in rows {
+        let against = |digest: &str| {
+            let head = format!(
+                "Target: {machine}-unknown-linux-gnu. Flags: -I{root} {RELOCATABLE_FLAGS} -I/b/include -Inative\n\
+                 Header digest: {digest}\nOutput: o\n"
+            );
+            written(&pair.record, head);
+            let mut command = record_command(&lane, &pair.krate, &pair.second);
+            command.env("STUB_DPDK_FLAG", "-I/b/include");
+            lane.run(command)
+        };
+        let step = against(taken);
+        assert_eq!(step.code, Some(0), "{root}: {}", step.stderr);
+        let step = against(other);
+        let reason = format!(
+            "records headers with digest {other}, and this install's headers digest {taken};"
+        );
+        refused(&step, &reason);
+    }
 }
 
 /// The digest script takes `--prefixes` only with both prefixes ahead of an include root and

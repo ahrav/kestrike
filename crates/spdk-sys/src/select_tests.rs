@@ -294,10 +294,11 @@ fn the_install_s_flags_open_with_its_include_root_once() {
 /// carriage return at either end is another path than the include root's parent, and text that
 /// is no UTF-8 names no prefix, also where its lossy reading would equal the include root's
 /// parent. `native/install.sh record` holds the same rule for the text it reads, which it
-/// compares as bytes, and the case
-/// `rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest` of the
-/// tools crate holds rows of it there: a record's root and an install's prefix that give none.
-/// A line of several include roots and text that is no UTF-8 are held by this case alone.
+/// compares as bytes, and two cases of the tools crate hold rows of it there:
+/// `rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest`, a
+/// record's root and an install's prefix that give none, and
+/// `rust_lane_native::a_record_line_of_several_include_roots_gives_its_first_to_record`. Text
+/// that is no UTF-8 is held by this case alone.
 #[test]
 fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
     let line = |root: &str| flags_line(ARM, None, &flags(root, "-mcpu=neoverse-v2"));
