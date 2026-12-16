@@ -38,14 +38,17 @@
 //! another device for it, and any other route that names no device, which
 //! is every route through a nexthop object on a host with
 //! `net.ipv4.nexthop_compat_mode` set to 0. `ip` prints the annotation of a
-//! program an `encap` block names as it stands, and one that holds spaces
-//! prints as words no reader can tell from the route's own, so the capture
-//! reads no attribute of such a route: it refuses with `"routes"` where the
-//! route is multipath, in either family, since a next hop's device may be
-//! lost among the annotation's words, and otherwise takes the route for a
-//! host route, whatever device it names, under every type of service and
-//! metric of its destination and with its `src` in whatever table it
-//! lists. It also refuses with `"routes"`
+//! program an `encap` block names, behind `in`, `out`, `xmit` or
+//! `endpoint`, as it stands, and one that holds spaces prints as words no
+//! reader can tell from the route's own, so the capture relies on no
+//! attribute of such a route. It refuses with `"routes"` where the route is
+//! multipath, in either family, since a next hop's device may be lost among
+//! the annotation's words; where the annotation holds the word `nexthop`,
+//! since the route then reads as multipath; and where a word of the
+//! annotation takes the route's `dev`, since the route then names no
+//! device. Otherwise it takes the route for a host route, whatever device
+//! it names, under every type of service and metric of its destination and
+//! with its `src` in whatever table it lists. It also refuses with `"routes"`
 //! for a device-less route of the main or local table, or of a table a
 //! policy rule reads before the main table, that the kernel's lookup of a
 //! recorded gateway returns, for a policy rule that ends that lookup before
@@ -1894,12 +1897,12 @@ struct RouteWords<'r> {
     /// so a read can mistake an encapsulation `tos` or a `seg6local` `table`
     /// for a route attribute.
     encap: bool,
-    /// Whether an `encap` block names a program, behind `in`, `out` or
-    /// `xmit`. `ip` prints a program's annotation as it stands, and one
-    /// that holds spaces prints as several words, of which the read takes
-    /// the first as the name: each word behind it may be the annotation's
-    /// and read as an attribute of the route, its device, table, metric and
-    /// source among them.
+    /// Whether an `encap` block names a program, behind `in`, `out`,
+    /// `xmit` or `endpoint`. `ip` prints a program's annotation as it
+    /// stands, and one that holds spaces prints as several words, of which
+    /// the read takes the first as the name: each word behind it may be the
+    /// annotation's and read as an attribute of the route, its device,
+    /// table, metric and source among them.
     annotated: bool,
     /// The route's own preferred source address, `src`, which `ip` prints
     /// ahead of a multipath route's next hops. A `src` behind a `nexthop`
@@ -2006,9 +2009,9 @@ impl<'r> RouteWords<'r> {
     /// after `link_dev`, `oif`, `iif`, `vrftable`, `endpoint`, `in`, `out`
     /// and `xmit` as that word's name, of a device, a table or a program,
     /// whatever it spells, and returns `None` where the name is missing.
-    /// The name behind `in`, `out` and `xmit` is a program's annotation,
-    /// which may run on over further words, so the read marks such a route
-    /// ([`annotated`](Self::annotated)).
+    /// The name behind `endpoint`, `in`, `out` and `xmit` is a program's
+    /// annotation, which may run on over further words, so the read marks
+    /// such a route ([`annotated`](Self::annotated)).
     fn read(listed: &[&'r str], strict: bool) -> Option<Self> {
         let mut words = listed.iter();
         let kind = listed.first().copied().filter(|word| {
@@ -2084,12 +2087,12 @@ impl<'r> RouteWords<'r> {
                 "encap" if !strict => route.encap = true,
                 // A word of an encapsulation block that takes a name, of a device, a table or a program,
                 // takes it whatever it spells, so that no name reads as an attribute of the route.
-                "link_dev" | "oif" | "iif" | "vrftable" | "endpoint" if !strict && route.encap => {
+                "link_dev" | "oif" | "iif" | "vrftable" if !strict && route.encap => {
                     words.next()?;
                 }
                 // A program's annotation prints as it stands: its first word is taken here, and the
                 // words behind it may be the annotation's as well.
-                "in" | "out" | "xmit" if !strict && route.encap => {
+                "endpoint" | "in" | "out" | "xmit" if !strict && route.encap => {
                     words.next()?;
                     route.annotated = true;
                 }

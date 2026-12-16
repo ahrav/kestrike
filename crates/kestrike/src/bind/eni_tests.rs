@@ -1129,6 +1129,59 @@ fn an_ipv6_multipath_route_with_a_program_s_annotation_refuses_the_capture() {
     );
 }
 
+/// The name behind `endpoint` of a `seg6local` block is a program's
+/// annotation, which `ip` prints as it stands, as it prints one behind
+/// `in`, `out` and `xmit`. Here the annotation `audit oif` takes the `dev`
+/// of a next hop on the device, beside a next hop on another device: the
+/// multipath route refuses the capture, in the complete IPv6 listing and in
+/// the complete IPv4 listing. A route of another device with such a
+/// program and one next hop leaves the capture unchanged.
+#[test]
+fn a_multipath_route_with_an_endpoint_program_s_annotation_refuses_the_capture() {
+    const COMPLETE: [&str; 2] = [
+        "ip -6 -o route show table all",
+        "ip -4 -o route show table all",
+    ];
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fixture.file(
+        "proc/thread-self/net/if_inet6",
+        "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
+    );
+    let captured = |command: &str, output: &str| {
+        let mut outputs = kernel.outputs.borrow_mut();
+        let before = outputs.insert(command.to_owned(), Some(output.to_owned()));
+        drop(outputs);
+        let state = fixture.host.net_state(&kernel, "ens6");
+        let mut outputs = kernel.outputs.borrow_mut();
+        match before {
+            Some(before) => outputs.insert(command.to_owned(), before),
+            None => outputs.remove(command),
+        };
+        state
+    };
+    let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
+    let refused = Err(EniError::Unverifiable("routes"));
+    assert_eq!(
+        [
+            captured(
+                COMPLETE[0],
+                "2001:db8:7::/64  encap seg6local action End.BPF endpoint audit dev d1 metric 1024 pref medium\n",
+            ),
+            captured(
+                COMPLETE[0],
+                "2001:db8:7::/64 metric 1024 pref medium \\\tnexthop encap seg6local action End.BPF endpoint audit oif dev ens6 weight 1 \\\tnexthop via fe80::1 dev d1 weight 1\n",
+            ),
+            captured(
+                COMPLETE[1],
+                "10.70.0.0/16 \\\tnexthop encap seg6local action End.BPF endpoint audit oif dev ens6 weight 1 \\\tnexthop via 10.1.1.1 dev d1 weight 1 \n",
+            ),
+        ],
+        [Ok(alone), refused.clone(), refused],
+        "(one next hop on another device, the IPv6 multipath route, the IPv4 multipath route)"
+    );
+}
+
 #[test]
 fn a_link_line_s_alias_group_and_queue_length_leave_the_captured_state_unchanged() {
     let fixture = Fixture::new(512);
