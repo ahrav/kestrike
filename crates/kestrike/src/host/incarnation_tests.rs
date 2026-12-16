@@ -1163,6 +1163,7 @@ fn a_teardown_that_keeps_its_owner_hands_the_owner_to_the_caller_s_stop() {
             "{exit:?}: {:?}",
             ending.open
         );
+        assert_eq!(ran.custody, Some(Handed::Owner), "{exit:?}");
         assert_eq!(
             (&ran.events[..], ending.stopped, ending.left),
             (
@@ -1342,6 +1343,7 @@ fn a_fencer_that_keeps_a_command_hands_its_table_to_the_caller_s_stop() {
     assert_eq!(ending.open, Opening::Refused(Cause::Restart(check)));
     assert_eq!(commands(&world.registry), ["report"]);
     assert_eq!(shard_now(&world.store).attempts, 4, "no bump");
+    assert_eq!(ran.custody, Some(Handed::Table));
     assert_eq!(
         (&ran.events[..], ending.stopped, ending.left),
         (&["told", "stop"][..], Stopped::Custody(Err(())), None),
@@ -1676,6 +1678,33 @@ fn a_fall_back_that_unwinds_ends_unwound_through_the_teardown_with_the_driver_re
         (&ran.events[..], ending.stopped),
         (&["short", "told", "stop"][..], Stopped::Custody(Ok(())))
     );
+}
+
+/// A bring-up whose own turn unwinds names no open reason: it is a refused open whose cause is its exit,
+/// [`Rerun::Unwound`], in the caller's report and in the ending, whatever its owner's open reason reads at the
+/// unwind. The turn clock unwinds at the bring-up's first reading, the one behind the reading that dates the
+/// incarnation's start; the fallback, the report and the stop still follow.
+#[test]
+fn a_bring_up_whose_turn_unwinds_is_a_refused_open_whose_cause_is_its_exit() {
+    let (world, link) = (World::warm(false), Link::default());
+    let drive = Drive {
+        reading: Box::new(|reading, _, _| {
+            if reading == 2 {
+                std::panic::resume_unwind(Box::new("the turn clock unwound"));
+            }
+        }),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    assert_eq!(ending.exit, unwound);
+    let refused = Opening::Refused(Cause::Exit(unwound));
+    assert_eq!(ending.open, refused);
+    assert_eq!(ran.opened, Some(refused));
+    assert!(ending.fallback.is_some());
+    assert_eq!(ran.events, ["short", "told", "stop"]);
+    assert_eq!(ending.left, None);
 }
 
 /// Control of [`paired`]: a caller that runs [`begin`] and [`bring_up`] and tears the held owner down with no
@@ -2100,6 +2129,7 @@ fn a_retired_role_hands_its_transport_to_the_stop_ahead_of_its_park() {
         )
     );
     assert_eq!(ran.events, ["told", "stop", "park", "park"]);
+    assert_eq!(ran.custody, Some(Handed::Transport));
     assert!(ending.client.is_some());
     assert!(commands(&world.registry).is_empty());
     let last = link.status.take().expect("the Starting status");
@@ -2119,6 +2149,7 @@ fn a_retired_role_hands_its_transport_to_the_stop_ahead_of_its_park() {
         (&Exit::Retired, Stopped::Custody(Err(())), None)
     );
     assert_eq!(ran.events, ["told", "stop"]);
+    assert_eq!(ran.custody, Some(Handed::Transport));
     assert!(
         ran.recorder.take().is_empty(),
         "no role read behind the stop"
@@ -2127,7 +2158,7 @@ fn a_retired_role_hands_its_transport_to_the_stop_ahead_of_its_park() {
 
 /// A fresh acquisition that ends with a request to retire served no tenure and still publishes: its park
 /// publishes a parked status with the exit's label and no entry. The connect refuses here, so the acquisition
-/// retires behind its bump with nothing to stop.
+/// retires behind its bump with no disk in custody, and its transport goes alone to the caller's stop.
 #[test]
 fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_label_and_no_entry() {
     let (world, link) = (World::fresh(), Link::default());
@@ -2138,6 +2169,7 @@ fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_lab
     let ran = incarnation(&world, &link, drive);
     let ending = ran.ending.expect("a fresh role runs its sequence");
     assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
+    assert_eq!(ran.custody, Some(Handed::Transport));
     assert_eq!(ending.left, Some(Exit::Stopped));
     let parked = link.status.take().expect("the parked status");
     assert_eq!(
