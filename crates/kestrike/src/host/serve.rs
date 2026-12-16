@@ -827,9 +827,10 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// for that write.
 ///
 /// Once the recovery report's first-safe-hit span has closed, `serve` makes one attempt to write one
-/// [`recovery_line`] to `record`, on the turn that closed the span even when that turn's duties unwound. A write
-/// error is neither retried nor reported, so the sink may hold a partial line, and a tenure that ends before its
-/// first safe hit writes no line.
+/// [`recovery_line`] to `record`, on the turn that closed the span even when that turn's duties unwound. The
+/// attempt is one `write` call that carries the whole line with its line feed. A write
+/// error is neither retried nor reported, and a sink that takes a part of the line is offered the rest no second
+/// time, so the sink may hold a partial line; a tenure that ends before its first safe hit writes no line.
 pub fn serve<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     mut owner: Owner<'s, 'a, 'm, P, D, T>,
@@ -872,17 +873,20 @@ where
 /// [`Exit::Stopped`] when `stop` reads set. `recorded` is the tenure's: false at its first turn, and set by the turn
 /// that writes the line.
 ///
-/// `owner` is the `Live` owner [`bring_up`] returned, with its tenure's coverage installed: a serving turn
-/// advances no bring-up. The exit is returned once and latched nowhere: a later turn polls and runs the duties
-/// again and may return `None`, so the caller acts on the first exit and calls no turn behind it.
+/// `owner` is a `Live` owner with its tenure's coverage installed, as [`bring_up`] returns it and as a rise
+/// stepped through `turn_up` leaves it: a serving turn advances no bring-up. A turn latches no exit: a later
+/// turn polls and runs the duties again and may return `None` or another exit, so the caller acts on the first
+/// exit and calls no turn behind it.
 ///
 /// A caller that steps turns itself owes what [`serve`] owes for `at`, `duties` and `record`, contains a turn's
-/// unwind as `serve` does, and tears the owner down behind the first exit. Behind a turn that unwound it calls
+/// unwind as `serve` does, and tears the owner down behind the first exit. It keeps that exit while a
+/// [`teardown`] hands the owner back with its blockers, as [`Served::Kept`] states: the process neither parks nor
+/// ends on the exit until a teardown returns the owner's parts. Behind a turn that unwound it calls
 /// [`unwound`], which makes the readings `serve` makes before its teardown and returns the tenure's exit.
 ///
 /// The turn inlines into its caller, so the serving loop holds no call of it.
 #[inline(always)]
-#[must_use = "the exit ends the tenure, and no later turn returns it again"]
+#[must_use = "the exit ends the tenure: the caller acts on the first one and calls no turn behind it"]
 pub fn turn<'s, 'a, 'm, P, D, T>(
     _gate: &HostGate,
     owner: &mut Owner<'s, 'a, 'm, P, D, T>,
@@ -918,6 +922,8 @@ where
 /// storage's readiness. The loss is read for a poisoned owner too, where [`ended`] returns ahead of it: a poll
 /// that unwound ahead of the volume's tick leaves a device that was lost since the turn before unread. Each
 /// reading has an unwind boundary of its own, so a sink that unwinds under the line keeps the loss's reading.
+/// `recorded` is the flag the tenure's turns took, so the line is attempted once for the tenure.
+#[must_use = "the exit ends the tenure whose turn unwound"]
 pub fn unwound<'a, P, D, T>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
     (recorded, record): (&mut bool, &mut (dyn std::io::Write + '_)),

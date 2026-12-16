@@ -307,8 +307,8 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// `Check::Driver` for a driver condition, and the single-reach check that wraps the error. Every other step
     /// that refuses behind the failed connect names no cause of its own (`Check::Ready`, and the fresh path's
     /// `Check::HostId` for any attach error), and this error is that refusal's cause. A connect that attached and
-    /// then failed a readiness step keeps no reason: its sequence's `Check::Ready`, or the fresh path's
-    /// `Check::HostId`, is all the refusal carries.
+    /// then failed a readiness step keeps no reason: the refusal carries its sequence's `Check::Ready`, the fresh
+    /// path's `Check::HostId`, or a single-reach sequence's `SingleReachCheck::Ready`, and nothing more.
     pub(super) fn refused_attach(&self) -> Option<&SpdkAttachError> {
         match &self.state {
             State::Refused(error) => Some(error),

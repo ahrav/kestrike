@@ -766,6 +766,8 @@ fn a_turn_that_unwinds_after_closing_the_first_safe_hit_still_writes_the_line() 
             assert!(served.teardown.is_ok());
             assert_eq!(stage.rounds.writes.get(), 1, "one write, with no retry");
             assert_eq!(stage.rounds.lines().len(), held);
+            let record = stage.rounds.record.borrow();
+            assert_eq!(record.ends_with(b"\n"), held == 1, "a whole line or none");
         });
     }
 }
