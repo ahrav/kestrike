@@ -2965,8 +2965,8 @@ The ends:
   ends at a recorded signal. A child that stalls ahead of that point, in a program on a file system
   that does not answer, holds that thread alone. At the bound the tool prints
   `deadline: the start of <command> passed its 60s; stopping it`. At the bound and at a recorded
-  signal the tool waits up to 10 seconds for the start's return and reads, at each turn of that
-  wait, whether the child has passed its `execve`. The child inherits the write end of a
+  signal the tool waits up to 10 seconds for the start's return. Ahead of each SIGKILL of that wait
+  it reads whether the child has passed its `execve`. The child inherits the write end of a
   close-on-exec pipe at its fork, and the tool closes its own write end once the child has reported
   its ID, so the end of that pipe says that the child runs the command's program or has ended. A
   child that a reading finds ahead of its `execve` gets SIGKILL through a process descriptor that
