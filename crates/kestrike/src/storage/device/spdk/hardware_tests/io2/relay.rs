@@ -30,46 +30,99 @@ pub(crate) struct Copies {
     pub(crate) capture: Vec<u8>,
 }
 
-/// `copies` gives each judge run the rows of a targets file that its arm measures, by their `id`: a row of a measure in [`NONE`] goes to the arm "none"'s copy as it stands, and a row of a measure in [`CAPTURED`] with `-capture` behind it goes to the capture arm's copy under the id without the suffix. Every other row is another case's and stands in neither copy, whatever its id ends in. Both copies hold the two root keys `kind` and `targets` alone, so a file whose root holds another key is refused here, as the judge refuses it. The file is read by the cell's reader first, whose grammar is the judge's: a file with a key twice in one object, at the root or in any row, or with an integer past 64 bits, is refused here as the judge refuses it, where the copies would hold one value of the key.
+/// `copies` gives each judge run the rows of a targets file that its arm measures, by their `id`: a row of a measure in [`NONE`] goes to the arm "none"'s copy as it stands, and a row of a measure in [`CAPTURED`] with `-capture` behind it goes to the capture arm's copy under the id without the suffix, its other members as they stand. Every other row is another case's and stands in neither copy, whatever its id ends in. Both copies hold the two root keys `kind` and `targets` alone, so a file whose root holds another key is refused here, as the judge refuses it.
+///
+/// The file is read once, by the cell's reader, whose grammar is the judge's: a file with a key twice in one object, at the root or in any row, or with an integer past 64 bits, is refused here as the judge refuses it, and a file that reader takes is refused for no number or key in it. Each copy is written from the reader's tree by [`written`]: a row's members stand in the file's order, and an integer and a decimal stand as the file spelled them, in a row of either arm, so no figure of a row passes through a binary float.
 pub(crate) fn copies(targets: &[u8]) -> Result<Copies, String> {
+    use json::Value as Read;
     let unread =
         || "the targets file: no object of a kind and of rows that each hold an id".to_owned();
-    json::parse(targets).map_err(|_| unread())?;
-    let root: Value = serde_json::from_slice(targets).map_err(|_| unread())?;
-    let kind = root.get("kind").and_then(Value::as_str);
-    let rows = root.get("targets").and_then(Value::as_array);
-    let (kind, rows) = kind.zip(rows).ok_or_else(unread)?;
-    if root.as_object().is_some_and(|root| root.len() != 2) {
+    let Ok(Read::Object(root)) = json::parse(targets) else {
         return Err(unread());
-    }
+    };
+    let member = |key: &str| root.iter().find(|(name, _)| name == key);
+    let (Some((_, Read::Text(kind))), Some((_, Read::Array(rows))), 2) =
+        (member("kind"), member("targets"), root.len())
+    else {
+        return Err(unread());
+    };
     let (mut none, mut capture) = (Vec::new(), Vec::new());
     for row in rows {
-        let id = row.get("id").and_then(Value::as_str).ok_or_else(unread)?;
+        let Read::Object(members) = row else {
+            return Err(unread());
+        };
+        let id = members.iter().find_map(|(name, value)| match value {
+            Read::Text(id) if name == "id" => Some(id),
+            _ => None,
+        });
         let Some(name) = id
-            .strip_prefix(kind)
+            .ok_or_else(unread)?
+            .strip_prefix(kind.as_str())
             .and_then(|name| name.strip_prefix('.'))
         else {
             continue;
         };
         match name.strip_suffix(SUFFIX) {
             Some(twin) if CAPTURED.contains(&twin) => {
-                let mut row = row.clone();
-                row["id"] = format!("{kind}.{twin}").into();
-                capture.push(row);
+                let twin = Read::Text(format!("{kind}.{twin}"));
+                let renamed = members.iter().map(|(name, value)| match name == "id" {
+                    true => (name.clone(), twin.clone()),
+                    false => (name.clone(), value.clone()),
+                });
+                capture.push(Read::Object(renamed.collect()));
             }
             None if NONE.contains(&name) => none.push(row.clone()),
             _ => {}
         }
     }
-    let copy = |rows: Vec<Value>| {
-        json!({"kind": kind, "targets": rows})
-            .to_string()
-            .into_bytes()
+    let copy = |rows: Vec<Read>| {
+        let root = vec![
+            ("kind".to_owned(), Read::Text(kind.clone())),
+            ("targets".to_owned(), Read::Array(rows)),
+        ];
+        let mut text = String::new();
+        written(&Read::Object(root), &mut text);
+        text.into_bytes()
     };
     Ok(Copies {
         none: copy(none),
         capture: copy(capture),
     })
+}
+
+/// Writes `value`, a tree of the cell's reader, behind `text` as JSON with no space between its tokens: an integer in its decimal digits and a decimal by the token the reader kept, each as its file spelled it, a text and a key with the escapes a JSON string needs, and an object's members in the tree's order. The reader bounds the tree's depth, which bounds this function's.
+fn written(value: &json::Value, text: &mut String) {
+    use json::Value as Read;
+    let quoted = |text: &str| Value::from(text).to_string();
+    match value {
+        Read::Null => text.push_str("null"),
+        Read::Bool(set) => text.push_str(if *set { "true" } else { "false" }),
+        Read::Integer(integer) => text.push_str(&integer.to_string()),
+        Read::Decimal(token) => text.push_str(token),
+        Read::Text(characters) => text.push_str(&quoted(characters)),
+        Read::Array(items) => {
+            text.push('[');
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    text.push(',');
+                }
+                written(item, text);
+            }
+            text.push(']');
+        }
+        Read::Object(members) => {
+            text.push('{');
+            for (at, (key, member)) in members.iter().enumerate() {
+                if at > 0 {
+                    text.push(',');
+                }
+                text.push_str(&quoted(key));
+                text.push(':');
+                written(member, text);
+            }
+            text.push('}');
+        }
+    }
 }
 
 /// `renamed` keeps the judge's lines of the measures in `names`, in the judge's order, each with `suffix` behind its target's name. The capture arm's names are [`CAPTURED`] and its suffix is [`SUFFIX`].

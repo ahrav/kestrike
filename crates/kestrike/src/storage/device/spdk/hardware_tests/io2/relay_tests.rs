@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use super::super::cell::json::{self as read, Value as Read};
 use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::owner::Cut;
 use super::super::cell::record::Ended;
@@ -39,30 +40,61 @@ fn judged(kind: &str) -> Vec<String> {
     ]
 }
 
-/// Each copy holds the file's kind. A row of a capture measure with `-capture` behind its id stands in the capture arm's copy under its twin's id, with its other members as they were, and a row of a measure of the arm "none" stands unchanged in that arm's copy. A file that is no object of a kind and of rows, or that the judge's grammar refuses (a key twice in one object, at the root or in a row of either arm or of neither, or an integer past 64 bits), gives no copy.
+/// The rows of a targets file or of a copy of one, as the cell's reader reads them.
+fn rows(text: &[u8]) -> Vec<Read> {
+    let Ok(Read::Object(root)) = read::parse(text) else {
+        panic!("no object: {}", String::from_utf8_lossy(text));
+    };
+    match root.into_iter().find(|(name, _)| name == "targets") {
+        Some((_, Read::Array(rows))) => rows,
+        other => panic!("no rows: {other:?}"),
+    }
+}
+
+/// The text of a row's member `id`.
+fn id(row: &Read) -> String {
+    let Read::Object(members) = row else {
+        panic!("no object: {row:?}");
+    };
+    match members.iter().find(|(name, _)| name == "id") {
+        Some((_, Read::Text(id))) => id.clone(),
+        other => panic!("no id: {other:?}"),
+    }
+}
+
+/// Each copy holds the file's kind. A row of a capture measure with `-capture` behind its id stands in the capture arm's copy under its twin's id, with its other members as they were, and a row of a measure of the arm "none" stands unchanged in that arm's copy. The copies are read here by the cell's reader and by their bytes: each row's members stand in the file's order and each number as the file spelled it. A file that is no object of a kind and of rows, or that the judge's grammar refuses (a key twice in one object, at the root or in a row of either arm or of neither, or an integer past 64 bits), gives no copy.
 #[test]
 fn the_targets_copies_hold_each_arm_s_rows_and_take_the_capture_suffix_off() {
     let Copies { none, capture } = copies(TARGETS.as_bytes()).unwrap();
-    let file: Value = serde_json::from_str(TARGETS).unwrap();
-    let rows = file["targets"].as_array().unwrap();
-    let none: Value = serde_json::from_slice(&none).unwrap();
-    assert_eq!(none, json!({"kind": "io2", "targets": [rows[0], rows[2]]}));
-    let twin = |row: &Value, id: &str| {
-        let mut row = row.clone();
-        row["id"] = id.into();
-        row
+    let file = rows(TARGETS.as_bytes());
+    assert_eq!(rows(&none), [file[0].clone(), file[2].clone()]);
+    let twin = |row: &Read, id: &str| {
+        let Read::Object(members) = row else {
+            panic!("no object: {row:?}");
+        };
+        let renamed = members.iter().map(|(name, value)| match name == "id" {
+            true => (name.clone(), Read::Text(id.to_owned())),
+            false => (name.clone(), value.clone()),
+        });
+        Read::Object(renamed.collect())
     };
     let twins = [
-        twin(&rows[1], "io2.hit-latency-p50"),
-        twin(&rows[3], "io2.hit-throughput"),
+        twin(&file[1], "io2.hit-latency-p50"),
+        twin(&file[3], "io2.hit-throughput"),
     ];
-    let capture: Value = serde_json::from_slice(&capture).unwrap();
-    assert_eq!(capture, json!({"kind": "io2", "targets": twins}));
+    assert_eq!(rows(&capture), twins);
     for copy in [&none, &capture] {
-        let ids = copy["targets"].as_array().unwrap().iter();
-        let suffixed = |row: &Value| row["id"].as_str().unwrap().ends_with(SUFFIX);
-        assert_eq!(ids.filter(|row| suffixed(row)).count(), 0, "{copy}");
+        let suffixed = rows(copy).iter().any(|row| id(row).ends_with(SUFFIX));
+        assert!(!suffixed, "{}", String::from_utf8_lossy(copy));
     }
+    assert_eq!(
+        String::from_utf8(none).unwrap(),
+        r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p50","unit":"ms","value":0.347,"runs":5},{"id":"io2.fill-throughput","direction":"above","value":91000000}]}"#
+    );
+    assert_eq!(
+        String::from_utf8(capture).unwrap(),
+        r#"{"kind":"io2","targets":[{"id":"io2.hit-latency-p50","unit":"ms","value":0.351,"evidence":[{"record":"runs.jsonl","id":"series-io2-1"}]},{"id":"io2.hit-throughput","direction":"above","value":1.25e9}]}"#
+    );
 
     let empty = copies(br#"{"kind": "io2", "targets": []}"#).unwrap();
     let bare = br#"{"kind":"io2","targets":[]}"#.to_vec();
@@ -104,12 +136,7 @@ fn the_targets_copies_hold_the_rows_each_arm_measures_and_no_other_row() {
             .to_string()
             .into_bytes()
     };
-    let ids = |copy: &[u8]| -> Vec<String> {
-        let copy: Value = serde_json::from_slice(copy).unwrap();
-        let rows = copy["targets"].as_array().unwrap().iter();
-        rows.map(|row| row["id"].as_str().unwrap().to_owned())
-            .collect()
-    };
+    let ids = |copy: &[u8]| -> Vec<String> { rows(copy).iter().map(id).collect() };
     let own = copies(&file(&eight)).unwrap();
     let named = |names: &[&str]| -> Vec<String> {
         names.iter().map(|name| format!("io2.{name}")).collect()
@@ -133,6 +160,21 @@ fn the_targets_copies_hold_the_rows_each_arm_measures_and_no_other_row() {
     let lacking = copies(&file(&eight[1..])).unwrap();
     assert_eq!(ids(&lacking.none), named(&NONE[1..]));
     assert_eq!(lacking.capture, own.capture);
+}
+
+/// A number of a targets file stands in a copy as the file spelled it, and no number or key of a row refuses a file the judge's grammar takes. A value of more digits than a binary float holds and an integer past the floats' exact range stand in the arm "none"'s copy digit for digit. A decimal past every float's range, in a capture row and in a row of another kind, and a member under a key that a JSON library keeps for its own raw values, refuse nothing: the capture row stands in its copy with both, and the arm "none"'s copy is the same bytes with those rows in the file and without them.
+#[test]
+fn the_targets_copies_keep_each_number_as_the_file_spelled_it() {
+    let none = r#"{"id":"io2.hit-throughput","value":0.1000000000000000055511151231257827,"floor":9007199254740993}"#;
+    let capture = r#"{"id":"io2.hit-latency-p50-capture","value":1e400,"$serde_json::private::RawValue":"{}"}"#;
+    let other = r#"{"id":"ebs.hit-throughput","note":1e400,"$serde_json::private::Number":"7"}"#;
+    let file = |rows: &[&str]| format!(r#"{{"kind":"io2","targets":[{}]}}"#, rows.join(","));
+    let all = copies(file(&[none, capture, other]).as_bytes()).unwrap();
+    assert_eq!(String::from_utf8(all.none.clone()).unwrap(), file(&[none]));
+    let twin = capture.replace("-capture", "");
+    assert_eq!(String::from_utf8(all.capture).unwrap(), file(&[&twin]));
+    let alone = copies(file(&[none]).as_bytes()).unwrap();
+    assert_eq!(alone.none, all.none);
 }
 
 /// Of the judge's lines the case keeps the measures its caller names, in the judge's order, each under its target's name with the caller's suffix added and with its figures as the judge printed them: for the capture arm the three measures with `-capture`.

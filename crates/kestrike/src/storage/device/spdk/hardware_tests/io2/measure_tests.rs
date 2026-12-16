@@ -21,8 +21,8 @@ use super::admission::Io2;
 use super::measure::{
     AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, Judging, Metered,
     TARGETS_BYTES, class_admitted, gate, identity, published_as, published_capture, relayed,
-    reread, resealed, reserved, reserved_input, retired_earlier, saturated, shed_capture, stale,
-    standing_of, stepped, targets_read,
+    reread, resealed, reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture,
+    stale, standing_of, stepped, targets_read,
 };
 use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted};
@@ -460,75 +460,39 @@ fn a_run_with_a_targets_file_states_null_for_both_recovery_figures_and_one_with_
     assert_eq!(figures(&ended), (Some(json!(60.25)), Some(json!(412.5))));
 }
 
-/// A copy of an arm's rows that the renderer writes longer than the judge's bound is refused ahead of its seal, though its source kept the bound: a row whose member holds numbers in exponent form is rendered with each number written out. Such a row of the arm "none" refuses both arms with no seal made. Such a row of the capture arm alone refuses the capture arm's inputs behind the one seal of the arm "none"'s copy, whose inputs stand.
+/// A copy of an arm's rows is held to the judge's bound of a targets file, 1 MiB, ahead of its seal: a copy of that length is sealed, and one a byte longer is refused with no seal asked for. The lengths are this case's own and not the module's constant. A targets file gives two copies, and each is sealed in its turn and once: the arm "none"'s with the judge inputs, and the capture arm's where that arm's inputs are asked for.
 #[test]
-fn a_targets_copy_that_renders_above_the_judge_s_bound_is_refused_ahead_of_its_seal() {
+fn a_targets_copy_above_the_judge_s_bound_is_refused_ahead_of_its_seal() {
+    const JUDGE_BYTES: usize = 1 << 20;
+    let seals = Cell::new(0);
+    let seal = |bytes: &[u8]| {
+        seals.set(seals.get() + 1);
+        Pinned::of(bytes)
+    };
+    let exact = sealed(&vec![b' '; JUDGE_BYTES], &seal);
+    assert!(
+        exact.is_ok() && seals.get() == 1,
+        "a copy of the bound's length"
+    );
+    let over = sealed(&vec![b' '; JUDGE_BYTES + 1], &seal).err();
+    let above = format!("the targets file: a copy of its rows above {JUDGE_BYTES} bytes");
+    assert_eq!((over, seals.get()), (Some(above), 1), "a byte above it");
+
     let state = Dir::new();
     let inputs = inputs(state.path(), true);
-    let long = format!("[{}1e15]", "1e15,".repeat(69_999));
-    let file = |none: &str, capture: &str| {
-        format!(
-            "{{\"kind\": \"made\", \"targets\": [\n {{\"id\": \"made.hit-throughput\", \"value\": 9, \"note\": {none}}},\n {{\"id\": \"made.hit-throughput-capture\", \"value\": 8, \"note\": {capture}}}\n]}}"
-        )
-    };
-    let sealed = |text: &str| {
-        assert!(
-            text.len() as u64 <= TARGETS_BYTES,
-            "premise: a file in bound"
-        );
-        std::fs::write(inputs.targets.as_ref().unwrap(), text).unwrap();
-        let seals = std::cell::Cell::new(0);
-        let seal = |bytes: &[u8]| {
-            seals.set(seals.get() + 1);
-            assert!(bytes.len() as u64 <= TARGETS_BYTES, "a copy in bound");
-            Pinned::of(bytes)
-        };
-        let judging = Judging::sealed_by(&inputs, &seal);
-        let capture = judging.as_ref().ok().map(|judging| {
-            let sealed = judging.capture_by(&seal);
-            sealed.map(|sealed| sealed.inputs.targets.is_some_and(|copy| copy.exists()))
-        });
-        (judging, capture, seals.get())
-    };
-    let above = format!("the targets file: a copy of its rows above {TARGETS_BYTES} bytes");
-
-    let rendered = copies(file(&long, "0").as_bytes()).unwrap();
-    assert!(
-        rendered.none.len() as u64 > TARGETS_BYTES && rendered.capture.len() < 200,
-        "premise: the arm none's copy alone renders above the bound"
-    );
-    let (both, _, seals) = sealed(&file(&long, "0"));
-    assert_eq!((both.err(), seals), (Some(above.clone()), 0), "both arms");
-
-    let (judging, capture, seals) = sealed(&file("0", &long));
-    let judging = judging.expect("the arm none's inputs");
-    assert_eq!(seals, 1, "the arm none's copy alone is sealed");
-    assert_eq!(capture, Some(Err(above.clone())));
-    assert!(
-        (judging.none.targets.as_ref()).is_some_and(|copy| copy.exists()),
-        "the arm none's copy stands"
-    );
-
-    let (whole, capture, seals) = sealed(&file("0", "0"));
-    assert!(whole.is_ok() && capture == Some(Ok(true)) && seals == 2);
-
-    let one = |pad: usize| {
-        let note = "x".repeat(pad);
-        format!(
-            "{{\"kind\":\"made\",\"targets\":[{{\"id\":\"made.hit-throughput\",\"note\":\"{note}\",\"value\":1e1}}]}}"
-        )
-    };
-    let rendered = |pad: usize| copies(one(pad).as_bytes()).unwrap().none.len() as u64;
-    let at = (TARGETS_BYTES - rendered(0)) as usize;
+    std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
+    seals.set(0);
+    let judging = Judging::sealed_by(&inputs, &seal).unwrap();
+    assert_eq!(seals.get(), 1, "the arm none's copy alone");
+    let capture = judging.capture_by(&seal).unwrap();
     assert_eq!(
-        (rendered(at), rendered(at + 1)),
-        (TARGETS_BYTES, TARGETS_BYTES + 1),
-        "premise: the renderer writes 1e1 a byte longer, so each file is in bound"
+        seals.get(),
+        2,
+        "the capture arm's copy, where it is asked for"
     );
-    let (exact, _, seals) = sealed(&one(at));
-    assert!(exact.is_ok() && seals == 2, "a copy of the bound's length");
-    let (over, _, seals) = sealed(&one(at + 1));
-    assert_eq!((over.err(), seals), (Some(above), 0), "a byte above it");
+    for arm in [&judging.none, &capture.inputs] {
+        assert!(arm.targets.as_ref().is_some_and(|copy| copy.exists()));
+    }
 }
 
 /// A pass that ended early stands the capture arm down: the run prints every line of the arm "none" and no line of the capture arm, the capture samples are not judged, and `RECORD` states the spans and what ended the pass.

@@ -156,8 +156,8 @@ pub(crate) struct CaptureInputs {
     _copy: Option<Pinned>,
 }
 
-/// Seals `copy`, one arm's rows of a targets file, with `seal`. A copy longer than [`TARGETS_BYTES`] is refused ahead of its seal, as a seal that failed is: the judge reads no longer file, and a copy can be longer than the rows of its source, since the copies' renderer can write a number longer than the file spelled it.
-fn sealed(copy: &[u8], seal: Seal<'_>) -> Result<Pinned, String> {
+/// Seals `copy`, one arm's rows of a targets file, with `seal`. A copy longer than [`TARGETS_BYTES`] is refused ahead of its seal, as a seal that failed is: the judge reads no longer file, so the bound is held on the copy itself, whatever its source's length.
+pub(super) fn sealed(copy: &[u8], seal: Seal<'_>) -> Result<Pinned, String> {
     match copy.len() as u64 > TARGETS_BYTES {
         true => Err(format!(
             "the targets file: a copy of its rows above {TARGETS_BYTES} bytes"
