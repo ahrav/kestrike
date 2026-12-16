@@ -13379,8 +13379,8 @@ fn a_start_beside_a_held_lifecycle_lock_exits_2_ahead_of_its_listing_its_bind_an
             ended.is_ok()
         });
         let exit = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
-        returned.send(()).unwrap();
-        (exit, kept.join().unwrap())
+        let told = returned.send(()).is_ok();
+        (exit, told && kept.join().unwrap())
     });
     let refused = (beside, binds.get(), root.join("held").exists());
     assert_eq!(refused, ((2, true), 0, false), "beside a held lock");
