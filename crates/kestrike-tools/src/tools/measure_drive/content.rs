@@ -11,11 +11,13 @@ fn splitmix(state: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Replaces `out` with the first `bytes` bytes of the stream of `key`.
+/// Replaces `out` with the first `bytes` bytes of the stream of `key`. A buffer whose capacity is
+/// short of those bytes' words of eight bytes is grown to exactly the words, and a buffer that
+/// holds them is used as it stands.
 pub(super) fn fill(out: &mut Vec<u8>, key: u64, bytes: usize) {
     let first = splitmix(key);
     out.clear();
-    out.reserve(bytes.next_multiple_of(8));
+    out.reserve_exact(bytes.next_multiple_of(8));
     let mut word = 0;
     while out.len() < bytes {
         out.extend_from_slice(&splitmix(first.wrapping_add(word)).to_le_bytes());
