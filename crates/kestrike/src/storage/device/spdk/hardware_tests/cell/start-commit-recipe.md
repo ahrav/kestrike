@@ -49,7 +49,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the record's name links the written file and the directory sync failed | `false`: the start commit's writer carries no typed cause |
 | `unstaged` | nothing: the head's record writer removes the staging file it created where a write fails | the unlink of the staging name behind a failed write, where the start commit's writer leaves its staging file |
 | `records_refused` | whether a draw's panic payload is the soak's `RecordsRefused`, which the opener's draw raises where the store's own records give no session | `false`: the start commit's opener raises no typed refusal, so no opener refusal answers the removal behind a refused draw |
-| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, and the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it | the lock's state path |
+| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it, and the tenure's store recovery (`recover_held_store`) resolves each of its names under it | the lock's state path, which the tenure's store recovery (`recover_store`) takes |
 | `state_held` | the refusal of a state path whose entry, read with no link followed at its last component, is another than the directory the owner lock holds, so a link at the path is refused. The measure reads it on both sides of its judge's run, and the device rig's `Sessions::draw` reads it ahead of its draws | `Ok`: the start form's acts all go by the path |
 | `removed` | an unlink and a sync through one held descriptor of the directory, where `NotFound` counts as removed at the unlink alone | the path writer's discard, with `NotFound` from any of its steps answered by a sync of the directory by its path |
 | `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
@@ -124,11 +124,29 @@ mutable reference and answers with a `bool`, as the start commit's detach does.
 The binding file also holds the function `filtered`, which installs a seccomp filter on the calling thread and
 which the cell's cases alone call: one case of `cell/device_tests.rs` in a one-case child process, for a `statx`
 answer that writes no record, and the filters that `cell/tools_tests.rs` builds, on a thread of a one-case child
-process or on a probe's own thread; and one case of `cell/measure_steps_tests.rs`, on a scoped worker thread of the
-test process, for a targets copy whose `memfd_create` is refused. In `cell/binding.rs` it forwards to the crate's
+process or on a probe's own thread; one case of `cell/measure_steps_tests.rs`, on a scoped worker thread of the
+test process, for a targets copy whose `memfd_create` is refused; and the cases of `cell/measure_tests.rs`,
+`cell/exercise_tests.rs` and `cell/commands_tests.rs` for a read of the thread's affinity mask, which returns
+`EINVAL` on a scoped worker thread of the test process or of a one-case child process, or ends a one-case child
+process with `SIGSYS`. In
+`cell/binding.rs` it forwards to the crate's
 `seccomp::install`, and in `cell/binding_start.rs` it makes the two `prctl` calls itself, since the crate of the
 start commit holds no `seccomp` module. No command of the cell calls it, so a baseline and a run differ by no call
 of it.
+
+The binding file also holds the function `volume_on`, through which `Shape::fixture` of `cell/owner.rs` builds the
+volume of a shape that holds a CPU pair, with the recovery placed on the pair's recovery CPUs; `Shape::plan` takes
+its volume from `Shape::fixture`. In `cell/binding.rs` it forwards to the fixture's `test_volume_on`, which builds
+the volume on the CPUs it is given. In `cell/binding_start.rs` it writes the fields of the start commit's
+`test_volume_with` out with the recovery on the CPUs it is given, since the fixture of the start commit takes no
+CPU set and reads the calling thread's affinity mask itself. The case
+`binding_tests::the_volume_on_the_thread_s_own_cpus_is_the_fixture_s_volume` holds each form's volume, on a thread
+whose mask reads, to the volume of `test_volume_with` in the tree it is built in. Neither form reads the mask in
+the plan of a shape that holds a pair, so a baseline and a run differ by no read of the mask there. The two forms
+build that volume by different calls: the head form calls the fixture's entry, and the start form writes the
+fields out. The measure command's input check reads the thread's CPUs as its first step in both forms,
+and the exercise's `owner` command reads them ahead of its plan in both, so a failed read is refused ahead of the
+plan in both.
 
 The binding file also holds the function `eio_on`, the scripted outcome with which a retry row of
 `cell/device_tests.rs` fails a directory sync, and the cell's cases alone call it. In `cell/binding.rs` it is the

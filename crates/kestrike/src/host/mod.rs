@@ -2,7 +2,9 @@
 //! One owner process runs per attached volume. Each run of it, an incarnation, derives its role from the volume
 //! record and the shard record ([`recover::role`]), acquires at most one tenure through the sequence that role
 //! names, and ends through one [`Exit`]. A waiting standby runs one takeover per accepted nomination until one
-//! acquires its tenure or ends the incarnation. [`inputs`] builds the values the sequences and the owner's poll take, and
+//! acquires its tenure or ends the incarnation. [`config`] reads an owner's configuration file and [`keys`] its
+//! clients' principal key file, each refusing a bad file by its key before any device or store access.
+//! [`inputs`] builds the values the sequences and the owner's poll take, and
 //! computes the peers they bind.
 //! [`fencer`] adapts any reservation-capable driver to the device halves of the restart, the fresh first acquisition
 //! and the takeover before the volume attaches. [`recover::recover`] runs a restart or fresh role's sequence through
@@ -47,12 +49,14 @@
 //!   role again.
 
 pub mod agent;
+pub mod config;
 pub mod duties;
 pub mod exit;
 pub mod fallback;
 pub mod fencer;
 pub mod gate;
 pub mod inputs;
+pub mod keys;
 pub mod lane;
 pub mod link;
 pub mod recover;

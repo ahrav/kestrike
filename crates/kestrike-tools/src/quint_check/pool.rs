@@ -1,7 +1,7 @@
 //! `cases` returns typecheck first, then `safety`, then one reach case per `pool.qnt` witness.
 //! The two directed cases of each `RUNS` row follow, and the `MUTANTS` rows come last.
 
-use super::dispatch::Module;
+use super::dispatch::{Module, WitnessModel};
 use super::{Case, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;
 
@@ -15,7 +15,10 @@ const BOUND: &str = "11";
 pub(super) const FAMILY: Family = Family {
     constants: &[("BOUND", BOUND)],
     module: &Module {
-        witness_model: Some("pool.qnt"),
+        witness_model: Some(WitnessModel {
+            file: "pool.qnt",
+            bare_names: false,
+        }),
         cases,
     },
     inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, grouped),
