@@ -234,12 +234,12 @@ fn unrun(case: &str, exit: i32) -> String {
 
 fn cases() -> Vec<String> {
     let cases = listed(&lane_script());
-    assert_eq!(cases.len(), 6, "{cases:?}");
+    assert_eq!(cases.len(), 7, "{cases:?}");
     cases
 }
 
 #[test]
-fn the_six_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_start() {
+fn the_seven_cases_run_once_with_the_body_required_and_the_lines_behind_the_run_start() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let lane = lane(&Plan::printing(green.clone()));
@@ -365,13 +365,17 @@ fn each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body() {
     }
 }
 
-/// The file of `module` below `crates/kestrike/src`, without `.rs`: a module `tests` stands in the file
-/// `<parent>_tests.rs` beside its parent's, as the crate's `#[path]` attributes place it.
+/// The file of `module` below `crates/kestrike/src`, without `.rs`: the module's own file, or, for a module
+/// `tests` with no file of its own, `<parent>_tests.rs` beside its parent's, where a `#[path]` attribute of
+/// the parent places it.
 pub(crate) fn source_file(module: &str) -> String {
-    module.strip_suffix("::tests").map_or_else(
-        || module.replace("::", "/"),
-        |parent| format!("{}_tests", parent.replace("::", "/")),
-    )
+    let own = module.replace("::", "/");
+    match module.strip_suffix("::tests") {
+        Some(parent) if !top().join(format!("crates/kestrike/src/{own}.rs")).exists() => {
+            format!("{}_tests", parent.replace("::", "/"))
+        }
+        _ => own,
+    }
 }
 
 #[test]
@@ -444,7 +448,7 @@ fn a_listed_case_whose_passing_line_or_body_line_stands_twice_fails_the_lane_wit
 }
 
 #[test]
-fn a_run_that_fails_behind_six_passing_cases_fails_the_lane_with_its_exit() {
+fn a_run_that_fails_behind_seven_passing_cases_fails_the_lane_with_its_exit() {
     let cases = cases();
     let plan = Plan {
         exit: 101,
@@ -455,7 +459,7 @@ fn a_run_that_fails_behind_six_passing_cases_fails_the_lane_with_its_exit() {
 }
 
 #[test]
-fn a_run_that_changes_a_listing_fails_the_lane_with_six_passing_cases() {
+fn a_run_that_changes_a_listing_fails_the_lane_with_seven_passing_cases() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
     let plan = Plan {
@@ -527,23 +531,23 @@ fn behind_the_run(gap: &str) -> String {
 }
 
 /// The lane's `bash` and the tool read one declaration: each row's list stands in the lane's
-/// program and in the script the tool reads. The stand-in `cargo` prints the lines of the six
+/// program and in the script the tool reads. The stand-in `cargo` prints the lines of the seven
 /// cases of the checkout's list for every row, so a row fails by its list alone, with the tool's
 /// line, behind the run and ahead of the suite.
 #[test]
-fn a_list_that_is_not_six_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
+fn a_list_that_is_not_seven_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let with = |last: &str| [&cases[..5], &[last.to_owned()]].concat();
-    let quoted = format!("'{}'", cases[5]);
+    let with = |last: &str| [&cases[..6], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[6]);
     let rows = [
         (
-            cases[..5].to_vec(),
-            "MOUNT_CASE lists 5 cases that mount, not six".to_owned(),
+            cases[..6].to_vec(),
+            "MOUNT_CASE lists 6 cases that mount, not seven".to_owned(),
         ),
         (
             [&cases[..], &["bind::another::case".to_owned()]].concat(),
-            "MOUNT_CASE lists 7 cases that mount, not six".to_owned(),
+            "MOUNT_CASE lists 8 cases that mount, not seven".to_owned(),
         ),
         (
             with(&cases[1]),
@@ -573,7 +577,7 @@ fn a_list_that_is_not_six_test_paths_each_once_fails_the_lane_with_the_tool_s_li
 }
 
 /// A tool that exits other than 0 with no line, as the launcher does where it cannot build the
-/// tools, fails the lane behind six passing cases.
+/// tools, fails the lane behind seven passing cases.
 #[test]
 fn a_tool_that_fails_with_no_line_fails_the_lane_ahead_of_the_suite() {
     let cases = cases();

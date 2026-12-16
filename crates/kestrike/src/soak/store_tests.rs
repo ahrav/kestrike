@@ -1708,8 +1708,9 @@ fn stores_behind_a_bind_of_the_state_directory_over_itself(root: &Path) -> Resul
     let lock = locked_under(root)?;
     let state = Path::new("/state");
     let store = state.join(STORE_DIR);
-    if fs::symlink_metadata(&store).is_ok() {
-        return Err(STORE_STANDS);
+    match fs::symlink_metadata(&store) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err(STORE_STANDS),
     }
     mount_code(state, state, c"", libc::MS_BIND)?;
     let named = HeldDir::open(state).unwrap();
@@ -1757,7 +1758,7 @@ fn skipped(copy: &str, code: i32) -> bool {
             "a bind of the store directory over itself at its path in the state path's view alone is admitted"
         }
         STORE_STANDS => {
-            "premise: the copy's state directory holds no store directory ahead of its first call"
+            "premise: a lookup ahead of the copy's first call finds no entry at the store's path"
         }
         NOT_THE_STORE_ON_ANOTHER_MOUNT => {
             "premise: behind a bind of the store directory over itself, the state path leads to the held store \
