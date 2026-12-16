@@ -146,7 +146,7 @@ fn a_bind_over_a_record_of_another_boot_whose_controller_stands_on_vfio_answers_
 }
 
 #[test]
-fn a_bind_over_a_record_of_this_boot_of_another_instance_or_of_an_unformed_boot_id_answers_already_bound()
+fn a_bind_over_a_record_of_this_boot_of_another_instance_of_other_devices_or_of_an_unformed_boot_id_answers_already_bound()
  {
     let same_boot = Fixture::new(4096);
     bind_volume(&new_binder(&same_boot), VOLUME, ALLOWLISTED).unwrap();
@@ -167,6 +167,46 @@ fn a_bind_over_a_record_of_this_boot_of_another_instance_or_of_an_unformed_boot_
         "i-0fedcba9876543210\n",
     );
     assert!(refused(&later), "a record of another instance");
+
+    let (earlier, metadata) = with_secondary();
+    bind_eni(&new_binder(&earlier), Some(VOLUME), &metadata).unwrap();
+    let (later, _) = with_secondary();
+    boot_behind(&earlier, &later);
+    assert!(
+        refused(&later),
+        "a bind of the volume alone over a record of the volume and the ENI"
+    );
+
+    let earlier = Fixture::new(4096);
+    bind_volume(&new_binder(&earlier), VOLUME, ALLOWLISTED).unwrap();
+    let (later, metadata) = with_secondary();
+    boot_behind(&earlier, &later);
+    let record = mappings_path(&later.state_dir());
+    let bytes = fs::read(&record).unwrap();
+    let binder = new_binder(&later);
+    assert!(
+        matches!(
+            bind_eni(&binder, None, &metadata),
+            Err(BindError::AlreadyBound)
+        ),
+        "a bind of the ENI alone over a record of the volume"
+    );
+    assert!(untouched(&binder));
+    assert_eq!(fs::read(&record).unwrap(), bytes);
+
+    let earlier = Fixture::new(4096);
+    bind_volume(&new_binder(&earlier), VOLUME, ALLOWLISTED).unwrap();
+    let later = Fixture::new(4096);
+    boot_behind(&earlier, &later);
+    let binder = new_binder(&later);
+    assert!(
+        matches!(
+            bind_volume(&binder, "vol-0aaaaaaaaaaaaaaaaa", ALLOWLISTED),
+            Err(BindError::AlreadyBound)
+        ),
+        "a bind of another volume"
+    );
+    assert!(untouched(&binder));
 
     let unformed = Fixture::new(4096);
     unformed.file("proc/sys/kernel/random/boot_id", "an-earlier-boot\n");
@@ -189,4 +229,28 @@ fn a_boot_behind_a_released_bind_binds_again_at_once() {
     let later = Fixture::new(4096);
     boot_behind(&earlier, &later);
     assert_eq!(rounds(&later), [("bound".to_owned(), String::new())]);
+}
+
+#[test]
+fn the_owner_s_preparation_refuses_a_record_of_an_earlier_boot_and_admits_the_kept_local_record_behind_a_record_of_this_boot()
+ {
+    use super::authority_tests::{Placement, Setup};
+    use crate::failover::assignment_tests::{record, sample, verified};
+    let setup = Setup::new();
+    let prepare = |setup: &Setup| {
+        (setup.lock).prepare_verified(setup.host(), &Placement, verified(&sample()))
+    };
+    assert!(
+        prepare(&setup).is_ok(),
+        "premise: the record of the first boot admits the local record"
+    );
+    let boot_id = setup.host().proc.join("sys/kernel/random/boot_id");
+    fs::write(boot_id, format!("{LATER_BOOT}\n")).unwrap();
+    assert!(matches!(prepare(&setup), Err(AdmissionError::Binding)));
+    let rebound = Mappings {
+        boot: LATER_BOOT.to_owned(),
+        ..super::mappings_tests::sample(None)
+    };
+    rebound.write(&mappings_path(&setup.state)).unwrap();
+    assert_eq!(prepare(&setup).unwrap().into_record(), record());
 }

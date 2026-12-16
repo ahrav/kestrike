@@ -661,9 +661,10 @@ impl<K: Kernel> Binder<K> {
     }
 
     /// EARLIER-BOOT: `earlier_boot` returns `true` when the state directory's record names this host's instance and
-    /// a well-formed ID of another boot, and each recorded device stands on its recorded kernel driver. A bind over
-    /// such a record runs every check of a first bind, and its publication replaces the record.
-    fn earlier_boot(&self, lock: &OwnerLock) -> bool {
+    /// a well-formed ID of another boot, `request` names the record's volume and ENI, and each recorded device
+    /// stands on its recorded kernel driver. A bind over such a record runs every check of a first bind, and its
+    /// publication replaces the record.
+    fn earlier_boot(&self, lock: &OwnerLock, request: &BindRequest<'_>) -> bool {
         let Ok(mappings) = lock.mappings() else {
             return false;
         };
@@ -673,10 +674,14 @@ impl<K: Kernel> Binder<K> {
         let stands = |bdf: &str, recorded: &str, kernel: &str| {
             recorded == kernel && self.host.driver(bdf).as_deref() == Some(kernel)
         };
+        let volume = (request.device).and_then(|device| volume_id_of(device.volume));
+        let eni = request.eni.map(|eni| eni.id);
         matches!(
             mappings.check_current(&instance, &boot),
             Err(MappingsError::Boot)
         ) && formed_boot_id(&mappings.boot)
+            && volume.as_deref() == mappings.nvme.as_ref().map(|nvme| nvme.volume.as_str())
+            && eni == mappings.eni.as_ref().map(|eni| eni.eni.id.as_str())
             && (mappings.nvme.iter())
                 .all(|nvme| stands(&nvme.bdf, &nvme.original_driver, KERNEL_DRIVER))
             && (mappings.eni.iter())
@@ -738,7 +743,7 @@ impl<K: Kernel> Binder<K> {
                     let link = io::Error::from_raw_os_error(libc::ELOOP);
                     return Err(BindError::Mappings(MappingsError::Io(link)));
                 }
-                Ok(_) if self.earlier_boot(&lock) => {}
+                Ok(_) if self.earlier_boot(&lock, request) => {}
                 Ok(_) => return Err(BindError::AlreadyBound),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),
