@@ -3,11 +3,11 @@
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
 
-use super::super::cell::ops::{Class, Op, Ops, Outcome, Request, key_bytes};
-use super::super::cell::owner::Cut;
+use super::super::cell::ops::{Class, Local, Op, Ops, Outcome, Request, content, key_bytes};
+use super::super::cell::owner::{Cut, Storages, open, stop, zero};
 use super::super::cell::sim::Sim;
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
-use super::requests::work;
+use super::requests::{Row, fills, hits, work};
 use super::sums::{Room, Slot, Slotted, Summed, Sums};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -254,6 +254,16 @@ fn looped(
     slots: usize,
     ended: &mut Vec<u64>,
 ) -> Result<u64, Cut> {
+    looped_in(ops, (rows, CLASSES.as_slice()), slots, ended)
+}
+
+/// [`looped`] over rows whose requests name their classes in `classes`.
+fn looped_in(
+    ops: &mut impl Ops,
+    rows: (&[timed::Row], &[Class]),
+    slots: usize,
+    ended: &mut Vec<u64>,
+) -> Result<u64, Cut> {
     let bounds = Bounds {
         concurrency: NonZeroUsize::new(slots).unwrap(),
         cut_us: u64::MAX,
@@ -271,7 +281,6 @@ fn looped(
         ended.push(sample.key);
         Ok(())
     };
-    let rows = (rows, CLASSES.as_slice());
     timed::run(ops, &mut clock, rows, Mode::Closed, bounds, &mut take)
 }
 
@@ -400,4 +409,82 @@ fn a_failed_read_step_of_the_rig_reads_through_the_sums() {
     let mut failed = Failed(whole);
     let summed = Summed::over(&mut failed, &sums);
     assert_eq!(summed.read_failure().as_deref(), Some("the window closed"));
+}
+
+/// A rig whose step is two steps of the rig it wraps into one output, so the second step finds the first step's events there. Every other call goes on to the rig.
+struct Twice<R>(R);
+
+impl<'a, R: Rig<'a>> Rig<'a> for Twice<R> {
+    type Disk = R::Disk;
+
+    const PATIENCE: Patience = R::PATIENCE;
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.0.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        self.0.step(volume, out);
+        self.0.step(volume, out);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.0.read_failure()
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
+        self.0.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.0.close(volume);
+    }
+}
+
+/// [`Summed`] folds the events of its own step alone where the output holds the events of an earlier step. Each poll of the cell's operations is two steps of the summed rig into one output here, and the chunks of a long record arrive over many steps. Each fill's slot still holds the record length of its class, and each get's slot the count and the checksum of the pattern's bytes.
+#[test]
+fn a_step_folds_its_own_events_alone_where_the_output_holds_an_earlier_step_s() {
+    let batch = super::run_tests::batch(Row::Hit, 7, (6, 12), 2);
+    let (shape, pattern) = (&batch.shape, &batch.pattern);
+    let (seed, classes) = (pattern.seed, shape.classes.as_slice());
+    let scratch = super::run_tests::Scratch::new();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, shape);
+    let mut admit = || -> Result<(), Cut> { Ok(()) };
+    zero(&mut sim, scratch.path(), shape, &mut admit).unwrap();
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut sim, scratch.path(), shape, &storages, &mut admit);
+    let mut tenure = tenure.expect("a cold open");
+    let mut rows = fills(pattern, batch.fills).unwrap();
+    rows.extend(hits(pattern, batch.fills, batch.hits).unwrap());
+    let sums = RefCell::new(Sums::new());
+    let mut twice = Twice(Summed::over(&mut sim, &sums));
+    let local = Local::new(&mut twice, &mut tenure, seed, classes).expect("a reader");
+    let mut ops = Slotted::over(local, &sums, classes);
+    let mut ended = Vec::new();
+    let ran = looped_in(&mut ops, (&rows, classes), 2, &mut ended);
+    assert!(ran.is_ok(), "{ran:?}");
+    let crc = Crc32c::detect();
+    let moved = |row: &timed::Row| {
+        let (key, class) = (row.request.key, classes[row.request.class]);
+        let bytes = content(seed, key, 1, class.metadata + class.body);
+        let sum = (row.request.op == Op::Get).then(|| crc.checksum(&bytes));
+        Some(Slot {
+            key,
+            bytes: bytes.len() as u64,
+            sum,
+        })
+    };
+    let asked: Vec<Option<Slot>> = rows.iter().map(moved).collect();
+    assert_eq!(ops.slots(), asked);
+    assert!(
+        rows.iter()
+            .any(|row| classes[row.request.class].body > 100_000)
+    );
+    drop(ops);
+    stop(&mut sim, tenure).unwrap();
 }

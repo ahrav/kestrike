@@ -8,7 +8,7 @@ use std::rc::Rc;
 use super::super::cell::binding::{self, OwnerLock};
 use super::super::cell::device::Sessions;
 use super::super::cell::ops::{Class, Op, Outcome, Request, content};
-use super::super::cell::owner::{Cut, OpenRecord, Opened, OwnerFile, Shape};
+use super::super::cell::owner::{Cut, OpenRecord, Opened, OwnerFile, Shape, admit_store};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::phases::{Plan, five_phases};
 use super::super::cell::samples::FILE_LIMIT;
@@ -17,7 +17,7 @@ use super::super::cell::state;
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
 use super::requests::{Batch, REFUSED, Row, fills, hits};
-use super::run::{Bench, Ran, Runner, Stretch, refused, sent, served};
+use super::run::{Bench, Ran, Runner, Stretch, held_form, refused, sent, served};
 use super::sums::Room;
 use crate::storage::device::sim::{Captured, Media, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
@@ -203,6 +203,18 @@ fn the_work_line_follows_the_seed_the_row_and_the_counts_and_no_completion_order
         work_of(Row::Hit, 7, (24, 24), 8),
     );
     assert_ne!(fill, hit, "one pair of counts under each row");
+}
+
+/// `WORK` holds eight digits where the digest's first digit is 0. The case takes the first seed whose row of fills has such a digest by the pattern alone, and the run of that seed prints the digest whole.
+#[test]
+fn a_work_digest_whose_first_digit_is_0_is_printed_in_eight_digits() {
+    let counts = (8, 8);
+    let low = (0..4096u64)
+        .map(|seed| (seed, expected(&batch(Row::Fill, seed, counts, 8))))
+        .find(|(_, digest)| digest.starts_with('0'));
+    let (seed, digest) = low.expect("a seed whose digest starts with 0");
+    assert_eq!(digest.len(), 8, "{digest}");
+    assert_eq!(work_of(Row::Fill, seed, counts, 8), digest, "seed {seed}");
 }
 
 /// The rows of a batch are a function of the seed and the counts: the fills are the keys in order, and the hits are the keys that `SplitMix64` on the seed draws below the count of fills, each at version 1 in the pattern's class of its key.
@@ -630,6 +642,26 @@ fn the_zeroing_runs_through_the_path_the_bench_holds() {
     let refused = Cut::new("the state directory is no private directory");
     assert_eq!(named.ran.cut, Some(refused));
     assert!(named.sessions.is_empty() && named.draws.is_empty());
+}
+
+/// The held form's last component is the directory itself. A link to a private directory stands in for the path of a descriptor: the owner's check of a state directory's entry refuses the link and takes the link's held form, which resolves to the directory the link names.
+#[test]
+fn the_held_form_of_a_link_reads_as_the_directory_it_leads_to() {
+    let (scratch, links) = (Scratch::new(), Scratch::new());
+    let link = links.path().join("state");
+    std::os::unix::fs::symlink(scratch.path(), &link).unwrap();
+    let form = held_form(&link);
+    let entry = |path: &Path| std::fs::symlink_metadata(path).unwrap().file_type();
+    assert!(
+        entry(&link).is_symlink(),
+        "premise: the held path is a link"
+    );
+    assert!(entry(&form).is_dir(), "{form:?}");
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap();
+    assert_eq!(resolved(&form), resolved(scratch.path()));
+    let refused = Cut::new("the state directory is no private directory");
+    assert_eq!(admit_store(&link), Err(refused), "the link itself");
+    assert_eq!(admit_store(&form), Ok(()), "the held form");
 }
 
 /// A directory the bench refuses cuts the run ahead of the zeroing: no driver starts, no draw is asked and no line is printed.
