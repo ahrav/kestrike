@@ -9,10 +9,12 @@
 //! object and `fill-latency-p99` the writes. A latency row whose figure takes a class's median transport prints
 //! no line where a class with a counting raw read or write has no counting raw transport of that operation: the
 //! line would stand over the classes that remain alone, so a note names each such class with both counts in
-//! its place. The bound on a latency line holds for the ceiling run as well: a raw read, a raw write or a raw
-//! transport exchange that did not end well counts for no figure, and a latency row prints no line where more
-//! than one in a thousand of the operations it reads, of the device or of the transport, ended otherwise; a
-//! note names both counts of each side. The wire's median is taken for each class because an
+//! its place. The bound on a latency line holds in every `characterization` run: a raw read, a raw write or a
+//! raw transport exchange that did not end well counts for no figure, and a latency row prints no line where
+//! more than one in a thousand of the operations it expects, of the device or of the transport, ended
+//! otherwise; a note names both counts of each side. The operations a row expects are the rows of the open
+//! part that the tape gives its operation, and its class for the large object's row: the reader holds the part
+//! to the tape's rows. The wire's median is taken for each class because an
 //! object's transport grows with its size: the high quantiles of the mix fall among the rows of the large
 //! object, and one median over the mix would add a small object's transport to them. The two files come from
 //! two runs of one tape, and each file's rows count by that file's own outcomes: a tape row that failed in one
@@ -28,11 +30,19 @@
 //! `bounds::COUNT_MAX` rows, 33,554,432, so above a span of 111 seconds those rows, and not the raw cases'
 //! reserve of 300,000 rows a second, bound the rate a part can hold: 33,554,432 rows divided by the span.
 //!
+//! A throughput line stands on the rows its parts started. The bound on a throughput line holds by record size
+//! for each raw rate part a throughput row reads, the volume's and the wire's part at depth `concurrency`: where
+//! a class of positive weight has no row that started inside the part's span, or more than one in a thousand
+//! of the rows of one class that started inside it ended otherwise, the row prints no line and a note with
+//! the part's counts by class. A rate part's row is intended at its start, so its start is its end less its
+//! latency.
+//!
 //! A latency runs from a row's intended send to its end. A row whose outcome is not `ok` counts for no line, and
 //! a note counts such rows. A line has no value, and a note names the cause in its place, where a class the line
 //! counts on the volume has no counting row on the wire, where more than one in a thousand of its operations
 //! on a side ended otherwise, where the volume's counting rows of the line are too
-//! few for a value with both ranks of the interval, or where either file's part at depth `concurrency` holds no
+//! few for a value with both ranks of the interval, where a rate part at depth `concurrency` does not hold the
+//! bound by class, or where either file's part at depth `concurrency` holds no
 //! counting row that ends inside the span.
 
 use super::raw::{Part, Raw, Sample, Which, saturation_us};
@@ -157,10 +167,43 @@ pub fn slower(volume: &Part, wire: &Part, bodies: &[u64], window_us: u64) -> Opt
     })
 }
 
-/// Whether more than one in a thousand of the `read` operations a latency line reads on one side `ended`
-/// otherwise than well: the bound the line holds the device's operations and the transport's to.
+/// Whether more than one in a thousand of `read` operations `ended` otherwise than well: the bound a latency
+/// line holds the device's operations and the transport's to, and a throughput line the rows of one class of a
+/// rate part.
 pub fn over_bound(ended: usize, read: usize) -> bool {
     ended as u128 * 1000 > read as u128
+}
+
+/// The rows of the rate `part` that started inside its first `window_us` microseconds, the span in which the raw
+/// cases hold it at its depth, by class: entry `c` holds the count of those rows of class `c` that ended
+/// otherwise than well, and the count of all of them. A rate part's row is intended at its start, so a row
+/// started at its end less its latency.
+///
+/// # Panics
+///
+/// If a row is intended ahead of the part's begin or holds a class at or above `classes`; a file accepted
+/// against a workload of `classes` classes holds neither.
+pub fn started(part: &Part, classes: usize, window_us: u64) -> Vec<[usize; 2]> {
+    let mut counts = vec![[0usize; 2]; classes];
+    for sample in part.samples() {
+        let offset_us = sample.end_us() - sample.latency_us() - part.begin_us();
+        if offset_us < window_us {
+            let [ended, started] = &mut counts[usize::from(sample.class())];
+            *ended += usize::from(!sample.ok());
+            *started += 1;
+        }
+    }
+    counts
+}
+
+/// Whether a throughput line stands on `counts`, a rate part's rows by class as [`started`] gives them: each
+/// class of positive weight in `weights` holds a row, and no more than one in a thousand of the rows of one
+/// class ended otherwise.
+pub fn stands(counts: &[[usize; 2]], weights: &[u64]) -> bool {
+    let held = |(&[ended, started], &weight): (&[usize; 2], &u64)| {
+        !over_bound(ended, started) && (weight == 0 || started > 0)
+    };
+    counts.iter().zip(weights).all(held)
 }
 
 /// Holds the two files of a ceiling run to their places, ahead of any figure read from them.
@@ -265,6 +308,29 @@ pub fn derive(workload: &Workload, volume: &Raw, wire: &Raw) -> Verdict {
     latency(&[(fill_p99, P99)], true, &every);
     let window_us = saturation_us(workload);
     for (name, above) in [(hit_rate, false), (fill_rate, true)] {
+        // The bound by class, of the volume's part and of the wire's: a part that does not hold it gives the
+        // row no line, whichever file's rate is the smaller.
+        let broken = |raw: &Raw| {
+            let part = raw.rate(above);
+            let counts = started(part, bodies.len(), window_us);
+            let by_class = |[ended, started]: &[usize; 2]| format!("{ended} of {started}");
+            let by_class: Vec<String> = counts.iter().map(by_class).collect();
+            (!stands(&counts, workload.weights())).then(|| {
+                format!(
+                    "of the rows the {}'s part {} started inside its saturation_s, {} ended otherwise, class \
+                     by class, where a class of positive weight holds no such row or more than one in a \
+                     thousand of a class's ended otherwise",
+                    raw.which().word(),
+                    part.name(),
+                    by_class.join(", ")
+                )
+            })
+        };
+        let causes: Vec<String> = [volume, wire].into_iter().filter_map(broken).collect();
+        if !causes.is_empty() {
+            notes.push(format!("{name}: no line: {}", causes.join("; ")));
+            continue;
+        }
         match slower(volume.rate(above), wire.rate(above), bodies, window_us) {
             Some([value, low, high]) => {
                 lines.push(Line::clamped(name, Unit::Count, value, low, high));

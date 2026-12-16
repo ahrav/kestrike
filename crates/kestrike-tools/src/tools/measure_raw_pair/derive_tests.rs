@@ -1,12 +1,12 @@
 //! The derivation's cases on the fixture files: each of the seven lines equals the figure computed here by hand
 //! from the fixture's own layout, with `low <= value <= high`.
 
-use super::{ROWS, derive, latencies, over_bound, quantile, ranked, rate, slower};
+use super::{ROWS, derive, latencies, over_bound, quantile, ranked, rate, slower, stands, started};
 use crate::measure::bounds::{self, P50, P90, P99, Quantile};
 use crate::measure::judge::{Line, Verdict};
 use crate::tools::measure_raw_pair::raw::tests::{
-    drained, part, read, read_for, sample, samples, samples_for, taped, taped_for, workload,
-    workload_for,
+    drained, part, read, read_for, sample, samples, samples_at, samples_for, taped, taped_for,
+    workload, workload_at, workload_for,
 };
 use crate::tools::measure_raw_pair::raw::{LOST_US, Part, Raw, Which};
 
@@ -93,27 +93,80 @@ pub(crate) fn lost(loses: impl Fn(&str) -> bool) -> String {
     text.lines().enumerate().map(rewritten).collect()
 }
 
-/// The wire's fixture file of seed 3 whose part `hit`, at depth 4, holds four rows alone, each lost: started at
-/// the part's begin and ended a second behind it, at the part's end. The four rows are the part's depth.
-pub(crate) fn hit_part_lost() -> String {
-    let text = samples(Which::Wire, 3);
-    let opening = "{\"part\":\"hit\",\"depth\":4,\"begin_us\":";
-    let at = text.lines().position(|line| line.starts_with(opening));
-    let at = at.expect("the part's opening line");
+/// The fixture file of `which` and seed 3 for the workload of the depth `depth`, whose part `name` at that depth
+/// holds its first `depth` rows alone, the part's depth of rows: each started at the part's begin, ended
+/// `lasting_us` behind it and of the outcome `outcome`.
+fn in_flight(which: Which, name: &str, depth: u64, (lasting_us, outcome): (u64, &str)) -> String {
+    let text = samples_at(which, 3, (depth, 1));
+    let opening = format!("{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":");
+    let closing = format!("{{\"part\":\"{name}\",\"end_us\":");
+    let place = |head: &str| text.lines().position(|line| line.starts_with(head));
+    let at = place(&opening).expect("the part's opening line");
+    let closed = place(&closing).expect("the part's closing line");
     let begin = text.lines().nth(at).and_then(|line| line.rsplit_once(':'));
     let begin: u64 = begin.unwrap().1.trim_end_matches('}').parse().unwrap();
     let rewritten = |(index, line): (usize, &str)| match index.checked_sub(at + 1) {
-        Some(row) if row < 4 => {
-            let class = line.split(',').nth(4).expect("a row's class");
-            let end = begin + LOST_US;
+        Some(row) if (row as u64) < depth => {
+            let fields: Vec<&str> = line.split(',').collect();
+            let (end, op, class) = (begin + lasting_us, fields[3], fields[4]);
             Some(format!(
-                "[{begin},{begin},{end},\"hit\",{class},\"lost\"]\n"
+                "[{begin},{begin},{end},{op},{class},\"{outcome}\"]\n"
             ))
         }
-        Some(row) if row < 500 => None,
+        Some(_) if index < closed => None,
         _ => Some(format!("{line}\n")),
     };
     text.lines().enumerate().filter_map(rewritten).collect()
+}
+
+/// The wire's fixture file of seed 3 whose part `hit`, at depth 4, holds four rows alone, each lost: started at
+/// the part's begin and ended a second behind it, at the part's end. The four rows are the part's depth.
+pub(crate) fn hit_part_lost() -> String {
+    in_flight(Which::Wire, "hit", 4, (LOST_US, "lost"))
+}
+
+/// The fixture file of `which` and seed 3 with the first row of its part `name`, at depth 4, ended otherwise:
+/// the volume's row failed with its stamps as they stand, and the wire's lost, which started at the part's begin
+/// and ends a second behind it, at the part's end.
+fn first_failed(which: Which, name: &str) -> String {
+    let text = samples(which, 3);
+    let opening = format!("{{\"part\":\"{name}\",\"depth\":4,\"begin_us\":");
+    let at = text.lines().position(|line| line.starts_with(&opening));
+    let at = at.expect("the part's opening line") + 1;
+    let rewritten = |(index, line): (usize, &str)| match (index == at, which) {
+        (false, _) => format!("{line}\n"),
+        (true, Which::Volume) => line.replace("\"ok\"", "\"error\"") + "\n",
+        (true, Which::Wire) => {
+            let fields: Vec<&str> = line.split(',').collect();
+            let end = LOST_US + fields[1].parse::<u64>().expect("a row's start");
+            let [intended, start, op, class] = [0, 1, 3, 4].map(|at| fields[at]);
+            format!("{intended},{start},{end},{op},{class},\"lost\"]\n")
+        }
+    };
+    text.lines().enumerate().map(rewritten).collect()
+}
+
+/// The words of a throughput line's note where the part `part` of the file `file` does not hold the bound by
+/// class: for each class, how many of the rows that started inside the part's span ended otherwise, and how
+/// many started there.
+fn unheld(file: &str, part: &str, counts: [[usize; 2]; 4]) -> String {
+    let by_class = counts.map(|[ended, started]| format!("{ended} of {started}"));
+    format!(
+        "of the rows the {file}'s part {part} started inside its saturation_s, {} ended otherwise, class by \
+         class, where a class of positive weight holds no such row or more than one in a thousand of a \
+         class's ended otherwise",
+        by_class.join(", ")
+    )
+}
+
+/// The rows of each class among the first `rows` rows of a rate part over `section`, which the rows cycle
+/// through, each with no row that ended otherwise.
+fn by_class(section: &[usize], rows: usize) -> [[usize; 2]; 4] {
+    let mut counts = [[0; 2]; 4];
+    for k in 0..rows {
+        counts[section[k % section.len()]][1] += 1;
+    }
+    counts
 }
 
 /// The reads and the hits of the open part by class.
@@ -406,7 +459,7 @@ fn ended((failed, read): (u64, u64), (lost, sent): (u64, u64), ops: [&str; 2]) -
 /// hits is lost, stands. With the fills of class 0 lost, the fill line has no transport for that class and
 /// more than one in a thousand of its fills lost, and its note names both; with every row of the open part
 /// lost no latency line is left; and with the four rows of the part at depth 4 lost the hit throughput has no
-/// line.
+/// line, by the bound by class.
 #[test]
 fn a_lost_row_of_the_wire_counts_for_no_median_and_one_in_a_thousand_keeps_the_line() {
     let (volume, whole) = fixture();
@@ -489,7 +542,11 @@ fn a_lost_row_of_the_wire_counts_for_no_median_and_one_in_a_thousand_keeps_the_l
     assert_eq!(
         verdict.notes()[..3],
         [
-            "hit-throughput: a part at depth concurrency holds no counting row that ends in its saturation_s",
+            format!(
+                "hit-throughput: no line: {}",
+                unheld("wire", "hit", [[1, 1], [1, 1], [0, 0], [2, 2]])
+            )
+            .as_str(),
             "volume: rows that are error count for no measure: open 0, read-1 0, read 0, write-1 0, write 0",
             "wire: rows that are lost count for no measure: open 0, hit-1 0, hit 4, fill-1 0, fill 0",
         ]
@@ -769,6 +826,169 @@ fn a_throughput_line_takes_its_tenths_from_the_part_that_counts_fewer_bytes() {
     let empty = part("hit", 4, (0, window), Vec::new());
     assert_eq!(slower(&spread("read", 0), &empty, &bodies, window), None);
     assert_eq!(slower(&empty, &bunched("hit"), &bodies, window), None);
+}
+
+/// A throughput line stands on a part's counts by class where each class of positive weight holds a row and no
+/// more than one in a thousand of the rows of one class ended otherwise. One of a class's thousand rows is
+/// inside the bound and one of 999 over it, whatever the other classes hold: a failure in one class is not
+/// spread over the rows of the mix. A class of positive weight with no row breaks the bound, and a class of no
+/// weight with none holds it.
+#[test]
+fn the_bound_on_a_throughput_line_holds_class_by_class() {
+    let weights = [3, 1, 0, 2];
+    let held = [
+        [[0, 5], [0, 1], [0, 0], [0, 9]],
+        [[0, 5], [1, 1000], [0, 0], [2, 2000]],
+        [[0, 5], [0, 1], [0, 4], [0, 9]],
+    ];
+    let broken = [
+        ([[0, 5], [1, 999], [0, 0], [0, 9]], "one of a class's 999"),
+        (
+            [[0, 100_000], [1, 10], [0, 0], [0, 9]],
+            "one of a class's ten among 100,000 of the mix",
+        ),
+        (
+            [[0, 5], [0, 0], [0, 0], [0, 9]],
+            "no row of a class of weight",
+        ),
+        ([[0, 0], [0, 0], [0, 0], [0, 0]], "no row at all"),
+        (
+            [[0, 5], [0, 1], [1, 4], [0, 9]],
+            "a failed row of a class of no weight",
+        ),
+    ];
+    for counts in held {
+        assert!(stands(&counts, &weights), "{counts:?}");
+    }
+    for (counts, what) in broken {
+        assert!(!stands(&counts, &weights), "{what}");
+    }
+}
+
+/// The bound on a throughput line holds by class for each rate part the line reads, the volume's and the
+/// wire's at depth 4. With the first read of the volume's part failed, one of its class's rows among the
+/// part's 1,000, `hit-throughput` has no line and a note with the part's counts by class; with the first hit
+/// of the wire's part lost it has none either; with both, the note names both parts, the volume's first. The
+/// other six lines stand as the fixture's. The first write and the first fill do the same to
+/// `fill-throughput`. Four hits alone that all ended well, of three of the four classes, leave
+/// `hit-throughput` out as well: a class of positive weight holds no row.
+#[test]
+fn a_throughput_line_is_left_out_where_a_rate_part_breaks_the_bound_by_class() {
+    let (volume, wire) = fixture();
+    let whole = figures(&derive(&workload(), &volume, &wire));
+    let taped = taped(3);
+    let failed = |which, name| read(which, &first_failed(which, name)).unwrap();
+    let first = |section: &[usize], rows: usize| {
+        let mut counts = by_class(section, rows);
+        counts[section[0]][0] = 1;
+        counts
+    };
+    for (row, [(device, reads), (transport, hits)], section) in [
+        (
+            "hit-throughput",
+            [("read", 1000), ("hit", 500)],
+            &taped.saturation,
+        ),
+        (
+            "fill-throughput",
+            [("write", 400), ("fill", 800)],
+            &taped.load,
+        ),
+    ] {
+        let others: Vec<_> = whole.iter().filter(|(name, _)| *name != row).collect();
+        let on_volume = unheld("volume", device, first(section, reads));
+        let on_wire = unheld("wire", transport, first(section, hits));
+        let (device, transport) = (
+            failed(Which::Volume, device),
+            failed(Which::Wire, transport),
+        );
+        for (volume, wire, causes) in [
+            (&device, &wire, on_volume.clone()),
+            (&volume, &transport, on_wire.clone()),
+            (&device, &transport, format!("{on_volume}; {on_wire}")),
+        ] {
+            let verdict = derive(&workload(), volume, wire);
+            let printed = figures(&verdict);
+            assert_eq!(printed.iter().collect::<Vec<_>>(), others, "{row}");
+            assert_eq!(verdict.notes()[0], format!("{row}: no line: {causes}"));
+            assert_eq!(verdict.notes().len(), 3);
+        }
+    }
+    let text = in_flight(Which::Wire, "hit", 4, (999_999, "ok"));
+    let verdict = derive(&workload(), &volume, &read(Which::Wire, &text).unwrap());
+    let counts = [[0, 1], [0, 1], [0, 0], [0, 2]];
+    assert_eq!(
+        verdict.notes(),
+        [
+            format!("hit-throughput: no line: {}", unheld("wire", "hit", counts)).as_str(),
+            "volume: rows that are error count for no measure: open 0, read-1 0, read 0, write-1 0, write 0",
+            "wire: rows that are lost count for no measure: open 0, hit-1 0, hit 0, fill-1 0, fill 0",
+        ]
+    );
+}
+
+/// The bound by class reads the rows that started inside the part's span, whenever they ended. A write more
+/// in the volume's last part that started a microsecond ahead of the end of the part's second and failed
+/// breaks the bound, one of its class's rows; the same write started at the end of that second stands outside
+/// the span, and the seven lines are the fixture's. The counts of [`started`] are those the note holds.
+#[test]
+fn the_bound_by_class_reads_the_rows_that_started_inside_the_part_s_span() {
+    let (whole, wire) = fixture();
+    let load = taped(3).load;
+    let class = load[400 % load.len()];
+    let text = drained(1, 100, 10_021_140);
+    let inside = format!("[10021039,10021039,10021139,\"write\",{class},\"ok\"]");
+    assert!(text.contains(&inside), "the write behind the part's 400");
+    let derived = |row: &str| {
+        let volume = read(Which::Volume, &text.replace(&inside, row)).unwrap();
+        let counts = started(volume.rate(true), 4, 1_000_000);
+        (derive(&workload(), &volume, &wire), counts)
+    };
+    let (verdict, counts) = derived(&inside.replace("\"ok\"", "\"error\""));
+    let mut expected = by_class(&load, 401);
+    expected[class][0] = 1;
+    assert_eq!(counts, expected);
+    assert_eq!(
+        verdict.notes()[0],
+        format!(
+            "fill-throughput: no line: {}",
+            unheld("volume", "write", expected)
+        )
+    );
+    let outside = format!("[10021040,10021040,10021140,\"write\",{class},\"error\"]");
+    let (verdict, counts) = derived(&outside);
+    assert_eq!(counts, by_class(&load, 400));
+    assert_eq!(
+        figures(&verdict),
+        figures(&derive(&workload(), &whole, &wire))
+    );
+    assert_eq!(verdict.lines().len(), 7);
+}
+
+/// A throughput line has no value where a part holds the bound by class and no counting row that ends inside
+/// its span. The volume's part `read` holds its depth of reads alone, the least depth at which they are of
+/// every class: each started at the part's begin and ended well at the end of its second, which counts for no
+/// rate.
+#[test]
+fn a_part_that_holds_the_bound_and_ends_no_row_inside_its_span_gives_no_line() {
+    let section = taped(3).saturation;
+    let covers = |depth: &usize| (0..4).all(|class| section[..*depth].contains(&class));
+    let depth = (1..=section.len()).find(covers);
+    let depth = depth.expect("the saturation section holds every class") as u64;
+    let workload = workload_at(depth, 1);
+    let text = in_flight(Which::Volume, "read", depth, (1_000_000, "ok"));
+    let volume = read_for(Which::Volume, &text, &workload).unwrap();
+    let wire = samples_at(Which::Wire, 3, (depth, 1));
+    let wire = read_for(Which::Wire, &wire, &workload).unwrap();
+    assert!(stands(&started(volume.rate(false), 4, 1_000_000), &[1; 4]));
+    let verdict = derive(&workload, &volume, &wire);
+    let names: Vec<&str> = verdict.lines().iter().map(|line| line.name()).collect();
+    assert_eq!(names, [&ROWS[..5], &ROWS[6..]].concat());
+    assert_eq!(
+        verdict.notes()[0],
+        "hit-throughput: a part at depth concurrency holds no counting row that ends in its saturation_s"
+    );
+    assert_eq!(verdict.notes().len(), 3);
 }
 
 /// The derivation takes the volume's file first and the wire's second. With the two exchanged it would print
