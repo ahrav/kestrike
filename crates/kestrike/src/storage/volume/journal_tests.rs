@@ -34,9 +34,8 @@ pub(super) fn storage_with(edit: impl FnOnce(&mut VolumeConfig)) -> Storage<Test
 /// of the same payload, then `edit`.
 pub(super) fn prefixed_storage_with(edit: impl FnOnce(&mut VolumeConfig)) -> Storage<TestPlatform> {
     storage_with(|volume| {
-        let prefix = super::super::owner_fixture::PREFIX_UNITS;
-        let grown = (prefix - volume.metadata_units) as usize * super::super::IO_UNIT;
-        (volume.raw_bytes, volume.metadata_units) = (volume.raw_bytes + grown, prefix);
+        use super::super::owner_fixture::{PREFIX_UNITS, grow_prefix};
+        grow_prefix(volume, PREFIX_UNITS);
         edit(volume);
     })
 }

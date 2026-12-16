@@ -83,3 +83,65 @@ fn a_command_line_of_another_form_is_refused_with_the_usage() {
         assert_eq!(refused, Err(Stop::exit(2, USAGE)), "{words:?}");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hold_over_descriptors_that_are_no_pipe_ends_of_their_side_ends_with_2() {
+    use std::os::fd::AsRawFd;
+    let (read, write) = std::io::pipe().expect("premise: a pipe");
+    let (other, _kept) = std::io::pipe().expect("premise: a second pipe");
+    let file = std::fs::File::open("/dev/null").expect("premise: the null device opens");
+    let sink = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/null")
+        .expect("premise: the null device opens for writing");
+    let (read, write, other, file, sink) = (
+        read.as_raw_fd().to_string(),
+        write.as_raw_fd().to_string(),
+        other.as_raw_fd().to_string(),
+        file.as_raw_fd().to_string(),
+        sink.as_raw_fd().to_string(),
+    );
+    let legs: [&[&str]; 9] = [
+        &[],
+        &["--group", &read, &write],
+        &["0", &write, "true"],
+        &[&read, &read, "true"],
+        &[&format!("0{read}"), &write, "true"],
+        &[&write, &read, "true"],
+        &[&file, &write, "true"],
+        &[&read, &sink, "true"],
+        &[&read, &other, "true"],
+    ];
+    for words in legs {
+        let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+        assert_eq!(super::hold(&args), 2, "{words:?}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hold_off_its_process_s_command_line_leaves_the_caller_s_descriptors_open() {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    let (stop, stop_write) = std::io::pipe().expect("premise: a pipe");
+    drop(stop_write);
+    let (mut status_read, status) = std::io::pipe().expect("premise: a second pipe");
+    let words = [
+        stop.as_raw_fd().to_string(),
+        status.as_raw_fd().to_string(),
+        "true".to_owned(),
+    ];
+    let args: Vec<OsString> = words.iter().map(OsString::from).collect();
+    assert_eq!(super::hold(&args), 2, "{words:?}");
+    // SAFETY: `F_GETFD` takes the descriptor number by value and reads its flags.
+    let open =
+        unsafe { libc::fcntl(status.as_raw_fd(), libc::F_GETFD, libc::c_long::from(0_u8)) } != -1;
+    assert!(open, "the caller's status end was closed");
+    drop(status);
+    let mut text = String::new();
+    status_read
+        .read_to_string(&mut text)
+        .expect("the status pipe reads");
+    assert_eq!(text, "", "the tool wrote to the caller's status end");
+}

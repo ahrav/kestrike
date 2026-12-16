@@ -150,6 +150,7 @@ pub(crate) struct Live(());
 
 impl Live {
     pub(crate) fn enter() -> Self {
+        observed(Edge::Start);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
         Self(())
     }
@@ -157,9 +158,38 @@ impl Live {
 
 impl Drop for Live {
     fn drop(&mut self) {
+        observed(Edge::End);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
         LIVE.1.notify_all();
     }
+}
+
+/// The calling thread's [`EDGES`] observer receives an `Edge` before the [`LIVE`] count changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    Start,
+    End,
+}
+
+type Observer = Box<dyn FnMut(Edge)>;
+
+thread_local! {
+    /// Taking the observer from `EDGES` prevents nested membership transitions from reentering that observer.
+    pub(crate) static EDGES: Cell<Option<Observer>> = const { Cell::new(None) };
+}
+
+fn observed(edge: Edge) {
+    let Ok(Some(mut observer)) = EDGES.try_with(Cell::take) else {
+        return;
+    };
+    observer(edge);
+    EDGES.set(Some(observer));
+}
+
+/// `memberships` returns the count of memberships in [`LIVE`] at the call. When a case holds every membership in
+/// [`LIVE`], as in a one-case child, the count is that case's own.
+pub(crate) fn memberships() -> u32 {
+    *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Holds off new fixtures, once none lives, for the guard's life.
@@ -182,6 +212,15 @@ pub(super) const QUIET: Duration = Duration::from_secs(300);
 /// call that finds the count at zero clears `expired` and returns the
 /// guard, and the next call that finds live memberships waits up to its
 /// `bound`. The panic leaves the count unchanged.
+///
+/// A panic under the guard poisons the lock. `quiet_within` recovers the guard from each poison error: a call
+/// that reads `expired` as unset continues waiting after poison recovery until the count reaches zero or
+/// `bound` elapses. The lock stays poisoned, so each subsequent caller recovers the guard from the poison
+/// error.
+///
+/// `quiet_within` uses one deadline for all condition-variable waits: wait start plus `bound`. After a wake,
+/// `quiet_within` can reacquire the lock past the deadline. If the count is then zero, `quiet_within` returns
+/// the guard.
 pub(super) fn quiet_within(bound: Duration, expired: &AtomicBool) -> MutexGuard<'static, u32> {
     quiet_noting(bound, expired, || ())
 }
@@ -196,24 +235,26 @@ pub(crate) fn quiet_noting(
     expired: &AtomicBool,
     mut waiting: impl FnMut(),
 ) -> MutexGuard<'static, u32> {
-    let live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
     let latched = expired.load(Ordering::Relaxed);
-    let live = if latched {
+    if latched {
         if *live > 0 {
             waiting();
         }
-        live
     } else {
-        LIVE.1
-            .wait_timeout_while(live, bound, |live| {
-                if *live > 0 {
-                    waiting();
-                }
-                *live > 0
-            })
-            .unwrap_or_else(PoisonError::into_inner)
-            .0
-    };
+        let entered = Instant::now();
+        while *live > 0 {
+            waiting();
+            let Some(left) = bound.checked_sub(entered.elapsed()) else {
+                break;
+            };
+            live = LIVE
+                .1
+                .wait_timeout(live, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
     if *live == 0 {
         expired.store(false, Ordering::Relaxed);
         return live;
@@ -315,7 +356,7 @@ impl ReplayScratch {
     }
 
     pub(crate) fn tool(name: &str, tool: &str, args: &[&str]) -> Self {
-        let scratch = Self::create(&std::env::temp_dir(), name);
+        let scratch = Self::create(&temp_base(), name);
         let status = status_quiet(&mut replay_tool(tool, args, scratch.path())).unwrap();
         assert!(status.success(), "trace generation completed");
         scratch
@@ -332,38 +373,82 @@ impl Drop for ReplayScratch {
     }
 }
 
-/// The base for a test's fixture tree. The first call selects `/dev/shm` if it is a directory on a tmpfs that
-/// this process may write to and search, or `std::env::temp_dir()` otherwise. Later calls reuse that path.
+/// `temp_base` supplies the root for test scratch trees.
+pub(crate) fn temp_base() -> PathBuf {
+    crate::scratch::temp_base(euid(), super::prepare_state_dir)
+}
+
+pub(crate) fn euid() -> u32 {
+    // SAFETY: `geteuid` has no caller-side safety preconditions.
+    unsafe { libc::geteuid() }
+}
+
+/// The first call selects the fixture root; later calls reuse that path.
 pub(super) fn tmpfs_or_temp_dir() -> PathBuf {
     static BASE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    BASE.get_or_init(|| {
-        let shm = Path::new("/dev/shm");
-        if on_writable_tmpfs(shm) {
-            shm.to_path_buf()
-        } else {
-            std::env::temp_dir()
-        }
-    })
-    .clone()
+    BASE.get_or_init(|| tmpfs_or(Path::new("/dev/shm"), temp_base))
+        .clone()
+}
+
+pub(super) fn tmpfs_or(shm: &Path, fallback: fn() -> PathBuf) -> PathBuf {
+    match crate::scratch::checked(shm, euid()) {
+        Ok(base) if on_writable_tmpfs(&base) => base,
+        _ => fallback(),
+    }
 }
 
 pub(super) fn on_writable_tmpfs(dir: &Path) -> bool {
+    tmpfs_probe(dir, system_statfs, effective_access)
+}
+
+type Statfs = fn(&std::ffi::CStr, &mut libc::statfs) -> libc::c_int;
+
+fn system_statfs(path: &std::ffi::CStr, found: &mut libc::statfs) -> libc::c_int {
+    // SAFETY: `path` is NUL-terminated and `found` is writable for one `statfs` record.
+    unsafe { libc::statfs(path.as_ptr(), found) }
+}
+
+/// `effective_access` asks the kernel through `faccessat2` whether the
+/// effective user and groups, which `mkdir` uses, may write and search the
+/// directory at `path`. A kernel or sandbox that blocks or lacks the syscall
+/// answers `ENOSYS` or `EPERM`, and `effective_access` returns `false`.
+fn effective_access(path: &std::ffi::CStr) -> bool {
+    use super::tool::{Word, raw};
+    // SAFETY: the number selects `faccessat2(dirfd, pathname, mode, flags)`, which reads the
+    // NUL-terminated `path`, which outlives the call, writes no memory of the caller and keeps no
+    // pointer. `faccessat2` reads four arguments, and entry observers see zeros in slots five
+    // and six.
+    let answered = unsafe {
+        raw(
+            libc::SYS_faccessat2,
+            [
+                Word::from(libc::AT_FDCWD),
+                path.as_ptr().expose_provenance() as Word,
+                Word::from(libc::W_OK | libc::X_OK),
+                Word::from(libc::AT_EACCESS),
+                0,
+                0,
+            ],
+        )
+    };
+    answered == 0
+}
+
+/// A `statfs` that returns `0` and writes nothing leaves the zeroed record's
+/// type at `0`, which differs from `TMPFS_MAGIC`.
+fn tmpfs_probe(dir: &Path, statfs: Statfs, access: fn(&std::ffi::CStr) -> bool) -> bool {
     let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
         return false;
     };
-    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: `path` is NUL-terminated and `found` is writable for one `statfs` record.
-    let result = unsafe { libc::statfs(path.as_ptr(), found.as_mut_ptr()) };
-    // SAFETY: a zero result means the kernel filled the whole record.
-    if result != 0 || unsafe { found.assume_init() }.f_type != libc::TMPFS_MAGIC {
+    // SAFETY: `statfs` holds integers alone, so the zeroed record is initialized.
+    let mut found = unsafe { std::mem::MaybeUninit::<libc::statfs>::zeroed().assume_init() };
+    if statfs(&path, &mut found) != 0 || found.f_type != libc::TMPFS_MAGIC {
         return false;
     }
     if !fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
         return false;
     }
-    // For a directory, `X_OK` tests search permission.
-    // SAFETY: `path` is NUL-terminated.
-    unsafe { libc::access(path.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+    access(&path)
 }
 
 impl Fixture {
@@ -371,7 +456,7 @@ impl Fixture {
     /// one namespace of `sector`-byte sectors, beside the boot volume `nvme0`,
     /// `vfio-pci` loaded and VFIO in no-IOMMU mode.
     pub(super) fn new(sector: u32) -> Self {
-        Self::under(&std::env::temp_dir(), sector)
+        Self::under(&temp_base(), sector)
     }
 
     /// [`new`](Self::new) with the fixture's tree under `base`, for a test
@@ -1634,7 +1719,12 @@ pub(super) fn body_ran(id: &str) -> String {
     format!("body ran {id}")
 }
 
-pub(super) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
+/// Runs `body` as the case `id` in a one-case child of the test executable, and judges the child's run
+/// within `deadline` of its spawn. `id` is the calling test thread's name. The spawn waits for every live
+/// fixture and lock-holding membership to end, so the caller holds none. Where the child's body returns with
+/// no call of [`not_run`] in the child's own process, the child reports [`body_ran`] and the caller prints it;
+/// a body that forks passes a copy's skip to [`not_run`] in the child as a code.
+pub(crate) fn run_body(id: &str, deadline: Duration, body: impl FnOnce()) {
     let caller = std::thread::current();
     assert_eq!(
         caller.name(),
@@ -1743,3 +1833,6 @@ pub(super) fn watched<T: Send>(body: impl FnOnce() -> T + Send, mut at: impl FnM
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
+
+#[path = "fixture_base_tests.rs"]
+mod base_tests;
