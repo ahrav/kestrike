@@ -76,7 +76,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::recovery::suffix::SuffixLimits;
 use crate::storage::store::{Client, ITEM_LIMIT, Key, Store, StoreError, WatermarkLog};
 use crate::storage::{
-    BootClock, BufferArena, CaptureConfig, CapturePolicy, CpuSet, Disk, DomainReport, EngineBudget,
+    BootClock, BufferArena, CaptureConfig, CapturePolicy, Disk, DomainReport, EngineBudget,
     OpenReason, PoolKind, QuiesceProgress, ReservationLimits, ServingAuthority, ServingClock,
     SpdkAttachError, Storage,
 };
@@ -1447,8 +1447,7 @@ where
             Ok(()) => Write::Idle,
             Err(error) => Write::Done(Err(format!("open record writer {:?}", error.kind()))),
         };
-        let lane = CpuSet::current()
-            .and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus))
+        let lane = Lane::start(&gate, threads, client, storage, storage.recovery.cpus)
             .map_err(|error| format!("lane {:?}", error.kind()));
         let mut duties = lane.and_then(|lane| {
             let read = turns.read().ok_or_else(|| "capture clock".to_owned())?;
