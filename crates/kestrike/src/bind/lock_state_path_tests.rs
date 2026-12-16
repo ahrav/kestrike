@@ -116,7 +116,7 @@ impl Scene {
     fn new(name: &str) -> Self {
         let live = Live::enter();
         let dir = crate::scratch::own_dir(
-            &fs::canonicalize(std::env::temp_dir()).unwrap(),
+            &crate::bind::fixture::temp_base(),
             &format!("state-path-{name}"),
             0o700,
         );

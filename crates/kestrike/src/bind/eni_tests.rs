@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
 use super::fixture::{
     ENI, ENI_BDF, ENS6_LINK, FakeKernel, FakeMetadata, Fixture, NET_DEV_HEADER, hold_readers,
-    make_fifo, neighbor_entry, net_dev_line, rename_listed,
+    make_fifo, neighbor_entry, net_dev_line, rename_listed, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::metadata::body;
@@ -2211,9 +2211,6 @@ fn negative_control_a_mac_taken_from_a_protocol_name_fails_the_judgment() {
 /// Entries between the two devices of a listing that the wait falls inside: enough that no directory read returns both devices in one batch.
 const LISTING_FILLERS: usize = 8192;
 
-/// Where the fixture's tree lies when the wait falls inside the listing: a tmpfs on Linux. Whether one listing shows a directory renamed while it runs under its old name, its new name or neither depends on the filesystem, so these cases do not follow `TMPDIR`.
-const LISTING_BASE: &str = "/dev/shm";
-
 /// Whether one listing of a directory under `base` returns a directory that is renamed while the listing runs under neither name. The directory has the shape `resolve_beside_a_second_device` gives `class/net`: two directories with `fillers` files between them in the listing, and the later-listed one is renamed once the listing has returned the earlier one.
 fn a_listing_misses_a_rename_inside_it(base: &Path, fillers: usize) -> bool {
     let dir = crate::scratch::own_dir(base, "listing-probe", 0o700);
@@ -2265,11 +2262,15 @@ fn resolve_beside_a_second_device(
     let fixture = if fillers == 0 {
         Fixture::new(512)
     } else {
+        // When a directory is renamed during a listing, the filesystem determines whether the listing shows
+        // the old name, the new name, or neither.
+        let base = tmpfs_or_temp_dir();
         assert!(
-            a_listing_misses_a_rename_inside_it(Path::new(LISTING_BASE), fillers),
-            "premise: a listing under {LISTING_BASE} returns a directory renamed inside it under neither name"
+            a_listing_misses_a_rename_inside_it(&base, fillers),
+            "premise: a listing under {} returns a directory renamed inside it under neither name",
+            base.display()
         );
-        Fixture::under(Path::new(LISTING_BASE), 512)
+        Fixture::under(&base, 512)
     };
     let metadata = FakeMetadata::new();
     let class = fixture.host.sys.join("class/net");

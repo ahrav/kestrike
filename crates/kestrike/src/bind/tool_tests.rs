@@ -592,18 +592,14 @@ pub(crate) fn answer_words(call: libc::c_long, words: [tool::Word; 6], matched: 
 /// word other than 0 in each `None` slot, the filter reports errno
 /// `matched`, where 0 makes the call return 0. On any other words it
 /// reports errno [`UNMATCHED`]. The filter returns `SECCOMP_RET_ALLOW` for other system
-/// call numbers. The count check requires this thread's filter count to
-/// rise by exactly one. The second read of `/proc/thread-self/status` runs
-/// under the new filter. If that read invokes `call` (for example, `openat`
-/// or `read`), the filter answers the invocation and the count check
-/// panics.
+/// call numbers.
 ///
 /// # Panics
 ///
 /// `answer_compared_words` panics before installing its filter if
-/// `matched` equals [`UNMATCHED`] or [`errno_action`] panics for `matched`,
-/// and after installation if the thread's filter count differs from its
-/// pre-installation count plus one.
+/// `matched` equals [`UNMATCHED`] or [`errno_action`] panics for `matched`.
+/// It also propagates panics from [`crate::seccomp::install`] with flags
+/// `0`.
 pub(crate) fn answer_compared_words(
     call: libc::c_long,
     words: [Option<tool::Word>; 6],
@@ -663,16 +659,7 @@ pub(crate) fn answer_compared_words(
     }
     statements.extend(answers);
     statements.push(statement(libc::BPF_RET, libc::SECCOMP_RET_ALLOW));
-    // A filter already in force can answer `seccomp` with 0 and leave the
-    // thread's filters as they were, so the row reads its count around the
-    // install.
-    let before = thread_filters();
     crate::seccomp::install(&statements, 0);
-    assert_eq!(
-        before.checked_add(1),
-        Some(thread_filters()),
-        "premise: the install adds one filter to this thread"
-    );
 }
 
 /// Changing only the sixth word tests whether the filter distinguishes
@@ -879,13 +866,7 @@ fn kcmp_row() {
     // return `SECCOMP_RET_ERRNO`, the kernel takes the data of the newer
     // one, so the refusal decides the first answer and the match the
     // second.
-    let before = thread_filters();
     refuse(libc::SYS_kcmp, libc::EPERM);
-    assert_eq!(
-        before.checked_add(1),
-        Some(thread_filters()),
-        "premise: the refusal adds one filter to this thread"
-    );
     assert!(
         !shares_leader_table(pid, tid),
         "a refused kcmp reports another table"

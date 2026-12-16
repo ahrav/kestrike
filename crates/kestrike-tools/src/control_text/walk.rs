@@ -12,7 +12,7 @@ use crate::paths::pure;
 use crate::text::Text;
 
 use super::declarations::{Declaration, Scan, declarations};
-use super::roots::{crate_roots, read_source};
+use super::roots::{crate_roots, open_source_with, source_text};
 
 /// The root distinguishes scopes from a package's library and binary even when their text agrees.
 #[derive(Debug, PartialEq, Eq)]
@@ -225,6 +225,17 @@ pub(crate) fn walk(
     names: &[&str],
     declared: &mut Declared,
 ) -> Result<Vec<String>, PathError> {
+    walk_with(first, names, declared, &mut |_| {})
+}
+
+/// `walk_with` reads each selected module through the descriptor that `open_source_with` returns.
+pub(super) fn walk_with(
+    first: Input,
+    names: &[&str],
+    declared: &mut Declared,
+    step: &mut dyn FnMut(&Path),
+) -> Result<Vec<String>, PathError> {
+    let mut opened = |path: &Path| open_source_with(path, || step(path));
     let total = names.len();
     let mut pending = vec![(first, names)];
     let mut found = Vec::new();
@@ -236,26 +247,24 @@ pub(crate) fn walk(
             }
             Input::Body(text, dir, source) => (text, dir.clone(), dir, source),
             Input::Override(target) => {
-                let Some(text) = read_source(&target)? else {
+                let Some(file) = opened(&target)? else {
                     continue;
                 };
+                let text = source_text(file, &target)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, base.clone(), base, target)
             }
             Input::Conventional { flat, directory } => {
                 let nested = directory.join("mod.rs");
-                let has_flat = ownership::is_file(&flat)?;
+                let flat_file = opened(&flat)?;
                 // A fault on either candidate takes precedence over the flat file's text.
-                let has_nested = ownership::is_file(&nested)?;
-                let target = if has_flat {
-                    flat
-                } else if has_nested {
-                    nested
-                } else {
-                    continue;
+                let nested_file = opened(&nested)?;
+                let (file, target) = match (flat_file, nested_file) {
+                    (Some(file), _) => (file, flat),
+                    (None, Some(file)) => (file, nested),
+                    (None, None) => continue,
                 };
-                let text = read_source(&target)?
-                    .ok_or_else(|| PathError::new(&target, io::ErrorKind::NotFound.into()))?;
+                let text = source_text(file, &target)?;
                 let base = target.parent().expect("a file has a parent").to_owned();
                 (text, directory, base, target)
             }

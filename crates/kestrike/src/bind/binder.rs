@@ -108,6 +108,12 @@ pub enum BindError {
         bdf: String,
         state_dir: PathBuf,
     },
+    /// The first or the confirming lookup of another owner's mappings record
+    /// finds an entry, and the read returns `NotFound`. `state_dir` is the
+    /// path supplied in `others`.
+    RecordChanged {
+        state_dir: PathBuf,
+    },
     /// A mappings file already records a bound device; release it first.
     AlreadyBound,
     /// The request names no device, or an ENI with no peers or more than [`MAX_PEERS`].
@@ -658,10 +664,12 @@ impl<K: Kernel> Binder<K> {
     ///
     /// `Lock` when another holder has a requested device's lock,
     /// `OtherOwner` when one of `request.others` records a requested device,
+    /// `RecordChanged` with the directory when a lookup of another owner's
+    /// record finds an entry and its read returns `NotFound`,
     /// and `Mappings` when one of `request.others` is not a readable
     /// directory or holds an unreadable, malformed or other-version file,
     /// or when, around a read that finds no record in a directory of
-    /// `request.others`, a lookup of the record's name finds an entry or
+    /// `request.others`, a lookup of the record's name
     /// fails, or that directory then has another device or inode, all
     /// before any neighbor change. A refusal before the record is
     /// written writes no driver attribute;
@@ -920,7 +928,8 @@ impl<K: Kernel> Binder<K> {
     ///
     /// `check_unrecorded` looks up and reads each record through one directory descriptor, and refuses with
     /// `Mappings(Format("state directory"))` when the entry of `others` names another directory once the record
-    /// is read or confirmed absent.
+    /// is read or confirmed absent. It returns `RecordChanged` with the entry of `others` when either lookup
+    /// finds an entry at the record's name and the read returns `NotFound`.
     fn check_unrecorded(
         &self,
         lock: &OwnerLock,
@@ -929,7 +938,9 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<(), BindError> {
         let io = |error| BindError::Mappings(MappingsError::Io(error));
         let replaced = || BindError::Mappings(MappingsError::Format("state directory"));
-        let changed = || BindError::Mappings(MappingsError::Format("record changed"));
+        let changed = |state_dir: &PathBuf| BindError::RecordChanged {
+            state_dir: state_dir.clone(),
+        };
         let absent = |lookup: &io::Result<fs::Metadata>| matches!(lookup, Err(error) if error.kind() == io::ErrorKind::NotFound);
         let own = lock.directory().metadata().map_err(io)?;
         let name = OsStr::new(MAPPINGS_NAME);
@@ -951,14 +962,14 @@ impl<K: Kernel> Binder<K> {
                     match ahead {
                         lookup if absent(&lookup) => {}
                         Err(lookup) => return Err(io(lookup)),
-                        Ok(_) => return Err(changed()),
+                        Ok(_) => return Err(changed(state_dir)),
                     }
                     #[cfg(test)]
                     super::replay_control::act_ahead_of("confirmAbsent");
                     match held.link_metadata(name) {
                         lookup if absent(&lookup) => None,
                         Err(lookup) => return Err(io(lookup)),
-                        Ok(_) => return Err(changed()),
+                        Ok(_) => return Err(changed(state_dir)),
                     }
                 }
                 Err(error) => return Err(BindError::Mappings(error)),
@@ -1362,10 +1373,13 @@ impl<K: Kernel> Binder<K> {
     /// lock, taken for every recorded device before any device's checks and
     /// held through the restores; `OtherOwner` when another owner's directory
     /// records a recorded device, checked once every lock is held and before
-    /// any `NotRecorded` check; `Mappings` for an unreadable or malformed
-    /// file, a file of another format version, or a file from another
-    /// instance or boot, and for one of `others` that is not a readable
-    /// directory or holds an unreadable, malformed or other-version file;
+    /// any `NotRecorded` check; `RecordChanged` with the entry of `others`
+    /// when, in that check, a lookup of another owner's record finds an
+    /// entry and its read returns `NotFound`; `Mappings` for an unreadable
+    /// or malformed file, a file of another format version, or a file
+    /// from another instance or boot, and for one of `others` that is not
+    /// a readable directory or holds an unreadable, malformed or
+    /// other-version file;
     /// `Wc` when the running kernel or VFIO modules differ from the recorded
     /// manifest; `NotRecorded` when an address no longer holds its
     /// recorded device on `vfio-pci`, its original driver or none, or its
