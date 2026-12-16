@@ -15,7 +15,9 @@ use crate::failover::fresh::tests::{self as fresh_tests, registrant};
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{EXECUTION, Execution, ShardRecord, VolumeRecord, VolumeState};
+use crate::failover::records::{
+    EXECUTION, Execution, Namespace, ShardRecord, VolumeRecord, VolumeState,
+};
 use crate::failover::report::{Ended as Label, Phase, Reader, RecoveryStatus};
 use crate::failover::restart;
 use crate::failover::restart::tests::{own, shard_now};
@@ -48,7 +50,7 @@ use crate::storage::gate_fixture::{
     Control, Reserving, Ticking, ZeroClock, arena_with, bounds_with, limits,
 };
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
-use crate::storage::store::{Client, Key, StoreError};
+use crate::storage::store::{Client, Item, Key, Outcome, Store, StoreError, Unavailable, Write};
 use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::storage;
@@ -661,6 +663,29 @@ fn a_fresh_role_runs_to_a_stopped_exit_through_a_fresh_open() {
 /// step of its sequence that can reach the device.
 type Seen = Rc<RefCell<Vec<(&'static str, Option<Phase>)>>>;
 
+/// `Watched` invokes `first` once, before forwarding the first read of any key to its [`Shared`] store.
+struct Watched {
+    inner: Shared,
+    first: Option<Box<dyn FnOnce()>>,
+}
+
+impl Store for Watched {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        if let Some(first) = self.first.take() {
+            first();
+        }
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.inner.namespace()
+    }
+}
+
 /// The rule of the `Starting` order over what the cell held: a status of phase `Starting` at the first store read
 /// and at the connect.
 fn starting_precedes(seen: &[(&'static str, Option<Phase>)]) -> Result<(), &'static str> {
@@ -671,22 +696,22 @@ fn starting_precedes(seen: &[(&'static str, Option<Phase>)]) -> Result<(), &'sta
     }
 }
 
-/// [`begin`] of a restart role over the warm volume, over a store whose first read of the volume record and a
-/// connect that each note the phase of the status `link`'s cell holds. `drive` runs first on the incarnation's own
-/// client, as the caller's code ahead of `begin`.
+/// `begun` runs [`begin`] for a restart on a warm volume and samples the link's status phase at the first store read
+/// and at connect. `drive` runs caller code on the incarnation's client before [`begin`].
 fn begun(
     link: &'static Link,
     tries: u32,
-    drive: impl FnOnce(&mut Client<crate::storage::store::sim::Hook, MemLog>),
+    drive: impl FnOnce(&mut Client<Watched, MemLog>),
 ) -> (Vec<(&'static str, Option<Phase>)>, Option<Exit>) {
-    use crate::storage::store::sim::{Point as At, hooked};
     let world = World::warm(false);
     let seen = Seen::default();
     let phase = move || link.status.hold().map(|status| status.phase);
     let read = Rc::clone(&seen);
-    let volume = Key::Volume(inputs().holder().volume);
     let noted = move || read.borrow_mut().push(("store read", phase()));
-    let store = hooked(&world.store, volume, At::AfterRead, noted);
+    let store = Watched {
+        inner: world.store.clone(),
+        first: Some(Box::new(noted)),
+    };
     let mut client = Client::open(store, MemLog::default()).unwrap();
     drive(&mut client);
     let (disk, _control) = world.driver();
@@ -757,6 +782,21 @@ fn control_a_role_read_ahead_of_the_starting_status_fails_the_starting_order() {
     let (seen, _) = begun(link, 1, |client| {
         let holder = *inputs().holder();
         survey(client, shard(), &holder).expect("the role read");
+    });
+    assert_eq!(
+        starting_precedes(&seen),
+        Err("Starting precedes recovery"),
+        "{seen:?}"
+    );
+}
+
+/// [`starting_precedes`] requires `Starting` to precede the first store read, regardless of key.
+#[test]
+fn control_a_shard_read_ahead_of_the_starting_status_fails_the_starting_order() {
+    let link: &'static Link = Box::leak(Box::default());
+    let (seen, _) = begun(link, 1, |client| {
+        let read = client.read::<ShardRecord>(Key::Shard(shard()));
+        read.expect("the shard read");
     });
     assert_eq!(
         starting_precedes(&seen),
