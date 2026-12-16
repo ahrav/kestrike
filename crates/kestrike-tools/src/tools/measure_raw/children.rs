@@ -104,11 +104,12 @@ enum Slot {
 
 /// `Starts` holds the worker threads for which `launched` set `Slot::Left`. Each thread ends
 /// after its start returns and, for a child the start hands back, after `stopped_late` returns.
+/// A thread's result is the reason of a `stopped_late` that failed.
 #[derive(Default)]
-pub(super) struct Starts(Mutex<Vec<JoinHandle<()>>>);
+pub(super) struct Starts(Mutex<Vec<JoinHandle<Option<String>>>>);
 
 impl Starts {
-    fn left(&self, start: JoinHandle<()>) {
+    fn left(&self, start: JoinHandle<Option<String>>) {
         let mut threads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         threads.push(start);
     }
@@ -117,25 +118,61 @@ impl Starts {
         let threads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         threads.iter().any(|start| !start.is_finished())
     }
-}
 
-fn stopped_late(mut child: Child, name: &str, patience: &Patience) {
-    let Ok(handle) = process::pidfd(child.id()) else {
-        return;
-    };
-    let Ok(through) = libc::id_t::try_from(handle.as_raw_fd()) else {
-        return;
-    };
-    let held = process::answered(libc::P_PIDFD, through, libc::WNOHANG);
-    if matches!(held, Ok(Held::Running | Held::Ended(_))) {
-        let (term, kill) = (|| termed(&handle), || process::killed_through(&handle));
-        let _ = stopped(&mut child, name, patience, &term, &kill);
+    /// `unstopped` takes each thread that has ended out of `self` and returns the reason of
+    /// each one whose stop of a supervisor failed, and one line for a thread that ended with
+    /// no result. A thread that still runs stays in `self`.
+    pub(super) fn unstopped(&self) -> Vec<String> {
+        let mut threads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (ended, out): (Vec<_>, Vec<_>) = std::mem::take(&mut *threads)
+            .into_iter()
+            .partition(JoinHandle::is_finished);
+        *threads = out;
+        drop(threads);
+        let lost = || {
+            "the thread of a start the command left ended with no answer, so a supervisor that \
+             start handed back may run"
+                .to_owned()
+        };
+        let reasons = ended
+            .into_iter()
+            .filter_map(|start| start.join().unwrap_or_else(|_| Some(lost())));
+        reasons.collect()
     }
 }
 
-/// A worker runs `start`; the caller waits for its result until `bound` or a recorded signal.
-/// If the caller sets `Slot::Left` before the worker hands off the child, the worker passes
-/// the child to `stopped_late`, and the caller adds the worker's thread to `starts`.
+/// `stopped_late` stops the supervisor that a left start hands back. Its thread holds `child`
+/// unreaped, and `reaped_to` calls no wait while that thread runs, so the id of `child` names
+/// the supervisor until `stopped_late` returns. Where `open` gives no descriptor, or the
+/// descriptor gives no answer, the stop goes to that id. A descriptor that answers
+/// `Held::Gone` names no child of the command, and its process gets no signal.
+fn stopped_late(
+    mut child: Child,
+    name: &str,
+    patience: &Patience,
+    open: Open<'_>,
+) -> Result<&'static str, String> {
+    let answered = open(child.id()).and_then(|handle| {
+        let through = libc::id_t::try_from(handle.as_raw_fd()).map_err(io::Error::other)?;
+        let held = process::answered(libc::P_PIDFD, through, libc::WNOHANG)?;
+        Ok((handle, held))
+    });
+    match answered {
+        Ok((_, Held::Gone)) => Ok("the command holds no such child, so it got no signal"),
+        Ok((handle, Held::Running | Held::Ended(_))) => {
+            let (term, kill) = (|| termed(&handle), || process::killed_through(&handle));
+            stopped(&mut child, name, patience, &term, &kill)
+        }
+        Err(error) => stopped_by_id(&mut child, name, patience).map_err(|left| {
+            format!(
+                "{name} gets no process descriptor that answers ({error}), and its stop by \
+                 its id failed: {left}"
+            )
+        }),
+    }
+}
+
+/// `launched` is `launched_by` with the kernel's open of a process descriptor.
 fn launched(
     start: impl FnOnce() -> io::Result<Child> + Send + 'static,
     name: &str,
@@ -143,6 +180,23 @@ fn launched(
     interrupt: &Interrupt,
     patience: &Patience,
     starts: &Starts,
+) -> Result<(Child, Sender<()>), String> {
+    let open = process::pidfd;
+    launched_by(start, name, bound, interrupt, patience, starts, open)
+}
+
+/// A worker runs `start`; the caller waits for its result until `bound` or a recorded signal.
+/// If the caller sets `Slot::Left` before the worker hands off the child, the worker passes
+/// the child to `stopped_late` with `open`, and the caller adds the worker's thread to
+/// `starts`. The thread's result is the reason of a late stop that failed.
+fn launched_by(
+    start: impl FnOnce() -> io::Result<Child> + Send + 'static,
+    name: &str,
+    bound: Instant,
+    interrupt: &Interrupt,
+    patience: &Patience,
+    starts: &Starts,
+    open: impl Fn(u32) -> io::Result<OwnedFd> + Send + 'static,
 ) -> Result<(Child, Sender<()>), String> {
     let unstarted = |error: io::Error| format!("the supervisor of {name} does not start: {error}");
     let slot = Arc::new(Mutex::new(Slot::Waiting));
@@ -155,12 +209,19 @@ fn launched(
             match (&*slot, started) {
                 (Slot::Left, Ok(child)) => {
                     drop(slot);
-                    stopped_late(child, &label, &late);
+                    let stopped = stopped_late(child, &label, &late, &open);
+                    stopped.err().map(|left| {
+                        format!(
+                            "the supervisor that the left start of {label} handed back is \
+                             not stopped: {left}"
+                        )
+                    })
                 }
                 (_, started) => {
                     *slot = Slot::Handed(started);
                     drop(slot);
                     let _ = ended.recv();
+                    None
                 }
             }
         })
@@ -270,6 +331,11 @@ fn sent(id: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
     }
 }
 
+/// `stopped` sends `term`, waits `patience.term` for the exit of `child`, sends `kill` to a
+/// child that still runs and waits `patience.kill`. Where `term` fails, `stopped` returns with
+/// no `kill`: a supervisor that got no SIGTERM has not stopped its step, and while it lives it
+/// ends the step at the step's limit. Where the wait behind `term` fails, `stopped` returns
+/// with no `kill` as well: it then holds no reading of the child for a second signal.
 fn stopped(
     child: &mut Child,
     name: &str,
@@ -320,9 +386,23 @@ pub(super) fn ignored(signal: libc::c_int) -> io::Result<bool> {
     if unsafe { libc::sigaction(signal, std::ptr::null(), current.as_mut_ptr()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: `sigaction` returned 0, so it filled `current`.
-    let current = unsafe { current.assume_init() };
-    Ok(current.sa_sigaction == libc::SIG_IGN)
+    let read = current.as_ptr();
+    // SAFETY: `read` points at the storage the call filled, and the handler is an integer the
+    // call wrote. This read covers the handler's bytes alone.
+    let handler = unsafe { std::ptr::addr_of!((*read).sa_sigaction).read() };
+    Ok(handler == libc::SIG_IGN)
+}
+
+/// `owner_unmasked` clears the owner's three bits of the process's file mode creation mask and
+/// keeps the six others, so a file that a process of the run creates keeps the owner's bits of
+/// the mode asked for. The mask is the whole process's and each child inherits it: callers run
+/// `owner_unmasked` while the process has one thread.
+pub(super) fn owner_unmasked() {
+    // SAFETY: `umask` takes a mode by value and always succeeds.
+    unsafe {
+        let found = libc::umask(0o077);
+        libc::umask(found & 0o077);
+    }
 }
 
 pub(super) fn adopting() -> io::Result<()> {

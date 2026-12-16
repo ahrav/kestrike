@@ -77,12 +77,19 @@ these variables, each UTF-8:
                           an executable regular file of at most 1 GiB that the command's
                           user may execute and that starts as an ELF program
   KESTRIKE_CELL_TARGETS   the targets file, an absolute path whose last name is no symbolic
-                          link, of at most 1 MiB, with the class candidate and no other
+                          link, of at most 1 MiB, with the class candidate and no other. It
+                          names one raw target of the workload's kind or more
 The two numbers take leading zeros.
+At its start the command clears the owner's three bits of its file mode creation mask and keeps
+the six others. Its steps inherit that mask, so the files fio-run makes at mode 0644 keep the
+owner's read and write bits, which fio's opens of them need, whatever mask the caller set. A
+default ACL on the state directory takes the mask's place, and the command changes none.
 Ahead of its first diagnostic, the one of exit 2 included, the command catches SIGXFSZ, so that
 a write past a file size limit is an error of that write. Where the catch fails, it blocks the
 signal, says so and exits 1.
-Admission, in order; each refusal of it writes no file and exits 1. The command refuses a
+Admission, in order; each refusal of it exits 1 and leaves the state directory with the entries
+it held: the one file the admission makes is the probe below, which it removes, and which it
+names where that removal fails. The command refuses a
 KESTRIKE_CELL_LIMIT_S of 365 or less; records SIGINT, SIGTERM and SIGHUP from here on, SIGINT
 and SIGHUP
 each unless it is ignored at the command's start: such a signal stays ignored for the command
@@ -95,17 +102,29 @@ at which one still runs, whatever exit signal the child was made with (each wait
 passes __WALL); reads and fits the workload file; refuses a KESTRIKE_CELL_BYTES other
 than the span; refuses a limit whose seconds left, less 365, are not above the workload's timed
 sections, three of durations.steady_s and two of durations.saturation_s; requires the fio
-program and the device to stand; reads the targets file where one is given; opens the state
+program and the device to stand; reads the targets file where one is given and refuses one that
+names no raw target, ahead of every file and of fio; opens the state
 directory with no link followed at its last name, takes an exclusive lock on it, which a second
-run meets as a refusal, and requires it empty; looks up and then opens KESTRIKE_CELL_TOOLS once
+run meets as a refusal, and requires it empty; creates the file cell-probe there, moves it to
+cell-probe.moved with the rename that each removal below starts with (renameat2 with
+RENAME_NOREPLACE) and unlinks it, and refuses a directory that refuses that rename, with the
+probe unlinked under the name it then holds; looks up and then opens KESTRIKE_CELL_TOOLS once
 as a regular file, asks the kernel whether the command's user may execute the opened file
-(faccessat2 with X_OK on that descriptor), copies it into a sealed memory file and takes the
-SHA-256 of that copy; and holds the limit to the timed sections once more with the seconds then
+(faccessat2 with X_OK on that descriptor), copies it into a sealed memory file, takes the
+SHA-256 of that copy behind its seals and requires the SHA-256 of the bytes it read from the
+file, so that a memory file a writer changed ahead of the seals refuses the run; and holds the
+limit to the timed sections once more with the seconds then
 left. A signal recorded during the admission refuses the run there.
+A state directory on a file system that refuses the flag of that rename is refused at the
+probe, ahead of fio: in Linux 6.12 NFS and 9p refuse it, as do a FUSE file system whose server
+takes no flagged rename and OpenZFS before 2.2. The probe is one rename: it makes no hard link,
+which the record's publication also needs.
 From its wait for the children it holds at its start on, the admission runs on a thread of its
 own. The command waits for that thread until the limit's seconds less 365 have passed since
 the command's start, or until it records a signal. An admission that has not returned by then
-refuses the run and stays on its thread, which writes no file.
+refuses the run and stays on its thread. That thread reads whether the command has left it
+ahead of the probe's create and ahead of its rename and starts neither from then on; the unlink
+of a probe it made is the one step it still starts.
 The command opens the workload file and the targets file each as a path (O_PATH) with no link
 followed, requires a regular file through that descriptor and opens that file through it for
 the read. So a FIFO, a device or a link at the last name is refused with no open of it for a
@@ -116,7 +135,11 @@ record, the lines and the command's last diagnostic.
 Behind its admission the command creates in the state directory, each exclusively at mode 0400,
 cell-workload and, for a candidate, cell-targets: the bytes it admitted, read back and hashed
 there. A copy that fails behind its creation is removed again where it is the file the command
-made. Both steps read those copies. The command's own working directory stays as it was: it
+made. Each removal of a file the command made, a copy, cell-record.tmp or a cell-record it
+withdraws, moves the name to <name>.withdrawn, reads the entry there and unlinks it where it is
+the command's file: that reading and the unlink are two steps, and the unlink removes an entry
+that another writer puts at <name>.withdrawn between them. Both steps read the two copies. The
+command's own working directory stays as it was: it
 gives each step's supervisor the state directory as that child's working directory, under the
 name of the descriptor it holds (/proc/self/fd/<n>), which the kernel resolves at the child's
 start and no word of a step holds. It starts measure-judge fio-run under lane-supervise --drain
@@ -136,13 +159,17 @@ workload and the targets and over those two memory files, which the judge's proc
 and which the judge's words name as /proc/self/fd/<n>, for at most 60 seconds, and fewer where
 fewer are left to its bound, and keeps its standard output, at most 65,536 bytes. So the judge
 reads the bytes the command holds. A process that holds that
-output open 2 seconds behind the judge's exit refuses the run. No step starts behind a recorded
-signal.
+output open 2 seconds behind the judge's exit refuses the run. The command reads the recorded
+signals ahead of each step's start and begins no start behind a signal it reads there. A signal
+recorded once a start has begun meets the start's thread, below.
 The command waits for the start of each step's supervisor on a thread of its own, up to the
 step's bound or a recorded signal. A start that has not returned by then refuses the run and
 stays on its thread. Where that start still hands back a supervisor, the thread opens the
 supervisor's process descriptor, requires it to answer as a child of the command, and stops the
-supervisor through it with SIGTERM, SIGKILL and the waits below. The thread stops that
+supervisor through it with SIGTERM, SIGKILL and the waits below. Where that descriptor does not
+open or gives no answer, the thread stops the supervisor by the process id the start returned,
+which names the supervisor while the thread holds it unreaped. A stop of the thread's that
+fails is a diagnostic of the command behind its wait for every child. The thread stops that
 supervisor only while the command lives, so the command's wait for every child, below, first
 waits for that thread to end.
 A step's exit 124 is its limit; 125 to 127 and 128 plus a signal's number can be the
@@ -150,7 +177,11 @@ supervisor's own.
 The command holds each child it started to a bound of its own on the limit. At that bound, and
 when it records a signal, it sends the child SIGTERM through the process descriptor it opened
 at the child's start, waits up to 45 seconds, sends SIGKILL through the same descriptor to a
-child that still runs, and waits up to 10 seconds. lane-supervise stops its step at SIGTERM:
+child that still runs, and waits up to 10 seconds. Where the SIGTERM is not sent, the command
+sends no SIGKILL and says that the child may run: a supervisor that got no SIGTERM has not
+stopped its step, and while it lives it ends the step at the step's limit. Where the wait
+behind the SIGTERM fails, the command has no reading of the child, sends no SIGKILL and says
+the same. lane-supervise stops its step at SIGTERM:
 SIGTERM to the step's process group, up to 30 seconds, SIGKILL. The command signals those two
 children alone. Where the process descriptor of a child does not open at its start, the command
 stops that child by the process id its start returned, with SIGTERM, SIGKILL and the same
@@ -214,7 +245,8 @@ reads neither file and states
 each of those members as null: such a process can still write them. Where those
 members put the record above 65,536 bytes, fio_version is null, and then the five receipt
 members as well.
-Where the link reports an error, the command reads the entry at cell-record: its own file
+Where the link reports an error, the command reads the entry at cell-record, whatever signal
+it has recorded: its own file
 there is withdrawn as the next sentences state, and an entry that does not read is reported as
 one that may stand.
 Where the removal of cell-record.tmp, the directory sync or the check behind the link fails,
@@ -231,7 +263,11 @@ file and exits 1. An entry that takes a name between that reading and the comman
 the name to its .withdrawn name is read as another file there and moved back.
 The publication of a record of exit 0 reads the recorded signals ahead of each of its steps,
 the link included. A signal it reads there removes the file it staged or installed, and the
-command publishes the record of exit 1 in its place.
+command publishes the record of exit 1 in its place. Where that publication is refused with no
+signal recorded, its thread reads the names cell-record and cell-record.tmp once more: where
+neither holds an entry, as behind a withdrawal, the command publishes the record of exit 1 in
+its place, once and inside the publication's bound. Where either name holds an entry or does
+not read, or the publication has not returned, it publishes no second record.
 Behind a record of exit 0 the command writes the judge's MEASURE lines to standard output, as
 the judge printed them, and waits for a standard output that takes no byte until the limit's
 last second. A signal recorded behind the record refuses the lines where the command reads it
@@ -323,6 +359,9 @@ enum Left {
 
 enum Unpublished {
     Refused(String),
+    /// The publication is refused, and its thread then read no entry at the record's name and
+    /// none at the staging name.
+    Vacant(String),
     Unsure(String),
 }
 
@@ -540,12 +579,17 @@ fn admitted(top: &Path, inputs: &Arc<Inputs>, begun: Instant) -> Result<Admitted
         .ok_or("the monotonic clock cannot hold KESTRIKE_CELL_LIMIT_S from the command's start")?;
     let (top, inputs) = (top.to_owned(), Arc::clone(inputs));
     let stop = || INTERRUPT.recorded().is_some();
-    held("the admission", cutoff, &stop, move |_| {
-        surveyed(&top, &inputs, begun)
+    held("the admission", cutoff, &stop, move |watch| {
+        surveyed(&top, &inputs, begun, watch)
     })
 }
 
-fn surveyed(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, String> {
+fn surveyed(
+    top: &Path,
+    inputs: &Inputs,
+    begun: Instant,
+    watch: &Watch,
+) -> Result<Admitted, String> {
     let childless = children::childless()
         .map_err(|error| format!("the command's children cannot be read: {error}"))?;
     if !childless {
@@ -579,7 +623,14 @@ fn surveyed(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, Str
             let targets = Targets::read(&bytes, read.kind())
                 .map_err(|refusal| named(path, refusal.to_string()))?;
             let named = |name: &&str| targets.holds(&format!("{}.{name}", read.kind()));
-            let expected = fio::MEASURES.into_iter().filter(named).collect();
+            let expected: Vec<&'static str> = fio::MEASURES.into_iter().filter(named).collect();
+            if expected.is_empty() {
+                return Err(format!(
+                    "{path:?}: the targets file names no raw target of the kind {:?}, and a \
+                     raw measure prints one line for each raw target the file names",
+                    read.kind()
+                ));
+            }
             let digest = sha256::hex(&bytes);
             (Some((bytes, digest)), expected)
         }
@@ -587,7 +638,7 @@ fn surveyed(top: &Path, inputs: &Inputs, begun: Instant) -> Result<Admitted, Str
     };
     let top = std::path::absolute(top)
         .map_err(|error| format!("the top {top:?} gives no absolute path: {error}"))?;
-    let state = State::admitted(Path::new(inputs.state()))?;
+    let state = State::admitted(Path::new(inputs.state()), &|| watch.open())?;
     let image = Image::of(Path::new(inputs.tools()))?;
     let budget = budget(inputs.limit_s(), begun.elapsed(), timed)?;
     let bounds = bounds(begun, &budget)
@@ -794,6 +845,8 @@ struct Run {
     inputs: Arc<Inputs>,
     admitted: Arc<Admitted>,
     err: fn() -> io::Result<OwnedFd>,
+    /// The sync of the state directory behind the record's link and behind its withdrawal.
+    synced: fn(&File) -> io::Result<()>,
 }
 
 impl Run {
@@ -943,14 +996,20 @@ impl Run {
         heard: Option<&'static Interrupt>,
     ) -> Result<(), Unpublished> {
         let (admitted, inputs) = (Arc::clone(&self.admitted), Arc::clone(&self.inputs));
+        let synced = self.synced;
         let publish = move |watch: &Watch| {
-            let text = text(&admitted, &inputs)?;
-            admitted
-                .state
-                .publish(RECORD, text.as_bytes(), &|| watch.open())
+            let text = text(&admitted, &inputs).map_err(|reason| (reason, false))?;
+            let (state, go) = (&admitted.state, || watch.open());
+            let published = state.published(RECORD, text.as_bytes(), &synced, &go);
+            published.map_err(|reason| {
+                let vacant = go().and_then(|()| state.vacant(RECORD));
+                (reason, vacant.unwrap_or(false))
+            })
         };
         match within(self.admitted.bounds.last, &|| false, heard, publish) {
-            Ok(published) => published.map_err(Unpublished::Refused),
+            Ok(Ok(())) => Ok(()),
+            Ok(Err((reason, true))) => Err(Unpublished::Vacant(reason)),
+            Ok(Err((reason, false))) => Err(Unpublished::Refused(reason)),
             Err(Unfinished::Unstarted(error)) => Err(Unpublished::Refused(format!(
                 "no thread writes it: {error}"
             ))),
@@ -980,7 +1039,12 @@ impl Run {
         if let Some(reason) = unread {
             self.say(&reason);
         }
-        if let Err(Unpublished::Refused(reason) | Unpublished::Unsure(reason)) = published {
+        if let Err(
+            Unpublished::Refused(reason)
+            | Unpublished::Vacant(reason)
+            | Unpublished::Unsure(reason),
+        ) = published
+        {
             self.say(&format!("{RECORD} is not published: {reason}"));
         }
         1
@@ -990,6 +1054,31 @@ impl Run {
         let code = self.refused(Left::Collected(Box::new(collected)), Some(pair));
         self.say(&format!("{RECORD} of exit 0 is not published: {reason}"));
         code
+    }
+
+    /// `recorded` publishes `text`, the record of exit 0, and returns `None` once it stands.
+    /// Where that publication is refused behind a signal recorded on `heard`, or with no entry
+    /// left at the record's name and at the staging name, `recorded` publishes the record of
+    /// exit 1 in its place. Every refusal returns the command's exit.
+    fn recorded(
+        &self,
+        text: String,
+        collected: Collected,
+        pair: Arc<Pair>,
+        heard: &'static Interrupt,
+    ) -> Option<u8> {
+        let formed = move |_: &Admitted, _: &Inputs| Ok(text);
+        match self.published(formed, Some(heard)) {
+            Ok(()) => None,
+            Err(Unpublished::Vacant(reason)) => Some(self.superseded(&reason, collected, pair)),
+            Err(Unpublished::Refused(reason)) if heard.recorded().is_some() => {
+                Some(self.superseded(&reason, collected, pair))
+            }
+            Err(Unpublished::Refused(reason) | Unpublished::Unsure(reason)) => {
+                self.say(&format!("{RECORD} is not published: {reason}"));
+                Some(1)
+            }
+        }
     }
 
     fn printed(&self, lines: Vec<u8>) -> Result<(), String> {
@@ -1022,6 +1111,9 @@ impl Run {
                 false
             }
         };
+        for reason in self.admitted.starts.unstopped() {
+            self.say(&reason);
+        }
         let (lines, pair) = match (stepped, alone) {
             (Ok(stepped), true) => stepped,
             (Err(pair), true) => return self.refused(Left::Unread, pair),
@@ -1032,16 +1124,8 @@ impl Run {
             Ok(closed) => closed,
             Err(left) => return self.refused(left, Some(pair)),
         };
-        let formed = move |_: &Admitted, _: &Inputs| Ok(text);
-        match self.published(formed, Some(&INTERRUPT)) {
-            Ok(()) => {}
-            Err(Unpublished::Refused(reason)) if INTERRUPT.recorded().is_some() => {
-                return self.superseded(&reason, collected, pair);
-            }
-            Err(Unpublished::Refused(reason) | Unpublished::Unsure(reason)) => {
-                self.say(&format!("{RECORD} is not published: {reason}"));
-                return 1;
-            }
+        if let Some(code) = self.recorded(text, collected, pair, &INTERRUPT) {
+            return code;
         }
         match self.printed(lines) {
             Ok(()) => 0,
@@ -1058,6 +1142,7 @@ impl Run {
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let begun = Instant::now();
+    children::owner_unmasked();
     if let Err(error) = crate::stream::catch_file_size_signal() {
         let _ = crate::stream::block_file_size_signal();
         said(format!("{NAME}: SIGXFSZ is not caught: {error}\n"), None);
@@ -1073,11 +1158,11 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     };
     match admitted(top, &inputs, begun) {
         Ok(admitted) => {
-            let (admitted, err) = (Arc::new(admitted), standard_error);
             let run = Run {
                 inputs,
-                admitted,
-                err,
+                admitted: Arc::new(admitted),
+                err: standard_error,
+                synced: File::sync_all,
             };
             run.finished()
         }

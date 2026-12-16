@@ -129,6 +129,45 @@ fn a_taken_copy_holds_its_bytes_sealed_and_a_child_reads_them_under_the_same_nam
     assert_eq!(fs::read(empty.path()).expect("the copy reads"), b"");
 }
 
+#[test]
+fn a_tools_image_that_a_writer_changed_ahead_of_its_seals_is_refused_behind_them() {
+    let length = BYTES.len() as u64;
+    let read = sha256::hex(BYTES);
+    let changed = |change: Change<'_>| {
+        let mut image = memory_file().expect("a memory file is made");
+        image.write_all(BYTES).expect("the image is written");
+        let name = format!("/proc/self/fd/{}", image.as_raw_fd());
+        let writer = File::options().write(true).open(name);
+        let writer = writer.expect("a writer of the command's user opens the image");
+        change(&writer).expect("the writer changes the image ahead of its seals");
+        let kept = Image::kept(image, length, &read);
+        let late = writer
+            .write_at(b"x", 0)
+            .expect_err("a write behind the seals");
+        assert_eq!(late.raw_os_error(), Some(libc::EPERM));
+        kept.map(|image| image.sha256().to_owned())
+            .map_err(|error| error.to_string())
+    };
+    let other = Err("the sealed copy holds other bytes than the command read".to_owned());
+    assert_eq!(
+        changed(&|writer| writer.write_all_at(b"THE", 8)),
+        other,
+        "other bytes of the same length behind the ELF mark"
+    );
+    assert_eq!(
+        changed(&|writer| writer.write_all_at(b"\r", length - 1)),
+        other,
+        "another last byte"
+    );
+    let resized = Err("the sealed copy holds another length".to_owned());
+    assert_eq!(
+        changed(&|writer| writer.write_all_at(b"x", length)),
+        resized
+    );
+    assert_eq!(changed(&|writer| writer.set_len(length - 1)), resized);
+    assert_eq!(changed(&|_| Ok(())), Ok(read.clone()), "an unchanged image");
+}
+
 type Change<'c> = &'c dyn Fn(&File) -> io::Result<()>;
 
 #[test]

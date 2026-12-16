@@ -1,4 +1,4 @@
-use std::fs;
+use std::fs::{self, File};
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -253,6 +253,165 @@ fn a_start_that_passes_its_bound_is_left_on_its_thread_which_stops_the_child_it_
         Some(()),
         "the child the late start handed back is stopped and reaped"
     );
+}
+
+/// `reaped` waits for the end of the child `id` that a case made and left unreaped, and reaps
+/// it.
+fn reaped(id: u32) {
+    let ended = || Ok(matches!(process::held(id)?, Held::Ended(_)).then_some(()));
+    let ended = process::polled(Duration::from_secs(60), POLL, &|| false, ended);
+    assert_eq!(ended.expect("the poll runs"), Some(()), "the child ends");
+    let own = libc::pid_t::try_from(id).expect("an id");
+    let mut status: libc::c_int = 0;
+    // SAFETY: `status` is a live `c_int` that `waitpid` writes for the child it reaps.
+    let reaped = unsafe { libc::waitpid(own, &mut status, libc::WNOHANG) };
+    assert_eq!(reaped, own, "the case reaps the child it made");
+}
+
+fn settled(starts: &Starts) {
+    let ended = || Ok((!starts.out()).then_some(()));
+    let ended = process::polled(Duration::from_secs(60), POLL, &|| false, ended);
+    assert_eq!(
+        ended.expect("the poll runs"),
+        Some(()),
+        "the thread of the left start ends"
+    );
+}
+
+#[test]
+fn a_left_start_s_thread_stops_by_its_id_a_supervisor_with_no_process_descriptor_that_answers() {
+    let scratch = Scratch::new("measure-raw-children-late-unopened");
+    type Opener = fn(u32) -> io::Result<OwnedFd>;
+    let refused: Opener = |_| Err(io::Error::from_raw_os_error(libc::EMFILE));
+    let other: Opener = |_| File::open("/dev/null").map(OwnedFd::from);
+    let rows = [
+        ("an open that fails", refused),
+        ("a descriptor of no process", other),
+    ];
+    for (at, (row, open)) in rows.into_iter().enumerate() {
+        let set = scratch.0.join(format!("set-{at}"));
+        let mark = scratch.0.join(format!("term-{at}"));
+        let made = Arc::new(AtomicU32::new(0));
+        let (seen, ready_at, term_at) = (Arc::clone(&made), set.clone(), mark.clone());
+        let start = move || {
+            std::thread::sleep(Duration::from_millis(600));
+            let script = format!("trap 'echo term > \"$2\"; exit 0' TERM; : > \"$1\"; {LOOP}");
+            let child = shell(&script, &[&ready_at, &term_at], Stdio::null());
+            ready(&ready_at);
+            seen.store(child.id(), Ordering::Release);
+            Ok(child)
+        };
+        let starts = Starts::default();
+        let quiet = Interrupt::new();
+        let Err(reason) = launched_by(start, "own", soon(), &quiet, &PATIENT, &starts, open) else {
+            panic!("{row}: a start behind its bound is refused");
+        };
+        assert!(starts.out(), "{row}: {reason}");
+        settled(&starts);
+        let id = made.load(Ordering::Acquire);
+        assert_ne!(id, 0, "{row}: the start handed back a child");
+        assert_eq!(
+            fs::read_to_string(&mark).ok().as_deref(),
+            Some("term\n"),
+            "{row}: the supervisor got SIGTERM by its id"
+        );
+        assert_eq!(
+            process::held(id).expect("the kernel answers"),
+            Held::Gone,
+            "{row}: the thread reaped the supervisor ahead of its end"
+        );
+        assert_eq!(
+            starts.unstopped(),
+            Vec::<String>::new(),
+            "{row}: a stop that ended the supervisor leaves no reason"
+        );
+    }
+}
+
+#[test]
+fn the_reason_of_a_late_stop_that_fails_is_read_once_behind_the_end_of_its_thread() {
+    let scratch = Scratch::new("measure-raw-children-late-failed");
+    let set = scratch.0.join("a set");
+    let sleeper = Command::new("sleep")
+        .arg("600")
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("the bystander starts");
+    let handle = process::pidfd(sleeper.id()).expect("the bystander's descriptor opens");
+    let mut bystander = Bystander(sleeper);
+    // The descriptor names another child of the case, so both signals of the stop reach that
+    // child and the supervisor runs through both waits.
+    let open = move |_: u32| handle.try_clone();
+    let made = Arc::new(AtomicU32::new(0));
+    let (seen, ready_at) = (Arc::clone(&made), set.clone());
+    let start = move || {
+        std::thread::sleep(Duration::from_millis(600));
+        let child = shell(&format!(": > \"$1\"; {LOOP}"), &[&ready_at], Stdio::null());
+        ready(&ready_at);
+        seen.store(child.id(), Ordering::Release);
+        Ok(child)
+    };
+    let patience = Patience {
+        term: Duration::from_millis(200),
+        kill: Duration::from_millis(200),
+        ..PATIENT
+    };
+    let starts = Starts::default();
+    let quiet = Interrupt::new();
+    let Err(reason) = launched_by(start, "own", soon(), &quiet, &patience, &starts, open) else {
+        panic!("a start behind its bound is refused");
+    };
+    assert!(starts.out(), "{reason}");
+    assert_eq!(
+        starts.unstopped(),
+        Vec::<String>::new(),
+        "a thread that still runs gives no reason"
+    );
+    settled(&starts);
+    assert_eq!(
+        starts.unstopped(),
+        [
+            "the supervisor that the left start of own handed back is not stopped: own still \
+             runs 0 s behind its SIGKILL"
+        ]
+    );
+    assert_eq!(
+        starts.unstopped(),
+        Vec::<String>::new(),
+        "a reason is read once"
+    );
+    let ended = bystander.0.wait().expect("the bystander is reaped");
+    assert!(!ended.success(), "the stop's signals ended the bystander");
+    let id = made.load(Ordering::Acquire);
+    assert_eq!(
+        process::held(id).expect("the kernel answers"),
+        Held::Running,
+        "the supervisor got no signal"
+    );
+    fs::remove_file(&set).expect("the supervisor's mark goes");
+    reaped(id);
+}
+
+#[test]
+fn a_signal_reads_as_ignored_under_sig_ign_alone() {
+    let signal = libc::SIGWINCH;
+    // SAFETY: `signal` sets the disposition of SIGWINCH, which leaves the process running under
+    // both dispositions the case sets, and the case sets back the one it found.
+    let found = unsafe { libc::signal(signal, libc::SIG_IGN) };
+    assert_ne!(found, libc::SIG_ERR);
+    let under_ign = ignored(signal).map_err(|error| error.kind());
+    // SAFETY: as above.
+    assert_ne!(
+        unsafe { libc::signal(signal, libc::SIG_DFL) },
+        libc::SIG_ERR
+    );
+    let under_dfl = ignored(signal).map_err(|error| error.kind());
+    // SAFETY: as above.
+    assert_ne!(unsafe { libc::signal(signal, found) }, libc::SIG_ERR);
+    assert_eq!(under_ign, Ok(true));
+    assert_eq!(under_dfl, Ok(false));
+    let none = ignored(-1).map_err(|error| error.raw_os_error());
+    assert_eq!(none, Err(Some(libc::EINVAL)), "a number of no signal");
 }
 
 #[test]

@@ -34,7 +34,7 @@ fn admitted_in(scratch: &Scratch, reads: Duration, last: Duration) -> Run {
         expected: fio::MEASURES.to_vec(),
         image: Image::of(&tools).expect("the tools file is imaged"),
         top: scratch.0.clone(),
-        state: State::admitted(&state).expect("the state directory is admitted"),
+        state: State::admitted(&state, &|| Ok(())).expect("the state directory is admitted"),
         bounds: Bounds {
             fio: now,
             judge: now,
@@ -50,7 +50,81 @@ fn admitted_in(scratch: &Scratch, reads: Duration, last: Duration) -> Run {
         inputs: Arc::new(inputs),
         admitted: Arc::new(admitted),
         err: standard_error,
+        synced: File::sync_all,
     }
+}
+
+fn ungiven() -> Arc<Pair> {
+    Arc::new(Pair {
+        samples: Err("the samples were not given".to_owned()),
+        receipt: Err("the receipt was not given".to_owned()),
+    })
+}
+
+fn listed(state: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(state)
+        .expect("the state directory lists")
+        .map(|entry| entry.expect("an entry reads").file_name())
+        .map(|name| name.into_string().expect("UTF-8"))
+        .collect();
+    names.sort();
+    names
+}
+
+static SYNCS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `first_fails` fails the first sync of the process's one case that counts in `SYNCS` and
+/// passes each later one to the kernel.
+fn first_fails(held: &File) -> io::Result<()> {
+    match SYNCS.fetch_add(1, std::sync::atomic::Ordering::AcqRel) {
+        0 => Err(io::Error::from_raw_os_error(libc::EIO)),
+        _ => held.sync_all(),
+    }
+}
+
+#[test]
+fn a_record_of_exit_0_withdrawn_with_no_signal_gives_way_to_the_record_of_exit_1() {
+    let scratch = Scratch::new("measure-raw-run-withdrawn");
+    let far = Duration::from_secs(600);
+    let mut run = admitted_in(&scratch, far, far);
+    run.synced = first_fails;
+    let state = scratch.0.join("state");
+    let exit_0 = "{\"exit\": 0}\n".to_owned();
+    let code = run.recorded(exit_0, Collected::default(), ungiven(), quiet());
+    assert_eq!(code, Some(1), "the run is refused");
+    assert_eq!(listed(&state), [RECORD], "one record and no staging name");
+    let record = fs::read_to_string(state.join(RECORD)).expect("the record reads");
+    assert!(
+        record.ends_with("\"measures\": 0, \"exit\": 1}\n"),
+        "{record}"
+    );
+    assert_eq!(
+        SYNCS.load(std::sync::atomic::Ordering::Acquire),
+        3,
+        "the sync behind the link, the withdrawal's and the one behind the second record's link"
+    );
+}
+
+#[test]
+fn a_refused_record_of_exit_0_that_leaves_an_entry_at_its_names_gets_no_second_record() {
+    let scratch = Scratch::new("measure-raw-run-taken");
+    let far = Duration::from_secs(600);
+    let run = admitted_in(&scratch, far, far);
+    let state = scratch.0.join("state");
+    let exit_0 = || "{\"exit\": 0}\n".to_owned();
+    for name in [RECORD, "cell-record.tmp"] {
+        fs::write(state.join(name), b"another writer's\n").expect("the entry is made");
+        let code = run.recorded(exit_0(), Collected::default(), ungiven(), quiet());
+        assert_eq!(code, Some(1), "{name}: the run is refused");
+        assert_eq!(listed(&state), [name], "{name}: no second record is made");
+        let kept = fs::read(state.join(name)).expect("the entry reads");
+        assert_eq!(kept, b"another writer's\n", "{name}");
+        fs::remove_file(state.join(name)).expect("the entry is removed");
+    }
+    let published = run.recorded(exit_0(), Collected::default(), ungiven(), quiet());
+    assert_eq!(published, None, "a record that is published is no refusal");
+    let record = fs::read(state.join(RECORD)).expect("the record reads");
+    assert_eq!(record, b"{\"exit\": 0}\n");
 }
 
 static UNREAD: std::sync::OnceLock<(io::PipeReader, OwnedFd)> = std::sync::OnceLock::new();
@@ -453,7 +527,9 @@ fn a_record_s_text_that_forms_past_the_publication_s_bound_leaves_the_command_at
     );
     let reason = match published {
         Err(Unpublished::Unsure(reason)) => reason,
-        Err(Unpublished::Refused(reason)) => panic!("the publication is refused: {reason}"),
+        Err(Unpublished::Refused(reason) | Unpublished::Vacant(reason)) => {
+            panic!("the publication is refused: {reason}")
+        }
         Ok(()) => panic!("the record is published behind its bound"),
     };
     assert_eq!(

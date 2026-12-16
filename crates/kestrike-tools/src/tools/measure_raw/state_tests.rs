@@ -27,15 +27,24 @@ fn free() -> io::Result<()> {
     Ok(())
 }
 
+impl State {
+    /// `publish` is `published` with the kernel's sync of the directory.
+    fn publish(&self, name: &str, bytes: &[u8], go: Go<'_>) -> Result<(), String> {
+        self.published(name, bytes, &File::sync_all, go)
+    }
+}
+
 fn refused(path: &Path) -> String {
-    State::admitted(path).err().expect("the path is refused")
+    State::admitted(path, &free)
+        .err()
+        .expect("the path is refused")
 }
 
 #[test]
 fn an_empty_private_directory_is_admitted_and_any_other_is_refused() {
     let scratch = Scratch::new("measure-raw-state-admission");
     let empty = directory(&scratch, "empty", 0o700);
-    assert!(State::admitted(&empty).is_ok());
+    assert!(State::admitted(&empty, &free).is_ok());
     let held = directory(&scratch, "held", 0o700);
     fs::write(held.join(".hidden"), b"").expect("the entry is made");
     let reason = refused(&held);
@@ -80,7 +89,7 @@ fn a_link_at_the_state_path_s_last_name_is_refused_and_its_directory_gets_no_ent
     assert!(parent.contains("ends in no name of its own"), "{parent}");
     assert!(names(&real).is_empty());
     assert!(
-        State::admitted(&real).is_ok(),
+        State::admitted(&real, &free).is_ok(),
         "the directory itself is taken"
     );
 }
@@ -89,7 +98,7 @@ fn a_link_at_the_state_path_s_last_name_is_refused_and_its_directory_gets_no_ent
 fn a_second_admission_of_one_directory_is_refused_while_the_first_stands() {
     let scratch = Scratch::new("measure-raw-state-lock");
     let path = directory(&scratch, "state", 0o700);
-    let first = State::admitted(&path).expect("the directory is admitted");
+    let first = State::admitted(&path, &free).expect("the directory is admitted");
     let reason = refused(&path);
     assert!(
         reason.ends_with("is locked: another run holds it until it ends"),
@@ -98,7 +107,7 @@ fn a_second_admission_of_one_directory_is_refused_while_the_first_stands() {
     assert!(names(&path).is_empty());
     drop(first);
     assert!(
-        State::admitted(&path).is_ok(),
+        State::admitted(&path, &free).is_ok(),
         "the lock ends with its holder"
     );
 }
@@ -107,7 +116,7 @@ fn a_second_admission_of_one_directory_is_refused_while_the_first_stands() {
 fn a_copy_is_a_new_file_of_mode_0400_whose_bytes_read_back_under_their_digest() {
     let scratch = Scratch::new("measure-raw-state-copy");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     let digest = state
         .copy(WORKLOAD, b"admitted bytes\n", &free)
         .expect("the copy");
@@ -135,7 +144,7 @@ fn a_copy_is_a_new_file_of_mode_0400_whose_bytes_read_back_under_their_digest() 
 fn a_read_opens_one_regular_file_at_the_name_within_its_limit() {
     let scratch = Scratch::new("measure-raw-state-read");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     fs::write(path.join(SAMPLES), b"0123456789").expect("the file is written");
     assert_eq!(state.read(SAMPLES, 10, &free), Ok(b"0123456789".to_vec()));
     assert_eq!(
@@ -171,7 +180,7 @@ fn a_read_opens_one_regular_file_at_the_name_within_its_limit() {
 fn a_read_holds_the_file_to_the_length_it_checked_ahead_of_its_open() {
     let scratch = Scratch::new("measure-raw-state-length");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     let samples = path.join(SAMPLES);
     fs::write(&samples, b"0123456789").expect("the file is written");
     let calls = std::cell::Cell::new(0_u32);
@@ -220,7 +229,7 @@ fn a_read_holds_the_file_to_the_length_it_checked_ahead_of_its_open() {
 fn publish_leaves_one_private_file_of_the_bytes_and_no_staging_name() {
     let scratch = Scratch::new("measure-raw-state-publish");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     state
         .publish(RECORD, b"{\"exit\": 0}\n", &free)
         .expect("the record is published");
@@ -238,7 +247,7 @@ fn publish_leaves_one_private_file_of_the_bytes_and_no_staging_name() {
 fn publish_keeps_an_entry_that_stands_at_the_name_or_at_the_staging_name() {
     let scratch = Scratch::new("measure-raw-state-taken");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     fs::write(path.join(RECORD), b"another writer's\n").expect("the entry is made");
     let reason = state
         .publish(RECORD, b"own\n", &free)
@@ -264,7 +273,7 @@ fn publish_keeps_an_entry_that_stands_at_the_name_or_at_the_staging_name() {
 fn the_state_s_entries_follow_the_held_directory_and_a_replaced_path_refuses_the_record() {
     let scratch = Scratch::new("measure-raw-state-replaced");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     let moved = scratch.0.join("moved");
     fs::rename(&path, &moved).expect("the directory is moved");
     directory(&scratch, "state", 0o700);
@@ -341,7 +350,7 @@ fn an_input_file_is_one_regular_file_within_its_limit_with_no_link_at_its_last_n
 fn a_record_whose_directory_sync_fails_behind_the_rename_is_withdrawn_again() {
     let scratch = Scratch::new("measure-raw-state-withdrawn");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     let calls = std::cell::Cell::new(0_u32);
     let first = |held: &File| {
         calls.set(calls.get() + 1);
@@ -405,7 +414,7 @@ fn replaced(record: &Path) -> (u64, i64, i64) {
 fn an_install_that_reports_an_error_with_the_record_in_place_is_withdrawn_again() {
     let scratch = Scratch::new("measure-raw-state-renamed");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     let (staging, record) = (path.join("cell-record.tmp"), path.join(RECORD));
     let calls = std::cell::Cell::new(0_u32);
     let installed = || {
@@ -424,6 +433,21 @@ fn an_install_that_reports_an_error_with_the_record_in_place_is_withdrawn_again(
         format!("cell-record: {taken}; the installed entry is removed again")
     );
     assert!(names(&path).is_empty(), "{:?}", names(&path));
+
+    // The rest of the case needs a lookup that the directory's mode denies. A user that
+    // searches a directory whatever its mode reads the absent record as absent.
+    let moded = |mode: u32| {
+        fs::set_permissions(&path, Permissions::from_mode(mode)).expect("the mode is set");
+    };
+    moded(0o600);
+    let lookup = fs::symlink_metadata(&record);
+    moded(0o700);
+    let lookup = lookup.expect_err("the withdrawal removed the record");
+    match lookup.raw_os_error() {
+        Some(libc::ENOENT) => return,
+        Some(libc::EACCES) => {}
+        other => panic!("a lookup in a directory of mode 0600 ended with {other:?}"),
+    }
 
     calls.set(0);
     let closed = || {
@@ -453,10 +477,174 @@ fn an_install_that_reports_an_error_with_the_record_in_place_is_withdrawn_again(
 }
 
 #[test]
+fn a_link_that_reports_an_error_behind_its_effect_is_withdrawn_whatever_the_watch_then_reads() {
+    let scratch = Scratch::new("measure-raw-state-link-left");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
+    let (staging, record) = (path.join("cell-record.tmp"), path.join(RECORD));
+    let calls = std::cell::Cell::new(0_u32);
+    let left = "signal 15 arrived ahead of the call's next step";
+    let go = || {
+        calls.set(calls.get() + 1);
+        match calls.get() {
+            7 => fs::rename(&staging, &record),
+            8.. => Err(io::Error::other(left)),
+            _ => Ok(()),
+        }
+    };
+    let reason = state
+        .publish(RECORD, b"own\n", &go)
+        .expect_err("the link finds the record's name taken");
+    assert!(
+        names(&path).is_empty(),
+        "the command's own record stands behind a refused reading: {:?}: {reason}",
+        names(&path)
+    );
+    let taken = io::Error::from_raw_os_error(libc::EEXIST);
+    assert_eq!(
+        reason,
+        format!(
+            "cell-record: {taken}; the installed entry is not removed for certain: its removal \
+             is not synced: {left}, so cell-record may stand"
+        )
+    );
+    assert_eq!(
+        calls.get(),
+        8,
+        "the reading behind the failed link takes no watch, and the eighth is the withdrawal's"
+    );
+    state
+        .publish(RECORD, b"refused\n", &free)
+        .expect("the record's name takes the record of the refusal");
+    assert_eq!(names(&path), [RECORD]);
+    assert_eq!(fs::read(&record).expect("the record reads"), b"refused\n");
+}
+
+#[test]
+fn an_admission_moves_one_probe_with_the_rename_of_a_removal_and_leaves_no_entry() {
+    let scratch = Scratch::new("measure-raw-state-probe");
+    let path = directory(&scratch, "state", 0o700);
+    let moves = std::cell::RefCell::new(Vec::new());
+    let seen = |held: &File, from: &str, to: &str| {
+        moves
+            .borrow_mut()
+            .push((from.to_owned(), to.to_owned(), names(&path)));
+        renamed(held, from, to)
+    };
+    let state = State::admitted_by(&path, &free, &seen).expect("the directory is admitted");
+    assert_eq!(
+        *moves.borrow(),
+        [(PROBE.to_owned(), PROBED.to_owned(), vec![PROBE.to_owned()])],
+        "one rename, of the probe the admission made"
+    );
+    assert!(names(&path).is_empty(), "{:?}", names(&path));
+    drop(state);
+
+    let readings = std::cell::Cell::new(0_u32);
+    for allowed in 0..2_u32 {
+        readings.set(0);
+        moves.borrow_mut().clear();
+        let go = || {
+            readings.set(readings.get() + 1);
+            match readings.get() > allowed {
+                true => Err(io::Error::other("left at its bound")),
+                false => Ok(()),
+            }
+        };
+        let reason = State::admitted_by(&path, &go, &seen)
+            .err()
+            .expect("an admission left at its bound is refused");
+        assert!(reason.ends_with("left at its bound"), "{allowed}: {reason}");
+        assert!(moves.borrow().is_empty(), "{allowed}: a rename started");
+        assert!(names(&path).is_empty(), "{allowed}: {:?}", names(&path));
+    }
+    assert!(
+        State::admitted(&path, &free).is_ok(),
+        "a refused admission leaves the directory unlocked and empty"
+    );
+}
+
+#[test]
+fn a_directory_that_refuses_the_rename_of_a_removal_is_refused_with_no_entry_left() {
+    let scratch = Scratch::new("measure-raw-state-probe-refused");
+    let path = directory(&scratch, "state", 0o700);
+    let invalid = || io::Error::from_raw_os_error(libc::EINVAL);
+    let unflagged = |_: &File, _: &str, _: &str| Err(invalid());
+    let reason = State::admitted_by(&path, &free, &unflagged)
+        .err()
+        .expect("a rename that takes no flag refuses the directory");
+    let refused = format!(
+        "the state directory {path:?} takes no rename that refuses a name which holds an entry \
+         (renameat2 with RENAME_NOREPLACE), and each removal of a file the command makes \
+         starts with one: {}",
+        invalid()
+    );
+    assert_eq!(reason, refused);
+    assert!(
+        names(&path).is_empty(),
+        "the probe is unlinked under its first name: {:?}",
+        names(&path)
+    );
+
+    let behind =
+        |held: &File, from: &str, to: &str| renamed(held, from, to).and_then(|()| Err(invalid()));
+    let reason = State::admitted_by(&path, &free, &behind)
+        .err()
+        .expect("a rename that reports an error refuses the directory");
+    assert_eq!(reason, refused);
+    assert!(
+        names(&path).is_empty(),
+        "the probe is unlinked under the name the rename gave it: {:?}",
+        names(&path)
+    );
+
+    let taken = |held: &File, from: &str, to: &str| {
+        fs::write(path.join(to), b"another writer's\n")?;
+        renamed(held, from, to)
+    };
+    let reason = State::admitted_by(&path, &free, &taken)
+        .err()
+        .expect("a probe name that holds an entry refuses the directory");
+    assert!(
+        reason.ends_with(
+            "; cell-probe.moved holds another file than the probe, and that entry stays as it is"
+        ),
+        "{reason}"
+    );
+    assert_eq!(names(&path), [PROBED]);
+    assert_eq!(
+        fs::read(path.join(PROBED)).expect("the entry reads"),
+        b"another writer's\n"
+    );
+}
+
+#[test]
+fn the_record_s_names_read_as_vacant_where_neither_holds_an_entry() {
+    let scratch = Scratch::new("measure-raw-state-vacant");
+    let path = directory(&scratch, "state", 0o700);
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
+    let vacant = || state.vacant(RECORD).expect("both names' status reads");
+    assert!(vacant());
+    let staging = path.join("cell-record.tmp");
+    fs::write(&staging, b"another writer's\n").expect("the entry is made");
+    assert!(!vacant(), "the staging name holds an entry");
+    fs::remove_file(&staging).expect("the entry is removed");
+    symlink(scratch.0.join("elsewhere"), path.join(RECORD)).expect("the link is made");
+    assert!(!vacant(), "a link with no target is an entry");
+    fs::remove_file(path.join(RECORD)).expect("the link is removed");
+    let failed = |_: &File| Err(io::Error::from_raw_os_error(libc::EIO));
+    let reason = state
+        .published(RECORD, b"own\n", &failed, &free)
+        .expect_err("the record is withdrawn");
+    assert!(reason.contains("its removal is not synced"), "{reason}");
+    assert!(vacant(), "a withdrawal leaves neither name");
+}
+
+#[test]
 fn an_entry_that_takes_the_staging_name_ahead_of_the_install_never_stands_at_the_record() {
     let scratch = Scratch::new("measure-raw-state-swapped");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     let (staging, other) = (path.join("cell-record.tmp"), scratch.0.join("other"));
     let calls = std::cell::Cell::new(0_u32);
     let replaced = || {
@@ -509,7 +697,7 @@ fn an_entry_that_takes_the_staging_name_ahead_of_the_install_never_stands_at_the
 fn another_writer_s_entry_at_the_record_s_name_is_left_untouched_by_a_withdrawal() {
     let scratch = Scratch::new("measure-raw-state-foreign");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     let record = path.join(RECORD);
     let stamp = std::cell::Cell::new(None);
     let failed = |_: &File| {
@@ -543,7 +731,7 @@ fn another_writer_s_entry_at_the_record_s_name_is_left_untouched_by_a_withdrawal
 fn a_record_replaced_during_its_directory_sync_is_refused_and_the_replacement_stays() {
     let scratch = Scratch::new("measure-raw-state-replaced-in-sync");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     let record = path.join(RECORD);
     let synced = |held: &File| {
         replaced(&record);
@@ -567,7 +755,7 @@ fn a_record_replaced_during_its_directory_sync_is_refused_and_the_replacement_st
 fn a_staging_name_that_holds_another_writer_s_entry_is_left_as_it_is() {
     let scratch = Scratch::new("measure-raw-state-staging");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     let staging = path.join(format!("{RECORD}.tmp"));
     let calls = std::cell::Cell::new(0_u32);
     let go = || {
@@ -597,7 +785,7 @@ fn a_publication_refused_ahead_of_a_step_starts_none_from_there_and_installs_no_
     let scratch = Scratch::new("measure-raw-state-left");
     for allowed in 0..=11_u32 {
         let path = directory(&scratch, &format!("state-{allowed}"), 0o700);
-        let state = State::admitted(&path).expect("the directory is admitted");
+        let state = State::admitted(&path, &free).expect("the directory is admitted");
         let calls = std::cell::Cell::new(0_u32);
         let go = || {
             calls.set(calls.get() + 1);
@@ -623,7 +811,7 @@ fn a_withdrawal_behind_a_refused_reading_starts_no_directory_sync() {
     let scratch = Scratch::new("measure-raw-state-left-sync");
     for refused in 8..=11_u32 {
         let path = directory(&scratch, &format!("state-{refused}"), 0o700);
-        let state = State::admitted(&path).expect("the directory is admitted");
+        let state = State::admitted(&path, &free).expect("the directory is admitted");
         let readings = std::cell::Cell::new(0_u32);
         let (syncs, late) = (std::cell::Cell::new(0_u32), std::cell::Cell::new(0_u32));
         let go = || {
@@ -672,7 +860,7 @@ fn a_withdrawal_behind_a_refused_reading_starts_no_directory_sync() {
 fn a_withdrawal_removes_the_staged_file_whatever_the_record_s_removal_returns() {
     let scratch = Scratch::new("measure-raw-state-withdrawn-staging");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     let (record, aside) = (path.join(RECORD), path.join("cell-record.tmp.withdrawn"));
     let calls = std::cell::Cell::new(0_u32);
     let taken = std::cell::Cell::new(true);
@@ -734,7 +922,7 @@ fn a_withdrawal_removes_the_staged_file_whatever_the_record_s_removal_returns() 
 fn a_copy_or_a_read_refused_ahead_of_its_first_step_touches_no_entry() {
     let scratch = Scratch::new("measure-raw-state-left-read");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     let left = || Err(io::Error::other("left at its bound"));
     let copied = state.copy(WORKLOAD, b"bytes\n", &left);
     assert_eq!(copied, Err("cell-workload: left at its bound".to_owned()));
@@ -748,7 +936,7 @@ fn a_copy_or_a_read_refused_ahead_of_its_first_step_touches_no_entry() {
 fn a_read_or_a_copy_refused_ahead_of_any_of_its_steps_starts_none_from_there() {
     let scratch = Scratch::new("measure-raw-state-left-step");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     let calls = std::cell::Cell::new(0_u32);
     let allowed = std::cell::Cell::new(0_u32);
     let go = || {
@@ -800,7 +988,7 @@ fn a_read_or_a_copy_refused_ahead_of_any_of_its_steps_starts_none_from_there() {
 fn a_read_whose_file_sync_fails_is_refused() {
     let scratch = Scratch::new("measure-raw-state-read-sync");
     let path = directory(&scratch, "state", 0o700);
-    let state = State::admitted(&path).expect("the directory is admitted");
+    let state = State::admitted(&path, &free).expect("the directory is admitted");
     fs::write(path.join(SAMPLES), b"0123456789").expect("the file is written");
     let failed = |_: &File| Err(io::Error::from_raw_os_error(libc::EIO));
     let reason = state

@@ -74,6 +74,23 @@ fn inherited_file() -> io::Result<File> {
     }
 }
 
+/// `Poured` writes each block it reads from `source` to `copy` and counts the bytes read.
+struct Poured<'c, R> {
+    source: R,
+    copy: &'c File,
+    count: u64,
+}
+
+impl<R: Read> Read for Poured<'_, R> {
+    fn read(&mut self, block: &mut [u8]) -> io::Result<usize> {
+        let count = self.source.read(block)?;
+        self.copy
+            .write_all(block.get(..count).unwrap_or_default())?;
+        self.count = self.count.saturating_add(count as u64);
+        Ok(count)
+    }
+}
+
 fn sealed(image: &File) -> io::Result<()> {
     // SAFETY: `image` keeps its descriptor valid throughout both `fcntl` calls.
     let seals = unsafe {
@@ -173,13 +190,26 @@ impl Image {
     }
 
     fn copied(source: &File, length: u64) -> io::Result<Image> {
-        let mut image = memory_file()?;
-        let copied = io::copy(&mut source.take(IMAGE_MAX_BYTES + 1), &mut image)?;
+        let image = memory_file()?;
+        let mut poured = Poured {
+            source: source.take(IMAGE_MAX_BYTES + 1),
+            copy: &image,
+            count: 0,
+        };
+        let read = crate::guest_binder::sha256(&mut poured)?;
+        let copied = poured.count;
         if copied != length {
             return Err(io::Error::other(format!(
                 "the file yields {copied} bytes where it reported {length}"
             )));
         }
+        Image::kept(image, copied, &read)
+    }
+
+    /// A process of the command's user can write to `image` through the descriptor's name under
+    /// `/proc` before sealing, so `kept` seals `image` before it holds the copy to `copied`
+    /// bytes and to `read`, the SHA-256 of the bytes the command read from the file.
+    fn kept(mut image: File, copied: u64, read: &str) -> io::Result<Image> {
         sealed(&image)?;
         if image.metadata()?.len() != copied {
             return Err(io::Error::other("the sealed copy holds another length"));
@@ -192,6 +222,11 @@ impl Image {
         }
         image.seek(SeekFrom::Start(0))?;
         let sha256 = crate::guest_binder::sha256(&image)?;
+        if sha256 != read {
+            return Err(io::Error::other(
+                "the sealed copy holds other bytes than the command read",
+            ));
+        }
         Ok(Image {
             sealed: image,
             sha256,

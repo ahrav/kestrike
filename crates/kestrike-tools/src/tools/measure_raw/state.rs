@@ -3,6 +3,8 @@
 //! Admission opens the state directory with `O_NOFOLLOW` on the final path component.
 //! Admission requires a directory of mode 0700 owned by the effective user.
 //! Admission locks the directory exclusively before checking that it is empty.
+//! Admission then makes one probe file, moves it with the rename that each removal starts with,
+//! and unlinks it: a directory whose file system refuses that rename is refused ahead of fio.
 //! `State` creates each file with `O_EXCL` and `O_NOFOLLOW`.
 //! A read opens the entry with `O_PATH` and `O_NOFOLLOW` and requires a regular file.
 //! The command reopens the verified file through its descriptor, reads it, and syncs it.
@@ -23,6 +25,9 @@ pub(super) const RECEIPT: &str = "cell-receipt";
 pub(super) const WORKLOAD: &str = "cell-workload";
 pub(super) const TARGETS: &str = "cell-targets";
 
+const PROBE: &str = "cell-probe";
+const PROBED: &str = "cell-probe.moved";
+
 const STATE_MODE: u32 = 0o700;
 const COPY_MODE: u32 = 0o400;
 const RECORD_MODE: u32 = 0o600;
@@ -36,7 +41,9 @@ pub(super) struct State {
     held: File,
 }
 
-type Synced<'s> = &'s dyn Fn(&File) -> io::Result<()>;
+pub(super) type Synced<'s> = &'s dyn Fn(&File) -> io::Result<()>;
+
+type Rename<'r> = &'r dyn Fn(&File, &str, &str) -> io::Result<()>;
 
 pub(super) type Go<'g> = &'g dyn Fn() -> io::Result<()>;
 
@@ -207,7 +214,11 @@ fn renamed(directory: &File, from: &str, to: &str) -> io::Result<()> {
 }
 
 impl State {
-    pub(super) fn admitted(path: &Path) -> Result<State, String> {
+    pub(super) fn admitted(path: &Path, go: Go<'_>) -> Result<State, String> {
+        State::admitted_by(path, go, &renamed)
+    }
+
+    fn admitted_by(path: &Path, go: Go<'_>, rename: Rename<'_>) -> Result<State, String> {
         let named = |error: io::Error| format!("the state directory {path:?}: {error}");
         let text = path.as_os_str().as_encoded_bytes();
         let last = text.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
@@ -257,7 +268,48 @@ impl State {
             held,
         };
         state.stands()?;
+        state.probed(go, rename)?;
         Ok(state)
+    }
+
+    /// `probed` creates `PROBE`, moves it to `PROBED` with `rename` and unlinks the file under
+    /// the name it then holds. `retire` starts each removal with the same rename, so a
+    /// directory whose file system refuses it is refused here. Either name that holds another
+    /// file than the probe stays as it is.
+    fn probed(&self, go: Go<'_>, rename: Rename<'_>) -> Result<(), String> {
+        let path = &self.path;
+        let unmade = |error: io::Error| {
+            format!("the state directory {path:?} takes no probe file {PROBE}: {error}")
+        };
+        go().map_err(unmade)?;
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+        let file = opened(&self.held, PROBE, flags, RECORD_MODE).map_err(unmade)?;
+        let moved = match go() {
+            Ok(()) => rename(&self.held, PROBE, PROBED).map_err(|error| {
+                format!(
+                    "the state directory {path:?} takes no rename that refuses a name which \
+                     holds an entry (renameat2 with RENAME_NOREPLACE), and each removal of a \
+                     file the command makes starts with one: {error}"
+                )
+            }),
+            Err(error) => Err(format!("the state directory {path:?}: {error}")),
+        };
+        let cleared = [PROBE, PROBED].into_iter().try_for_each(|name| {
+            let left = |error: io::Error| format!("the probe file {name} is not removed: {error}");
+            match own(&self.held, name, &file) {
+                Ok(true) => removed(&self.held, name).map_err(left),
+                Ok(false) => Err(format!(
+                    "{name} holds another file than the probe, and that entry stays as it is"
+                )),
+                Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(left(error)),
+            }
+        });
+        match (moved, cleared) {
+            (moved, Ok(())) => moved,
+            (Ok(()), Err(left)) => Err(format!("the state directory {path:?}: {left}")),
+            (Err(reason), Err(left)) => Err(format!("{reason}; {left}")),
+        }
     }
 
     pub(super) fn stands(&self) -> Result<(), String> {
@@ -336,6 +388,12 @@ impl State {
         })
     }
 
+    /// `retire` removes `name` where it holds `file`: it moves the name to `<name>.withdrawn`,
+    /// reads the entry there and unlinks that name where the entry is `file`. The reading and
+    /// the unlink are two steps, so the unlink removes an entry that another writer puts at
+    /// `<name>.withdrawn` between them. An entry that reads as another file ahead of the move
+    /// stays at `name`. One that reads so at `<name>.withdrawn` goes back to `name` where the
+    /// move back succeeds and stays at `<name>.withdrawn` where it fails.
     fn retire(&self, name: &str, file: &File) -> io::Result<()> {
         if !own(&self.held, name, file)? {
             return Err(io::Error::other(format!(
@@ -355,11 +413,20 @@ impl State {
         }))
     }
 
-    pub(super) fn publish(&self, name: &str, bytes: &[u8], go: Go<'_>) -> Result<(), String> {
-        self.published(name, bytes, &File::sync_all, go)
+    /// `vacant` holds where neither `name` nor its staging name holds an entry. A name whose
+    /// status does not read is an error.
+    pub(super) fn vacant(&self, name: &str) -> io::Result<bool> {
+        let absent = |name: &str| match identity(&self.held, name) {
+            Ok(_) => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error),
+        };
+        Ok(absent(name)? && absent(&format!("{name}.tmp"))?)
     }
 
-    fn published(
+    /// `published` installs `bytes` at `name` and syncs the directory with `synced`, behind the
+    /// link and behind a withdrawal.
+    pub(super) fn published(
         &self,
         name: &str,
         bytes: &[u8],
@@ -403,7 +470,13 @@ impl State {
             Err(error) => Err(error),
         };
         let moved = linked(held, &file, name);
-        let confirmed = match (moved, go().and_then(|()| own(held, name, &file))) {
+        // A link that reports an error can have installed the file, and that file is this
+        // call's to remove: the reading behind such a link runs whatever `go` returns.
+        let read = match &moved {
+            Ok(()) => go().and_then(|()| own(held, name, &file)),
+            Err(_) => own(held, name, &file),
+        };
+        let confirmed = match (moved, read) {
             (Ok(()), Ok(true)) => self
                 .retire(&staging, &file)
                 .and_then(|()| go())

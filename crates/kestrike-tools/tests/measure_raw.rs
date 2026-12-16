@@ -632,6 +632,69 @@ fn a_candidate_run_prints_the_lines_its_targets_file_names() {
 }
 
 #[test]
+fn a_candidate_whose_targets_file_names_no_raw_target_is_refused_ahead_of_fio_with_no_file() {
+    let rows = [
+        ("a file of no target", targets(&[])),
+        (
+            "a file of cache targets alone",
+            targets(&["hit-latency-p50", "hit-throughput"]),
+        ),
+    ];
+    for (row, file) in rows {
+        let mut cell = Cell::new();
+        cell.candidate(&file);
+        let run = cell.run(&[]);
+        assert_eq!(run.status.code(), Some(1), "{row}: {}", stderr(&run));
+        let reason = "targets.json\": the targets file names no raw target of the kind \"made\"";
+        assert!(stderr(&run).contains(reason), "{row}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{row}");
+        assert!(cell.state().is_empty(), "{row}: {:?}", cell.state());
+        assert!(!cell.started_fio(), "{row}: fio started");
+    }
+    let mut cell = Cell::new();
+    cell.candidate(&targets(&["hit-latency-p50", "raw-read-p99"]));
+    let run = cell.run(&[]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout),
+        kept(&["raw-read-p99"]),
+        "a file that names one raw target beside a cache target gives that target's line"
+    );
+    assert_eq!(*member(&cell.record(), "measures"), Value::Integer(1));
+}
+
+#[test]
+fn a_run_under_a_mask_that_clears_the_owner_s_bits_leaves_fio_run_s_files_to_their_owner() {
+    let cell = Cell::new();
+    let masked = "umask 0777 && exec \"$@\"";
+    let child = cell
+        .under("sh", &["-c", masked, "sh", BINARY], &[])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the shell starts");
+    let run = crate::restart::bounded_started(child, Duration::from_secs(240));
+    for name in ["cell-job", "cell-samples"] {
+        let meta = fs::symlink_metadata(cell.at("state").join(name)).expect("the status reads");
+        assert_eq!(
+            meta.mode() & 0o7777,
+            0o600,
+            "{name}: the owner's bits of mode 0644, and no bit the mask clears"
+        );
+    }
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    assert_eq!(run.stdout, golden("raw-measures.txt"));
+    assert_eq!(cell.state(), FILES);
+    let receipt = fs::symlink_metadata(cell.at("state/cell-receipt")).expect("the status reads");
+    assert_eq!(receipt.mode() & 0o7777, 0o600);
+    let record = cell.record();
+    assert_eq!(*member(&record, "exit"), Value::Integer(0));
+    assert_eq!(*member(&record, "measures"), Value::Integer(7));
+}
+
+#[test]
 fn both_steps_read_the_admitted_copies_whatever_the_given_files_then_hold() {
     let mut cell = Cell::new();
     let named = ["raw-read-p50", "raw-write-rate"];
