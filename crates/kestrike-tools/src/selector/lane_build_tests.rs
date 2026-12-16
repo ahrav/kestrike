@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -269,9 +270,17 @@ fn declarations(text: &str, name: &str) -> Vec<Declared> {
 }
 
 /// The text of the Rust file at `path`, with the declarations of [`spliced`] where the file
-/// includes a module list of the tools crate's build script.
+/// includes a module list of the tools crate's build script, or `None` for a path where no file
+/// stands. A file that does not read or decode is no absent candidate: the reader fails with its
+/// path, so a second declaration of the module is never judged as the only one.
 fn read_rust(path: &Path) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return None;
+        }
+        Err(error) => panic!("{}: {error}", path.display()),
+    };
     let text = text
         .strip_prefix('\u{feff}')
         .unwrap_or(&text)
@@ -904,6 +913,91 @@ fn each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_ta
             assert_eq!(judged(&renamed), Err(wanted));
         }
     }
+}
+
+/// One judgment over the listings of both tools-crate targets holds each control to its own
+/// target. The listings as this file's reader compiles them are credited. With the control of the
+/// test executable `tools` moved under the library's header, where every other listed test stays,
+/// the judge still reports the control missing for `tools`: a control listed under another target
+/// counts for none.
+#[test]
+fn a_control_listed_under_the_other_tools_target_is_missing_from_its_own() {
+    let (declared, _) = checkout_with_tools_lists();
+    let roots: Vec<Root> = libtest_roots(&declared)
+        .into_iter()
+        .filter(|root| root.krate == "kestrike-tools")
+        .collect();
+    let entry = at(&declared, &["ordinary", "kestrike-tools"]).expect("the crate");
+    let tools = [Text::from("kestrike-tools")];
+    let targets: Vec<Text> = roots
+        .iter()
+        .map(|root| Text::from(root.target.as_str()))
+        .collect();
+    for arch in ARCHES {
+        let mut sections = Vec::new();
+        for root in &roots {
+            let required = at(entry, &["required", &root.target]).expect("the witnesses");
+            let ignored = listed_names(entry, &["ignored", &root.target]);
+            let names = lane_listing(&root.text, &root.directory, required, arch)
+                .expect("the listing reads");
+            let ignores = lane_ignores(&root.text, &root.directory, &ignored, arch)
+                .expect("the ignores read");
+            sections.push((root, names, ignores));
+        }
+        let judged = |sections: &[(&Root, Vec<String>, Vec<String>)]| {
+            let (mut all, mut ignored) = (String::new(), String::new());
+            for (root, names, ignores) in sections {
+                let listed: Vec<String> = names.iter().chain(ignores).cloned().collect();
+                all.push_str(&listing(&listed, &root.header));
+                ignored.push_str(&listing(ignores, &root.header));
+            }
+            let list = parse_listing(&Text::from(all), "--list").expect("the listing parses");
+            let ignored = parse_listing(&Text::from(ignored), "--ignored").expect("it parses");
+            judge_ordinary(
+                &declared,
+                &tools,
+                &targets,
+                &list,
+                &ignored,
+                None,
+                Some(arch),
+            )
+            .map(|_| ())
+            .map_err(|reported| reported.error.to_string())
+        };
+        assert_eq!(judged(&sections), Ok(()), "{arch}");
+        let [library, cases] = &mut sections[..] else {
+            panic!("the tools crate requires tests of two targets");
+        };
+        assert_eq!(
+            (&*library.0.target, &*cases.0.target),
+            ("kestrike_tools", "tools")
+        );
+        let before = cases.1.len();
+        cases.1.retain(|name| name != WORD_CHECK);
+        assert_eq!(cases.1.len() + 1, before, "{arch}");
+        assert!(
+            cases
+                .1
+                .iter()
+                .any(|name| name.starts_with("readiness_words::"))
+        );
+        library.1.push(WORD_CHECK.to_owned());
+        let wanted = format!("tools omits required controls ['{WORD_CHECK}']");
+        assert_eq!(judged(&sections), Err(wanted), "{arch}");
+    }
+}
+
+/// A module declared twice, by a file that reads and by a file that holds bytes outside UTF-8:
+/// the reader fails with the second file's path and gives no answer from the first alone.
+#[test]
+#[should_panic(expected = "unread.rs")]
+fn a_module_file_that_does_not_decode_fails_the_reader_and_is_no_absent_candidate() {
+    let scratch = Scratch::new("selector-lane-unread");
+    let root = "#[path = \"read.rs\"]\nmod twin;\n#[path = \"unread.rs\"]\nmod twin;\n";
+    write_all(&scratch, &[("read.rs", "#[test]\nfn held() {}\n")]);
+    fs::write(scratch.0.join("unread.rs"), [0xff, 0xfe]).expect("the file is written");
+    let _ = lane_compiles(root, &scratch.0, "twin::held", "x86_64", false);
 }
 
 fn write_all(scratch: &Scratch, files: &[(&str, &str)]) {
