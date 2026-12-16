@@ -242,6 +242,14 @@ impl Index {
                 if width.is_some_and(|width| elems.len() != width) {
                     return Value::Unknown("rule tuple has the wrong arity");
                 }
+                if width.is_none()
+                    && elems
+                        .iter()
+                        .take(index.saturating_add(1))
+                        .any(|elem| conditional(expr_attrs(elem)))
+                {
+                    return Value::Unknown("conditional rule slot");
+                }
                 elems
                     .get(index)
                     .map_or(Value::Unknown("tuple arm binds no rule"), |elem| {

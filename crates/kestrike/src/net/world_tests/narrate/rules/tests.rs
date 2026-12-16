@@ -1691,6 +1691,29 @@ fn configured_bindings_and_writes_refuse_uncertain_values() {
         ["fixture.rs:6:25: rule binding can be changed"]
     );
     assert_ast_rules(shadowed("rule"), &["never written"]);
+    let rest = |pattern: &str, tuple: &str| {
+        ast_scan(&format!(
+            "fn run() {{ let {pattern} = {tuple}; Violation {{ rule }}; }}"
+        ))
+    };
+    for (pattern, tuple) in [
+        (
+            "(rule, ..)",
+            r#"(#[cfg(debug_assertions)] "debug rule", "release rule", 0)"#,
+        ),
+        (
+            "(_, rule, ..)",
+            r#"(#[cfg(feature = "x")] 0, "first", "second")"#,
+        ),
+    ] {
+        assert_one_failure(&rest(pattern, tuple), "conditional rule slot");
+    }
+    for (tuple, rule) in [
+        (r#"("fixed", #[cfg(debug_assertions)] 1, 0)"#, "fixed"),
+        (r#"(#[cfg(any())] "dropped", "live", 0)"#, "live"),
+    ] {
+        assert_ast_rules(rest("(rule, ..)", tuple), &[rule]);
+    }
 }
 
 #[test]
@@ -2972,6 +2995,7 @@ fn quoted_and_metavariable_names_are_no_history_evidence() {
 fn opaque_violation_aliases_are_marked_as_sinks() {
     for payload in [
         "tag, use crate::oracle::Violation as Hidden;",
+        "tag, use crate::oracle::{Verdict, Violation as Hidden};",
         "tag, type Hidden = crate::oracle::Violation;",
     ] {
         let source = format!("fn run() {{ wrap!({payload}); Hidden {{ rule: \"x\" }}; }}");
@@ -2984,6 +3008,7 @@ fn opaque_violation_aliases_are_marked_as_sinks() {
         "tag, type Hidden = crate::oracle::Verdict;",
         "tag, matches!(verdict, Verdict::Violation)",
         "tag, use crate::oracle::Violation;",
+        "tag, assert_eq!(code, Tag::Violation as u8)",
     ] {
         let source = format!("fn run() {{ wrap!({payload}); }}");
         assert_ast_rules(ast_scan(&source), &[]);

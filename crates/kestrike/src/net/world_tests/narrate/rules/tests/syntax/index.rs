@@ -65,6 +65,10 @@ fn disabled(attrs: &[Attribute]) -> bool {
     Attributes::read(attrs).is_ok_and(|attrs| !attrs.active)
 }
 
+fn conditional(attrs: &[Attribute]) -> bool {
+    Attributes::read(attrs).is_ok_and(|attrs| attrs.conditional)
+}
+
 fn type_ends(ty: &syn::Type, expected: &str) -> bool {
     match ty {
         syn::Type::Paren(ty) => type_ends(&ty.elem, expected),
@@ -1636,7 +1640,7 @@ impl Index {
                             self.push(ident.span(), Event::HistoryName(word.clone()));
                         }
                         let owner = self.is_failure_impl && word == "Self";
-                        sink |= opaque_sink(if owner { "Failure" } else { &word }, tail);
+                        sink |= opaque_sink(if owner { "Failure" } else { &word }, tail, in_import);
                         if owner {
                             words.insert("Failure".to_owned());
                         }
@@ -1730,9 +1734,11 @@ fn violation_alias(tail: &[TokenTree]) -> bool {
             })
 }
 
-fn opaque_sink(word: &str, tail: &[TokenTree]) -> bool {
+fn opaque_sink(word: &str, tail: &[TokenTree], in_import: bool) -> bool {
     if word == "Violation" {
-        if matches!(tail, [TokenTree::Ident(as_kw), ..] if as_kw == "as") {
+        // An `as` behind `Violation` renames the constructor in a `use`
+        // declaration; elsewhere it casts a value or qualifies a path.
+        if in_import && matches!(tail, [TokenTree::Ident(as_kw), ..] if as_kw == "as") {
             return true;
         }
         return matches!(tail, [TokenTree::Group(group), ..] if group.delimiter() == proc_macro2::Delimiter::Brace && group.stream().into_iter().any(|token| matches!(token, TokenTree::Ident(ident) if ident.unraw() == "rule")));
