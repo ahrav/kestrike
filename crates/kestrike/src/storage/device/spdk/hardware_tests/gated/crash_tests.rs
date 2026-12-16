@@ -35,7 +35,7 @@ use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
-pub(super) const KEYS: u64 = 8;
+const KEYS: u64 = 8;
 pub(super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 const FIXTURE: &str = "src/storage/device/spdk/hardware_tests/cell/fixtures/workload.json";
 
@@ -602,6 +602,9 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
     let (key, _) = filled(&cycle.ledger())[0];
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
+    // Text at the name of a settle record, which an exercise with `late` alone writes: behind a start with no
+    // instant neither `check` nor `reuse` reads it, so it refuses nothing here.
+    state::publish(dir, &record_name("settle", 1), b"no record of a settle\n").unwrap();
     let (second, judged, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
         let seen = Seen {
             boot: None,

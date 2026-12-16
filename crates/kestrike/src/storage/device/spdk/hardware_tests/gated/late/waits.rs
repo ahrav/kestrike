@@ -16,7 +16,7 @@ use serde_json::json;
 
 use super::super::super::cell::binding::Host;
 use super::super::super::cell::commands::{Var, own_euid, stated_as};
-use super::super::super::cell::exercise::{Exercise, last_start, record_name};
+use super::super::super::cell::exercise::{Exercise, last_start, record_name, reserved};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::measure::{clock_us, tagged};
 use super::super::super::cell::owner::FORM;
@@ -30,6 +30,8 @@ use super::form::{Form, Settled};
 
 /// The longest pause of a command that waits for a reading of the wall clock.
 const WATCH: Duration = Duration::from_millis(10);
+/// `settle` reserves 4 state-directory entries: its record, its ask and a staging name for each.
+pub(crate) const SETTLE_RESERVE: usize = 4;
 
 /// What a command that waits reads and does between two readings: the wall clock in microseconds since the Unix
 /// epoch, which it holds against the delay's instants; the cell's clock, which bounds the wait; and the pause.
@@ -96,10 +98,12 @@ pub(crate) fn settle_command(var: Var<'_>) -> i32 {
 /// In the form `settled` it reads the delay's record, waits until the wall clock reads at or past the delay's
 /// end, and then asks for the owner's record, again at most every [`ASK_AGAIN`], until one names no command
 /// outstanding; it prints `SETTLED` with that record. In the form `killed` it asks once and prints `ASKED` with
-/// the record, whatever it names outstanding, so that the kill behind it lands inside the delay.
+/// the record, whatever it names outstanding, and waits for no terminal, so that the kill, a later command, can
+/// land inside the delay; nothing ties the record's counts to the instant of the signal.
 ///
-/// It exits 2 where the state directory or the last start's armed record cannot be read, where that start was
-/// not armed with `late` and, in the form `settled`, where the delay's record is refused. It exits 1 where the
+/// It exits 2 where the state directory lacks the entries `settle` reserves of its scan, where it or the last
+/// start's armed record cannot be read, where that start was not armed with `late` and, in the form `settled`,
+/// where the delay's record is refused. It exits 1 where the
 /// cell's clock or the wall clock is unreadable, where the delay's end lies behind the command's limit, where
 /// the ask cannot be placed or the owner states no record that can be read, where a command stays outstanding
 /// at that limit and where the settle record or the line cannot be written. It exits 0 behind the printed line.
@@ -110,8 +114,10 @@ pub(crate) fn settling(
     out: &mut impl Write,
 ) -> i32 {
     let dir = base.state.as_path();
-    let read = last_start(dir)
-        .map_err(|error| format!("the state directory: {:?}", error.kind()))
+    let read = reserved(dir, "settle", SETTLE_RESERVE)
+        .and_then(|()| {
+            last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))
+        })
         .and_then(|last| {
             let armed = Armed::read(dir, base, last)?;
             if !armed.is_some_and(|armed| armed.instant == Instant::Late) {

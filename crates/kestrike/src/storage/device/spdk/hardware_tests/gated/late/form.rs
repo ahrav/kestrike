@@ -1,13 +1,15 @@
 //! The form of one cycle of the exercise, the record that states it, and the rules that name a cycle of either
-//! form no result.
+//! form no result by its owner's record. The rule on the cycle's last `reuse` stands in `crash.rs` beside the
+//! reuse record it reads, so [`unreached`] returning `None` is no whole verdict: `crash::unreached` asks both.
 //!
 //! Invariants:
 //!
 //! - FORM-STATED: a cycle behind `late` is judged only where a `settle` stated its form and the owner's record
-//!   that `check` reads is the one that `settle` took.
+//!   that `check` reads answers the ask that `settle` took.
 //! - REACHED: a cycle of the form `settled` is a result only where its owner counted a late write or a late read
 //!   and its serving window stayed open; one of the form `killed` only where the owner's record counts a payload
-//!   write or a metadata command outstanding.
+//!   write or a metadata command outstanding. That record is the one `settle` took at its ask: the kill is a
+//!   later command, and no record shows that the counted write was still outstanding at the signal.
 
 use std::path::Path;
 
@@ -81,7 +83,9 @@ impl Settled {
 /// owner kept no counts. In the form `settled`, the record counts 0 late writes and reads together, or it shows
 /// the serving window closed since the start. In the form `killed`, the record counts 0 payload writes and 0
 /// metadata commands outstanding, whatever it counts of the command table's commands: a read or a reservation
-/// command held at the kill changes nothing a recovery reads.
+/// command held at the kill changes nothing a recovery reads. The counts of the form `killed` are those of the
+/// record at the settle's ask, ahead of the kill; the window reads closed where it closed at any turn since the
+/// start, since `check` reads no delay record.
 pub(crate) fn unreached(start: u64, record: &Record, settled: Option<&Settled>) -> Option<String> {
     let Some(settled) = settled else {
         return Some(format!(
@@ -103,7 +107,7 @@ pub(crate) fn unreached(start: u64, record: &Record, settled: Option<&Settled>) 
             "the record of start {start} counts 0 late writes and reads"
         )),
         Form::Settled if late.window_closed => Some(format!(
-            "the serving window of start {start} closed inside the delay"
+            "the serving window of start {start} closed since the start"
         )),
         Form::Killed if (held.payload_writes, held.metadata_commands) == (0, 0) => Some(format!(
             "the record of start {start} counts 0 payload writes and 0 metadata commands outstanding \

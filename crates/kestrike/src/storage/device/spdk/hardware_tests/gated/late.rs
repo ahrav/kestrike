@@ -5,7 +5,8 @@
 //! - [`rig`] holds the rig that starts the driver with that I/O timeout, and the adapter that hands the cache a
 //!   counting driver.
 //! - [`delay`] reads the cell's record of its delay on the volume.
-//! - [`form`] holds the form of a cycle, the record that states it and the rules that name a cycle no result.
+//! - [`form`] holds the form of a cycle, the record that states it and the rules that name a cycle no result by
+//!   its owner's record; the rule on the cycle's last `reuse` stands in `crash.rs` beside the reuse record.
 //! - [`waits`] holds the two commands that wait on the delay, which the two cases below run on a cell.
 
 mod count;
@@ -20,7 +21,7 @@ pub(crate) use count::{
 pub(crate) use delay::{Delayed, instant_us};
 pub(crate) use form::{Form, Settled, unreached};
 pub(crate) use rig::{Kept, Rig, kept};
-pub(crate) use waits::{Waiting, quieting, settling, wall_us};
+pub(crate) use waits::{SETTLE_RESERVE, Waiting, quieting, settling, wall_us};
 
 #[test]
 #[ignore = "needs a cell: root, a bound EBS volume whose owner a gated start launched with the instant late, a state directory of this cell alone that holds the cell's delay record, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_SETTLE"]

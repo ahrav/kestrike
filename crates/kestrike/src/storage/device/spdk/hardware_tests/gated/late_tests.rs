@@ -1019,6 +1019,7 @@ fn an_instant_of_the_delay_s_record_reads_to_the_microsecond_and_one_out_of_its_
         ("2026-12-15T22:01:00.123456789Z", STATED_US + 123_456),
         ("2026-12-15T22:01:00.000000999Z", STATED_US),
         ("2024-02-29T23:59:59Z", 1_709_251_199 * second),
+        ("2000-02-29T12:00:00Z", 951_825_600 * second),
         ("2000-03-01T00:00:00Z", 951_868_800 * second),
         ("2100-02-28T12:00:00Z", 4_107_499_200 * second),
         ("2027-01-01T00:00:00Z", 1_798_761_600 * second),
@@ -1180,8 +1181,8 @@ fn counted_late(writes: u64, reads: u64, window_closed: bool) -> Late {
 
 /// A stand-in for the owner of start 1. Each turn answers an ask that stands unanswered with a record of the
 /// next count of `outstanding`, and of the last one again once the others are spent; with no count it answers
-/// nothing. `alone` names the one count of the record's three that takes the scripted count: 1 for the metadata
-/// commands, 2 for the command table's commands.
+/// nothing. `alone` names the one count of the record's three that takes the scripted count: 0 for the payload
+/// writes, 1 for the metadata commands, 2 for the command table's commands.
 struct Answering<'o> {
     dir: &'o Path,
     outstanding: RefCell<VecDeque<u64>>,
@@ -1314,8 +1315,8 @@ fn settle_settled_waits_for_the_delay_s_end_and_for_a_record_with_no_command_out
 }
 
 #[test]
-fn settle_settled_waits_on_a_metadata_command_or_a_table_command_that_stands_outstanding_alone() {
-    for alone in [1, 2] {
+fn settle_settled_waits_on_each_count_of_the_record_that_stands_outstanding_alone() {
+    for alone in [0, 1, 2] {
         let cycle = Cycle::new();
         let (dir, base) = (cycle.dir(), cycle.base());
         cycle.started(1, &late(TIMEOUT_US));
@@ -1348,12 +1349,25 @@ fn settle_settled_exits_1_at_its_limit_and_2_where_the_cycle_or_the_delay_s_reco
     };
     let (name, end_us) = (Delayed::name(base), STATED_US + 2_000_000);
     let idle = Answering::of(dir, &[0]);
+    // The form `killed` reads no delay and asks at once, so its refusal stands on the armed record alone.
+    let asked = |owner: &Answering<'_>| {
+        let waited = scripted(owner, &[], 1_000, |waiting, out| {
+            settling(base, Form::Killed, waiting, out)
+        });
+        let record: Option<Settled> = recorded(dir, "settle", 1, base).unwrap();
+        (waited.exit, waited.out, owner.answered.get(), record)
+    };
     cycle.started(1, &Given::default());
     delayed(dir, &name, (STATED_US, end_us), 300);
     assert_eq!(
         settle(&idle, &[end_us], 1_000),
         (2, String::new(), 0, None),
         "a start that was armed with no instant"
+    );
+    assert_eq!(
+        asked(&idle),
+        (2, String::new(), 0, None),
+        "a start that was armed with no instant, in the form killed"
     );
     let streaming = Given {
         instant: Some(Instant::Streaming),
@@ -1364,6 +1378,11 @@ fn settle_settled_exits_1_at_its_limit_and_2_where_the_cycle_or_the_delay_s_reco
         settle(&idle, &[end_us], 1_000),
         (2, String::new(), 0, None),
         "a start that was armed with another instant than late"
+    );
+    assert_eq!(
+        asked(&idle),
+        (2, String::new(), 0, None),
+        "a start that was armed with another instant than late, in the form killed"
     );
     cycle.started(1, &late(TIMEOUT_US));
     std::fs::remove_file(dir.join(&name)).unwrap();
@@ -1484,8 +1503,8 @@ fn quiet_returns_only_behind_the_delay_s_end_plus_its_latency_and_makes_no_ask()
     assert!(!pauses.is_empty() && pauses.iter().all(|pause| *pause == short));
     assert_eq!(quiet(&[], 1_000).0, 1, "an unreadable wall clock");
     assert!(
-        !dir.join(record_name("ask", 1)).exists() && !dir.join("owner.sock").exists(),
-        "quiet asks the owner nothing"
+        !dir.join(record_name("ask", 1)).exists(),
+        "quiet places no ask for the owner's record"
     );
     // The clock the commands hold against the delay's instants reads microseconds since the Unix epoch.
     let system = || {
@@ -1584,8 +1603,9 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
     );
     assert_eq!(cut(record(0, counted_late(2, 3, false)), settled), "");
 
-    // The form `killed` reads the writes held at the kill: the payload writes and the metadata commands, and
-    // nothing of the command table's count, which a read or a reservation command raises as well.
+    // The form `killed` reads the writes the record names held at the settle's ask, ahead of the kill: the payload
+    // writes and the metadata commands, and nothing of the command table's count, which a read or a reservation
+    // command raises as well.
     let held = |payload_writes: u64, metadata_commands: u64, table_commands: u64| {
         let mut record = asked_record(Some(2), 0, Some(counted_late(4, 4, true)));
         record.outstanding.payload_writes = payload_writes;
@@ -1662,6 +1682,44 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
     let uncounted = cut(Some(asked_record(Some(2), 0, None)), settled);
     assert!(uncounted.contains("kept no counts"), "{uncounted}");
     assert!(cut(None, settled).contains("left no record"));
+
+    // A cycle that missed its event is no result, also where its last reuse ended at a hit with other bytes:
+    // the rules on the owner's record cut ahead of the rule on the reuse and of its exemption.
+    let mut changed = reuse_record(2, &[]);
+    (changed.acked, changed.other) = (Some(0), vec![9]);
+    let unmet = [
+        (record(0, counted_late(0, 0, false)), settled),
+        (record(0, counted_late(1, 1, false)), killed),
+    ];
+    for (record, form) in unmet {
+        let interrupted = interrupted(record, form);
+        let why = unreached(&interrupted, Some(&changed), (10, 3), &ledger);
+        assert!(
+            why.as_deref().is_some_and(|why| why.contains("counts 0 ")),
+            "a missed precondition and a hit with other bytes: {why:?}"
+        );
+    }
+
+    // A start that left no armed record while its owner kept the counts of `late` is no result in either form;
+    // one with no armed record and no counts is judged as every unarmed start.
+    for form in [settled, killed] {
+        let unarmed = Interrupted {
+            armed: None,
+            ..interrupted(record(1, kept), form)
+        };
+        let why = unreached(&unarmed, Some(&refilled), (10, 3), &ledger);
+        assert!(
+            why.as_deref()
+                .is_some_and(|why| why.contains("left no armed record")),
+            "{why:?}"
+        );
+    }
+    let plain = Interrupted {
+        armed: None,
+        settled: None,
+        ..interrupted(Some(asked_record(Some(2), 1, None)), None)
+    };
+    assert_eq!(unreached(&plain, Some(&refilled), (10, 3), &ledger), None);
 }
 
 #[test]
@@ -1795,8 +1853,66 @@ fn the_check_s_report_states_the_form_and_the_owner_s_counts_with_the_late_write
     assert!(
         report.get("late_writes").is_none()
             && report.get("settle").is_none()
+            && report.get("held_payload_writes").is_none()
             && report.get("reuse_refilled").is_none(),
         "a cycle with no late instant states none of the members: {report}"
+    );
+
+    let held = interrupted(
+        Some(asked_record(Some(2), 2, Some(kept))),
+        Some((Form::Killed, 2)),
+    );
+    let (report, verdict) = rule(&held, Some(&partly));
+    assert!(verdict.is_ok());
+    assert_eq!(
+        (
+            &report["held_payload_writes"],
+            &report["held_metadata_commands"]
+        ),
+        (&json!(2), &json!(0)),
+        "the report states the two counts of writes that the record names outstanding"
+    );
+}
+
+#[test]
+fn settle_exits_2_where_the_state_directory_lacks_the_entries_it_reserves() {
+    let cycle = Cycle::new();
+    let (dir, base) = (cycle.dir(), cycle.base());
+    cycle.started(1, &late(TIMEOUT_US));
+    // One entry short of the scan's budget: the scans of the cycle's records still pass, and the room that
+    // `settle` reserves for its record and its ask is not there.
+    let scan = super::super::cell::exercise::SCAN_ENTRIES;
+    let held = std::fs::read_dir(dir).unwrap().count();
+    for pad in held..scan - 1 {
+        std::fs::write(dir.join(format!("pad.{pad}")), b"").unwrap();
+    }
+    let owner = Answering::of(dir, &[0]);
+    let waited = scripted(&owner, &[], 1_000, |waiting, out| {
+        settling(base, Form::Killed, waiting, out)
+    });
+    let record: Option<Settled> = recorded(dir, "settle", 1, base).unwrap();
+    assert_eq!(
+        (
+            waited.exit,
+            waited.out.as_str(),
+            owner.answered.get(),
+            record
+        ),
+        (2, "", 0, None),
+        "settle refuses ahead of its ask and writes nothing"
+    );
+    assert!(scan - held > super::late::SETTLE_RESERVE);
+    for pad in scan - 1 - super::late::SETTLE_RESERVE..scan - 1 {
+        std::fs::remove_file(dir.join(format!("pad.{pad}"))).unwrap();
+    }
+    let waited = scripted(&owner, &[], 1_000, |waiting, out| {
+        settling(base, Form::Killed, waiting, out)
+    });
+    assert_eq!(
+        (waited.exit, owner.answered.get()),
+        (0, 1),
+        "with the reserved entries free it asks and takes the record: {}",
+        waited.out
     );
 }
 
@@ -1965,6 +2081,8 @@ fn a_start_under_a_terminal_delayed_by_300_ms_opens_warm_and_answers_a_get() {
         },
     );
     assert_eq!((first.open, sent.0), (Opened::Cold, 0), "{first:?}");
+    // The two tenures share one set of counts, so the second start is held to a rise over the first's.
+    let before = Keeping::of(Rc::clone(&counts)).stated();
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
     delay.raise(true);
@@ -2003,8 +2121,9 @@ fn a_start_under_a_terminal_delayed_by_300_ms_opens_warm_and_answers_a_get() {
     );
     let met = met.late.expect("the owner keeps the counts");
     assert!(
-        met.writes + met.reads >= 1,
-        "a command of the start ended later than the timeout, so the start ran under the delay: {met:?}"
+        met.writes + met.reads > before.writes + before.reads,
+        "a command of the second start ended later than the timeout, so that start ran under the delay: \
+         {met:?} behind {before:?}"
     );
     assert!(
         got.0,
@@ -2017,8 +2136,9 @@ fn a_start_under_a_terminal_delayed_by_300_ms_opens_warm_and_answers_a_get() {
     );
 }
 
-/// The timeout and the latency of the cycles' cases, a tenth of the exercise's two values: a cycle sends one
-/// round of `reuse` under the delay, and each of its commands takes the latency.
+/// The timeout and the latency of the settled cycle's case, a tenth of the exercise's two values: that cycle
+/// sends one round of `reuse` under the delay over 8 keys, and each of its commands takes the latency. The
+/// killed cycle's case runs the exercise's own values over 3 keys.
 const SCALED_TIMEOUT_US: u64 = TIMEOUT_US / 10;
 const SCALED_LATENCY: Duration = Duration::from_millis(30);
 
@@ -2358,12 +2478,20 @@ struct Erring<C> {
     unfilled: Vec<(u64, Replied)>,
     /// The key whose refill the connection fails with an error of its own.
     failing: Option<u64>,
+    /// The key whose refill is answered as refused under another session than the open record's.
+    foreign: Option<u64>,
 }
 
 impl<C: Call> Call for Erring<C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
         if request.op == Op::Fill && Some(request.key) == self.failing {
             return Err("the connection of this case fails the refill".to_owned());
+        }
+        if request.op == Op::Fill && Some(request.key) == self.foreign {
+            return Ok(Reply {
+                session: self.session + 1,
+                replied: Replied::Refused,
+            });
         }
         let answered = match request.op {
             Op::Get => (Some(request.key) == self.unread).then_some(Replied::Error),
@@ -2382,22 +2510,38 @@ impl<C: Call> Call for Erring<C> {
     }
 }
 
+/// What one run of the reuse case adds to the answers its connection scripts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Twist {
+    Plain,
+    /// The connection fails the first key's refill with an error of its own.
+    Failing,
+    /// The first key's refill is answered as refused under another session than the open record's.
+    Foreign,
+    /// The start was given no instant, and an armed record of another instant than `late` stands for it.
+    Armed,
+}
+
 #[test]
 fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_other_reuse_ends_at_it()
  {
     // Behind `late` the pass goes on past each act with no acknowledgment. Behind no instant it ends at the
-    // first one: at an unanswered read, and with every read answered at a refill answered with either word.
-    // Behind `late` too, a refill that the connection fails ends the pass, and its record counts no refill.
+    // first one: at an unanswered read, and with every read answered at a refill answered with either word;
+    // so it does behind a start whose armed record names another instant. Behind `late` too, a refill that
+    // the connection fails ends the pass, and its record counts no refill; and so does a refill answered
+    // under another session, whatever the answer reads.
     let words = [Replied::Refused, Replied::Error];
     let exchanged = [Replied::Error, Replied::Refused];
     let runs = [
-        (late(TIMEOUT_US), true, words.clone(), false),
-        (Given::default(), true, words.clone(), false),
-        (Given::default(), false, words.clone(), false),
-        (Given::default(), false, exchanged, false),
-        (late(TIMEOUT_US), false, words, true),
+        (late(TIMEOUT_US), true, words.clone(), Twist::Plain),
+        (Given::default(), true, words.clone(), Twist::Plain),
+        (Given::default(), false, words.clone(), Twist::Plain),
+        (Given::default(), false, exchanged, Twist::Plain),
+        (Given::default(), true, words.clone(), Twist::Armed),
+        (late(TIMEOUT_US), false, words.clone(), Twist::Failing),
+        (late(TIMEOUT_US), false, words, Twist::Foreign),
     ];
-    for (given, unread, [second, third], failing) in runs {
+    for (given, unread, [second, third], twist) in runs {
         let tolerant = given.instant == Some(Instant::Late);
         let cycle = Cycle::new();
         let exercise = &cycle.exercise;
@@ -2413,11 +2557,20 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
             counts: tolerant.then(|| Rc::clone(&counts)),
         };
         let delay = Delay::of(LATENCY);
-        let (first, (keys, rows, reused, record)) =
+        let (first, (keys, (rows, session), reused, record)) =
             tenure(&cycle, (&mut rig, &mut kept), start, &delay, |kill| {
                 assert_eq!(fill(exercise, &given).0, 0);
                 let held = Book::open(dir, &exercise.header()).unwrap().unwrap().0;
                 let (keys, rows) = (filled(&held), held.lines.len() as u64);
+                let session = held.lines.last().map(|line| line.session);
+                if twist == Twist::Armed {
+                    let streaming = Given {
+                        instant: Some(Instant::Streaming),
+                        ..Given::default()
+                    };
+                    let armed = super::commands::armed(exercise, (Instant::Streaming, &streaming));
+                    assert_eq!(armed, 0, "the armed record of another instant");
+                }
                 let erring = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
                     let call = commands::remote(exercise, acts, opening)?;
                     Ok(Erring {
@@ -2425,24 +2578,29 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
                         session: opening.session.unwrap(),
                         unread: unread.then_some(keys[0].0),
                         unfilled: vec![(keys[1].0, second.clone()), (keys[2].0, third.clone())],
-                        failing: failing.then_some(keys[0].0),
+                        failing: (twist == Twist::Failing).then_some(keys[0].0),
+                        foreign: (twist == Twist::Foreign).then_some(keys[0].0),
                     })
                 };
                 let reused = reusing(exercise, erring, &mut clock_us);
                 let record = quiesced(dir, base);
                 kill.store(true, Ordering::Release);
-                (keys, rows, reused, record)
+                (keys, (rows, session), reused, record)
             });
         assert_eq!(first.open, Opened::Cold, "{first:?}");
         let tally: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
         let grown = cycle.ledger().lines.len() as u64 - rows;
         let line = state::read(dir, &record_name("reuse", 1)).unwrap().unwrap();
-        if failing {
+        if matches!(twist, Twist::Failing | Twist::Foreign) {
             assert_eq!(
                 (reused, tally.read, tally.exact, tally.acked, grown),
                 (1, 1, 1, Some(0), 0),
-                "a refill that the connection fails ends the pass, and the record counts no refill for \
-                 the exact hit ahead of it: {tally:?}"
+                "a refill that the connection fails, and one answered under another session, ends the \
+                 pass, and the record counts no refill for the exact hit ahead of it: {tally:?}"
+            );
+            assert!(
+                tally.unacked.is_empty(),
+                "the refill that ended the pass is no tolerated answer: {tally:?}"
             );
             continue;
         }
@@ -2476,6 +2634,19 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
             (read - 3, rows + grown, Some(read - 3)),
             "an act with no acknowledgment takes no row, the rows stay in step with the owner's count, \
              and the record counts the refills that took one"
+        );
+        let ledger = cycle.ledger();
+        let appended = ledger.lines[rows as usize..].iter();
+        let appended: Vec<_> = appended
+            .map(|line| (line.op, (line.key, line.version), Some(line.session)))
+            .collect();
+        let acknowledged: Vec<_> = (keys[3..].iter())
+            .map(|row| (Op::Fill, *row, session))
+            .collect();
+        assert_eq!(
+            appended, acknowledged,
+            "the rows the pass appended are the fills of the acknowledged keys, in their order and under \
+             the tenure's session, and none of a key left unanswered or unacknowledged"
         );
         assert!(
             line.contains("\"unanswered\":[") && line.contains("\"unacked\":["),

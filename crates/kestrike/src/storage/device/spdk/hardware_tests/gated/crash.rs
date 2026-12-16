@@ -54,7 +54,9 @@ use super::late::{self, Settled};
 
 /// The period at which a command reads the state directory for the owner's record.
 const WATCH: Duration = Duration::from_millis(10);
-/// The least time between two asks of a `fill` that waits for every acknowledged act to be owed.
+/// The least time between two asks of a command that asks again: a `fill` that waits for every acknowledged act
+/// to be owed, and `settle` in the form `settled`, which waits for a record with no command outstanding. A
+/// change of the value moves both periods.
 pub(super) const ASK_AGAIN: Duration = Duration::from_millis(100);
 /// `reuse` reserves 8 state-directory entries: its record, its asks and a staging name for each.
 const REUSE_RESERVE: usize = 8;
@@ -222,8 +224,8 @@ fn watched(
 ///
 /// # Errors
 ///
-/// `refill` returns the ledger's refusal of the row, the channel's error, and an error for an acknowledgment
-/// under another session than `session`.
+/// `refill` returns the ledger's refusal of the row, the channel's error, and an error for an answer under
+/// another session than `session`, whatever the answer reads.
 fn refill(
     call: &mut dyn Call,
     book: &mut Book,
@@ -233,8 +235,8 @@ fn refill(
 ) -> Result<Replied, String> {
     book.room(Op::Fill, key, version, session)?;
     let reply = call.call(asked(pattern, Op::Fill, key, version))?;
+    sessioned(&reply, session)?;
     if reply.replied == Replied::Acked {
-        sessioned(&reply, session)?;
         book.append(Op::Fill, key, version, session)?;
     }
     Ok(reply.replied)
@@ -404,7 +406,9 @@ pub(crate) fn filling<C: Call>(
 }
 
 /// The start that a cycle's last start stands behind, the interrupted one: its session, what it was armed with,
-/// the record its owner left, and the record of the `settle` that ran behind it.
+/// the record its owner left, and, behind a start that was armed with `late`, the record of the `settle` that
+/// ran behind it. Behind any other start no settle record is read, so an exercise with no `settle` step rests
+/// on none.
 pub(super) struct Interrupted {
     pub(super) ordinal: u64,
     pub(super) session: Option<u64>,
@@ -418,12 +422,18 @@ impl Interrupted {
         let Some((ordinal, opening)) = instants::earlier(dir, base, last)? else {
             return Ok(None);
         };
+        let armed = Armed::read(dir, base, ordinal)?;
+        let late = (armed.as_ref()).is_some_and(|armed| armed.instant == Instant::Late);
+        let settled = match late {
+            true => Settled::read(dir, base, ordinal)?,
+            false => None,
+        };
         Ok(Some(Self {
             ordinal,
             session: opening.session,
-            armed: Armed::read(dir, base, ordinal)?,
+            armed,
             record: Record::read(dir, base, ordinal)?,
-            settled: Settled::read(dir, base, ordinal)?,
+            settled,
         }))
     }
 
@@ -648,10 +658,13 @@ impl<C: Call> Call for Tap<'_, C> {
     }
 }
 
-/// `unfilled` names a cycle behind `late` no result where its last `reuse` had no refill acknowledged: such a
-/// cycle filled nothing over the space the late or the held writes name. It names the cycle so as well where no
-/// `reuse` ran behind the last start, and where one ran that counted no refill because that start was not armed
-/// with `late`. A `reuse` that ended at a hit with other bytes is judged, whatever it refilled.
+/// `unfilled` names a cycle behind `late` no result where its last `reuse` had no refill acknowledged: no refill
+/// of such a cycle is known to have filled over the space the late or the held writes name. A refill that the
+/// owner answered with an error may have been published or not, and the record counts it with the refused ones.
+/// `unfilled` names the cycle so as well where no `reuse` ran behind the last start, and where one ran that
+/// counted no refill because that start was not armed with `late`. A `reuse` that ended at a hit with other
+/// bytes is judged, whatever it refilled. One acknowledged refill is a lower bound: the count names no extent,
+/// so it does not show that a refill covered the extent of a write the interrupted tenure held.
 fn unfilled(reused: Option<&Reused>) -> Option<String> {
     let Some(reused) = reused else {
         return Some("no reuse ran behind the cycle's last start".to_owned());
@@ -672,14 +685,22 @@ fn unfilled(reused: Option<&Reused>) -> Option<String> {
 /// device operations of the instant's kind; the reuse record covers fewer ranges than the record names and names
 /// no hit with other bytes, at which a reuse ends; or the instant is `streaming` and the interrupted session's
 /// rows behind the pattern's `acts` number the stream's rounds times the `refilled` keys, so the kill interrupted
-/// no refill. Behind `late` the reasons are those of [`late::unreached`] and of [`unfilled`].
+/// no refill. Behind `late` the reasons are those of [`late::unreached`] and of [`unfilled`]. A start with no
+/// armed record whose owner's record holds the counts that only a start with `late` has its owner keep is no
+/// result either: the cycle's records do not agree on what it was armed with.
 pub(super) fn unreached(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
     (acts, refilled): (u64, u64),
     ledger: &Ledger,
 ) -> Option<String> {
-    let (start, instant) = (interrupted.ordinal, interrupted.instant()?);
+    let start = interrupted.ordinal;
+    let Some(instant) = interrupted.instant() else {
+        let kept = (interrupted.record.as_ref()).is_some_and(|record| record.late.is_some());
+        return kept.then(|| {
+            format!("start {start} left no armed record, and its owner kept the counts of late")
+        });
+    };
     let word = instant.word();
     let Some(record) = &interrupted.record else {
         return Some(format!(
@@ -816,9 +837,12 @@ fn judged(
 /// is another than the report's `missed_fills`: the two are one count taken twice, so a difference is a fault of
 /// the harness's own account. The result reads `check:1` where the reuse record names a hit with other bytes,
 /// whatever the standing verdict reads; where the standing verdict holds and [`misses`] counts a miss that
-/// fails, it reads `check:missed-fill`. Behind `late` the report also states the cycle's form, the timeout and
-/// the owner's counts, the late writes apart from the late reads, and of the cycle's last `reuse` the refills
-/// the owner acknowledged and the keys it left unanswered and unacknowledged.
+/// fails, it reads `check:missed-fill`. Behind `late`, where the owner's record holds its counts, the report
+/// also holds the members `settle` (the cycle's form), `timeout_us`, `late_writes`, `late_reads`, `late_others`,
+/// `timeout_reports` and `window_closed`, the two counts of writes the record names outstanding
+/// (`held_payload_writes`, `held_metadata_commands`), and of the cycle's last `reuse` three counts: the refills
+/// the owner acknowledged (`reuse_refilled`) and the keys it left unanswered and unacknowledged
+/// (`reuse_unanswered`, `reuse_unacked`). The reuse record names those keys.
 pub(super) fn ruled(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -862,8 +886,9 @@ pub(super) fn ruled(
     for (member, value) in members.as_object().into_iter().flatten() {
         report[member.as_str()] = value.clone();
     }
-    let kept = interrupted.record.as_ref().and_then(|record| record.late);
-    if let Some(kept) = kept.filter(|_| interrupted.instant() == Some(Instant::Late)) {
+    let late = interrupted.instant() == Some(Instant::Late);
+    let record = interrupted.record.as_ref().filter(|_| late);
+    if let Some((record, kept)) = record.and_then(|record| Some((record, record.late?))) {
         let settle = interrupted.settled.as_ref().map(|settled| settled.settle);
         report["settle"] = json!(settle.map(late::Form::word));
         report["timeout_us"] = kept.timeout_us.into();
@@ -872,6 +897,8 @@ pub(super) fn ruled(
         report["late_others"] = kept.others.into();
         report["timeout_reports"] = kept.reports.into();
         report["window_closed"] = kept.window_closed.into();
+        report["held_payload_writes"] = record.outstanding.payload_writes.into();
+        report["held_metadata_commands"] = record.outstanding.metadata_commands.into();
         let acked = reused.and_then(|reused| reused.acked).unwrap_or(0);
         report["reuse_refilled"] = acked.into();
         report["reuse_unanswered"] = reused.map_or(0, |reused| reused.unanswered.len()).into();
