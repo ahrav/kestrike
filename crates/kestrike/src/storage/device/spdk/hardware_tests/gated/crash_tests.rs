@@ -939,7 +939,11 @@ fn a_reuse_publishes_its_record_in_the_directory_it_holds_whatever_the_state_pat
  {
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
-    let (reused, planted, kept) = behind_a_kill(&cycle, || {
+    let (reused, planted, kept, before) = behind_a_kill(&cycle, || {
+        let before = {
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            held.expect("the cycle's ledger").0.lines.len() as u64
+        };
         let swapped = RefCell::new(None);
         let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
             let call = commands::remote(exercise, acts, opening)?;
@@ -949,7 +953,7 @@ fn a_reuse_publishes_its_record_in_the_directory_it_holds_whatever_the_state_pat
         let reused = reusing(exercise, own_euid(), connect, &mut clock_us);
         let swapped = swapped.into_inner().expect("the reuse connected");
         let kept = state::read(&swapped.aside, &record_name("reuse", 2)).unwrap();
-        (reused, swapped.planted(), kept)
+        (reused, swapped.planted(), kept, before)
     });
     assert_eq!(reused, 0);
     assert_eq!(
@@ -967,6 +971,11 @@ fn a_reuse_publishes_its_record_in_the_directory_it_holds_whatever_the_state_pat
         (tally.read, tally.exact + tally.missed.len() as u64),
         (keys, keys),
         "{tally:?}"
+    );
+    assert_eq!(
+        cycle.ledger().lines.len() as u64 - before,
+        tally.exact,
+        "the row of each refill sent behind the swap stands in the held directory's ledger"
     );
 }
 
@@ -995,15 +1004,28 @@ fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
 fn a_check_judges_in_the_directory_it_holds_where_another_takes_the_state_path_behind_the_standing_check()
  {
     let cycle = Cycle::new();
-    let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let ((exit, out), planted, report) = behind_a_kill(&cycle, || {
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let (((exit, out), planted, report), refusal) = behind_a_kill(&cycle, || {
         let swapped = RefCell::new(None);
         let checked = check_behind(exercise, || {
             *swapped.borrow_mut() = Some(Swapped::of(dir));
         });
         let swapped = swapped.into_inner().expect("the standing check connected");
         let report = state::read(&swapped.aside, &record_name("check", 2)).unwrap();
-        (checked, swapped.planted(), report)
+        let judged = (checked, swapped.planted(), report);
+        drop(swapped);
+        let swapped = RefCell::new(None);
+        let later = record_name("start", 3);
+        let refused = check_behind(exercise, || {
+            let start = start_record(base, 3, FIRST_BOOT, (1_000_000, None, None), true);
+            state::publish(dir, &later, start.as_bytes()).unwrap();
+            *swapped.borrow_mut() = Some(Swapped::of(dir));
+        });
+        let swapped = swapped.into_inner().expect("the standing check connected");
+        let planted = swapped.planted();
+        drop(swapped);
+        std::fs::remove_file(dir.join(&later)).unwrap();
+        (judged, (refused, planted))
     });
     let result = tagged(&out, "RESULT").expect("a RESULT line");
     assert_eq!((exit, result["ok"].as_bool()), (0, Some(true)), "{out}");
@@ -1017,6 +1039,18 @@ fn a_check_judges_in_the_directory_it_holds_where_another_takes_the_state_path_b
         (&report["interrupted"], &report["result"]),
         (&json!(1), &result),
         "the report in the held directory holds the crash's members: {report}"
+    );
+    let ((exit, out), planted) = refusal;
+    assert_eq!(
+        (exit, out.as_str(), planted),
+        (1, "", Vec::new()),
+        "a check refused behind a later start and a swap writes nothing in the other directory either"
+    );
+    let report = cycle.report(2);
+    assert_eq!(
+        (&report["result"], report["no_result"].is_string()),
+        (&Value::Null, true),
+        "and its void stands in the report of the held directory: {report}"
     );
 }
 
