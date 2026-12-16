@@ -112,10 +112,22 @@ pub(super) fn inline_spans(code: &str) -> Vec<Range<usize>> {
 /// where it never closes. The body of a function, of a macro's definition or call and of an
 /// inline module each stand inside one.
 pub(super) fn nested(code: &str) -> Vec<Range<usize>> {
+    groups(code, true)
+}
+
+/// The outermost parenthesis and bracket groups of `code`, a text's masked code, by the rule of
+/// [`nested`], counting only parentheses and brackets toward depth. Parenthesized or bracketed
+/// macro input falls within a group. An inline module's braces preserve the surrounding depth.
+pub(super) fn enclosed(code: &str) -> Vec<Range<usize>> {
+    groups(code, false)
+}
+
+fn groups(code: &str, braces: bool) -> Vec<Range<usize>> {
     let mut groups = Vec::new();
     let (mut depth, mut opened) = (0_usize, 0);
     for (at, byte) in code.bytes().enumerate() {
         match byte {
+            b'{' | b'}' if !braces => (),
             b'{' | b'(' | b'[' => {
                 if depth == 0 {
                     opened = at;

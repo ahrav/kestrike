@@ -437,3 +437,39 @@ fn a_placed_root_refuses_a_sibling_with_a_lone_carriage_return_ahead_of_a_line_e
         [("lib.rs", spliced.to_owned())]
     );
 }
+
+/// Tokens inside the parentheses or brackets of a macro call are the call's input. `placed_root`
+/// preserves the attributed `include!("returned.rs")` as macro input and splices the top-level
+/// include. Inside an inline module, `placed_root` splices an unattributed include and rejects
+/// an include with an outer attribute.
+#[test]
+fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
+    let scratch = Scratch::new("sibling-inert");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
+    fs::write(source.join("returned.rs"), "// note\rfn hidden() {}\n").unwrap();
+    let lib = source.join("lib.rs");
+    for (open, close) in [("(", ")"), ("[", "]")] {
+        let inert =
+            format!("discard!{open}\n#[cfg(any())]\ninclude!(\"returned.rs\");\n{close};\n");
+        fs::write(&lib, format!("{inert}include!(\"body.rs\");\n")).unwrap();
+        let read = ("lib.rs", format!("{inert}#[test]\nfn t() {{}}\n\n"));
+        assert_eq!(placed_root(&package, false).expect(open), Some(read));
+        let refused = crate_roots(&package).expect_err(open);
+        assert_eq!(refused.path(), lib, "{open}");
+    }
+    let held = "mod held {\n    #[cfg(any())]\n    include!(\"body.rs\");\n}\n";
+    fs::write(&lib, held).unwrap();
+    let refused = placed_root(&package, false).unwrap_err();
+    assert_eq!(refused.path(), lib);
+    let words = refused.error().to_string();
+    assert!(
+        words.starts_with("an outer attribute on the include"),
+        "{words}"
+    );
+    fs::write(&lib, held.replace("    #[cfg(any())]\n", "")).unwrap();
+    let read = ("lib.rs", "mod held {\n#[test]\nfn t() {}\n\n}\n".to_owned());
+    assert_eq!(placed_root(&package, false).unwrap(), Some(read));
+}

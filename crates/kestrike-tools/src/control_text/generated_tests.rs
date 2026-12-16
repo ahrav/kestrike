@@ -8,7 +8,8 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use super::{GENERATED, KEYWORDS, list, spliced};
+use super::{GENERATED, KEYWORDS, list, spliced, spliced_with};
+use crate::control_text::declarations::nested;
 use crate::control_text::roots::read_source;
 use crate::control_text::{Reader, Start};
 use crate::paths::tests::Scratch;
@@ -592,4 +593,59 @@ fn a_placed_read_declares_the_modules_of_an_include_behind_a_byte_order_mark() {
         let text = reader.control_text_from(id, tools, start).unwrap();
         assert!(text.contains(body), "{id}: {text}");
     }
+}
+
+/// Tokens inside the parentheses or brackets of a macro call are the call's input. The splice
+/// preserves the macro input, including `#[cfg(any())]`, and expands the top-level
+/// `CASES_INCLUDE` once.
+#[test]
+fn an_include_inside_a_macro_call_s_parentheses_or_brackets_stays_as_written() {
+    let top = planted("generated-inert");
+    let includer = top.0.join("crates").join(TOOLS).join("tests/tools.rs");
+    let tools = OsStr::new(TOOLS);
+    let declared =
+        "#[path = \"grouped/mod.rs\"]\nmod grouped;\n#[path = \"single.rs\"]\nmod single;\n";
+    for (open, close) in [("(", ")"), ("[", "]")] {
+        let inert = format!("discard!{open}\n#[cfg(any())]\n{CASES_INCLUDE}{close};\n");
+        let text = format!("{inert}{CASES_INCLUDE}");
+        let read = spliced(text.clone(), &includer).expect(open);
+        assert_eq!(read, format!("{inert}{declared}"), "{open}");
+        fs::write(&includer, &text).unwrap();
+        let mut reader = Reader::new(&top.0);
+        let declared = reader.declares_test_from("single::holds", tools, Start::Target("tools"));
+        assert!(declared.expect(open), "{open}");
+    }
+}
+
+/// The splice checks for a matching include in code before calling `nested`, and calls it once
+/// for a text with two such includes.
+#[test]
+fn the_splice_reads_the_delimiter_groups_once_and_for_an_include_in_code_alone() {
+    let top = planted("generated-groups");
+    let includer = top.0.join("crates").join(TOOLS).join("tests/tools.rs");
+    let counted = |text: &str| {
+        let mut reads = 0;
+        let groups = |masked: &str| {
+            reads += 1;
+            nested(masked)
+        };
+        let read = spliced_with(text.to_owned(), &includer, groups).unwrap();
+        (reads, read)
+    };
+    let passed = [
+        format!("// {CASES_INCLUDE}").repeat(64),
+        format!("/*\n{}*/\n", CASES_INCLUDE.repeat(64)),
+        format!("const TEXT: &str = \"\n{CASES_INCLUDE}\";\n"),
+        TOOLS_INCLUDE.repeat(64),
+    ]
+    .concat();
+    let (reads, read) = counted(&passed);
+    assert_eq!(reads, 0);
+    assert!(
+        read == passed,
+        "the splice changes a text with no include in code"
+    );
+    let (reads, read) = counted(&format!("{passed}{CASES_INCLUDE}{passed}{CASES_INCLUDE}"));
+    assert_eq!(reads, 1);
+    assert_eq!(read.matches("\nmod single;\n").count(), 2, "{read}");
 }

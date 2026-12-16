@@ -19,8 +19,10 @@
 //! path relative to the including file's directory, so the text it gives holds nothing of the
 //! place of the checkout.
 
+use std::cell::LazyCell;
 use std::fs;
 use std::io;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -29,6 +31,8 @@ use regex::Regex;
 use crate::classes::compiled;
 use crate::ownership::PathError;
 use crate::rust_text::code;
+
+use super::declarations::{nested, outermost};
 
 /// One module of a listed directory: `id` is the module's name, `root` the path of its source
 /// file under the directory as the caller names it, and `relative` the same file's path from the
@@ -254,10 +258,11 @@ impl Generated {
 /// `spliced` returns `text`, the source of the file at `path`, with each include of a file the
 /// tools crate's build script generates replaced by a declaration of each module the script
 /// writes there. An include counts where it stands in code at a line's start and outside every
-/// block, in the one file of a tools package, `crates/kestrike-tools` under any top, that
-/// includes that generated file: `src/tools/mod.rs` for `tools.rs` and `tests/tools.rs` for
-/// `cases.rs`. Every other text is returned as it is, and so is an include inside a block, whose
-/// modules the readers then do not reach. The script writes each module's root as an absolute
+/// delimiter group of [`nested`], in the one file of a tools package, `crates/kestrike-tools`
+/// under any top, that includes that generated file: `src/tools/mod.rs` for `tools.rs` and
+/// `tests/tools.rs` for `cases.rs`. `spliced` preserves all other text, including includes
+/// inside braces, parentheses, or brackets. Readers discover generated modules only through
+/// matching top-level includes. The script writes each module's root as an absolute
 /// path; `spliced` names the same file from the including file's directory, where Rust resolves
 /// a `#[path]` of a module declared at the top level of a `mod.rs` or of a crate's root. The
 /// script's other generated lines, a constant assertion, the `tools!` call and the constant
@@ -270,6 +275,17 @@ impl Generated {
 /// before: Rust applies such an attribute to every module of the list, and the declarations
 /// would carry it on the first alone.
 pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
+    spliced_with(text, path, nested)
+}
+
+/// `spliced_with` calls `groups` on the masked code at most once, when the first include stands
+/// in code and names the file's own list. `spliced_with` reuses those ranges to test whether
+/// each matching include is outermost.
+fn spliced_with(
+    text: String,
+    path: &Path,
+    groups: impl FnOnce(&str) -> Vec<Range<usize>>,
+) -> Result<String, PathError> {
     let includer = GENERATED
         .iter()
         .find_map(|generated| Some((generated, generated.package(path)?)));
@@ -280,18 +296,17 @@ pub(crate) fn spliced(text: String, path: &Path) -> Result<String, PathError> {
         return Ok(text);
     }
     let masked = code(&text);
+    let groups = LazyCell::new(|| groups(&masked));
     let mut spliced = String::new();
     let mut kept = 0;
     for found in INCLUDE.captures_iter(&text) {
         let whole = found.get_match();
         let in_code = masked[whole.range()].trim_start().starts_with("include!")
             && masked.as_bytes()[whole.end() - 1] == b';';
-        let before = &masked[..whole.start()];
-        let in_block = before.matches('{').count() != before.matches('}').count();
-        if !in_code || in_block || generated.file != &found[1] {
+        if !in_code || generated.file != &found[1] || !outermost(&groups, whole.start()) {
             continue;
         }
-        if attributed(before) {
+        if attributed(&masked[..whole.start()]) {
             let reason = "an outer attribute on the include of a generated module list applies \
                           to every module of the list, which the reader cannot restate";
             return Err(refused(path, reason.to_owned()));

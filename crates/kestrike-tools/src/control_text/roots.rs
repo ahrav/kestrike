@@ -1,5 +1,6 @@
 //! A crate's roots share a module directory. Only a root expands sibling includes.
 
+use std::cell::LazyCell;
 #[cfg(target_os = "linux")]
 use std::ffi::CString;
 use std::fs::{File, Metadata};
@@ -22,6 +23,7 @@ use crate::text::{LONE_RETURN, lone_return, newlines};
 #[cfg(target_os = "linux")]
 use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 
+use super::declarations::{enclosed, outermost};
 use super::generated;
 use super::walk::Walk;
 
@@ -288,7 +290,8 @@ pub(crate) fn placed_root(
 }
 
 /// `text`, the root at `root`, with each sibling include that stands in code and names a readable
-/// file of `source` replaced by that file's text, within [`LIMIT`] bytes in all.
+/// file of `source` replaced by that file's text, within [`LIMIT`] bytes in all. A strict `walk`
+/// preserves includes inside the parenthesis or bracket groups identified by [`enclosed`].
 ///
 /// # Errors
 ///
@@ -305,12 +308,16 @@ fn spliced(
     walk: Walk,
 ) -> Result<String, PathError> {
     let masked = code(text);
+    let groups = LazyCell::new(|| enclosed(&masked));
     let mut whole = String::new();
     let mut copied = 0;
     let mut bytes = text.len() as u64;
     for found in INCLUDE.captures_iter(text) {
         let call = found.get_match();
         if masked.as_bytes()[call.end() - 1] != b';' {
+            continue;
+        }
+        if walk.strict() && !outermost(&groups, call.start()) {
             continue;
         }
         let file = source.join(&found[1]);
