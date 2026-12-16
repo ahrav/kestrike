@@ -92,7 +92,44 @@ fn in_child(id: &str, body: impl FnOnce()) {
 
 /// Whether the marker names `id`, which holds only in that case's child.
 fn is_child(id: &str) -> bool {
-    std::env::var_os(MARKER).is_some_and(|marker| marker == id)
+    marks(std::env::var_os(MARKER).as_deref(), id)
+}
+
+fn marks(marker: Option<&std::ffi::OsStr>, id: &str) -> bool {
+    marker.is_some_and(|marker| marker == id)
+}
+
+#[test]
+fn a_marker_names_its_own_case_alone() {
+    let other = std::ffi::OsStr::new("source::joined_tests::another_case");
+    let own = std::ffi::OsStr::new(TRANSCRIPT_CASE);
+    assert!(marks(Some(own), TRANSCRIPT_CASE), "the case's own marker");
+    assert!(
+        !marks(Some(other), TRANSCRIPT_CASE),
+        "another case's marker"
+    );
+    assert!(!marks(None, TRANSCRIPT_CASE), "no marker");
+}
+
+/// `rerun` clears the inherited `MARKER` before applying `env`, so `case`
+/// takes the parent path unless `env` marks it as the child.
+fn rerun(case: &str, env: &[(&str, &str)], directory: Option<&Path>) -> Transcript {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", case, "--test-threads=1", "--nocapture"])
+        .env_remove(MARKER)
+        .envs(env.iter().copied());
+    if let Some(directory) = directory {
+        command.current_dir(directory);
+    }
+    transcribed(command, CHILD_DEADLINE)
+}
+
+fn passed(ran: &Transcript) -> bool {
+    let printed = String::from_utf8_lossy(&ran.printed);
+    ran.status.is_some_and(|status| status.success())
+        && !ran.cut
+        && printed.contains("test result: ok. 1 passed; 0 failed")
 }
 
 fn ran_in_child(id: &str, body: impl FnOnce()) -> Option<(Option<ExitStatus>, String)> {
@@ -116,7 +153,8 @@ fn ran_in_child(id: &str, body: impl FnOnce()) -> Option<(Option<ExitStatus>, St
     ))
 }
 
-/// The limit applies to the child's combined standard output and error.
+/// [`transcribed`] keeps at most this many bytes of a command's combined
+/// standard output and error.
 const TRANSCRIPT_BYTES: usize = 16 << 20;
 
 const PIECE: usize = 64 << 10;
@@ -375,6 +413,18 @@ const STATUS_BYTES: u64 = 1 << 20;
 
 fn filters() -> std::io::Result<u64> {
     let file = status_file()?;
+    let status = status_bytes(|offered| Read::read(&mut &file, offered))?;
+    let field = status
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"Seccomp_filters:"));
+    let field = field.ok_or_else(|| std::io::Error::other("no Seccomp_filters field"))?;
+    let count = std::str::from_utf8(field).map_err(std::io::Error::other)?;
+    count.trim().parse().map_err(std::io::Error::other)
+}
+
+fn status_bytes(
+    mut read: impl FnMut(&mut [u8]) -> std::io::Result<usize>,
+) -> std::io::Result<Vec<u8>> {
     let most = usize::try_from(STATUS_BYTES + 1).map_err(std::io::Error::other)?;
     let mut status = Vec::new();
     let mut block = [0_u8; 4096];
@@ -383,7 +433,7 @@ fn filters() -> std::io::Result<u64> {
         let room = block.len().min(most - status.len());
         let offered = &mut block[..room];
         offered.fill(0);
-        let read = match Read::read(&mut &file, offered) {
+        let read = match read(offered) {
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted && interrupted < 16 => {
                 interrupted += 1;
                 continue;
@@ -405,12 +455,21 @@ fn filters() -> std::io::Result<u64> {
     if u64::try_from(status.len()).map_or(true, |length| length > STATUS_BYTES) {
         return Err(std::io::Error::other("the status passes its bound"));
     }
-    let field = status
-        .split(|&byte| byte == b'\n')
-        .find_map(|line| line.strip_prefix(b"Seccomp_filters:"));
-    let field = field.ok_or_else(|| std::io::Error::other("no Seccomp_filters field"))?;
-    let count = std::str::from_utf8(field).map_err(std::io::Error::other)?;
-    count.trim().parse().map_err(std::io::Error::other)
+    Ok(status)
+}
+
+#[test]
+fn a_status_read_takes_its_bound_and_refuses_one_byte_past_it() {
+    let bound = usize::try_from(STATUS_BYTES).expect("the bound fits a usize");
+    for (given, kept) in [(bound, Some(bound)), (bound + 1, None)] {
+        let mut left = given;
+        let read = status_bytes(|block| {
+            let taken = left.min(block.len());
+            left -= taken;
+            Ok(taken)
+        });
+        assert_eq!(read.map(|bytes| bytes.len()).ok(), kept, "{given} bytes");
+    }
 }
 
 /// The link of a seccomp listener's descriptor, `anon_inode:seccomp
@@ -1072,24 +1131,11 @@ fn the_transcript_case_passes_under_a_relative_temporary_directory() {
     let mut held = Held::made(scratch("relative-temporary-directory"));
     held.create_directory("tmp")
         .expect("premise: the case makes its temporary directory");
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command
-        .args([
-            "--exact",
-            TRANSCRIPT_CASE,
-            "--test-threads=1",
-            "--nocapture",
-        ])
-        .env("TMPDIR", "tmp")
-        .env_remove(MARKER)
-        .current_dir(&held.path);
-    let ran = transcribed(command, CHILD_DEADLINE);
+    let ran = rerun(TRANSCRIPT_CASE, &[("TMPDIR", "tmp")], Some(&held.path));
     let printed = String::from_utf8_lossy(&ran.printed);
     let left = File::open(held.path.join("tmp")).and_then(|tmp| first_entry(&tmp));
     assert!(
-        ran.status.is_some_and(|status| status.success())
-            && !ran.cut
-            && printed.contains("test result: ok. 1 passed; 0 failed"),
+        passed(&ran),
         "the transcript case under TMPDIR=tmp ended with {:?} and printed:\n{printed}",
         ran.status
     );
@@ -1097,6 +1143,58 @@ fn the_transcript_case_passes_under_a_relative_temporary_directory() {
         matches!(left, Ok(None)),
         "the case leaves its temporary directory empty: {left:?}"
     );
+}
+
+#[test]
+fn the_watch_s_openat_0_case_passes_under_rust_backtrace() {
+    let case = "source::joined_tests::a_watch_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves_descriptor_0";
+    let ran = rerun(case, &[("RUST_BACKTRACE", "1")], None);
+    let printed = String::from_utf8_lossy(&ran.printed);
+    assert!(
+        passed(&ran),
+        "the openat-0 case under RUST_BACKTRACE=1 ended with {:?} and printed:\n{printed}",
+        ran.status
+    );
+}
+
+#[test]
+fn a_planted_link_replaced_by_one_of_equal_target_reads_as_replaced() {
+    let held = Held::made(scratch("planted-link-replaced"));
+    let target = std::path::absolute(&held.path).unwrap().join("target");
+    let path = held.path.join("link");
+    let aside = held.path.join("aside");
+    let planted =
+        Planted::new(target.clone(), path.clone()).expect("premise: the case plants a link");
+    let stood = planted.stands();
+    let replaced =
+        fs::rename(&path, &aside).and_then(|()| std::os::unix::fs::symlink(&target, &path));
+    let stands = planted.stands();
+    drop(planted);
+    let left = fs::read_link(&path).map(drop).map_err(|error| error.kind());
+    for made in [&path, &aside] {
+        let _ = fs::remove_file(made);
+    }
+    assert!(stood, "premise: the planted link stands");
+    assert!(
+        replaced.is_ok(),
+        "premise: a link of equal target replaces it: {replaced:?}"
+    );
+    assert!(!stands, "the replacing link reads as replaced");
+    assert_eq!(left, Ok(()), "the drop leaves the replacing link");
+}
+
+#[test]
+fn a_transcript_of_exactly_its_bound_is_kept_whole_and_one_byte_more_is_cut() {
+    for (printed, cut) in [(TRANSCRIPT_BYTES, false), (TRANSCRIPT_BYTES + 1, true)] {
+        let mut command = Command::new("sh");
+        command.args(["-c", &format!("head -c {printed} /dev/zero")]);
+        let ran = transcribed(command, CHILD_DEADLINE);
+        assert_eq!(
+            (ran.cut, ran.printed.len()),
+            (cut, TRANSCRIPT_BYTES),
+            "a command that prints {printed} bytes"
+        );
+    }
 }
 
 #[test]
@@ -1316,20 +1414,60 @@ fn a_held_directory_whose_path_gives_another_directory_is_left_as_it_stands() {
 #[test]
 fn a_case_that_panics_leaves_no_entry_of_its_held_directory() {
     let path = scratch("held-directory-unwound");
+    let link = scratch("held-directory-unwound-link");
     let unwound = panic::catch_unwind(|| {
         let mut held = Held::made(path.clone());
         held.create("sentinel")
             .expect("premise: the case adds an entry");
+        let target = std::path::absolute(&path).unwrap().join("sentinel");
+        let _planted = Planted::new(target, link.clone()).expect("premise: the case plants a link");
         panic::resume_unwind(Box::new("the case's own panic"));
     });
-    let left = fs::symlink_metadata(&path)
-        .map(drop)
-        .map_err(|error| error.kind());
+    let left = [&path, &link].map(|path| {
+        fs::symlink_metadata(path)
+            .map(drop)
+            .map_err(|error| error.kind())
+    });
     assert!(unwound.is_err(), "premise: the case's body panics");
     assert_eq!(
         left,
-        Err(io::ErrorKind::NotFound),
-        "the unwound case leaves no directory"
+        [Err(io::ErrorKind::NotFound), Err(io::ErrorKind::NotFound)],
+        "the unwound case leaves no directory and no link"
+    );
+}
+
+#[test]
+fn a_watch_behind_a_filter_that_answers_openat_with_0_where_0_is_closed_refuses_with_the_probe_s_error()
+ {
+    in_child(
+        "source::joined_tests::a_watch_behind_a_filter_that_answers_openat_with_0_where_0_is_closed_refuses_with_the_probe_s_error",
+        || {
+            // SAFETY: `close` takes descriptor 0 by value; the child reads
+            // nothing from it.
+            let closed = unsafe { libc::close(0) };
+            assert_eq!(closed, 0, "premise: the child closes descriptor 0");
+            answer_with_0(libc::SYS_openat);
+            #[cfg(target_arch = "x86_64")]
+            answer_with_0(libc::SYS_open);
+            let hook = panic::take_hook();
+            panic::set_hook(Box::new(|_| {}));
+            let refused = panic::catch_unwind(watched);
+            panic::set_hook(hook);
+            let refused = refused.expect_err("the watch refuses a status it cannot probe");
+            let text = refused
+                .downcast_ref::<String>()
+                .cloned()
+                .unwrap_or_default();
+            let premise = "premise: this thread reads its filter count ahead of the install";
+            let failed = format!(
+                "returned 0, whose fstatfs fails: Bad file descriptor (os error {})",
+                libc::EBADF
+            );
+            assert!(
+                text.starts_with(premise) && text.contains(&failed),
+                "{text}"
+            );
+        },
     );
 }
 
