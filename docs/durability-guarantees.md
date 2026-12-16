@@ -465,7 +465,16 @@ loss.
     owner removes the object ahead of the coverage write (`crates/kestrike/src/net/owner.rs`,
     `Owner::invalidate_interval`: it "removes `key`'s object and revokes its current attempt" and
     "then holds the entry in the tenure's coverage to block FILL admission").
-  - What the resend's acknowledgment ends is a new lookup of the earlier version. A lease that a read
+  - What the resend's acknowledgment ends is a new lookup of the earlier version. The acknowledgment refuses
+    a later FILL only of the versions that the coverage then excludes for the key; a restored version
+    outside them is removed as an eviction, and the coverage admits a later FILL of that version, so a lookup
+    behind the acknowledgment can find that version again (`crates/kestrike/src/net/owner.rs`,
+    `Owner::invalidate_interval`:
+    "then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`" and
+    "Removal ends every version of `key`, treating versions outside `interval` as hidden evictions";
+    `crates/kestrike/src/storage/cache/coverage.rs`, `Coverage::excludes`:
+    "apply: a nonzero version while an interval of `key` contains it, and version 0, judged by its key, while any"
+    "interval of `key` is held. A saturated page of `key` excludes every version."). A lease that a read
     acquired on the earlier version ahead of the resend's removal keeps reading that version to its last
     terminal, as at every invalidation; the place says no more of that read, and not that it completes
     (`crates/kestrike/src/storage/remove.rs`, the documentation of `invalidate`: "A lease acquired before the"
@@ -502,9 +511,21 @@ loss.
       section on losses).
       The slot of the removal may already be returned and reused, since the rule EXCLUSION-BEFORE-REUSE
       returns it once the block that names the removal lies inside the durable prefix. A read of the entry
-      that the recovery restores over a reused unit ends at the read's identity check
+      that the recovery restores over a reused unit ends at one of the read's checks. Where bytes of a later
+      record landed on the entry's header, the read ends at a header check and exposes no byte; where a later
+      record's own header landed there, the read ends at the header identity at the latest
       (`crates/kestrike/src/storage/mod.rs`, the module's index of invariants, EXCLUSION-BEFORE-REUSE:
-      "a reused extent fails the header identity a checkpoint names for it").
+      "a reused extent fails the header identity a checkpoint names for it";
+      `crates/kestrike/src/storage/record/header.rs`, `HeaderMismatch`:
+      "The first header check that failed, in the module's verification order."). Where the entry's header
+      stands and bytes of a later record landed on one of its chunks, the read passes the header identity,
+      hands off the chunks it verified and ends at the check of the first chunk that holds such bytes
+      (`crates/kestrike/src/storage/volume/read.rs`, `ReadStatus::ChunkMismatch`:
+      "Chunk `index` failed its checksum; every earlier chunk was handed off and nothing from it or later.").
+      A fill submits its header segment last (`crates/kestrike/src/storage/writable.rs`, `Staging`, the field
+      `first`: "Segment 0: the header's bytes and the first payload bytes, submitted last."), so a later fill
+      of the same extent whose header segment did not land leaves the entry's header standing. The index's
+      clause names the header identity for a later header on the entry's header, and no other case.
     - A part of a REMOVE that landed in a sealed block while its rest did not. A record can span consecutive
       blocks, and the replay applies a record only when it is whole, so the part excludes nothing
       (`crates/kestrike/src/storage/recovery/delta.rs`, the module's documentation:
@@ -588,7 +609,7 @@ coverage touches; the field `installed`: "here: it installs as a member that rea
 The places differ on one more point: a target that completes its restart and its warm load can hold fewer
 entries than the membership at the withdrawal. A data unit of the checkpoint that fails its check behind the
 withdrawal loses the entries with a row on it. The load installs the survivors and records the loss in
-`WarmReport`, and it refuses only where the failed data units leave no whole entry of the slot; a damaged
+`WarmReport`, and it refuses only where the failed data units leave no whole entry of the slot; a torn
 unit 0 loses no entry. The loss of a checkpoint unit that fails its check, in the section on losses, gives
 the cited places (`crates/kestrike/src/storage/volume/warm.rs`, `stage_warm`: a load whose failed units lose
 "entries installs the rest and keeps its damage as the loss record, which the recovery report carries").
