@@ -4,7 +4,7 @@ This record holds each storage assumption that a claim about recovery or about a
 one row a name. After the rows stand the forms of a preempt with the open items on END, the supplies S1 to S4
 and the deployment assumption. A row restates what its cited places say and decides nothing: it adds no
 promise that the places do not make. The cited places were read at commit
-`14d53fd699614c359a09e496d6abbfb9b1741182`, for the device kind `ebs`. One change adds this record,
+`399ab7e0aeaf7f3ef0cbe5ae0a84754e452f64ac`, for the device kind `ebs`. One change adds this record,
 `docs/durability-guarantees.md` and the section of decisions that names them, so a citation of one of the three
 resolves in the tree of that change, and every other place resolves at the commit above. The guarantees that
 rest on these rows stand in `docs/durability-guarantees.md`. The decisions that name both records stand in
