@@ -151,7 +151,26 @@
 //!   behind a wait that found it running, as for every refused open
 //!   (`tool`). The check refuses 0, which a seccomp filter's error answer
 //!   returns, and each value that `/proc` does not show as a process
-//!   descriptor of the tool's PID.
+//!   descriptor of the tool's PID. A wait by PID finds a running child at
+//!   the tool's PID, and that child is the tool itself only if the tool
+//!   held its PID from the spawn to that wait. The wait also matches
+//!   another child of the same process if the kernel assigns that child
+//!   the tool's PID. Before a signal by PID, the
+//!   runner reads the `SIGCHLD` disposition once, after that wait. Where
+//!   the read finds the handler set to `SIG_IGN` or the `SA_NOCLDWAIT`
+//!   flag set, the runner refuses to signal the tool by PID: a stop
+//!   reports the refusal as an error and a drop ends silently. The read
+//!   shows the disposition at that instant alone. Given a wait that found
+//!   the tool itself, the PID still names the tool at the signal if the
+//!   tool stays running or waitable from that wait through the signal,
+//!   which holds while the disposition keeps exited children waitable and
+//!   only the runner's waits reap the tool.
+//!   Where another thread ignores `SIGCHLD` or sets it with `SA_NOCLDWAIT`
+//!   between the wait and the signal, the kernel releases a tool that
+//!   exits under that disposition, even if the read finds a restored
+//!   disposition. Another waiter in the same process can also reap the
+//!   tool between the wait and the signal. The PID can then name another
+//!   process at the signal (`tool`).
 
 mod authority;
 #[cfg(test)]
@@ -166,7 +185,7 @@ mod changed_pci_identity_tests;
 mod changes;
 mod checkpoint;
 #[cfg(test)]
-mod configfs_pin_tests;
+pub(crate) mod configfs_pin_tests;
 mod count;
 #[cfg(test)]
 mod count_cut_tests;
@@ -317,7 +336,9 @@ pub use binder::{
 };
 pub(crate) use binder::{VFIO, private_canonical_outside_proc};
 pub use eni::{Eni, EniError, NetState, is_eni_id};
-pub(crate) use held_directory::HeldDirectory;
+#[cfg(test)]
+pub(crate) use held_directory::UNREPORTED;
+pub(crate) use held_directory::{HeldDirectory, Place};
 pub use host::{Fed, Host, Kernel, Started, SysfsKernel, is_cache_volume, is_volume_id};
 pub(crate) use host::{STATUS_BYTES, serial_of};
 #[cfg(test)]
@@ -330,10 +351,10 @@ pub use kind::{DeviceKind, DeviceRequest, is_serial};
 pub(crate) use lock::{DEVICE_LOCKS, open_directory};
 pub use lock::{DeviceLock, OverflowUserRefusal, OwnerLock};
 pub(crate) use mappings::FORMAT_VERSION as MAPPINGS_VERSION;
-#[cfg(test)]
-pub(crate) use mappings::Unconfirmed;
 pub use mappings::{EniBinding, Mappings, MappingsError, NvmeBinding};
 pub(crate) use mappings::{MAPPINGS_NAME, STAGING_SUFFIX};
+#[cfg(test)]
+pub(crate) use mappings::{Unconfirmed, Unsynced};
 pub use metadata::{ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub(crate) use tool::{Word, raw};
 pub use wc::{WcError, WcManifest, WcModule};

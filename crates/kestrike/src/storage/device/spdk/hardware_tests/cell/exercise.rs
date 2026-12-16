@@ -11,15 +11,36 @@ use super::owner::{
     CellRig, Cut, FORM, OpenRecord, Opened, OwnerFile, Shape, Tenure, clean_stop, stop,
 };
 use super::pattern::{DEFAULT_KEYS, Pattern};
-use super::rules::{Answer, Case, Event, Opening, Peer, admitted, unwritten};
+use super::rules::{
+    Answer, Arm, Case, Composition, Event, Opening, Peer, UNREAD, admitted, unwritten,
+};
 use super::state;
 use crate::storage::warm_cycle::{Patience, Rig};
 
 pub(crate) const USAGE: &str = "\
 owner, start, fill, stop, check: one exercise cycle on a bound EBS volume.
-The owner runs from the kestrike test build under a fixture authority with harness-saved coverage;
-no shipped binary serves here. Run each ignored case as root in the host's PID namespace:
+The owner runs from the kestrike test build; no shipped binary serves here. Two compositions of the owner
+stand, each reached by its own cases: the fixture owner of the cases cell::commands::owner and start, which
+runs under a fixture authority with harness-saved coverage and whose open records name fixture and harness,
+and the cache's own owner of the cases gated::commands::owner and start, which run the cache's recover,
+bring-up and serve under the test build's gate over the soak store, whose open records name gated and store.
+Each pair of words names the boundary of one volume on one host. fill, stop and check serve both and read the
+owner from the open record; where the last start left none and its gated start's record cell-gated.<ordinal>
+stands whole, the refusal of fill and check names the owner that record names, and where that record is
+refused it carries the record's refusal. The gated cases exit 2 ahead of the launch where their sizing refuses
+the pattern, the workload's largest class or a class under eight bytes, and the default key count is always
+refused there. A gated owner's state directory holds a host-local record of the fixture pair for this
+instance and volume, or its open is refused with local or pair. Behind a warm or cold gated open, fill and
+check exit 2 where cell-gated.<ordinal> is absent, malformed, names another owner or states another seed or key
+count than the command's, and behind a refused one where it stands so; its first_publish is null or the
+writer's time-ceiling object beside a refused open, and that object with a turn_us of a non-negative integer
+beside a warm or cold one.
+A refused gated open may carry a word of the cache's fall back as its fallback (dropped, held,
+dropped-log-error, unknown, refused), and fill, stop and check read it as a refused open; a warm or cold gated
+open carries a null fallback.
+Run each ignored case as root in the host's PID namespace:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::cell::commands::<case> --nocapture
+  <test executable> --ignored --exact storage::device::spdk::hardware_tests::gated::commands::<case> --nocapture
 start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prints OPEN; fill writes the
 pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
@@ -27,15 +48,25 @@ check refills each key that missed and whose last ledger line is a fill, appends
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. An owner
 whose session is below the ledger's last row's gets no refill, and a check with no event, of a cut or of a
 replace then exits 1.
+check publishes its report cell-check.<ordinal> ahead of RESULT: the run, the cycle, the judged ordinal, the
+arm that judged it (event or control), the RESULT object and the count of filled keys that missed behind a
+start with no clean stop on record; a check whose report cannot be published exits 1 and prints no RESULT.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
 which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
 limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
-starts once the driver has stopped, whatever that timeout leaves. Behind its release the owner reads the
-returned block node inside one whole limit from its first clock reading behind the release, and exits 1 where
-that reading cannot be made or the read gives no answer inside that limit, returns fewer than 4096 bytes or
-fails. Behind a stop request that limit outlasts the unit's stop timeout: where the read has given no answer
-by that timeout, the service manager ends the owner and the owner writes no end record. An owner that fails ahead of its serve
-hands the device back by the same release. A release the owner left undone is the stop case's,
+starts once the driver has stopped, whatever that timeout leaves. The owner's parting behind its stop has an
+end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the
+stop request while it serves. The end has no time left where the owner reads the stop request first ahead of
+its serve or behind it, and is unread where the clock cannot be read. Behind its release the owner reads the
+returned block node until that end. The owner attempts to publish status 1 and exits 1 where the clock is
+unread, time runs out before a whole read, or the read returns fewer than 4096 bytes or fails. The end entry
+can be missing or belong to another writer if publication fails. A resolution already in flight can delay
+the owner past that end. An open or read still held by the kernel stays on a thread of its own; the owner
+stops waiting at the end and attempts to publish status 1. An owner that fails ahead of its serve
+hands the device back by the same release. The hand-back opens a node-read window of one whole limit
+when release returns and requires a whole read inside it. A resolution already in flight can delay
+hand-back past the window. If the service manager ends the owner before it publishes, no end record
+is written. A release the owner left undone is the stop case's,
 storage::device::spdk::hardware_tests::cell::commands::stop.
 Required variables:
   KESTRIKE_CELL_RUN          the run's name: 1 to 64 of A-Z a-z 0-9 . _ -
@@ -101,6 +132,9 @@ Optional:
                              twice the count, and a count whose layout prefix reaches KESTRIKE_CELL_BYTES
                              is refused
   KESTRIKE_CELL_EVENT        replace, return, successor or cut: the rule of 4 to 7 that check adds
+  KESTRIKE_CELL_ARM          event, or unset, has check add the event's rule; control has check read the
+                             event's inputs and judge the cycle with no rule of 4 to 7; start, the owner,
+                             fill and check refuse another word with exit 2, and stop reads no arm
   KESTRIKE_CELL_PEER_OPEN, KESTRIKE_CELL_PEER_LEDGER
                              the peer's open record and ledger, with the event successor and no other;
                              fill and check refuse a peer whose open record names another run or
@@ -224,8 +258,11 @@ second, or each quarter of that timeout where that is shorter. While the manager
 unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
 nothing and exits 1. A reload of the service manager during that stop can end the owner at its unit's own stop
 timeout, which is a killed owner. The owner's queue holds each Rust
-line sent through `said` until the mark stands. A native library that writes to standard error itself
-bypasses the queue, and a stalled write there can hold the mark. The owner installs the mark by a
+line sent through `said` until the mark stands. The owner and the measure command hold the lines that SPDK
+and DPDK log in a buffer of 65536 bytes until the queue is written, and write them behind it with the count
+of the lines a full buffer refused; where the mark's write fails, a thread of its own writes the lines held
+so far. The hold takes the lines of SPDK's log and of DPDK's log stream alone: a native library's own write to
+standard error is not held, and a stalled write there can hold the mark. The owner installs the mark by a
 link of a file it wrote with no name and holds that file open. A file that another writer puts at
 cell-unstopped stays: an owner that finds one at its install refuses its tenure, a proven stop removes the mark only where
 the name still holds the file the owner installed, and the write behind an unproven stop takes a file that
@@ -295,6 +332,7 @@ pub(crate) struct Exercise {
     pub(crate) seed: u64,
     pub(crate) keys: u64,
     pub(crate) event: Event,
+    pub(crate) arm: Arm,
     pub(crate) peer: Option<(PathBuf, PathBuf)>,
 }
 
@@ -312,6 +350,7 @@ impl Exercise {
             None => DEFAULT_KEYS,
         };
         let event = Event::parse(reader.set("EVENT")?.as_deref()).ok_or(Reader::name("EVENT"))?;
+        let arm = Arm::parse(reader.set("ARM")?.as_deref()).ok_or(Reader::name("ARM"))?;
         let successor = event == Event::Successor;
         let peer = match (
             successor,
@@ -334,6 +373,7 @@ impl Exercise {
             seed,
             keys,
             event,
+            arm,
             peer,
         })
     }
@@ -487,14 +527,18 @@ pub(crate) fn reserved(dir: &Path, command: &str, reserve: usize) -> Result<(), 
     Ok(())
 }
 
-/// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`, and skips each staging
-/// name `cell-<kind>.<ordinal>.tmp`. On success it has visited every entry of `dir`.
+/// `ordinals` lists the ordinals of the regular files named `cell-<kind>.<ordinal>` in `dir`. It skips each staging
+/// name `cell-<kind>.<ordinal>.tmp`. For kind `open`, it skips each removal name `cell-open.<ordinal>.<pid>.aside`
+/// whatever the entry's type. For kinds `ready` and `took`, it skips a removal name only when the entry is a regular
+/// file. A removal name holds a canonical ordinal and a canonical pid that fits `u32`. Skipped entries count toward
+/// the budget.
 ///
 /// # Errors
 ///
-/// A name under the prefix that holds no canonical ordinal, or a matching entry that is no regular file, ends the
-/// walk with `InvalidData`; an entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends
-/// with `QuotaExceeded`, whose text names the budget.
+/// `ordinals` returns `InvalidData` for any other name under the prefix, and for an entry named
+/// `cell-<kind>.<ordinal>` that is not a regular file.
+/// An entry's own error ends it with that error. At entry `SCAN_ENTRIES + 1` the walk ends with `QuotaExceeded`,
+/// whose text names the budget.
 pub(crate) fn ordinals(dir: &Path, kind: &str) -> std::io::Result<Vec<u64>> {
     let entries = budgeted(counted(std::fs::read_dir(dir)?), SCAN_ENTRIES);
     numbered(entries, kind).collect()
@@ -533,6 +577,14 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
     if rest.strip_suffix(b".tmp").and_then(canonical).is_some() {
         return Ok(None);
     }
+    let aside = match kind {
+        "open" => taken_aside(rest),
+        "ready" | "took" => taken_aside(rest) && entry.file_type()?.is_file(),
+        _ => false,
+    };
+    if aside {
+        return Ok(None);
+    }
     let ordinal = canonical(rest)
         .ok_or_else(|| invalid(format!("a name under {prefix} holds no ordinal")))?;
     if !entry.file_type()?.is_file() {
@@ -546,6 +598,20 @@ fn ordinal_of(entry: &std::fs::DirEntry, kind: &str) -> std::io::Result<Option<u
 
 fn last_of(mut ordinals: impl Iterator<Item = std::io::Result<u64>>) -> std::io::Result<u64> {
     ordinals.try_fold(0, |last, ordinal| Ok(last.max(ordinal?)))
+}
+
+/// `rest` is the filename suffix after the record prefix. A removal name's pid must fit `u32`, the return type of
+/// `std::process::id`.
+fn taken_aside(rest: &[u8]) -> bool {
+    let Some(taken) = rest.strip_suffix(b".aside") else {
+        return false;
+    };
+    let mut numbers = taken.rsplitn(2, |byte| *byte == b'.');
+    let (pid, ordinal) = (numbers.next(), numbers.next());
+    let pid = pid
+        .and_then(canonical)
+        .and_then(|pid| u32::try_from(pid).ok());
+    ordinal.and_then(canonical).is_some() && pid.is_some()
 }
 
 /// `budgeted` forwards errors unchanged and counts only successful entries toward `budget`. In place of the
@@ -621,8 +687,30 @@ pub(crate) fn start_record(
     format!("{value}\n")
 }
 
+thread_local! {
+    /// [`open_record`] takes `authority` and `coverage` from the calling thread's composition, which starts at `Fixture`.
+    static COMPOSED: std::cell::Cell<Composition> = const { std::cell::Cell::new(Composition::Fixture) };
+}
+
+/// `Composed` restores the earlier composition of its thread at its drop, on return and on unwind.
+#[must_use = "the earlier composition is restored when this guard drops"]
+pub(crate) struct Composed(Composition, std::marker::PhantomData<*const ()>);
+
+impl Drop for Composed {
+    fn drop(&mut self) {
+        COMPOSED.set(self.0);
+    }
+}
+
+pub(crate) fn composing(composition: Composition) -> Composed {
+    Composed(COMPOSED.replace(composition), std::marker::PhantomData)
+}
+
 pub(crate) fn open_record(base: &Base, ordinal: u64, record: &OpenRecord) -> String {
     let mut value = record.json();
+    let (authority, coverage) = COMPOSED.get().words();
+    value["authority"] = authority.into();
+    value["coverage"] = coverage.into();
     value["form"] = FORM.into();
     value["run"] = base.run.clone().into();
     value["cycle"] = base.cycle.into();
@@ -740,6 +828,138 @@ pub(crate) fn opening(
     let opening = Opening::parse(&line)
         .ok_or_else(|| format!("{}'s fields do not parse", record_name("open", ordinal)))?;
     Ok(Some((opening, line)))
+}
+
+/// A gated start's record holds twelve members: `form`, `run`, `cycle`, `ordinal`, `owner`, `why`,
+/// `checkpoint_named`, `seeded`, `played`, `first_publish`, `seed` and `keys`.
+const GATED_MEMBERS: usize = 12;
+
+/// `Gated` is what a whole gated start's record states: the owner it names, whether the store named a checkpoint
+/// as the start began, whether the record names the turn of a committed first Publish, and the seed and key
+/// count of the pattern its owner sized and serves.
+struct Gated {
+    owner: &'static str,
+    named: bool,
+    published: bool,
+    pattern: (u64, u64),
+}
+
+/// `gated` reads the gated start's record `cell-gated.<ordinal>` whole. It returns `None` where no entry stands
+/// at that name.
+///
+/// # Errors
+///
+/// `gated` returns `held`'s error for the record. It returns an error for a record that holds another count of
+/// members than `GATED_MEMBERS`; whose `owner` is no string; whose `why` is no nonempty string; whose
+/// `checkpoint_named` is no boolean; whose `seeded` or `played` is no array of strings; whose `seed` or `keys` is
+/// no `u64`; or whose `first_publish` is neither null nor an object of two members, `cause` with the string
+/// `time-ceiling` and `turn_us` with null or a `u64`. It returns an error for such a record whose `owner` is
+/// another word than the cache's own.
+fn gated(dir: &Path, ordinal: u64, base: &Base) -> Result<Option<Gated>, String> {
+    let name = record_name("gated", ordinal);
+    let Some(value) = held(dir, "gated", ordinal, base)? else {
+        return Ok(None);
+    };
+    let strings = |member: &str| {
+        (value[member].as_array()).is_some_and(|items| items.iter().all(Value::is_string))
+    };
+    let published = match value.get("first_publish") {
+        Some(Value::Null) => Some(false),
+        Some(Value::Object(first))
+            if first.len() == 2 && first.get("cause") == Some(&Value::from("time-ceiling")) =>
+        {
+            match first.get("turn_us") {
+                Some(Value::Null) => Some(false),
+                Some(turn) if turn.is_u64() => Some(true),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let whole = (value.as_object()).is_some_and(|members| members.len() == GATED_MEMBERS)
+        && value["why"].as_str().is_some_and(|why| !why.is_empty())
+        && strings("seeded")
+        && strings("played");
+    let stated = (
+        value["owner"].as_str(),
+        value["checkpoint_named"].as_bool(),
+        published.filter(|_| whole),
+        value["seed"].as_u64().zip(value["keys"].as_u64()),
+    );
+    let (Some(owner), Some(named), Some(published), Some(pattern)) = stated else {
+        return Err(format!(
+            "{name} lacks a member of its form or holds one outside it"
+        ));
+    };
+    let own = Composition::Cache { named: None }.words().0;
+    if owner != own {
+        return Err(format!("{name} names another owner than {own}"));
+    }
+    Ok(Some(Gated {
+        owner: own,
+        named,
+        published,
+        pattern,
+    }))
+}
+
+/// For `Composition::Cache`, `composed` sets `named` from `checkpoint_named` in the gated start's record of
+/// `ordinal`, which states the command's `pattern`, its seed and key count. An opening of `Composition::Fixture`
+/// returns unchanged, with no record read.
+///
+/// # Errors
+///
+/// For `Composition::Cache`, `composed` returns `gated`'s error for the record, and an error for a record that
+/// states another seed or key count than `pattern`. Beside a warm or cold open it returns an error where no
+/// record stands and where the record names no turn of a committed first Publish. A refused open with no record
+/// returns unchanged.
+pub(crate) fn composed(
+    dir: &Path,
+    ordinal: u64,
+    mut opening: Opening,
+    base: &Base,
+    pattern: (u64, u64),
+) -> Result<Opening, String> {
+    let Composition::Cache { .. } = opening.composition else {
+        return Ok(opening);
+    };
+    let name = record_name("gated", ordinal);
+    let refused = opening.open == Opened::Refused;
+    let gated = match gated(dir, ordinal, base)? {
+        Some(gated) => gated,
+        None if refused => return Ok(opening),
+        None => return Err(format!("{name} stands nowhere")),
+    };
+    if gated.pattern != pattern {
+        let (seed, keys) = gated.pattern;
+        return Err(format!(
+            "{name} states seed {seed} and {keys} keys, another pattern than the command's"
+        ));
+    }
+    if !gated.published && !refused {
+        return Err(format!(
+            "{name} names no committed first Publish beside a warm or cold open"
+        ));
+    }
+    opening.composition = Composition::Cache {
+        named: Some(gated.named),
+    };
+    Ok(opening)
+}
+
+/// `unopened` is the refusal of a last start that left no open record. Where the gated start's record of
+/// `ordinal` stands whole, the refusal names the owner that record names. Where that record is refused, the
+/// refusal carries the record's own refusal and names no owner.
+pub(crate) fn unopened(dir: &Path, ordinal: u64, base: &Base) -> String {
+    let why = "the last start left no open record";
+    match gated(dir, ordinal, base) {
+        Ok(Some(Gated { owner, .. })) => format!(
+            "{why}; {} names the owner {owner}",
+            record_name("gated", ordinal)
+        ),
+        Ok(None) => why.to_owned(),
+        Err(unread) => format!("{why}; {unread}"),
+    }
 }
 
 pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, String> {
@@ -1096,11 +1316,70 @@ fn rises(tail: Option<u64>, session: u64) -> bool {
 
 pub(crate) fn check(
     scene: &Scene<'_>,
-    (mut ledger, book): (Ledger, &mut Book),
+    held: (Ledger, &mut Book),
     call: Option<&mut dyn Call>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<Value, String> {
+    judged(scene, held, call, clock).map(|(result, _)| result)
+}
+
+fn issued(pattern: &Pattern, ledger: &Ledger) -> Vec<Vec<u64>> {
+    let mut issued = vec![Vec::new(); pattern.keys as usize];
+    let fills = (ledger.lines.iter())
+        .map(|line| (line.op, line.key, line.version))
+        .chain(pattern.steps().map(|act| (act.op, act.key, act.version)));
+    for (op, key, version) in fills {
+        if let Some(own) = issued.get_mut(key as usize)
+            && op == Op::Fill
+            && !own.contains(&version)
+        {
+            own.push(version);
+        }
+    }
+    issued
+}
+
+pub(crate) fn resolved(
+    pattern: &Pattern,
+    issued: &[u64],
+    key: u64,
+    bytes: &[u8],
+) -> Result<u64, String> {
+    let mut equal = (issued.iter().copied()).filter(|&version| pattern.intact(key, version, bytes));
+    match (equal.next(), equal.next()) {
+        (None, _) => Ok(0),
+        (Some(version), None) => Ok(version),
+        (Some(one), Some(other)) => Err(format!(
+            "the hit of key {key} holds the bytes of versions {one} and {other}"
+        )),
+    }
+}
+
+/// `judged` is `check` with the count of keys whose last ledger line is a fill and whose first read answered a
+/// miss when `scene.clean` is false. For `Composition::Cache`, `judged` resolves a version-0 hit to the first
+/// version of its key's `issued` list whose content equals its bytes, and keeps version 0 where none does.
+pub(crate) fn judged(
+    scene: &Scene<'_>,
+    held: (Ledger, &mut Book),
+    call: Option<&mut dyn Call>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> Result<(Value, u64), String> {
+    judged_under(scene, held, call, clock, Arm::Event)
+}
+
+/// `judged_under` is `judged` under `arm`. It returns `UNREAD`, ahead of its first request, for a warm or cold open
+/// of `Composition::Cache` whose checkpoint note is unread.
+pub(crate) fn judged_under(
+    scene: &Scene<'_>,
+    (mut ledger, book): (Ledger, &mut Book),
+    call: Option<&mut dyn Call>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    arm: Arm,
+) -> Result<(Value, u64), String> {
     let (pattern, open) = (scene.pattern, scene.open);
+    if open.unread() {
+        return Err(UNREAD.to_owned());
+    }
     let history = Case {
         pattern,
         ledger: &ledger,
@@ -1120,6 +1399,9 @@ pub(crate) fn check(
         *slot = (line.op == Op::Fill).then_some(line.version);
     }
     let mut answers = Vec::with_capacity(keys);
+    let mut unanswered = 0;
+    let matched =
+        matches!(open.composition, Composition::Cache { .. }).then(|| issued(pattern, &ledger));
     let (mut first_us, mut last_us) = (None::<Option<u64>>, None);
     let call = match (call, open.open) {
         (Some(call), _) => Some(call),
@@ -1144,6 +1426,10 @@ pub(crate) fn check(
                     let at_us = at_us.filter(|at| {
                         exchange.is_some_and(|(sent, received)| (sent..=received).contains(at))
                     });
+                    let version = match (&matched, version) {
+                        (Some(issued), 0) => resolved(pattern, &issued[key as usize], key, &bytes)?,
+                        _ => version,
+                    };
                     Answer::hit(pattern, key, version, &bytes, at_us)
                 }
                 Replied::Miss => Answer::Miss,
@@ -1164,6 +1450,10 @@ pub(crate) fn check(
         };
         for key in 0..pattern.keys {
             answers.push(read(call, key)?);
+        }
+        if !scene.clean {
+            let missed = |key: usize| fills[key].is_some() && answers[key] == Answer::Miss;
+            unanswered = (0..keys).filter(|&key| missed(key)).count() as u64;
         }
         let tail = ledger.lines.last().map(|line| line.session);
         let own = (open.session).filter(|own| admitted && rises(tail, *own));
@@ -1200,7 +1490,7 @@ pub(crate) fn check(
         peer: scene.peer,
         boundary: None,
     };
-    let failed = case.verdict()?;
+    let failed = case.verdict_under(arm)?;
     let timed = open.open == Opened::Warm || admitted;
     let refilled = (fills.iter().zip(&answers))
         .all(|(fill, answer)| fill.is_none() || timed_hit(answer, *fill).is_some());
@@ -1208,12 +1498,13 @@ pub(crate) fn check(
         at.zip(scene.start_us.filter(|_| timed))
             .and_then(|(at, start)| at.checked_sub(start))
     };
-    Ok(json!({
+    let result = json!({
         "ok": failed.is_none(),
         "open": open.open.word(),
         "reason_code": failed.map_or(open.reason_code.clone(), |rule| format!("check:{rule}")),
         "format_version": open.format_version,
         "first_hit_ms": since(first_us.flatten()).map(|us| us / 1_000),
         "refill_s": since(last_us.filter(|_| admitted && refilled)).map(|us| us as f64 / 1e6),
-    }))
+    });
+    Ok((result, unanswered))
 }

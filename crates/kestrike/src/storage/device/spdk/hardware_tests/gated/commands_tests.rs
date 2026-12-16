@@ -1,0 +1,2496 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use super::super::PATIENCE;
+use super::super::cell::channel::{Call, Remote, Replied, Reply};
+use super::super::cell::commands::{Put, put};
+use super::super::cell::exercise::{Scene, fill, judged_under};
+use super::super::cell::ledger::{Book, Header, Ledger};
+use super::super::cell::measure::{Stopped, clock_us};
+use super::super::cell::ops::{Op, Request};
+use super::super::cell::owner::Opened;
+use super::super::cell::pattern::{Act, Fate, Pattern as Acts};
+use super::super::cell::rules::{
+    Arm, Composition, Event, OPENED_COLD, OPENED_FRESH, OPENED_WARM, Opening, unjudged,
+};
+use super::super::cell::sim::{CYCLE, RUN, Sim};
+use super::super::cell::state;
+use super::ops::{Link, PLANT, Plant};
+use super::owner::{BOUNDS, SERVICING, Tenured};
+use super::owner_tests::{Doubled, Run, SEED, rig, shape, tenured_by};
+use super::sizing;
+use crate::bind::authority_tests::{Setup, owner_setup};
+use crate::storage::device::sim::{SimControl, Stage};
+use crate::storage::owner_fixture::TestPlatform;
+
+const SPAN: Duration = Duration::from_secs(20);
+const KEYS: u64 = 12;
+const FIRST_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a1";
+const SECOND_BOOT: &str = "6f2a9a1c-0000-4000-8000-0000000000a2";
+const LAUNCH: &str = "0123456789abcdef0123456789abcdef";
+
+fn acts() -> Acts {
+    Acts::new(SEED, KEYS, shape().classes.clone(), &[3, 1]).unwrap()
+}
+
+fn header() -> Header {
+    Header::new(RUN, CYCLE, SEED, KEYS)
+}
+
+fn largest() -> usize {
+    shape().largest().unwrap()
+}
+
+fn asked(acts: &Acts, act: Act) -> Request {
+    Request {
+        op: act.op,
+        key: act.key,
+        version: act.version,
+        class: acts.class(act.key),
+    }
+}
+
+type Clocked = Remote<fn() -> Option<u64>>;
+
+fn remote(dir: &std::path::Path) -> Result<Clocked, String> {
+    let clock = clock_us as fn() -> Option<u64>;
+    Remote::adopt(dir, (RUN, CYCLE), largest(), (clock, SPAN))
+}
+
+fn based(dir: &std::path::Path) -> super::super::cell::inputs::Base {
+    let state = dir.to_str().unwrap().to_owned();
+    let cycle = CYCLE.to_string();
+    let var = |name: &str| {
+        let value = match name {
+            "KESTRIKE_CELL_RUN" => RUN,
+            "KESTRIKE_CELL_CYCLE" => cycle.as_str(),
+            "KESTRIKE_CELL_DEVICE" => "/dev/nvme1n1",
+            "KESTRIKE_CELL_BYTES" => "1073741824",
+            "KESTRIKE_CELL_STATE" => state.as_str(),
+            "KESTRIKE_CELL_LIMIT_S" => "160",
+            "KESTRIKE_CELL_WC_MANIFEST" => "/etc/kestrike/wc.json",
+            _ => return None,
+        };
+        Some(std::ffi::OsString::from(value))
+    };
+    super::super::cell::inputs::Reader(&var).base().unwrap()
+}
+
+fn opening(dir: &std::path::Path, ordinal: u64) -> Opening {
+    let name = format!("cell-open.{ordinal}");
+    let text = state::read(dir, &name).unwrap().expect("the open record");
+    let opening = Opening::parse(&text).expect("a gated open record parses");
+    let pattern = (SEED, KEYS);
+    super::super::cell::exercise::composed(dir, ordinal, opening, &based(dir), pattern).unwrap()
+}
+
+struct Raised<'a>(&'a AtomicBool);
+
+impl Drop for Raised<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+#[derive(Clone, Default)]
+struct Held {
+    removals: Rc<Cell<bool>>,
+    killed: Rc<Cell<bool>>,
+}
+
+impl Held {
+    fn hook(&self, rig: &mut Sim<'_>, region: std::ops::Range<u64>) {
+        let attached = Rc::new(RefCell::new(None::<SimControl>));
+        let watched = Rc::clone(&attached);
+        rig.watch = Some(Box::new(move |control| {
+            *watched.borrow_mut() = control.cloned();
+        }));
+        let held = self.clone();
+        let servicing = move || {
+            let attached = attached.borrow();
+            let Some(control) = attached.as_ref() else {
+                return;
+            };
+            let stage = Stage::Execute;
+            let ready = control
+                .ready(stage)
+                .into_iter()
+                .zip(control.candidates(stage));
+            for (token, candidate) in ready {
+                let bytes = candidate.0;
+                let start = u64::from_be_bytes([0, 0, 0, 0, 0, bytes[13], bytes[14], bytes[15]]);
+                let removal = bytes[10] == 1 && region.contains(&start);
+                if held.killed.get() || (held.removals.get() && removal) {
+                    control.hold(token);
+                }
+            }
+        };
+        SERVICING.with(|hook| *hook.borrow_mut() = Some(Box::new(servicing)));
+    }
+}
+
+fn unhooked() {
+    SERVICING.with(|hook| hook.borrow_mut().take());
+}
+
+fn invalidations(acts: &Acts) -> Vec<Act> {
+    (acts.steps())
+        .filter(|act| act.op == Op::Invalidate)
+        .collect()
+}
+
+struct Killed {
+    tenured: Tenured,
+    filled: Result<(), String>,
+    page: Vec<u8>,
+}
+
+fn killed(setup: &Setup, rig: &mut Sim<'_>, doubled: &mut Doubled, shrinks: bool) -> Killed {
+    let acts = acts();
+    let pattern = super::commands::counted(&acts);
+    let layout = sizing::sized(&shape(), pattern, &BOUNDS).unwrap().layout;
+    let delta = 9 + u64::from(layout.slots) * u64::from(layout.slot_units);
+    let held = Held::default();
+    held.hook(rig, delta..layout.units);
+    let invalidated = invalidations(&acts);
+    let gone = |act: &Act| acts.fate(act.key) == Fate::Invalidated;
+    let first = invalidated
+        .iter()
+        .position(gone)
+        .expect("a key the pattern invalidates for good");
+    let next = invalidated
+        .get(first + 1)
+        .expect("two invalidations share the one page");
+    let (removing, second) = (asked(&acts, invalidated[first]), asked(&acts, *next));
+    let last = asked(&acts, acts.steps().last().unwrap());
+    let stop = Arc::new(AtomicBool::new(false));
+    let (raised, removals, killing) = (
+        Arc::clone(&stop),
+        Rc::clone(&held.removals),
+        Rc::clone(&held.killed),
+    );
+    let link: Link = Box::new(move |(request, ended), _| {
+        let Some(request) = request else {
+            return;
+        };
+        if request == removing {
+            removals.set(true);
+        }
+        if shrinks && request == second {
+            crate::storage::page_coverage::SHRINKS.with(|plant| plant.set(ended.is_none()));
+        }
+        if request == last && ended.is_none() {
+            killing.set(true);
+            raised.store(true, Ordering::Release);
+        }
+    });
+    PLANT.with(|planted| {
+        *planted.borrow_mut() = Plant {
+            link: Some(link),
+            ..Plant::default()
+        }
+    });
+    super::super::cell::commands::taken(&setup.state, 1, FIRST_BOOT, true).unwrap();
+    let dir = setup.state.clone();
+    let (tenured, filled) = std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let _stop = Raised(&stop);
+            let mut remote = remote(&dir)?;
+            let session = opening(&dir, 1).session.ok_or("no session")?;
+            fill(&mut remote, &dir, (&header(), session), &acts)
+        });
+        let run = Run {
+            pattern,
+            stop: Some(&stop),
+            stops_at_open: false,
+            patience_us: 200_000,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(rig, doubled, setup, run);
+        (tenured, client.join().unwrap())
+    });
+    unhooked();
+    crate::storage::page_coverage::SHRINKS.with(|plant| plant.set(false));
+    assert!(held.killed.get(), "the kill's request reached the owner");
+    let shard = super::owner_tests::shard_record(setup);
+    let (mut client, _) = crate::soak::gated_client(&setup.lock).unwrap();
+    let key = crate::storage::store::Key::Page(shard.shard, 0);
+    let page = client
+        .read::<crate::failover::records::CoveragePage>(key)
+        .unwrap();
+    Killed {
+        tenured,
+        filled,
+        page: page.value().entries.clone(),
+    }
+}
+
+fn served<T: Send>(
+    setup: &Setup,
+    rig: &mut Sim<'_>,
+    doubled: &mut Doubled,
+    judge: impl FnOnce(&mut dyn Call, &Opening) -> T + Send,
+) -> (Tenured, T) {
+    let pattern = super::commands::counted(&acts());
+    let requested = AtomicBool::new(false);
+    let dir = setup.state.clone();
+    std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let _requested = Raised(&requested);
+            remote(&dir).map(|mut remote| judge(&mut remote, &opening(&dir, 2)))
+        });
+        let run = Run {
+            pattern,
+            requested: Some(&requested),
+            stops_at_open: false,
+            launch: Some(LAUNCH.to_owned()),
+            ..Run::of(2)
+        };
+        let tenured = tenured_by(rig, doubled, setup, run);
+        let judged = client.join().unwrap();
+        let judged = judged.unwrap_or_else(|why| panic!("{why}: {tenured:?}"));
+        (tenured, judged)
+    })
+}
+
+type Judged = Result<(serde_json::Value, u64), String>;
+
+fn judge(
+    dir: &std::path::Path,
+    call: &mut dyn Call,
+    open: &Opening,
+    event: (Event, Arm),
+) -> Judged {
+    judge_behind(dir, call, open, (false, event))
+}
+
+fn judge_behind(
+    dir: &std::path::Path,
+    call: &mut dyn Call,
+    open: &Opening,
+    (clean, (event, arm)): (bool, (Event, Arm)),
+) -> Judged {
+    let acts = acts();
+    let copy = crate::scratch::own_dir(dir.parent().unwrap(), "judged", 0o700);
+    let ledger = super::super::cell::ledger::LEDGER;
+    std::fs::copy(dir.join(ledger), copy.join(ledger)).unwrap();
+    let (ledger, mut book) = Book::open(&copy, &header()).unwrap().unwrap();
+    let scene = Scene {
+        pattern: &acts,
+        open,
+        clean,
+        event,
+        peer: None,
+        start_us: None,
+    };
+    judged_under(&scene, (ledger, &mut book), Some(call), &mut clock_us, arm)
+}
+
+fn ledger(dir: &std::path::Path) -> Ledger {
+    Book::open(dir, &header()).unwrap().unwrap().0
+}
+
+fn rebooted<'a>(killed: &Sim<'_>, arena: &'a crate::storage::BufferArena<TestPlatform>) -> Sim<'a> {
+    let (mut rig, _) = rig(arena);
+    rig.media = Rc::clone(&killed.media);
+    rig
+}
+
+fn planted_cold(open: &Opening) -> Opening {
+    Opening {
+        open: Opened::Cold,
+        reason_code: OPENED_COLD.to_owned(),
+        ..open.clone()
+    }
+}
+
+fn raised(open: &Opening) -> Opening {
+    let generation = open.generation.unwrap() + 1;
+    Opening {
+        open: Opened::Cold,
+        reason_code: OPENED_COLD.to_owned(),
+        generation: Some(generation),
+        session: Some((generation << 32) | (open.session.unwrap() & u64::from(u32::MAX))),
+        composition: Composition::Cache { named: Some(false) },
+        ..open.clone()
+    }
+}
+
+struct Resessioned<'c>(&'c mut dyn Call, Option<u64>);
+
+impl Call for Resessioned<'_> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let reply = self.0.call(request)?;
+        Ok(Reply {
+            session: self.1.unwrap_or(reply.session),
+            ..reply
+        })
+    }
+}
+
+fn reason(result: &serde_json::Value) -> &str {
+    result["reason_code"].as_str().unwrap()
+}
+
+#[test]
+fn a_killed_owner_s_next_start_in_a_second_boot_opens_warm_and_the_checker_passes() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let first = killed(&setup, &mut rig, &mut doubled, false);
+    assert_eq!(
+        (first.tenured.open, first.tenured.code.as_str()),
+        (Opened::Cold, OPENED_FRESH),
+        "{:?}",
+        first.tenured
+    );
+    assert!(
+        matches!(first.tenured.stopped, Stopped::Unproven(_)),
+        "a killed tenure proves no stop: {:?}",
+        first.tenured
+    );
+    assert!(
+        first.filled.is_err(),
+        "the act in flight at the kill has no reply"
+    );
+    let dir = setup.state.clone();
+    let written = ledger(&dir);
+    assert_eq!(written.lines.len() + 1, acts().steps().count());
+    let in_flight = acts().steps().last().unwrap();
+    assert_eq!(in_flight.op, Op::Invalidate, "the seed's last act");
+    assert_eq!(unjudged(&acts(), &written), Some(in_flight.key));
+    let refused = super::super::cell::measure::marked(&dir, FIRST_BOOT).unwrap_err();
+    assert!(
+        refused.contains("reboot the host"),
+        "neither the owner's death nor a later controller reset proves that its DMA stopped: {refused}"
+    );
+    super::super::cell::measure::marked(&dir, SECOND_BOOT).unwrap();
+    super::super::cell::commands::taken(&dir, 2, SECOND_BOOT, true).unwrap();
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, results) = served(&setup, &mut rig, &mut doubled, |call, open| {
+        [
+            (open.clone(), (Event::Plain, Arm::Event)),
+            (planted_cold(open), (Event::Plain, Arm::Event)),
+            (open.clone(), (Event::Cut, Arm::Event)),
+            (raised(open), (Event::Cut, Arm::Event)),
+            (raised(open), (Event::Cut, Arm::Control)),
+        ]
+        .map(|(open, event)| {
+            let mut planted = Resessioned(&mut *call, open.session);
+            (open.clone(), judge(&dir, &mut planted, &open, event))
+        })
+    });
+    let results = results.map(|(open, judged)| (open, judged.unwrap().0));
+    let recorded = super::owner_tests::record(&setup, "cell-open.2");
+    assert_eq!(recorded["launch"], LAUNCH, "{recorded}");
+    assert_eq!(
+        (second.open, second.code.as_str(), &second.stopped),
+        (Opened::Warm, OPENED_WARM, &Stopped::Clean),
+        "{second:?}"
+    );
+    let [
+        (open, plain),
+        (_, planted),
+        (_, cut),
+        (_, planted_cut),
+        (_, control),
+    ] = results;
+    assert_eq!(open.composition, Composition::Cache { named: Some(true) });
+    assert!(plain["ok"].as_bool().unwrap(), "{plain}");
+    assert_eq!(reason(&plain), OPENED_WARM, "{plain}");
+    assert_eq!(
+        reason(&planted),
+        "check:3",
+        "a cold open behind a named checkpoint"
+    );
+    assert!(
+        cut["ok"].as_bool().unwrap(),
+        "the generation stays the ledger's: {cut}"
+    );
+    let generation = written.lines.iter().map(|line| line.session >> 32).max();
+    assert_eq!(open.generation, generation);
+    assert_eq!(reason(&planted_cut), "check:7", "{planted_cut}");
+    assert!(
+        control["ok"].as_bool().unwrap(),
+        "the control arm: {control}"
+    );
+}
+
+#[test]
+fn the_serving_turn_answers_the_socket_only_once_its_intake_opens() {
+    const CLOSED_TURNS: u32 = 64;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let acts = acts();
+    let first = asked(&acts, acts.steps().next().unwrap());
+    let requested = AtomicBool::new(false);
+    let (turns, open) = (std::sync::atomic::AtomicU32::new(0), AtomicBool::new(false));
+    let intake = || {
+        let opens = turns.fetch_add(1, Ordering::AcqRel) >= CLOSED_TURNS;
+        if opens {
+            open.store(true, Ordering::Release);
+        }
+        opens
+    };
+    let dir = setup.state.clone();
+    let (tenured, answered) = std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let _requested = Raised(&requested);
+            let mut remote = remote(&dir)?;
+            let reply = remote.call(first)?;
+            Ok::<_, String>((open.load(Ordering::Acquire), reply.replied))
+        });
+        let run = Run {
+            pattern: super::commands::counted(&acts),
+            requested: Some(&requested),
+            stops_at_open: false,
+            intake: &intake,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+        (tenured, client.join().unwrap())
+    });
+    let (open_at_the_reply, replied) = answered.unwrap_or_else(|why| panic!("{why}: {tenured:?}"));
+    assert!(
+        open_at_the_reply,
+        "the first reply came while the intake was closed: {tenured:?}"
+    );
+    assert_eq!(replied, Replied::Acked, "{tenured:?}");
+    assert!(turns.load(Ordering::Acquire) > CLOSED_TURNS);
+    assert_eq!(tenured.stopped, Stopped::Clean, "{tenured:?}");
+}
+
+#[test]
+fn a_coverage_write_that_drops_the_first_of_two_invalidations_on_one_page_reads_check_2() {
+    let mut pages = Vec::new();
+    for shrinks in [false, true] {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let first = killed(&setup, &mut rig, &mut doubled, shrinks);
+        assert!(matches!(first.tenured.stopped, Stopped::Unproven(_)));
+        pages.push(first.page);
+        let dir = setup.state.clone();
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &fresh);
+        let (second, result) = served(&setup, &mut rig, &mut doubled, |call, open| {
+            judge(&dir, call, open, (Event::Plain, Arm::Event))
+        });
+        let result = result.unwrap().0;
+        assert_eq!(second.open, Opened::Warm, "{second:?}");
+        match shrinks {
+            false => assert!(result["ok"].as_bool().unwrap(), "{result}"),
+            true => {
+                assert!(
+                    pages[1].len() < pages[0].len(),
+                    "the plant dropped an entry"
+                );
+                assert_eq!(reason(&result), "check:2", "{result}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_cache_s_three_open_codes_are_what_its_open_reason_prints() {
+    use crate::storage::OpenReason;
+    let printed = [
+        OpenReason::OpenedWarm,
+        OpenReason::OpenedCold,
+        OpenReason::OpenedFresh,
+    ]
+    .map(|reason| reason.to_string());
+    assert_eq!(printed, [OPENED_WARM, OPENED_COLD, OPENED_FRESH]);
+}
+
+fn gated_line(open: &str, code: &str, (owner_file, fallback): (bool, Option<&str>)) -> String {
+    let session = (1_u64 << 32) | 2;
+    let accepted = open != "refused";
+    let value = serde_json::json!({
+        "open": open,
+        "reason_code": code,
+        "format_version": crate::storage::recovery::BLOCK_VERSION,
+        "generation": accepted.then_some(1),
+        "session": accepted.then_some(session),
+        "owner_file": owner_file,
+        "fallback": fallback,
+        "authority": "gated",
+        "coverage": "store",
+        "form": 1,
+        "run": RUN,
+        "cycle": CYCLE,
+        "ordinal": 2,
+    });
+    format!("{value}\n")
+}
+
+#[test]
+fn the_parse_admits_the_gated_words_with_the_cache_s_codes_alone() {
+    let plain = (false, None);
+    let admitted = [
+        ("warm", OPENED_WARM, Opened::Warm),
+        ("cold", OPENED_COLD, Opened::Cold),
+        ("cold", OPENED_FRESH, Opened::Cold),
+        ("refused", "Exit::Stopped", Opened::Refused),
+        ("refused", "StoreError::Absent", Opened::Refused),
+    ];
+    for (open, code, read) in admitted {
+        let parsed = Opening::parse(&gated_line(open, code, plain));
+        let parsed = parsed.unwrap_or_else(|| panic!("{open} {code}"));
+        assert_eq!((parsed.open, parsed.reason_code.as_str()), (read, code));
+        assert_eq!(parsed.composition, Composition::Cache { named: None });
+        assert_eq!(parsed.composition.words(), ("gated", "store"));
+    }
+    let refused = [
+        ("warm", OPENED_COLD, plain),
+        ("warm", "Open", plain),
+        ("cold", OPENED_WARM, plain),
+        ("cold", "Open", plain),
+        ("refused", OPENED_WARM, plain),
+        ("refused", OPENED_FRESH, plain),
+        ("refused", "", plain),
+        ("warm", OPENED_FRESH, plain),
+        ("refused", OPENED_COLD, plain),
+        ("warm", OPENED_WARM, (true, None)),
+        ("cold", OPENED_COLD, (true, Some("harness"))),
+        ("cold", OPENED_COLD, (false, Some("harness"))),
+    ];
+    for (open, code, noted) in refused {
+        let line = gated_line(open, code, noted);
+        assert_eq!(Opening::parse(&line), None, "{line}");
+    }
+    let mixed = gated_line("warm", OPENED_WARM, plain).replace("\"store\"", "\"harness\"");
+    assert_eq!(Opening::parse(&mixed), None, "{mixed}");
+}
+
+/// Behind the cache's fall back the gated owner writes a refused open whose `fallback` is a word. The parse admits,
+/// beside a refused open under the gated words, each word the owner's source writes there and no other text, and
+/// admits none beside a warm or cold gated open or under the fixture's words.
+#[test]
+fn the_parse_admits_a_refused_gated_open_that_carries_the_fall_back_s_word() {
+    use super::super::cell::rules::CACHE_FALLBACKS;
+    let source = include_str!("owner.rs");
+    let written = &source[source.find("let fallback = match &fallen {").unwrap()..];
+    let written = &written[..written.find("};").unwrap()];
+    let mut words: Vec<&str> = (written.split("Some(\"").skip(1))
+        .map(|rest| &rest[..rest.find('"').unwrap()])
+        .collect();
+    words.sort_unstable();
+    let mut admitted = CACHE_FALLBACKS.to_vec();
+    admitted.sort_unstable();
+    assert_eq!(words, admitted, "the words the gated owner writes");
+    let code = "Exit::Stopped";
+    let plain = Opening::parse(&gated_line("refused", code, (false, None))).unwrap();
+    let worded = |line: &str| line.replace("\"gated\"", "\"fixture\"");
+    let fixture = |line: &str| worded(line).replace("\"store\"", "\"harness\"");
+    let unworded = fixture(&gated_line("refused", code, (false, None)));
+    assert!(Opening::parse(&unworded).is_some(), "{unworded}");
+    for word in CACHE_FALLBACKS {
+        let noted = (false, Some(word));
+        let line = gated_line("refused", code, noted);
+        assert_eq!(Opening::parse(&line).as_ref(), Some(&plain), "{line}");
+        let accepted = [
+            ("warm", OPENED_WARM),
+            ("cold", OPENED_COLD),
+            ("cold", OPENED_FRESH),
+        ];
+        for (open, code) in accepted {
+            let line = gated_line(open, code, noted);
+            assert_eq!(Opening::parse(&line), None, "{line}");
+        }
+        let filed = gated_line("refused", code, (true, Some(word)));
+        assert_eq!(Opening::parse(&filed), None, "{filed}");
+        assert_eq!(Opening::parse(&fixture(&line)), None, "{word}: the fixture");
+    }
+    for word in ["", "harness", "kept", "Dropped", "dropped ", "held,dropped"] {
+        let line = gated_line("refused", code, (false, Some(word)));
+        assert_eq!(Opening::parse(&line), None, "{line}");
+    }
+    let null = gated_line("refused", code, (false, None));
+    for other in ["1", "true", "[\"dropped\"]", "{\"word\":\"dropped\"}"] {
+        let line = null.replace("\"fallback\":null", &format!("\"fallback\":{other}"));
+        assert_ne!(line, null);
+        assert_eq!(Opening::parse(&line), None, "{line}");
+    }
+}
+
+type Changed = Box<dyn Fn(&Acts, &mut [Replied])>;
+
+struct Answers(Vec<Replied>, u64);
+
+impl Call for Answers {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        Ok(Reply {
+            session: self.1,
+            replied: self.0[request.key as usize].clone(),
+        })
+    }
+}
+
+fn hit(bytes: Vec<u8>) -> Replied {
+    Replied::Hit {
+        version: 0,
+        bytes,
+        at_us: None,
+        judged_error: false,
+    }
+}
+
+const SESSION: u64 = (3 << 32) + 2;
+
+fn warm() -> Opening {
+    let line = gated_line("warm", OPENED_WARM, (false, None));
+    let line = line.replace(&format!("{}", (1_u64 << 32) | 2), &SESSION.to_string());
+    let mut open = Opening::parse(&line.replace("\"generation\":1", "\"generation\":3")).unwrap();
+    open.composition = Composition::Cache { named: Some(true) };
+    open
+}
+
+type Answered = (serde_json::Value, u64);
+
+fn answered_under(
+    open: &Opening,
+    recorded: usize,
+    change: &dyn Fn(&Acts, &mut [Replied]),
+) -> Answered {
+    answered_behind(open, recorded, change, (false, (Event::Plain, Arm::Event))).unwrap()
+}
+
+fn answered_behind(
+    open: &Opening,
+    recorded: usize,
+    change: &dyn Fn(&Acts, &mut [Replied]),
+    judged: (bool, (Event, Arm)),
+) -> Judged {
+    let setup = owner_setup();
+    let acts = acts();
+    let mut book = Book::create(&setup.state, &header()).unwrap();
+    let steps: Vec<Act> = acts.steps().collect();
+    for act in &steps[..recorded] {
+        book.append(act.op, act.key, act.version, SESSION).unwrap();
+    }
+    drop(book);
+    let ledger = ledger(&setup.state);
+    let mut replies: Vec<Replied> = (0..KEYS)
+        .map(|key| match ledger.last(key) {
+            Some(line) if line.op == Op::Fill => hit(acts.content(key, line.version)),
+            _ => Replied::Miss,
+        })
+        .collect();
+    change(&acts, &mut replies);
+    let mut call = Answers(replies, open.session.unwrap_or(SESSION));
+    judge_behind(&setup.state, &mut call, open, judged)
+}
+
+fn reads(row: &str, (result, missed): &Answered, expected: (&str, u64)) {
+    assert_eq!((reason(result), *missed), expected, "{row}: {result}");
+}
+
+#[test]
+fn a_hit_s_bytes_take_the_issued_version_they_equal_and_bytes_of_none_read_check_1() {
+    let steps: Vec<Act> = acts().steps().collect();
+    let (last, before) = (steps[steps.len() - 1], steps[steps.len() - 2]);
+    assert_eq!(
+        (last.op, before.op),
+        (Op::Invalidate, Op::Fill),
+        "the seed's last two acts"
+    );
+    let twice = (0..KEYS)
+        .find(|&key| acts().fate(key) == Fate::Twice)
+        .unwrap();
+    let gone = (0..KEYS)
+        .find(|&key| key != last.key && acts().fate(key) == Fate::Invalidated)
+        .unwrap();
+    assert_ne!(twice, last.key);
+    let fills = |key: u64| {
+        steps
+            .iter()
+            .filter(|act| act.op == Op::Fill && act.key == key)
+            .count()
+    };
+    assert_eq!(
+        fills(last.key),
+        1,
+        "the key in flight has no fill below its last"
+    );
+    let junk = |key: u64| {
+        move |acts: &Acts, replies: &mut [Replied]| {
+            replies[key as usize] = hit(vec![0x5a; acts.length(key)]);
+        }
+    };
+    let at = |key: u64, version: u64| {
+        move |acts: &Acts, replies: &mut [Replied]| {
+            replies[key as usize] = hit(acts.content(key, version));
+        }
+    };
+    let missed =
+        |key: u64| move |_: &Acts, replies: &mut [Replied]| replies[key as usize] = Replied::Miss;
+    let warm = warm();
+    let invalidation_in_flight: [(&str, Changed, (&str, u64)); 7] = [
+        (
+            "the answers of the ledger",
+            Box::new(|_, _| {}),
+            (OPENED_WARM, 0),
+        ),
+        (
+            "a hit of the act in flight at its version",
+            Box::new(at(last.key, last.version)),
+            (OPENED_WARM, 0),
+        ),
+        (
+            "a miss of the act in flight",
+            Box::new(missed(last.key)),
+            (OPENED_WARM, 1),
+        ),
+        (
+            "bytes of no issued version for the key in flight",
+            Box::new(junk(last.key)),
+            ("check:1", 0),
+        ),
+        (
+            "a key acknowledged invalidated answers its covered version",
+            Box::new(at(gone, 1)),
+            ("check:2", 0),
+        ),
+        (
+            "bytes of no issued version",
+            Box::new(junk(twice)),
+            ("check:1", 0),
+        ),
+        (
+            "bytes below the key's last fill",
+            Box::new(at(twice, 1)),
+            ("check:1", 0),
+        ),
+    ];
+    for (row, change, expected) in invalidation_in_flight {
+        reads(
+            row,
+            &answered_under(&warm, steps.len() - 1, &change),
+            expected,
+        );
+    }
+    let fill_in_flight: [(&str, Changed, (&str, u64)); 4] = [
+        (
+            "the answers of the ledger",
+            Box::new(|_, _| {}),
+            (OPENED_WARM, 0),
+        ),
+        (
+            "a hit of the fill in flight at its version",
+            Box::new(at(before.key, before.version)),
+            (OPENED_WARM, 0),
+        ),
+        (
+            "a miss of the fill in flight",
+            Box::new(missed(before.key)),
+            (OPENED_WARM, 0),
+        ),
+        (
+            "the fill in flight's key answers its covered version",
+            Box::new(at(before.key, 1)),
+            ("check:2", 0),
+        ),
+    ];
+    for (row, change, expected) in fill_in_flight {
+        reads(
+            row,
+            &answered_under(&warm, steps.len() - 2, &change),
+            expected,
+        );
+    }
+    let fixture = Opening {
+        reason_code: "Open".to_owned(),
+        owner_file: true,
+        composition: Composition::Fixture,
+        ..warm
+    };
+    assert!(fixture.consistent());
+    let unmatched = answered_under(&fixture, steps.len() - 1, &|_, _| {});
+    reads(
+        "the fixture's words match no bytes",
+        &unmatched,
+        ("check:1", 0),
+    );
+}
+
+#[test]
+fn check_under_the_control_arm_drops_rule_4_and_keeps_the_replace_s_waiver_of_the_warm_open() {
+    let steps = acts().steps().count();
+    let later = Opening {
+        open: Opened::Cold,
+        reason_code: OPENED_COLD.to_owned(),
+        session: Some(SESSION + 2),
+        composition: Composition::Cache { named: Some(false) },
+        ..warm()
+    };
+    let behind_a_clean_stop = |event: (Event, Arm)| {
+        let (result, _) = answered_behind(&later, steps, &|_, _| {}, (true, event)).unwrap();
+        reason(&result).to_owned()
+    };
+    assert_eq!(
+        behind_a_clean_stop((Event::Plain, Arm::Event)),
+        "check:3",
+        "a clean stop owes a warm open"
+    );
+    assert_eq!(
+        behind_a_clean_stop((Event::Replace, Arm::Event)),
+        "check:4",
+        "the open's generation is the ledger's"
+    );
+    assert_eq!(
+        behind_a_clean_stop((Event::Replace, Arm::Control)),
+        OPENED_COLD,
+        "the declared replace waives the warm open and the control arm drops rule 4"
+    );
+}
+
+#[test]
+fn missed_fills_counts_a_filled_key_s_miss_only_where_no_clean_stop_is_on_record() {
+    let steps = acts().steps().count();
+    let twice = (0..KEYS)
+        .find(|&key| acts().fate(key) == Fate::Twice)
+        .unwrap();
+    let missed = move |_: &Acts, replies: &mut [Replied]| replies[twice as usize] = Replied::Miss;
+    let warm = warm();
+    let behind = |clean: bool| {
+        answered_behind(&warm, steps, &missed, (clean, (Event::Plain, Arm::Event))).unwrap()
+    };
+    reads("no clean stop on record", &behind(false), (OPENED_WARM, 1));
+    reads("a clean stop on record", &behind(true), ("check:3", 0));
+}
+
+#[test]
+fn a_tenure_ends_clean_and_counts_as_served_only_behind_an_accepted_open_whose_record_stands() {
+    use super::owner::Recorded;
+    let rows = [
+        (Opened::Warm, None, Recorded::Written, true),
+        (Opened::Cold, None, Recorded::Written, true),
+        (Opened::Refused, None, Recorded::Written, false),
+        (Opened::Warm, Some("socket"), Recorded::Written, false),
+        (Opened::Warm, None, Recorded::Unresolved, false),
+        (Opened::Cold, None, Recorded::Unresolved, false),
+    ];
+    for (open, ended, record, clean) in rows {
+        let tenured = Tenured {
+            open,
+            code: String::new(),
+            reason: None,
+            ended: ended.map(str::to_owned),
+            stopped: Stopped::Clean,
+            installed: 0,
+            record,
+            start_unsettled: false,
+        };
+        assert_eq!(super::commands::ended_clean(&tenured), clean, "{tenured:?}");
+        let (confirmed, failed) = (
+            Ok(Vec::new()),
+            Err(vec!["the ready record: Other".to_owned()]),
+        );
+        let served = |stopped_clean, readied| {
+            super::commands::tenure_served(&tenured, stopped_clean, readied)
+        };
+        assert_eq!(served(true, Some(&confirmed)), clean, "{tenured:?}");
+        assert!(
+            !served(false, Some(&confirmed)),
+            "a stop that is not proven clean"
+        );
+        assert!(
+            !served(true, Some(&failed)),
+            "a ready record's writer that failed"
+        );
+        assert!(!served(true, None), "a tenure that started no ready writer");
+    }
+}
+
+#[test]
+fn a_tenure_whose_drain_latches_ahead_of_its_open_record_binds_no_socket_and_runs_no_ready_hook() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (requested, latching, published) = (
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+        AtomicBool::new(false),
+    );
+    let waited = |flag: &AtomicBool| {
+        let begun = std::time::Instant::now();
+        while !flag.load(Ordering::Acquire) && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let clock = || {
+        if requested.load(Ordering::Acquire) && !latching.swap(true, Ordering::AcqRel) {
+            waited(&published);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        clock_us()
+    };
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+        let open = name == "cell-open.1";
+        if open && !requested.swap(true, Ordering::AcqRel) {
+            waited(&latching);
+        }
+        let written = put(dir, name, bytes, form);
+        if open {
+            published.store(true, Ordering::Release);
+        }
+        written
+    };
+    let hooked = Cell::new(0_u32);
+    let opened = |_: &Setup| hooked.set(hooked.get() + 1);
+    let run = Run {
+        requested: Some(&requested),
+        stops_at_open: false,
+        opened: &opened,
+        clock_us: &clock,
+        publish: &publish,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut doubled, &setup, run);
+    assert!(
+        latching.load(Ordering::Acquire) && published.load(Ordering::Acquire),
+        "the serving turn read the stop request while the open record's write ran: {tenured:?}"
+    );
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), tenured.record),
+        (Opened::Cold, OPENED_FRESH, super::owner::Recorded::Written),
+        "{tenured:?}"
+    );
+    let socket = setup.state.join(super::super::cell::channel::SOCKET);
+    assert!(
+        std::fs::symlink_metadata(&socket).is_err(),
+        "a draining tenure binds no socket"
+    );
+    assert_eq!(hooked.get(), 0, "no ready hook with no socket: {tenured:?}");
+}
+
+#[test]
+fn the_gated_tenure_withdraws_the_ready_writer_between_the_serving_loop_s_return_and_its_parting() {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let at = |text: &str| {
+        assert_eq!(body.matches(text).count(), 1, "{text}");
+        body.find(text).unwrap()
+    };
+    let withdrawn = at("readying.withdraw();");
+    assert!(at("super::owner::tenure(") < withdrawn, "{body}");
+    assert!(withdrawn < at("hand.until("), "{body}");
+}
+
+#[test]
+fn the_arm_word_event_or_unset_keeps_the_event_s_rule_control_keeps_the_event_and_another_word_is_refused()
+ {
+    let setup = owner_setup();
+    let state = setup.state.to_str().unwrap().to_owned();
+    let read = |arm: Option<&str>| {
+        let var = |name: &str| {
+            let value = match name {
+                "KESTRIKE_CELL_RUN" => "made-run-1",
+                "KESTRIKE_CELL_CYCLE" => "4",
+                "KESTRIKE_CELL_DEVICE" => "/dev/nvme1n1",
+                "KESTRIKE_CELL_BYTES" => "1073741824",
+                "KESTRIKE_CELL_STATE" => state.as_str(),
+                "KESTRIKE_CELL_LIMIT_S" => "160",
+                "KESTRIKE_CELL_WC_MANIFEST" => "/etc/kestrike/wc.json",
+                "KESTRIKE_CELL_WORKLOAD" => "/etc/kestrike/workload.json",
+                "KESTRIKE_CELL_SEED" => "7",
+                "KESTRIKE_CELL_EVENT" => "cut",
+                "KESTRIKE_CELL_ARM" => arm?,
+                _ => return None,
+            };
+            Some(std::ffi::OsString::from(value))
+        };
+        super::super::cell::exercise::Exercise::read(&var)
+            .map(|exercise| (exercise.event, exercise.arm))
+    };
+    assert_eq!(read(None), Ok((Event::Cut, Arm::Event)));
+    assert_eq!(read(Some("event")), Ok((Event::Cut, Arm::Event)));
+    assert_eq!(read(Some("control")), Ok((Event::Cut, Arm::Control)));
+    for word in ["", "Control", "events", "none"] {
+        assert_eq!(
+            read(Some(word)),
+            Err("KESTRIKE_CELL_ARM".to_owned()),
+            "{word:?}"
+        );
+    }
+}
+
+#[test]
+fn a_gated_start_given_another_arm_word_exits_2_ahead_of_its_launch() {
+    let mut cycle = custody::Cycle::new();
+    cycle
+        .vars
+        .insert("KESTRIKE_CELL_ARM".to_owned(), "events".to_owned());
+    let host = super::super::cell::binding::Host::system();
+    let launched = Cell::new(0);
+    let started = super::commands::start_under(
+        &cycle.var(),
+        (super::super::cell::commands::own_euid(), (0, &host)),
+        &super::commands::ebs,
+        |_| -> Lingering { panic!("a refused arm makes no units") },
+        |_, _, _, _, _, _| {
+            launched.set(launched.get() + 1);
+            7
+        },
+    );
+    assert_eq!((started, launched.get()), (2, 0));
+}
+
+#[test]
+fn the_control_arm_reads_a_successor_s_peer_variables() {
+    let setup = owner_setup();
+    let state = setup.state.to_str().unwrap().to_owned();
+    let read = |arm: &str| {
+        let var = |name: &str| {
+            let value = match name {
+                "KESTRIKE_CELL_RUN" => "made-run-1",
+                "KESTRIKE_CELL_CYCLE" => "4",
+                "KESTRIKE_CELL_DEVICE" => "/dev/nvme1n1",
+                "KESTRIKE_CELL_BYTES" => "1073741824",
+                "KESTRIKE_CELL_STATE" => state.as_str(),
+                "KESTRIKE_CELL_LIMIT_S" => "160",
+                "KESTRIKE_CELL_WC_MANIFEST" => "/etc/kestrike/wc.json",
+                "KESTRIKE_CELL_WORKLOAD" => "/etc/kestrike/workload.json",
+                "KESTRIKE_CELL_SEED" => "7",
+                "KESTRIKE_CELL_EVENT" => "successor",
+                "KESTRIKE_CELL_ARM" => arm,
+                "KESTRIKE_CELL_PEER_OPEN" => "/etc/kestrike/peer-open",
+                "KESTRIKE_CELL_PEER_LEDGER" => "/etc/kestrike/peer-ledger",
+                _ => return None,
+            };
+            Some(std::ffi::OsString::from(value))
+        };
+        let read = super::super::cell::exercise::Exercise::read(&var);
+        read.map(|exercise| (exercise.event, exercise.arm, exercise.peer.is_some()))
+    };
+    assert_eq!(read("event"), Ok((Event::Successor, Arm::Event, true)));
+    assert_eq!(read("control"), Ok((Event::Successor, Arm::Control, true)));
+}
+
+#[test]
+fn a_hit_whose_bytes_equal_two_issued_versions_is_refused_and_a_class_of_eight_bytes_tells_them_apart()
+ {
+    use super::super::cell::exercise::resolved;
+    use super::super::cell::ops::Class;
+    use super::super::cell::pattern::Pattern;
+    let of = |seed, body| Pattern::new(seed, 1, vec![Class { metadata: 0, body }], &[1]).unwrap();
+    let seed = (0..4096)
+        .find(|&seed| of(seed, 1).content(0, 1) == of(seed, 1).content(0, 2))
+        .expect("a seed whose two versions share their one byte");
+    let short = of(seed, 1);
+    let bytes = short.content(0, 2);
+    assert_eq!(
+        resolved(&short, &[1, 2], 0, &bytes),
+        Err("the hit of key 0 holds the bytes of versions 1 and 2".to_owned())
+    );
+    assert_eq!(resolved(&short, &[2], 0, &bytes), Ok(2));
+    let word = of(seed, 8);
+    assert_ne!(word.content(0, 1), word.content(0, 2));
+    assert_eq!(resolved(&word, &[1, 2], 0, &word.content(0, 2)), Ok(2));
+    assert_eq!(resolved(&word, &[1, 2], 0, &[0x5a; 8]), Ok(0));
+    let source = include_str!("../cell/exercise.rs");
+    let body = &source[source.find("\npub(crate) fn judged_under(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let resolving = "(Some(issued), 0) => resolved(pattern, &issued[key as usize], key, &bytes)?,";
+    assert_eq!(
+        body.split_whitespace()
+            .collect::<String>()
+            .matches(&resolving.split_whitespace().collect::<String>())
+            .count(),
+        1
+    );
+}
+
+fn readied(
+    setup: &Setup,
+    publish: super::commands::Publishing,
+) -> (Result<Vec<String>, Vec<String>>, bool, Option<String>) {
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&setup.state);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    let finished = started.finished();
+    let name = super::super::cell::units::ready_name(2);
+    let stands = state::read(&setup.state, &name).unwrap();
+    (finished, stop.load(Ordering::Acquire), stands)
+}
+
+#[test]
+fn a_ready_record_whose_confirmation_stands_behind_a_failed_sync_reads_confirmed_and_raises_no_stop()
+ {
+    use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &"ab".repeat(32));
+    let line = confirmed.clone();
+    let synced = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            if bytes != line.as_bytes() {
+                return put(dir, name, bytes, form);
+            }
+            SCRIPT.set(Some(Script {
+                outcomes: vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))],
+                reached: Vec::new(),
+                observe: Box::new(|_| {}),
+            }));
+            let published = put(dir, name, bytes, form);
+            let reached = SCRIPT
+                .take()
+                .expect("the script this publisher set")
+                .reached;
+            assert_eq!(
+                reached.last(),
+                Some(&(RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO)))),
+                "premise: the confirmed line's directory sync fails"
+            );
+            published
+        },
+    );
+    let (finished, stopped, stands) = readied(&setup, synced);
+    let notes = finished.unwrap();
+    assert!(
+        notes.iter().any(|note| note.contains("confirmation")),
+        "{notes:?}"
+    );
+    assert!(!stopped, "a confirmed line that stands raises no stop");
+    assert_eq!(stands, Some(confirmed));
+
+    let setup = owner_setup();
+    let refused = Box::new(
+        |_: &std::path::Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Other.into())
+        },
+    );
+    let (finished, stopped, stands) = readied(&setup, refused);
+    assert!(finished.is_err() && stopped, "{finished:?}");
+    assert_eq!(stands, None);
+}
+
+#[test]
+fn a_confirmed_line_read_behind_an_untyped_publish_error_confirms_nothing_and_stays() {
+    use std::os::unix::fs::MetadataExt;
+    let rows = ["another inode behind a full store", "the writer's own file"];
+    let mut seen = Vec::new();
+    for row in rows {
+        let dir = unlocked();
+        let base = based(&dir);
+        let digest = "ab".repeat(32);
+        let name = super::super::cell::units::ready_name(2);
+        let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+        let inodes = Arc::new(std::sync::Mutex::new(None));
+        let (line, planted) = (confirmed.clone(), Arc::clone(&inodes));
+        let publish = Box::new(
+            move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+                if bytes != line.as_bytes() {
+                    return put(dir, name, bytes, form);
+                }
+                let inode = |path: &std::path::Path| std::fs::metadata(path).map(|meta| meta.ino());
+                let (at_name, beside) = (dir.join(name), dir.join("another-writer"));
+                let pending = inode(&at_name)?;
+                let refusal = match row {
+                    "the writer's own file" => {
+                        put(dir, name, bytes, form)?;
+                        std::io::ErrorKind::Other
+                    }
+                    _ => {
+                        std::fs::write(&beside, bytes)?;
+                        std::fs::rename(&beside, &at_name)?;
+                        std::io::ErrorKind::StorageFull
+                    }
+                };
+                *planted.lock().unwrap() = Some((pending, inode(&at_name)?));
+                Err(refusal.into())
+            },
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        let held = std::fs::File::open(&dir);
+        let started =
+            super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+        let begun = std::time::Instant::now();
+        while !stop.load(Ordering::Acquire) && !started.confirmed() && begun.elapsed() < SPAN {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let shut = !started.confirmed();
+        let finished = started.finished();
+        let raised = stop.load(Ordering::Acquire);
+        let (pending, planted) = inodes.lock().unwrap().expect("premise: the publisher ran");
+        assert_ne!(pending, planted, "premise: {row}: a second inode");
+        let stands = (
+            state::read(&dir, &name).unwrap(),
+            std::fs::metadata(dir.join(&name)).unwrap().ino(),
+        );
+        std::fs::remove_file(dir.join(&name)).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        let stays = |notes: &Vec<String>| notes.iter().any(|note| note.ends_with("which stays"));
+        let kept = finished.as_ref().is_err_and(stays);
+        seen.push((
+            row,
+            shut,
+            raised,
+            kept,
+            stands == (Some(confirmed), planted),
+        ));
+    }
+    assert_eq!(
+        seen,
+        rows.map(|row| (row, true, true, true, true)),
+        "(the row, the intake shut, stop raised, an `Err` whose note says the entry stays, the entry's line and inode)"
+    );
+}
+
+#[test]
+fn a_failed_ready_publication_removes_its_own_pending_line_and_leaves_another_entry() {
+    let name = super::super::cell::units::ready_name(2);
+    let foreign = "another writer's line\n";
+    let setup = owner_setup();
+    state::publish(&setup.state, &name, foreign.as_bytes()).unwrap();
+    let unwritten = Box::new(
+        |_: &std::path::Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
+            Err(std::io::ErrorKind::Interrupted.into())
+        },
+    );
+    let (finished, stopped, stands) = readied(&setup, unwritten);
+    assert!(finished.is_err() && stopped, "{finished:?}");
+    assert_eq!(
+        stands.as_deref(),
+        Some(foreign),
+        "a refusal ahead of the install"
+    );
+
+    let setup = owner_setup();
+    let unsynced = Box::new(
+        |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| -> std::io::Result<()> {
+            put(dir, name, bytes, form)?;
+            Err(std::io::ErrorKind::Other.into())
+        },
+    );
+    let (finished, stopped, stands) = readied(&setup, unsynced);
+    assert!(finished.is_err() && stopped, "{finished:?}");
+    assert_eq!(stands, None, "the writer's own pending line is removed");
+}
+
+#[test]
+fn the_ready_record_s_writes_run_off_the_thread_that_starts_them() {
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let held = std::sync::Mutex::new(held);
+    let blocking = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            put(dir, name, bytes, form)
+        },
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let begun = std::time::Instant::now();
+    let started = super::commands::Readying::start(
+        std::fs::File::open(&setup.state),
+        (&base, 2, &digest),
+        blocking,
+        Arc::clone(&stop),
+    );
+    assert!(
+        begun.elapsed() < Duration::from_secs(5),
+        "the start waits for no write"
+    );
+    let name = super::super::cell::units::ready_name(2);
+    assert_eq!(state::read(&setup.state, &name).unwrap(), None);
+    assert!(
+        !started.confirmed(),
+        "the intake stays closed while the write is held"
+    );
+    drop(release);
+    let begun = std::time::Instant::now();
+    while !started.confirmed() && begun.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        started.confirmed(),
+        "the intake opens behind the confirmed record"
+    );
+    assert_eq!(started.finished(), Ok(Vec::new()));
+    assert!(!stop.load(Ordering::Acquire));
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+    assert_eq!(state::read(&setup.state, &name).unwrap(), Some(confirmed));
+}
+
+#[test]
+fn the_ready_record_s_writer_writes_in_the_directory_it_is_handed_and_a_failed_open_raises_stop() {
+    let setup = owner_setup();
+    let other = owner_setup();
+    let base = based(&other.state);
+    let digest = "ab".repeat(32);
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&setup.state);
+    let publish = Box::new(put);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    assert_eq!(started.finished(), Ok(Vec::new()));
+    assert!(!stop.load(Ordering::Acquire));
+    let name = super::super::cell::units::ready_name(2);
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+    assert_eq!(state::read(&setup.state, &name).unwrap(), Some(confirmed));
+    assert_eq!(
+        state::read(&other.state, &name).unwrap(),
+        None,
+        "the base's state path receives no record"
+    );
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let unopened = Err(std::io::ErrorKind::NotFound.into());
+    let unwritten = Box::new(
+        |_: &std::path::Path, _: &str, _: &[u8], _: Put| -> std::io::Result<()> {
+            panic!("a writer with no directory writes nothing")
+        },
+    );
+    let started = super::commands::Readying::start(
+        unopened,
+        (&base, 3, &digest),
+        unwritten,
+        Arc::clone(&stop),
+    );
+    assert!(stop.load(Ordering::Acquire), "a failed open raises stop");
+    let notes = started.finished().unwrap_err();
+    assert_eq!(notes, ["the ready record: NotFound"]);
+}
+
+/// When `bytes` matches `held_line`, the publisher signals `entered` before writing. The write proceeds when `release` sends `()`, its last sender drops, or the 60-second wait expires.
+fn holding(
+    held_line: String,
+) -> (
+    super::commands::Publishing,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (enter, entered) = std::sync::mpsc::channel::<()>();
+    let (held, enter) = (std::sync::Mutex::new(held), std::sync::Mutex::new(enter));
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            if bytes == held_line.as_bytes() {
+                let _ = enter.lock().unwrap().send(());
+                let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+            }
+            put(dir, name, bytes, form)
+        },
+    );
+    (publish, entered, release)
+}
+
+#[test]
+fn a_held_ready_writer_does_not_hold_the_owners_failed_end_record() {
+    use super::super::cell::commands::end_published;
+    use super::super::cell::exercise::{Ended, end_status};
+    let dir = unlocked();
+    let base = based(&dir);
+    let digest = "ab".repeat(32);
+    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+    let (publish, entered, release) = holding(pending);
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = super::commands::Readying::start(
+        std::fs::File::open(&dir),
+        (&base, 2, &digest),
+        publish,
+        Arc::clone(&stop),
+    );
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    writer.withdraw();
+    let (sent, result) = std::sync::mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        let reported = writer.reported();
+        assert!(reported.is_err(), "the ready writer is held");
+        let exit = end_published(&base, 2, Ended::Failed);
+        let status = end_status(&base.state, 2, &base);
+        sent.send((exit, status)).unwrap();
+    });
+    let observed = result.recv_timeout(Duration::from_secs(10));
+    drop(release);
+    owner.join().unwrap();
+    assert_eq!(observed.unwrap(), (1, Ok(Some(1))));
+}
+
+#[test]
+fn finished_returns_once_the_writer_s_thread_has_ended() {
+    struct Slow(Arc<AtomicBool>);
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            std::thread::sleep(Duration::from_millis(300));
+            self.0.store(true, Ordering::Release);
+        }
+    }
+    let setup = owner_setup();
+    let base = based(&setup.state);
+    let digest = "ab".repeat(32);
+    let ended = Arc::new(AtomicBool::new(false));
+    let slow = Slow(Arc::clone(&ended));
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            let _ = &slow;
+            put(dir, name, bytes, form)
+        },
+    );
+    let held = std::fs::File::open(&setup.state);
+    let stop = Arc::new(AtomicBool::new(false));
+    let started = super::commands::Readying::start(held, (&base, 2, &digest), publish, stop);
+    assert_eq!(started.finished(), Ok(Vec::new()));
+    assert!(
+        ended.load(Ordering::Acquire),
+        "the writer's captures dropped ahead of finished's return"
+    );
+}
+
+fn unlocked() -> std::path::PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata("/proc/self").unwrap().uid();
+    let states = std::env::var_os("HOME")
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from)
+        .join(".tmp/kestrike-gated-commands-tests");
+    crate::bind::prepare_state_dir(&states, owner).unwrap();
+    crate::scratch::own_dir(&states, "ready", 0o700)
+}
+
+#[test]
+fn finished_returns_the_writer_s_answer_for_a_publication_held_past_the_patience() {
+    let dir = unlocked();
+    let base = based(&dir);
+    let digest = "ab".repeat(32);
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+    let (publish, entered, release) = holding(confirmed.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&dir);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
+    started.withdraw();
+    let hold = PATIENCE + Duration::from_millis(500);
+    let begun = std::time::Instant::now();
+    let releaser = std::thread::spawn(move || {
+        std::thread::sleep(hold);
+        drop(release);
+    });
+    let finished = started.finished();
+    assert!(begun.elapsed() >= hold, "finished waits for the writer");
+    releaser.join().unwrap();
+    assert_eq!(
+        finished,
+        Ok(Vec::new()),
+        "a publication begun ahead of the withdrawal completes"
+    );
+    let name = super::super::cell::units::ready_name(2);
+    assert_eq!(state::read(&dir, &name).unwrap(), Some(confirmed));
+    assert!(!stop.load(Ordering::Acquire));
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+
+    let dir = unlocked();
+    let base = based(&dir);
+    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+    let (publish, entered, release) = holding(pending.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&dir);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
+    started.withdraw();
+    drop(release);
+    let notes = started
+        .finished()
+        .expect_err("a withdrawn writer confirms no record");
+    assert!(stop.load(Ordering::Acquire), "{notes:?}");
+    assert_eq!(
+        state::read(&dir, &name).unwrap(),
+        Some(pending),
+        "{notes:?}"
+    );
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn a_writer_withdrawn_inside_its_pending_write_refuses_where_another_file_holds_the_confirmed_line()
+{
+    use std::os::unix::fs::MetadataExt;
+    let dir = unlocked();
+    let base = based(&dir);
+    let digest = "ab".repeat(32);
+    let name = super::super::cell::units::ready_name(2);
+    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (enter, entered) = std::sync::mpsc::channel::<()>();
+    let (held, enter) = (std::sync::Mutex::new(held), std::sync::Mutex::new(enter));
+    let inodes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (own, other, seen) = (pending.clone(), confirmed.clone(), Arc::clone(&inodes));
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            put(dir, name, bytes, form)?;
+            let inode =
+                |dir: &std::path::Path| std::fs::metadata(dir.join(name)).map(|meta| meta.ino());
+            seen.lock().unwrap().push((bytes.to_vec(), inode(dir)?));
+            if bytes == own.as_bytes() {
+                let _ = enter.lock().unwrap().send(());
+                let _ = held.lock().unwrap().recv_timeout(Duration::from_secs(60));
+                state::publish(dir, name, other.as_bytes())?;
+                seen.lock()
+                    .unwrap()
+                    .push((other.as_bytes().to_vec(), inode(dir)?));
+            }
+            Ok(())
+        },
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&dir);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
+    started.withdraw();
+    drop(release);
+    let notes = started
+        .finished()
+        .expect_err("another file's confirmed line confirms no record of a withdrawn writer");
+    assert!(stop.load(Ordering::Acquire), "{notes:?}");
+    assert_eq!(
+        notes,
+        ["the ready record's writer was withdrawn behind its pending publication"]
+    );
+    let inodes = inodes.lock().unwrap();
+    let lines: Vec<&[u8]> = inodes.iter().map(|(line, _)| line.as_slice()).collect();
+    assert_eq!(
+        lines,
+        [pending.as_bytes(), confirmed.as_bytes()],
+        "the writer published its pending line alone, and the other file took the name"
+    );
+    assert_ne!(
+        inodes[0].1, inodes[1].1,
+        "a second inode holds the confirmed line"
+    );
+    assert_eq!(state::read(&dir, &name).unwrap(), Some(confirmed));
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn a_writer_withdrawn_behind_its_admission_publishes_its_own_confirmed_record() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = unlocked();
+    let base = based(&dir);
+    let digest = "ab".repeat(32);
+    let name = super::super::cell::units::ready_name(2);
+    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (enter, entered) = std::sync::mpsc::channel::<()>();
+    super::commands::ADMITTED.set(Some(Box::new(move || {
+        let _ = enter.send(());
+        let _ = held.recv_timeout(Duration::from_secs(60));
+    })));
+    let inodes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&inodes);
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            put(dir, name, bytes, form)?;
+            let inode = std::fs::metadata(dir.join(name))?.ino();
+            seen.lock().unwrap().push((bytes.to_vec(), inode));
+            Ok(())
+        },
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&dir);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    assert!(
+        super::commands::ADMITTED.take().is_none(),
+        "premise: the start took the seam"
+    );
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
+    started.withdraw();
+    state::publish(&dir, &name, confirmed.as_bytes()).unwrap();
+    let planted = std::fs::metadata(dir.join(&name)).unwrap().ino();
+    drop(release);
+    assert_eq!(
+        started.finished(),
+        Ok(Vec::new()),
+        "an admitted writer runs its confirmed publication to its end"
+    );
+    assert!(!stop.load(Ordering::Acquire));
+    let inodes = inodes.lock().unwrap();
+    let lines: Vec<&[u8]> = inodes.iter().map(|(line, _)| line.as_slice()).collect();
+    assert_eq!(lines, [pending.as_bytes(), confirmed.as_bytes()]);
+    let stands = std::fs::metadata(dir.join(&name)).unwrap().ino();
+    assert_eq!(
+        (stands == inodes[1].1, stands == planted),
+        (true, false),
+        "the record that stands is the one the writer published"
+    );
+    assert_eq!(state::read(&dir, &name).unwrap(), Some(confirmed));
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+}
+
+#[test]
+fn a_writer_withdrawn_ahead_of_its_first_publish_leaves_the_ready_name_untouched() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = unlocked();
+    let base = based(&dir);
+    let digest = "ab".repeat(32);
+    let name = super::super::cell::units::ready_name(2);
+    let confirmed = super::super::cell::units::ready_record(&base, 2, &digest);
+    state::publish(&dir, &name, confirmed.as_bytes()).unwrap();
+    let standing = std::fs::metadata(dir.join(&name)).unwrap().ino();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (enter, entered) = std::sync::mpsc::channel::<()>();
+    super::commands::STARTING.set(Some(Box::new(move || {
+        let _ = enter.send(());
+        let _ = held.recv_timeout(Duration::from_secs(60));
+    })));
+    let published = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&published);
+    let publish = Box::new(
+        move |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+            seen.store(true, Ordering::Release);
+            put(dir, name, bytes, form)
+        },
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let held = std::fs::File::open(&dir);
+    let started =
+        super::commands::Readying::start(held, (&base, 2, &digest), publish, Arc::clone(&stop));
+    assert!(
+        super::commands::STARTING.take().is_none(),
+        "premise: the start took the seam"
+    );
+    entered.recv_timeout(Duration::from_secs(20)).unwrap();
+    started.withdraw();
+    drop(release);
+    let notes = started
+        .finished()
+        .expect_err("a withdrawn writer confirms no record");
+    assert!(stop.load(Ordering::Acquire), "{notes:?}");
+    assert!(
+        !published.load(Ordering::Acquire),
+        "the writer published nothing"
+    );
+    assert_eq!(
+        state::read(&dir, &name).unwrap(),
+        Some(confirmed),
+        "{notes:?}"
+    );
+    assert_eq!(
+        std::fs::metadata(dir.join(&name)).unwrap().ino(),
+        standing,
+        "the entry at the ready name is the file that stood there"
+    );
+    assert_eq!(
+        notes,
+        ["the ready record's writer was withdrawn ahead of its pending publication"]
+    );
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+}
+
+mod custody {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+
+    use super::super::super::cell::binding::{
+        Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound, admitted_volume,
+    };
+    use super::super::super::cell::commands::Owner;
+    use super::super::super::cell::exercise::{record_name, start_record};
+    use super::super::super::cell::inputs::{Launch, Reader};
+    use super::super::super::cell::measure::{Ahead, Left, Reads, Steps, Untenured};
+    use super::super::super::cell::owner::{Cpus, Refused};
+    use super::super::super::cell::state;
+    use super::super::commands::Records;
+    use crate::native::Environment;
+
+    pub(super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
+
+    pub(super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
+
+    pub(super) struct Watched {
+        pub(super) binder: Binder,
+        pub(super) log: Log,
+    }
+
+    impl Watched {
+        fn noted(&self, step: &str) {
+            let dir = self.binder.state_dir();
+            let took = (std::fs::read_dir(dir).unwrap()).any(|entry| {
+                entry
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("cell-took.")
+            });
+            let marked = dir.join("cell-unstopped").exists();
+            self.log.borrow_mut().push((step.to_owned(), took, marked));
+        }
+    }
+
+    impl Reads for Watched {
+        fn host(&self) -> &Host {
+            Reads::host(&self.binder)
+        }
+
+        fn held(
+            &self,
+            lock: &OwnerLock,
+            pair: (&str, &str),
+        ) -> Result<Option<(Recorded, bool)>, String> {
+            Reads::held(&self.binder, lock, pair)
+        }
+
+        fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+            Reads::resolved(&self.binder, serial)
+        }
+    }
+
+    impl Steps for Watched {
+        fn attached(&self, kind: &str) -> Result<(), String> {
+            Steps::attached(&self.binder, kind)
+        }
+
+        fn state_dir(&self) -> &Path {
+            Steps::state_dir(&self.binder)
+        }
+
+        fn bind(&self, _: &str, _: &Manifest, _: bool) -> Result<Option<Recorded>, Unbound> {
+            unreachable!("the owner binds nothing")
+        }
+
+        fn bound(
+            &self,
+            state: &Path,
+            _: &Recorded,
+            _: &str,
+            _: Option<Cpus>,
+        ) -> Result<(OwnerLock, Environment), Untenured> {
+            self.noted("bound");
+            Ok((OwnerLock::acquire(state).unwrap(), Environment::detached()))
+        }
+
+        fn release(&self, _: &str, _: Option<&Recorded>, _: Left<'_>) -> Result<Recorded, String> {
+            unreachable!("the owner releases under its lock")
+        }
+    }
+
+    impl Owner for Watched {
+        fn admitted(
+            &self,
+            lock: &OwnerLock,
+            pair: (&str, &str),
+            serial: &str,
+            whole: Option<&Recorded>,
+        ) -> Result<Recorded, Refused> {
+            self.noted("admitted");
+            admitted_volume(lock, pair, serial, whole)
+        }
+
+        fn case(&self) -> &'static str {
+            "watched"
+        }
+
+        fn passed(&self) -> Vec<(String, String)> {
+            Vec::new()
+        }
+
+        fn read_names(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn recorded_serial(&self) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+
+        fn release_within(
+            &self,
+            lock: OwnerLock,
+            _: &str,
+            _: Option<&Recorded>,
+            _: Left<'_>,
+            _: Ahead<'_>,
+        ) -> Result<Recorded, String> {
+            self.noted("release");
+            drop(lock);
+            Err("the watched binder answers its release with no node to read".to_owned())
+        }
+
+        fn waits_behind_its_bind(&self) -> bool {
+            false
+        }
+    }
+
+    pub(super) struct Cycle {
+        pub(super) root: PathBuf,
+        pub(super) state: PathBuf,
+        pub(super) host: Host,
+        pub(super) vars: HashMap<String, String>,
+    }
+
+    impl Cycle {
+        pub(super) fn new() -> Self {
+            let owner = std::fs::metadata("/proc/self").unwrap().uid();
+            let states = std::env::var_os("HOME")
+                .map_or_else(std::env::temp_dir, PathBuf::from)
+                .join(".tmp/kestrike-gated-commands-tests");
+            crate::bind::prepare_state_dir(&states, owner).unwrap();
+            let root = crate::scratch::own_dir(&states, "cycle", 0o700);
+            let state = root.join("state");
+            std::fs::create_dir(&state).unwrap();
+            std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let mappings = crate::bind::mappings_tests::sample(None);
+            mappings.write(&state.join("mappings")).unwrap();
+            let host = Host::rooted(&root.join("host"), &mappings.instance, &mappings.boot);
+            std::fs::write(root.join("workload.json"), WORKLOAD).unwrap();
+            let meta = std::fs::metadata(&state).unwrap();
+            let launch = Launch {
+                id: "0123456789abcdef0123456789abcdef".to_owned(),
+                state: (meta.dev(), meta.ino()),
+            };
+            let given = [
+                ("RUN", "made-run-1".to_owned()),
+                ("CYCLE", "4".to_owned()),
+                ("DEVICE", "/dev/nvme1n1".to_owned()),
+                ("BYTES", "1073741824".to_owned()),
+                ("STATE", state.to_str().unwrap().to_owned()),
+                ("LIMIT_S", "160".to_owned()),
+                ("WC_MANIFEST", root.join("wc").to_str().unwrap().to_owned()),
+                (
+                    "WORKLOAD",
+                    root.join("workload.json").to_str().unwrap().to_owned(),
+                ),
+                ("SEED", "7".to_owned()),
+                ("KEYS", "8".to_owned()),
+                (
+                    "WORKLOAD_SHA256",
+                    super::super::super::cell::tools::sha256_of(WORKLOAD),
+                ),
+            ];
+            let mut vars: HashMap<String, String> = (given.into_iter())
+                .map(|(name, value)| (Reader::name(name), value))
+                .collect();
+            vars.extend(launch.passed());
+            Self {
+                root,
+                state,
+                host,
+                vars,
+            }
+        }
+
+        pub(super) fn var(&self) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+            |name| self.vars.get(name).map(std::ffi::OsString::from)
+        }
+
+        pub(super) fn base(&self) -> super::super::super::cell::inputs::Base {
+            Reader(&self.var()).base().unwrap()
+        }
+
+        pub(super) fn started(&mut self, ordinal: u64) {
+            let base = self.base();
+            let boot = crate::bind::mappings_tests::sample(None).boot;
+            let start = start_record(&base, ordinal, &boot, (1_000_000, None, None), true);
+            state::publish(
+                &self.state,
+                &record_name("start", ordinal),
+                start.as_bytes(),
+            )
+            .unwrap();
+            if ordinal == 1 {
+                let serial = crate::bind::mappings_tests::sample(None)
+                    .nvme
+                    .unwrap()
+                    .serial;
+                let identity =
+                    super::super::super::cell::record::identity(&base, &serial, "nvme1n1");
+                let name = super::super::super::cell::record::IDENTITY;
+                state::publish(&self.state, name, identity.as_bytes()).unwrap();
+            }
+            self.vars
+                .insert(Reader::name("ORDINAL"), ordinal.to_string());
+        }
+
+        pub(super) fn kind(
+            &self,
+            log: &Log,
+        ) -> impl Fn(Binder, Option<&str>) -> Result<Box<dyn Owner>, String> {
+            let (host, state, log) = (self.host.clone(), self.state.clone(), log.clone());
+            move |_, _| {
+                Ok(Box::new(Watched {
+                    binder: Binder::new(host.clone(), state.clone()),
+                    log: log.clone(),
+                }))
+            }
+        }
+
+        pub(super) fn records<'r>(&'r self, host: &'r crate::bind::Host) -> Records<'r> {
+            Records {
+                host,
+                metadata: &crate::bind::authority_tests::Placement,
+            }
+        }
+    }
+
+    impl Drop for Cycle {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    pub(super) fn ended(state: &Path, ordinal: u64) -> Option<String> {
+        state::read(state, &record_name("end", ordinal)).unwrap()
+    }
+
+    pub(super) fn opened(state: &Path, ordinal: u64) -> serde_json::Value {
+        let text = state::read(state, &record_name("open", ordinal))
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(text.trim_end()).unwrap()
+    }
+}
+
+#[test]
+fn the_gated_tenure_parts_with_the_device_ahead_of_its_wait_for_the_ready_writer() {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let at = |text: &str| {
+        assert_eq!(body.matches(text).count(), 1, "{text}");
+        body.find(text).unwrap()
+    };
+    let waited = at("Readying::reported");
+    assert!(at("hand.until(") < waited, "{body}");
+    assert!(at("hand.parted(") < waited, "{body}");
+}
+
+/// The gated command hands its owner the exercise's own seed and key count. The owner's start record states
+/// that pair, and `fill` and `check` hold their own pair to the record.
+#[test]
+fn the_gated_command_hands_its_owner_the_exercise_s_seed_and_key_count() {
+    let source = include_str!("commands.rs");
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    for member in ["seed: exercise.seed,", "keys: exercise.keys,"] {
+        assert_eq!(body.matches(member).count(), 1, "{member}");
+    }
+}
+
+fn custody_calls(source: &str) -> Vec<(&'static str, String)> {
+    let body = &source[source.find("\nfn tenure(").unwrap()..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let calls = [
+        "binder.admitted(",
+        "hand.back(",
+        "hand.attached(",
+        "held_last(",
+        "taken(",
+        "relinquished(",
+        "arena(",
+        "hand.looked()",
+        "hand.until(",
+        "hand.parted(",
+        "drop(lock)",
+        "noted(&refusal(",
+    ];
+    let mut found: Vec<(usize, &'static str)> = (calls.iter())
+        .flat_map(|call| body.match_indices(call).map(move |(at, _)| (at, *call)))
+        .collect();
+    found.sort_unstable();
+    let statement = |at: usize, call: &str| {
+        let from = body[..at].rfind('\n').map_or(0, |line| line + 1);
+        let to = body[at..].find('\n').map_or(body.len(), |line| at + line);
+        let line = body[from..to]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        match call {
+            "arena(" => call.to_owned(),
+            _ => line.replace("mut ", ""),
+        }
+    };
+    found
+        .into_iter()
+        .map(|(at, call)| (call, statement(at, call)))
+        .collect()
+}
+
+#[test]
+fn the_gated_tenure_takes_custody_through_the_fixture_tenure_s_steps_in_its_order() {
+    let fixture = custody_calls(include_str!("../cell/commands.rs"));
+    let gated = custody_calls(include_str!("commands.rs"));
+    assert_eq!(gated, fixture);
+    assert_eq!(
+        fixture.first().map(|(call, _)| *call),
+        Some("binder.admitted(")
+    );
+    assert_eq!(fixture.last().map(|(call, _)| *call), Some("hand.parted("));
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_gated_tenure_takes_custody_through_the_fixture_tenure_s_steps_in_its_order",
+        std::time::Duration::from_secs(120),
+        || both_owners_take_one_custody_sequence(&host),
+    );
+}
+
+fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Host) {
+    let mut cycle = custody::Cycle::new();
+    let caller = (super::super::cell::commands::own_euid(), (0, host));
+    let logs = [custody::Log::default(), custody::Log::default()];
+    cycle.started(1);
+    let fixture =
+        super::super::cell::commands::owner_with(&cycle.var(), caller, &cycle.kind(&logs[0]));
+    cycle.started(2);
+    let records = cycle.records(&cycle.host.0);
+    let gated = super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&logs[1]), &records);
+    assert_eq!((fixture, gated), (1, 1));
+    let [fixture, gated] = logs.map(|log| log.borrow().clone());
+    let steps: Vec<&str> = fixture.iter().map(|(step, _, _)| step.as_str()).collect();
+    assert_eq!(steps, ["admitted", "bound", "release"], "{fixture:?}");
+    assert_eq!(
+        gated, fixture,
+        "one sequence of custody steps, took records and marks"
+    );
+    let (first, second) = (
+        custody::opened(&cycle.state, 1),
+        custody::opened(&cycle.state, 2),
+    );
+    assert_eq!(
+        (&first["authority"], &first["coverage"]),
+        (&"fixture".into(), &"harness".into())
+    );
+    assert_eq!(
+        (&second["authority"], &second["coverage"]),
+        (&"gated".into(), &"store".into())
+    );
+    let later = super::super::cell::commands::refusal("arena");
+    let later = super::super::cell::exercise::open_record(&cycle.base(), 3, &later);
+    let later: serde_json::Value = serde_json::from_str(later.trim_end()).unwrap();
+    assert_eq!(
+        (&later["authority"], &later["coverage"]),
+        (&"fixture".into(), &"harness".into()),
+        "the gated owner's words end with its command: {later}"
+    );
+    assert_eq!(
+        first["reason_code"], second["reason_code"],
+        "{first} {second}"
+    );
+    let code = first["reason_code"].as_str().unwrap();
+    assert!(
+        code.starts_with("arena "),
+        "both refuse at the arena: {code}"
+    );
+    for ordinal in [1, 2] {
+        let end = custody::ended(&cycle.state, ordinal).expect("an end record");
+        assert!(end.contains("\"status\":1"), "{end}");
+        let took = super::super::cell::exercise::record_name("took", ordinal);
+        assert!(
+            !cycle.state.join(took).exists(),
+            "start {ordinal} cleared its took record"
+        );
+    }
+    assert!(
+        !cycle.state.join("cell-unstopped").exists(),
+        "no custody mark stands"
+    );
+    cycle.started(3);
+    let keys = super::super::cell::inputs::Reader::name("KEYS");
+    cycle.vars.remove(&keys);
+    let unsized_log = custody::Log::default();
+    let records = cycle.records(&cycle.host.0);
+    let refused =
+        super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&unsized_log), &records);
+    assert_eq!(
+        (refused, unsized_log.borrow().len()),
+        (2, 0),
+        "the sizing refuses the default key count ahead of every custody step: {:?}",
+        unsized_log.borrow()
+    );
+    for kind in ["open", "end", "took"] {
+        let name = super::super::cell::exercise::record_name(kind, 3);
+        assert!(!cycle.state.join(&name).exists(), "{name}");
+    }
+}
+
+struct Lingering {
+    ran: Vec<Vec<String>>,
+    stopped: Vec<String>,
+    unit: String,
+}
+
+impl super::super::cell::units::Units for Lingering {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<super::super::cell::units::Live>, String> {
+        let live = (!self.ran.is_empty() && !self.stopped.contains(&self.unit)).then(|| {
+            super::super::cell::units::Live {
+                unit: self.unit.clone(),
+                state: Some("active".to_owned()),
+                named: true,
+            }
+        });
+        Ok(live.into_iter().collect())
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
+        self.stopped.push(unit.to_owned());
+        Ok(super::super::cell::units::Stopped::Ended)
+    }
+}
+
+impl super::super::cell::units::Runner for Lingering {
+    fn run(&mut self, words: &[String]) -> Result<(), super::super::cell::units::Unlaunched> {
+        self.ran.push(words.to_vec());
+        Ok(())
+    }
+
+    fn deadline(&self) -> Result<u64, String> {
+        Ok(5_000_000)
+    }
+
+    fn shows(
+        &mut self,
+        unit: &str,
+        _: &std::path::Path,
+        _: u64,
+        _: Option<&super::super::cell::inputs::Launch>,
+    ) -> Result<bool, String> {
+        Ok(unit == self.unit)
+    }
+}
+
+#[test]
+fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_and_releases() {
+    let cycle = custody::Cycle::new();
+    let base = cycle.base();
+    let binder = super::commands::Cased(super::super::cell::binding::Binder::new(
+        cycle.host.clone(),
+        cycle.state.clone(),
+    ));
+    let unit = super::super::cell::units::unit_name(&base, 1);
+    let mut units = Lingering {
+        ran: Vec::new(),
+        stopped: Vec::new(),
+        unit: unit.clone(),
+    };
+    let now = Cell::new(0_u64);
+    let clock = || {
+        now.set(now.get() + 1_000_000);
+        Some(now.get())
+    };
+    let (released, mut out) = (Cell::new(0), Vec::new());
+    let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
+    let unopened = super::super::cell::commands::submitted(
+        &cycle.var(),
+        &binder,
+        (&base, 1, "/usr/bin/true", &digest),
+        &mut units,
+        &clock,
+        |opened| super::super::cell::commands::opened_by(opened, &mut out),
+        |_| {
+            released.set(released.get() + 1);
+            true
+        },
+    );
+    let reasons = unopened.clone().unwrap_err();
+    assert!(
+        reasons
+            .iter()
+            .any(|why| why.contains("did not stand inside the limit")),
+        "{reasons:?}"
+    );
+    assert_eq!(super::super::cell::commands::exit_told(unopened), 1);
+    assert_eq!((released.get(), &units.stopped[..]), (1, &[unit][..]));
+    let words = &units.ran[0];
+    let exact = words.iter().position(|word| word == "--exact").unwrap();
+    assert_eq!(words[exact + 1], super::commands::OWNER_CASE, "{words:?}");
+    assert_eq!(
+        words[exact + 1],
+        "storage::device::spdk::hardware_tests::gated::commands::owner",
+        "the unit runs the gated owner's case"
+    );
+    assert!(out.is_empty(), "no OPEN line");
+}
+
+#[test]
+fn a_gated_start_exits_2_ahead_of_its_launch_where_the_sizing_refuses_the_workload() {
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+        return;
+    }
+    let mut cycle = custody::Cycle::new();
+    let manifest = format!(
+        "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+         module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+        "aa".repeat(32),
+        "bb".repeat(32)
+    );
+    let wc = cycle.root.join("wc");
+    std::fs::write(&wc, manifest).unwrap();
+    std::fs::set_permissions(&wc, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let large = String::from_utf8(custody::WORKLOAD.to_vec())
+        .unwrap()
+        .replace("200000", "300000");
+    let short = String::from_utf8(custody::WORKLOAD.to_vec())
+        .unwrap()
+        .replace("[4096, 200000]", "[4, 200000]")
+        .replace("[64, 256]", "[0, 256]");
+    let of_bytes = |bytes: &str| {
+        String::from_utf8(custody::WORKLOAD.to_vec())
+            .unwrap()
+            .replace("[4096, 200000]", &format!("[{bytes}, 200000]"))
+            .replace("[64, 256]", "[0, 256]")
+    };
+    let rows = [
+        ("keys 8", Some("8"), None, 7),
+        ("the default key count", None, None, 2),
+        (
+            "a class past one extent's payload",
+            Some("8"),
+            Some(large),
+            2,
+        ),
+        ("a class under eight bytes", Some("8"), Some(short), 2),
+        ("a class of seven bytes", Some("8"), Some(of_bytes("7")), 2),
+        ("a class of eight bytes", Some("8"), Some(of_bytes("8")), 7),
+    ];
+    for (row, keys, workload, exit) in rows {
+        match keys {
+            Some(keys) => cycle
+                .vars
+                .insert("KESTRIKE_CELL_KEYS".to_owned(), keys.to_owned()),
+            None => cycle.vars.remove("KESTRIKE_CELL_KEYS"),
+        };
+        let text =
+            workload.unwrap_or_else(|| String::from_utf8(custody::WORKLOAD.to_vec()).unwrap());
+        std::fs::write(cycle.root.join("workload.json"), text).unwrap();
+        let (launched, made) = (Cell::new(0), Cell::new(0));
+        let started = super::commands::start_under(
+            &cycle.var(),
+            (super::super::cell::commands::own_euid(), (0, &host)),
+            &super::commands::ebs,
+            |_| {
+                made.set(made.get() + 1);
+                Lingering {
+                    ran: Vec::new(),
+                    stopped: Vec::new(),
+                    unit: String::new(),
+                }
+            },
+            |_, _, _, _, binder, _| {
+                launched.set(launched.get() + 1);
+                assert_eq!(binder.case(), super::commands::OWNER_CASE);
+                7
+            },
+        );
+        assert_eq!(
+            (started, made.get(), launched.get()),
+            (exit, 1, u32::from(exit == 7)),
+            "{row}: start's own checks pass ahead of the sizing"
+        );
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let digest =
+            super::super::cell::tools::sha256_of(&std::fs::read(&exercise.workload).unwrap());
+        let carried = super::commands::carried(&exercise, &digest);
+        match exit {
+            7 => assert!(carried.is_ok(), "{row}: {carried:?}"),
+            _ => {
+                let refused = carried.unwrap_err();
+                assert!(refused.starts_with("the sizing: "), "{row}: {refused}");
+            }
+        }
+        let changed = super::commands::carried(&exercise, &"00".repeat(32)).unwrap_err();
+        assert_eq!(
+            changed, "KESTRIKE_CELL_WORKLOAD: the workload changed behind its first read",
+            "{row}: a workload of another digest than the command's first read"
+        );
+    }
+}
+
+#[test]
+fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_ordinal() {
+    use super::super::cell::exercise::unopened;
+    type Base = super::super::cell::inputs::Base;
+    let composed = |dir: &std::path::Path, ordinal: u64, opening: Opening, base: &Base| {
+        super::super::cell::exercise::composed(dir, ordinal, opening, base, (SEED, KEYS))
+    };
+    let setup = owner_setup();
+    let dir = setup.state.as_path();
+    let base = based(dir);
+    let line = |value: serde_json::Value| format!("{value}\n");
+    let record = |owner: &str, named: serde_json::Value| {
+        line(serde_json::json!({
+            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
+            "why": "w", "checkpoint_named": named, "seeded": [], "played": ["attachment-listing"],
+            "seed": SEED, "keys": KEYS,
+            "first_publish": {"cause": "time-ceiling", "turn_us": 1},
+        }))
+    };
+    let parsed =
+        |open: &str, code: &str| Opening::parse(&gated_line(open, code, (false, None))).unwrap();
+    let warm = parsed("warm", OPENED_WARM);
+    let refused = parsed("refused", "Exit::Stopped");
+    for accepted in [
+        warm.clone(),
+        parsed("cold", OPENED_COLD),
+        parsed("cold", OPENED_FRESH),
+    ] {
+        let missing = composed(dir, 2, accepted, &base).unwrap_err();
+        assert!(missing.contains("cell-gated.2 stands nowhere"), "{missing}");
+    }
+    let unrecorded = composed(dir, 2, refused.clone(), &base);
+    assert_eq!(
+        unrecorded,
+        Ok(refused.clone()),
+        "a refusal ahead of the record is judged as refused"
+    );
+    for (named, read) in [
+        (true, Composition::Cache { named: Some(true) }),
+        (false, Composition::Cache { named: Some(false) }),
+    ] {
+        state::publish(
+            dir,
+            "cell-gated.2",
+            record("gated", named.into()).as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            composed(dir, 2, warm.clone(), &base).unwrap().composition,
+            read
+        );
+    }
+    let earlier = record("gated", true.into()).replace("\"ordinal\":2", "\"ordinal\":1");
+    state::publish(dir, "cell-gated.1", earlier.as_bytes()).unwrap();
+    state::publish(
+        dir,
+        "cell-gated.2",
+        record("gated", false.into()).as_bytes(),
+    )
+    .unwrap();
+    let judged = composed(dir, 2, warm.clone(), &base).unwrap().composition;
+    assert_eq!(
+        judged,
+        Composition::Cache { named: Some(false) },
+        "the judged ordinal's record"
+    );
+    state::publish(dir, "cell-gated.2", earlier.as_bytes()).unwrap();
+    assert!(
+        composed(dir, 2, warm.clone(), &base).is_err(),
+        "a record of another ordinal"
+    );
+    std::fs::remove_file(dir.join("cell-gated.1")).unwrap();
+    for (owner, named) in [
+        ("fixture", true.into()),
+        ("gated", serde_json::Value::Null),
+        ("gated", "true".into()),
+    ] {
+        state::publish(dir, "cell-gated.2", record(owner, named).as_bytes()).unwrap();
+        for open in [&warm, &refused] {
+            assert!(composed(dir, 2, open.clone(), &base).is_err(), "{owner}");
+        }
+    }
+    let whole: serde_json::Value =
+        serde_json::from_str(record("gated", false.into()).trim_end()).unwrap();
+    let unread = serde_json::json!({"cause": "time-ceiling", "turn_us": null});
+    for (first, refused_reads, accepted_reads) in [
+        (serde_json::Value::Null, true, false),
+        (unread, true, false),
+        (
+            serde_json::json!({"cause": "time-ceiling", "turn_us": 1}),
+            true,
+            true,
+        ),
+        (serde_json::json!({}), false, false),
+        (
+            serde_json::json!({"cause": "another", "turn_us": 1}),
+            false,
+            false,
+        ),
+        (serde_json::json!({"turn_us": 1}), false, false),
+    ] {
+        let mut form = whole.clone();
+        form["first_publish"] = first.clone();
+        state::publish(dir, "cell-gated.2", line(form).as_bytes()).unwrap();
+        let beside_refused = composed(dir, 2, refused.clone(), &base);
+        assert_eq!(
+            beside_refused.is_ok(),
+            refused_reads,
+            "{first} beside a refused open: {beside_refused:?}"
+        );
+        for accepted in [warm.clone(), parsed("cold", OPENED_COLD)] {
+            let beside = composed(dir, 2, accepted, &base);
+            assert_eq!(
+                beside.is_ok(),
+                accepted_reads,
+                "{first} beside an accepted open: {beside:?}"
+            );
+        }
+    }
+    let fixture = Opening {
+        composition: Composition::Fixture,
+        reason_code: "Open".to_owned(),
+        owner_file: true,
+        ..warm.clone()
+    };
+    assert_eq!(composed(dir, 2, fixture.clone(), &base), Ok(fixture));
+    std::fs::remove_file(dir.join("cell-gated.2")).unwrap();
+    assert_eq!(
+        unopened(dir, 2, &base),
+        "the last start left no open record"
+    );
+    state::publish(dir, "cell-gated.2", record("gated", true.into()).as_bytes()).unwrap();
+    let named = unopened(dir, 2, &base);
+    assert_eq!(
+        named,
+        "the last start left no open record; cell-gated.2 names the owner gated"
+    );
+}
+
+#[test]
+fn a_refusal_record_stands_in_the_locked_directory_where_its_path_names_another_directory() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let moved = setup.state.with_extension("moved");
+    std::fs::rename(&setup.state, &moved).unwrap();
+    std::fs::create_dir(&setup.state).unwrap();
+    let tenured = tenured_by(&mut rig, &mut doubled, &setup, Run::of(1));
+    let placed = (
+        moved.join("cell-open.1").is_file(),
+        setup.state.join("cell-open.1").exists(),
+    );
+    std::fs::remove_dir_all(&setup.state).unwrap();
+    std::fs::rename(&moved, &setup.state).unwrap();
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Refused, "local"),
+        "the host-local record's read refuses a path of another directory: {tenured:?}"
+    );
+    assert_eq!(
+        placed,
+        (true, false),
+        "the record stands in the locked directory alone"
+    );
+    let record = super::owner_tests::record(&setup, "cell-open.1");
+    assert_eq!(record["reason_code"], "local", "{record}");
+}

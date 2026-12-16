@@ -4,7 +4,7 @@
 //! declaration from the text of `scripts/rust-lane.sh`.
 
 mod credit;
-mod lane;
+pub(crate) mod lane;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -81,13 +81,19 @@ struct Ran {
 /// Each `ran` call overwrites `out` and `err` in `dir`; concurrent calls need separate directories to
 /// preserve their output.
 fn ran(command: &mut Command, dir: &Path) -> Ran {
+    ran_within(command, dir, LIMIT).unwrap_or_else(|| panic!("the child ran past {LIMIT:?}"))
+}
+
+/// `ran_within` is [`ran`] under `limit`: for a child that still runs at or after `limit` it
+/// attempts to kill and reap the child and returns `None`.
+fn ran_within(command: &mut Command, dir: &Path, limit: Duration) -> Option<Ran> {
     let (out, err) = (dir.join("out"), dir.join("err"));
     let mut child = command
         .stdout(File::create(&out).expect("the output file is made"))
         .stderr(File::create(&err).expect("the error file is made"))
         .spawn()
         .expect("the child starts");
-    let until = Instant::now() + LIMIT;
+    let until = Instant::now() + limit;
     let status = loop {
         match child.try_wait().expect("the child is waited for") {
             Some(status) => break status,
@@ -95,16 +101,16 @@ fn ran(command: &mut Command, dir: &Path) -> Ran {
             None => {
                 let _ = child.kill();
                 let _ = child.wait();
-                panic!("the child ran past {LIMIT:?}");
+                return None;
             }
         }
     };
     let read = |path: &Path| {
         String::from_utf8_lossy(&fs::read(path).expect("a stream's file reads")).into_owned()
     };
-    Ran {
+    Some(Ran {
         code: status.code(),
         out: read(&out),
         err: read(&err),
-    }
+    })
 }

@@ -28,7 +28,8 @@ use crate::failover::zone_loop::observe::{
     Completeness, HostView, Observation, ShardRecords, ShardView, Source, ZoneView,
 };
 use crate::failover::zone_loop::plan::{
-    Context, Debts, Moves, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, Unit, plan, presized,
+    Context, Debts, FRESH_FIRST, Moves, Plan, Step, Survey, UNVERIFIED_AS_DEVICE, Unit, plan,
+    presized,
 };
 use crate::failover::zone_loop::sources::{ListedVolume, Unreachable};
 use crate::failover::zone_loop::status::{
@@ -160,6 +161,7 @@ fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecor
         replacement: None,
         entries: Vec::new(),
         held: false,
+        unsent: false,
         judgement: VolumeJudgement {
             health: Some(Health::Available),
             others: 0,
@@ -170,12 +172,15 @@ fn unattached(number: u32, owner: u64, standby: Option<u64>, active: VolumeRecor
     }
 }
 
-/// A listing row of `volume`, in use, attached to `instances`.
 fn listed(volume: VolumeId, instances: &[u64]) -> ListedVolume {
+    let state = match instances.is_empty() {
+        true => ListedVolumeState::Available,
+        false => ListedVolumeState::InUse,
+    };
     ListedVolume {
         volume,
         condition: VolumeCondition {
-            state: ListedVolumeState::InUse,
+            state,
             status: VolumeStatus::Ok,
         },
         attachments: (instances.iter())
@@ -2451,6 +2456,10 @@ fn the_volume_listing_decides_a_recorded_attach_phase() {
     let mut unreadable = listed(volume(1), &[OWNER]);
     unreadable.attachments.push(String::new());
     scene.volumes = vec![unreadable];
+    assert_eq!(phase(&scene), unlisted);
+    let mut unattached = listed(volume(1), &[]);
+    unattached.condition.state = ListedVolumeState::InUse;
+    scene.volumes = vec![unattached];
     assert_eq!(phase(&scene), unlisted);
     scene.volumes = vec![listed(volume(1), &[OWNER])];
     assert_eq!(
@@ -7104,6 +7113,39 @@ fn a_replacement_host_needs_attachment_room_and_one_plan_charges_each_pick() {
     );
 }
 
+/// A created replacement and its own debt together consume one slot on the host that debt charges. Each other
+/// debt reserves one slot on the host it charges.
+#[test]
+fn a_replacement_s_own_debt_is_left_out_on_the_host_it_charges_alone() {
+    let made = VolumeId::new("vol-0e").unwrap();
+    let mut scene = Scene::standby_needs(1);
+    created_receipt(&mut scene.shards[0]);
+    let bounds = bounds_with(|_| {});
+    let owner_free = |scene: &mut Scene, free: u64| {
+        let used = Gauge::known(64 - free, 64);
+        let report = report_of(host(OWNER), used, Gauge::known(0, 2));
+        scene.reports.insert(OWNER, report);
+    };
+    let placed = |scene: &Scene, debts: &Debts| replace_host(&plan_owing(scene, &bounds, debts), 1);
+    let mut both = debts_on(OWNER, 1);
+    both.owe(made, (shard(1), host(OWNER)), START);
+    owner_free(&mut scene, 2);
+    assert_eq!(placed(&scene, &both), Some(Some(host(OWNER))));
+    owner_free(&mut scene, 1);
+    assert_eq!(
+        placed(&scene, &both),
+        Some(Some(host(12))),
+        "another volume's debt"
+    );
+    let mut elsewhere = debts_on(OWNER, 1);
+    elsewhere.owe(made, (shard(1), host(12)), START);
+    assert_eq!(
+        placed(&scene, &elsewhere),
+        Some(Some(host(12))),
+        "its own debt on another host"
+    );
+}
+
 /// The `host` of shard `number`'s `Replace` step in `plan`: `None` when the plan holds no such step, `Some(None)`
 /// when the step names no host.
 fn replace_host(plan: &Plan, number: u32) -> Option<Option<Host>> {
@@ -7618,6 +7660,62 @@ fn a_standby_start_a_charged_fresh_need_leaves_out_reads_census_full() {
         let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
         assert_eq!(state_of(&plan, 2), refused, "{what}");
     }
+}
+
+fn charged_scene(free_on_12: u64) -> Scene {
+    let mut scene = fresh_scene();
+    scene
+        .shards
+        .push(records(3, OWNER, Some(14), volume_record()));
+    scene.listing.shards.push(shard_entry(3));
+    scene.volumes.push(listed(volume(3), &[]));
+    scene.verdicts.insert(14, HostEvidence::Lost);
+    scene.census = census_of(&[
+        (shard_record(1, 15, None), OWNER),
+        (shard_record(3, OWNER, Some(14)), 14),
+    ]);
+    for (&number, report) in scene.reports.iter_mut() {
+        let used = if number == 12 { 64 - free_on_12 } else { 64 };
+        report.host.headroom.attachments = Gauge::known(used, 64);
+    }
+    scene
+}
+
+/// The planner accounts for a charged fresh need's host attachment slot separately from its census entry: it
+/// charges host 12's sole free attachment slot to shard 2 while shard 2 reads `CensusFull`.
+#[test]
+fn a_charged_fresh_need_holds_its_host_s_one_attachment_slot_from_the_tick_s_standby_starts() {
+    let scene = charged_scene(1);
+    let bounds = capped(2);
+    let plan = scene.plan_under(&bounds);
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    assert_eq!(state_of(&plan, 2), refused);
+    assert_eq!(reserves(&plan), [], "{:?}", plan.steps);
+    let headroom = (ShardState::NoCandidate, Some(Blocker::Headroom));
+    assert_eq!(state_of(&plan, 1), headroom);
+    assert_eq!(state_of(&plan, 3), headroom);
+    FRESH_FIRST.set(false);
+    let control = scene.plan_under(&bounds);
+    FRESH_FIRST.set(true);
+    assert_eq!(reserves(&control), [(1, 12)], "{:?}", control.steps);
+    assert_eq!(state_of(&control, 2), refused);
+}
+
+#[test]
+fn a_withheld_re_reservation_keeps_its_host_s_attachment_slot_from_a_later_standby_start() {
+    let plan = charged_scene(2).plan_under(&capped(2));
+    let refused = (ShardState::NoCandidate, Some(Blocker::CensusFull));
+    assert_eq!(state_of(&plan, 2), refused);
+    assert!(withholds(&plan, 1), "{:?}", plan.steps);
+    let donor = ShardState::Enrolling {
+        need: Need::Standby,
+        phase: EnrollPhase::Unreserved,
+        host: host(12),
+    };
+    assert_eq!(state_of(&plan, 1), (donor, Some(Blocker::CensusFull)));
+    assert_eq!(reserves(&plan), [], "{:?}", plan.steps);
+    let headroom = (ShardState::NoCandidate, Some(Blocker::Headroom));
+    assert_eq!(state_of(&plan, 3), headroom);
 }
 
 /// FRESH-FIRST: a standby start the start window leaves out reads `CensusFull` only for a start credit a charged

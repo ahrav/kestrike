@@ -3186,23 +3186,29 @@ fn mixed_run(
     let first = FirstFailure::default();
     let mut refused = None;
     let (hasher, nonces) = setup_or_fallback(&mut draws.borrow_mut(), INDEX, ACTORS, &mut refused);
-    let shaped = |hasher| {
-        let mut storage = plan.geometry.storage();
-        storage.install_hasher(if plan.collide {
+    let keyed = |hasher| {
+        if plan.collide {
             crate::index::KeyHasher::with_seam(colliding)
         } else {
             hasher
-        });
+        }
+    };
+    let shaped = |hasher| {
+        let mut storage = plan.geometry.storage();
+        storage.install_hasher(hasher);
         storage
     };
-    let storage = shaped(hasher);
+    let storage = shaped(keyed(hasher));
     // Each later incarnation draws its index key pair and boot nonces as
     // the first one did, as its actors' next incarnations. A warm load
     // fingerprints each restored key under the successor's own pair.
+    let mut hashers = Vec::new();
     let mut successors: Vec<_> = (0..plan.relaunches)
         .map(|_| {
             let (hasher, nonces) =
                 setup_or_fallback(&mut draws.borrow_mut(), INDEX, ACTORS, &mut refused);
+            let hasher = keyed(hasher);
+            hashers.push(hasher.clone());
             Successor {
                 storage: shaped(hasher),
                 nonces,
@@ -3221,7 +3227,7 @@ fn mixed_run(
             &mut refused,
         );
         successors.push(Successor {
-            storage: shaped(hasher),
+            storage: shaped(keyed(hasher)),
             nonces,
             links: PEER_LINKS,
             relaunched: false,
@@ -3303,6 +3309,7 @@ fn mixed_run(
             relaunches: relaunch::Relaunches {
                 life,
                 fresh,
+                hashers,
                 config,
                 audit: Verdict::Pass,
             },

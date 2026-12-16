@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 46 |
+| Revision | 50 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it, so the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (its standbys take over; [RB-blocker](RB-blocker.md)) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). |
@@ -383,14 +383,43 @@ For the shard of each role, the named host:
    a host is one more attach charged against that gauge. It owes one more for each census reservation of another
    shard that names it, unless the tick read that shard's record, the reservation's generation is at or below
    the record's and the host's report lists that shard in the standby role on the record's active volume
-   (`Census::pending`; read the census record `standbys#<zone number>`). It owes one more for each attachment
+   (`Census::pending`; read the census record `standbys#<zone number>`).
+   It owes one more for each charge the planner's tally holds with no census reservation (FRESH-FIRST and
+   `Zone::admit` in `failover/zone_loop/plan.rs`). The tally writes no census entry and no record, so the count
+   from the census and the records misses it. Read it from `status.json`. The tally holds two such charges. The
+   first is a fresh need. A shard that needs a fresh host, holds no census entry and reads `CensusFull` can take
+   its candidate host in the planner's tally on a tick that can free a census place for it: one role and, unless
+   that host's report lists the shard in the standby role on the shard's active volume, one attach
+   (`Zone::charge`), which the tick's standby needs then find taken. Its row reads `NoCandidate` with the
+   blocker `CensusFull` and a `target` of `null`. The row names no host and reads the same for a need the tick
+   did not charge, and the places a tick can free change from tick to tick, so count every such row against each
+   host this proof covers: one more attach, and one more role in each of item 6's two counts. The second is a
+   reservation the tick admitted that the census does not hold: one the tick withheld for a fresh need, whose
+   row reads `Enrolling` in phase `Unreserved` with the blocker `CensusFull`, and one whose census write has not
+   landed, whose row reads the same with another blocker or none. The tally keeps the charge of each for the
+   rest of its tick. Count each row that reads `Enrolling` in phase `Unreserved` against the host that row
+   names: one more attach, and one more role in each of item 6's two counts, unless the census entry of that
+   shard already names that host, which this item counts as a census reservation. A row that the in-flight
+   limit, the start window or a hold left out reads the same and carries no charge, so both counts are upper
+   bounds on what one tick charges, and neither shows that the planner admits a start. In both counts, where a
+   host's report lists the row's shard in the standby role on that shard's active volume, count the role alone
+   for that host. A role this list gives stands for a row's charge on one host alone. The row of the shard under
+   proof counts nothing against the host being proved for it, and a role this list has already given a row's
+   shard counts once on the host of that role; every other host this proof covers keeps the row's charge, since
+   the planner's candidate for that shard can be another host than the one this list gives it. So with two hosts
+   that each show one free attachment slot, a fresh-need row that this list places on the first still charges
+   the second, and the second takes no role of this list. It owes one more for each attachment
    debt the loop holds against it (ATTACH-DEBT in `failover/zone_loop/plan.rs`). Count the debts from the
    records: read `replacement#<shard>` of every shard of the zone, as item 6 reads the receipts, whatever the
    shard's row reads and whether the directory lists the shard, and for each receipt at `Created` of a
    generation above its shard record's, read the record `volume#<volume id>` of the volume it names. Count one
-   debt against the host where that record's first event is an attach that names the host. Where that record
+   debt against the host where that record's first event is an attach that names the host, for a shard that
+   every survey of the last `debt_max_us` read. Where that record
    holds no event, count one debt against each host this proof covers: a write of that event by the loop that
-   returned an error starts the debt on the host the loop chose, and no record names that host. The loop starts the
+   returned an error and can still commit starts the debt on the host the loop chose, and no record names that
+   host. For a shard the directory omits, or one that a survey of that time left unread, the record does not
+   show the host the loop charges, since the loop sets a debt by the record only where it reads the shard's
+   records: count such a shard as this item states for it below. The loop starts the
    debt when it writes that event, and when one of its surveys reads the record at `Fresh` with that event
    alone. It ends the debt, and charges the host nothing for it from then on, at the first of four: the second
    of two reports of the host from one boot, the second of a later sequence, each with a known
@@ -403,20 +432,70 @@ For the shard of each role, the named host:
    failed listing counts as no listing. The loop keeps its
    debts in memory and no record or status field shows one. For `debt_max_us` from its first survey a new loop
    also makes the restart read of ATTACH-DEBT, and while that read is owed it charges every host every
-   attachment slot, which no status field shows: read this item on a document whose
-   `observed_us - started_us` reads at least `debt_max_us` and whose `started_us` is the running
-   reconciler's own start. A document from before a restart keeps the earlier run's `started_us` and stays
-   in place until the new loop's first tick, so take a document only where a later one repeats its
-   `started_us` with a higher `tick`. For a shard that every survey of the last
+   attachment slot, which no status field shows: read this item on a document whose `observed_us - started_us`
+   reads at least `debt_max_us` and that the running reconciler published. A document from before a restart
+   stays in place until the new loop's first tick, and neither `started_us` nor `tick` tells one run from
+   another: each run counts both from its own start.
+   Tell a run by its start on the wall clock, `observed_at_us - observed_us`: within one run that difference
+   moves only as the wall clock is adjusted, and a restart moves it forward by the time between the two starts,
+   on a wall clock that is not set back between them.
+   So take a document only where a later one, read behind it, gives the same difference within 1 s and a higher
+   `tick`. Where the wall clock stepped by more inside one run the two read as two runs: read a third. A changed
+   difference alone shows no restart. Read a
+   run's start from a document's own pair: `started_us` and `observed_us` count on that run's clock, so
+   `observed_us - started_us` is the run's age at that tick on any wall clock. Compare no start across a wall
+   clock that was set back: the later of two runs can then read the earlier run's difference, or a lower one. The
+   check shows the run that published both documents and nothing later, so the read of the list right before
+   the edit repeats it. The check also asks that the run that published the two documents still runs. Ahead of
+   the first document's read record the unit's `InvocationID`
+   (`systemctl show -p InvocationID kestrike-reconciler` on `{reconciler_host}`), as this item's hold records
+   it at its first document. Behind the later document read the `InvocationID` again with the unit's state
+   (`systemctl is-active kestrike-reconciler` on `{reconciler_host}`). The two documents count only while the
+   unit reads `active` and its `InvocationID` equals the one recorded at the first document: one invocation of
+   the unit then ran from ahead of the first document's read to behind the later one's, so it published the
+   later document and it runs at the second read. An `InvocationID` that differs reads as a restart: the
+   documents can be the earlier run's, and the new run owes its restart read, so take the check again on two
+   documents of the new run. A unit in any other state than `active` is stopping, stopped or waiting for its
+   restart, and a stopped unit keeps the `InvocationID` of its last run: the documents count for nothing, and
+   the check is taken again once the unit reads `active`. For a shard that every survey of the last
    `debt_max_us` read, the count from the records is the most the loop charges the host: a host that this count
    leaves room passes, and a host that it leaves none can pass in the loop once a debt has ended. For a shard
    the directory omits, or one that a survey of that time left unread, the loop holds a debt up to
    `debt_max_us` after it started, also past the flip that ends the receipt, so the receipts of this read do
-   not bound what it charges. For each such shard, count one debt against the host of each attach record of the
-   shard's replacement volumes seen within the last `debt_max_us`, whatever its receipt reads now, or stop and
-   hold the pass for `debt_max_us`. A host with room for one more attach takes one role of the list. A host
-   with a live attach there that this item counts a debt against takes the role in two cases
-   (`Zone::headroom` in `failover/zone_loop/plan.rs`). In the first, `headroom.attachments` reads room beyond
+   not bound what it charges. Its debt stays on the host of the loop's last attach record write that can commit,
+   and the record can name another host. For each such shard, count one debt against each host this proof
+   covers for each replacement volume that a receipt of the shard has named as created at any time within the
+   last `debt_max_us`, a receipt that reads `Created` now included, whatever its record holds and whatever its
+   receipt reads now, or stop and hold the pass for `debt_max_us`.
+   The hold bounds the debts of a shard only while no tick reads that shard's records: a tick that reads them
+   can start a debt for the shard, at its survey (`Debts::observe`) or at the attach record write of its step
+   (`ZoneLoop::record_replacement`), where that write commits or can still commit. So hold
+   only for a shard the directory omits: begin the hold no earlier than a document whose `directory_version`
+   reads a version of `{directory_file}` that omits the shard, and keep the shard omitted until the hold has
+   run. For a listed shard that surveys leave unread the hold bounds nothing: count each replacement that a
+   receipt of it named as created within that time against every host this proof covers, as this item states,
+   or wait
+   until every survey of the last `debt_max_us` has read it. Count the hold from the later of two times: the
+   time it began, and the running reconciler's own start. A reconciler that restarts inside the hold starts the
+   count again: the new loop's restart read dates each debt it starts to the loop's first survey
+   (`ZoneLoop::recall` in `failover/zone_loop/plan.rs`), the `started_us` of its documents, so such a debt can
+   charge its host until `debt_max_us` behind that time, past the end of a hold counted from its beginning
+   alone. At the hold's first document record the unit's `InvocationID`
+   (`systemctl show -p InvocationID kestrike-reconciler` on `{reconciler_host}`). The hold's deadline is
+   `debt_max_us` above that document's `observed_us`, and it stands unless a restart behind the hold's beginning
+   is shown. Two things show a restart: the unit's `InvocationID` reads another value than the recorded one, or
+   the run age `observed_us - started_us` at the closing documents is shorter than the time since the hold began
+   on the operator's own clock. An `InvocationID` that reads as recorded shows one run from the first document
+   on, whatever a clock reads, and a changed difference `observed_at_us - observed_us` alone shows no restart.
+   The hold has run once two documents of one run, told as this item states, each read a run age of at least
+   `debt_max_us` and, unless a restart is shown, an `observed_us` at or above the deadline while the
+   `InvocationID` reads as recorded. Where neither one run nor a restart is shown, begin the hold again at a
+   fresh document that omits the shard. Read the hold's end from these tick times and not from the
+   time of the read: a document read behind the deadline can be of a tick that began ahead of it, and that tick
+   shows nothing of the hold's end. A host with room for one
+   more attach takes one role of the list. A host with a live attach there that this item counts a debt against
+   takes the role in two cases (`Zone::headroom` in `failover/zone_loop/plan.rs`). In the first,
+   `headroom.attachments` reads room beyond
    what the host owes, as for a host with no live attach: the loop gives the live attach a slot of its own,
    since the volume record holds an attach ahead of its attach request and the gauge counts attached volumes
    alone. In the second, the host's report lists the shard in the standby role on the shard's active volume

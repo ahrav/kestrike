@@ -1,0 +1,18 @@
+{
+  "id": "i3-release-close-remake",
+  "row": 18,
+  "fix": {
+    "commit": "99a83342b6df5c63b9ee49274b9c69403c699133"
+  },
+  "files": [
+    "crates/kestrike/src/storage/volume/attach.rs"
+  ],
+  "restores": "`Volume::release_driver` quiesces the command table in place of calling the volume's `close`, so a release whose stop is unproven returns a volume that its own read admission still passes and whose storage's readiness the release left as it was, and a read of that volume ends at the table's refusal; the patch restores no fixed defect and removes that condition for the score.",
+  "proof": "storage::device::spdk::reach_tests::a_single_reach_volume_admits_no_read_behind_its_release_and_its_detach_frees_the_device_lock",
+  "target": "storage_unit",
+  "expected": [],
+  "miss_cause": {
+    "cause": "workload",
+    "evidence": "At commit 99a83342b a scratch trace at the planted line, the first statement of `Volume::release_driver`, fired in none of the runs of two sweeps of `upload`, `faulted`, `cluster-broad`, `cluster-pressure` and `cluster-swarm` at the default counts on 20 workers, 1,511,607 profile runs with 269,769 control runs and 499,476 runs of 12 histories in 300 seconds and 306,606 profile runs with 43,589 control runs and 95,634 runs of 2 histories in 60 seconds; in none of the 736 cases of `net::world_tests`, run with `cargo test -p kestrike --test net_unit -- net::world_tests`; and in none of the fresh worker processes that record and replay the 580 scripted histories under `cargo test -p kestrike --test sim_worker -- --exact histories::each_history_replays_in_a_fresh_process`; a second trace at the entry of `Volume::attach`, which appends to a file as the first does, wrote from 60 worker processes of the second sweep and wrote 1,254 lines from the histories' worker processes, and the trace at the planted line fired 58 times in the 11 cases of `net::lifecycle_tests` of the same `net_unit` executable, whose owners shut down, each time on a volume that an earlier close had closed; under `crates/kestrike/src/net/world_tests/` no call of `Volume::release`, `Volume::release_driver` or `Owner::shutdown` stands; the reach register's reason `not-constructed:ended-admission` says that no profile issues a storage or volume operation after `Owner::close` and is cited for that alone; the recovery profiles and the fleet profile ran in neither sweep."
+  }
+}

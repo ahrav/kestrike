@@ -239,7 +239,9 @@ fn archive_kept(lane: &Lane, lane_name: &str, run: impl Fn(&OsStr) -> Run) {
     written(&record, ARCHIVED);
     let link = lane.path("linked");
     symlink(&archive, &link).expect("the link is made");
-    for path in [link, lane.path("evidence/../archive")] {
+    let spaced = lane.path("a linked name");
+    symlink(&archive, &spaced).expect("the link whose name holds a space is made");
+    for path in [link, lane.path("evidence/../archive"), spaced] {
         let ran = run(path.as_os_str());
         let shown = path.display();
         assert_eq!(
@@ -253,7 +255,8 @@ fn archive_kept(lane: &Lane, lane_name: &str, run: impl Fn(&OsStr) -> Run) {
         assert_eq!(
             ran.stderr,
             format!(
-                "{lane_name}: the evidence path is a symbolic link or holds a `..` step: {shown}\n"
+                "{lane_name}: the evidence path is a symbolic link or holds a `..` step: {}\n",
+                lane.quoted(&path)
             )
         );
     }

@@ -143,21 +143,53 @@ pub(crate) fn in_own_working_directory(body: impl FnOnce() + Send) {
     assert_eq!(shared(), before, "the caller's working directory");
 }
 
-/// A fixture's or a lock-holding test's membership in [`LIVE`].
-pub(super) struct Live;
+/// A fixture's or a lock-holding test's membership in [`LIVE`]. [`Live::enter`] is its one constructor, so each
+/// value's drop ends a membership that `enter` began.
+#[must_use = "the membership ends when the value drops"]
+pub(crate) struct Live(());
 
 impl Live {
-    pub(super) fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
+        observed(Edge::Start);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        Self
+        Self(())
     }
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
+        observed(Edge::End);
         *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
         LIVE.1.notify_all();
     }
+}
+
+/// The calling thread's [`EDGES`] observer receives an `Edge` before the [`LIVE`] count changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Edge {
+    Start,
+    End,
+}
+
+type Observer = Box<dyn FnMut(Edge)>;
+
+thread_local! {
+    /// Taking the observer from `EDGES` prevents nested membership transitions from reentering that observer.
+    pub(crate) static EDGES: Cell<Option<Observer>> = const { Cell::new(None) };
+}
+
+fn observed(edge: Edge) {
+    let Ok(Some(mut observer)) = EDGES.try_with(Cell::take) else {
+        return;
+    };
+    observer(edge);
+    EDGES.set(Some(observer));
+}
+
+/// `memberships` returns the count of memberships in [`LIVE`] at the call. When a case holds every membership in
+/// [`LIVE`], as in a one-case child, the count is that case's own.
+pub(crate) fn memberships() -> u32 {
+    *LIVE.0.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Holds off new fixtures, once none lives, for the guard's life.
@@ -180,6 +212,15 @@ pub(super) const QUIET: Duration = Duration::from_secs(300);
 /// call that finds the count at zero clears `expired` and returns the
 /// guard, and the next call that finds live memberships waits up to its
 /// `bound`. The panic leaves the count unchanged.
+///
+/// A panic under the guard poisons the lock. `quiet_within` recovers the guard from each poison error: a call
+/// that reads `expired` as unset continues waiting after poison recovery until the count reaches zero or
+/// `bound` elapses. The lock stays poisoned, so each subsequent caller recovers the guard from the poison
+/// error.
+///
+/// `quiet_within` uses one deadline for all condition-variable waits: wait start plus `bound`. After a wake,
+/// `quiet_within` can reacquire the lock past the deadline. If the count is then zero, `quiet_within` returns
+/// the guard.
 pub(super) fn quiet_within(bound: Duration, expired: &AtomicBool) -> MutexGuard<'static, u32> {
     quiet_noting(bound, expired, || ())
 }
@@ -189,29 +230,31 @@ pub(super) fn quiet_within(bound: Duration, expired: &AtomicBool) -> MutexGuard<
 /// of `expired` as unset and precedes the wait's first release of the lock.
 /// A call that reads `expired` as set and finds the count above zero calls `waiting` once, with the lock held, ahead
 /// of its panic.
-pub(super) fn quiet_noting(
+pub(crate) fn quiet_noting(
     bound: Duration,
     expired: &AtomicBool,
     mut waiting: impl FnMut(),
 ) -> MutexGuard<'static, u32> {
-    let live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut live = LIVE.0.lock().unwrap_or_else(PoisonError::into_inner);
     let latched = expired.load(Ordering::Relaxed);
-    let live = if latched {
+    if latched {
         if *live > 0 {
             waiting();
         }
-        live
     } else {
-        LIVE.1
-            .wait_timeout_while(live, bound, |live| {
-                if *live > 0 {
-                    waiting();
-                }
-                *live > 0
-            })
-            .unwrap_or_else(PoisonError::into_inner)
-            .0
-    };
+        let entered = Instant::now();
+        while *live > 0 {
+            waiting();
+            let Some(left) = bound.checked_sub(entered.elapsed()) else {
+                break;
+            };
+            live = LIVE
+                .1
+                .wait_timeout(live, left)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
     if *live == 0 {
         expired.store(false, Ordering::Relaxed);
         return live;
@@ -1618,7 +1661,7 @@ pub(super) const REQUIRE_BODY: &str = "KESTRIKE_REQUIRE_BODY";
 /// Whether a case of this process called [`not_run`].
 static NOT_RUN: AtomicBool = AtomicBool::new(false);
 
-pub(super) fn not_run(reason: &str) {
+pub(crate) fn not_run(reason: &str) {
     NOT_RUN.store(true, Ordering::Relaxed);
     assert!(
         std::env::var_os(REQUIRE_BODY).is_none(),

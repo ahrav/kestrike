@@ -366,8 +366,9 @@ fn owner_held(root: &Path) {
         early: false,
         clock: &clock_us,
         read: &super::measure::kernel_node,
+        wait: &crate::storage::device::spdk::hardware_tests::cell::measure::read_inline,
         stop_asked: &|| false,
-        pause: &std::thread::sleep,
+        pause: &|delay, _| std::thread::sleep(delay),
     };
     let unproven = super::measure::Stopped::Unproven("a driver's stop is unproven".to_owned());
     assert!(!hand.parted(boot.to_owned(), &binding, unproven, (lock, None)));
