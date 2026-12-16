@@ -2,6 +2,7 @@
 
 use std::net::Ipv4Addr;
 use std::num::NonZeroU32;
+use std::os::unix::fs::MetadataExt;
 
 use super::dataplane::{
     DataplaneError, SOURCE_PORTS, StartupReport, allowed_devices, current_eni, stations,
@@ -236,6 +237,9 @@ pub(super) fn host() -> (Host, std::path::PathBuf) {
 #[test]
 fn only_a_current_inventory_with_an_eni_attaches() {
     let (host, root) = host();
+    // The scratch host is the test user's own: its root grants group and others nothing, so no other user can replace the identity files a start is checked against.
+    let mode = std::fs::metadata(&root).unwrap().mode();
+    assert_eq!(mode & 0o077, 0, "the fixture's root: {mode:o}");
     let current = mappings(false);
     assert_eq!(
         current_eni(&host, &current).unwrap().eni.bdf,
