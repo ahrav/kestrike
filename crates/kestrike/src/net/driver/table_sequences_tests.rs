@@ -4,7 +4,7 @@
 //!
 //! [`LIMITS`] keeps every buffer empty throughout the walk. A take or a turn at [`EARLY_US`] precedes every request's deadline; at [`DEADLINE_US`], any pending request is due.
 //!
-//! After each call, the walk checks two invariants. BOUNDED: the entry count stays at or below [`ENTRIES`] and equals [`State::in_use`], the model's count. The `Busy` and late counts match the model's; a refusal changes only the `Busy` count. GENERATIONS: a take returns the terminal written for the ticket's request. A stale ticket reads `Gone`, and cancellation returns false even after entry reuse. Each successive ticket for an entry advances its generation by one. A ticket at `u64::MAX` identifies the entry's final request.
+//! After each call, the walk checks two invariants. BOUNDED: the entry count stays at or below [`ENTRIES`] and equals [`State::in_use`], the model's count. The `Busy` and late counts match the model's; a refusal issues no ticket and changes no request, generation or late count, and a refused put returns its lent entry. GENERATIONS: a take returns the terminal written for the ticket's request. A stale ticket reads `Gone`, and cancellation returns false even after entry reuse. Each successive ticket for an entry advances its generation by one. A ticket at `u64::MAX` identifies the entry's final request.
 //!
 //! The walk covers 15,742,569 sequences in 16,921,098 calls, which [`SEQUENCES`] and [`CALLS`] pin, and shows each outcome of [`OUTCOMES`] at least once. The negative control walks a table that ignores the generation a ticket names and fails the GENERATIONS check.
 //!

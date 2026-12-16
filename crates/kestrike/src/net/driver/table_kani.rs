@@ -2,13 +2,13 @@
 //!
 //! The harness samples `DEADLINE_US - 1` and `DEADLINE_US` to check behavior immediately before and at the request deadline.
 //!
-//! `any_call_on_a_fresh_table_keeps_the_bound_and_each_ticket_to_its_own_request` runs one symbolic call on a two-entry table, then takes each request a ticket still names.
+//! `any_call_on_a_fresh_table_keeps_the_bound_and_each_ticket_to_its_own_request` runs one symbolic call on a two-entry table, then takes each request a ticket still names. On a fresh table nine of the thirteen calls reach the table: `lend`, `submit`, `next`, `close`, `stop`, `take`, `cancel`, `admitted` and `retired`. No caller holds a lent buffer or a taken terminal there and the polling side holds no request, so `unlend`, a `put` through a lend, `release` and `publish` have no path in it.
 //!
 //! Each proof covers one symbolic call from its own starting state.
 //!
-//! `a_polling_call_for_a_driven_request_keeps_the_bound_and_its_ticket_to_its_own_request` starts from a request the polling side holds and runs one symbolic call of `next`, `admitted`, `retired` or `publish`. `a_stale_ticket_of_a_reused_entry_reads_gone` runs the table's own calls to a reused entry, and `a_planted_take_that_ignores_the_generation_reads_another_request_s_terminal` runs the same calls on [`Table::forgetting_generations`], where its cover shows the stale ticket's take returning the second request's terminal.
+//! `a_polling_call_for_a_driven_request_keeps_the_bound_and_its_ticket_to_its_own_request` starts from a request the polling side holds and runs one symbolic call of `next`, `admitted`, `retired` or `publish`; `publish` reaches the table for the driven entry alone. `a_stale_ticket_of_a_reused_entry_reads_gone` runs the table's own calls to a reused entry, and `a_planted_take_that_ignores_the_generation_reads_another_request_s_terminal` runs the same calls on [`Table::forgetting_generations`], where its cover shows the stale ticket's take returning the second request's terminal. `a_planted_take_behind_a_driven_request_s_retirement_reads_the_next_request_s_terminal` runs the planted table of one entry through the polling side's calls to the same cover.
 //!
-//! Bounds: two entries, any initial generation, buffers of no byte, gets alone. Two symbolic calls in sequence and a symbolic call behind any other prefix exceed 12 GiB in the solver; `net::driver::table_sequences_tests` walks every sequence of six calls over a closed argument set.
+//! Bounds: two entries, any initial generation, buffers of no byte, gets alone. Two symbolic calls in sequence and a symbolic call behind any other prefix exceed 12 GiB in the solver; `net::driver::table_sequences_tests` walks every sequence of six calls over a closed argument set. Neither piece holds two or more symbolic calls in sequence, or a symbolic call from a state other than the fresh and the driven one. No path of the two one-call proofs has a `Busy` refusal, a late result, `unlend`, `release` or a put through a lend: the walk alone holds those.
 
 #[cfg(kani)]
 mod verification {
@@ -581,14 +581,21 @@ mod verification {
         Some((stale, reuse, table.take(stale, DEADLINE_US)))
     }
 
-    /// On the table as it stands, the first ticket of a reused entry reads `Gone` at any initial generation, and the second ticket names a higher generation.
+    /// On the table as it stands, the first ticket of a reused entry reads `Gone` at any initial generation, and the second ticket names a higher generation. The table refuses the calls at the last generation alone, where the first ticket retires its entry.
     #[kani::proof]
     #[kani::unwind(3)]
     fn a_stale_ticket_of_a_reused_entry_reads_gone() {
-        let table = Table::starting_at(ENTRIES as u32, LIMITS, kani::any());
+        let generation = kani::any();
+        let table = Table::starting_at(ENTRIES as u32, LIMITS, generation);
         let Some((stale, reuse, read)) = stale_take(table) else {
+            assert_eq!(
+                generation,
+                u64::MAX,
+                "the table refused a reuse below the last generation"
+            );
             return;
         };
+        assert_eq!(stale.generation, generation);
         assert_eq!(reuse.entry, stale.entry);
         assert!(reuse.generation > stale.generation);
         assert!(
@@ -643,6 +650,7 @@ mod verification {
         let read = table.take(stale, DEADLINE_US);
         kani::cover!(
             reuse.entry == stale.entry
+                && reuse.generation > stale.generation
                 && matches!(&read, Taken::Done(done) if done.terminal().intended_us == later),
             "a table that forgets generations hands a retired request's ticket the next request's terminal"
         );
