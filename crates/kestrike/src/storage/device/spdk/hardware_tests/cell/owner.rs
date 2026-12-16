@@ -33,6 +33,8 @@ use crate::storage::{
 thread_local! {
     /// The promises a plan's headroom watermark is sized for, and its retired allowance in charges of the largest object. While it holds `None`, the plan carries no watermark and a fill on a full pool is refused.
     pub(super) static HEADROOM: std::cell::Cell<Option<(u32, u64)>> = const { std::cell::Cell::new(None) };
+    /// The delta blocks a layout holds past its checkpoint slots. While it holds `None`, a layout holds `DELTA_UNITS`.
+    pub(super) static DELTA: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 /// Sets the headroom watermark by the soak's rule: the structural floor of `promises` fills under a retired allowance of `allowance` charges of the largest object, with one free slot kept. The soak takes one promise and one charge.
@@ -247,7 +249,8 @@ impl Shape {
         let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
         let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
         let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
-        let units = (floor.checked_add(DELTA_UNITS))
+        let delta = DELTA.with(std::cell::Cell::get).unwrap_or(DELTA_UNITS);
+        let units = (floor.checked_add(delta))
             .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64));
         Ok(Layout {
             units: units.ok_or("keys: the prefix")?,

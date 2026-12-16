@@ -188,6 +188,8 @@ impl Pattern {
 thread_local! {
     /// The cause of each fill this executor refused since the list was last taken: the staged limit, the storage's refusal of the attempt, or its refusal of the reservation.
     pub(super) static REFUSAL: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// While set, a fill or an invalidation on a tenure whose suffix log is open is acknowledged once its call returned, as the owner's PUT path acknowledges a publication, and a refused publication lists its cause in `REFUSAL`.
+    pub(super) static JOURNALED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(crate) fn budget() -> WorkBudget {
@@ -519,7 +521,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 ended.push((id, Outcome::Error));
                 continue;
             }
-            match fill.publish(self.volume, u64::MAX, TRIES, &mut budget()) {
+            let published = fill.publish(self.volume, u64::MAX, TRIES, &mut budget());
+            if let (Err(error), true) = (&published, JOURNALED.with(std::cell::Cell::get)) {
+                REFUSAL.with(|refusal| refusal.borrow_mut().push(format!("Publish{error:?}")));
+            }
+            match published {
                 Ok(lease) => {
                     drop(lease);
                     self.settling.push(id);
@@ -721,9 +727,11 @@ impl<'a, R: Rig<'a>> Ops for Local<'_, '_, 'a, R> {
         let Some(journaled) = journaled else {
             return;
         };
-        let live =
-            !journaled && !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
-        let journal = self.volume.journal_settled();
+        let recording = JOURNALED.with(std::cell::Cell::get);
+        let live = (recording || !journaled)
+            && !self.volume.is_lost()
+            && self.volume.readiness() == Readiness::Live;
+        let journal = recording || self.volume.journal_settled();
         let outcome = settled(live, journal, self.volume.metadata_outcome());
         if let Some(outcome) = outcome {
             debug_assert!(self.settling.is_empty() || self.marks.retired());
