@@ -263,8 +263,11 @@ still that file. Whatever that removal returns, it removes its own file at cell-
 same way. Behind both removals it syncs the directory, says that the installed entry is removed
 again, and exits 1. Where a removal or that sync fails in turn, or the withdrawal stops ahead of
 that sync, it says that cell-record may stand, and it names cell-record.tmp where that file's
-removal failed. Where the unlink of cell-record.withdrawn fails, the name it says may stand is
-cell-record.withdrawn. It reads the identity of the entry at cell-record ahead of the
+removal failed. Where the unlink of cell-record.withdrawn fails, it syncs the directory behind
+the move, and the name it says may stand is cell-record.withdrawn. Where that sync fails in
+turn, or the withdrawal stops ahead of it, it says that the move is not synced and names
+cell-record as well, for a move that did not reach the disk. It reads the identity of the
+entry at cell-record ahead of the
 directory sync and once more behind it. An entry at cell-record or at cell-record.tmp that the
 command reads as another writer's stays as it is: the command says that the name holds another
 file and exits 1. An entry that takes a name between that reading and the command's move of

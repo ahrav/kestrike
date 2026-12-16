@@ -699,11 +699,18 @@ fn a_removal_whose_unlink_fails_names_the_withdrawn_name_as_the_one_that_may_sta
     let path = directory(&scratch, "state", 0o700);
     let mut state = State::admitted(&path, &free).expect("the directory is admitted");
     let failed = io::Error::from_raw_os_error(libc::EIO);
-    let unsynced = |_: &File| Err(io::Error::from_raw_os_error(libc::EIO));
+    let syncs = std::cell::Cell::new(0_u32);
+    let first = |held: &File| {
+        syncs.set(syncs.get() + 1);
+        match syncs.get() {
+            1 => Err(io::Error::from_raw_os_error(libc::EIO)),
+            _ => held.sync_all(),
+        }
+    };
 
     state.keep_the_withdrawn_record();
     let reason = state
-        .published(RECORD, b"own\n", &unsynced, &free)
+        .published(RECORD, b"own\n", &first, &free)
         .expect_err("the directory sync fails");
     assert_eq!(
         reason,
@@ -749,6 +756,100 @@ fn a_removal_whose_unlink_fails_names_the_withdrawn_name_as_the_one_that_may_sta
         )
     );
     assert_eq!(names(&path), ["cell-workload.withdrawn"]);
+}
+
+/// `kept` fails every unlink with `EIO`, so each file a removal moves stays at its `.withdrawn`
+/// name.
+fn kept(_: &File, _: &str) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(libc::EIO))
+}
+
+#[test]
+fn a_move_whose_unlink_fails_is_synced_once_and_names_the_record_where_that_sync_fails() {
+    let scratch = Scratch::new("measure-raw-state-move-synced");
+    let failed = io::Error::from_raw_os_error(libc::EIO);
+    let both = ["cell-record.tmp.withdrawn", "cell-record.withdrawn"];
+    for reaches in [true, false] {
+        let path = directory(&scratch, &format!("state-{reaches}"), 0o700);
+        let mut state = State::admitted(&path, &free).expect("the directory is admitted");
+        state.unlink = kept;
+        // Each directory sync records the names that stand at its call.
+        let seen = std::cell::RefCell::new(Vec::new());
+        let counted = |held: &File| {
+            seen.borrow_mut().push(names(&path));
+            match reaches {
+                true => held.sync_all(),
+                false => Err(io::Error::from_raw_os_error(libc::EIO)),
+            }
+        };
+        let reason = state
+            .published(RECORD, b"own\n", &counted, &free)
+            .expect_err("the staged file's unlink fails");
+        assert_eq!(
+            *seen.borrow(),
+            [both],
+            "{reaches}: the one directory sync stands behind the record's move"
+        );
+        let unlinked = format!(
+            "cell-record: cell-record.tmp.withdrawn is not unlinked: {failed}; the installed \
+             entry is not removed for certain: cell-record.withdrawn is not unlinked: {failed}"
+        );
+        let stands = match reaches {
+            true => ", so cell-record.withdrawn may stand".to_owned(),
+            false => format!(
+                "; its move is not synced: {failed}, so cell-record.withdrawn may stand, and \
+                 cell-record where the move did not reach the disk"
+            ),
+        };
+        assert_eq!(reason, format!("{unlinked}{stands}"), "{reaches}");
+        assert_eq!(names(&path), both, "{reaches}");
+    }
+}
+
+#[test]
+fn a_move_whose_unlink_fails_behind_a_refused_reading_starts_no_sync_and_names_the_record() {
+    let scratch = Scratch::new("measure-raw-state-move-unsynced");
+    let path = directory(&scratch, "state", 0o700);
+    let mut state = State::admitted(&path, &free).expect("the directory is admitted");
+    state.keep_the_withdrawn_record();
+    let failed = io::Error::from_raw_os_error(libc::EIO);
+    let readings = std::cell::Cell::new(0_u32);
+    // The tenth reading is the first behind the publication's own directory sync.
+    let go = || {
+        readings.set(readings.get() + 1);
+        match readings.get() >= 10 {
+            true => Err(io::Error::other("left at its bound")),
+            false => Ok(()),
+        }
+    };
+    let seen = std::cell::RefCell::new(Vec::new());
+    let counted = |held: &File| {
+        seen.borrow_mut().push(names(&path));
+        held.sync_all()
+    };
+    let reason = state
+        .published(RECORD, b"own\n", &counted, &go)
+        .expect_err("the publication is refused at a reading");
+    assert_eq!(
+        *seen.borrow(),
+        [[RECORD]],
+        "the one directory sync is the publication's own, ahead of the move"
+    );
+    assert_eq!(
+        reason,
+        format!(
+            "cell-record: left at its bound; the installed entry is not removed for certain: \
+             cell-record.withdrawn is not unlinked: {failed}; its move is not synced: left at \
+             its bound, so cell-record.withdrawn may stand, and cell-record where the move did \
+             not reach the disk"
+        )
+    );
+    assert_eq!(
+        readings.get(),
+        11,
+        "one reading stands ahead of the sync behind the move"
+    );
+    assert_eq!(names(&path), ["cell-record.withdrawn"]);
 }
 
 #[test]

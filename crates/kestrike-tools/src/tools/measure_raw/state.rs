@@ -466,7 +466,9 @@ impl State {
     }
 
     /// `published` installs `bytes` at `name` and syncs the directory with `synced`, behind the
-    /// link and behind a withdrawal.
+    /// link and behind a withdrawal. A withdrawal whose unlink fails behind its move syncs that
+    /// move: its refusal names `<name>.withdrawn` as the name that may stand, and `name` as well
+    /// where that sync fails or `go` refuses it.
     pub(super) fn published(
         &self,
         name: &str,
@@ -556,7 +558,6 @@ impl State {
         let retired = self.retire(name, &file);
         // The installed entry may stand at the `.withdrawn` name behind an unlink that fails.
         let aside = retired.as_ref().err().and_then(|left| left.aside.clone());
-        let place = aside.as_deref().unwrap_or(name);
         let staged =
             cleared().map_err(|left| io::Error::other(format!("{staging} is not removed: {left}")));
         let withdrawn = match (retired.map_err(stated), staged) {
@@ -564,13 +565,29 @@ impl State {
             (Err(first), Ok(())) | (Ok(()), Err(first)) => Err(first),
             (Err(first), Err(second)) => Err(io::Error::other(format!("{first}; {second}"))),
         };
-        Err(match withdrawn {
-            Ok(()) => format!("{name}: {error}; the installed entry is removed again"),
-            Err(left) => format!(
-                "{name}: {error}; the installed entry is not removed for certain: {left}, so \
-                 {place} may stand"
-            ),
-        })
+        let left = match withdrawn {
+            Ok(()) => {
+                return Err(format!(
+                    "{name}: {error}; the installed entry is removed again"
+                ));
+            }
+            Err(left) => left,
+        };
+        // The sync behind a move whose unlink failed puts the move on the disk, so the entry
+        // stands at `name` behind a crash only where that sync did not succeed.
+        let stands = match aside {
+            None => format!("{left}, so {name} may stand"),
+            Some(aside) => match go().and_then(|()| synced(held)) {
+                Ok(()) => format!("{left}, so {aside} may stand"),
+                Err(cause) => format!(
+                    "{left}; its move is not synced: {cause}, so {aside} may stand, and {name} \
+                     where the move did not reach the disk"
+                ),
+            },
+        };
+        Err(format!(
+            "{name}: {error}; the installed entry is not removed for certain: {stands}"
+        ))
     }
 }
 
