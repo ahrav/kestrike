@@ -1385,6 +1385,24 @@ fn a_hit_behind_a_second_drop_on_a_member_of_the_first_dropped_cut_fails_at_the_
     assert!(matches!(cold, Verdict::Pass(_)), "{cold:?}");
 }
 
+fn retention_alone(
+    rows: &[&super::row::Row],
+    log: &super::tenure::ActivationLog,
+) -> Result<Option<Inconclusive>, super::verdict::Violation> {
+    let mut budget = SearchBudget::per_key();
+    let mut search =
+        |_, ops: &[&super::row::Row], constrain: super::candidates::ConstraintsOf<'_>, _| {
+            assert!(
+                ops.len() <= super::bounds::HISTORY_BOUND,
+                "{} operations",
+                ops.len()
+            );
+            budget.start_key();
+            super::search::linearize(ops, &constrain(ops), &mut budget)
+        };
+    super::retention::judge_retention(rows, log, &mut Activations::default(), &mut search)
+}
+
 fn revived_at(served: &History, hit: OpId) -> bool {
     let Verdict::Violation(failed) = check(served) else {
         return false;
@@ -4416,7 +4434,7 @@ fn restores_behind_the_capture_take_no_width_of_the_order_search() {
             rows.len() > super::bounds::HISTORY_BOUND,
             later + supplied > 1
         );
-        let retained = super::retention::judge_retention(&rows, &log, &mut Activations::default());
+        let retained = retention_alone(&rows, &log);
         (retained.map_err(|failed| (failed.rule, failed.op)), hit)
     };
     let revived = "a recovery-safe exclusion was revived after restart";
@@ -4593,7 +4611,7 @@ fn lookups_ordered_alike_against_the_restores_and_removals_take_one_step_of_the_
         let lookups = (rows.iter())
             .filter(|row| row.kind == ActionKind::Lookup && log.tag(row) == T1_SECOND)
             .count();
-        let retained = super::retention::judge_retention(&rows, &log, &mut Activations::default());
+        let retained = retention_alone(&rows, &log);
         let wide = rows.len() > super::bounds::HISTORY_BOUND;
         let judged = retained.map_err(|failed| (failed.rule, failed.op));
         (judged, hit, lookups, wide)
@@ -5739,13 +5757,16 @@ fn a_retry_whose_sample_a_later_sample_of_its_tenure_refuses_vouches_for_no_capt
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Current {
+pub(super) enum Current {
     UntilBehindTheExpiryEnd,
+    UntilBehindTheEviction,
+    UntilAnInvalidationBehindTheEviction,
+    Unpublished,
     UntilAheadOfTheExpiryEnd,
     Never,
 }
 
-fn evicted_beside_a_fill_around_an_expiry_end(current: Current) -> (History, OpId) {
+pub(super) fn evicted_beside_a_fill_around_an_expiry_end(current: Current) -> (History, OpId) {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let publish = |s: &mut Script, fill: Option<OpId>| {
         if let Some(fill) = fill {
@@ -5770,26 +5791,46 @@ fn evicted_beside_a_fill_around_an_expiry_end(current: Current) -> (History, OpI
     if current == Current::UntilAheadOfTheExpiryEnd {
         publish(&mut s, fill.take());
     }
-    s.ended(K, A, VisibilityCause::Expiry);
-    s.close(evicting, None);
-    publish(&mut s, fill);
+    if current == Current::UntilBehindTheEviction {
+        let expiring = s.begin_ended(K, A, VisibilityCause::Expiry);
+        s.close(evicting, None);
+        publish(&mut s, fill.take());
+        s.close(expiring, None);
+    } else {
+        s.ended(K, A, VisibilityCause::Expiry);
+        s.close(evicting, None);
+    }
+    match current {
+        Current::UntilBehindTheExpiryEnd => publish(&mut s, fill),
+        Current::UntilAnInvalidationBehindTheEviction => {
+            s.invalidate(K, Outcome::Acknowledged);
+        }
+        _ => {}
+    }
     (s.finish(), hit)
 }
 
 /// The key model refuses a logical eviction of a resident label while a fill of the key is current, so an
 /// eviction that such a fill orders behind the expiry end leaves that end ahead of the retry's deadline.
+/// A fill acknowledged before the eviction remains current at the eviction when every row that ends the
+/// fill follows the eviction.
 #[test]
 fn an_eviction_that_a_current_fill_orders_behind_the_expiry_end_excuses_no_end() {
     let beside = |current: Current| {
         let (served, hit) = evicted_beside_a_fill_around_an_expiry_end(current);
         let rows: Vec<_> = served.rows().iter().collect();
         let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
-        let ends: Vec<_> = (rows.iter())
-            .filter(|row| row.kind == ActionKind::VisibilityEnded)
-            .collect();
-        let [expired, evicting] = ends[..] else {
-            panic!("an expiry end inside an eviction end: {ends:?}");
+        let ended = |cause: VisibilityCause| {
+            let mut ends = (rows.iter())
+                .filter(|row| row.kind == ActionKind::VisibilityEnded && row.cause == Some(cause));
+            let end = ends.next().expect("a visibility end of the cause");
+            assert!(ends.next().is_none(), "{current:?}: two ends by {cause:?}");
+            end
         };
+        let (expired, evicting) = (
+            ended(VisibilityCause::Expiry),
+            ended(VisibilityCause::Eviction),
+        );
         let retry = (rows.iter())
             .filter(|row| row.kind == ActionKind::Publish && row.label == Some(A))
             .nth(1)
@@ -5797,37 +5838,80 @@ fn an_eviction_that_a_current_fill_orders_behind_the_expiry_end_excuses_no_end()
         let fill = (rows.iter()).find(|row| row.kind == ActionKind::Fill && row.label == Some(B));
         let publication =
             (rows.iter()).find(|row| row.kind == ActionKind::Publish && row.label == Some(B));
+        let invalidation = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
         assert_eq!((retry.deadline, log.tag(retry)), (Some(3), T1_SECOND));
-        assert_eq!(expired.cause, Some(VisibilityCause::Expiry));
         assert!(evicting.is_logical_eviction() && evicting.records_event());
         assert_eq!(
             (log.tag(expired), log.tag(evicting)),
             (T1_SECOND, T1_SECOND)
         );
-        assert!(evicting.invoked < expired.responded && expired.responded < evicting.responded);
-        assert_eq!(
-            fill.is_some() && publication.is_some(),
-            current != Current::Never
-        );
-        if let (Some(fill), Some(publication)) = (fill, publication) {
-            assert_eq!(fill.op, publication.op, "{current:?}");
+        let (began, lapsed) = (evicting.interval(), expired.interval());
+        assert!(began.0 < lapsed.1 && lapsed.0 < began.1, "{current:?}");
+        assert_eq!(fill.is_some(), current != Current::Never, "{current:?}");
+        if let Some(fill) = fill {
             assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{current:?}");
-            assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
             assert_eq!((log.tag(fill), fill.key()), (T1_SECOND, Some(K)));
             assert!(fill.responded < evicting.invoked, "{current:?}");
-            assert_eq!(
-                expired.responded < publication.invoked,
-                current == Current::UntilBehindTheExpiryEnd,
-                "{current:?}"
-            );
+        }
+        let stands = publication.map(|publication| {
+            let fill = fill.expect("the publication's fill");
+            assert_eq!(fill.op, publication.op, "{current:?}");
+            assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+            let (opened, closed) = publication.interval();
+            (
+                evicting.interval().1 < opened,
+                expired.interval().1 < opened,
+                closed < expired.interval().0,
+            )
+        });
+        let published = match current {
+            Current::UntilBehindTheExpiryEnd => Some((true, true, false)),
+            Current::UntilBehindTheEviction => Some((true, false, false)),
+            Current::UntilAheadOfTheExpiryEnd => Some((false, false, true)),
+            Current::UntilAnInvalidationBehindTheEviction
+            | Current::Unpublished
+            | Current::Never => None,
+        };
+        assert_eq!(stands, published, "{current:?}");
+        assert_eq!(
+            invalidation.is_some(),
+            current == Current::UntilAnInvalidationBehindTheEviction
+        );
+        if let Some(invalidation) = invalidation {
+            assert_eq!(invalidation.outcome, Some(Outcome::Acknowledged));
+            assert_eq!((invalidation.key(), invalidation.covers), (Some(K), None));
+            assert_eq!(log.tag(invalidation), T1_SECOND);
+            assert!(evicting.responded < invalidation.invoked);
         }
         (served, hit)
     };
-    let (served, hit) = beside(Current::UntilBehindTheExpiryEnd);
-    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    let revived = "a recovery-safe exclusion was revived after restart";
+    let unsearched =
+        |served: &History| check_within(served, Geometry::GOLDEN, &mut SearchBudget::new(0));
+    for current in [
+        Current::UntilBehindTheExpiryEnd,
+        Current::UntilBehindTheEviction,
+        Current::UntilAnInvalidationBehindTheEviction,
+        Current::Unpublished,
+    ] {
+        let (served, hit) = beside(current);
+        let judged = check(&served);
+        assert!(revived_at(&served, hit), "{current:?}: {judged:?}");
+        let Verdict::Violation(failed) = unsearched(&served) else {
+            panic!("{current:?}: {:?}", unsearched(&served));
+        };
+        assert_eq!(
+            (failed.obligation, failed.rule, failed.op),
+            (Obligation::Restart, revived, hit),
+            "{current:?}"
+        );
+    }
+    let spent = Verdict::Inconclusive(Inconclusive::SearchBound { limit: 0 });
     for excused in [Current::UntilAheadOfTheExpiryEnd, Current::Never] {
-        let legal = check(&beside(excused).0);
+        let (served, _) = beside(excused);
+        let legal = check(&served);
         assert!(matches!(legal, Verdict::Pass(_)), "{excused:?}: {legal:?}");
+        assert_eq!(unsearched(&served), spent, "{excused:?}");
     }
 }
 
@@ -6415,10 +6499,193 @@ fn key_search(history: &History) -> Result<Result<(), super::verdict::Violation>
         .collect();
     let mut budget = SearchBudget::per_key();
     let mut activations = Activations::default();
-    super::candidates::judge_candidates(&live, &log, &mut activations, |_, ops, constrain| {
+    super::candidates::judge_candidates(&live, &log, &mut activations, |_, ops, constrain, _| {
         budget.start_key();
         super::search::linearize(ops, &constrain(ops), &mut budget)
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unlandable {
+    BesideAPendingCover { published: bool, evicted: bool },
+    FilledInsideTheEvictionAheadOfTheRetry,
+    FilledInsideTheEvictionBehindTheRetry,
+    InvalidatedInsideTheRetry,
+}
+
+pub(super) fn retried_where_the_key_search_decides(shape: Unlandable) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let served_hit = |s: &mut Script| {
+        let open = s.begin_lookup(K, ClockSample::Seconds(1));
+        let hit = s.end_lookup(open, HIT, Some(A));
+        s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+        hit
+    };
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let hit = match shape {
+        Unlandable::BesideAPendingCover { published, evicted } => {
+            let retry = s.begin_publish(K, A, BODY, Some(3));
+            let hit = served_hit(&mut s);
+            let fill = s.fill(K, B, BODY);
+            let pending = s.begin_invalidate(K);
+            let evicting = s.begin_ended(K, A, VisibilityCause::Eviction);
+            s.ended(K, A, VisibilityCause::Expiry);
+            s.close(evicting, None);
+            if published {
+                let open = s.open(fill, ActionKind::Publish, K, Some(B));
+                s.close(open, Some(Outcome::Acknowledged));
+            }
+            s.close_custody(pending, timed_out);
+            s.close_custody(retry, timed_out);
+            if evicted {
+                s.activate(RECOVERED, Some(T1_THIRD), None);
+                s.evict(K, A);
+            }
+            hit
+        }
+        Unlandable::FilledInsideTheEvictionAheadOfTheRetry => {
+            let evicting = s.begin_ended(K, A, VisibilityCause::Eviction);
+            s.fill(K, B, BODY);
+            let retry = s.begin_publish(K, A, BODY, Some(3));
+            s.close_custody(retry, timed_out);
+            let hit = served_hit(&mut s);
+            s.ended(K, A, VisibilityCause::Expiry);
+            s.close(evicting, None);
+            hit
+        }
+        Unlandable::FilledInsideTheEvictionBehindTheRetry => {
+            let retry = s.begin_publish(K, A, BODY, Some(3));
+            s.close_custody(retry, timed_out);
+            let evicting = s.begin_ended(K, A, VisibilityCause::Eviction);
+            s.fill(K, B, BODY);
+            let hit = served_hit(&mut s);
+            s.ended(K, A, VisibilityCause::Expiry);
+            s.close(evicting, None);
+            hit
+        }
+        Unlandable::InvalidatedInsideTheRetry => {
+            s.fill(K, B, BODY);
+            let retry = s.begin_publish(K, A, BODY, Some(3));
+            let pending = s.begin_invalidate(K);
+            s.close_custody(pending, timed_out);
+            s.close_custody(retry, timed_out);
+            let hit = served_hit(&mut s);
+            let evicting = s.begin_ended(K, A, VisibilityCause::Eviction);
+            s.ended(K, A, VisibilityCause::Expiry);
+            s.close(evicting, None);
+            hit
+        }
+    };
+    (s.finish(), hit)
+}
+
+pub(super) const UNLANDABLE: [Unlandable; 6] = [
+    Unlandable::BesideAPendingCover {
+        published: true,
+        evicted: true,
+    },
+    Unlandable::BesideAPendingCover {
+        published: false,
+        evicted: true,
+    },
+    Unlandable::BesideAPendingCover {
+        published: true,
+        evicted: false,
+    },
+    Unlandable::FilledInsideTheEvictionAheadOfTheRetry,
+    Unlandable::FilledInsideTheEvictionBehindTheRetry,
+    Unlandable::InvalidatedInsideTheRetry,
+];
+
+pub(super) const LANDABLE: Unlandable = Unlandable::BesideAPendingCover {
+    published: false,
+    evicted: false,
+};
+
+#[test]
+fn a_retry_the_key_search_refuses_as_the_labels_one_publication_explains_no_hit() {
+    let spent = Verdict::Inconclusive(Inconclusive::SearchBound { limit: 0 });
+    let judged = |shape: Unlandable| {
+        let (served, hit) = retried_where_the_key_search_decides(shape);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish && row.label == Some(A))
+            .nth(1)
+            .expect("the cold tenure's retry");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let ended = |cause: VisibilityCause| {
+            (rows.iter())
+                .find(|row| row.kind == ActionKind::VisibilityEnded && row.cause == Some(cause))
+                .expect("a visibility end of the cause")
+        };
+        let (expired, evicting) = (
+            ended(VisibilityCause::Expiry),
+            ended(VisibilityCause::Eviction),
+        );
+        let fill = (rows.iter())
+            .find(|row| row.kind == ActionKind::Fill && row.label == Some(B))
+            .expect("the fill of the other label");
+        let invalidation = (rows.iter()).find(|row| row.kind == ActionKind::Invalidate);
+        assert!(retry.pending_effect() && retry.deadline == Some(3));
+        assert_eq!((log.tag(retry), log.tag(lookup)), (T1_SECOND, T1_SECOND));
+        assert_eq!((lookup.outcome, lookup.sample()), (Some(HIT), Some(1)));
+        assert_eq!(
+            (log.tag(expired), log.tag(evicting)),
+            (T1_SECOND, T1_SECOND)
+        );
+        let (began, lapsed) = (evicting.interval(), expired.interval());
+        assert!(began.0 < lapsed.1 && lapsed.0 < began.1, "{shape:?}");
+        assert!(lookup.interval().1 < lapsed.0, "{shape:?}");
+        assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{shape:?}");
+        assert_eq!(
+            fill.interval().1 < began.0,
+            matches!(
+                shape,
+                Unlandable::BesideAPendingCover { .. } | Unlandable::InvalidatedInsideTheRetry
+            ),
+            "{shape:?}"
+        );
+        let inside = began.0 < fill.interval().0 && fill.interval().1 < began.1;
+        assert_ne!(inside, fill.interval().1 < began.0, "{shape:?}");
+        if let Some(invalidation) = invalidation {
+            assert!(invalidation.pending_effect() && invalidation.covers.is_none());
+            assert!(fill.interval().1 < invalidation.interval().0, "{shape:?}");
+            assert!(invalidation.interval().0 < retry.interval().1, "{shape:?}");
+        }
+        assert_eq!(
+            invalidation.is_some(),
+            !matches!(
+                shape,
+                Unlandable::FilledInsideTheEvictionAheadOfTheRetry
+                    | Unlandable::FilledInsideTheEvictionBehindTheRetry
+            ),
+            "{shape:?}"
+        );
+        let unsearched = check_within(&served, Geometry::GOLDEN, &mut SearchBudget::new(0));
+        let alone = key_search(&retry_alone(&served));
+        (served, hit, unsearched, alone)
+    };
+    for shape in UNLANDABLE {
+        let (served, hit, unsearched, alone) = judged(shape);
+        let refused = alone.map(|admitted| admitted.map_err(|refused| refused.obligation));
+        assert_eq!(refused, Ok(Err(Obligation::History)), "{shape:?}");
+        assert!(revived_at(&served, hit), "{shape:?}: {:?}", check(&served));
+        assert_eq!(unsearched, spent, "{shape:?}");
+    }
+    let (served, _, unsearched, alone) = judged(LANDABLE);
+    assert_eq!(alone, Ok(Ok(())));
+    let admitted = check(&served);
+    assert!(matches!(admitted, Verdict::Pass(_)), "{admitted:?}");
+    assert_eq!(unsearched, spent);
 }
 
 /// The expiry-end rules stand in for the key model's judgment of the retry: a hit fails as revived exactly
@@ -6457,6 +6724,9 @@ fn the_expiry_end_rules_agree_with_the_key_search_of_the_retry_alone() {
     }
     for current in [
         Current::UntilBehindTheExpiryEnd,
+        Current::UntilBehindTheEviction,
+        Current::UntilAnInvalidationBehindTheEviction,
+        Current::Unpublished,
         Current::UntilAheadOfTheExpiryEnd,
         Current::Never,
     ] {
@@ -6473,6 +6743,10 @@ fn the_expiry_end_rules_agree_with_the_key_search_of_the_retry_alone() {
     for across in [true, false] {
         let served = ended_beside_a_lookup_of_another_key(across);
         hold(format!("a lookup of another key, {across}"), served);
+    }
+    for shape in UNLANDABLE.into_iter().chain([LANDABLE]) {
+        let served = retried_where_the_key_search_decides(shape);
+        hold(format!("{shape:?}"), served);
     }
     let mut unexpected = Vec::new();
     let mut unplaced = Vec::new();

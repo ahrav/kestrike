@@ -62,7 +62,9 @@
 
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
-use super::candidates::{landings, placements};
+use super::candidates::{
+    ConstraintsOf, Derived, Start, constraints, key_ops, landings, placements,
+};
 use super::coverage::Cover;
 use super::ids::{ClockSample, CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
@@ -1023,7 +1025,7 @@ impl Member<'_> {
     /// logical eviction that selects the member resident takes effect
     /// behind one end of each current fill of the key
     /// ([`Member::awaited`]), so it counts only when, for each such fill,
-    /// at least one end can precede `ended`. An
+    /// at least one end can precede both the eviction and `ended`. An
     /// invalidation that
     /// names the publication's version covers it when it may take effect in
     /// `tenure` or below. An unversioned invalidation covers it when it may
@@ -1068,7 +1070,10 @@ impl Member<'_> {
         if sampled {
             return Some(Excuse::Sample);
         }
-        let behind = |end: &&Row| precedes(self.live, ended, end, tenure, self.log);
+        let behind = |end: &&Row| {
+            precedes(self.live, ended, end, tenure, self.log)
+                || precedes(self.live, row, end, tenure, self.log)
+        };
         let removed = self.removes(row, tenure)
             && !(row.kind == ActionKind::VisibilityEnded
                 && row.cause == Some(VisibilityCause::Expiry))
@@ -1368,7 +1373,7 @@ impl Member<'_> {
     /// needs the member resident and preserves residency. Each order
     /// places every such lookup that precedes `hold`. A removal waits for
     /// a row when [`precedes`] orders the row before every end in at
-    /// least one list of [`Member::awaited`]. Lookups that [`precedes`]
+    /// least one nonempty [`Member::awaited`] list. Lookups that [`precedes`]
     /// orders alike against each restore and each removal, and that the
     /// same removals wait for, share one step of the order. A restore that
     /// [`precedes`] orders after `capture` contributes zero steps toward the
@@ -1409,7 +1414,11 @@ impl Member<'_> {
             return Err(Inconclusive::SearchBound { limit });
         }
         let awaited: Vec<Vec<Vec<&Row>>> = (rows.iter())
-            .map(|removal| self.awaited(removal, tenure))
+            .map(|removal| {
+                let mut fills = self.awaited(removal, tenure);
+                fills.retain(|ends| !ends.is_empty());
+                fills
+            })
             .collect();
         let waits_for = |removal: usize, row: &Row| {
             (awaited[removal].iter()).any(|ends| ends.iter().all(|end| ordered(row, end)))
@@ -1560,8 +1569,44 @@ impl Member<'_> {
                 })
                 .collect()
         });
-        ends.filter(|ends| !ends.is_empty()).collect()
+        ends.collect()
     }
+}
+
+/// `KeySearch` tests whether a key's operations admit a legal order under
+/// the supplied constraints.
+pub(crate) type KeySearch<'s> = &'s mut dyn FnMut(
+    KeyId,
+    &[&Row],
+    ConstraintsOf<'_>,
+    Start,
+) -> Result<Result<(), Violation>, Inconclusive>;
+
+fn lands_alone(
+    live: &[&Row],
+    log: &ActivationLog,
+    publication: &Row,
+    search: KeySearch<'_>,
+) -> Result<bool, Inconclusive> {
+    let Some(key) = publication.key() else {
+        return Ok(false);
+    };
+    let derived = Derived::of(live, log);
+    let ops = key_ops(live, &derived, key);
+    let constrain = |ops: &[&Row]| {
+        let mut constraints = constraints(live, ops, log);
+        for (op, constraint) in ops.iter().zip(&mut constraints) {
+            let rival = matches!(op.kind, ActionKind::Publish | ActionKind::Replace)
+                && op.label == publication.label
+                && !std::ptr::eq(*op, publication);
+            if rival {
+                constraint.landings.clear();
+            }
+        }
+        constraints
+    };
+    let judged = derived.judged(&ops, |ops| search(key, ops, &constrain, Start::Fresh))?;
+    Ok(judged.is_ok())
 }
 
 fn revived(
@@ -1571,6 +1616,7 @@ fn revived(
     dropped: &Activation,
     at: Ordinal,
     bound: &std::cell::Cell<Option<Inconclusive>>,
+    search: KeySearch<'_>,
 ) -> Option<Violation> {
     let cut = dropped.cut?;
     let captured: Vec<&Row> = rows
@@ -1616,7 +1662,12 @@ fn revived(
                             landed,
                             carried: Default::default(),
                         };
-                        member.held(activation, hit)
+                        match (member.held(activation, hit), landed) {
+                            (Ok(true), Some(publication)) => {
+                                lands_alone(&live, log, publication, &mut *search)
+                            }
+                            (held, _) => held,
+                        }
                     }));
                     !held.unwrap_or_else(|reason| {
                         bound.set(Some(reason));
@@ -1637,10 +1688,13 @@ fn judge_revived(
     activation: &Activation,
     drops: &[(&Activation, Ordinal)],
     bound: &std::cell::Cell<Option<Inconclusive>>,
+    search: KeySearch<'_>,
 ) -> Result<(), Violation> {
     let served = (drops.iter())
         .filter(|(dropper, _)| dropper.at < activation.at)
-        .find_map(|&(dropper, at)| revived(rows, log, activation, dropper, at, bound));
+        .find_map(|&(dropper, at)| {
+            revived(rows, log, activation, dropper, at, bound, &mut *search)
+        });
     served.map_or(Ok(()), Err)
 }
 
@@ -1718,6 +1772,7 @@ pub(crate) fn judge_retention(
     rows: &[&Row],
     log: &ActivationLog,
     activations: &mut Activations,
+    search: KeySearch<'_>,
 ) -> Result<Option<Inconclusive>, Violation> {
     let drops: Vec<(&Activation, Ordinal)> = (log.activations().iter())
         .filter_map(|activation| Some((activation, dropped_by(rows, log, activation)?)))
@@ -1728,7 +1783,7 @@ pub(crate) fn judge_retention(
             continue;
         };
         let Some(cut) = activation.cut else {
-            judge_revived(rows, log, activation, &drops, &bound)?;
+            judge_revived(rows, log, activation, &drops, &bound, &mut *search)?;
             judge_cold_start(rows, log, activation, op, &drops)?;
             continue;
         };
@@ -1737,7 +1792,7 @@ pub(crate) fn judge_retention(
         if retired {
             return Err(fail(op, "host loss activated a cut no capture recorded"));
         }
-        judge_revived(rows, log, activation, &drops, &bound)?;
+        judge_revived(rows, log, activation, &drops, &bound, &mut *search)?;
         let captured = captured_in(rows, activation, cut);
         if captured.is_empty() && !recorded_before(rows, activation, cut) {
             judge_cold_start(rows, log, activation, op, &drops)?;

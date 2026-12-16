@@ -639,6 +639,15 @@ pub(crate) fn cross_timeline_orders(rows: &[&Row], log: &ActivationLog) -> u32 {
 /// builds none for them.
 pub(crate) type ConstraintsOf<'b> = &'b dyn Fn(&[&Row]) -> Vec<Constraint>;
 
+/// `Carried` continues from the states a harness kept for the operations
+/// it already ordered under the history's own constraints. `Fresh` orders
+/// every operation the search is given from the key's first state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Start {
+    Carried,
+    Fresh,
+}
+
 /// Judges the shared order of `rows`, then each key's operations through
 /// `search` in key order, and activates the history obligation per
 /// informative lookup. `search` receives the key, the key's operations from
@@ -658,6 +667,7 @@ pub(crate) fn judge_candidates(
         KeyId,
         &[&Row],
         ConstraintsOf<'_>,
+        Start,
     ) -> Result<Result<(), Violation>, Inconclusive>,
 ) -> Result<Result<(), Violation>, Inconclusive> {
     if let Err(violation) = judge_order(rows, log) {
@@ -668,7 +678,7 @@ pub(crate) fn judge_candidates(
     for key in searched_keys(rows) {
         let ops = key_ops(rows, &derived, key);
         let constrain = |ops: &[&Row]| constraints(rows, ops, log);
-        let judged = derived.judged(&ops, |ops| search(key, ops, &constrain));
+        let judged = derived.judged(&ops, |ops| search(key, ops, &constrain, Start::Carried));
         match judged {
             Ok(Err(violation)) => return Ok(Err(violation)),
             Err(reason) => {
