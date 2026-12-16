@@ -68,8 +68,11 @@
 //! tool's exit or the cleanup bound: through the confirmed descriptor
 //! where `poll` on it fails, with no wait by PID while that descriptor
 //! stands, and by PID where the kill went by PID and the open of the
-//! descriptor stays refused. That run answers the read's error, which
-//! records no tool left unreaped.
+//! descriptor stays refused. The pause between two of those waits is a
+//! `poll` with no descriptor, of a millisecond at most: a `poll` that fails
+//! ends the pause at once and the next wait follows it, and a timer slack
+//! the caller inherited can lengthen each pause. That run answers the read's
+//! error, which records no tool left unreaped.
 //! After a wait
 //! error other than `ECHILD`, the runner stops signaling and waiting for
 //! the tool. Subsequent wait calls return that error.
@@ -617,16 +620,16 @@ impl Tool {
                 // The kernel reports a traced child's exit here before its
                 // tracer releases the status, and the descriptor stays
                 // readable until then.
-                std::thread::sleep(left.min(Duration::from_millis(1)));
+                pause(left);
             }
         }
     }
 
-    /// Waits, without `poll`, for the exit of a tool that
-    /// [`exit`](Self::exit) left unsettled with an error behind
-    /// [`terminate`](Self::terminate): one wait that does not block each
-    /// millisecond, until a wait settles the tool or fails, or `deadline`
-    /// passes. It sends no signal. A tool whose descriptor is
+    /// Waits, with no `poll` on a descriptor of the tool, for the exit of a
+    /// tool that [`exit`](Self::exit) left unsettled with an error behind
+    /// [`terminate`](Self::terminate): one wait that does not block and
+    /// then a [`pause`], until a wait settles the tool or fails, or
+    /// `deadline` passes. It sends no signal. A tool whose descriptor is
     /// [`Process::Confirmed`], where `poll` on it failed, is awaited
     /// through that descriptor alone. A tool whose descriptor is
     /// [`Process::Refused`] got its signal by PID and is awaited by PID.
@@ -654,11 +657,19 @@ impl Tool {
                     if left.is_zero() {
                         return;
                     }
-                    std::thread::sleep(left.min(Duration::from_millis(1)));
+                    pause(left);
                 }
             }
         }
     }
+}
+
+/// Pauses a loop of waits for a tool's exit: sleeps in `poll` with no
+/// descriptor for `left`, a millisecond at most. A signal ends the pause
+/// early and a `poll` that fails ends it at once, neither with a panic, so
+/// the loop reads its deadline behind every pause.
+fn pause(left: Duration) {
+    let _paused = poll::<0>([], left.min(Duration::from_millis(1)));
 }
 
 /// Why a capture ended before the tool's pipes closed.
@@ -1163,7 +1174,8 @@ pub(crate) fn hold_behind_signal(waits: usize) {
 /// Makes each `poll` of the runner on the calling thread fail with `errno`,
 /// with no call made, from the next signal [`hold_behind_signal`] counts
 /// from: the runner's wait in `poll` for the tool it signalled fails, and
-/// the polls of its capture ahead of the signal are the kernel's. `None`
+/// so does each [`pause`] between its waits behind that signal, and the
+/// polls of its capture ahead of the signal are the kernel's. `None`
 /// leaves every `poll` to the kernel again.
 #[cfg(test)]
 pub(crate) fn refuse_polls_behind_signal(errno: Option<libc::c_int>) {

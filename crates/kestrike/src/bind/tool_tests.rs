@@ -537,6 +537,54 @@ fn a_run_whose_output_read_fails_reaps_a_killed_tool_whose_descriptor_poll_fails
     );
 }
 
+/// Where the run waits on for a killed tool without blocking, it pauses
+/// between two waits, and a pause that fails ends at once with no panic:
+/// the run waits again, reads its bound behind every pause, and answers
+/// the read's error inside the cleanup bound with the tool reaped. The
+/// case's hooks answer the run's first four waits behind its signal as a
+/// tool that still runs and fail each `poll` behind that signal with
+/// `EPERM`, the pause's among them, so the run pauses at least three times
+/// and each pause fails. A filter answers the two sleep calls of this
+/// thread with `EPERM` as well, as a host's system call policy can: a
+/// pause that slept through the standard library panics on that answer,
+/// with the tool's handle taken from the runner.
+#[test]
+fn a_run_whose_output_read_fails_reaps_a_killed_tool_where_each_pause_between_its_waits_fails() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_output_read_fails_reaps_a_killed_tool_where_each_pause_between_its_waits_fails",
+        CHILD_DEADLINE,
+        || {
+            let mut child = spawn_sh("exec sleep 60");
+            let pid = child.id();
+            let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+            child.stdout = Some(directory.into());
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("");
+            tool::hold_behind_signal(4);
+            tool::refuse_polls_behind_signal(Some(libc::EPERM));
+            refuse(libc::SYS_clock_nanosleep, libc::EPERM);
+            refuse(libc::SYS_nanosleep, libc::EPERM);
+            let started = Instant::now();
+            let error = (running.run()).expect_err("a run whose standard output cannot be read");
+            let took = started.elapsed();
+            tool::refuse_polls_behind_signal(None);
+            assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
+            let acts = tool::acts();
+            assert!(!is_child(pid), "the run left {pid} unreaped: {acts:?}");
+            let held = polled(By::Descriptor, Found::Running);
+            assert!(
+                acts.starts_with(&[BY_DESCRIPTOR, held, held, held, held])
+                    && reaped_through_descriptor(&acts[1..]),
+                "one signal, then waits through the descriptor alone, four of them held: {acts:?}"
+            );
+            assert!(took < LIMITS.cleanup, "the run took {took:?}");
+            drop(running);
+            assert_eq!(tool::acts(), [], "the drop acted on a tool the run settled");
+        },
+    );
+}
+
 fn assert_unstopped(error: &std::io::Error, pid: u32, stream: &str, errno: libc::c_int) {
     let cause = std::io::Error::from_raw_os_error(errno);
     assert_eq!(error.kind(), cause.kind(), "{error}");
