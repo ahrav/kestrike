@@ -273,7 +273,7 @@ of the executable, whether or not the case uses `Start`:
   A case
   that starts such a child from a helper thread keeps that thread alive for as long as the child must
   run. A child whose request for SIGKILL the kernel refuses, or whose handoff to the watcher fails,
-  writes one line on descriptor 2, where that descriptor takes it at once, and ends by SIGKILL
+  attempts at most one write of a line on descriptor 2 and ends by SIGKILL
   before its program starts, or by
   an exit with status 127 where the kernel refuses the child that signal.
 - Once the process has ended, the watcher sends SIGKILL to each such child and, on Linux 6.9 or
@@ -287,7 +287,20 @@ process that left its starter's group and a child of a process that forked and r
 are outside the arrangement. So is a start inside `crate::restart::exempt`: use it for a child that
 must outlive the process that starts it, and for a child whose own parent-death setting the case
 observes. The cases of `restart::watcher::tests` that end a role and require its stand-ins' end need
-Linux 6.9.
+Linux 6.9. Three cases of the failure line need Linux 6.4, where a pipe takes a write with
+`RWF_NOWAIT`: `a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sigkill`,
+`a_failed_start_whose_descriptor_2_has_no_reader_ends_by_sigkill`, for its row of a pipe with a
+reader, and `the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_elsewhere`,
+for its rows of a pipe. The row of a socket with a peer in the second and the rows of a socket with
+room and of a full socket in the third need Linux 6.5, where a socket takes one. The third's row of a named FIFO requires
+a kernel that answers
+`RWF_NOWAIT` on a named FIFO with `EOPNOTSUPP`, as Linux 6.12 does. A character device on
+descriptor 2 other than the null device, a terminal included, takes no failure line, and no more
+does a descriptor of a type other than a regular file, a pipe, a FIFO or a socket. A pipe, a FIFO or
+a socket takes the line through one `RWF_NOWAIT` write, and takes none where the kernel answers that
+write with `EOPNOTSUPP`: on a pipe before Linux 6.4, on a socket before Linux 6.5 and on a named
+FIFO on Linux 6.12. The child writes the line only with SIGPIPE and SIGXFSZ blocked, so a child
+whose block the kernel refuses writes none.
 
 A case that starts a child puts a stand-in in the place of each program the tool starts, so the crate's
 test run needs no Quint and no cargo mutants. One case of `crates/kestrike-tools/src/verify_receipts/lane_tests.rs`
