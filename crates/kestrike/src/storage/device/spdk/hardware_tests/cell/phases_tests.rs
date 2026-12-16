@@ -946,7 +946,7 @@ fn a_limit_at_a_commanded_attach_reading_or_inside_the_refill_is_named_limit() {
 #[test]
 fn each_zeroing_removes_the_owner_file_ahead_of_its_open() {
     let scratch = Scratch::new();
-    state::publish(scratch.path(), state::OWNER, b"stale\n").unwrap();
+    state::publish(&scratch.anchored(), state::OWNER, b"stale\n").unwrap();
     let plan = Plan {
         steady_s: 3,
         restart_span_s: 2,
@@ -1048,7 +1048,7 @@ fn a_plan_of_no_slot_or_of_a_samples_limit_above_the_form_s_is_refused_ahead_of_
     let above = format!("samples: a limit above {FILE_LIMIT} bytes");
     for (plan, named) in [(slotless, "concurrency"), (unbounded, above.as_str())] {
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let tape = Tape::parse(TAPE).unwrap();
         let arena = self::plan().shape.arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, plan.shape.bytes);
@@ -1160,7 +1160,7 @@ fn a_tape_short_of_the_plan_is_refused_ahead_of_the_first_zero() {
             ..plan
         };
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let arena = plan.shape.arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, plan.shape.bytes);
         rig.media.borrow_mut().fill(MARKER);
@@ -1257,7 +1257,7 @@ fn each_phase_ends_at_its_last_end_and_the_saturation_at_the_later_of_that_and_i
 #[test]
 fn a_limit_reached_ahead_of_a_zero_or_an_open_starts_neither() {
     let scratch = Scratch::new();
-    state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+    state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
     let at_once = Plan {
         limit_us: FIRST_US + STEP_US,
         ..plan()
@@ -1363,7 +1363,7 @@ fn a_cut_between_phases_stops_the_live_tenure_and_names_a_failed_stop() {
     for name in ["saturation_s", "restart_span_s", "refill_cap_s"] {
         let far = with_span(name, u64::MAX / SECOND_US + 1);
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let spanned = watched(&far, TAPE, &scratch, Faults::default());
         let named = format!("{name}: a span past the clock");
         assert_eq!(cut_of(&spanned.ran), Some(named.as_str()));
@@ -1740,7 +1740,7 @@ fn a_plan_whose_slots_times_its_largest_class_pass_the_staged_limit_is_refused_a
         plan.shape.concurrency = 4;
         plan.shape.classes[largest].body = body - plan.shape.classes[largest].metadata;
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let tape = Tape::parse(TAPE).unwrap();
         let arena = self::plan().shape.arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, self::plan().shape.bytes);
@@ -1781,7 +1781,7 @@ fn a_plan_at_the_staged_limit_reaches_the_first_clock_reading_and_a_byte_over_is
             "the volume admits the shape"
         );
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let tape = Tape::parse(TAPE).unwrap();
         let arena = self::plan().shape.arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, self::plan().shape.bytes);
@@ -1846,7 +1846,7 @@ fn a_plan_with_a_class_of_no_body_is_refused_ahead_of_its_tape() {
         };
         plan.shape.classes[class].body = 0;
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let tape = Tape::parse(TAPE).unwrap();
         let arena = self::plan().shape.arena(TestPlatform::heap(4096));
         let mut rig = Sim::new(&arena, self::plan().shape.bytes);
@@ -1881,7 +1881,7 @@ fn a_shape_the_storage_refuses_is_cut_ahead_of_the_first_zero() {
     for (plan, refusal) in [(long, "shape "), (wide, "shape storage: Envelope")] {
         assert!(plan.shape.prefix().is_err());
         let scratch = Scratch::new();
-        state::publish(scratch.path(), state::OWNER, b"stands\n").unwrap();
+        state::publish(&scratch.anchored(), state::OWNER, b"stands\n").unwrap();
         let store = scratch.path().join(crate::soak::STORE_DIR);
         std::fs::create_dir(&store).unwrap();
         std::fs::write(store.join("watermark"), b"kept").unwrap();
