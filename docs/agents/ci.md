@@ -947,7 +947,8 @@ when the step's test selection or the nightly pin changes.
   Linux SIGXFSZ keeps the action the process started with, so a write past
   the soft file size limit ends the process by the signal where that action
   is the default one.
-  The launcher's own failures exit 127. `identity`, `judge`, `derive` and
+  The launcher's own failures exit 127, and its refusal to build outside a clean shell exits 126.
+  `identity`, `judge`, `derive` and
   `declared-sources` are served on Linux alone.
   The tool `verify-receipts` starts `cases`, `derive` and
   `declared-sources`, each through the tool
@@ -1588,7 +1589,8 @@ interrupted. Both commands exit 4 before any call while a custody marker under
 reservation. `campaign` exits 2 for rejected input, else with the most severe
 episode's code, held custody first, and starts no profile after one that left
 custody held, was interrupted or left its fault's end unconfirmed. The
-launcher's own failure exits 127, and a panic that leaves the controller's
+launcher's own failure exits 127, or 126 where it refuses to build outside a clean shell, and the lane
+reads either status of the campaign's start as a tool that did not build, and a panic that leaves the controller's
 entry exits 101 with one line. Either command exits 120 in place of each code
 above from 0 to 5 once a write to its standard error has failed: the text of a
 refused command line, the line of an error the controller does not catch, or
@@ -3475,23 +3477,23 @@ require:
   worktree: it reads the tip's inventory, registry, catalog and sources, and judges
   the qualified rows against the sample lines that the image built in from its own
   `crates/kestrike-tools/src/selector/samples.json`; the workflow's step builds the
-  tool from the tip and runs the same check. On a host that is not Linux the hook
-  prints a line for the row and runs nothing, so a writer there runs
-  `bash scripts/tool.sh select-tests check` on a Linux host. `check` runs the
+  tool from the tip and runs the same check. On a host without `/proc`, macOS among them, the hook
+  refuses the push, so a writer there runs
+  `bash scripts/tool.sh select-tests check`, and pushes, on a Linux host. `check` runs the
   selector's rules and its sample runs and none of its library's cases: after a
   change under `crates/kestrike-tools/src/selector/` or to the inventory, also run
   `cargo test -p kestrike-tools --lib -- selector::`. The admission's row is
   the hook's already built image, with the tip's worktree as the checkout.
   Admission and its census run from that image; the build stays in the pushing checkout. On a host
-  that is not Linux the hook prints the admission command. Run that command
-  on Linux at the same tip, keeping the announced `--base BASE` when present.
+  without `/proc`, macOS among them, the hook refuses the push, so the admission runs, and the push
+  is made, on Linux at the same tip.
   Admission compares invariant text only when the command names a base;
 - the Verus reconciliation, `bash scripts/tool.sh judge-verus reconcile`, for a
   change under `verification/verus/` or to a source its inventory names. The
   row is the pushing checkout's tool on the tip's tree: it starts the image the
   hook runs with the tip's worktree as the checkout, so a tip cut before the
-  tool is judged by the pushing checkout's tool as well. On a host that is not
-  Linux the hook prints the row's line and runs no reconcile;
+  tool is judged by the pushing checkout's tool as well. On a host without
+  `/proc`, macOS among them, the hook refuses the push;
 - the links check, `bash scripts/tool.sh model-links check`, for a change to
   `verification/models/links.json`, a model it enrolls, a file one of its rows
   cites, or a file at or under `crates/kestrike-tools/src/`. The hook parses registry dependencies with the
@@ -3513,10 +3515,10 @@ require:
   `scripts/tool.sh model-links check --root <the tip's tree>`. A push that
   removes the registry or a parent link that supplies it runs the check,
   which refuses an unreadable registry. A failed start of the image fails the push, and a recorded signal
-  ends it with 128 plus the signal's number. On a host that is not Linux the hook prints a line for
-  each links row and runs neither, and no CI job runs the check, so a writer
-  there runs `bash scripts/tool.sh model-links check` on a Linux host before
-  the push;
+  ends it with 128 plus the signal's number. On a host without `/proc`, macOS among them, the hook
+  refuses the push, and no CI job runs the check, so a writer
+  there runs `bash scripts/tool.sh model-links check`, and pushes, on a Linux
+  host;
 - the links check's Rust cases,
   `cargo test --locked --package kestrike-tools --lib --test tools -- links:: model_links::`,
   built into `target/tools` as the host stop controller's row below is, at any
@@ -3625,9 +3627,9 @@ require:
   checkout's launcher, `bash <checkout>/scripts/tool.sh chaos-receipt-replay`,
   which builds that checkout's current sources; the tip's own
   `scripts/tool.sh` builds the tip's tool, which a tip cut before the tool
-  lacks. On a host that is not Linux the row prints that this host does not
-  run the replay and starts nothing, and the tool run by hand exits 1; neither
-  is a replay that passed, so the replay of a tree pushed from such a host
+  lacks. On a host without `/proc`, macOS among them, the hook refuses the
+  push and the tool run by hand ends with the launcher's status 126; neither
+  is a replay that passed, so the replay of a tree written on such a host
   runs on a Linux host. A change at or under `chaos/receipts/`,
   `crates/kestrike-tools/src/chaos_contract/`,
   `crates/kestrike-tools/src/chaos_harness/` or
@@ -4136,8 +4138,8 @@ require:
   `crates/kestrike-tools/src/control_text/` and in the roots
   `crates/kestrike-tools/src/tools/verify_receipts*`. These
   files select the row at tips that hold the runner module. A failure includes
-  the command and which evidence to check. On other platforms the hook reports
-  that the row runs on Linux;
+  the command and which evidence to check. On a host without `/proc`, macOS
+  among them, the hook refuses the push;
 - the cell start scan's Rust cases,
   `cargo test --locked --package kestrike-tools --test tools -- cell_start_scan::`,
   built into `target/tools` as the host stop controller's row above is. This
