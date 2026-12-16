@@ -16,9 +16,11 @@
 //! member: [`declare`] appends a missing `ignored` member and replaces an existing one in place. In
 //! the copy each required target that names a catalog job lists, behind its own tests, the tests that
 //! job's records cite, each once in the order the records cite them, without those another required
-//! target lists, of its scope or of another crate, and those the registry ignores for it. A cited
-//! test that a required target of another crate lists belongs to that crate and target; [`declare`]
-//! refuses one that a second required target lists as well. A document of another shape is a
+//! target of its scope lists and those the registry ignores for it. For a required target of an
+//! ordinary crate, a cited test that a required target of another ordinary crate lists belongs to
+//! that crate and target and stays out as well; [`declare`] refuses one that a second required
+//! target lists too. A target of the `asan` entry takes no part in that rule: a cited test that an
+//! ordinary crate lists stays in its list. A document of another shape is a
 //! fault that names the member and the value's type. [`declare`] reads the catalog when a required
 //! target names a job. In that case, [`declare`] reports a fault if the catalog is not a map or its
 //! `records` value is a number, a boolean or null, and refuses the catalog at its first record that
@@ -947,8 +949,11 @@ fn abroad<'t, 'l>(
 /// `outside` that lists a cited test. The refusal names each crate that declares modules unbuilt
 /// for that architecture, the scope first. For a target that names a job, `derived` returns the errors of [`shaped`] for the catalog
 /// ahead of those: a fault for a catalog [`records_of`] rejects and a refusal with [`TOOL_FAILURE`]
-/// for a record [`check_shape`] fails. `derived` returns the fault of [`unbuilt`] for a target of
-/// `outside` whose list of unbuilt modules for such an architecture is no list of strings.
+/// for a record [`check_shape`] fails. For a target of `outside` that lists a cited test, `derived`
+/// returns the fault of [`unbuilt`] on an architecture that a target of `held` or another such
+/// target declares: where the target's `unbuilt` member is no map, and where its list for that
+/// architecture is no list of strings. A member that is no map names no architecture of its own, so
+/// it faults only where another target brings the architecture in.
 fn derived(
     scope: &Text,
     held: &[Witnessed],
