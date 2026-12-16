@@ -113,7 +113,8 @@ pub enum SpdkAttachError {
     /// A timeout threshold or the depth is zero.
     Config,
     Authority(AdmissionError),
-    /// CTRATT bit 0 is clear, so SPDK would select the short host-ID Report format.
+    /// The device is of a kind whose ownership mechanism is NVMe reservations and its controller reports CTRATT bit 0
+    /// clear, so SPDK would select the short host-ID Report format.
     ExtendedReportUnsupported,
     /// The reservation share or Report buffer of a kind whose ownership mechanism is NVMe reservations exceeds the
     /// effective queue limits. Attach requires reservation limits for each such kind.
