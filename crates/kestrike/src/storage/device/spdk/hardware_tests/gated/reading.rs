@@ -1198,8 +1198,8 @@ impl Prebind {
 }
 
 /// A reading owed through the driver a start's owner attaches: that start's report stands, made through the
-/// kernel's node, with no piece failed and something unread. `turn` runs between two looks for a read's
-/// completion, with that read outstanding.
+/// kernel's node by the start whose start record stands, with no piece failed and something unread. `turn`
+/// runs between two looks for a read's completion, with that read outstanding.
 pub(crate) struct Owed {
     dir: PathBuf,
     by: Start,
@@ -1207,12 +1207,17 @@ pub(crate) struct Owed {
 }
 
 /// `owed` returns the reading the owner of the start `by` makes through its driver. It returns `None` where no
-/// report of that start stands in `dir`, where the report was not made through the kernel's node, where a
-/// piece of it failed, and where it left nothing unread.
+/// report of that start stands in `dir`, where the report was not made through the kernel's node, where it
+/// does not state the digest of the start record that stands for `by` ([`launched`]), where a piece of it
+/// failed, and where it left nothing unread. A report that another start of the same ordinal left states
+/// another start record's digest: it owes this start nothing, as the check passes no such report, so a start
+/// that ran no bind step gets no reading on the word of an earlier start's.
 pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
     let report = standing(dir).ok().flatten()?;
     let kernel = report.by == *by && report.road == Road::Kernel;
-    (kernel && report.observed.failed.is_none() && report.unread()).then(|| Owed {
+    let launch = launched(dir, by.ordinal);
+    let own = launch.is_some() && report.started == launch;
+    (kernel && own && report.observed.failed.is_none() && report.unread()).then(|| Owed {
         dir: dir.to_path_buf(),
         by: by.clone(),
         turn: Box::new(std::hint::spin_loop),

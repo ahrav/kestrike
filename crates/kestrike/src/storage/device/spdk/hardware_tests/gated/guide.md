@@ -330,7 +330,9 @@ as in use: a node that holds one read past a quarter of the limit is the one cas
 behind its reading, by its bind's refusal, with the report stating the pieces unread.
 
 The owner of a start whose reading left something unread finds its own start's report with no piece failed,
-and takes the second road ahead of the cache's first command. A start that reuses a standing bind runs no
+and takes the second road ahead of the cache's first command. The report is that start's own only where it
+states the digest of the start record that stands for the start; a report that another start of the same
+ordinal left owes nothing. A start that reuses a standing bind runs no
 bind step and reads nothing, and its owner then owes no reading.
 
 At this tree the second road gives no read on a cell. The gated connect starts the device rig's driver under

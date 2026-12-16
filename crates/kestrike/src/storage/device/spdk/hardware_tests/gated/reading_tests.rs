@@ -2525,7 +2525,8 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
 /// The first road's refusals: a node that does not open, is no block device, has other numbers or another
 /// serial than the volume's, refuses its reads or gives no answer inside the bound leaves a report that states
 /// the reason with no piece read. Each reads `check:reading` and leaves the reading owed to the start's owner.
-/// A start whose own record does not stand writes no report, and a whole reading owes nothing.
+/// A start whose own record does not stand writes no report, a report that another start of the same ordinal
+/// left owes nothing, and a whole reading owes nothing.
 #[test]
 fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_and_owed() {
     let scratch = Scratch::new();
@@ -2579,6 +2580,13 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
         assert_eq!(report.fact(&start(2), Some((1, 1))), Some(UNREAD), "{what}");
         assert!(owes(), "{what}");
     }
+    // The last row's report is the start 2's own, with its pieces unread. A start of the same ordinal whose
+    // record states another clock reading is another start: the report owes it nothing.
+    let another = start_record(&base(&state), 2, SECOND_BOOT, (2, None, None), true);
+    state::publish(&state, &record_name("start", 2), another.as_bytes()).unwrap();
+    assert!(!owes(), "a report another start of the same ordinal left");
+    started(&state, 2);
+    assert!(owes(), "the report of the start whose record stands");
     prebind(&host, &bytes, Fault::None).read(&host, &state, SERIAL);
     let whole = standing(&state).unwrap().expect("the start's report");
     assert_eq!(whole.fact(&start(2), Some((1, 1))), None);
