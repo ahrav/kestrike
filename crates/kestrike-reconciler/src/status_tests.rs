@@ -526,3 +526,41 @@ fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
         }
     }
 }
+
+/// The unit starts a run `RestartSec` after the run before it ended, and `status-absent` reads a zone's status
+/// absent once its window passes with no accepted status. With the delay above the window, the first status of a
+/// restarted run arrives more than the window after the last status of the run before it, so the row fires for each
+/// run that ended and restarted.
+#[test]
+fn the_unit_restarts_a_run_later_than_the_status_absent_window() {
+    let delays: Vec<&str> = include_str!("../kestrike-reconciler.service")
+        .lines()
+        .filter_map(|line| line.strip_prefix("RestartSec="))
+        .collect();
+    let [delay] = delays[..] else {
+        panic!("the unit states RestartSec once: {delays:?}");
+    };
+    let delay_us = (delay.parse::<u64>().ok())
+        .and_then(|seconds| seconds.checked_mul(1_000_000))
+        .expect("the unit states RestartSec as a count of seconds");
+    let catalog: Value = serde_json::from_str(include_str!(
+        "../../kestrike/src/failover/report/alarms.json"
+    ))
+    .unwrap();
+    let rows = catalog["rows"].as_array().unwrap();
+    let absent: Vec<&Value> = (rows.iter())
+        .filter(|row| row["id"] == "status-absent")
+        .collect();
+    let [row] = absent[..] else {
+        panic!("the catalog holds one row status-absent: {absent:?}");
+    };
+    assert_eq!(row["source"], "status");
+    assert_eq!(row["condition"]["op"], "absent");
+    let window_us = row["window"]["us"]
+        .as_u64()
+        .expect("the row's window in microseconds");
+    assert!(
+        delay_us > window_us,
+        "RestartSec is {delay_us} us and the window {window_us} us"
+    );
+}
