@@ -7,6 +7,8 @@
 pub(super) mod admission;
 mod admission_tests;
 pub(super) mod cell_form;
+mod judged;
+mod judged_tests;
 pub(super) mod measure;
 mod measure_tests;
 pub(super) mod pass;

@@ -1,0 +1,196 @@
+//! The ignored case `judged` of the kind `io2`: the checker of one cycle's measure run. It reads the record that the case `measure` published in the state directory, `cell-record`, and prints one line, `RESULT` and one JSON object of the six members the cell's `check` prints: `ok`, `open`, `reason_code`, `format_version`, `first_hit_ms` and `refill_s`. It reads no samples, starts no tool, opens no device and writes no file, and it compares no figure with a target: `ok` says that the run ended complete and printed every line of both arms.
+
+use std::io::Write;
+use std::path::Component;
+
+use serde_json::{Value, json};
+
+use super::super::cell::inputs::Reader;
+use super::super::cell::measure::tagged;
+use super::super::cell::owner::{FORM, Opened};
+use super::super::cell::record::RECORD;
+use super::super::cell::said;
+use super::super::cell::state;
+use super::super::cell::tools::Printed;
+use super::admission::KIND;
+
+/// The members of the `RESULT` object, in the order the cell's `check` writes them in its source. The object is built by one `json!` expression, as that command builds its own, so both print their members in one order.
+pub(super) const MEMBERS: [&str; 6] = [
+    "ok",
+    "open",
+    "reason_code",
+    "format_version",
+    "first_hit_ms",
+    "refill_s",
+];
+
+/// The reason of a run whose record states a cut, or an exit other than 0.
+pub(super) const CUT: &str = "judged:cut";
+/// The reason of a run whose capture lines were withheld under the 95 percent rule.
+pub(super) const CAPTURE_WITHHELD: &str = "judged:capture-withheld";
+/// The reason of a run that lacks a line of an arm for another cause.
+pub(super) const LINES: &str = "judged:lines";
+
+const USAGE: &str = "\
+judged reads cell-record, the record that the case measure of this module published in the state directory, and
+prints one line: RESULT and one JSON object with the members ok, open, reason_code, format_version, first_hit_ms
+and refill_s. Run its ignored case behind the measure case of the same run and cycle:
+  <test executable> --ignored --exact storage::device::spdk::hardware_tests::io2::judged::judged --nocapture
+Variables; every other variable of the measure case is left unread:
+  KESTRIKE_CELL_RUN    the run's name, as the measure case reads it
+  KESTRIKE_CELL_CYCLE  the cycle, a whole number
+  KESTRIKE_CELL_STATE  the state directory, an absolute path with no .. component; the case reads one file in
+                       it and holds the path to no other rule of the measure case
+ok is true where the record states exit 0, no cut, and the lines of both arms as printed. Otherwise reason_code
+reads judged:cut where the record states a cut or an exit other than 0, judged:capture-withheld where the
+capture arm's lines were withheld with the word share, the 95 percent rule, and judged:lines where a line of an
+arm is missing for another cause. Where ok is true, reason_code is the reason code of the open named next.
+open and format_version are the word and the format version of the record's second open, the restart's, which
+follows the run's clean stop: warm, cold or refused, and null for both where the record holds no second open.
+first_hit_ms is the record's first_recovered_hit in whole milliseconds, and refill_s its refill_time in seconds,
+each null where the record states null, as it does for a run with a targets file. No figure is compared with a
+target.
+Exit 0 where the line was printed, whether ok reads true or false. Exit 1 with no RESULT line where the state
+directory holds no cell-record, where the record cannot be read or lacks a member this case reads, or where it
+is of another form, run, cycle or kind. Exit 2 with this text for a variable that is refused.";
+
+fn usage(why: &str) -> i32 {
+    said::said(format_args!("judged: {why}\n{USAGE}"));
+    2
+}
+
+fn failed(why: &str) -> i32 {
+    said::said(format_args!("judged: {why}"));
+    1
+}
+
+/// The member `name` of `object`, or the refusal of an object that lacks it: a member that the record states as null is read as null, and one that it lacks is not.
+fn stated<'r>(object: &'r Value, name: &str) -> Result<&'r Value, String> {
+    (object.get(name)).ok_or_else(|| format!("the record states no {name}"))
+}
+
+/// One arm's member of the record's `arms`: whether its lines were printed, and the word of why not. An arm stated as printed with a word, or as withheld with none, is refused.
+fn arm<'r>(arms: &'r Value, name: &str) -> Result<(bool, Option<&'r str>), String> {
+    let arm = stated(arms, name)?;
+    let unread = || format!("the record's arms.{name} states no printed and withheld");
+    let printed = stated(arm, "printed")?.as_bool().ok_or_else(unread)?;
+    let withheld = match stated(arm, "withheld")? {
+        Value::Null => None,
+        Value::String(word) => Some(word.as_str()),
+        _ => return Err(unread()),
+    };
+    match printed == withheld.is_none() {
+        true => Ok((printed, withheld)),
+        false => Err(unread()),
+    }
+}
+
+/// The seconds the record states under `member`, as whole microseconds: `None` for null, and the refusal of a value that is no number of seconds from 0 to 2^32. The judge writes a time in seconds with six decimals, so the nearest microsecond is the figure it wrote.
+fn micros(record: &Value, member: &str) -> Result<Option<u64>, String> {
+    const MOST_S: f64 = 4_294_967_296.0;
+    match stated(record, member)? {
+        Value::Null => Ok(None),
+        seconds => (seconds.as_f64())
+            .filter(|seconds| (0.0..=MOST_S).contains(seconds))
+            .map(|seconds| Some((seconds * 1e6).round() as u64))
+            .ok_or_else(|| format!("the record's {member} is no time in seconds")),
+    }
+}
+
+/// The restart's open of the record's `opens`, the second one, which follows the run's clean stop: its word, its reason code and its format version, or `None` where the record holds fewer than two opens.
+fn restart(record: &Value) -> Result<Option<(&str, &str, &Value)>, String> {
+    let unread = || "the record's opens are no list of opens".to_owned();
+    let opens = stated(record, "opens")?.as_array().ok_or_else(unread)?;
+    let Some(open) = opens.get(1) else {
+        return Ok(None);
+    };
+    let words = [Opened::Warm, Opened::Cold, Opened::Refused].map(Opened::word);
+    let word = (stated(open, "open")?.as_str()).filter(|word| words.contains(word));
+    let code = stated(open, "reason_code")?.as_str();
+    match (word, code) {
+        (Some(word), Some(code)) => Ok(Some((word, code, stated(open, "format_version")?))),
+        _ => Err(unread()),
+    }
+}
+
+/// The `RESULT` object of the measure run whose record is `text`, where that record is of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `ok` is true where the record states exit 0, no cut and both arms' lines as printed. The reasons stand in this order: [`CUT`] where the record states a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture arm's word is `share`, and [`LINES`] for every other word of either arm. Where `ok` is true, `reason_code` is the restart open's own code.
+pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Result<Value, String> {
+    let record: Value =
+        serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;
+    let own = record["form"] == FORM
+        && record["run"] == run
+        && record["cycle"] == cycle
+        && record["kind"] == kind;
+    if !own {
+        return Err("the record is of another form, run, cycle or kind".to_owned());
+    }
+    let exit = (stated(&record, "exit")?.as_i64()).ok_or("the record's exit is no whole number")?;
+    let cut = match stated(&record, "cut")? {
+        Value::Null => false,
+        Value::String(_) => true,
+        _ => return Err("the record's cut is neither null nor a text".to_owned()),
+    };
+    let arms = stated(&record, "arms")?;
+    let (none, _) = arm(arms, "none")?;
+    let (capture, withheld) = arm(arms, "capture")?;
+    let reason = match (cut || exit != 0, withheld, none && capture) {
+        (true, _, _) => Some(CUT),
+        (false, Some("share"), _) => Some(CAPTURE_WITHHELD),
+        (false, _, false) => Some(LINES),
+        (false, _, true) => None,
+    };
+    let open = restart(&record)?;
+    let first_us = micros(&record, "first_recovered_hit")?;
+    let refill_us = micros(&record, "refill_time")?;
+    Ok(json!({
+        "ok": reason.is_none(),
+        "open": open.map(|(word, _, _)| word),
+        "reason_code": reason.or(open.map(|(_, code, _)| code)),
+        "format_version": open.map(|(_, _, version)| version),
+        "first_hit_ms": first_us.map(|us| us / 1_000),
+        "refill_s": refill_us.map(|us| us as f64 / 1e6),
+    }))
+}
+
+/// The case over `var`, for a record of `kind`, with `out` as its standard output: exit 0 behind the `RESULT` line, exit 1 and no line where the state directory holds no record of this run and cycle that the case can read, and exit 2 with the usage text for a refused variable. The record is read once, as a regular file of at most the cell's bound of a state text, with no link followed at its name.
+pub(super) fn judged_as(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    kind: &str,
+    out: &mut impl Write,
+) -> i32 {
+    let reader = Reader(var);
+    let read = (reader.run()).and_then(|run| Ok((run, reader.number("CYCLE")?)));
+    let (run, cycle) = match read {
+        Ok(scope) => scope,
+        Err(name) => return usage(&name),
+    };
+    let state = match reader.path("STATE") {
+        Ok(state) if !state.components().any(|part| part == Component::ParentDir) => state,
+        _ => return usage(&Reader::name("STATE")),
+    };
+    let text = match state::read(&state, RECORD) {
+        Ok(Some(text)) => text,
+        Ok(None) => return failed(&format!("the state directory holds no {RECORD}")),
+        Err(error) => return failed(&format!("{RECORD}: {:?}", error.kind())),
+    };
+    let result = match resulted(&text, (&run, cycle), kind) {
+        Ok(result) => result,
+        Err(why) => return failed(&format!("{RECORD}: {why}")),
+    };
+    match tagged(out, "RESULT", &result.to_string()) {
+        Ok(()) => 0,
+        Err(error) => failed(&format!("standard output: {:?}", error.kind())),
+    }
+}
+
+/// The checker of a measure run of the kind `io2`; it ends the process with the command's status, since libtest's own failure status is 101.
+#[test]
+#[ignore = "needs a cell: the state directory of a run of this module's measure case, and KESTRIKE_CELL_RUN, KESTRIKE_CELL_CYCLE and KESTRIKE_CELL_STATE as that run had them"]
+fn judged() {
+    said::entered();
+    std::process::exit(judged_as(
+        &|name| std::env::var_os(name),
+        KIND,
+        &mut Printed,
+    ));
+}

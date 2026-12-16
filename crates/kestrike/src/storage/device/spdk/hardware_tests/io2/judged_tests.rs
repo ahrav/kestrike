@@ -1,0 +1,334 @@
+//! The checker case over records of runs of the simulated rig: each record is made by the run's end over both arms and published in the state directory as a run publishes it, and the case reads it there.
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::super::cell::inputs::Inputs;
+use super::super::cell::owner::Opened;
+use super::super::cell::record::{Ended, RECORD};
+use super::judged::{CAPTURE_WITHHELD, CUT, LINES, MEMBERS, judged_as, resulted};
+use super::measure::finished_sealed;
+use super::measure_tests::{CAPTURE_LINES, Run, inputs, stand_in};
+use super::tenure_tests::FIRST_US;
+
+/// The arm "none"'s lines of a run with no targets file: one measure of the arm and the two recovery figures.
+const NONE: [&str; 3] = [
+    r#"MEASURE {"target": "made.hit-throughput", "value": 9437184, "low": 0, "high": 20971520}"#,
+    r#"MEASURE {"target": "made.first-recovered-hit", "value": 60.250999, "low": 60.250999, "high": 60.250999}"#,
+    r#"MEASURE {"target": "made.refill-time", "value": 412.500000, "low": 412.500000, "high": 412.500000}"#,
+];
+
+/// The stand-in for the tools of `measure_tests`, with [`NONE`] as the arm "none"'s lines.
+fn judge(inputs: &Inputs, status: i32) {
+    stand_in(inputs, &CAPTURE_LINES, status);
+    let lines: String = NONE.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(inputs.state.join("none.out"), lines).unwrap();
+}
+
+/// Publishes `ended`'s record in the state directory of `inputs`, as a run's end publishes it, and returns the record as published.
+fn published(inputs: &Inputs, ended: Ended) -> Value {
+    let mut printed = Vec::new();
+    finished_sealed(inputs, ended, true, &mut printed, || {});
+    let text = std::fs::read_to_string(inputs.state.join(RECORD)).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The variables of the case for the run of `measure_tests` in `state`, with `cycle` as the cycle.
+fn variables(state: &Path, cycle: &str) -> impl Fn(&str) -> Option<OsString> {
+    let state = state.to_owned();
+    let cycle = cycle.to_owned();
+    move |name| match name {
+        "KESTRIKE_CELL_RUN" => Some("made-run-1".into()),
+        "KESTRIKE_CELL_CYCLE" => Some(cycle.clone().into()),
+        "KESTRIKE_CELL_STATE" => Some(state.clone().into()),
+        _ => None,
+    }
+}
+
+/// The case over the state directory `state`: its exit, and the object of its one `RESULT` line, or `None` where it printed nothing. Whatever it printed is that one line, a line feed ahead of the tag and one behind the object.
+fn checked(state: &Path) -> (i32, Option<Value>) {
+    checked_under(&variables(state, "1"))
+}
+
+fn checked_under(var: &dyn Fn(&str) -> Option<OsString>) -> (i32, Option<Value>) {
+    let mut out = Vec::new();
+    let exit = judged_as(var, "made", &mut out);
+    let out = String::from_utf8(out).unwrap();
+    if out.is_empty() {
+        return (exit, None);
+    }
+    let object = (out.strip_prefix("\nRESULT ")).and_then(|line| line.strip_suffix('\n'));
+    let object = object.unwrap_or_else(|| panic!("one RESULT line: {out:?}"));
+    assert!(!object.contains('\n'), "{out:?}");
+    (exit, Some(serde_json::from_str(object).unwrap()))
+}
+
+/// A run that ended complete with every line of both arms reads `ok`: the result states the word, the reason code and the format version of the record's second open, the restart's, the first recovered hit in whole milliseconds, rounded down, and the refill time in seconds. The simulated rig's restart opens cold behind a file it does not load, with another reason code than the load's and the refill's opens, so the code names which open the case read. The object holds the six members and no other.
+#[test]
+fn a_whole_run_reads_ok_with_its_restart_open_and_its_two_figures() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    assert_eq!((ended.exit, ended.measures.len()), (0, 6), "both arms");
+    let record = published(&inputs, ended);
+    let arms = json!({
+        "none": {"printed": true, "withheld": null},
+        "capture": {"printed": true, "withheld": null},
+    });
+    assert_eq!(record["arms"], arms);
+    let restart = &run.none.opens[1];
+    let code = restart.reason_code.as_str();
+    assert_eq!((restart.open, code), (Opened::Cold, "Unloadable"));
+    let others = [&run.none.opens[0], &run.none.opens[2]];
+    assert!(others.iter().all(|open| open.reason_code == "Open"));
+    assert_eq!(record["opens"][1], restart.json());
+
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    let expected = json!({
+        "ok": true,
+        "open": "cold",
+        "reason_code": "Unloadable",
+        "format_version": crate::storage::recovery::BLOCK_VERSION,
+        "first_hit_ms": 60250,
+        "refill_s": 412.5,
+    });
+    assert_eq!((exit, &result), (0, &expected));
+    let mut members: Vec<&str> = result
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let mut six = MEMBERS.to_vec();
+    (members.sort_unstable(), six.sort_unstable());
+    assert_eq!(members, six);
+}
+
+/// A run whose record states a cut reads `judged:cut`, and so does one whose record states an exit other than 0 with no cut, here a refused judge of the arm "none", whose result still states the restart's open. A run cut ahead of its first open states no open.
+#[test]
+fn a_run_with_a_cut_or_an_exit_other_than_0_reads_judged_cut() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let ended = run.ended(&inputs, Err("the bind: refused".to_owned()), true);
+    let record = published(&inputs, ended);
+    assert_eq!(
+        (&record["exit"], &record["cut"]),
+        (&json!(1), &json!("the bind: refused"))
+    );
+    let cut = json!({
+        "ok": false, "open": null, "reason_code": CUT, "format_version": null,
+        "first_hit_ms": null, "refill_s": null,
+    });
+    assert_eq!(checked(run.state.path()), (0, Some(cut)));
+
+    std::fs::write(&inputs.top, "#!/bin/sh\nexit 3\n").unwrap();
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let record = published(&inputs, ended);
+    assert_eq!((&record["exit"], &record["cut"]), (&json!(1), &Value::Null));
+    assert_eq!(record["arms"]["none"]["withheld"], "judge");
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    assert_eq!(
+        (exit, &result["ok"], &result["reason_code"]),
+        (0, &json!(false), &json!(CUT))
+    );
+    assert_eq!(
+        result["open"], "cold",
+        "the run's opens stand in a record with no verdict"
+    );
+}
+
+/// A run whose capture lines were withheld under the 95 percent rule reads `judged:capture-withheld`, with the arm "none"'s figures and the restart's open as the record states them.
+#[test]
+fn a_run_whose_capture_lines_the_share_rule_withheld_reads_judged_capture_withheld() {
+    let mut run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let span = &mut run.capture.spans[1];
+    span.flight.in_flight_us = (span.length_us * 95).div_ceil(100) - 1;
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let record = published(&inputs, ended);
+    assert_eq!((&record["exit"], &record["cut"]), (&json!(0), &Value::Null));
+    assert_eq!(
+        record["arms"]["capture"],
+        json!({"printed": false, "withheld": "share"})
+    );
+    let (exit, result) = checked(run.state.path());
+    let result = result.expect("a RESULT line");
+    let stated = (&result["ok"], &result["reason_code"], &result["open"]);
+    assert_eq!(
+        (exit, stated),
+        (0, (&json!(false), &json!(CAPTURE_WITHHELD), &json!("cold")))
+    );
+    assert_eq!(
+        (&result["first_hit_ms"], &result["refill_s"]),
+        (&json!(60250), &json!(412.5))
+    );
+}
+
+/// A run that lacks the capture arm's lines for another cause than the share rule reads `judged:lines`: a capture judge that refused, and a pass that ended early, whose word is `cut` while the record's own `cut` is null.
+#[test]
+fn a_run_that_lacks_an_arm_s_lines_for_another_cause_reads_judged_lines() {
+    let refused = Run::new(None);
+    let early = Run::new(Some(FIRST_US + 600_000));
+    for (run, status, word) in [(&refused, 3, "judge"), (&early, 0, "cut")] {
+        let inputs = inputs(run.state.path(), false);
+        judge(&inputs, status);
+        let ended = run.ended(&inputs, Ok(&run.none), true);
+        let record = published(&inputs, ended);
+        assert_eq!(
+            (&record["exit"], &record["cut"]),
+            (&json!(0), &Value::Null),
+            "{word}"
+        );
+        assert_eq!(record["arms"]["capture"]["withheld"], word);
+        let (exit, result) = checked(run.state.path());
+        let result = result.expect("a RESULT line");
+        let stated = (&result["ok"], &result["reason_code"]);
+        assert_eq!(
+            (exit, stated),
+            (0, (&json!(false), &json!(LINES))),
+            "{word}"
+        );
+        assert_eq!(result["first_hit_ms"], 60250, "{word}");
+    }
+}
+
+/// The result's `open` is the word of the record's second open, whichever of the three it reads, with that open's reason code where `ok` is true. A record with one open states null for the word, the code and the version, and an open of another word is refused.
+#[test]
+fn the_result_states_the_word_of_the_record_s_second_open_or_null() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    judge(&inputs, 0);
+    let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    let resulted = |record: &Value| resulted(&record.to_string(), ("made-run-1", 1), "made");
+    for word in ["warm", "cold", "refused"] {
+        let mut stated = record.clone();
+        stated["opens"][1]["open"] = word.into();
+        stated["opens"][1]["reason_code"] = "made".into();
+        let result = resulted(&stated).unwrap();
+        let read = (&result["ok"], &result["open"], &result["reason_code"]);
+        assert_eq!(read, (&json!(true), &json!(word), &json!("made")));
+    }
+    let mut other = record.clone();
+    other["opens"][1]["open"] = "lukewarm".into();
+    assert!(resulted(&other).is_err());
+    let mut one = record.clone();
+    one["opens"].as_array_mut().unwrap().truncate(1);
+    let result = resulted(&one).unwrap();
+    let read = ["open", "reason_code", "format_version"].map(|member| &result[member]);
+    assert_eq!((&result["ok"], read), (&json!(true), [&Value::Null; 3]));
+}
+
+/// The case ends with exit 1 and no line where the state directory holds no record, a record of another cycle or run, a record that is no regular file, or a record it cannot read as a run's of this module: no JSON text, or one that lacks a member the case reads.
+#[test]
+fn a_state_directory_with_no_record_of_this_cycle_ends_with_exit_1_and_no_line() {
+    let run = Run::new(None);
+    let state = run.state.path();
+    assert_eq!(checked(state), (1, None), "no record");
+    assert_eq!(checked(&state.join("absent")), (1, None), "no directory");
+
+    let inputs = inputs(state, false);
+    judge(&inputs, 0);
+    let record = published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    assert_eq!(checked(state).0, 0, "the control: the record as published");
+    assert_eq!(
+        checked_under(&variables(state, "2")),
+        (1, None),
+        "another cycle"
+    );
+    let other = |name: &str| match name {
+        "KESTRIKE_CELL_RUN" => Some("made-run-2".into()),
+        name => variables(state, "1")(name),
+    };
+    assert_eq!(checked_under(&other), (1, None), "another run");
+
+    let text = record.to_string();
+    for member in [
+        "arms",
+        "exit",
+        "opens",
+        "cut",
+        "first_recovered_hit",
+        "refill_time",
+        "form",
+        "run",
+        "cycle",
+        "kind",
+    ] {
+        let mut lacking = record.clone();
+        lacking.as_object_mut().unwrap().remove(member);
+        let lacking = lacking.to_string();
+        let resulted = resulted(&lacking, ("made-run-1", 1), "made");
+        assert!(resulted.is_err(), "{member}: {resulted:?}");
+    }
+    assert!(
+        resulted(&text, ("made-run-1", 1), "made").is_ok(),
+        "the control"
+    );
+    assert!(
+        resulted(&text, ("made-run-1", 1), "io2").is_err(),
+        "another kind"
+    );
+    let wrong = text.replace("\"printed\":true", "\"printed\":false");
+    assert!(
+        resulted(&wrong, ("made-run-1", 1), "made").is_err(),
+        "an arm printed with a word"
+    );
+
+    std::fs::write(state.join(RECORD), &text[..text.len() / 2]).unwrap();
+    assert_eq!(checked(state), (1, None), "no JSON text");
+    std::fs::remove_file(state.join(RECORD)).unwrap();
+    std::fs::create_dir(state.join(RECORD)).unwrap();
+    assert_eq!(checked(state), (1, None), "no regular file");
+    std::fs::remove_dir(state.join(RECORD)).unwrap();
+}
+
+/// The case ends with exit 2 and no line for each variable it refuses: a run's name the cell refuses, a cycle that is no whole number, and a state path that is relative or holds a `..` component; and for each that is missing.
+#[test]
+fn a_refused_variable_ends_with_exit_2_and_no_line() {
+    let run = Run::new(None);
+    let state = run.state.path();
+    let inputs = inputs(state, false);
+    judge(&inputs, 0);
+    published(&inputs, run.ended(&inputs, Ok(&run.none), true));
+    assert_eq!(checked(state).0, 0, "the control");
+    let stepped = state.join("..").join(state.file_name().unwrap());
+    assert!(stepped.join(RECORD).exists());
+    let refused: [(&str, Option<OsString>); 7] = [
+        ("KESTRIKE_CELL_RUN", None),
+        ("KESTRIKE_CELL_RUN", Some("a run".into())),
+        ("KESTRIKE_CELL_CYCLE", None),
+        ("KESTRIKE_CELL_CYCLE", Some("1.0".into())),
+        ("KESTRIKE_CELL_STATE", None),
+        ("KESTRIKE_CELL_STATE", Some("state".into())),
+        ("KESTRIKE_CELL_STATE", Some(stepped.into())),
+    ];
+    for (variable, value) in refused {
+        let given = |name: &str| match name == variable {
+            true => value.clone(),
+            false => variables(state, "1")(name),
+        };
+        assert_eq!(checked_under(&given), (2, None), "{variable}: {value:?}");
+    }
+}
+
+/// The members of this case's object are the members of the object the cell's `check` builds: the keys of the one `json!` expression that closes that command's judging function, read from this tree's source of it, in their order there.
+#[test]
+fn the_result_s_members_are_the_members_of_the_cell_s_check() {
+    let source = include_str!("../cell/exercise.rs");
+    let (_, result) = source
+        .rsplit_once("let result = json!({")
+        .expect("the expression");
+    let (members, _) = result.split_once("});").expect("its end");
+    let keys: Vec<&str> = (members.lines())
+        .filter_map(|line| line.trim().strip_prefix('"')?.split_once("\":"))
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(keys, MEMBERS);
+}

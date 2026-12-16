@@ -54,7 +54,7 @@ const NONE_LINES: [&str; 2] = [
     r#"MEASURE {"target": "made.origin-load", "value": 1, "low": 1, "high": 1}"#,
 ];
 
-const CAPTURE_LINES: [&str; 6] = [
+pub(super) const CAPTURE_LINES: [&str; 6] = [
     r#"MEASURE {"target": "made.hit-latency-p50", "value": 0.347, "low": 0.340, "high": 0.351}"#,
     r#"MEASURE {"target": "made.hit-latency-p90", "value": 0.420, "low": 0.410, "high": 0.430}"#,
     r#"MEASURE {"target": "made.hit-latency-p99", "value": 1.250, "low": 1.100, "high": 1.400}"#,
@@ -67,7 +67,7 @@ fn unset(_: &str) -> Option<std::ffi::OsString> {
     None
 }
 
-fn inputs(state: &Path, targets: bool) -> Inputs {
+pub(super) fn inputs(state: &Path, targets: bool) -> Inputs {
     Inputs {
         run: "made-run-1".to_owned(),
         cycle: 1,
@@ -94,7 +94,7 @@ fn quoted(path: &Path) -> String {
 }
 
 /// Writes a stand-in for the tools at `inputs.top`. Each run adds its words to `words`, a line a run, the targets file it was handed to `seen`, and the digest of the samples file it was handed to `judged`. It picks its branch by that digest and not by the file's name, which a sealed copy does not carry: for the bytes of the capture samples as they stand published when this is called it prints `capture` and exits `status`, and for any other bytes it prints the arm "none"'s lines.
-fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
+pub(super) fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
     let state = &inputs.state;
     let named = |name: &str| quoted(&state.join(name));
     let (words, seen, judged) = (named("words"), named("seen"), named("judged"));
@@ -160,10 +160,10 @@ fn five(dir: &Dir) -> Ran {
 }
 
 /// A run's two arms over the simulated rig, with both samples files published in `state` under one owner lock as a run publishes them: each with a sealed copy of its bytes, which its judge reads.
-struct Run {
-    state: Dir,
-    none: Ran,
-    capture: Captured,
+pub(super) struct Run {
+    pub(super) state: Dir,
+    pub(super) none: Ran,
+    pub(super) capture: Captured,
     sealing: OwnerLock,
     /// The sealed copies of the arm "none"'s samples and of the capture samples.
     copies: (Option<Pinned>, Option<Pinned>),
@@ -172,7 +172,7 @@ struct Run {
 
 impl Run {
     /// `abandon_us` abandons the capture tenure's pass at that reading.
-    fn new(abandon_us: Option<u64>) -> Self {
+    pub(super) fn new(abandon_us: Option<u64>) -> Self {
         let (state, device) = (Dir::new(), Dir::new());
         let hook = |storage: &crate::storage::Storage<TestPlatform>| {
             storage.pool().capture_membership_lock().unwrap().abandon();
@@ -198,7 +198,7 @@ impl Run {
     }
 
     /// The run's end over `inputs`, with the capture arm where `capture` is set.
-    fn ended(&self, inputs: &Inputs, ran: Result<&Ran, String>, capture: bool) -> Ended {
+    pub(super) fn ended(&self, inputs: &Inputs, ran: Result<&Ran, String>, capture: bool) -> Ended {
         let end = End {
             inputs,
             kind: "made",
