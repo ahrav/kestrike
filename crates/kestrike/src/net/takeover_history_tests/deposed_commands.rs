@@ -53,7 +53,10 @@
 //! `Commands` step follows D's `Fenced` step and the ownership monitor records the held write as accepted after the
 //! fence. The script's terminal is the Reservation Conflict status, so the history reads C's withdrawal on a conflict
 //! and not on the status of a command that a Preempt-and-Abort aborted. The control clears the script for that write.
-//! Neither run establishes END-foreign. C issues no command behind the fence, which [`run`] asserts.
+//! Neither run establishes END-foreign. END-self is an external premise of the preservation model's END; this history
+//! runs no in-tenure barrier, which [`run`] asserts on C's reservation commands, and neither relies on nor
+//! establishes it. NEW-EXCLUSION is the premise of the successor's fence for a command issued behind it, and C issues
+//! no command behind the fence, which [`run`] asserts, so this history does not exercise it.
 //!
 //! The model's run takes the fill ahead of the capture. The history takes the held write last: the ownership rule
 //! passes a write the monitor saw accepted before the fence, and the control needs one it did not. The order changes
@@ -554,6 +557,12 @@ fn run(drawn: Drawn, window: Window) -> Ran {
         let sent = capturing.sent.take();
         let submitted = accepted_by(&capturing.c.control);
         let read_back = capturing.c.control.accepted(Operation::Read) - noted.reads;
+        let reports = capturing.c.registry.borrow().reports();
+        assert_eq!(
+            capturing.c.registry.borrow().log.len(),
+            reports,
+            "C's reservation commands are its Reports alone: it ran no in-tenure barrier"
+        );
         capturing.fenced(world, window, submitted);
         // The history keeps the fill across the fence, so it ends no fill whose write the device still holds.
         // The fill ends here, behind that write's terminal and ahead of D's tenure.

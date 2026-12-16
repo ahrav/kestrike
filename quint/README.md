@@ -2739,10 +2739,15 @@ the fence: the device counts the write accepted at its submit, and the
 deposed tenure takes no turn between the submit and the fence. The script's
 terminal is the Reservation Conflict status, so the
 history reads the deposed tenure's withdrawal on a conflict and not on the
-status of a command that a Preempt-and-Abort aborted. The deposed tenure
-issues no command behind the fence. Test builds alone build the host's
+status of a command that a Preempt-and-Abort aborted. NEW-EXCLUSION is the
+premise of the successor's fence for a command issued behind it, and the
+deposed tenure issues no command behind the fence, which the history asserts,
+so this history does not exercise it. END-self is an external premise of the
+preservation model's END; this history runs no in-tenure barrier and neither
+relies on nor establishes it. Test builds alone build the host's
 composition, so the duties that turn the pass run in no deployed binary.
-END-foreign and that deployment assumption are external assumptions, and
+END-self, END-foreign and NEW-EXCLUSION, none of them read as established,
+and that deployment assumption are external assumptions, and
 neither the history nor its control establishes END.
 
 Its order: the model's run takes the fill ahead of the capture, and the
