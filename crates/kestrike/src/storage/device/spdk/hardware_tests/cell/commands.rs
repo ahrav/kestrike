@@ -1324,8 +1324,8 @@ fn confirmed(
 /// `state::foreign_staging` matches the `line` error, `published` preserves the other writer's entry at `name` or at
 /// its staging name. After any other `line` error, `published` attempts cleanup at `name` through
 /// `state::remove_read`, then links `spare` at `name` only if `name` is vacant. `Unpublished::spared` is true
-/// exactly when the recovery makes that link, and `Unpublished::foreign` is true exactly when the spare's install
-/// returns `Ok(false)` or an error matching `state::replaced`.
+/// exactly when the recovery makes that link, and `Unpublished::foreign` is true when the recovery leaves another
+/// writer's entry at `name` or at the removal's aside name.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1356,7 +1356,9 @@ pub(crate) fn published(
         .and_then(|_| state::lodged(dir, name, spare.as_bytes()));
     let foreign = match &spared {
         Ok(spared) => !spared,
-        Err(error) => state::replaced(error),
+        Err(error) => {
+            state::replaced(error) || state::restored_unsynced(error) || state::unreturned(error)
+        }
     };
     if foreign {
         notes.push(format!(
@@ -1373,7 +1375,7 @@ pub(crate) fn published(
 }
 
 /// `Unpublished` preserves the original `publish` error. `spared` records whether the recovery linked `spare` at
-/// `name`, and `foreign` whether the spare's install returned `Ok(false)` or an error matching `state::replaced`.
+/// `name`, and `foreign` whether the recovery left another writer's entry at `name` or at the removal's aside name.
 #[derive(Debug)]
 pub(crate) struct Unpublished {
     pub(crate) error: std::io::Error,

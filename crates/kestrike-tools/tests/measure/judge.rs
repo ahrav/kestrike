@@ -15,6 +15,23 @@ fn golden_workload() -> Workload {
     Workload::read(&read(&golden("workload.json"))).expect("the made workload reads")
 }
 
+fn flushed_mixed_text() -> String {
+    let mut text = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    for (from, to) in [
+        (
+            "\"large_object_bytes\": 1048576",
+            "\"large_object_bytes\": 12288",
+        ),
+        ("[4096, 1048576]", "[8192, 12288]"),
+        ("[0, 1]", "[1, 1]"),
+        ("\"raw_flush\": false", "\"raw_flush\": true"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replacen(from, to, 1);
+    }
+    text
+}
+
 fn phase(samples: &Samples, name: PhaseName) -> &Phase {
     samples
         .phase(name)
@@ -190,20 +207,7 @@ fn the_made_fio_output_gives_the_seven_golden_raw_lines() {
 #[test]
 fn a_flushed_fio_run_of_a_mixed_split_gives_its_seven_raw_lines() {
     let scratch = Scratch::new();
-    let mut flushed = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
-    for (from, to) in [
-        (
-            "\"large_object_bytes\": 1048576",
-            "\"large_object_bytes\": 12288",
-        ),
-        ("[4096, 1048576]", "[8192, 12288]"),
-        ("[0, 1]", "[1, 1]"),
-        ("\"raw_flush\": false", "\"raw_flush\": true"),
-    ] {
-        assert_eq!(flushed.matches(from).count(), 1, "{from}");
-        flushed = flushed.replacen(from, to, 1);
-    }
-    let workload = scratch.file("flush-mixed.json", flushed.as_bytes());
+    let workload = scratch.file("flush-mixed.json", flushed_mixed_text().as_bytes());
     let output = path("fio-flush-mixed.out");
     let run = judge(&["fio", "--workload", &workload, "--output", &output]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
@@ -212,7 +216,8 @@ fn a_flushed_fio_run_of_a_mixed_split_gives_its_seven_raw_lines() {
     assert_eq!(job.status.code(), Some(0), "{}", stderr(&job));
     let job = String::from_utf8(job.stdout).expect("UTF-8");
     assert_eq!(job.matches("bs_unaligned=1\n").count(), 4);
-    assert_eq!(job.matches("fsync=1\nend_fsync=1\n").count(), 2);
+    assert_eq!(job.matches("\nsync=dsync\n").count(), 1);
+    assert_eq!(job.matches("\nfsync=1\nend_fsync=1\n").count(), 1);
 }
 
 #[test]
@@ -237,7 +242,8 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     assert_eq!(run.stdout, read(&golden("job-flush.fio")));
     let plain = String::from_utf8(read(&golden("job.fio"))).expect("UTF-8");
     let with = String::from_utf8(run.stdout).expect("UTF-8");
-    assert_eq!(with.matches("fsync=1\nend_fsync=1\n").count(), 2);
+    let syncs: Vec<&str> = with.lines().filter(|line| line.contains("sync=")).collect();
+    assert_eq!(syncs, ["sync=dsync", "fsync=1", "end_fsync=1"]);
     assert_eq!(with.matches("iodepth=1\n").count(), 2);
     let digest = |text: &str| {
         let workload = Workload::read(text.as_bytes()).expect("the workload reads");
@@ -246,10 +252,107 @@ fn fio_job_prints_the_golden_flushed_job_file_where_raw_flush_is_true() {
     let stamp = format!("description=workload_sha256={}\n", digest(&flushed));
     assert_eq!(with.matches(&stamp).count(), 6);
     let unflushed = with
-        .replace("fsync=1\nend_fsync=1\n", "")
+        .replace("\nfsync=1\nend_fsync=1\n", "\n")
+        .replace("\nsync=dsync\n", "\n")
         .replacen("iodepth=1\n", "iodepth=2\n", 2)
         .replace(&digest(&flushed), &digest(&made));
     assert_eq!(unflushed, plain);
+}
+
+const RATE_KEYS: [&str; 5] = ["rate", "rate_iops", "rate_min", "ratemin", "rate_iops_min"];
+const SYNC_KEYS: [&str; 5] = [
+    "fsync",
+    "fdatasync",
+    "sync_file_range",
+    "end_fsync",
+    "fsync_on_close",
+];
+
+type Section<'a> = (&'a str, Vec<(&'a str, &'a str)>);
+
+fn sections(job_file: &str) -> Vec<Section<'_>> {
+    let mut sections = Vec::new();
+    for section in job_file.split("\n\n") {
+        let mut lines = section.lines();
+        let job = lines.next().expect("a section opens with its job's name");
+        let options = lines.map(|line| line.split_once('=').expect("an option is key=value"));
+        sections.push((job, options.collect()));
+    }
+    sections
+}
+
+fn holding<'a>(sections: &[Section<'a>], keys: &[&str]) -> Vec<&'a str> {
+    let mut jobs = Vec::new();
+    for (job, options) in sections {
+        if options.iter().any(|(key, _)| keys.contains(key)) {
+            jobs.push(*job);
+        }
+    }
+    jobs
+}
+
+fn rated_and_syncing<'a>(sections: &[Section<'a>]) -> Vec<&'a str> {
+    let syncing = holding(sections, &SYNC_KEYS);
+    let mut both = holding(sections, &RATE_KEYS);
+    both.retain(|job| syncing.contains(job));
+    both
+}
+
+#[test]
+fn no_job_of_a_flushed_job_file_holds_a_rate_together_with_an_option_that_issues_a_sync_request() {
+    let scratch = Scratch::new();
+    let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
+    let flushed = made.replacen("\"raw_flush\": false", "\"raw_flush\": true", 1);
+    assert_ne!(made, flushed);
+    for (name, text) in [
+        ("one-size.json", flushed),
+        ("mixed.json", flushed_mixed_text()),
+    ] {
+        let workload = scratch.file(name, text.as_bytes());
+        let run = tool(&["fio-job", "--workload", &workload]);
+        assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+        let job_file = String::from_utf8(run.stdout).expect("UTF-8");
+        let sections = sections(&job_file);
+        let both = rated_and_syncing(&sections);
+        assert!(
+            both.is_empty(),
+            "{name}: {both:?} hold a rate together with a sync option"
+        );
+        let rated = holding(&sections, &RATE_KEYS);
+        assert_eq!(rated, ["[read]", "[read-large]", "[write]"], "{name}");
+        assert_eq!(holding(&sections, &SYNC_KEYS), ["[write-rate]"], "{name}");
+        let mut opened_dsync = Vec::new();
+        for (job, options) in &sections {
+            if options.contains(&("sync", "dsync")) {
+                assert!(options.contains(&("direct", "1")), "{name}: {job}");
+                assert!(options.contains(&("iodepth", "1")), "{name}: {job}");
+                opened_dsync.push(*job);
+            }
+        }
+        assert_eq!(opened_dsync, ["[write]"], "{name}");
+    }
+}
+
+#[test]
+fn a_section_that_holds_a_rate_key_and_a_sync_key_is_read_as_rated_and_syncing_by_each_key() {
+    let golden = String::from_utf8(read(&golden("job-flush.fio"))).expect("UTF-8");
+    assert!(rated_and_syncing(&sections(&golden)).is_empty());
+    let (dsync, fsync) = ("\nsync=dsync\n", "\nfsync=1\n");
+    let rates = ["rate", "rate_iops", "rate_min", "ratemin", "rate_iops_min"];
+    let syncs = [
+        "fsync",
+        "fdatasync",
+        "sync_file_range",
+        "end_fsync",
+        "fsync_on_close",
+    ];
+    for (at, keys, job) in [(fsync, rates, "[write-rate]"), (dsync, syncs, "[write]")] {
+        assert_eq!(golden.matches(at).count(), 1, "{at:?}");
+        for key in keys {
+            let added = golden.replacen(at, &format!("\n{key}=1{at}"), 1);
+            assert_eq!(rated_and_syncing(&sections(&added)), [job], "{key}");
+        }
+    }
 }
 
 #[test]
@@ -546,7 +649,8 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "write at requests_per_second times rates.miss_share",
             "its rate plus 1 percent and its slack",
             "The slack is two largest blocks for a byte rate over a split",
-            "a count of syncs outside its count of writes less one",
+            "under raw_flush, a write-rate job that reports a count of syncs outside its count of \
+             writes less one up to that count",
             "writes + floor(bytes / (span - least + 1)) syncs",
             "a section runs below its cap where the device is slower",
             "counted up to its seconds plus 1 ms",
@@ -592,7 +696,19 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "the job file makes no file at an absent path",
             "which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket",
             "which hold only windows in which a byte completed",
-            "both write jobs then run at depth 1",
+            "Under raw_flush both write jobs run at depth 1.",
+            "write, the rated job, holds sync=dsync: fio opens DEVICE with O_DSYNC, so each write \
+             completes once the storage behind DEVICE has reported its data durable, and \
+             raw-write-p99 holds the write up to that completion.",
+            "What that asks of a block device follows its write cache: a write marked forced unit \
+             access, a cache flush behind the write, or the write alone.",
+            "fio's output holds no sync and no count of flushes for write: measure-judge fio holds \
+             the job to sync=dsync among its options and to no sync, and reads no figure of a \
+             flush.",
+            "write-rate, which holds no rate, holds fsync=1 and end_fsync=1: fio issues a sync \
+             behind each write and reports it on the job's sync side, where its lat_ns counts \
+             from the submission of the write before it, and raw-write-rate holds the write and \
+             its sync.",
             "offsets past that take a smaller size of the split",
             "The write sections are paced in bytes, so the sizes that a pass's end forces can raise \
              their request rate above the stated cap, by at most the 1 in 100 writes that the fit \
@@ -602,7 +718,10 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "a span above 2^63 - 1 bytes, the largest size fio reads, and a block above 2,147,418,112 bytes",
             "one block for a byte rate over one size, and one request for a rate in requests",
             "The under-rate bound refuses nothing where rate times seconds is below its slack",
-            "(lat_ns.max, with the sync's under raw_flush) and 1 percent of its seconds",
+            "(lat_ns.max, with the sync's for write-rate under raw_flush) and 1 percent of its \
+             seconds",
+            "a timed job whose driven side, or the sync side of write-rate under raw_flush, \
+             reports a lat_ns whose min is above its max",
             "a timed side whose runtime is 0, above its job_runtime plus 1 ms",
             "a side that reports a short or dropped transfer, or whose undriven side reports a request",
             "a prefill whose requests do not give the span in 1 MiB blocks",
@@ -626,7 +745,8 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
              inside that bound with three members of the summary changed; the check does not \
              authenticate an output",
             "its fio version reads exactly fio-3.32",
-            "plus 1 ns a sample for the rounding of the mean, or above 0 where N is 0",
+            "plus 1 ns a sample for the rounding of the mean, or whose min, mean or max is above 0 \
+             where N is 0",
             "lat_ns.mean is read in the six decimals that fio prints",
             "whose undriven side reports a request or a latency sample",
             "a completion of 0 bytes is not told from fio's totals",
@@ -2997,19 +3117,7 @@ fn a_directory_that_takes_no_sync_refuses_the_run_ahead_of_every_create() {
 fn a_receipt_binds_an_output_behind_the_notice_lines_of_an_unaligned_split() {
     let scratch = Scratch::new();
     let made = String::from_utf8(read(&golden("workload.json"))).expect("UTF-8");
-    let mut flushed = made.clone();
-    for (from, to) in [
-        (
-            "\"large_object_bytes\": 1048576",
-            "\"large_object_bytes\": 12288",
-        ),
-        ("[4096, 1048576]", "[8192, 12288]"),
-        ("[0, 1]", "[1, 1]"),
-        ("\"raw_flush\": false", "\"raw_flush\": true"),
-    ] {
-        assert_eq!(flushed.matches(from).count(), 1, "{from}");
-        flushed = flushed.replacen(from, to, 1);
-    }
+    let flushed = flushed_mixed_text();
     let workload = scratch.file("flush-mixed.json", flushed.as_bytes());
     let job = tool(&["fio-job", "--workload", &workload]);
     assert_eq!(job.status.code(), Some(0), "{}", stderr(&job));
