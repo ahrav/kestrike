@@ -48,6 +48,8 @@
 //!   incarnation and can equal the earlier session's tenure that set `E`, and every other field but its role, phase,
 //!   exit label and recovery part reads null or unavailable, so the entry adds to no counter series. The decoder
 //!   refuses an entry of phase held beside that recovery part and a tenure in any other shape (HELD-RESTART-SHAPE).
+//! - A restart held on a bump that returned `Refusal::Unsent` reports a diagnostic entry with store class
+//!   `refused` ([`VolumeEntry::held_unsent`]), and the decoder applies HELD-RESTART-SHAPE to it.
 //! - `report_age_us` is the authority's Report age on its serving clock. `checkpoint_age_us` counts from this owner
 //!   tenure's first read of a shard record naming the checkpoint, on the owner's turn clock, and restarts with each
 //!   tenure, so a monitor compares checkpoint identity across reports for the checkpoint's age across tenures.
@@ -856,6 +858,18 @@ impl Recovery {
             )
     }
 
+    /// [`VolumeEntry::held_unsent`] uses this predicate to recognize the recovery fields of a held restart.
+    pub fn refused_bump_hold(&self) -> bool {
+        (self.kind, self.outcome, self.check, self.next, self.store)
+            == (
+                Some(RecoveryKind::Restart),
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Bump),
+                Some(RecoveryNext::Hold),
+                Some(StoreClass::Refused),
+            )
+    }
+
     pub const UNAVAILABLE: Self = Self {
         kind: None,
         outcome: None,
@@ -1422,6 +1436,21 @@ impl VolumeEntry {
         activated && self.recovery.unknown_bump_hold() && *self == diagnostic
     }
 
+    /// Whether this is the diagnostic entry of a restart held on a bump that was not sent (`Refusal::Unsent`).
+    /// It has the shape of [`VolumeEntry::held_restart`] with the recovery part of [`Recovery::refused_bump_hold`].
+    pub fn held_unsent(&self) -> bool {
+        let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
+        let diagnostic = Self {
+            role: Some(RecordedRole::Owner),
+            tenure: self.tenure,
+            phase: Some(Phase::Held),
+            ended: Some(Ended::Held),
+            recovery: self.recovery,
+            ..Self::unobserved(self.volume, self.shard)
+        };
+        activated && self.recovery.refused_bump_hold() && *self == diagnostic
+    }
+
     /// An entry reports a cold fallback when `load_refusal` and `load_cause` are present and `metadata` is
     /// `Some(Metadata::Open)`.
     pub fn fell_back(&self) -> Option<FellBack> {
@@ -1451,7 +1480,8 @@ impl VolumeEntry {
             served: Some(0),
             ..Self::unobserved(self.volume, self.shard)
         };
-        let refused = self.load_refusal.is_some() && !self.recovery.unknown_bump_hold();
+        let bump = self.recovery.unknown_bump_hold() || self.recovery.refused_bump_hold();
+        let refused = self.load_refusal.is_some() && !bump;
         activated && refused && *self == held
     }
 
@@ -2103,9 +2133,9 @@ fn take_fields(e: &[u8; ENTRY_LEN], out: &mut VolumeEntry) -> Result<(), ReportE
     debug_assert!(f.at == ENTRY_LEN, "the fields cover the entry");
     // HELD-RESTART-SHAPE: phase held beside the unknown-bump hold and a tenure is the held restart's diagnostic entry
     // alone.
-    let reserved =
-        out.phase == Some(Phase::Held) && out.tenure.is_some() && out.recovery.unknown_bump_hold();
-    field(!reserved || out.held_restart())
+    let bump = out.recovery.unknown_bump_hold() || out.recovery.refused_bump_hold();
+    let reserved = out.phase == Some(Phase::Held) && out.tenure.is_some() && bump;
+    field(!reserved || out.held_restart() || out.held_unsent())
 }
 
 /// The retention account in `bytes`. An absent account uses the all-zero encoding. A present account's first damage

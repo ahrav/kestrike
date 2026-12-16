@@ -12,6 +12,7 @@ use crate::failover::single_reach::SingleReachCheck;
 use crate::storage::device::{
     AtomicsRefusal, DeriveRefusal, ProfileRefusal, SpdkAttachError, SupplyRefusal,
 };
+use crate::storage::portable::ClockReason;
 use crate::storage::recovery::{AreaRefusal, LoadCause, LoadRefusal, MetadataOutcome, TileRefusal};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +33,8 @@ pub enum OpenReason {
     SingleReach(SingleReachCheck),
     /// `Caused` formats a warm load's refusal code followed by ` cause={cause:?}`.
     Caused(LoadRefusal, LoadCause),
+    /// `Clocked` formats a warm load's refusal code followed by ` cause=Clock {reason}`.
+    Clocked(LoadRefusal, ClockReason),
     OpenedWarm,
     OpenedCold,
     OpenedFresh,
@@ -112,7 +115,7 @@ coded!(IdentityError:
 coded!(SpdkAttachError:
     Config, Authority(error), ExtendedReportUnsupported, ReservationLimits, Mappings, Stale, AlreadyAttached,
     DeviceLock(error), OverflowUser(refusal: fields), Connect, Identity(part: fields), Limits(error), Geometry,
-    Capture, Qpair, HostIdMismatch,
+    Capture, Qpair [..], HostIdMismatch,
     HostIdUnconfirmed(failure), KernelBinding, Unsupplied [..]
 );
 coded!(AttachError:
@@ -194,12 +197,18 @@ coded!(LoadRefusal:
 );
 
 impl OpenReason {
-    /// A warm load ending in `Unloadable(refusal)` reports the refusal code with ` cause={cause:?}` for a recorded
-    /// cause and the metadata outcome's code alone otherwise.
-    pub fn unloadable(refusal: LoadRefusal, cause: Option<LoadCause>) -> Self {
-        match cause {
-            Some(cause) => Self::Caused(refusal, cause),
-            None => Self::Metadata(MetadataOutcome::Unloadable(refusal)),
+    /// A warm load ending in `Unloadable(refusal)` reports the metadata outcome's code when `cause` is `None`. For
+    /// `Some(cause)`, it reports the refusal code followed by ` cause={cause:?}`, and then ` {reason}` when the cause
+    /// is `LoadCause::Clock` and `reason` is `Some(reason)`.
+    pub fn unloadable(
+        refusal: LoadRefusal,
+        cause: Option<LoadCause>,
+        reason: Option<ClockReason>,
+    ) -> Self {
+        match (cause, reason) {
+            (Some(LoadCause::Clock), Some(reason)) => Self::Clocked(refusal, reason),
+            (Some(cause), _) => Self::Caused(refusal, cause),
+            (None, _) => Self::Metadata(MetadataOutcome::Unloadable(refusal)),
         }
     }
 }
@@ -224,6 +233,10 @@ impl fmt::Display for OpenReason {
             Self::Caused(refusal, cause) => {
                 refusal.write_code(f)?;
                 write!(f, " cause={cause:?}")
+            }
+            Self::Clocked(refusal, reason) => {
+                refusal.write_code(f)?;
+                write!(f, " cause={:?} {reason}", LoadCause::Clock)
             }
             Self::OpenedWarm => f.write_str("opened warm"),
             Self::OpenedCold => f.write_str("opened cold"),

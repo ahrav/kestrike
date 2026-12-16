@@ -561,6 +561,7 @@ pub(crate) mod single_reach {
             replacement: None,
             entries: Vec::new(),
             held: false,
+            unsent: false,
             judgement,
         }
     }

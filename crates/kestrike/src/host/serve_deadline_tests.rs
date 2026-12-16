@@ -3,8 +3,8 @@
 use std::cell::Cell;
 
 use super::tests::{
-    Wire, attachment, endpoint, inline, release, restarted, turns, unread, warm_volume,
-    warm_volume_from,
+    SuffixEncoder, Wire, attachment, endpoint, inline, release, restarted, turns, unread,
+    warm_volume, warm_volume_from,
 };
 use super::{Custody, bring_up};
 use crate::failover::report::RecoveryStatus;
@@ -177,7 +177,7 @@ fn a_bring_up_whose_root_gate_probe_is_held_past_the_bound_returns_held_with_the
 fn a_bring_up_whose_cold_root_read_is_held_behind_a_refused_load_returns_held_with_the_checkpoint_named()
  {
     let _facts = OneBlock::hold(BlockWrite::Sealed);
-    let (store, media, _) = warm_volume_from(0, suffix_block);
+    let (store, media, _) = warm_volume_from(0, &[suffix_block as SuffixEncoder]);
     let named = shard_now(&store).checkpoint;
     let seen = held_bring_up(&store, &media, 2);
     ended_held("a cold-root read behind a refused load", &store, &seen);
