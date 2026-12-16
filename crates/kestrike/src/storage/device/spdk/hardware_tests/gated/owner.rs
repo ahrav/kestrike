@@ -1505,10 +1505,16 @@ where
             }
             Held::Owner(owner) => kept(&rig, owner, "shutdown"),
             // An end that parks with no disk hands over its transport alone. The gated transport is the
-            // in-memory link, which holds no device. Where the connect left a driver's start with its stop
-            // unproven, that verdict stands for this stop too, so no park and no parked status follow it.
+            // in-memory link, which holds no device. This stop answers from every source the tenure's result
+            // reads: where the connect left a driver's start with its stop unproven or unfinished, or the rig
+            // records a stop it could not prove, that verdict stands for this stop too, so no park and no
+            // parked status follow it.
             Held::Transport(_) => match barred.borrow().as_ref().map(|barred| &barred.stopped) {
                 Some(Stopped::Unproven(what)) => Err(Cut::unproven(what.clone())),
+                Some(Stopped::Unfinished(what)) => Err(Cut::new(what.clone())),
+                _ if inside.borrow().unproven(&**rig.borrow()) => {
+                    Err(Cut::unproven("rig-unstopped"))
+                }
                 _ => Ok(()),
             },
         };

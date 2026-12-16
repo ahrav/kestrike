@@ -1287,6 +1287,41 @@ fn a_driver_start_that_failed_unproven_behind_the_bump_runs_no_park_and_publishe
         "no park ran behind the unproven stop, and the link's cell holds the Starting status"
     );
     assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+
+    // The stop's two other sources: a start whose rollback stop ended unfinished, and a rig that records a
+    // stop it could not prove behind a start that failed clean.
+    let unfinished = Stopped::Unfinished("rollback".to_owned());
+    let unstopped = Stopped::Unproven("rig-unstopped".to_owned());
+    for (stop, marked, stopped) in [
+        (Some("rollback"), false, unfinished),
+        (None, true, unstopped),
+    ] {
+        let setup = owner_setup();
+        let (mut rig, _) = super::owner_tests::rig(&arena);
+        rig.driver_refused = Some(Refused {
+            stop: stop.map(str::to_owned),
+            ..Refused::new("driver-start")
+        });
+        let mut doubled = Doubled::new();
+        if marked {
+            doubled.unstopped = Unstopped::AtConnect;
+        }
+        assert_eq!(super::owner::PARKED.take(), None, "premise");
+        let tenured = tenure_of(&mut rig, &mut doubled, &setup, 1);
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.stopped),
+            (Opened::Refused, "driver-start", &stopped),
+            "{tenured:?}"
+        );
+        let (left, last) = super::owner::PARKED
+            .take()
+            .expect("an incarnation that ended");
+        assert_eq!(
+            (left, last.map(|status| status.phase)),
+            (None, Some(Phase::Starting)),
+            "{stopped:?}: no park ran behind a stop that is not proven"
+        );
+    }
 }
 
 #[test]
