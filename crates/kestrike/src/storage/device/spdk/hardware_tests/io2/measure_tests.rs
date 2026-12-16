@@ -20,13 +20,12 @@ use super::super::cell::tape::Tape;
 use super::super::cell::timed::Sample;
 use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
-use super::cell_form::published;
 use super::measure::{
     AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, IDENTITY_ELSEWHERE,
     Judging, Metered, TARGETS_BYTES, admitted_held, class_admitted, colliding_input,
-    finished_sealed, gate, identified, published_as, published_capture, relayed, reread, resealed,
-    reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture, stale, standing_of,
-    stepped, targets_read,
+    finished_sealed, gate, identified, published_as, published_capture, published_sealed, relayed,
+    reread, resealed, reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture,
+    stale, standing_of, stepped, targets_read,
 };
 use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted, identity};
@@ -91,34 +90,35 @@ fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', r"'\''"))
 }
 
-/// Writes a stand-in for the tools at `inputs.top`. Each run adds its words to `words`, a line a run, and the targets file it was handed to `seen`. It prints `capture` and exits `status` for the capture samples, and prints the arm "none"'s lines for any other samples file.
+/// Writes a stand-in for the tools at `inputs.top`. Each run adds its words to `words`, a line a run, the targets file it was handed to `seen`, and the digest of the samples file it was handed to `judged`. It picks its branch by that digest and not by the file's name, which a sealed copy does not carry: for the bytes of the capture samples as they stand published when this is called it prints `capture` and exits `status`, and for any other bytes it prints the arm "none"'s lines.
 fn stand_in(inputs: &Inputs, capture: &[&str], status: i32) {
     let state = &inputs.state;
-    let (words, seen) = (quoted(&state.join("words")), quoted(&state.join("seen")));
+    let named = |name: &str| quoted(&state.join(name));
+    let (words, seen, judged) = (named("words"), named("seen"), named("judged"));
     let lines =
         |lines: &[&str]| -> String { lines.iter().map(|line| format!("{line}\n")).collect() };
     std::fs::write(state.join("none.out"), lines(&NONE_LINES)).unwrap();
     std::fs::write(state.join("capture.out"), lines(capture)).unwrap();
-    let (none, captured) = (
-        quoted(&state.join("none.out")),
-        quoted(&state.join("capture.out")),
-    );
+    let (none, captured) = (named("none.out"), named("capture.out"));
+    let published = std::fs::read(state.join(CAPTURE_SAMPLES));
+    let digest = published.map_or("unpublished".to_owned(), |bytes| sha256_of(&bytes));
     let script = format!(
         "#!/bin/sh\necho \"$*\" >> {words}\nsamples=; targets=\n\
          while [ $# -gt 1 ]; do\n  case \"$1\" in --samples) samples=\"$2\";; --targets) targets=\"$2\";; esac\n  shift\ndone\n\
          if [ -n \"$targets\" ]; then cat \"$targets\" >> {seen}; echo >> {seen}; fi\n\
-         case \"$samples\" in\n  */{CAPTURE_SAMPLES}) cat {captured}; exit {status};;\n  *) cat {none};;\nesac\n"
+         digest=$(sha256sum < \"$samples\" | cut -d' ' -f1)\necho \"$digest\" >> {judged}\n\
+         case \"$digest\" in\n  {digest}) cat {captured}; exit {status};;\n  *) cat {none};;\nesac\n"
     );
     std::fs::write(&inputs.top, script).unwrap();
 }
 
-fn provenance(samples_sha256: Option<String>) -> Provenance {
+fn provenance() -> Provenance {
     Provenance {
         executable_sha256: Some("e".repeat(64)),
         tools_sha256: Some("f".repeat(64)),
         workload_sha256: Tape::parse(TAPE).unwrap().header().workload_sha256.clone(),
         wc_manifest_sha256: Some("c".repeat(64)),
-        samples_sha256,
+        samples_sha256: None,
         targets_sha256: Some("b".repeat(64)),
         load_start: Some("0.10 0.20 0.30".to_owned()),
         load_end: Some("0.40 0.50 0.60".to_owned()),
@@ -156,13 +156,14 @@ fn five(dir: &Dir) -> Ran {
     five_over(&mut sim, dir.path(), &Cell::new(FIRST_US))
 }
 
-/// A run's two arms over the simulated rig, with both samples files published in `state` under one owner lock.
+/// A run's two arms over the simulated rig, with both samples files published in `state` under one owner lock as a run publishes them: each with a sealed copy of its bytes, which its judge reads.
 struct Run {
     state: Dir,
     none: Ran,
     capture: Captured,
     sealing: OwnerLock,
-    digests: (Option<String>, Option<String>),
+    /// The sealed copies of the arm "none"'s samples and of the capture samples.
+    copies: (Option<Pinned>, Option<Pinned>),
     tools: Result<Tools, String>,
 }
 
@@ -178,15 +179,17 @@ impl Run {
             None => played(&plan(), &device),
         };
         let none = five(&device);
-        let (sealing, stored) = published(state.path(), none.samples.text());
-        let sealing = sealing.expect("the owner lock of the state directory");
-        let captured = published_capture(Some(&sealing), capture.samples.text());
+        let sealing =
+            OwnerLock::acquire(state.path()).expect("the owner lock of the state directory");
+        let samples = super::super::cell::record::SAMPLES;
+        let stored = published_sealed(Some(&sealing), samples, none.samples.text(), &Pinned::of);
+        let captured = published_capture(Some(&sealing), capture.samples.text(), &Pinned::of);
         Self {
             state,
             none,
             capture,
             sealing,
-            digests: (stored, captured),
+            copies: (stored, captured),
             tools: Tools::pinned(Path::new("/bin/sh")).map_err(|_| "unpinned".to_owned()),
         }
     }
@@ -198,14 +201,15 @@ impl Run {
             kind: "made",
             tools: &self.tools,
             sealing: Some(&self.sealing),
+            samples: self.copies.0.as_ref(),
             limit_us: clock_us().unwrap() + 600_000_000,
             rate: 3,
             saturation: None,
             seal: &Pinned::of,
         };
-        let arm = capture.then_some((&self.capture, self.digests.1.as_deref()));
+        let arm = capture.then_some((&self.capture, self.copies.1.as_ref()));
         let released = Ok("ok".to_owned());
-        end.judged(ran, arm, released, provenance(self.digests.0.clone()))
+        end.judged(ran, arm, released, provenance())
     }
 
     fn words(&self) -> Vec<String> {
@@ -213,6 +217,29 @@ impl Run {
         words.map_or(Vec::new(), |words| {
             words.lines().map(str::to_owned).collect()
         })
+    }
+
+    /// The digest of the samples file each judge run was handed, a run a line.
+    fn judged(&self) -> Vec<String> {
+        let judged = std::fs::read_to_string(self.state.path().join("judged"));
+        judged.map_or(Vec::new(), |judged| {
+            judged.lines().map(str::to_owned).collect()
+        })
+    }
+
+    /// The digests of the two sealed copies, the arm "none"'s first.
+    fn digests(&self) -> (Option<&str>, Option<&str>) {
+        fn digest(copy: &Option<Pinned>) -> Option<&str> {
+            copy.as_ref().map(Pinned::sha256)
+        }
+        (digest(&self.copies.0), digest(&self.copies.1))
+    }
+
+    /// The judge's words ahead of its targets for the samples copy `copy`.
+    fn handed(&self, inputs: &Inputs, copy: &Option<Pinned>) -> String {
+        let samples = copy.as_ref().expect("a sealed copy").path();
+        let (workload, samples) = (inputs.workload.display(), samples.display());
+        format!("measure-judge samples --workload {workload} --samples {samples}")
     }
 }
 
@@ -232,7 +259,7 @@ const RENAMED: [&str; 3] = [
 #[test]
 fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targets_copy() {
     let run = Run::new(None);
-    assert!(run.capture.stands() && run.digests.1.is_some());
+    assert!(run.capture.stands() && run.digests().1.is_some());
     let header = |text: &str| text.lines().next().unwrap().to_owned();
     let (none, capture) = (run.none.samples.text(), run.capture.samples.text());
     assert_eq!(header(none), header(capture), "one tape, one seed, one run");
@@ -282,20 +309,14 @@ fn a_run_whose_pass_held_both_spans_prints_both_arms_and_judges_each_on_its_targ
     let printed = json!({"printed": true, "withheld": null});
     assert_eq!(record["arms"], json!({"none": printed, "capture": printed}));
 
-    let state = run.state.path().display().to_string();
-    let workload = inputs.workload.display();
     let words = run.words();
     let [first, second] = words.as_slice() else {
         panic!("{words:?}");
     };
-    let handed = |samples: &str| {
-        format!(
-            "measure-judge samples --workload {workload} --samples {state}/{samples} --targets "
-        )
-    };
+    let handed = |copy: &Option<Pinned>| format!("{} --targets ", run.handed(&inputs, copy));
     let (first, second) = (
-        first.strip_prefix(&handed("cell-samples")),
-        second.strip_prefix(&handed(CAPTURE_SAMPLES)),
+        first.strip_prefix(&handed(&run.copies.0)),
+        second.strip_prefix(&handed(&run.copies.1)),
     );
     let (first, second) = first.zip(second).unwrap_or_else(|| panic!("{words:?}"));
     assert!(
@@ -377,6 +398,48 @@ fn rows_of_another_case_in_the_targets_file_change_neither_copy_nor_line() {
     assert_eq!(ended(&ten), eight);
 }
 
+/// Each judge reads the sealed copy of its samples and not the file at their name. With both named files replaced between their publication and the judges' runs, each judge run is handed the sealed bytes: the run prints each arm's lines from them, and `RECORD` states for each arm the digest of the bytes its judge was handed. The named files stay as they stand.
+#[test]
+fn each_judge_reads_the_sealed_bytes_whose_digest_the_record_states() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let digests = (
+        sha256_of(run.none.samples.text().as_bytes()),
+        sha256_of(run.capture.samples.text().as_bytes()),
+    );
+    let replaced = "another writer's\n";
+    let named = ["cell-samples", CAPTURE_SAMPLES].map(|name| run.state.path().join(name));
+    for named in &named {
+        assert!(
+            named.is_file(),
+            "premise: {} was published",
+            named.display()
+        );
+        std::fs::write(named, replaced).unwrap();
+    }
+    let ended = run.ended(&inputs, Ok(&run.none), true);
+    let mut lines = membered(&NONE_LINES);
+    lines.extend(membered(&RENAMED));
+    assert_eq!(
+        (ended.exit, &ended.measures),
+        (0, &lines),
+        "{}",
+        ended.record
+    );
+    let handed = [digests.0.clone(), digests.1.clone()];
+    assert_eq!(run.judged(), handed, "the bytes each judge was handed");
+    assert_eq!(ended.record["samples_sha256"], digests.0.as_str());
+    assert_eq!(
+        ended.record["capture"]["samples_sha256"],
+        digests.1.as_str()
+    );
+    assert!(digests.0 != digests.1 && !handed.contains(&sha256_of(replaced.as_bytes())));
+    for named in &named {
+        assert_eq!(std::fs::read_to_string(named).unwrap(), replaced);
+    }
+}
+
 /// A run with no targets file hands neither judge run one, and relays the capture samples' three measures of the lines the judge prints with none.
 #[test]
 fn a_run_with_no_targets_file_judges_both_samples_files_with_none() {
@@ -386,14 +449,8 @@ fn a_run_with_no_targets_file_judges_both_samples_files_with_none() {
     let ended = run.ended(&inputs, Ok(&run.none), true);
     assert_eq!((ended.exit, ended.measures.len()), (0, 5));
     assert_eq!(ended.measures[2..], membered(&RENAMED)[..]);
-    let (state, workload) = (run.state.path().display(), inputs.workload.display());
-    let handed = |samples: &str| {
-        format!("measure-judge samples --workload {workload} --samples {state}/{samples}")
-    };
-    assert_eq!(
-        run.words(),
-        [handed("cell-samples"), handed(CAPTURE_SAMPLES)]
-    );
+    let handed = |copy: &Option<Pinned>| run.handed(&inputs, copy);
+    assert_eq!(run.words(), [handed(&run.copies.0), handed(&run.copies.1)]);
     assert!(!run.state.path().join("seen").exists());
 }
 
@@ -505,7 +562,7 @@ fn a_targets_copy_above_the_judge_s_bound_is_refused_ahead_of_its_seal() {
 #[test]
 fn a_pass_that_ended_early_prints_the_arm_none_alone_and_records_why() {
     let run = Run::new(Some(FIRST_US + 600_000));
-    assert!(!run.capture.stands() && run.digests.1.is_some());
+    assert!(!run.capture.stands() && run.digests().1.is_some());
     let inputs = inputs(run.state.path(), true);
     std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
     stand_in(&inputs, &CAPTURE_LINES, 0);
@@ -632,9 +689,16 @@ fn a_whole_capture_samples_file_is_published_and_its_text_freed() {
     let (mut whole, _) = played(&plan(), &device);
     let text = whole.samples.text().to_owned();
     assert!(whole.stands() && !text.is_empty());
-    let digest = shed_capture(Some(&lock), &mut whole);
+    let copy = shed_capture(Some(&lock), &mut whole, &Pinned::of);
+    let digest = copy.as_ref().map(|copy| copy.sha256().to_owned());
     assert_eq!(digest, Some(sha256_of(text.as_bytes())));
     assert_eq!(std::fs::read_to_string(&named).unwrap(), text);
+    let sealed = copy.map(|copy| std::fs::read_to_string(copy.path()).unwrap());
+    assert_eq!(
+        sealed,
+        Some(text),
+        "the sealed copy holds the published bytes"
+    );
     assert!(whole.stands() && whole.samples.text_capacity() == 0);
 
     std::fs::remove_file(&named).unwrap();
@@ -645,7 +709,8 @@ fn a_whole_capture_samples_file_is_published_and_its_text_freed() {
     let (mut open, _) = played(&limited, &device);
     let text = open.samples.text().to_owned();
     assert!(!open.samples.whole() && !text.is_empty());
-    assert_eq!(shed_capture(Some(&lock), &mut open), None);
+    let unshed = shed_capture(Some(&lock), &mut open, &Pinned::of);
+    assert!(unshed.is_none(), "a samples file with a phase open");
     assert!(open.samples.text() == text && !named.exists());
 }
 
@@ -1591,7 +1656,7 @@ fn a_refused_capture_judge_keeps_the_capture_lines_back_and_the_arm_none_s_stand
     assert_eq!(ended.record["capture"]["judge"], Value::Null);
 
     let unpublished = Run {
-        digests: (run.digests.0.clone(), None),
+        copies: (run.copies.0, None),
         ..run
     };
     stand_in(&inputs, &CAPTURE_LINES, 0);
@@ -1636,8 +1701,15 @@ fn a_check_that_fails_behind_the_capture_judge_leaves_the_arm_none_s_verdict() {
     let park = Dir::new();
     let moved = park.path().join("held");
     let (here, there) = (quoted(state), quoted(&moved));
+    // The stand-in tells the capture judge's run by the digest of the samples it is handed, as [`stand_in`] does.
+    let capture = run
+        .digests()
+        .1
+        .expect("the capture samples' copy")
+        .to_owned();
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in\n  *{CAPTURE_SAMPLES}*) mv -T {here} {there} && mkdir {here} && cat {there}/capture.out;;\n  *) cat {here}/none.out;;\nesac\n"
+        "#!/bin/sh\nsamples=\nwhile [ $# -gt 1 ]; do\n  case \"$1\" in --samples) samples=\"$2\";; esac\n  shift\ndone\n\
+         case \"$(sha256sum < \"$samples\" | cut -d' ' -f1)\" in\n  {capture}) mv -T {here} {there} && mkdir {here} && cat {there}/capture.out;;\n  *) cat {here}/none.out;;\nesac\n"
     );
     std::fs::write(&inputs.top, script).unwrap();
     let unparked = Unparked {
@@ -1679,16 +1751,16 @@ fn a_state_name_that_leads_elsewhere_ahead_of_the_capture_judge_starts_no_judge_
         kind: "made",
         tools: &run.tools,
         sealing: Some(&run.sealing),
+        samples: run.copies.0.as_ref(),
         limit_us: clock_us().unwrap() + 600_000_000,
         rate: 3,
         saturation: None,
         seal: &Pinned::of,
     };
     let released = Ok("ok".to_owned());
-    let (ended, judging, install_run) =
-        end.none_judged(Ok(&run.none), released, provenance(run.digests.0.clone()));
+    let (ended, judging, install_run) = end.none_judged(Ok(&run.none), released, provenance());
     assert_eq!(ended.exit, 0, "premise: {}", ended.record);
-    let arm = Some((&run.capture, run.digests.1.as_deref()));
+    let arm = Some((&run.capture, run.copies.1.as_ref()));
     let (other, park) = (Dir::new(), Dir::new());
     let moved = park.path().join("held");
     let (ended, made) = {
@@ -1740,7 +1812,7 @@ fn a_run_whose_samples_file_was_not_published_is_refused_by_the_cell_s_words() {
     let mut run = Run::new(None);
     let inputs = inputs(run.state.path(), false);
     stand_in(&inputs, &CAPTURE_LINES, 0);
-    run.digests.0 = None;
+    run.copies.0 = None;
     let unpublished = run.ended(&inputs, Ok(&run.none), true);
     assert_eq!((unpublished.exit, unpublished.measures.len()), (1, 0));
     assert_eq!(
@@ -1934,18 +2006,19 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
         kind: "made",
         tools: &run.tools,
         sealing: Some(&run.sealing),
+        samples: run.copies.0.as_ref(),
         limit_us,
         rate: 3,
         saturation: None,
         seal: &seal,
     };
     let far = clock_us().unwrap() + 600_000_000;
-    let arm = Some((&run.capture, run.digests.1.as_deref()));
+    let arm = Some((&run.capture, run.copies.1.as_ref()));
     let first = |fail: usize| {
         seals.set(0);
         fails.set(fail);
         let released = Ok("ok".to_owned());
-        let half = end(far).none_judged(Ok(&run.none), released, provenance(run.digests.0.clone()));
+        let half = end(far).none_judged(Ok(&run.none), released, provenance());
         (half, seals.get())
     };
     let withheld = json!({"printed": false, "withheld": "judge"});
@@ -2007,12 +2080,18 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
     assert_eq!(ended.record["capture"]["samples_sha256"], digest.as_str());
 }
 
-/// The samples of each arm are published under the owner lock at their own name, with the digest of their text: the capture samples at theirs, the five phases' at the cell's. No lock, and an entry at the name that is no regular file, publish nothing, and such an entry stays where it stands, a directory as a link.
+/// The samples of each arm are published under the owner lock at their own name, with the digest of their text: the capture samples at theirs, the five phases' at the cell's. No lock, and an entry at the name that is no regular file, publish nothing, and such an entry stays where it stands, a directory as a link. A publication with a sealed copy seals nothing with no lock, publishes nothing where the seal fails, and returns a copy that holds the published bytes with their digest, also where the file at the name is replaced behind it.
 #[test]
 fn the_capture_samples_are_published_under_the_owner_lock_with_their_digest() {
     use super::super::cell::record::SAMPLES;
     let dir = Dir::new();
-    assert_eq!(published_capture(None, "text\n"), None);
+    let seals = Cell::new(0);
+    let counted = |bytes: &[u8]| {
+        seals.set(seals.get() + 1);
+        Pinned::of(bytes)
+    };
+    assert!(published_capture(None, "text\n", &counted).is_none());
+    assert_eq!(seals.get(), 0, "no lock, no seal");
     let lock = OwnerLock::acquire(dir.path()).unwrap();
     let capture = dir.path().join(CAPTURE_SAMPLES);
     assert_eq!(capture.file_name().unwrap(), "cell-samples-capture");
@@ -2040,9 +2119,23 @@ fn the_capture_samples_are_published_under_the_owner_lock_with_their_digest() {
         );
     }
     std::fs::remove_file(&capture).unwrap();
-    let digest = published_capture(Some(&lock), "text\n");
-    assert_eq!(digest, Some(sha256_of(b"text\n")));
+    let unsealed =
+        |_: &[u8]| -> std::io::Result<Pinned> { Err(std::io::ErrorKind::OutOfMemory.into()) };
+    assert!(published_capture(Some(&lock), "text\n", &unsealed).is_none());
+    assert!(!capture.exists(), "a seal that fails publishes nothing");
+    let copy = published_capture(Some(&lock), "text\n", &counted).expect("the sealed copy");
+    assert_eq!((copy.sha256(), seals.get()), (&*sha256_of(b"text\n"), 1));
     assert_eq!(std::fs::read_to_string(&capture).unwrap(), "text\n");
+    std::fs::write(&capture, "another writer's\n").unwrap();
+    let sealed = std::fs::read_to_string(copy.path()).unwrap();
+    assert_eq!(sealed, "text\n", "the copy keeps the published bytes");
+    std::fs::remove_file(&capture).unwrap();
+    std::fs::create_dir(&capture).unwrap();
+    let unpublished = published_capture(Some(&lock), "text\n", &counted);
+    assert!(
+        unpublished.is_none() && capture.is_dir(),
+        "no copy of a file that was not published"
+    );
 }
 
 /// A write that fails ahead of its rename leaves the regular file that stood at the name: its inode and its bytes stay. The name here is as long as a name may be less three bytes, so the staging name is too long and the write fails before it stages a byte.

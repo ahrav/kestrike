@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::super::cell::binding::{OwnerLock, Recorded};
+use super::super::cell::binding::Recorded;
 use super::super::cell::measure::{self, Steps, Tenures};
 use super::super::cell::owner::Shape;
 use super::super::cell::record::Unjudged;
@@ -19,13 +19,6 @@ pub(super) fn guarded(
 ) -> Result<Vec<String>, Unjudged> {
     let kept = kept.then_some(()).ok_or_else(|| UNPUBLISHED.to_owned());
     measure::guarded(kept, judge, clock, limit_us)
-}
-
-/// Takes the owner lock of the state directory `state` and publishes `text` under it as the cell's samples file: the lock where it was taken, and the text's digest where the file was published. This tree's cell publishes under a lock its caller holds, and the start commit's cell takes the lock itself.
-pub(super) fn published(state: &Path, text: &str) -> (Option<OwnerLock>, Option<String>) {
-    let lock = OwnerLock::acquire(state).ok();
-    let digest = (lock.as_ref()).and_then(|lock| measure::published(lock, text));
-    (lock, digest)
 }
 
 /// The cell's values of a tenure in the state directory `state`. `admitted` holds the device and inode numbers of the directory the run was admitted in, or `None` where they could not be read. This tree's cell has a member for them, which its own tenure holds its lock to, and the start commit's cell has none. Where the numbers were not read the member holds zeros, and no step reads them: `stand::tenured` takes the same numbers as its own argument and refuses a tenure without them directly behind its bind, ahead of every step that takes these values. Over the start commit's cell that hold of `stand::tenured` is the only one.

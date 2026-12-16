@@ -51,7 +51,9 @@ the state directory: an input at or below that name there is refused as one at a
 and an admitted run removes that file of an earlier run ahead of the bind and is refused where an entry that is
 no regular file stands at the name. The judge runs on the first samples file, and behind its exit 0 on the
 capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
-none of either, ran to its end with its cut proven intact, and the capture samples were published. The capture
+none of either, ran to its end with its cut proven intact, and the capture samples were published. Each judge
+run reads a sealed copy of its samples file, the bytes whose digest RECORD states, and not the file at its name
+in the state directory, which stays as the published copy. The capture
 samples are published behind the arm none's verdict: what that publication takes of the command's limit, and
 a failure of it, keeps the capture lines back and no line of the arm none. The capture arm's targets copy is
 its own and is sealed behind the arm none's verdict, where the capture arm stands with its samples published:
@@ -227,19 +229,40 @@ pub(super) fn published_as(sealing: Option<&OwnerLock>, name: &str, text: &str) 
     written.ok().map(|()| sha256_of(text.as_bytes()))
 }
 
-/// Publishes the capture tenure's samples file under the owner lock `sealing` and returns its digest, by [`published_as`].
-pub(super) fn published_capture(sealing: Option<&OwnerLock>, text: &str) -> Option<String> {
-    published_as(sealing, CAPTURE_SAMPLES, text)
+/// Seals a copy of `text` with `seal` and publishes `text` as the file `name` in the directory the owner lock `sealing` holds: the sealed copy, where the copy was sealed and the file published. A judge reads the copy and `RECORD` states the copy's own digest, so a judge's lines are of the bytes that digest names, whatever stands at the file's name by the judge's run; the file in the state directory is the published artifact. With no lock nothing is sealed, a seal that fails publishes nothing, and a publication that fails returns no copy, so a run judges no samples without their sealed copy.
+pub(super) fn published_sealed(
+    sealing: Option<&OwnerLock>,
+    name: &str,
+    text: &str,
+    seal: Seal<'_>,
+) -> Option<Pinned> {
+    let sealing = sealing?;
+    let copy = seal(text.as_bytes()).ok()?;
+    let digest = published_as(Some(sealing), name, text)?;
+    (digest == copy.sha256()).then_some(copy)
 }
 
-/// Publishes a whole capture samples file and frees its text ahead of the capture samples' judge run, as the cell's `shed` frees the arm "none"'s. A run calls it behind the arm "none"'s verdict, so the text is held through that arm's judge run: the capture judge reads the published file, and what the run reads of `captured` behind this holds no text. A samples file with a phase open is not published and keeps its text.
-pub(super) fn shed_capture(sealing: Option<&OwnerLock>, captured: &mut Captured) -> Option<String> {
+/// Publishes the capture tenure's samples file under the owner lock `sealing` and returns its sealed copy, by [`published_sealed`].
+pub(super) fn published_capture(
+    sealing: Option<&OwnerLock>,
+    text: &str,
+    seal: Seal<'_>,
+) -> Option<Pinned> {
+    published_sealed(sealing, CAPTURE_SAMPLES, text, seal)
+}
+
+/// Publishes a whole capture samples file and frees its text ahead of the capture samples' judge run, as the cell's `shed` frees the arm "none"'s. A run calls it behind the arm "none"'s verdict, so the text is held through that arm's judge run: the capture judge reads the sealed copy this returns, whose digest `RECORD` states, and what the run reads of `captured` behind this holds no text. A samples file with a phase open is not published and keeps its text.
+pub(super) fn shed_capture(
+    sealing: Option<&OwnerLock>,
+    captured: &mut Captured,
+    seal: Seal<'_>,
+) -> Option<Pinned> {
     if !captured.samples.whole() {
         return None;
     }
-    let digest = published_capture(sealing, captured.samples.text());
+    let copy = published_capture(sealing, captured.samples.text(), seal);
     captured.samples = Samples::bounded(0);
-    digest
+    copy
 }
 
 /// The entry at the capture samples' name in the held state directory `held`: `Ok` where a regular file stands there or nothing does, and the refusal of every other entry by the name.
@@ -498,17 +521,15 @@ pub(crate) fn relayed(
     judged.map(|lines| renamed(&lines, kind, (names, suffix)))
 }
 
-/// The capture arm's lines of a run whose arm "none" was judged: the three renamed lines of the capture samples' judge run, or what refused them. `None` where the capture arm does not stand or its samples file was not published. Past that, and ahead of the judge's run, the state directory's name must still lead to the directory the owner lock `sealing` holds: the judge takes its samples by that name, so a name that leads elsewhere refuses the run, with no copy sealed and no judge started. Then the arm's targets copy is sealed, with `seal`.
+/// The capture arm's lines of a run whose arm "none" was judged: the three renamed lines of the capture samples' judge run, or what refused them. `None` where the capture arm does not stand or its samples file was not published with a sealed copy. The judge reads `copy`, that sealed copy, and not the file at its name. Past that, and ahead of the judge's run, the state directory's name must still lead to the directory the owner lock `sealing` holds, where the published file stands: a name that leads elsewhere refuses the run, with no targets copy sealed and no judge started. Then the arm's targets copy is sealed, with `seal`.
 fn capture_lines(
     (judging, tools): (&Judging, &Tools),
     kind: &str,
-    (captured, digest): (&Captured, Option<&str>),
+    (captured, copy): (&Captured, Option<&Pinned>),
     clock: Clock<'_>,
     (seal, sealing): (Seal<'_>, Option<&OwnerLock>),
 ) -> Option<Result<Vec<String>, String>> {
-    if !captured.stands() || digest.is_none() {
-        return None;
-    }
+    let copy = copy.filter(|_| captured.stands())?;
     if let Err(elsewhere) = binding::state_held(sealing, &judging.given.state) {
         return Some(Err(elsewhere));
     }
@@ -517,7 +538,7 @@ fn capture_lines(
         Err(unsealed) => return Some(Err(unsealed)),
     };
     let inputs = &sealed.inputs;
-    let samples = inputs.state.join(CAPTURE_SAMPLES);
+    let samples = copy.path();
     Some(relayed(
         (inputs, tools),
         kind,
@@ -636,12 +657,14 @@ pub(super) fn saturated(
     })
 }
 
-/// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the run's limit, the workload's open-loop rate, the arm "none"'s saturation span and the seal of an arm's targets copy.
+/// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the sealed copy of the arm "none"'s samples, the run's limit, the workload's open-loop rate, the arm "none"'s saturation span and the seal of an arm's targets copy.
 pub(super) struct End<'e> {
     pub(super) inputs: &'e Inputs,
     pub(super) kind: &'e str,
     pub(super) tools: &'e Result<Tools, String>,
     pub(super) sealing: Option<&'e OwnerLock>,
+    /// The sealed copy of the arm "none"'s samples file as it was published, which that arm's judge reads and whose digest `RECORD` states; `None` where the file was not published.
+    pub(super) samples: Option<&'e Pinned>,
     pub(super) limit_us: u64,
     pub(super) rate: u64,
     pub(super) saturation: Option<Saturated>,
@@ -649,11 +672,11 @@ pub(super) struct End<'e> {
 }
 
 impl End<'_> {
-    /// The run's end from both arms. The cell's own end decides the exit and the arm "none"'s lines from `ran`, `released` and `provenance`, and runs the judge over the first samples file between two checks of the state directory, with the tools' recheck behind it. Only behind an end with exit 0, and where `capture` stands with its samples file published, the judge runs over the capture samples as well, through [`End::capture_judged`]: a refusal of that run, a late end included, is the capture arm's alone and stands in `RECORD`'s `capture`. `capture`'s record goes into `RECORD` whatever the run's end. A run takes the two halves apart, [`none_judged`](Self::none_judged) and [`capture_amended`](Self::capture_amended), and publishes the capture samples between them.
+    /// The run's end from both arms. The cell's own end decides the exit and the arm "none"'s lines from `ran`, `released` and `provenance`, and runs the judge over the sealed copy of the first samples file, `samples`, between two checks of the state directory, with the tools' recheck behind it. `RECORD` states that copy's digest for the arm "none" and the capture copy's for the capture arm, so each judge's lines are of the bytes whose digest the record states. Only behind an end with exit 0, and where `capture` stands with its samples file published, the judge runs over the capture samples' sealed copy as well, through [`End::capture_judged`]: a refusal of that run, a late end included, is the capture arm's alone and stands in `RECORD`'s `capture`. `capture`'s record goes into `RECORD` whatever the run's end. A run takes the two halves apart, [`none_judged`](Self::none_judged) and [`capture_amended`](Self::capture_amended), and publishes the capture samples between them.
     pub(super) fn judged(
         &self,
         ran: Result<&Ran, String>,
-        capture: Option<(&Captured, Option<&str>)>,
+        capture: Option<(&Captured, Option<&Pinned>)>,
         released: Released,
         provenance: Provenance,
     ) -> Ended {
@@ -661,7 +684,7 @@ impl End<'_> {
         self.capture_amended(ended, judging.as_ref(), capture, install_run)
     }
 
-    /// The first half of [`judged`](Self::judged): the cell's own end over the arm "none", with its judge run and that run's checks, and the judge inputs that run made. Of the targets file it seals the arm "none"'s copy alone, ahead of the judge's run. No step of the capture arm stands in it, so a run can publish the capture samples behind it: what that publication and the seal of the capture arm's copy take of the run's time, and a failure of either, are then the capture arm's alone.
+    /// The first half of [`judged`](Self::judged): the cell's own end over the arm "none", with its judge run and that run's checks, and the judge inputs that run made. The judge reads the sealed copy of the arm "none"'s samples, and the record's `samples_sha256` is that copy's own digest, or null where there is none. Of the targets file it seals the arm "none"'s copy alone, ahead of the judge's run. No step of the capture arm stands in it, so a run can publish the capture samples behind it: what that publication and the seal of the capture arm's copy take of the run's time, and a failure of either, are then the capture arm's alone.
     pub(super) fn none_judged(
         &self,
         ran: Result<&Ran, String>,
@@ -669,23 +692,29 @@ impl End<'_> {
         provenance: Provenance,
     ) -> (Ended, Option<Judging>, usize) {
         let (inputs, limit_us) = (self.inputs, self.limit_us);
-        let (kept, install_run) = (provenance.samples_sha256.is_some(), provenance.install_run);
-        let samples = inputs.state.join(SAMPLES);
+        let (copy, install_run) = (self.samples, provenance.install_run);
+        // The record states the digest of the sealed copy that the judge reads, whatever its caller stated.
+        let provenance = Provenance {
+            samples_sha256: copy.map(|copy| copy.sha256().to_owned()),
+            ..provenance
+        };
         let (mut now, mut after) = (clock_us, clock_us);
         let mut judging = None;
         let judge = || {
             let judge = || {
+                // The guard runs no judge where no copy was kept.
+                let copy = copy.ok_or_else(|| "no sealed copy of the samples".to_owned())?;
                 let tools = self.tools.as_ref().map_err(Clone::clone)?;
                 let of = Judging::sealed_by(inputs, self.seal)?;
                 binding::state_held(self.sealing, &inputs.state)?;
                 let clock: Clock<'_> = (&mut now, limit_us);
-                let lines = judged((&of.none, tools), self.kind, &samples, clock)?;
+                let lines = judged((&of.none, tools), self.kind, &copy.path(), clock)?;
                 binding::state_held(self.sealing, &inputs.state)?;
                 tools.unchanged((&mut now, limit_us))?;
                 judging = Some(of);
                 Ok(lines)
             };
-            guarded(kept, judge, &mut after, limit_us)
+            guarded(copy.is_some(), judge, &mut after, limit_us)
         };
         let ended = ended((inputs, self.kind), ran, released, judge, provenance);
         (ended, judging, install_run)
@@ -696,16 +725,18 @@ impl End<'_> {
         &self,
         ended: Ended,
         judging: Option<&Judging>,
-        capture: Option<(&Captured, Option<&str>)>,
+        capture: Option<(&Captured, Option<&Pinned>)>,
         install_run: usize,
     ) -> Ended {
         let judged = match (ended.exit, judging, self.tools, capture) {
             (0, Some(judging), Ok(tools), Some(arm)) => self.capture_judged((judging, tools), arm),
             _ => None,
         };
+        // The record states the digest of the sealed copy that the capture judge reads.
+        let stated = capture.map(|(captured, copy)| (captured, copy.map(Pinned::sha256)));
         amended(
             ended,
-            capture,
+            stated,
             judged.as_ref(),
             (self.saturation, self.rate, install_run),
         )
@@ -715,7 +746,7 @@ impl End<'_> {
     fn capture_judged(
         &self,
         (judging, tools): (&Judging, &Tools),
-        arm: (&Captured, Option<&str>),
+        arm: (&Captured, Option<&Pinned>),
     ) -> Option<Result<Vec<String>, String>> {
         let (inputs, limit_us) = (self.inputs, self.limit_us);
         let mut now = clock_us;
@@ -967,14 +998,14 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
     // The run seals only in the directory it was admitted in. A lock in custody is the tenure's own, which the tenure held to that directory at its bind; a tenure with every stop proven released its lock, so the lock is taken again by the name, where the name still leads there and no other run wrote a retired name or a mappings record in between.
     let custody = custody.or_else(|| resealed(&inputs.state, admitted.identity(), retired));
-    let (sealing, digest) = match (&ran, custody) {
+    // The arm none's samples are published with a sealed copy of the same bytes, which that arm's judge reads and whose digest the record states.
+    let (sealing, copy) = match (&ran, custody) {
         (Ok(ran), Some(lock)) => {
-            let digest = published_as(Some(&lock), SAMPLES, ran.samples.text());
-            (Some(lock), digest)
+            let copy = published_sealed(Some(&lock), SAMPLES, ran.samples.text(), &Pinned::of);
+            (Some(lock), copy)
         }
         (_, custody) => (custody, None),
     };
-    provenance.samples_sha256 = digest;
     let ran = ran.map(shed);
     provenance.load_end = load();
     provenance.limit_reached = !inside(clock_us(), limit_us);
@@ -983,6 +1014,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         kind: &workload.kind,
         tools: &tools,
         sealing: sealing.as_ref(),
+        samples: copy.as_ref(),
         limit_us,
         rate: plan.rate,
         saturation,
@@ -990,10 +1022,10 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     };
     let none = ran.as_ref().map_err(Clone::clone);
     let (ended, judging, install_run) = end.none_judged(none, released, provenance);
-    // The capture samples are published behind the arm none's verdict, so the publication spends none of that judge's time. Their text is held until here, through that judge's run; the plan's samples limit bounds it.
-    let capture_sha256 =
-        (capture.as_mut()).and_then(|captured| shed_capture(sealing.as_ref(), captured));
-    let arm = (capture.as_ref()).map(|captured| (captured, capture_sha256.as_deref()));
+    // The capture samples are published behind the arm none's verdict, with their sealed copy, so the publication and the seal spend none of that judge's time. Their text is held until here, through that judge's run; the plan's samples limit bounds it. The copy lives to the run's end, past its judge's exit.
+    let captured_copy = (capture.as_mut())
+        .and_then(|captured| shed_capture(sealing.as_ref(), captured, &Pinned::of));
+    let arm = (capture.as_ref()).map(|captured| (captured, captured_copy.as_ref()));
     let ended = end.capture_amended(ended, judging.as_ref(), arm, install_run);
     let locked = sealing.is_some();
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
