@@ -249,8 +249,8 @@ struct Stood {
     extent: u32,
     /// Whether the shorter last piece of a write that the device took, may have taken or failed lies over a
     /// longer settled piece, whose remaining bytes no digest holds. A write that completes whole over the
-    /// piece at its full extent clears it, and so does a write that fails over the whole piece, which opens
-    /// it.
+    /// piece at its full extent clears it, and so does a write that fails over the whole piece where the
+    /// profile does not qualify it, which opens the piece.
     unheld: bool,
 }
 
@@ -283,7 +283,8 @@ impl Stood {
 /// `None` where, at the record's end, the shorter last piece of a write that the device took, may have taken
 /// or failed lies over a longer settled piece, whose remaining bytes no digest holds: opened, the piece would
 /// pass those bytes of a completed write unread. A later write that completes whole over such a piece settles
-/// it again, and one that fails over the whole piece opens it.
+/// it again, and one that fails over the whole piece opens it where the profile does not qualify it; a
+/// qualified one is held to both images and leaves the piece as it is.
 fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64)> {
     let mut pieces: BTreeMap<u64, Stood> = BTreeMap::new();
     for (number, write) in writes.iter().enumerate() {

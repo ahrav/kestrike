@@ -266,7 +266,8 @@ the shorter last piece of a write that the device took, may have taken or failed
 longer settled piece at the record's end
 does not replay either, since no digest holds that piece's remaining bytes, which a completed write left
 there: opened, the piece would pass them unread. A later write that completes
-whole over the piece settles it again, and one that fails over the whole piece opens it. A whole line of more than 1 MiB, the header's among them, refuses the record ahead of its
+whole over the piece settles it again, and one that fails over the whole piece opens it where the profile
+does not qualify it. A whole line of more than 1 MiB, the header's among them, refuses the record ahead of its
 decode: the wrapper writes no line near that length.
 
 The reading takes one of two roads to the device, and its report states which:

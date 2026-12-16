@@ -977,6 +977,16 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
             Some(own),
             "does not follow closely",
         ),
+        (
+            "a record in which a failed write's shorter piece lies over a settled one",
+            Some(record(&[
+                write(0, 0, &piece(7)),
+                completed(0, true),
+                write(1, 0, &[1; 512]),
+                completed(1, false),
+            ])),
+            "a shorter piece over a settled one",
+        ),
     ];
     for (what, planted, why) in records {
         match planted {
