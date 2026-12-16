@@ -6,7 +6,7 @@
 //! [`Nvme`] models the reservation: one type-2 holder at a time. Register adds the issuing host's pair. A
 //! Preempt-and-Abort by a registered host removes every registration under the preempted key, and the issuing
 //! host becomes the holder when that key held the reservation. A preempt by an unregistered host, or of a key
-//! that no registrant carries, ends with status `0x83`. A medium command succeeds only for the holder.
+//! that no registrant carries, ends with status `0x83`.
 //!
 //! The sweep fails on the first invariant violation:
 //!
