@@ -1,8 +1,9 @@
 //! The driver's own files name paths under `std`, `core`, `self` and `super` alone, and under
 //! `super` the driver's own files alone. They hold no module, no clock of the standard library and
 //! no read of the environment, so a program outside this crate compiles them by `#[path]` beside
-//! each other and they read time through the client interface alone. A plan and a tape hold
-//! private fields alone, so the driver's loops run on values their readers made.
+//! each other and they read time through the client interface alone. A plan, a tape and a fill
+//! hold private fields alone, so the driver's loops run on a plan and a tape their readers made
+//! and on a fill whose request and content the run paired.
 
 use std::fs;
 use std::path::PathBuf;
@@ -162,10 +163,11 @@ fn the_driver_s_own_files_name_paths_under_std_core_self_and_super_alone() {
 }
 
 #[test]
-fn a_plan_and_a_tape_hold_private_fields_alone() {
+fn a_plan_a_tape_and_a_fill_hold_private_fields_alone() {
     for (name, opening) in [
         ("plan.rs", "pub struct Plan {\n"),
         ("tape.rs", "pub struct Tape {\n"),
+        ("driver.rs", "pub(super) struct Fill<'t> {\n"),
     ] {
         let text = fs::read_to_string(directory().join(name)).expect("the file reads");
         let (_, behind) = text.split_once(opening).expect("the type is declared");
