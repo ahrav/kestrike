@@ -165,26 +165,34 @@ fn row_gap(
 
 /// `record_models` is the model file of each family that a case of `record` belongs to, by the
 /// Quint runner's listing of its cases: `quint/<family>.qnt`, and the one file of the joined
-/// model for the family of its projections. A test or a control's test that the runner does not
-/// list names no model: the first of them, in the record's order, is the error.
-fn record_models<'a>(
-    quint: &Runner,
-    record: &'a Object,
-) -> Result<Result<Vec<String>, &'a str>, Fault> {
+/// model for the family of its projections. A record names its cases as the texts of its
+/// `tests` and the `test` of each of its `controls`: where one of them is no text, or the
+/// runner does not list it, no model stands for it, and the error says which, the first in the
+/// record's order.
+fn record_models(quint: &Runner, record: &Object) -> Result<Result<Vec<String>, String>, Fault> {
+    const UNREAD: &str = "its record's tests, or the test of one of its controls, are no texts";
     let controls = match record.get("controls") {
         Some(Value::Array(controls)) => controls.as_slice(),
         _ => &[],
     };
-    let controls = controls.iter().filter_map(|control| match control {
+    let controls = controls.iter().map(|control| match control {
         Value::Object(control) => text(control, "test"),
         _ => None,
     });
-    let tests = texts(record.get("tests")).unwrap_or_default();
+    let Some(tests) = texts(record.get("tests")) else {
+        return Ok(Err(UNREAD.into()));
+    };
     let listed = quint.cases()?;
     let mut models = Vec::new();
-    for case in tests.into_iter().chain(controls) {
+    for case in tests.into_iter().map(Some).chain(controls) {
+        let Some(case) = case else {
+            return Ok(Err(UNREAD.into()));
+        };
         let Some(found) = listed.iter().find(|listed| listed.name == case) else {
-            return Ok(Err(case));
+            let case = shown(case);
+            return Ok(Err(format!(
+                "its record names the case {case}, which the Quint runner does not list"
+            )));
         };
         let stem = if found.family == JOIN {
             JOINS
@@ -247,12 +255,7 @@ fn quint_target_gap(
     }
     let models = match record_models(head.quint, record)? {
         Ok(models) => models,
-        Err(case) => {
-            let case = shown(case);
-            return gap(format!(
-                "its record names the case {case}, which the Quint runner does not list"
-            ));
-        }
+        Err(reason) => return gap(reason),
     };
     if models.is_empty() {
         return gap("its record names no case that the Quint runner lists");
@@ -279,13 +282,13 @@ fn held_gap<'a>(
     (linked, record): (&str, &Object),
 ) -> Result<Option<String>, Fault> {
     let (tree, registered) = (head.tree, head.registered);
-    let file = ledger.beside(&format!("records/properties/{id}.json"));
     let named = !id.contains('/') && id.len() + ".json".len() <= NAME_MOST;
-    if !(named && plain(&file)) {
+    let file = named.then(|| ledger.beside(&format!("records/properties/{id}.json")));
+    let Some(file) = file.filter(|file| plain(file)) else {
         return gap(format!(
-            "its id gives {file:?} as its record file, which is no path the rule reads"
+            "its id gives no name of a record file, one word of at most {NAME_MOST} bytes with `.json` behind it, which is no path the rule reads"
         ));
-    }
+    };
     let written = |name: &str| property.get(name).filter(|value| **value != Value::Null);
     let (noted, bounds) = (written("check"), written("bounds"));
     let status = text(property, "status");

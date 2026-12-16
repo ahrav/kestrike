@@ -20,8 +20,8 @@ use crate::kani::top::{CEILING, ceiling};
 use crate::readiness::{Reached, open_beneath};
 use crate::research_artifacts::tree_entries;
 
-/// The most bytes of a path the rule walks: past them the system opens no file, so a longer
-/// path names none, and no walk of the rule costs more than this.
+/// The most bytes of a path the rule reads, which bounds every walk it starts. The bound is the
+/// rule's own: a longer path names no file to it, whatever a tree lists there.
 const PATH_MOST: usize = 4096;
 
 /// `below` holds for a path that names a file of the tree below the checkout's top: parts joined
