@@ -491,6 +491,9 @@ pub(crate) fn filling<C: Call>(
                 let counted = (noted.acked.get(), session);
                 settled(at, counted, (&mut *clock, &mut *pause))
             }),
+            (0, Some(Instant::Streaming)) if asking.load(Ordering::Acquire) == 0 => {
+                Err("the fill published no ask for the owner's record".to_owned())
+            }
             (0, Some(Instant::Streaming)) => streamed(exercise, given, &noted, pause),
             _ => Ok(()),
         };

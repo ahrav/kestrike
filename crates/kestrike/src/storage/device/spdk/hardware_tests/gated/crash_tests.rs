@@ -3222,6 +3222,53 @@ fn a_fill_behind_its_relayed_instant_exits_0_on_a_call_with_no_reply_and_1_on_an
     }
 }
 
+#[test]
+fn a_streaming_fill_whose_ask_is_not_published_sends_no_refill_and_exits_1() {
+    let given = Given {
+        instant: Some(Instant::Streaming),
+        rounds: 2,
+        pace_ms: 1,
+    };
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let sent = cycle.acts.steps().count() as u64;
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (exit, out, pauses), parks) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+            state::publish(dir, &record_name("ask", 1), b"no ask\n").unwrap();
+            let (mut out, mut pauses) = (Vec::new(), 0);
+            let mut pause = |pace: Duration| {
+                pauses += 1;
+                std::thread::sleep(pace);
+            };
+            let timing: Timing<'_> = (&mut clock_us, &mut pause);
+            let exit = filling(
+                exercise,
+                own_euid(),
+                &given,
+                commands::remote,
+                timing,
+                &mut out,
+            );
+            kill.store(true, Ordering::Release);
+            (exit, String::from_utf8(out).unwrap(), pauses)
+        });
+    assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
+    assert_eq!(
+        cycle.ledger().lines.len() as u64,
+        sent,
+        "the ledger holds the pattern's acts and no row of a refill"
+    );
+    assert_eq!(
+        (exit, out.as_str(), pauses),
+        (1, "", 0),
+        "a fill whose ask the standing entry refuses streams nothing and relays nothing"
+    );
+    assert!(cycle.record(1).is_none(), "the owner answered no ask");
+}
+
 /// The cycle's units as a `kill` meets them: the live units, and whether each ends once it takes the signal.
 struct Signalled(Vec<String>, bool);
 
