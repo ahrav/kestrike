@@ -14,8 +14,9 @@
 //!   digits, and its `facts` follow the ceiling run's derivation: the volume's block is a power of two from 512
 //!   to 4,096 bytes, its largest transfer a multiple of 4,096 bytes up to 256 KiB, and its `large_commands` the
 //!   commands of the longest object at that block and transfer; the wire's `data_datagrams` are each class's
-//!   `ceil((body + metadata) / 8192)`. No volume's file is one of a workload whose `raw_flush` is true: the raw
-//!   volume case refuses its plan. The `facts` end with `"plan_sha256"` and `"tape_sha256"`, each 64 lowercase
+//!   `ceil((body + metadata) / 8192)`. No volume's file is one of a workload whose `raw_flush` is true or whose
+//!   span is above [`SPAN_GIB_MAX`] GiB: the raw volume case refuses either plan. The `facts` end with
+//!   `"plan_sha256"` and `"tape_sha256"`, each 64 lowercase
 //!   hexadecimal digits: a raw case writes there the SHA-256 of the bytes of the plan file it ran by and of the
 //!   tape file it read. The reader holds the first to the SHA-256 of the plan `plan::text` prints for the
 //!   workload, so a file that was run by another plan is refused, and [`Opened::read`] holds the second to the
@@ -23,7 +24,12 @@
 //!   on the volume a key sets the device offset of its read, and no row carries the key. No file is one of a
 //!   workload with an object longer than its raw case takes: more than
 //!   [`STRIPE_DATAGRAMS`] DATA datagrams on the wire, or more than [`COMMANDS_MAX`] commands at the volume's
-//!   stated block and transfer.
+//!   stated block and transfer. No volume's file is one of a workload whose `concurrency` objects of the
+//!   longest class take, at that block and transfer, more commands than [`queue`] of that `concurrency`: the
+//!   raw volume case asks its driver for that queue, the driver grants it or a shorter one, and the case refuses
+//!   a plan whose objects in flight take more commands than the granted queue holds. That the span fits the
+//!   device and that the granted queue holds the objects stays the case's rule: the header names neither the
+//!   device's bytes nor the queue that the driver granted.
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
 //!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
 //!   gives it: a read or a hit for a key of the population, a write or a fill for a key above it. On the wire at
@@ -73,6 +79,14 @@ pub const SLOTS: u64 = 1024;
 /// The most commands an object of the volume takes: the raw volume case counts a row's outstanding commands in
 /// a `u8` and refuses a plan with an object of more.
 pub const COMMANDS_MAX: u64 = 255;
+/// The greatest span of the volume a workload names, in GiB: the raw volume case's `SPAN_GIB_MAX`. The case
+/// refuses a plan of a greater span ahead of its prefill.
+pub const SPAN_GIB_MAX: u64 = 95;
+/// The fewest commands the raw volume case asks its driver to hold: the case's `QUEUE`.
+pub const QUEUE: u64 = 64;
+/// The commands the raw volume case asks its driver to hold for each object of the workload's `concurrency`:
+/// the case's `QUEUE_PER_OBJECT`.
+pub const QUEUE_PER_OBJECT: u64 = 4;
 // An object of an accepted file has the length a raw case holds. The volume's, rounded, is at most
 // `COMMANDS_MAX` commands of `COMMAND_MAX_BYTES`: it fits the case's `u32` and the span of one GiB, the least a
 // workload names. The wire's is at most `STRIPE_DATAGRAMS` payloads and fits the case's `u32`. A workload's
@@ -86,6 +100,13 @@ pub const LOST_US: u64 = 1_000_000;
 /// The longest a row lasts from its start, in microseconds: what the `u32` of a raw case's stamp holds. No raw
 /// case writes a longer row.
 pub const SPAN_MAX_US: u64 = u32::MAX as u64;
+
+/// The commands the raw volume case asks its driver to hold for a workload of `concurrency`, the case's `queue`:
+/// [`QUEUE_PER_OBJECT`] for each object in flight, and [`QUEUE`] at least. The driver grants that queue or a
+/// shorter one, so no run of the case holds more commands in flight.
+pub fn queue(concurrency: u64) -> u64 {
+    concurrency.saturating_mul(QUEUE_PER_OBJECT).max(QUEUE)
+}
 
 /// Which half of the ceiling run a file holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -363,6 +384,12 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<String, Str
                 let flushed = "belongs to a workload that asks for a flush, which the raw volume case refuses";
                 return Err(flushed.to_owned());
             }
+            let span = workload.volume_gib();
+            if span > SPAN_GIB_MAX {
+                return Err(format!(
+                    "belongs to a workload with a span of {span} GiB, more than the {SPAN_GIB_MAX} GiB the raw volume case prefills"
+                ));
+            }
             let other = "holds other facts than the volume's three and the digests of its plan and its tape";
             let keys = [
                 "sector_bytes",
@@ -390,6 +417,15 @@ fn facts(which: Which, facts: &Value, workload: &Workload) -> Result<String, Str
             if derived > COMMANDS_MAX {
                 return Err(format!(
                     "gives the longest object {derived} commands, more than the {COMMANDS_MAX} a row of the raw volume case counts"
+                ));
+            }
+            // The objects in flight at the depth `concurrency`, each of the longest class, against the queue
+            // the case asks for. The count is 255 at the most here.
+            let (objects, held) = (workload.concurrency(), queue(workload.concurrency()));
+            let needed = objects.saturating_mul(derived);
+            if needed > held {
+                return Err(format!(
+                    "gives {objects} objects of the longest class {needed} commands, more than the {held} the raw volume case asks its driver to hold"
                 ));
             }
             if commands != derived {

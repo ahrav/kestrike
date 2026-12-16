@@ -169,9 +169,11 @@ mod on_files {
     use crate::tools::measure_raw_pair::command::{USAGE, decided, judged, ran, recorded, stored};
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
-        COMMIT, WORKLOAD, plan_text, samples, tape_sha256, workload,
+        COMMIT, WORKLOAD, plan_text, samples, samples_at, tape_sha256, workload,
     };
-    use crate::tools::measure_raw_pair::raw::{Opened, Which};
+    use crate::tools::measure_raw_pair::raw::{
+        Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
+    };
 
     /// A scratch directory with the fixture workload and both fixture files of seed 3.
     fn planted(label: &str) -> (Scratch, [PathBuf; 3]) {
@@ -737,5 +739,136 @@ mod on_files {
         let (status, out, _) = run(&paths);
         assert_eq!((status, out), (0, printed()));
         assert!(record.exists(), "the record of the pair that is taken");
+    }
+
+    /// A run of `lines` on `paths` that asks for the record at `record`: its status, what it wrote to standard
+    /// output and what it wrote to standard error.
+    fn recorded_run(paths: &[PathBuf; 3], record: &Path) -> (u8, String, String) {
+        let (mut out, mut err) = (String::new(), Vec::new());
+        let outcome = decided("linux", "aarch64", &lines(paths, Some(record)));
+        let written = |text: &str| {
+            out.push_str(text);
+            Ok(())
+        };
+        let status = ran(outcome, written, &mut err);
+        (status, out, String::from_utf8(err).expect("UTF-8"))
+    }
+
+    /// The usage's text with each run of white space as one space.
+    fn usage() -> String {
+        USAGE.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// `lines` ends at status 1 at a volume's file whose objects in flight take more commands than the queue
+    /// the raw volume case asks its driver for, with the file's path, line 1 and the sentence on standard
+    /// error, standard output unwritten and no record made. The fixture pair, whose header states a transfer
+    /// of 4,096 bytes and the 59 commands its longest object then takes, is refused: 4 objects of 59 commands
+    /// take 236 where the case asks for 64. At a concurrency of 16, where the case asks for 64 as well, a
+    /// matching pair whose header states 5 commands at a transfer of 49,152 bytes is refused, 80 commands,
+    /// and one that states 4 at 65,536 bytes, 64 commands, gives the seven lines and the record. The usage
+    /// states the queue.
+    #[test]
+    fn lines_ends_at_a_volume_s_file_of_more_commands_than_the_case_s_queue_holds() {
+        let (scratch, paths) = planted("raw-pair-queue");
+        let record = scratch.0.join("record.json");
+        let whole = "\"transfer_bytes\":262144,\"large_commands\":1";
+        let stated = |text: String, transfer: u64, commands: u64| {
+            let facts = format!("\"transfer_bytes\":{transfer},\"large_commands\":{commands}");
+            assert!(text.contains(whole), "the fixture's facts");
+            text.replacen(whole, &facts, 1)
+        };
+        let refused = |paths: &[PathBuf; 3], reason: &str| {
+            let (status, out, err) = recorded_run(paths, &record);
+            assert_eq!((status, out.as_str()), (1, ""), "{reason}");
+            assert_eq!(
+                err,
+                format!("measure-raw-pair: {:?}: line 1: {reason}\n", paths[1])
+            );
+            assert!(absent(&record), "no record for a refused pair");
+        };
+        let mut split = paths.clone();
+        split[1] = scratch.0.join("split-volume.samples");
+        fs::write(&split[1], stated(samples(Which::Volume, 3), 4096, 59)).unwrap();
+        refused(
+            &split,
+            "gives 4 objects of the longest class 236 commands, more than the 64 the raw volume case asks \
+             its driver to hold",
+        );
+        let deep = ["deep.json", "deep-volume.samples", "deep-wire.samples"];
+        let deep = deep.map(|name| scratch.0.join(name));
+        let sixteen = WORKLOAD.replace("\"concurrency\":4", "\"concurrency\":16");
+        fs::write(&deep[0], sixteen).unwrap();
+        fs::write(&deep[2], samples_at(Which::Wire, 3, (16, 1))).unwrap();
+        let volume = samples_at(Which::Volume, 3, (16, 1));
+        fs::write(&deep[1], stated(volume.clone(), 65_536, 4)).unwrap();
+        let mut above = deep.clone();
+        above[1] = scratch.0.join("above-volume.samples");
+        fs::write(&above[1], stated(volume, 49_152, 5)).unwrap();
+        refused(
+            &above,
+            "gives 16 objects of the longest class 80 commands, more than the 64 the raw volume case asks \
+             its driver to hold",
+        );
+        let (status, out, _) = recorded_run(&deep, &record);
+        assert_eq!(
+            (status, out),
+            (0, printed()),
+            "16 objects of 4 commands fill the queue of 64"
+        );
+        assert!(record.exists(), "the record of the pair that is taken");
+        let queue =
+            format!("{QUEUE_PER_OBJECT} for each object of the concurrency and {QUEUE} at least");
+        assert!(usage().contains(&queue), "the usage states the queue");
+    }
+
+    /// `lines` ends at status 1 at a volume's file of a workload whose span is above the 95 GiB the raw volume
+    /// case prefills, with the file's path, line 1 and the sentence on standard error, standard output
+    /// unwritten and no record made. A matching pair of the fixture workload with a span of 96 GiB is refused,
+    /// and one with a span of 95 GiB gives the seven lines and the record. Each pair matches its workload in
+    /// all else: each header names the workload's digest and the digests of its plan and of its tape. The
+    /// usage states the span.
+    #[test]
+    fn lines_ends_at_a_volume_s_file_of_a_span_above_the_case_s() {
+        let (scratch, _) = planted("raw-pair-span");
+        let record = scratch.0.join("record.json");
+        let planned = |text: String| sha256::hex(text.as_bytes());
+        let spanned = |gib: u64| {
+            let text = WORKLOAD.replace("\"volume_gib\":1", &format!("\"volume_gib\":{gib}"));
+            let wide = Workload::read(text.as_bytes()).expect("the workload reads");
+            let plan = plan_text(4, 1).replace("volume_gib 1\n", &format!("volume_gib {gib}\n"));
+            let plans = [planned(plan_text(4, 1)), planned(plan)];
+            let tapes = [tape_sha256(&workload(), 3), tape_sha256(&wide, 3)];
+            assert_ne!(plans[0], plans[1], "the plan of the other span");
+            let renamed = |which| {
+                let text = samples(which, 3).replacen(workload().sha256(), wide.sha256(), 1);
+                assert!(
+                    text.contains(&plans[0]) && text.contains(&tapes[0]),
+                    "the fixture's plan and tape"
+                );
+                let text = text.replacen(&plans[0], &plans[1], 1);
+                text.replacen(&tapes[0], &tapes[1], 1)
+            };
+            let names = ["span.json", "span-volume.samples", "span-wire.samples"];
+            let paths = names.map(|name| scratch.0.join(format!("{gib}-{name}")));
+            fs::write(&paths[0], text).unwrap();
+            fs::write(&paths[1], renamed(Which::Volume)).unwrap();
+            fs::write(&paths[2], renamed(Which::Wire)).unwrap();
+            paths
+        };
+        let above = spanned(96);
+        let (status, out, err) = recorded_run(&above, &record);
+        assert_eq!((status, out.as_str()), (1, ""));
+        let reason = "belongs to a workload with a span of 96 GiB, more than the 95 GiB the raw volume case \
+                      prefills";
+        assert_eq!(
+            err,
+            format!("measure-raw-pair: {:?}: line 1: {reason}\n", above[1])
+        );
+        assert!(absent(&record), "no record for a refused pair");
+        let (status, out, _) = recorded_run(&spanned(95), &record);
+        assert_eq!((status, out), (0, printed()), "a span of 95 GiB");
+        assert!(record.exists(), "the record of the pair that is taken");
+        let span = format!("no span of the volume above {SPAN_GIB_MAX} GiB");
+        assert!(usage().contains(&span), "the usage states the span");
     }
 }

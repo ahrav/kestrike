@@ -38,15 +38,22 @@ members in the form's order and no white space around it; its header names the w
 one of its seeds and a commit of 40 lowercase hexadecimal digits; both headers name one seed and one commit;
 its facts follow the derivation and end with the SHA-256 of the plan that plan prints for the workload and
 the SHA-256 of the tape of the workload and the header's seed, so a file that a raw case ran by another
-plan or by another tape is refused; the workload asks for no flush, which the raw volume
-case refuses, and holds no object of more than 64 DATA datagrams or of more than 255 commands at the
-volume's stated block and transfer, which the raw cases refuse as well, also where the header's facts are
-those the sizes give; its open part holds the open section's first rate * steady_s rows with their offsets,
-operations and classes, and on the wire no more than 1024 rows in flight, a pinger's slots; its rate parts
+plan or by another tape is refused; the workload asks for no flush and for no span of the volume above 95
+GiB, which the raw volume case refuses, and holds no object of more than 64 DATA datagrams or of more than
+255 commands at the volume's stated block and transfer, which the raw cases refuse as well, also where the
+header's facts are those the sizes give; the workload's concurrency objects of the longest class take, at
+that block and transfer, no more commands than the queue the raw volume case asks its driver for, 4 for
+each object of the concurrency and 64 at least, since the case refuses a plan whose objects in flight take
+more commands than its driver holds; its open part holds the open section's first rate * steady_s rows with
+their offsets, operations and classes, and on the wire no more than 1024 rows in flight, a pinger's slots;
+its rate parts
 hold the depths 1 and concurrency, span saturation_s or longer, hold
 their section's classes in order and hold no more rows in flight than their depth; the rows of a part stand
 in the order they started; a row of either file ends at most 4294967295 microseconds behind its start; and a
-row of the wire is ok where it ends less than a second behind its start and lost from a second on. A line
+row of the wire is ok where it ends less than a second behind its start and lost from a second on. That the
+span fits the device, and that the queue the driver granted, which can be shorter than the one the case
+asks for, holds the objects, stays the raw volume case's rule: the header names neither the device's bytes
+nor the granted queue. A line
 of a file holds at most 4096 bytes and a part at most 33554432 rows, and the rows of both files are kept in
 memory, 24 bytes a row, in lists that can hold up to twice their rows while they grow.
 It then prints one MEASURE line for each of the kind's seven rows that has a value. A latency line is a

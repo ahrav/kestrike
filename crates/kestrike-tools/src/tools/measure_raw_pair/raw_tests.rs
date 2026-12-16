@@ -5,8 +5,8 @@
 use std::io::{self, BufRead, BufReader, Read};
 
 use super::{
-    COMMANDS_MAX, LINE_MAX_BYTES, LOST_US, Opened, Part, Raw, Refused, SLOTS, SPAN_MAX_US,
-    STRIPE_DATAGRAMS, Sample, Which,
+    COMMANDS_MAX, LINE_MAX_BYTES, LOST_US, Opened, Part, Raw, Refused, SLOTS, SPAN_GIB_MAX,
+    SPAN_MAX_US, STRIPE_DATAGRAMS, Sample, Which, queue,
 };
 use crate::measure::reader::{Value, parse};
 use crate::measure::sha256;
@@ -963,9 +963,17 @@ fn a_rate_part_spans_the_workload_s_saturation_span() {
 /// object holds `body` bytes: the header names that workload's digest and the digests of its plan and of its
 /// tape of seed 3. Returns the refusal as it is printed.
 fn sized(which: Which, body: u64, facts: &str) -> Result<(), String> {
-    let sized = WORKLOAD.replace("241011", &body.to_string());
+    sized_at(which, 4, body, facts)
+}
+
+/// [`sized`] for the fixture workload at the depth `concurrency`.
+fn sized_at(which: Which, concurrency: u64, body: u64, facts: &str) -> Result<(), String> {
+    let depth = format!("\"concurrency\":{concurrency}");
+    let sized = WORKLOAD
+        .replace("241011", &body.to_string())
+        .replace("\"concurrency\":4", &depth);
     let workload = Workload::read(sized.as_bytes()).expect("the workload reads");
-    let plan = plan_text(4, 1).replace("241011", &body.to_string());
+    let plan = plan_text(concurrency, 1).replace("241011", &body.to_string());
     let half = match which {
         Which::Volume => "volume",
         Which::Wire => "wire",
@@ -1585,10 +1593,11 @@ fn a_volume_s_file_of_a_workload_that_asks_for_a_flush_is_refused() {
 
 /// No file is one of a workload with an object longer than its raw case takes. On the wire an object of 64
 /// DATA datagrams, 524,288 bytes with its metadata, opens, and one of a byte more, 65 datagrams, is refused
-/// under a header that states 65; the volume's header of that workload opens. On the volume an object of 255
-/// commands, 1,044,480 bytes at a transfer of 4,096, opens, and one of a byte more, 256 commands, is refused
-/// under a header that states 256, and opens at the transfer of 256 KiB, where it takes four. Each header names
-/// its workload's digest and its plan's.
+/// under a header that states 65; the volume's header of that workload opens. On the volume a row counts 255
+/// commands: an object of 256 commands, 1,044,481 bytes at a transfer of 4,096, is refused by that count under
+/// a header that states 256, and opens at the transfer of 256 KiB, where it takes four. An object of 255
+/// commands passes the count, and the queue the raw volume case asks for refuses it: at no concurrency does
+/// that queue hold an object of more than 64 commands. Each header names its workload's digest and its plan's.
 #[test]
 fn a_file_of_an_object_longer_than_its_raw_case_takes_is_refused() {
     assert_eq!((STRIPE_DATAGRAMS, COMMANDS_MAX), (64, 255));
@@ -1610,7 +1619,12 @@ fn a_file_of_an_object_longer_than_its_raw_case_takes_is_refused() {
         "the stripe is the wire's alone"
     );
     let most = 255 * 4096 - 48;
-    assert_eq!(opened(Which::Volume, most, &geometry(4096, 255)), Ok(()));
+    let queued = "line 1: gives 4 objects of the longest class 1020 commands, more than the 64 the raw volume case asks its driver to hold";
+    assert_eq!(
+        opened(Which::Volume, most, &geometry(4096, 255)),
+        Err(queued.to_owned()),
+        "255 commands pass the row's count"
+    );
     let more = "line 1: gives the longest object 256 commands, more than the 255 a row of the raw volume case counts";
     assert_eq!(
         opened(Which::Volume, most + 1, &geometry(4096, 256)),
@@ -1620,6 +1634,94 @@ fn a_file_of_an_object_longer_than_its_raw_case_takes_is_refused() {
         opened(Which::Volume, most + 1, &geometry(262_144, 4)),
         Ok(()),
         "the count is of the commands at the stated transfer"
+    );
+}
+
+/// No volume's file is one of a workload whose `concurrency` objects of the longest class take more commands
+/// than the queue the raw volume case asks its driver for, four commands for each object of the concurrency
+/// and 64 at least: the driver grants that queue or a shorter one, and the case refuses a plan whose objects
+/// in flight take more. At each concurrency the header of the longest object that fills the queue opens, and
+/// the header of an object of a byte more, one command more at a transfer of 4,096 bytes, is refused: 64 and
+/// 65 commands at a concurrency of 1, 16 and 17 at 4, 4 and 5 at 16, at 17 and at 1,024, where the queues hold
+/// 64, 64, 64, 68 and 4,096 commands. The wire's header of a refused workload opens: the queue is the
+/// volume's alone. The fixture's own object, 59 commands at a transfer of 4,096 bytes, is refused at the
+/// fixture's concurrency of 4 and opens at a transfer of 16,384 bytes, where it takes 15. Each header states
+/// the commands the sizes give and names its workload's digest and its plan's.
+#[test]
+fn a_volume_s_file_of_more_commands_than_the_case_s_queue_holds_is_refused() {
+    let geometry = |transfer: u64, commands: u64| {
+        format!("\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{commands}")
+    };
+    for (concurrency, commands) in [(1, 64), (4, 16), (16, 4), (17, 4), (1024, 4)] {
+        let held = queue(concurrency);
+        assert_eq!(concurrency * commands, held, "the objects fill the queue");
+        let fills = commands * 4096 - 48;
+        assert_eq!(
+            sized_at(Which::Volume, concurrency, fills, &geometry(4096, commands)),
+            Ok(()),
+            "{concurrency} objects of {commands} commands"
+        );
+        let above = commands + 1;
+        let needed = concurrency * above;
+        let reason = format!(
+            "line 1: gives {concurrency} objects of the longest class {needed} commands, more than the {held} the raw volume case asks its driver to hold"
+        );
+        assert_eq!(
+            sized_at(
+                Which::Volume,
+                concurrency,
+                fills + 1,
+                &geometry(4096, above)
+            ),
+            Err(reason)
+        );
+        let wire = format!("\"data_datagrams\":[2,2,{},1]", (fills + 49).div_ceil(8192));
+        assert_eq!(
+            sized_at(Which::Wire, concurrency, fills + 1, &wire),
+            Ok(()),
+            "the queue is the volume's alone"
+        );
+    }
+    let reason = "line 1: gives 4 objects of the longest class 236 commands, more than the 64 the raw volume case asks its driver to hold";
+    assert_eq!(
+        sized(Which::Volume, 241_011, &geometry(4096, 59)),
+        Err(reason.to_owned())
+    );
+    assert_eq!(sized(Which::Volume, 241_011, &geometry(16_384, 15)), Ok(()));
+}
+
+/// No volume's file is one of a workload whose span is above 95 GiB, which the raw volume case refuses ahead
+/// of its prefill: the volume's header of the fixture workload with a span of 95 GiB opens, and with a span of
+/// 96 GiB it is refused, while the wire's header of that workload opens, since the span is the volume's alone.
+/// Each header names its workload's digest and the digests of its plan and of its tape, as a case that ran by
+/// them writes it.
+#[test]
+fn a_volume_s_file_of_a_span_above_the_case_s_is_refused() {
+    assert_eq!(SPAN_GIB_MAX, 95);
+    let opened = |which: Which, gib: u64| {
+        let text = WORKLOAD.replace("\"volume_gib\":1", &format!("\"volume_gib\":{gib}"));
+        let spanned = Workload::read(text.as_bytes()).expect("the workload reads");
+        let plan = plan_text(4, 1);
+        let asked = plan.replace("volume_gib 1\n", &format!("volume_gib {gib}\n"));
+        assert_ne!(asked, plan, "the plan of the other span");
+        let header = line(&samples(which, 3), 1)
+            .replace(workload().sha256(), spanned.sha256())
+            .replace(
+                &sha256::hex(plan.as_bytes()),
+                &sha256::hex(asked.as_bytes()),
+            )
+            .replace(&tape_sha256(&workload(), 3), &tape_sha256(&spanned, 3));
+        let header = format!("{header}\n");
+        let opened = Opened::open(which, header.as_bytes(), &spanned);
+        opened.map(|_| ()).map_err(|refused| refused.to_string())
+    };
+    assert_eq!(opened(Which::Volume, 95), Ok(()));
+    let reason = "line 1: belongs to a workload with a span of 96 GiB, more than the 95 GiB the raw volume case prefills";
+    assert_eq!(opened(Which::Volume, 96), Err(reason.to_owned()));
+    assert_eq!(
+        opened(Which::Wire, 96),
+        Ok(()),
+        "the span is the volume's alone"
     );
 }
 
