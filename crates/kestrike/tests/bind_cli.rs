@@ -49,6 +49,46 @@ fn release_accepts_other_owners_state_directories() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// `--help` and `-h` print the usage block and the manifest's lines on
+/// standard output and exit 0 with nothing on standard error, before the
+/// privilege check and the state directory's creation, also behind other
+/// options. Read as the value of `--wc-manifest`, `--help` is that path: the
+/// request passes validation and prints no help.
+#[test]
+fn help_prints_the_usage_and_the_manifest_s_lines_before_any_effect() {
+    let dir = scratch("help");
+    let state = dir.join("state");
+    let common: [&OsStr; 2] = ["--state-dir".as_ref(), state.as_os_str()];
+    let cases: [&[&str]; 3] = [&["--help"], &["-h"], &["--release", "--help"]];
+    for case in cases {
+        let args: Vec<&OsStr> = (common.iter().copied())
+            .chain(case.iter().map(OsStr::new))
+            .collect();
+        let output = bind(&args);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{case:?}");
+        assert!(output.stderr.is_empty(), "{case:?}");
+        for text in [
+            "kestrike-bind --release [--state-dir /run/kestrike]",
+            "module=<name>:<file>:<sha256>:<srcversion>",
+        ] {
+            assert!(stdout.contains(text), "{case:?}: {text} in {stdout}");
+        }
+        assert!(!state.exists(), "{case:?} created the state directory");
+    }
+    let value: [&OsStr; 4] = [
+        "--wc-manifest".as_ref(),
+        "--help".as_ref(),
+        "--volume".as_ref(),
+        "vol-0123456789abcdef0".as_ref(),
+    ];
+    let args: Vec<&OsStr> = common.iter().chain(value.iter()).copied().collect();
+    let output = bind(&args);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Every invalid request exits 2 with the usage line before the privilege
 /// check, so the isolated state directory it names stays absent and the
 /// process exits ahead of every kernel and metadata step: a bind with a
