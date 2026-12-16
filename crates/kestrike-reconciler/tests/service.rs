@@ -341,6 +341,118 @@ mod init {
     }
 }
 
+/// `check` through the binary: its exit codes, its two streams and the files it leaves as they are.
+mod check {
+    use super::*;
+
+    fn check(config: &Path, candidate: &Path) -> Output {
+        let args: [&std::ffi::OsStr; 5] = [
+            "check".as_ref(),
+            "--config".as_ref(),
+            config.as_os_str(),
+            "--candidate".as_ref(),
+            candidate.as_os_str(),
+        ];
+        binary(&args)
+    }
+
+    fn candidate(scratch: &Scratch, edit: impl FnOnce(&mut Value)) -> PathBuf {
+        let mut directory: Value = serde_json::from_str(fixture::DIRECTORY).unwrap();
+        edit(&mut directory);
+        scratch.write("candidate.json", &directory.to_string())
+    }
+
+    /// A successor exits 0 with the comparison and one phrase a line on standard output; a candidate the loop
+    /// refuses exits 2 with the refusal on standard error and nothing on standard output; and the command leaves
+    /// the configured directory file's bytes and the absent state directory as they are.
+    #[test]
+    fn check_exits_0_for_a_successor_and_2_for_a_refused_candidate_and_writes_nothing() {
+        let scratch = Scratch::new("check");
+        let config = scratch.config(|_| {});
+        let current = scratch.path().join("directory.json");
+        let before = fs::read(&current).unwrap();
+        let next = candidate(&scratch, |directory| {
+            directory["version"] = json!(2);
+            directory["zone_hold"] = json!(true);
+        });
+        let admitted = check(&config, &next);
+        assert_eq!(admitted.status.code(), Some(0), "{}", stderr(&admitted));
+        assert_eq!(
+            String::from_utf8_lossy(&admitted.stdout),
+            format!(
+                "kestrike-reconciler: candidate {}: a loop that last admitted the configured directory file \
+                 admits it\n  version 1 -> 2\n  zone_hold false -> true\n",
+                next.display()
+            )
+        );
+        assert!(admitted.stderr.is_empty(), "{}", stderr(&admitted));
+
+        let same = candidate(&scratch, |_| {});
+        let repeated = check(&config, &same);
+        assert_eq!(repeated.status.code(), Some(0), "{}", stderr(&repeated));
+        assert!(
+            String::from_utf8_lossy(&repeated.stdout)
+                .contains("it repeats the configured directory file"),
+            "{repeated:?}"
+        );
+
+        let unraised = candidate(&scratch, |directory| directory["zone_hold"] = json!(true));
+        let refused = check(&config, &unraised);
+        assert_eq!(refused.status.code(), Some(2));
+        assert!(refused.stdout.is_empty(), "{refused:?}");
+        assert!(
+            stderr(&refused).starts_with(&format!(
+                "kestrike-reconciler: candidate {}: refused by succession (Version) over directory file {}; the \
+                 loop admits that listing",
+                unraised.display(),
+                current.display()
+            )),
+            "{}",
+            stderr(&refused)
+        );
+
+        let broken = scratch.write("candidate.json", "{}");
+        let unread = check(&config, &broken);
+        assert_eq!(unread.status.code(), Some(2));
+        assert!(
+            stderr(&unread).contains("candidate.json: missing field `format`"),
+            "{}",
+            stderr(&unread)
+        );
+
+        assert_eq!(fs::read(&current).unwrap(), before);
+        assert!(!scratch.path().join("state").exists());
+    }
+
+    #[test]
+    fn check_without_a_candidate_exits_2_with_the_usage() {
+        let scratch = Scratch::new("check-usage");
+        let config = scratch.config(|_| {});
+        let output = command("check", &config);
+        assert_eq!(output.status.code(), Some(2));
+        let text = stderr(&output);
+        assert!(
+            text.contains("expected `--config <file> --candidate <file>` after check"),
+            "{text}"
+        );
+        assert!(
+            text.contains("kestrike-reconciler check --config <file> --candidate <file>"),
+            "{text}"
+        );
+        let candidate = scratch.path().join("directory.json");
+        let misnamed: [&std::ffi::OsStr; 5] = [
+            "check".as_ref(),
+            "--config".as_ref(),
+            config.as_os_str(),
+            "--directory".as_ref(),
+            candidate.as_os_str(),
+        ];
+        let output = binary(&misnamed);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+    }
+}
+
 /// `run` through the binary, and over the fakes in the child process.
 mod runs {
     use super::*;
@@ -683,6 +795,17 @@ mod runs {
         });
         let document = read_json(&state.join("status.json"));
         assert_eq!(document["directory_version"], json!(2), "{document}");
+        let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+        let named = format!(
+            "directory file {}: admitted",
+            scratch.path().join("directory.json").display()
+        );
+        let first = format!(
+            "{named} version 1 as this run's first directory, compared with no earlier directory\n"
+        );
+        assert_eq!(log.matches(&named).count(), 2, "{log}");
+        assert!(log.contains(&first), "{log}");
+        assert!(log.contains(&format!("{named}: version 1 -> 2\n")), "{log}");
         scratch.directory(|directory| {
             directory["version"] = json!(2);
             directory["zone_hold"] = json!(true);

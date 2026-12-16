@@ -6,9 +6,11 @@
 //! `DescribeInstanceStatus`.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike_reconciler::aws;
+use kestrike_reconciler::check::{self, Checked};
 use kestrike_reconciler::cli::{self, Command};
 use kestrike_reconciler::config::{self, Service};
 use kestrike_reconciler::run::{self, Exit};
@@ -30,7 +32,11 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    let (Command::Init { config } | Command::Run { config }) = &command;
+    let (config, serve): (_, fn(&Service) -> u8) = match &command {
+        Command::Check { config, candidate } => return ExitCode::from(checked(config, candidate)),
+        Command::Init { config } => (config, init),
+        Command::Run { config } => (config, run),
+    };
     let service = match config::load(config) {
         Ok(service) => service,
         Err(error) => {
@@ -38,10 +44,44 @@ fn main() -> ExitCode {
             return ExitCode::from(cli::EXIT_CONFIG);
         }
     };
-    ExitCode::from(match command {
-        Command::Init { .. } => init(&service),
-        Command::Run { .. } => run(&service),
-    })
+    ExitCode::from(serve(&service))
+}
+
+/// Runs `check` and prints its outcome: on standard output the comparison with one phrase a line for what the
+/// candidate changes, or on standard error the first failed check.
+fn checked(config: &Path, candidate: &Path) -> u8 {
+    let shown = candidate.display();
+    match check::check(config, candidate) {
+        Ok(Checked::Repeats) => {
+            let _ = writeln!(
+                std::io::stdout(),
+                "kestrike-reconciler: candidate {shown}: it repeats the configured directory file: the same \
+                 version, listing and keys"
+            );
+            cli::EXIT_OK
+        }
+        Ok(Checked::Succeeds(phrases)) => {
+            let mut text = format!(
+                "kestrike-reconciler: candidate {shown}: a loop that last admitted the configured directory \
+                 file admits it\n"
+            );
+            for phrase in phrases {
+                text.push_str("  ");
+                text.push_str(&phrase);
+                text.push('\n');
+            }
+            let _ = std::io::stdout().write_all(text.as_bytes());
+            cli::EXIT_OK
+        }
+        Err(check::Refused::Config(error)) => {
+            cli::report(format_args!("{}: {error}", config.display()));
+            cli::EXIT_CONFIG
+        }
+        Err(refused) => {
+            cli::report(format_args!("candidate {shown}: {refused}"));
+            cli::EXIT_CONFIG
+        }
+    }
 }
 
 fn init(service: &Service) -> u8 {

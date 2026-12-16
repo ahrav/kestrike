@@ -32,7 +32,9 @@ use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, Volume
 use kestrike::storage::store::dynamo::{Dynamo, Exchange};
 use kestrike::storage::store::{Client, WatermarkLog};
 
+use crate::change::{self, Keyed};
 use crate::config::Service;
+use crate::directory::SUCCESSION;
 use crate::sources::{NoReports, Sources};
 use crate::state::{State, StateError, Watermarks};
 use crate::{cli, directory, signal, status};
@@ -95,20 +97,50 @@ fn wall_us() -> u64 {
 /// `read_directory` rereads the file each tick and returns `Unreachable` if validation fails or the file's zone
 /// differs from `zone`, naming the failed check on standard error, so an operator's edit takes effect at the next
 /// tick and a broken edit leaves the shards unobserved.
-fn read_directory(path: &Path, zone: Zone) -> Result<Directory<ReconcilerProjection>, Unreachable> {
+fn read_directory(path: &Path, zone: Zone) -> Result<Keyed, Unreachable> {
     let refused = |error: &dyn fmt::Display| {
         cli::report(format_args!("directory file {}: {error}", path.display()));
         Unreachable
     };
-    let directory = directory::read(path).map_err(|error| refused(&error))?;
-    if directory.zone() != zone {
-        let found = directory.zone().0;
+    let keyed = directory::read_keyed(path).map_err(|error| refused(&error))?;
+    if keyed.0.zone() != zone {
+        let found = keyed.0.zone().0;
         return Err(refused(&format_args!(
             "zone {found}, the configuration's zone is {}",
             zone.0
         )));
     }
-    Ok(directory)
+    Ok(keyed)
+}
+
+/// Names on standard error the directory `next`, which a tick admitted, where it is the run's first or differs
+/// from `held`, the directory the run last named, and keeps it in `held`. The first is named with its version and
+/// the words that the run compared it with no earlier directory; a later one with the phrases of
+/// [`change::phrases`].
+fn name_admitted(
+    held: &mut Option<Keyed>,
+    next: &Directory<ReconcilerProjection>,
+    keys: directory::Keys,
+    path: &Path,
+) {
+    let shown = path.display();
+    match held {
+        Some(prior) if next.repeats(&prior.0) => (),
+        Some(prior) => {
+            let next = (next.clone(), keys);
+            let phrases = change::phrases(&next, prior).join("; ");
+            cli::report(format_args!("directory file {shown}: admitted: {phrases}"));
+            *held = Some(next);
+        }
+        None => {
+            cli::report(format_args!(
+                "directory file {shown}: admitted version {} as this run's first directory, compared with no \
+                 earlier directory",
+                next.version()
+            ));
+            *held = Some((next.clone(), keys));
+        }
+    }
 }
 
 /// Microseconds on `clock` since `origin`.
@@ -173,8 +205,9 @@ where
 
 /// The store client uses `log` for its watermark. The loop publishes each tick's status to the state directory
 /// `state` holds open, and reports a tick on standard error if its start follows the previous start by more than
-/// `LISTING_GAP_TICKS` tick periods, its duration exceeds one tick period, or the loop refused its directory by
-/// succession. The loop checks each reread against the directory it last admitted, so a refused file that stays
+/// `LISTING_GAP_TICKS` tick periods, its duration exceeds one tick period, the loop refused its directory by
+/// succession, or the tick admitted the run's first directory or one that differs from the last
+/// ([`name_admitted`]). The loop checks each reread against the directory it last admitted, so a refused file that stays
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
 /// store reads.
 fn run<X, I, V>(
@@ -209,6 +242,7 @@ where
         Err(exit) => return exit,
     };
     let mut previous: Option<u64> = None;
+    let mut admitted: Option<Keyed> = None;
     loop {
         if signal::stopping() {
             return Exit::Stopped;
@@ -228,7 +262,11 @@ where
         }
         previous = Some(now_us);
         let wall_us = wall_us();
-        let tick = zone_loop.tick(read_directory(&directory_path, zone), sources, now_us);
+        let (read, keys) = match read_directory(&directory_path, zone) {
+            Ok((directory, keys)) => (Ok(directory), Some(keys)),
+            Err(unreachable) => (Err(unreachable), None),
+        };
+        let tick = zone_loop.tick(read, sources, now_us);
         let sealed = writer.seal(std::slice::from_ref(&tick.part), wall_us, now_us);
         if let Err(error) = &sealed {
             cli::report(format_args!("the tick's status did not seal: {error:?}"));
@@ -252,15 +290,16 @@ where
             Err(error) if alarm == StoreAlarm::Clear => return Exit::State(StateError::Io(error)),
             Err(error) => cli::report(format_args!("the tick's status did not publish: {error}")),
         }
+        if let (Ok(view), Some(keys)) = (&tick.survey.observation().zone, keys) {
+            name_admitted(&mut admitted, &view.directory, keys, &directory_path);
+        }
         if alarm != StoreAlarm::Clear {
             return Exit::Withdrawn(alarm);
         }
         if let Some(Source::Succession(refusal)) = tick.survey.observation().unobserved() {
             cli::report(format_args!(
                 "directory file {}: refused by succession ({refusal:?}) over the directory last admitted, so the tick \
-                 read no store record; the loop admits that listing and its report and request keys at its `version`, \
-                 or a higher `version` that keeps every host it listed, with its instance and zone, and every retired \
-                 host retired",
+                 read no store record; {SUCCESSION}",
                 directory_path.display()
             ));
         }

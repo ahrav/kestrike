@@ -21,6 +21,8 @@
 //! ```
 
 pub mod aws;
+pub mod change;
+pub mod check;
 pub mod cli;
 pub mod config;
 pub mod directory;

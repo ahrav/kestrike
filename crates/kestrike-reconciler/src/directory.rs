@@ -6,8 +6,10 @@
 //!
 //! NO-KEY-TEXT: a [`DirectoryError`] carries no text copied from the file. A parse error names its line and column
 //! and, for a missing or repeated field, the field's name from this module's schema; a value error names the field
-//! and the host or shard number.
+//! and the host or shard number. [`Keys`] holds the key values of a checked file for the comparison of two files
+//! and has no `Debug`, so no format string prints one; [`Keys::replaced`] returns host numbers.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
@@ -27,6 +29,11 @@ use crate::file::{self, Access, FileError};
 
 pub const FORMAT: u32 = 2;
 pub const LIMIT: u64 = 4 << 20;
+/// The directories a loop admits behind the one it last admitted (`Directory::repeats`, `Directory::succeeds`).
+/// `run` and `check` end a succession refusal with this sentence.
+pub const SUCCESSION: &str = "the loop admits that listing and its report and request keys at its `version`, or a \
+                              higher `version` that keeps every host it listed, with its instance and zone, and \
+                              every retired host retired";
 
 #[derive(Debug)]
 pub enum DirectoryError {
@@ -164,6 +171,40 @@ fn host(value: u64) -> Result<Host, DirectoryError> {
     Host::new(value).ok_or_else(|| DirectoryError::Value("host 0".to_owned()))
 }
 
+/// The report key and the planned-request key of every host a checked directory file lists.
+pub struct Keys {
+    reports: BTreeMap<Host, [u8; 32]>,
+    requests: BTreeMap<Host, [u8; 32]>,
+}
+
+/// Whether two keys hold the same bytes, read without a branch on a key byte.
+fn same(left: &[u8; 32], right: &[u8; 32]) -> bool {
+    left.iter()
+        .zip(right)
+        .fold(0, |diff, (a, b)| diff | (a ^ b))
+        == 0
+}
+
+/// The hosts both maps hold whose keys differ, ascending.
+fn differing(next: &BTreeMap<Host, [u8; 32]>, prior: &BTreeMap<Host, [u8; 32]>) -> Vec<Host> {
+    let differs = |(host, key): (&Host, &[u8; 32])| {
+        let other = prior.get(host)?;
+        (!same(key, other)).then_some(*host)
+    };
+    next.iter().filter_map(differs).collect()
+}
+
+impl Keys {
+    /// The hosts that this file and `prior` both list whose report key differs, then those whose planned-request
+    /// key differs, each ascending.
+    pub fn replaced(&self, prior: &Self) -> (Vec<Host>, Vec<Host>) {
+        (
+            differing(&self.reports, &prior.reports),
+            differing(&self.requests, &prior.requests),
+        )
+    }
+}
+
 /// The checked directory in the file at `path`.
 ///
 /// # Errors
@@ -174,6 +215,15 @@ fn host(value: u64) -> Result<Host, DirectoryError> {
 /// each shard's number and each key's digits and host ([`DirectoryError::Value`]), then `Directory::new`
 /// ([`DirectoryError::Refused`]).
 pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryError> {
+    read_keyed(path).map(|(directory, _)| directory)
+}
+
+/// The checked directory in the file at `path` with its [`Keys`].
+///
+/// # Errors
+///
+/// As [`read`].
+pub fn read_keyed(path: &Path) -> Result<(Directory<ReconcilerProjection>, Keys), DirectoryError> {
     let bytes = file::read(path, LIMIT, Access::Private).map_err(DirectoryError::File)?;
     let format = file::format(&bytes).map_err(|error| syntax(&error))?;
     if format != FORMAT {
@@ -212,17 +262,22 @@ pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryErr
         });
     }
     let mut keys = Vec::with_capacity(parsed.report_keys.len() + parsed.request_keys.len());
+    let (mut reports, mut requests) = (BTreeMap::new(), BTreeMap::new());
     for Object(entry) in parsed.report_keys {
         let key = file::key(&entry.key).ok_or_else(|| {
             DirectoryError::Value(format!("the report key of host {}", entry.host))
         })?;
-        keys.push((host(entry.host)?, DerivedKey::Report(ReportKey(key))));
+        let host = host(entry.host)?;
+        reports.insert(host, key);
+        keys.push((host, DerivedKey::Report(ReportKey(key))));
     }
     for Object(entry) in parsed.request_keys {
         let key = file::key(&entry.key).ok_or_else(|| {
             DirectoryError::Value(format!("the request key of host {}", entry.host))
         })?;
-        keys.push((host(entry.host)?, DerivedKey::Request(key)));
+        let host = host(entry.host)?;
+        requests.insert(host, key);
+        keys.push((host, DerivedKey::Request(key)));
     }
     let listing = Listing {
         version: parsed.version,
@@ -232,5 +287,6 @@ pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryErr
         hosts,
         shards,
     };
-    Directory::new(listing, keys).map_err(DirectoryError::Refused)
+    let directory = Directory::new(listing, keys).map_err(DirectoryError::Refused)?;
+    Ok((directory, Keys { reports, requests }))
 }

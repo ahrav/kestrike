@@ -8,12 +8,13 @@ call.
 
 ## Commands
 
-Each command takes one argument, the absolute path of the configuration
-file:
+Each command takes the absolute path of the configuration file, and `check`
+takes the absolute path of a candidate directory file behind it:
 
 ```sh
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
 kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
+kestrike-reconciler check --config /etc/kestrike-reconciler/config.json --candidate /etc/kestrike-reconciler/directory.json.new
 ```
 
 - `init` validates the configuration and every file it names, creates the
@@ -53,12 +54,49 @@ kestrike-reconciler run --config /etc/kestrike-reconciler/config.json
   directory it last admitted, so every later tick is refused the same way
   until the file is one the loop admits. Raise
   `version` with every edit; a restart starts the chain again from the file
-  on disk.
+  on disk. The run names each directory it admits on standard error: its
+  first as
+  `directory file <path>: admitted version 7 as this run's first directory, compared with no earlier directory`,
+  and each later one that differs from the last by what it changes, as
+  `directory file <path>: admitted: version 7 -> 8; zone_hold false -> true`.
+  The phrases are those `check` prints.
+- `check` reads the candidate file by the checks a tick applies to the
+  directory file, its owner and mode included, and compares it with the
+  file at the configuration's `directory` path by the loop's rule. It
+  writes no file, takes no lock and sends no request, so it runs beside a
+  running service. For a candidate the loop admits behind the configured
+  file it exits 0 and prints the comparison and one phrase a line for what
+  the candidate changes:
 
-Each command checks the configuration file, then the directory file, then
+  ```text
+  kestrike-reconciler: candidate /etc/kestrike-reconciler/directory.json.new: a loop that last admitted the configured directory file admits it
+    version 7 -> 8
+    zone_hold false -> true
+    host 12 state draining -> retired
+    host 13 added, active
+    host 11 report key replaced
+    shard 3 removed
+  ```
+
+  A phrase names the version, `zone_hold`, `host_roles_max`, a host added,
+  a host's state, partition, color and replaced keys, and a shard added,
+  removed or given another layout, each by number, and holds no text of
+  either file. A candidate that fails a check of the directory file, or
+  that the loop refuses by succession over the configured file, exits 2
+  with one line on standard error that names the failed check or the
+  refusal in the run's words for it, behind `candidate <path>: `. A
+  configured directory file that fails a check exits 2 as well: the
+  candidate is then compared with no directory, and the line says so. The running loop compares a reread file with the
+  directory it last admitted, which it holds in its process. The file at
+  the configured path is that directory while the latest `status.json`
+  reads the file's `version` as `directory_version` and comes from a tick
+  later than the file's last change; `check` reads neither.
+
+`init` and `run` check the configuration file, then the directory file, then
 the zone values, then the status key file, then that the zone name extends
-the region's name, and stops at the first failed check, which the error
-message names. Every input file must be a regular file that belongs to root
+the region's name, and stop at the first failed check, which the error
+message names. `check` reads the configuration file for its `zone` and its
+`directory` path alone. Every input file must be a regular file that belongs to root
 or to the service's user and that neither its group nor others may write.
 The checks read the opened file; protect the directories above it so that
 only root or the service's user can replace an entry.
@@ -153,9 +191,9 @@ under the unit the streams go to the journal.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, or `run` stopped on SIGTERM or SIGINT after its tick in progress. |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, or `check` read a candidate that a loop admits behind the configured directory file. |
 | 1 | The store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. |
-| 2 | The command line, the configuration or a file it names failed a check, or the zone name does not extend the region's name. |
+| 2 | The command line, the configuration or a file it names failed a check, or the zone name does not extend the region's name. For `check`: the candidate failed a check of the directory file or its succession over the configured directory file, or the configured directory file failed a check. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client holds the last observed checkpoint in its process alone, so the watermark file does not show it), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`), already holds one or holds another entry without one (`init`), the recorded watermark failed to reload, or a status failed to publish into it on a tick after which the store client reads admitted. A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 
@@ -234,8 +272,8 @@ field its name, so an unknown field is refused by its line and column; a
 value error names the field and its host or shard number.
 
 Replace the file whole: write a new file with mode 0600, owned by the
-service's user, and rename it over the old one, so no reader sees it half
-written.
+service's user, run `check` on it, and rename it over the old one, so no
+reader sees it half written.
 
 ## Status key file
 
