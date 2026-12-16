@@ -52,7 +52,8 @@ Required variables:
   KESTRIKE_CELL_DEVICE       the volume's block node, /dev/<name> with a name of letters and digits
   KESTRIKE_CELL_BYTES        the bytes the owner may write: a multiple of 4096, sizes.volume_gib * 2^30,
                              and at least 4096 below the device's size
-  KESTRIKE_CELL_STATE        the state directory, an absolute path: mode 0700 under root-only ancestors,
+  KESTRIKE_CELL_STATE        the state directory, an absolute path with no .. component (a path with one is
+                             refused by the variable's name): mode 0700 under root-only ancestors,
                              outside /run, on a file system that gives an unnamed file (O_TMPFILE) with
                              /proc mounted, since the identity record is linked from such a file
   KESTRIKE_CELL_LIMIT_S      seconds of CLOCK_MONOTONIC the command may take, 1 to 604800
@@ -68,6 +69,15 @@ Required variables:
   KESTRIKE_CELL_CLASS        baseline, noise, characterization or candidate
   KESTRIKE_CELL_TARGETS      the targets file, an absolute path, with the class candidate and no other:
                              a regular file, its last name no symbolic link
+The command refuses, by its variable's name, the first of the six input paths, in the order KESTRIKE_CELL_WC_MANIFEST,
+KESTRIKE_CELL_WORKLOAD, KESTRIKE_CELL_TOOLS, KESTRIKE_CELL_TOP, KESTRIKE_CELL_TARGETS and KESTRIKE_CELL_SHAPE, that
+stands at or below a name this command keeps in the state directory. The check walks the longest leading part of
+the path whose entries it reads, with each symbolic link that part crosses, and joins the rest of the path by its
+spelling to that part's resolved path; it refuses a path where an entry that walk visits, or the joined path, stands
+at or below such a name, and a path where that walk or that resolution fails. The check compares each path's spelling
+with the state directory's resolved path; an input that reaches an entry at or below such a name through another
+mount of the state directory, of a directory above it or of an entry under it, or through a hard link to a file
+under it, is the operator's to keep out of a run.
 Limits, the judge's own: a samples file of at most 8 GiB; a workload or targets file of at most 1 MiB;
 at most 2^25 rows of one measure. A workload is refused here where sizes.population_objects, or
 rates.requests_per_second times durations.steady_s or times durations.restart_span_s, is above 2^25,
@@ -88,8 +98,8 @@ The judge reads that copy, and a file put at KESTRIKE_CELL_TARGETS behind the co
 RECORD's targets_sha256 is the SHA-256 of the copy's bytes, null for a run with no targets file, and a copy that
 cannot be made or sealed refuses KESTRIKE_CELL_TARGETS as an unreadable targets file does.
 Optional: KESTRIKE_CELL_SHAPE, the shape record, an absolute path in UTF-8 (a value that is not UTF-8 is refused
-by its variable's name, for this and each other KESTRIKE_CELL variable): a regular file of at most 1 MiB at none of
-the names this command keeps in the state directory, its last name no symbolic link, that holds one JSON object
+by its variable's name, for this and each other KESTRIKE_CELL variable): a regular file of at most 1 MiB,
+its last name no symbolic link, that holds one JSON object
 with exactly the members read_ops, read_commands, read_ahead, buffer_bytes, table_depth and metadata_commands,
 each a whole number of digits inside its type (u32, u32, u8, u32, u16, u32). A tenure's plan takes read_ops,
 read_commands, read_ahead and metadata_commands, and each of its recovery limits holds at least one read window:
@@ -224,7 +234,8 @@ the driver's own allocations draw on the same pool. The check holds node 0's cou
 alone: on a host of several nodes the starter gives the units it starts together shares that sum to no more
 than node 0's free pages.
 Behind its last phase, while its environment stands, the owner's thread compares 67108864 pattern bytes that it
-made first, in pieces of the shape's buffer_bytes, between two readings of the clock. It makes those bytes only
+made first, in pieces of the shape's buffer_bytes, between two readings of the clock; the compare's pattern is
+set up ahead of the first of them. It makes those bytes only
 where a reading ahead of them leaves 2 s or more of the command's limit. RECORD states under
 generator pattern_bytes, pattern_us, hit_bytes (the bytes of the saturation's gets that hit, each hit's body),
 compared_bytes (the bytes the read path compares for those hits, each hit's metadata and body), span_us (the
@@ -234,7 +245,7 @@ not close, its span is 0, the saturation states no compared bytes (a hit whose s
 inside the saturation that could not keep its hits' keys), the reading ahead of the pattern's bytes failed or left less than 2 s of the limit,
 the pattern's bytes were not made, a reading of the compare failed or stands at or past the limit, the second
 reading is not above
-the first, the compare found other bytes or covered fewer than 67108864, the hit bytes reach the largest 64-bit
+the first, the compare found other bytes, the hit bytes reach the largest 64-bit
 count, or the compared bytes or the share pass it. The probe's form of generator is an object of exactly those
 six members, each an integer from 0 to 18446744073709551615. A run whose five phases ran with no cut and whose
 generator is null or of any other form ends with exit 1 and the cut generator, with no judge and no MEASURE

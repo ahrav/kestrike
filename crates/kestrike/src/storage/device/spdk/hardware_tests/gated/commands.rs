@@ -191,6 +191,7 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
 }
 
 pub(crate) fn carried(exercise: &Exercise, workload_sha256: &str) -> Result<Pattern, String> {
+    exercise.supported_under(Composition::Cache { named: None })?;
     let workload = commands::admitted_workload(exercise)?;
     if sha256_of(&workload) != workload_sha256 {
         return Err(format!(

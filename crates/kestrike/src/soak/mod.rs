@@ -720,41 +720,6 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// A terminal failure records `SoakFailure::Fill`, but outstanding commands keep the fill open while `filling.begun.elapsed() <= self.config.patience`. During close, the soak checks an open fill's write terminals before applying the drain deadline.
-    /// During the close, an outstanding write keeps the fill open at any age until the drain's deadline.
-    fn pause(&mut self) {
-        let Some(mut filling) = self.filling.take() else {
-            return;
-        };
-        filling.paused = true;
-        #[cfg(test)]
-        if self.closing {
-            let inside = filling.begun.elapsed() <= self.config.patience;
-            IN_BUDGET.with_borrow_mut(|seen| seen.push(inside));
-        }
-        let outstanding = filling.fill.outstanding_commands(&self.volume) > 0;
-        let waits =
-            outstanding && (self.closing || filling.begun.elapsed() <= self.config.patience);
-        if filling.fill.terminal_failed(&self.volume) || (outstanding && !waits) {
-            self.fail(SoakFailure::Fill { key: filling.key });
-        }
-        if waits {
-            self.filling = Some(filling);
-            return;
-        }
-        #[cfg(test)]
-        self.aborts(
-            &filling,
-            match AT_ENTRY.get() {
-                true => AbortSite::Entry,
-                false => AbortSite::Poll,
-            },
-        );
-        filling.fill.abort();
-        self.aborted_fill = true;
-        self.settled += 1;
-    }
-
     #[cfg(test)]
     fn aborts(&self, filling: &Filling<'s, 'a, P>, site: AbortSite) {
         ABORTED.set(Some(Aborted {
@@ -1378,9 +1343,63 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.stepped = 0;
     }
 
+    /// An outstanding write keeps the fill open while `filling.begun.elapsed() <= self.config.patience`, and at any
+    /// age during the close.
+    fn pause(&mut self) {
+        let Some(mut filling) = self.filling.take() else {
+            return;
+        };
+        filling.paused = true;
+        let inside = filling.begun.elapsed() <= self.config.patience;
+        #[cfg(test)]
+        if self.closing {
+            IN_BUDGET.with_borrow_mut(|seen| seen.push(inside));
+        }
+        #[cfg(test)]
+        let site = match AT_ENTRY.get() {
+            true => AbortSite::Entry,
+            false => AbortSite::Poll,
+        };
+        self.end_fill(
+            filling,
+            self.closing || inside,
+            #[cfg(test)]
+            site,
+        );
+    }
+
+    /// An outstanding write keeps `filling` open when `wait` is true. A failed write terminal, or an outstanding
+    /// write when `wait` is false, records [`SoakFailure::Fill`]. `end_fill` aborts the fill when `wait` is false
+    /// or the outstanding command count is zero.
+    fn end_fill(&mut self, filling: Filling<'s, 'a, P>, wait: bool, #[cfg(test)] site: AbortSite) {
+        let outstanding = filling.fill.outstanding_commands(&self.volume) > 0;
+        let waits = outstanding && wait;
+        if filling.fill.terminal_failed(&self.volume) || (outstanding && !waits) {
+            self.fail(SoakFailure::Fill { key: filling.key });
+        }
+        if waits {
+            self.filling = Some(filling);
+            return;
+        }
+        #[cfg(test)]
+        self.aborts(&filling, site);
+        filling.fill.abort();
+        self.aborted_fill = true;
+        self.settled += 1;
+    }
+
     /// `close` cuts the window when a step ran or an entry settled since the last cut, and releases every held lease.
     /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
-    /// Before its first poll, `close` calls `pause()`, which records [`SoakFailure::Fill`] with the open fill's key if a write terminal reports failure.
+    ///
+    /// At entry, `close` records [`SoakFailure::Unrenewed`] only when
+    /// `self.witnesses.served`, `self.failure.is_none()` and `self.paused()`
+    /// are all true. Then `close` sets `self.closing`, so `pause` passes
+    /// `wait` true to `end_fill`, which keeps the open fill while a write is
+    /// outstanding and, during the drain, records `SoakFailure::Fill` only for
+    /// a failed write terminal, whatever `paused()` returns by then.
+    ///
+    /// The drain polls while a read is live or the open fill has write
+    /// commands outstanding, up to the drain's `patience`.
     /// If a fill remains after the drain, `close` records [`SoakFailure::Fill`] with its key when a write terminal reports failure or any command remains outstanding, and aborts the fill.
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
         if self.witnesses.served && self.failure.is_none() && self.paused() {
@@ -1410,15 +1429,12 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             self.poll();
         }
         if let Some(filling) = self.filling.take() {
-            if filling.fill.terminal_failed(&self.volume)
-                || filling.fill.outstanding_commands(&self.volume) > 0
-            {
-                self.fail(SoakFailure::Fill { key: filling.key });
-            }
-            #[cfg(test)]
-            self.aborts(&filling, AbortSite::FinalTake);
-            filling.fill.abort();
-            self.aborted_fill = true;
+            self.end_fill(
+                filling,
+                false,
+                #[cfg(test)]
+                AbortSite::FinalTake,
+            );
         }
         let begun = Instant::now();
         let quiesced = loop {

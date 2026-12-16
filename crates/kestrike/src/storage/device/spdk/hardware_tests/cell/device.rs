@@ -701,6 +701,16 @@ impl<'a, 'l> Spdk<'a, 'l> {
         self.start_by((pair, Medium::Canary), ArenaRegistration::register, attach)
     }
 
+    /// `start_gated` starts a driver under the rig's `pair` and `Medium::Gate`.
+    /// An owner that fences the device itself issues its first medium read or write after its fence passes the gate.
+    pub(crate) fn start_gated(&mut self) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        self.start_by(
+            (self.pair, Medium::Gate),
+            ArenaRegistration::register,
+            attach,
+        )
+    }
+
     pub(super) fn start_under(
         &mut self,
         authority: &ServingAuthority,

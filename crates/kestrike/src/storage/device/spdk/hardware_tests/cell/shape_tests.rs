@@ -808,10 +808,17 @@ fn the_usage_text_names_the_variable_its_members_the_refusal_and_the_key() {
             ..keyed
         }
     };
-    for (keys, slot_words) in [(63, 1), (64, 2)] {
+    for (keys, slot_words) in [(63, 1), (64, 2), ((1 << 20) - 1, 1 << 14)] {
         let edge = ((1 << 23) - slot_words) * 64;
         assert_eq!(sized(keys, edge).guard(), Ok(Some(1 << 26)), "{keys}");
         assert_eq!(sized(keys, edge + 1).guard(), Ok(None), "{keys}");
+        let off = |shape: Shape| Shape {
+            bytes: shape.bytes + IO_UNIT as u64 - 1,
+            ..shape
+        };
+        let refused = Err("bytes: off the unit".to_owned());
+        assert_eq!(off(sized(keys, edge)).guard(), refused, "{keys}");
+        assert_eq!(off(sized(keys, edge - 1)).guard(), refused, "{keys}");
     }
     let owner = include_str!("owner.rs");
     assert_eq!(
