@@ -3617,6 +3617,29 @@ fn a_clock_that_fails_ahead_of_recovery_ends_clock_with_no_bump_and_no_driver() 
     );
 }
 
+/// The reading a tenure validates ahead of its recovery is the recovery's start: the incarnation takes no reading
+/// of its own between that one and its sequence. Of the clock's readings the first two, the preflight's and the
+/// recovery's entry, come ahead of the driver's start, and the third finds the driver started.
+#[test]
+fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_driver_started() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let setup = owner_setup();
+    let (mut rig, drivers) = rig(&arena);
+    let seen = std::cell::RefCell::new(Vec::new());
+    let ticks = || {
+        seen.borrow_mut().push(drivers.get());
+        boot_ticks()
+    };
+    let run = Run {
+        ticks_ns: &ticks,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert_eq!(tenured.open, Opened::Cold, "{tenured:?}");
+    let seen = seen.borrow();
+    assert_eq!(seen[..3], [0, 0, 1], "{seen:?}");
+}
+
 #[test]
 fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_refused_open() {
     let arena = shape().arena(TestPlatform::heap(4096));
