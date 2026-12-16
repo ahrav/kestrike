@@ -646,6 +646,15 @@ fn the_last_wait_gives_a_left_start_s_thread_a_stop_s_patience_ahead_of_a_signal
         Held::Gone,
         "the thread's SIGKILL ended the supervisor that ignored its SIGTERM"
     );
+    assert_eq!(
+        starts.unstopped(),
+        [
+            "the supervisor that the left start of own handed back: its supervisor ended \
+             behind the command's SIGKILL, so the supervisor's own stop of the step may be \
+             unfinished and the step may still run"
+        ],
+        "a late stop that ends behind SIGKILL is the command's to say"
+    );
 }
 
 #[test]

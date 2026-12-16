@@ -274,8 +274,9 @@ impl State {
 
     /// `probed` creates `PROBE`, moves it to `PROBED` with `rename` and unlinks the file under
     /// the name it then holds. `retire` starts each removal with the same rename, so a
-    /// directory whose file system refuses it is refused here. Either name that holds another
-    /// file than the probe stays as it is.
+    /// directory whose file system refuses it is refused here. A name that reads as another
+    /// file than the probe stays as it is. The reading of a name and its unlink are two steps,
+    /// as in `retire`.
     fn probed(&self, go: Go<'_>, rename: Rename<'_>) -> Result<(), String> {
         let path = &self.path;
         let unmade = |error: io::Error| {
@@ -284,14 +285,19 @@ impl State {
         go().map_err(unmade)?;
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
         let file = opened(&self.held, PROBE, flags, RECORD_MODE).map_err(unmade)?;
+        let unmoved = |error: io::Error| match error.kind() {
+            io::ErrorKind::AlreadyExists => format!(
+                "the state directory {path:?}: the rename of the probe finds {PROBED} taken: \
+                 {error}"
+            ),
+            _ => format!(
+                "the state directory {path:?} takes no rename that refuses a name which holds \
+                 an entry (renameat2 with RENAME_NOREPLACE), and each removal of a file the \
+                 command makes starts with one: {error}"
+            ),
+        };
         let moved = match go() {
-            Ok(()) => rename(&self.held, PROBE, PROBED).map_err(|error| {
-                format!(
-                    "the state directory {path:?} takes no rename that refuses a name which \
-                     holds an entry (renameat2 with RENAME_NOREPLACE), and each removal of a \
-                     file the command makes starts with one: {error}"
-                )
-            }),
+            Ok(()) => rename(&self.held, PROBE, PROBED).map_err(unmoved),
             Err(error) => Err(format!("the state directory {path:?}: {error}")),
         };
         let cleared = [PROBE, PROBED].into_iter().try_for_each(|name| {

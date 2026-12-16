@@ -108,7 +108,9 @@ directory with no link followed at its last name, takes an exclusive lock on it,
 run meets as a refusal, and requires it empty; creates the file cell-probe there, moves it to
 cell-probe.moved with the rename that each removal below starts with (renameat2 with
 RENAME_NOREPLACE) and unlinks it, and refuses a directory that refuses that rename, with the
-probe unlinked under the name it then holds; looks up and then opens KESTRIKE_CELL_TOOLS once
+probe unlinked under the name it then holds, where that name still reads as the probe (that
+reading and the unlink are two steps, as in each removal below); looks up and then opens
+KESTRIKE_CELL_TOOLS once
 as a regular file, asks the kernel whether the command's user may execute the opened file
 (faccessat2 with X_OK on that descriptor), copies it into a sealed memory file, takes the
 SHA-256 of that copy behind its seals and requires the SHA-256 of the bytes it read from the
@@ -124,7 +126,9 @@ own. The command waits for that thread until the limit's seconds less 365 have p
 the command's start, or until it records a signal. An admission that has not returned by then
 refuses the run and stays on its thread. That thread reads whether the command has left it
 ahead of the probe's create and ahead of its rename and starts neither from then on; the unlink
-of a probe it made is the one step it still starts.
+of a probe it made is the one step it still starts. Where the command exits while that thread
+stands between the probe's create and its unlink, as in a rename that does not return, the
+probe stays in the state directory under one of its two names, and no diagnostic names it.
 The command opens the workload file and the targets file each as a path (O_PATH) with no link
 followed, requires a regular file through that descriptor and opens that file through it for
 the read. So a FIFO, a device or a link at the last name is refused with no open of it for a
@@ -169,7 +173,8 @@ supervisor's process descriptor, requires it to answer as a child of the command
 supervisor through it with SIGTERM, SIGKILL and the waits below. Where that descriptor does not
 open or gives no answer, the thread stops the supervisor by the process id the start returned,
 which names the supervisor while the thread holds it unreaped. A stop of the thread's that
-fails is a diagnostic of the command behind its wait for every child. The thread stops that
+fails, or that ends the supervisor otherwise than behind SIGTERM, is a diagnostic of the
+command behind its wait for every child. The thread stops that
 supervisor only while the command lives, so the command's wait for every child, below, first
 waits for that thread to end.
 A step's exit 124 is its limit; 125 to 127 and 128 plus a signal's number can be the

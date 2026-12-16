@@ -26,6 +26,9 @@ type Word = libc::c_long;
 
 type Reader = JoinHandle<io::Result<Vec<u8>>>;
 
+/// What `stopped` returns for a child that ended behind its SIGTERM.
+const TERMED: &str = "it ended behind SIGTERM";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Output {
     Kept,
@@ -104,7 +107,8 @@ enum Slot {
 
 /// `Starts` holds the worker threads for which `launched` set `Slot::Left`. Each thread ends
 /// after its start returns and, for a child the start hands back, after `stopped_late` returns.
-/// A thread's result is the reason of a `stopped_late` that failed.
+/// A thread's result is what the command says of its `stopped_late`: the reason of a stop that
+/// failed, or the outcome of a stop that ended otherwise than behind SIGTERM.
 #[derive(Default)]
 pub(super) struct Starts(Mutex<Vec<JoinHandle<Option<String>>>>);
 
@@ -119,9 +123,9 @@ impl Starts {
         threads.iter().any(|start| !start.is_finished())
     }
 
-    /// `unstopped` takes each thread that has ended out of `self` and returns the reason of
-    /// each one whose stop of a supervisor failed, and one line for a thread that ended with
-    /// no result. A thread that still runs stays in `self`.
+    /// `unstopped` takes each thread that has ended out of `self` and returns the result of
+    /// each one that has one, and one line for a thread that ended with no result. A thread
+    /// that still runs stays in `self`.
     pub(super) fn unstopped(&self) -> Vec<String> {
         let mut threads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let (ended, out): (Vec<_>, Vec<_>) = std::mem::take(&mut *threads)
@@ -188,7 +192,8 @@ fn launched(
 /// A worker runs `start`; the caller waits for its result until `bound` or a recorded signal.
 /// If the caller sets `Slot::Left` before the worker hands off the child, the worker passes
 /// the child to `stopped_late` with `open`, and the caller adds the worker's thread to
-/// `starts`. The thread's result is the reason of a late stop that failed.
+/// `starts`. The thread's result is `None` for a supervisor that ended behind SIGTERM and the
+/// outcome of every other late stop.
 fn launched_by(
     start: impl FnOnce() -> io::Result<Child> + Send + 'static,
     name: &str,
@@ -209,13 +214,13 @@ fn launched_by(
             match (&*slot, started) {
                 (Slot::Left, Ok(child)) => {
                     drop(slot);
-                    let stopped = stopped_late(child, &label, &late, &open);
-                    stopped.err().map(|left| {
-                        format!(
-                            "the supervisor that the left start of {label} handed back is \
-                             not stopped: {left}"
-                        )
-                    })
+                    let handed =
+                        format!("the supervisor that the left start of {label} handed back");
+                    match stopped_late(child, &label, &late, &open) {
+                        Ok(TERMED) => None,
+                        Ok(end) => Some(format!("{handed}: {end}")),
+                        Err(left) => Some(format!("{handed} is not stopped: {left}")),
+                    }
                 }
                 (_, started) => {
                     *slot = Slot::Handed(started);
@@ -349,7 +354,7 @@ fn stopped(
         .map_err(unread)?
         .is_some()
     {
-        return Ok("it ended behind SIGTERM");
+        return Ok(TERMED);
     }
     kill().map_err(|error| format!("SIGKILL is not sent to {name}: {error}; it may still run"))?;
     match process::exited_within(child, patience.kill, None).map_err(unread)? {

@@ -605,11 +605,15 @@ fn a_directory_that_refuses_the_rename_of_a_removal_is_refused_with_no_entry_lef
     let reason = State::admitted_by(&path, &free, &taken)
         .err()
         .expect("a probe name that holds an entry refuses the directory");
-    assert!(
-        reason.ends_with(
-            "; cell-probe.moved holds another file than the probe, and that entry stays as it is"
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    assert_eq!(
+        reason,
+        format!(
+            "the state directory {path:?}: the rename of the probe finds cell-probe.moved \
+             taken: {exists}; cell-probe.moved holds another file than the probe, and that \
+             entry stays as it is"
         ),
-        "{reason}"
+        "a rename that the flag refuses at a taken name is no file system without the flag"
     );
     assert_eq!(names(&path), [PROBED]);
     assert_eq!(
