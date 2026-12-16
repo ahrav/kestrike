@@ -2,7 +2,9 @@
 //! One owner process runs per attached volume. Each run of it, an incarnation, derives its role from the volume
 //! record and the shard record ([`recover::role`]), acquires at most one tenure through the sequence that role
 //! names, and ends through one [`Exit`]. A waiting standby runs one takeover per accepted nomination until one
-//! acquires its tenure or ends the incarnation. [`inputs`] builds the values the sequences and the owner's poll take, and
+//! acquires its tenure or ends the incarnation. [`config`] reads an owner's configuration file and [`keys`] its
+//! clients' principal key file, each refusing a bad file by its key before any device or store access.
+//! [`inputs`] builds the values the sequences and the owner's poll take, and
 //! computes the peers they bind.
 //! [`fencer`] adapts any reservation-capable driver to the device halves of the restart, the fresh first acquisition
 //! and the takeover before the volume attaches. [`recover::recover`] runs a restart or fresh role's sequence through
@@ -17,6 +19,9 @@
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
 //! the host report once per period and nominates the local standby process.
+//! [`supervise`] is the supervisor's policy for one volume's incarnations, as a value its caller steps: it decides
+//! each start with its incarnation, the backoff between incarnations, the hand-over of an ended incarnation's
+//! final status and the stop, and holds STARTING-ORDER's supervisor side.
 //!
 //! Invariants:
 //!
@@ -44,17 +49,22 @@
 //!   role again.
 
 pub mod agent;
+pub mod config;
 pub mod duties;
 pub mod exit;
 pub mod fallback;
 pub mod fencer;
 pub mod gate;
 pub mod inputs;
+pub mod keys;
 pub mod lane;
 pub mod link;
 pub mod recover;
 pub mod renewal;
 pub mod serve;
+pub mod supervise;
+#[cfg(test)]
+mod supervise_rules;
 
 pub use agent::Agent;
 pub use duties::Duties;

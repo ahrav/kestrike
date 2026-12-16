@@ -27,7 +27,9 @@ mod tests;
 
 const ENDING: &str = ".itf.json";
 
-/// The largest trace or model [`read`] takes, in bytes.
+/// A reader refuses a trace or model text of more than `LIMIT` bytes.
+/// A reader holds its text in memory, and the limit bounds that memory.
+/// Each committed trace and model holds at most `LIMIT / 100` bytes.
 pub(crate) const LIMIT: u64 = 64 << 20;
 
 /// `metadata` holds `steps`, `recipe` or both, so [`Trace::steps`] always has a count.

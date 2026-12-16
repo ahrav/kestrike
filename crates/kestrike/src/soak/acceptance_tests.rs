@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 
 use super::SMOKE;
 use super::acceptance::{
-    CHANGED, Judged, STOPPED, Sink, Stepped, Threaded, UNREAD, attach, concluded, exit_status,
-    limits, moved, printed, step,
+    CHANGED, Judged, STOPPED, Sink, Stepped, Threaded, UNREAD, Unjudged, accepted, attach,
+    concluded, exit_status, limits, printed, reported, step,
 };
 use super::bound::{Recorded, names_mappings, recorded};
-use crate::bind::{DeviceKind, Host, NvmeBinding, format_pci};
+use crate::bind::{DeviceKind, Host, NvmeBinding, OwnerLock, format_pci};
 use crate::failover::evidence::Pair;
 use crate::failover::identity::{Exhid, Key};
 use crate::native::{Environment, Watchdog, registration_tests};
@@ -24,8 +24,8 @@ use crate::storage::device::{
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
-    BufferArena, CommandToken, DeviceRange, Disk, DmaRange, Provenance, RefusalReason,
-    ReservationCommand, SpdkAttachError,
+    BufferArena, CommandToken, DeviceRange, Disk, DmaRange, Named, OpenReport, Provenance,
+    RefusalReason, ReservationCommand, SpdkAttachError, Unreported,
 };
 
 /// The scripted controller's Get Features reads back this host identifier.
@@ -66,7 +66,7 @@ struct Ran {
     first_line: String,
     judged: Judged,
     armed: bool,
-    printed: Result<(), String>,
+    printed: Result<(), Unjudged>,
     calls: Vec<Call>,
     /// The extended host identifier the connect's options carried.
     host_id: Option<[u8; 16]>,
@@ -74,16 +74,16 @@ struct Ran {
     maps: usize,
     state: (Vec<std::ffi::OsString>, Vec<std::ffi::OsString>),
     log: Vec<String>,
-    outcome: Result<Judged, String>,
+    outcome: Result<Judged, Unjudged>,
 }
 
 struct Ended {
     judged: Judged,
     /// `armed` records whether the watchdog was running before [`concluded`] began teardown.
     armed: bool,
-    printed: Result<(), String>,
+    printed: Result<(), Unjudged>,
     log: Vec<String>,
-    outcome: Result<Judged, String>,
+    outcome: Result<Judged, Unjudged>,
 }
 
 /// The teardown order behind a step's watchdog: the timer finalizer, the environment finalizer, the arena's release.
@@ -189,7 +189,7 @@ fn hooked(row: usize, live: Live, bdf: &str, out: &mut dyn Sink, hook: impl FnOn
         &setup.lock,
         registration,
         provenance,
-        &nvme,
+        Named::of(&nvme).unwrap(),
         limits().unwrap(),
         out,
     )
@@ -233,6 +233,19 @@ fn printing(row: usize, live: Live, bdf: &str) -> (String, Ran, Vec<Call>) {
     (text, ran, at_flush)
 }
 
+fn text(unjudged: &Unjudged) -> &str {
+    let (Unjudged::Error(text) | Unjudged::Undelivered(text)) = unjudged;
+    text
+}
+
+fn unprinted<T>(text: &str) -> Result<T, Unjudged> {
+    Err(Unjudged::Error(text.to_owned()))
+}
+
+fn undelivered<T>(text: &str) -> Result<T, Unjudged> {
+    Err(Unjudged::Undelivered(text.to_owned()))
+}
+
 fn child(name: &str, body: fn()) {
     isolated(&format!("soak::acceptance_tests::{name}"), body);
 }
@@ -258,33 +271,81 @@ const PAIR: &str = "host_id=unset";
 const EBS_MODEL: &str =
     "model=\"Amazon Elastic Block Store\" pci=1d0f:8061 sector_size=512 capacity=68719476736";
 
+const NVME_MODEL: &str =
+    "model=\"Amazon EC2 NVMe Instance Storage\" pci=1d0f:cd01 sector_size=512 capacity=68719476736";
+
+/// The device line of a report on the scripted volume. `named` holds the line's `kind` and `serial` words, and
+/// `reasons` every word behind the verdict.
+fn device_line(named: &str, verdict: &str, reasons: &str) -> String {
+    format!("device {named} volume=vol-0123456789abcdef0 verdict={verdict} {reasons}")
+}
+
+/// One reason of a device line for each listed slot: `slots` holds the text of S1 to S4 behind the slot's name,
+/// and `listed` the positions the line names, from zero.
+fn slot_reasons(slots: [&str; 4], listed: &[usize]) -> String {
+    let reasons: Vec<String> = (listed.iter())
+        .map(|&at| format!("supply=S{} reason={}", at + 1, slots[at]))
+        .collect();
+    reasons.join(" ")
+}
+
+/// The slot lines of a record, from the text of S1 to S4 behind the slot's name.
+fn slot_lines(slots: [&str; 4]) -> String {
+    let lines: Vec<String> = (slots.iter().enumerate())
+        .map(|(at, slot)| format!("S{} {slot}", at + 1))
+        .collect();
+    lines.join("\n")
+}
+
+const ACCEPTED_EBS: [&str; 4] = [
+    "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+    "Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
+    "Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true shared_namespace=false",
+    "Mechanism::ControlPlaneListing reading=nothing-at-attach",
+];
+
+const EBS_DEVICE: &str = "kind=ebs serial=vol0123456789abcdef0";
+
+const NVME_DEVICE: &str = "kind=nvme serial=AWS1F2E3D4C5B6A79801";
+
 fn accepted_ebs(bdf: &str) -> String {
     [
-        &format!("{INSTANCE} address={bdf} kind=ebs serial=vol0123456789abcdef0 nsid=1"),
+        &format!("{INSTANCE} address={bdf} {EBS_DEVICE} nsid=1"),
         EBS_MODEL,
         PAIR,
-        "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
-        "S2 Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
-        "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true shared_namespace=false",
-        "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
+        &slot_lines(ACCEPTED_EBS),
         "verdict=accepted",
+        &device_line(
+            EBS_DEVICE,
+            "accepted",
+            &slot_reasons(ACCEPTED_EBS, &[0, 1, 2, 3]),
+        ),
         "",
     ]
     .join("\n")
 }
 
 fn refused_nvme(provenance: &str, bdf: &str) -> String {
+    let reach = format!(
+        "Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
+    );
+    let slots = [
+        "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+        "Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
+        &reach,
+        "SupplyRefusal::NoMechanism reading=nothing-at-attach",
+    ];
     [
-        &format!("{provenance} address={bdf} kind=nvme serial=AWS1F2E3D4C5B6A79801 nsid=1"),
+        &format!("{provenance} address={bdf} {NVME_DEVICE} nsid=1"),
         "model=\"Amazon EC2 NVMe Instance Storage\" pci=1d0f:cd01 sector_size=512 capacity=68719476736",
         PAIR,
-        "S1 Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
-        "S2 Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
-        &format!(
-            "S3 Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
-        ),
-        "S4 SupplyRefusal::NoMechanism reading=nothing-at-attach",
+        &slot_lines(slots),
         "verdict=refused",
+        &device_line(
+            NVME_DEVICE,
+            "refused",
+            "supply=S4 reason=SupplyRefusal::NoMechanism reading=nothing-at-attach",
+        ),
         "",
     ]
     .join("\n")
@@ -337,6 +398,7 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                     "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
                     "Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
                     "extended_host_id=false reservations=false",
+                    &[3][..],
                 ),
                 (
                     2,
@@ -345,6 +407,7 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                     "ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
                     "ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=none",
                     "extended_host_id=false reservations=false",
+                    &[0, 1, 3][..],
                 ),
                 (
                     3,
@@ -353,20 +416,28 @@ fn the_nvme_and_each_hdd_step_print_each_supply_verdict_and_refuse() {
                     "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
                     "Mechanism::IdentifyAtomicUnit sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=32 unit_source=both",
                     "extended_host_id=false reservations=false",
+                    &[3][..],
                 ),
             ];
-            for (row, kind, model, durable, atomic, ownership) in cases {
+            for (row, kind, model, durable, atomic, ownership, refusing) in cases {
                 let bdf = format!("0000:5c:1b.{row}");
                 let (out, ran, _) = printing(row, Live::Recorded, &bdf);
+                let reach = format!(
+                    "Mechanism::SingleReach {ownership} share_fits=true shared_namespace=false {FACTS}"
+                );
+                let slots = [
+                    durable,
+                    atomic,
+                    &reach,
+                    "SupplyRefusal::NoMechanism reading=nothing-at-attach",
+                ];
                 let expected = [
                     format!("{INSTANCE} address={bdf} {kind} nsid=1"),
                     format!("{model} capacity=68719476736"),
                     PAIR.to_owned(),
-                    format!("S1 {durable}"),
-                    format!("S2 {atomic}"),
-                    format!("S3 Mechanism::SingleReach {ownership} share_fits=true shared_namespace=false {FACTS}"),
-                    "S4 SupplyRefusal::NoMechanism reading=nothing-at-attach".to_owned(),
+                    slot_lines(slots),
                     "verdict=refused".to_owned(),
+                    device_line(kind, "refused", &slot_reasons(slots, refusing)),
                     String::new(),
                 ]
                 .join("\n");
@@ -404,14 +475,29 @@ fn an_accepted_single_reach_step_prints_s3_single_reach_with_its_five_facts_then
         || {
             let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
             let (out, ran, _) = printing(1, Live::Recorded, "0000:5c:1b.4");
-            let s3 = out.lines().find(|line| line.starts_with("S3 ")).unwrap();
-            assert_eq!(
-                s3,
-                format!(
-                    "S3 Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
-                )
+            let reach = format!(
+                "Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false {FACTS}"
             );
-            assert_eq!(out.lines().nth(7), Some("verdict=accepted"), "{out}");
+            let slots = [
+                "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false",
+                "Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block",
+                &reach,
+                "Mechanism::LabelAtOpen reading=label-at-open state=instance limit=a-failure-under-a-running-instance-shows-as-io-errors-and-at-the-next-open",
+            ];
+            let expected = [
+                &format!("{INSTANCE} address=0000:5c:1b.4 {NVME_DEVICE} nsid=1"),
+                NVME_MODEL,
+                PAIR,
+                &slot_lines(slots),
+                "verdict=accepted",
+                &device_line(NVME_DEVICE, "accepted", &slot_reasons(slots, &[0, 1, 2, 3])),
+                "",
+            ]
+            .join("\n");
+            assert_eq!(
+                out, expected,
+                "the device line holds each slot line's text behind its name, the reach facts included"
+            );
             assert_eq!((ran.judged, ran.armed), (Judged::Accepted, true));
             assert!(!ran.calls.contains(&Call::GetFeature), "{:?}", ran.calls);
             assert!(!ran.commanded, "{:?}", ran.calls);
@@ -429,7 +515,15 @@ fn an_attach_refusal_other_than_unsupplied_prints_its_code_and_the_value_read() 
             let (out, ran, _) = printing(0, Live::Serial("vol0fedcba9876543210"), "0000:5c:1c.0");
             assert_eq!(
                 out,
-                "kestrike-soak: attach: SpdkAttachError::Identity part=serial read=\"vol0fedcba9876543210\"\n"
+                format!(
+                    "{}\n",
+                    device_line(
+                        EBS_DEVICE,
+                        "refused",
+                        "reason=SpdkAttachError::Identity part=serial read=\"vol0fedcba9876543210\""
+                    )
+                ),
+                "the report is the device line alone, under the recorded serial"
             );
             assert_eq!((ran.judged, ran.armed), (Judged::Refused, true));
             assert_eq!(ran.log, TORN);
@@ -525,7 +619,7 @@ fn terminate() {
 fn stopped_by_the_request(ran: Ran, out: &[u8]) {
     assert!(out.is_empty(), "the step printed {out:?}");
     assert_eq!(ran.judged, Judged::Refused);
-    assert_eq!(ran.printed, Err(STOPPED.to_owned()));
+    assert_eq!(ran.printed, unprinted(STOPPED));
     assert_eq!(ran.log, TORN);
     assert_eq!(
         exit_status(ran.outcome),
@@ -704,10 +798,7 @@ fn a_sigterm_behind_the_second_read_leaves_the_printed_record_and_its_status() {
     child(
         "a_sigterm_behind_the_second_read_leaves_the_printed_record_and_its_status",
         || {
-            for (row, bdf, verdict, status) in [
-                (0, "0000:5c:1a.7", "verdict=accepted", 0),
-                (1, "0000:5c:1b.6", "verdict=refused", 1),
-            ] {
+            for (row, bdf, status) in [(0, "0000:5c:1a.7", 0), (1, "0000:5c:1b.6", 1)] {
                 let _serving = crate::net::serving::Serving::try_installed().unwrap();
                 let mut out = Raising(Vec::new());
                 let ran = run(row, Live::Recorded, bdf, &mut out);
@@ -721,7 +812,6 @@ fn a_sigterm_behind_the_second_read_leaves_the_printed_record_and_its_status() {
                     _ => refused_nvme(INSTANCE, bdf),
                 };
                 assert_eq!(text, whole, "row {row}: the sink took the record once");
-                assert!(text.ends_with(&format!("{verdict}\n")), "row {row}: {text}");
                 assert_eq!(ran.printed, Ok(()), "row {row}");
                 assert_eq!(ran.log, TORN, "row {row}");
                 assert_eq!(exit_status(ran.outcome), (status, None), "row {row}");
@@ -776,7 +866,7 @@ fn a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_ke
                     &setup.lock,
                     registration,
                     provenance,
-                    mappings.nvme.as_ref().unwrap(),
+                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
                     limits().unwrap(),
                     out,
                 );
@@ -786,9 +876,9 @@ fn a_refused_unregistration_behind_a_refusal_ends_the_step_with_its_error_and_ke
                     "unregister: "
                 };
                 assert!(
-                    stepped
-                        .as_ref()
-                        .is_err_and(|error| error.starts_with(prefix)),
+                    stepped.as_ref().is_err_and(|error| {
+                        text(error).starts_with(prefix) && error.status() == 2 + u8::from(closed)
+                    }),
                     "{closed}: {:?}",
                     stepped.map(|stepped| stepped.printed)
                 );
@@ -916,17 +1006,19 @@ fn an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_s
         "an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_stops",
         || {
             let (out, ran, at_flush) = printing(0, Live::VolatileCache, "0000:5c:1d.0");
+            let slots = [
+                "ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
+                "ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
+                ACCEPTED_EBS[2],
+                ACCEPTED_EBS[3],
+            ];
             let expected = [
-                &format!(
-                    "{INSTANCE} address=0000:5c:1d.0 kind=ebs serial=vol0123456789abcdef0 nsid=1"
-                ),
+                &format!("{INSTANCE} address=0000:5c:1d.0 {EBS_DEVICE} nsid=1"),
                 EBS_MODEL,
                 PAIR,
-                "S1 ProfileRefusal::VolatileWriteCache volatile_write_cache=true",
-                "S2 ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=31 namespace_atomics=true unit=none",
-                "S3 Mechanism::NvmeReservations extended_host_id=true reservations=true share_fits=true shared_namespace=false",
-                "S4 Mechanism::ControlPlaneListing reading=nothing-at-attach",
+                &slot_lines(slots),
                 "verdict=refused",
+                &device_line(EBS_DEVICE, "refused", &slot_reasons(slots, &[0, 1])),
                 "",
             ]
             .join("\n");
@@ -937,6 +1029,517 @@ fn an_attached_ebs_driver_with_a_refused_supply_prints_its_record_refused_then_s
             assert!(!ran.commanded, "{:?}", ran.calls);
             assert_eq!(ran.maps, 0, "the registration is never mapped");
             assert_eq!(exit_status(ran.outcome), (1, None));
+        },
+    );
+}
+
+#[test]
+fn an_attached_ebs_driver_whose_atomic_units_disagree_reports_s2_alone_with_its_code_and_reading() {
+    child(
+        "an_attached_ebs_driver_whose_atomic_units_disagree_reports_s2_alone_with_its_code_and_reading",
+        || {
+            let (out, ran, at_flush) = printing(0, Live::Nawupf15, "0000:5c:1d.4");
+            let slots = [
+                ACCEPTED_EBS[0],
+                "AtomicsRefusal::UnitsDisagree standard=16 vendor=32 sector_size=512 awupf=0 nawupf=15 namespace_atomics=true unit=none",
+                ACCEPTED_EBS[2],
+                ACCEPTED_EBS[3],
+            ];
+            let expected = [
+                &format!("{INSTANCE} address=0000:5c:1d.4 {EBS_DEVICE} nsid=1"),
+                EBS_MODEL,
+                PAIR,
+                &slot_lines(slots),
+                "verdict=refused",
+                &device_line(
+                    EBS_DEVICE,
+                    "refused",
+                    "supply=S2 reason=AtomicsRefusal::UnitsDisagree standard=16 vendor=32 sector_size=512 awupf=0 nawupf=15 namespace_atomics=true unit=none",
+                ),
+                "",
+            ]
+            .join("\n");
+            assert_eq!(out, expected);
+            assert_eq!((ran.judged, ran.armed), (Judged::Refused, true));
+            stopped_after_the_flush(&at_flush, &ran);
+            assert_eq!(exit_status(ran.outcome), (1, None));
+        },
+    );
+}
+
+#[test]
+fn a_shared_namespace_refuses_the_nvme_step_and_the_device_line_names_each_refused_supply() {
+    child(
+        "a_shared_namespace_refuses_the_nvme_step_and_the_device_line_names_each_refused_supply",
+        || {
+            let shared = "SupplyRefusal::SharedNamespace extended_host_id=false reservations=false share_fits=true shared_namespace=true";
+            let durable = "Mechanism::CompletionWithoutVolatileCache volatile_write_cache=false";
+            let sealed = "Mechanism::Sealed sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=1 unit_source=one-block";
+            let cases = [
+                (
+                    false,
+                    "SupplyRefusal::NoMechanism reading=nothing-at-attach",
+                    &[2, 3][..],
+                ),
+                (
+                    true,
+                    "Mechanism::LabelAtOpen reading=label-at-open state=instance limit=a-failure-under-a-running-instance-shows-as-io-errors-and-at-the-next-open",
+                    &[2][..],
+                ),
+            ];
+            for (assumed, loss, refusing) in cases {
+                let _assumed =
+                    assumed.then(|| crate::storage::device::assume_supplies(DeviceKind::Nvme));
+                let bdf = format!("0000:5c:1e.{}", u8::from(assumed));
+                let (out, ran, _) = printing(1, Live::Nmic1, &bdf);
+                let slots = [durable, sealed, shared, loss];
+                let expected = [
+                    format!("{INSTANCE} address={bdf} {NVME_DEVICE} nsid=1"),
+                    "model=\"Amazon EC2 NVMe Instance Storage\" pci=1d0f:cd01 sector_size=512 capacity=68719476736".to_owned(),
+                    PAIR.to_owned(),
+                    slot_lines(slots),
+                    "verdict=refused".to_owned(),
+                    device_line(NVME_DEVICE, "refused", &slot_reasons(slots, refusing)),
+                    String::new(),
+                ]
+                .join("\n");
+                assert_eq!(out, expected, "assumed {assumed}");
+                assert_eq!((ran.judged, ran.armed), (Judged::Refused, true));
+                let unissued = [Call::GetFeature, Call::AllocQpair];
+                assert!(
+                    !ran.commanded && !unissued.iter().any(|call| ran.calls.contains(call)),
+                    "assumed {assumed}: the attach ended unsupplied: {:?}",
+                    ran.calls
+                );
+                assert_eq!(exit_status(ran.outcome), (1, None), "assumed {assumed}");
+            }
+        },
+    );
+}
+
+#[test]
+fn a_refused_queue_pair_prints_the_record_then_the_device_line_with_its_code() {
+    child(
+        "a_refused_queue_pair_prints_the_record_then_the_device_line_with_its_code",
+        || {
+            let (out, ran, _) = printing(0, Live::NoQpair, "0000:5c:1d.5");
+            let expected = [
+                &format!("{INSTANCE} address=0000:5c:1d.5 {EBS_DEVICE} nsid=1"),
+                EBS_MODEL,
+                PAIR,
+                &slot_lines(ACCEPTED_EBS),
+                "verdict=accepted",
+                &device_line(EBS_DEVICE, "refused", "reason=SpdkAttachError::Qpair"),
+                "",
+            ]
+            .join("\n");
+            assert_eq!(
+                out, expected,
+                "the record the attach formed stands above the refusal that followed it"
+            );
+            assert_eq!((ran.judged, ran.armed), (Judged::Refused, true));
+            assert!(ran.calls.contains(&Call::AllocQpair), "{:?}", ran.calls);
+            assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
+            assert!(!ran.commanded, "{:?}", ran.calls);
+            assert_eq!(ran.log, TORN);
+            assert_eq!(exit_status(ran.outcome), (1, None));
+        },
+    );
+}
+
+#[test]
+fn a_mappings_field_outside_the_device_line_s_rule_ends_the_mode_with_status_2_ahead_of_every_native_step()
+ {
+    child(
+        "a_mappings_field_outside_the_device_line_s_rule_ends_the_mode_with_status_2_ahead_of_every_native_step",
+        || {
+            let fields: [(&str, Differ); 5] = [
+                ("nvme.volume", |nvme| {
+                    nvme.volume = "vol-1 verdict accepted".to_owned();
+                }),
+                ("nvme.volume", |nvme| {
+                    nvme.volume = "vol0123456789abcdef0".to_owned();
+                }),
+                ("nvme.volume", |nvme| {
+                    nvme.volume = "vol-0123456789abcdef01".to_owned();
+                }),
+                ("nvme.volume", |nvme| {
+                    nvme.volume = "vol-0123456789ABCDEF0".to_owned();
+                }),
+                ("nvme.serial", |nvme| {
+                    nvme.serial = "vol0123456789abcdef01".to_owned();
+                }),
+            ];
+            let unprinted =
+                crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-entry", 0o700);
+            let said = std::fs::File::create(unprinted.join("out")).unwrap();
+            for (function, (field, change)) in fields.into_iter().enumerate() {
+                let setup = recorded_attach(1, Live::Recorded, &format!("0000:5c:18.{function}"));
+                let mut file = setup.lock.mappings().unwrap();
+                change(file.nvme.as_mut().unwrap());
+                file.write(&setup.state.join("mappings")).unwrap();
+                let read = recorded(setup.host(), &setup.lock).unwrap();
+                assert_eq!(
+                    Some(&read.nvme),
+                    file.nvme.as_ref(),
+                    "{field}: the checked read"
+                );
+                let mut opened = false;
+                let outcome = on_standard_output(Some(&said), || {
+                    accepted(
+                        setup.host(),
+                        || Ok::<_, String>(&setup.lock),
+                        |_, _, _, _| {
+                            opened = true;
+                            Ok(Judged::Accepted)
+                        },
+                    )
+                });
+                assert!(
+                    !opened,
+                    "{field}: the mode went on to the part that holds its native steps"
+                );
+                assert!(calls().is_empty(), "{field}: {:?}", calls());
+                assert_eq!(
+                    std::fs::read(unprinted.join("out")).unwrap(),
+                    b"",
+                    "{field}: the mode printed a report"
+                );
+                assert_eq!(
+                    exit_status(outcome),
+                    (
+                        2,
+                        Some(format!("kestrike-soak: mappings: Format({field:?})"))
+                    ),
+                    "{field}"
+                );
+            }
+            std::fs::remove_file(unprinted.join("out")).unwrap();
+            std::fs::remove_dir(&unprinted).unwrap();
+            let setup = recorded_attach(1, Live::Recorded, "0000:5c:18.7");
+            let file = setup.lock.mappings().unwrap();
+            let outcome = accepted(
+                setup.host(),
+                || Ok::<_, String>(&setup.lock),
+                |lock, provenance, device, _| {
+                    assert!(std::ptr::eq(lock, &raw const setup.lock));
+                    assert_eq!(Some(device.entry()), file.nvme.as_ref());
+                    assert_eq!(
+                        (provenance.instance, provenance.boot),
+                        (file.instance.as_str(), file.boot.as_str())
+                    );
+                    Ok(Judged::Accepted)
+                },
+            );
+            assert_eq!(
+                outcome,
+                Ok(Judged::Accepted),
+                "an entry inside the rule reaches the open with the checked read"
+            );
+        },
+    );
+}
+
+#[test]
+fn the_device_line_names_the_checked_volume_whatever_the_file_holds_behind_the_connect_s_read() {
+    child(
+        "the_device_line_names_the_checked_volume_whatever_the_file_holds_behind_the_connect_s_read",
+        || {
+            const CHECKED: &str = "vol-0c0ffee0c0ffee0c1";
+            const LATER: &str = "vol-0fedcba9876543210";
+            for (function, assumed, verdict, status) in
+                [(4, false, "refused", 1), (5, true, "accepted", 0)]
+            {
+                let _assumed =
+                    assumed.then(|| crate::storage::device::assume_supplies(DeviceKind::Nvme));
+                let setup = recorded_attach(1, Live::Recorded, &format!("0000:5c:18.{function}"));
+                let path = setup.state.join("mappings");
+                let mut file = setup.lock.mappings().unwrap();
+                let fixture =
+                    std::mem::replace(&mut file.nvme.as_mut().unwrap().volume, CHECKED.to_owned());
+                file.write(&path).unwrap();
+                let Recorded {
+                    instance,
+                    boot,
+                    nvme,
+                } = recorded(setup.host(), &setup.lock).unwrap();
+                assert_eq!(nvme.volume, CHECKED, "{verdict}: the checked read");
+                let provenance = Provenance {
+                    instance: &instance,
+                    boot: &boot,
+                };
+                let mut later = file.clone();
+                later.nvme.as_mut().unwrap().volume = LATER.to_owned();
+                let replaced = later.clone();
+                Scripted::on_connect(Box::new(move || later.write(&path).unwrap()));
+                let (out, ended) = stepping(&setup, provenance, &nvme);
+                assert_eq!(
+                    setup.lock.mappings().unwrap(),
+                    replaced,
+                    "{verdict}: the connect rewrote the file behind the attach's read"
+                );
+                let out = String::from_utf8(out).unwrap();
+                let line = out.lines().last().unwrap_or_default();
+                assert!(
+                    line.starts_with(&format!(
+                        "device {NVME_DEVICE} volume={CHECKED} verdict={verdict} "
+                    )),
+                    "{verdict}: {out}"
+                );
+                assert!(
+                    !out.contains(LATER) && !out.contains(&fixture),
+                    "{verdict}: the output names the checked volume alone: {out}"
+                );
+                assert_eq!(exit_status(ended.outcome), (status, None), "{verdict}");
+            }
+        },
+    );
+}
+
+/// `on_standard_output` runs `body` with descriptor 1 redirected to `target` or closed for `None`. It restores
+/// descriptor 1 before returning `body`'s value or resuming its panic.
+fn on_standard_output<R>(target: Option<&std::fs::File>, body: impl FnOnce() -> R) -> R {
+    use std::os::fd::{AsFd, AsRawFd};
+    let saved = std::io::stdout().as_fd().try_clone_to_owned().unwrap();
+    // SAFETY: the calling child process runs this one case, which reserves the process-wide descriptor 1.
+    let placed = unsafe {
+        match target {
+            Some(target) => libc::dup2(target.as_raw_fd(), 1),
+            None => libc::close(1),
+        }
+    };
+    assert!(placed >= 0, "descriptor 1 takes the case's state");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    // SAFETY: `saved` is a live descriptor this function owns, and `dup2` repoints descriptor 1 at it.
+    assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 1) }, 1);
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[derive(Clone, Copy)]
+enum Behind<'f> {
+    Kept,
+    Closed,
+    Moved(&'f std::fs::File),
+}
+
+fn scripted(
+    host: &Host,
+    log: &RefCell<Vec<String>>,
+    lock: &OwnerLock,
+    provenance: Provenance<'_>,
+    device: Named<'_>,
+    out: &mut dyn Sink,
+) -> Result<Judged, Unjudged> {
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let registration = registration_tests::registered(&env, &arena);
+    let stepped = step::<Scripted>(
+        host,
+        lock,
+        registration,
+        provenance,
+        device,
+        limits().unwrap(),
+        out,
+    )?;
+    concluded(stepped, finishing(env, log), releasing(arena, log))
+}
+
+fn mode(
+    setup: &crate::bind::authority_tests::Setup,
+    log: &RefCell<Vec<String>>,
+    behind: Behind<'_>,
+) -> Result<Judged, Unjudged> {
+    accepted(
+        setup.host(),
+        || Ok::<_, String>(&setup.lock),
+        |lock, provenance, device, out| {
+            let mut open = || scripted(setup.host(), log, lock, provenance, device, out);
+            match behind {
+                Behind::Kept => open(),
+                Behind::Closed => on_standard_output(None, open),
+                Behind::Moved(target) => on_standard_output(Some(target), open),
+            }
+        },
+    )
+}
+
+fn stopped_and_torn(log: &RefCell<Vec<String>>, case: &str) {
+    assert_eq!(calls().last(), Some(&Call::Detach), "{case}: {:?}", calls());
+    assert_eq!(log.take(), TORN, "{case}");
+}
+
+#[test]
+fn the_mode_s_standard_output_returns_each_error_of_descriptor_1() {
+    child(
+        "the_mode_s_standard_output_returns_each_error_of_descriptor_1",
+        || {
+            use std::io::Write;
+            let base = owner_lock_scratch("closed-output");
+            let state = state_dir(&base, 0o700);
+            let unduplicated = on_standard_output(None, || {
+                super::acceptance::device_acceptance(&state.join("mappings"), false)
+            });
+            let line = "standard output: Bad file descriptor (os error 9)";
+            assert_eq!(
+                unduplicated,
+                undelivered(line),
+                "a descriptor 1 that cannot be duplicated gives the mode the duplication's error"
+            );
+            assert_eq!(
+                exit_status(unduplicated),
+                (3, Some(format!("kestrike-soak: {line}")))
+            );
+            assert_eq!(
+                entries(&state),
+                ["mappings"],
+                "the mode ended ahead of the owner lock"
+            );
+            drop(super::bound::owner_lock(&state.join("mappings")).unwrap());
+            assert_eq!(
+                entries(&state),
+                ["bind.lock", "mappings"],
+                "the state directory admits an owner lock"
+            );
+            std::fs::remove_dir_all(&base).unwrap();
+
+            let log = RefCell::new(Vec::new());
+            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-output", 0o700);
+            let create = |name: &str| std::fs::File::create(dir.join(name)).unwrap();
+            let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+            drop(create("unwritable"));
+            let unwritable = std::fs::File::open(dir.join("unwritable")).unwrap();
+            let setup = recorded_attach(0, Live::Recorded, "0000:5c:1a.0");
+            let (handle, refused) = on_standard_output(Some(&unwritable), || {
+                let mut handle = std::io::stdout();
+                let written = handle.write_all(b"record\n").and_then(|()| handle.flush());
+                (
+                    written.map_err(|error| error.kind()),
+                    mode(&setup, &log, Behind::Kept),
+                )
+            });
+            assert_eq!(
+                handle,
+                Ok(()),
+                "the premise: the standard handle reads a write that a descriptor 1 open for reading alone refuses as written"
+            );
+            assert_eq!(refused, undelivered(line));
+            stopped_and_torn(&log, "read-only");
+            assert_eq!(
+                exit_status(refused),
+                (3, Some(format!("kestrike-soak: {line}")))
+            );
+            assert_eq!(read("unwritable"), "");
+
+            let full = std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            let setup = recorded_attach(0, Live::Recorded, "0000:5c:1a.1");
+            let refused = on_standard_output(Some(&full), || mode(&setup, &log, Behind::Kept));
+            let line = "standard output: No space left on device (os error 28)";
+            assert_eq!(refused, undelivered(line));
+            stopped_and_torn(&log, "full");
+            assert_eq!(
+                exit_status(refused),
+                (3, Some(format!("kestrike-soak: {line}")))
+            );
+
+            let second = create("second");
+            for (function, case, behind) in [
+                (2, "moved", Behind::Moved(&second)),
+                (3, "closed", Behind::Closed),
+            ] {
+                let bdf = format!("0000:5c:1a.{function}");
+                let setup = recorded_attach(0, Live::Recorded, &bdf);
+                let first = create(case);
+                let delivered = on_standard_output(Some(&first), || mode(&setup, &log, behind));
+                assert_eq!(delivered, Ok(Judged::Accepted), "{case}");
+                stopped_and_torn(&log, case);
+                assert_eq!(exit_status(delivered), (0, None), "{case}");
+                assert_eq!(
+                    read(case),
+                    accepted_ebs(&bdf),
+                    "{case}: the duplicate taken at the mode's start holds one whole report"
+                );
+                assert_eq!(
+                    read("second"),
+                    "",
+                    "{case}: the file placed on descriptor 1 behind the duplicate"
+                );
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        },
+    );
+}
+
+fn signals(field: &str) -> u64 {
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .unwrap();
+    u64::from_str_radix(line.trim(), 16).unwrap()
+}
+
+#[test]
+fn a_report_that_meets_the_file_size_limit_ends_with_status_3_behind_the_stop_and_the_teardown() {
+    child(
+        "a_report_that_meets_the_file_size_limit_ends_with_status_3_behind_the_stop_and_the_teardown",
+        || {
+            use std::io::{Seek, SeekFrom};
+            const LIMIT: u64 = 1 << 20;
+            let xfsz = 1_u64 << (libc::SIGXFSZ - 1);
+            let mut set = MaybeUninit::<libc::sigset_t>::uninit();
+            // SAFETY: `SIG_DFL` selects the kernel's default disposition for `SIGXFSZ` alone, and `pthread_sigmask`
+            // reads the set that `sigemptyset` and `sigaddset` initialized with that signal.
+            unsafe {
+                assert_ne!(libc::signal(libc::SIGXFSZ, libc::SIG_DFL), libc::SIG_ERR);
+                assert_eq!(libc::sigemptyset(set.as_mut_ptr()), 0);
+                assert_eq!(libc::sigaddset(set.as_mut_ptr(), libc::SIGXFSZ), 0);
+                let unblocked =
+                    libc::pthread_sigmask(libc::SIG_UNBLOCK, set.as_ptr(), std::ptr::null_mut());
+                assert_eq!(unblocked, 0);
+            }
+            assert_eq!(
+                (
+                    signals("SigIgn:") & xfsz,
+                    signals("SigCgt:") & xfsz,
+                    signals("SigBlk:") & xfsz
+                ),
+                (0, 0, 0),
+                "the premise: the case set SIGXFSZ to its default and unblocked it"
+            );
+            super::acceptance::limits_as_errors().unwrap();
+            assert_eq!(signals("SigIgn:") & xfsz, xfsz);
+            let log = RefCell::new(Vec::new());
+            let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-limit", 0o700);
+            let mut at_limit = std::fs::File::create(dir.join("out")).unwrap();
+            at_limit.set_len(LIMIT).unwrap();
+            assert_eq!(at_limit.seek(SeekFrom::End(0)).unwrap(), LIMIT);
+            let setup = recorded_attach(0, Live::Recorded, "0000:5c:1b.0");
+            let limit = libc::rlimit {
+                rlim_cur: LIMIT,
+                rlim_max: LIMIT,
+            };
+            // SAFETY: `limit` is a valid `rlimit`, which the call reads.
+            assert_eq!(
+                unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) },
+                0
+            );
+            let refused = on_standard_output(Some(&at_limit), || mode(&setup, &log, Behind::Kept));
+            let line = "standard output: File too large (os error 27)";
+            assert_eq!(refused, undelivered(line));
+            stopped_and_torn(&log, "limit");
+            assert_eq!(
+                exit_status(refused),
+                (3, Some(format!("kestrike-soak: {line}")))
+            );
+            assert_eq!(
+                std::fs::metadata(dir.join("out")).unwrap().len(),
+                LIMIT,
+                "the report added no byte to the file"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
         },
     );
 }
@@ -992,13 +1595,13 @@ fn a_record_whose_flush_fails_is_an_output_error_and_the_driver_still_stops() {
             );
             assert_eq!(
                 ran.printed,
-                Err("standard output: no storage space".to_owned())
+                undelivered("standard output: no storage space")
             );
             assert_eq!((ran.judged, ran.armed), (Judged::Accepted, true));
             assert_eq!(ran.calls.last(), Some(&Call::Detach), "{:?}", ran.calls);
             assert_eq!(
                 ran.outcome,
-                Err("standard output: no storage space".to_owned())
+                undelivered("standard output: no storage space")
             );
         },
     );
@@ -1050,9 +1653,9 @@ fn a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watch
         "a_closed_standard_output_still_stops_an_attached_driver_and_returns_its_watchdog",
         || {
             let attached = run(0, Live::Recorded, "0000:5c:1d.1", &mut Closed);
-            let refusal = Err("standard output: broken pipe".to_owned());
+            let refusal = undelivered("standard output: broken pipe");
             let line = (
-                2,
+                3,
                 Some("kestrike-soak: standard output: broken pipe".to_owned()),
             );
             assert_eq!(attached.printed, refusal);
@@ -1100,13 +1703,15 @@ fn a_failed_stop_after_a_failed_print_reports_the_output_error_then_the_stop_err
                 &setup.lock,
                 registration,
                 provenance,
-                mappings.nvme.as_ref().unwrap(),
+                Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
                 limits().unwrap(),
                 &mut Closed,
             );
             assert_eq!(
                 stepped.err(),
-                Some("standard output: broken pipe; the controller stayed attached".to_owned())
+                Some(Unjudged::Undelivered(
+                    "standard output: broken pipe; the controller stayed attached".to_owned()
+                ))
             );
             assert_eq!(calls().last(), Some(&Call::Detach));
         },
@@ -1158,7 +1763,7 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
                     &setup.lock,
                     registration,
                     provenance,
-                    mappings.nvme.as_ref().unwrap(),
+                    Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
                     limits().unwrap(),
                     &mut Shared(out),
                 ));
@@ -1191,10 +1796,10 @@ fn a_refused_attach_that_keeps_its_controller_parks_the_step_before_it_prints() 
 
 fn concluding(
     judged: Judged,
-    printed: Result<(), String>,
+    printed: Result<(), Unjudged>,
     finish: impl FnOnce(&Watchdog) -> Result<(), &'static str>,
     release: impl FnOnce() -> Result<(), String>,
-) -> Result<Judged, String> {
+) -> Result<Judged, Unjudged> {
     let (watchdog, _deadline) =
         crate::native::watchdog_tests::scripted(Arc::new(Contained::default()));
     let stepped = Stepped {
@@ -1222,12 +1827,17 @@ fn the_conclusion_joins_the_output_error_ahead_of_the_cleanup_error() {
     let unreleased = || panic!("an unfinished environment released its arena");
     let cases = [
         (Ok(()), Ok(()), Ok(Judged::Accepted)),
-        (failed("output"), Ok(()), failed("output")),
-        (Ok(()), failed("release"), failed("release")),
+        (undelivered("output"), Ok(()), undelivered("output")),
+        (Ok(()), failed("release"), unprinted("release")),
         (
-            failed("output"),
+            undelivered("output"),
             failed("release"),
-            failed("output; release"),
+            undelivered("output; release"),
+        ),
+        (
+            unprinted("refusal"),
+            failed("release"),
+            unprinted("refusal; release"),
         ),
     ];
     for (printed, released, expected) in cases {
@@ -1236,11 +1846,16 @@ fn the_conclusion_joins_the_output_error_ahead_of_the_cleanup_error() {
     }
     assert_eq!(
         concluding(Judged::Accepted, Ok(()), unfinished, unreleased),
-        failed("environment finish: \"finish\"")
+        unprinted("environment finish: \"finish\"")
     );
     assert_eq!(
-        concluding(Judged::Accepted, failed("output"), unfinished, unreleased),
-        failed("output; environment finish: \"finish\"")
+        concluding(
+            Judged::Accepted,
+            undelivered("output"),
+            unfinished,
+            unreleased
+        ),
+        undelivered("output; environment finish: \"finish\"")
     );
     assert_eq!(
         concluding(Judged::Refused, Ok(()), finished, || Ok(())),
@@ -1250,6 +1865,15 @@ fn the_conclusion_joins_the_output_error_ahead_of_the_cleanup_error() {
     assert_eq!(
         exit_status(release_refused),
         (2, Some("kestrike-soak: release".to_owned()))
+    );
+    let unprinted_and_unreleased =
+        concluding(Judged::Accepted, undelivered("output"), finished, || {
+            failed("release")
+        });
+    assert_eq!(
+        exit_status(unprinted_and_unreleased),
+        (3, Some("kestrike-soak: output; release".to_owned())),
+        "a failed print keeps its status behind a teardown error"
     );
     assert_eq!(
         (Judged::Accepted.status(), Judged::Refused.status()),
@@ -1337,7 +1961,7 @@ fn stepping(
         &setup.lock,
         registration,
         provenance,
-        checked,
+        Named::of(checked).unwrap(),
         limits().unwrap(),
         &mut out,
     )
@@ -1356,7 +1980,10 @@ fn differing() -> [(&'static str, Differ); 8] {
                 _ => DeviceKind::Ebs,
             }
         }),
-        ("serial", |nvme| nvme.serial.push('x')),
+        ("serial", |nvme| {
+            nvme.serial.pop();
+            nvme.serial.push('x');
+        }),
         ("nsid", |nvme| nvme.nsid = 2),
         ("pci vendor", |nvme| nvme.pci.0 ^= 1),
         ("pci device", |nvme| nvme.pci.1 ^= 1),
@@ -1400,18 +2027,54 @@ fn the_attached_record_is_held_to_each_field_of_the_checked_binding() {
                     Err(SpdkAttachError::Unsupplied(record)) => *record,
                     Err(error) => panic!("row {row}: {error}"),
                 };
-                assert_eq!(moved(&record, &nvme), Ok(()), "row {row}");
-                for (name, differ) in differing() {
+                let printed_for = |checked: &NvmeBinding| {
+                    let mut out = Vec::new();
+                    let device = Named::of(checked).unwrap();
+                    let ended = reported(&mut out, provenance, device, Ok(&record));
+                    (String::from_utf8(out).unwrap(), ended)
+                };
+                let (text, ended) = printed_for(&nvme);
+                let report = OpenReport::of(Named::of(&nvme).unwrap(), provenance, Ok(&record));
+                let report = report.unwrap_or_else(|other| panic!("row {row}: {other:?}"));
+                assert_eq!(text, format!("{report}\n"), "row {row}");
+                assert_eq!(ended.1, Ok(()), "row {row}");
+                let device = format!(
+                    "device kind={} serial={} volume={} verdict=",
+                    nvme.kind, nvme.serial, nvme.volume
+                );
+                assert!(
+                    (text.lines().last()).is_some_and(|line| line.starts_with(&device)),
+                    "row {row}: the report of the record's own device names it: {text}"
+                );
+                let volume: (&str, Differ) = ("volume", |nvme| {
+                    nvme.volume = "vol-0fedcba9876543210".to_owned();
+                });
+                let moves = differing().into_iter().chain((row == 0).then_some(volume));
+                for (name, differ) in moves {
                     let mut checked = nvme.clone();
                     differ(&mut checked);
+                    let named = Named::of(&checked).unwrap();
                     assert_eq!(
-                        moved(&record, &checked),
-                        Err(format!(
-                            "mappings: the attach connected {}, the checked read records {}",
-                            bound(&nvme),
-                            bound(&checked)
-                        )),
+                        OpenReport::of(named, provenance, Ok(&record))
+                            .map(|report| report.to_string()),
+                        Err(Unreported::Moved(&record)),
                         "row {row}, {name}"
+                    );
+                    assert_eq!(
+                        printed_for(&checked),
+                        (
+                            String::new(),
+                            (
+                                Judged::Refused,
+                                unprinted(&format!(
+                                    "mappings: the attach connected {}, the checked read records {} volume={}",
+                                    bound(&nvme),
+                                    bound(&checked),
+                                    checked.volume
+                                ))
+                            )
+                        ),
+                        "row {row}, {name}: the mode prints nothing and names both devices"
                     );
                 }
             }
@@ -1456,7 +2119,7 @@ fn a_checked_binding_that_differs_from_the_connect_s_read_in_one_field_prints_no
                 assert!(calls().is_empty(), "row {row}, {name}: {:?}", calls());
                 assert_eq!(ended.judged, Judged::Refused, "row {row}, {name}");
                 assert_eq!(ended.log, TORN, "row {row}, {name}");
-                assert_eq!(ended.printed, Err(CHANGED.to_owned()), "row {row}, {name}");
+                assert_eq!(ended.printed, unprinted(CHANGED), "row {row}, {name}");
                 assert_eq!(
                     exit_status(ended.outcome),
                     (2, Some(format!("kestrike-soak: {CHANGED}"))),
@@ -1629,14 +2292,14 @@ fn a_sibling_of_a_valid_mappings_record_is_refused_ahead_of_the_owner_lock() {
                 assert!(
                     refused
                         .as_ref()
-                        .is_err_and(|error| error.starts_with("a mappings path")),
+                        .is_err_and(|error| text(error).starts_with("a mappings path")),
                     "{path:?}: {refused:?}"
                 );
             }
             let held = super::acceptance::device_acceptance(&state.join("mappings"), false);
             assert!(
                 held.as_ref()
-                    .is_err_and(|error| error.starts_with("owner lock")),
+                    .is_err_and(|error| text(error).starts_with("owner lock")),
                 "the held lock refuses the file's own path: {held:?}"
             );
         },
@@ -1671,7 +2334,7 @@ fn the_acceptance_mode_refuses_a_sibling_of_mappings_before_it_takes_the_owner_l
         assert!(
             refused
                 .as_ref()
-                .is_err_and(|error| error.starts_with("a mappings path")),
+                .is_err_and(|error| text(error).starts_with("a mappings path")),
             "{path:?}: {refused:?}"
         );
     }
@@ -2031,13 +2694,73 @@ fn a_state_directory_the_rule_refuses_holds_no_lock_file_afterwards() {
 }
 
 #[test]
-fn the_exit_status_is_0_accepted_1_refused_and_2_with_its_line_for_an_error() {
-    use super::acceptance::exit_status;
+fn the_owner_lock_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user_id() {
+    use std::os::unix::fs::MetadataExt;
+    let owner = std::fs::metadata("/proc/self").unwrap().uid();
+    let base = owner_lock_scratch("overflow");
+    let state = state_dir(&base, 0o700);
+    let locked = |overflow: u32| {
+        let stand_in =
+            crate::bind::fixture::StandInOverflow::holding(&base, &format!("{overflow}\n"));
+        let locked = super::bound::owner_lock(&state.join("mappings"))
+            .map(|lock| lock.state_dir().to_owned());
+        drop(stand_in);
+        let listed: Vec<String> = entries(&state)
+            .into_iter()
+            .map(|name| name.into_string().unwrap())
+            .collect();
+        if state.join("bind.lock").exists() {
+            std::fs::remove_file(state.join("bind.lock")).unwrap();
+        }
+        (locked, listed)
+    };
+    assert_eq!(
+        [locked(owner), locked(u32::MAX)],
+        [
+            (
+                Err(format!("{RULE}: {state:?}")),
+                vec!["mappings".to_owned()]
+            ),
+            (
+                Ok(state.clone()),
+                vec!["bind.lock".to_owned(), "mappings".to_owned()]
+            )
+        ],
+        "(the lock's state directory, the state directory's entries) with the overflow user ID set to this \
+         user, then to one no file carries"
+    );
+    std::fs::remove_file(state.join("mappings")).unwrap();
+    for dir in [&state, &base] {
+        std::fs::remove_dir(dir).unwrap();
+    }
+}
+
+#[test]
+fn the_exit_status_is_0_accepted_1_refused_2_for_an_error_and_3_for_a_failed_print_with_their_lines()
+ {
     assert_eq!(exit_status(Ok(Judged::Accepted)), (0, None));
     assert_eq!(exit_status(Ok(Judged::Refused)), (1, None));
     assert_eq!(
-        exit_status(Err("owner lock: held".to_owned())),
+        exit_status(unprinted("owner lock: held")),
         (2, Some("kestrike-soak: owner lock: held".to_owned()))
+    );
+    assert_eq!(
+        exit_status(undelivered("standard output: broken pipe")),
+        (
+            3,
+            Some("kestrike-soak: standard output: broken pipe".to_owned())
+        )
+    );
+    assert_eq!(
+        (
+            Unjudged::from("the current CPU"),
+            Unjudged::from("mappings: Instance".to_owned())
+        ),
+        (
+            Unjudged::Error("the current CPU".to_owned()),
+            Unjudged::Error("mappings: Instance".to_owned())
+        ),
+        "an error of the mode's composition reads status 2"
     );
 }
 
@@ -2090,11 +2813,7 @@ impl std::io::Write for Blocked {
     }
 }
 
-type Blocking = (
-    Threaded<Blocked>,
-    std::sync::mpsc::Sender<()>,
-    Arc<Mutex<Vec<u8>>>,
-);
+type Blocking = (Threaded, std::sync::mpsc::Sender<()>, Arc<Mutex<Vec<u8>>>);
 
 fn blocking(bound: Duration, limit: Duration) -> Blocking {
     let (release, held) = std::sync::mpsc::channel();
@@ -2104,11 +2823,135 @@ fn blocking(bound: Duration, limit: Duration) -> Blocking {
         limit,
         taken: Arc::clone(&taken),
     };
-    (Threaded::new(blocked, bound), release, taken)
+    (Threaded::new(blocked, bound).unwrap(), release, taken)
 }
 
 const BOUND: Duration = Duration::from_millis(100);
 const LATE: &str = "standard output: the write did not end within 100ms";
+
+struct Lingering {
+    write_for: Duration,
+    gate: std::sync::mpsc::Receiver<()>,
+    closing: Arc<Mutex<Option<String>>>,
+    closed: Arc<AtomicBool>,
+}
+
+impl std::io::Write for Lingering {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        std::thread::sleep(self.write_for);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for Lingering {
+    fn drop(&mut self) {
+        let thread = std::thread::current();
+        *self.closing.lock().unwrap() = Some(thread.name().unwrap_or("unnamed").to_owned());
+        let _ = self.gate.recv_timeout(Duration::from_secs(10));
+        self.closed.store(true, Ordering::SeqCst);
+    }
+}
+
+type Lingered = (
+    Threaded,
+    std::sync::mpsc::Sender<()>,
+    Arc<Mutex<Option<String>>>,
+    Arc<AtomicBool>,
+);
+
+fn lingering(write_for: Duration) -> Lingered {
+    let (release, gate) = std::sync::mpsc::channel();
+    let closing = Arc::new(Mutex::new(None));
+    let closed = Arc::new(AtomicBool::new(false));
+    let writer = Lingering {
+        write_for,
+        gate,
+        closing: Arc::clone(&closing),
+        closed: Arc::clone(&closed),
+    };
+    (
+        Threaded::new(writer, BOUND).unwrap(),
+        release,
+        closing,
+        closed,
+    )
+}
+
+fn until(what: &str, reached: impl Fn() -> bool) {
+    let waiting = Instant::now();
+    while !reached() {
+        assert!(waiting.elapsed() < Duration::from_secs(20), "{what}");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_close_of_the_output_that_blocks_runs_on_the_writer_thread_and_the_step_still_stops_and_tears_down()
+ {
+    child(
+        "a_close_of_the_output_that_blocks_runs_on_the_writer_thread_and_the_step_still_stops_and_tears_down",
+        || {
+            let writer = Some("acceptance-output".to_owned());
+            let (mut out, release, closing, closed) = lingering(BOUND * 3);
+            let (began, ended) = (Arc::clone(&closing), Arc::clone(&closed));
+            let late = hooked(0, Live::Recorded, "0000:5c:1c.0", &mut out, || {
+                on_detach(Box::new(move || {
+                    until("the close never began", || began.lock().unwrap().is_some());
+                    assert!(
+                        !ended.load(Ordering::SeqCst),
+                        "the close ended ahead of the detach"
+                    );
+                }));
+            });
+            assert_eq!(late.printed, undelivered(LATE));
+            assert_eq!(late.calls.last(), Some(&Call::Detach), "{:?}", late.calls);
+            assert_eq!(late.log, TORN);
+            assert_eq!(
+                exit_status(late.outcome),
+                (3, Some(format!("kestrike-soak: {LATE}")))
+            );
+            assert_eq!(*closing.lock().unwrap(), writer);
+            assert!(
+                !closed.load(Ordering::SeqCst),
+                "the stop and the teardown ran while the close was held"
+            );
+            drop(release);
+            until("the close never ended", || closed.load(Ordering::SeqCst));
+            drop(out);
+
+            let (mut out, release, closing, closed) = lingering(Duration::ZERO);
+            let delivered = run(0, Live::Recorded, "0000:5c:1c.1", &mut out);
+            assert_eq!(delivered.printed, Ok(()));
+            assert_eq!(
+                delivered.calls.last(),
+                Some(&Call::Detach),
+                "{:?}",
+                delivered.calls
+            );
+            assert_eq!(delivered.log, TORN);
+            assert_eq!(exit_status(delivered.outcome), (0, None));
+            assert_eq!(*closing.lock().unwrap(), None);
+            let dropping = Instant::now();
+            drop(out);
+            until("the close never began", || {
+                closing.lock().unwrap().is_some()
+            });
+            assert!(
+                dropping.elapsed() < Duration::from_secs(5),
+                "the sink's drop waited for the close: {:?}",
+                dropping.elapsed()
+            );
+            assert_eq!(*closing.lock().unwrap(), writer);
+            assert!(!closed.load(Ordering::SeqCst));
+            drop(release);
+            until("the close never ended", || closed.load(Ordering::SeqCst));
+        },
+    );
+}
 
 #[test]
 fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still_stops() {
@@ -2116,11 +2959,11 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
         "a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still_stops",
         || {
             let limit = Duration::from_secs(60);
-            let line = (2, Some(format!("kestrike-soak: {LATE}")));
+            let line = (3, Some(format!("kestrike-soak: {LATE}")));
             let (mut out, _attached_release, _) = blocking(BOUND, limit);
             let stepping = Instant::now();
             let attached = run(0, Live::Recorded, "0000:5c:1b.1", &mut out);
-            assert_eq!(attached.printed, Err(LATE.to_owned()));
+            assert_eq!(attached.printed, undelivered(LATE));
             assert!(stepping.elapsed() < limit, "{:?}", stepping.elapsed());
             assert_eq!((attached.judged, attached.armed), (Judged::Accepted, true));
             assert_eq!(
@@ -2132,7 +2975,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
             assert_eq!(exit_status(attached.outcome), line);
             let (mut out, _unsupplied_release, _) = blocking(BOUND, limit);
             let unsupplied = run(1, Live::Recorded, "0000:5c:1b.2", &mut out);
-            assert_eq!(unsupplied.printed, Err(LATE.to_owned()));
+            assert_eq!(unsupplied.printed, undelivered(LATE));
             assert_eq!(
                 (unsupplied.judged, unsupplied.armed),
                 (Judged::Refused, true)
@@ -2149,7 +2992,7 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
             let serial = Live::Serial("vol0fedcba9876543210");
             let coding = Instant::now();
             let coded = run(0, serial, "0000:5c:1b.5", &mut out);
-            assert_eq!(coded.printed, Err(LATE.to_owned()));
+            assert_eq!(coded.printed, undelivered(LATE));
             assert!(coding.elapsed() < limit, "{:?}", coding.elapsed());
             assert_eq!(coded.judged, Judged::Refused);
             assert_eq!(coded.log, TORN);
@@ -2169,13 +3012,15 @@ fn a_write_that_blocks_ends_as_an_output_error_at_the_bound_and_the_driver_still
                 &setup.lock,
                 registration,
                 provenance,
-                mappings.nvme.as_ref().unwrap(),
+                Named::of(mappings.nvme.as_ref().unwrap()).unwrap(),
                 limits().unwrap(),
                 &mut out,
             );
             assert_eq!(
                 stepped.err(),
-                Some(format!("{LATE}; the controller stayed attached"))
+                Some(Unjudged::Undelivered(format!(
+                    "{LATE}; the controller stayed attached"
+                )))
             );
             assert_eq!(calls().last(), Some(&Call::Detach));
         },
@@ -2196,12 +3041,12 @@ fn a_write_that_ends_late_inside_the_bound_prints_the_whole_record_once() {
     );
     releasing.join().unwrap();
     assert_eq!(*taken.lock().unwrap(), record.as_bytes());
-    let mut closed = Threaded::new(Closed, Duration::from_secs(20));
+    let mut closed = Threaded::new(Closed, Duration::from_secs(20)).unwrap();
     assert_eq!(
         closed.print(record.clone()).map_err(|error| error.kind()),
         Err(std::io::ErrorKind::BrokenPipe)
     );
-    let mut unflushed = Threaded::new(Unflushed(Vec::new()), Duration::from_secs(20));
+    let mut unflushed = Threaded::new(Unflushed(Vec::new()), Duration::from_secs(20)).unwrap();
     assert_eq!(
         unflushed.print(record).map_err(|error| error.kind()),
         Err(std::io::ErrorKind::StorageFull)
@@ -2234,10 +3079,10 @@ impl std::io::Write for Partial {
 }
 
 #[test]
-fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_2() {
-    let record = "kestrike-soak: attach: SpdkAttachError::Identity part=serial read=\"vol0\"";
+fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_3() {
+    let record = "device kind=ebs serial=vol0 volume=vol-0 verdict=refused reason=SpdkAttachError::Identity part=serial read=\"vol1\"";
     let line = (
-        2,
+        3,
         Some("kestrike-soak: standard output: no storage space".to_owned()),
     );
     for left in 0..=record.len() {
@@ -2248,7 +3093,8 @@ fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_
                 taken: None,
             },
             Duration::from_secs(20),
-        );
+        )
+        .unwrap();
         assert_eq!(
             exit_status(concluding(
                 Judged::Refused,
@@ -2268,7 +3114,8 @@ fn a_writer_that_fails_behind_any_part_of_the_record_ends_the_print_with_status_
             taken: Some(Arc::clone(&taken)),
         },
         Duration::from_secs(20),
-    );
+    )
+    .unwrap();
     assert_eq!(printed(&mut whole, &record), Ok(()));
     assert_eq!(*taken.lock().unwrap(), format!("{record}\n").as_bytes());
 }

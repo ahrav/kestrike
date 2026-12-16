@@ -39,6 +39,25 @@ pub struct Identity {
     changed: (i64, i64),
 }
 
+impl Identity {
+    /// Whether `self` and `read` agree in device, inode, size and
+    /// modification time. Adding or removing a hard link updates the
+    /// status-change time.
+    pub(crate) fn relinked(&self, read: &Self) -> bool {
+        let file = |identity: &Self| {
+            let Self {
+                device,
+                inode,
+                size,
+                modified,
+                changed: _,
+            } = *identity;
+            (device, inode, size, modified)
+        };
+        file(self) == file(read)
+    }
+}
+
 impl From<&Metadata> for Identity {
     fn from(status: &Metadata) -> Self {
         Self {
@@ -99,6 +118,27 @@ impl Opened {
         Ok(status.size() == self.identity.size && modified == self.identity.modified)
     }
 
+    /// `shared` takes the file's shared `flock`, which the handle keeps
+    /// until it drops.
+    ///
+    /// # Errors
+    ///
+    /// `ResourceBusy` when another open still holds the file's exclusive
+    /// `flock` after `wait` has elapsed. `shared` propagates other lock
+    /// errors.
+    /// `shared` fails if `path` resolves to a different file than the one
+    /// opened.
+    pub(crate) fn shared(&self, wait: std::time::Duration, path: &Path) -> io::Result<()> {
+        if !super::host::locked(wait, || self.file.try_lock_shared())? {
+            let reason = "another open holds the file's exclusive lock";
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, reason));
+        }
+        match super::host::gives(path, &self.file)? {
+            true => Ok(()),
+            false => Err(super::host::renamed(path)),
+        }
+    }
+
     /// The file's permission bits now, read from its descriptor.
     ///
     /// # Errors
@@ -155,6 +195,13 @@ impl Pinned {
     /// at its number and passes it on across its own `exec`.
     pub(crate) fn pass(&self, command: &mut Command) {
         sys::pass(command, Arc::clone(&self.file));
+    }
+
+    /// Adds the file to those `command` carries: an armed spawn form keeps
+    /// it open across the child's `exec`, as [`Pinned::pass`] does for a
+    /// start outside those forms.
+    pub(crate) fn carry(&self, command: &mut sys::Passed) {
+        command.carry(Arc::clone(&self.file));
     }
 
     /// `current_mode` reports the pinned file's permission bits even after
