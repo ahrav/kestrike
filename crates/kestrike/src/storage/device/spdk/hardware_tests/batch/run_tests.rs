@@ -21,7 +21,7 @@ use super::run::{Bench, Ran, Runner, Stretch, held_form, refused, sent, served};
 use super::sums::Room;
 use crate::storage::device::sim::{Captured, Media, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{BufferArena, Crc32c, DeviceRange, Operation};
+use crate::storage::{Crc32c, DeviceRange, Operation};
 
 /// A state directory of the case's own, removed with its entries when the case ends. Its path is absolute whatever the temporary directory's is, as the owner's zeroing and open ask of a state directory.
 pub(super) struct Scratch(PathBuf);
@@ -306,13 +306,13 @@ impl Watch {
     }
 }
 
-/// An output that notes, at each line it takes and at each flush, where the watched rig stands, and at each line how many commands the standing driver holds undelivered.
+/// An output that notes, at each line it takes and at each flush, where the watched rig stands, at each line how many commands the standing driver holds undelivered, and at each flush how many lines it has taken by then.
 struct Marked<'w> {
     watch: &'w Watch,
     text: Vec<u8>,
     places: Vec<(usize, usize)>,
     undelivered: Vec<usize>,
-    flushed: Vec<(usize, usize)>,
+    flushed: Vec<(usize, (usize, usize))>,
 }
 
 impl Write for Marked<'_> {
@@ -324,7 +324,7 @@ impl Write for Marked<'_> {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.flushed.push(self.watch.place());
+        self.flushed.push((self.places.len(), self.watch.place()));
         Ok(())
     }
 }
@@ -335,7 +335,7 @@ struct Watched {
     text: String,
     places: Vec<(usize, usize)>,
     undelivered: Vec<usize>,
-    flushed: Vec<(usize, usize)>,
+    flushed: Vec<(usize, (usize, usize))>,
     sessions: Vec<Session>,
     peaks: Vec<usize>,
     draws: Vec<(usize, (usize, usize))>,
@@ -437,7 +437,11 @@ fn batch_stands_ahead_of_the_first_counted_request_and_work_behind_the_last() {
             panic!("{row:?}: two printed lines: {places:?}");
         };
         assert_eq!((at_batch, at_work), (last, last), "{row:?}");
-        assert_eq!(flushed, places, "{row:?}: each line is flushed in place");
+        let behind_its_line = [(1, places[0]), (2, places[1])];
+        assert_eq!(
+            flushed, behind_its_line,
+            "{row:?}: each line is flushed in place, behind its own write"
+        );
         assert_eq!(undelivered[1], 0, "{row:?}: every command ended at WORK");
         let session = &sessions[last];
         let inside = |(_, range): &(Operation, DeviceRange)| range.end() <= prefix;
@@ -718,9 +722,10 @@ impl<F: FnMut(&[u8]) -> std::io::Result<()>> Write for Hooked<F> {
     }
 }
 
-/// A fill that is not acknowledged fails the run. A volume with room for a few records refuses a fill of the batch, and the run is cut at that fill with `BATCH` printed and no `WORK`.
+/// A fill that is not acknowledged fails the run. A volume with room for a few records refuses a fill of the batch, and the run is cut at that fill with `BATCH` printed and no `WORK`. For row `hit` the fills stand ahead of the counted gets: the same refusal cuts the run at that fill with no line printed and no warm open, so no get is sent behind fills that were cut.
 #[test]
 fn a_fill_that_is_not_acknowledged_cuts_the_run_with_no_work_line() {
+    let ran_over = ran;
     let mut small = batch(Row::Fill, 7, (40, 8), 8);
     small.shape.bytes = small.shape.prefix().unwrap() + (512 << 10);
     let (ran, out) = ran(&small);
@@ -734,6 +739,17 @@ fn a_fill_that_is_not_acknowledged_cuts_the_run_with_no_work_line() {
         out.starts_with("\nBATCH ") && !out.contains("WORK"),
         "{out}"
     );
+    let mut small = batch(Row::Hit, 7, (40, 8), 8);
+    small.shape.bytes = small.shape.prefix().unwrap() + (512 << 10);
+    assert!(matches!(small.shape.guard(), Ok(Some(_))), "a warm guard");
+    let (ran, out) = ran_over(&small);
+    let cut = ran.cut.expect("a cut").what;
+    assert!(
+        cut.starts_with("fill: fill of key ") && cut.ends_with(" refused"),
+        "row hit: {cut}"
+    );
+    assert!(ran.lines.is_empty() && out.is_empty(), "row hit: {out}");
+    assert_eq!(ran.opens.len(), 1, "row hit: the cold open alone");
 }
 
 /// A get that is no hit fails the run. The payload's bytes are flipped as `BATCH` is printed, behind the warm open, so the counted gets fail, and the first get that ends in error cuts the run with its tenure stopped, `BATCH` printed and no `WORK`. The comparison of a hit's bytes with the pattern is the cell's operations' own, which this module calls; their cases hold it.
@@ -1038,7 +1054,7 @@ fn a_stop_that_fails_cuts_the_run() {
     );
 }
 
-/// A line that the output refuses cuts the run with its tenure stopped, and `lines` holds the lines that were printed alone: none where `BATCH` is refused, ahead of the counted requests, and `BATCH` alone where `WORK` is refused behind requests that all ended as the row asks.
+/// A line that the output refuses cuts the run with its tenure stopped, and `lines` holds the lines that were printed alone: none where `BATCH` is refused, ahead of the counted requests, and `BATCH` alone where `WORK` is refused behind requests that all ended as the row asks. The output refuses that one line and would take every later one, so a run that went on behind a refused `BATCH` would leave its `WORK` line in the output and no cut.
 #[test]
 fn a_line_that_the_output_refuses_cuts_the_run() {
     for (row, printed) in [(Row::Fill, 0), (Row::Fill, 1), (Row::Hit, 0), (Row::Hit, 1)] {
@@ -1051,7 +1067,7 @@ fn a_line_that_the_output_refuses_cuts_the_run() {
             text: Vec::new(),
             at: |_: &[u8]| {
                 taken += 1;
-                match taken > printed {
+                match taken == printed + 1 {
                     true => Err(std::io::ErrorKind::BrokenPipe.into()),
                     false => Ok(()),
                 }
@@ -1085,7 +1101,7 @@ fn a_row_of_hits_at_concurrency_8_holds_more_reads_in_flight_than_at_concurrency
     assert_eq!(first, second);
 }
 
-/// A batch that does not fit is cut ahead of its first stretch, with no driver started, no open and no line: a batch of no concurrency; one of 5362 fills in flight, the least count at which fills of the largest class, each with its metadata and its body, would stage past the cell's bound of 1 GiB; one whose shape and pattern hold a class with a body of 0 bytes, the first class or the second, cut in the words of the cell's five-phase runner with the class's index; one whose shape holds another length in a class than its pattern does, at an index both hold; a row `hit` of no fills, whose first draw would be below 0; one whose count of fills is past its pattern's keys; and a row `hit` of no hits. A row `fill` counts its fills alone, so it runs whole with a count of hits of 0.
+/// A batch that does not fit is cut ahead of its first stretch, over a bench that notes every call and is called by none, with no open and no line: a batch of no concurrency; one of 5362 fills in flight, the least count at which fills of the largest class, each with its metadata and its body, would stage past the cell's bound of 1 GiB; one whose shape and pattern hold a class with a body of 0 bytes, the first class or the second, cut in the words of the cell's five-phase runner with the class's index; one whose shape holds another length in a class than its pattern does, at an index both hold; a row `hit` of no fills, whose first draw would be below 0; one whose count of fills is past its pattern's keys; and a row `hit` of no hits. A row `fill` counts its fills alone, so it runs whole with a count of hits of 0.
 #[test]
 fn a_batch_that_does_not_fit_starts_no_stretch() {
     let fill = || batch(Row::Fill, 7, (24, 8), 8);
@@ -1119,14 +1135,14 @@ fn a_batch_that_does_not_fit_starts_no_stretch() {
     ];
     for (unfit, cut) in cases {
         let scratch = Scratch::new();
-        let shape = shape(8);
-        let arena: BufferArena<TestPlatform> = shape.arena(TestPlatform::heap(4096));
-        let mut rig = Sim::shaped(&arena, &shape);
-        let watch = Watch::over(&mut rig);
-        let mut out = Vec::new();
-        let ran = sent(&mut rig, scratch.path(), &unfit, ticking(), &mut out);
+        let (mut bench, mut out) = (Noting::default(), Vec::new());
+        let ran = sent(&mut bench, scratch.path(), &unfit, ticking(), &mut out);
         assert_eq!(ran.cut, Some(Cut::new(cut)), "{:?}", unfit.row);
-        assert_eq!(watch.place(), (0, 0), "{cut}: no driver");
+        assert!(
+            bench.0.is_empty(),
+            "{cut}: a call on the bench: {:?}",
+            bench.0
+        );
         assert!(ran.opens.is_empty() && ran.lines.is_empty(), "{cut}");
         assert!(out.is_empty(), "{cut}: no line");
     }
