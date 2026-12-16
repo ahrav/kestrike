@@ -3271,6 +3271,7 @@ fn the_build_s_first_program_starts_with_no_caller_variable() {
 }
 
 #[test]
+#[cfg(target_env = "gnu")]
 fn a_loader_variable_of_the_caller_s_reaches_the_binary_s_loader_alone() {
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let loader = tree.at("loader");
@@ -3383,6 +3384,41 @@ fn a_start_by_hand_runs_no_exported_function_ahead_of_its_proof() {
             fs::read_to_string(tree.at("marks"))
         );
     }
+
+    patch(
+        &tree,
+        "a bash the version test refuses",
+        "(BASH_VERSINFO[0] < 4 ||",
+        "(BASH_VERSINFO[0] < 99 ||",
+        1,
+    );
+    let exported = format!("BASH_FUNC_true%%=() {{ echo true >> '{marks}'; }}");
+    let mut command = Command::new(bash());
+    command
+        .args([
+            "-c",
+            r#"exec 10>/dev/full; exec "$@""#,
+            "bash",
+            "/usr/bin/env",
+        ])
+        .args(["-i", path.as_str(), exported.as_str()])
+        .args(["/bin/bash", "--noprofile", "--norc", "--"])
+        .arg(tree.launcher())
+        .args(["--build", "10"])
+        .current_dir(tree.at("caller"))
+        .env_clear();
+    let output = finish(command, b"");
+    refused_unbuilt(
+        &tree,
+        "a full standard error",
+        &output,
+        "",
+        "no-clean-shell",
+    );
+    assert!(
+        !tree.at("marks").exists(),
+        "an exported true function ran behind a failed write"
+    );
 }
 
 #[test]
@@ -3568,6 +3604,33 @@ fn a_record_read_short_of_its_end_builds_nothing() {
     let names = "tool.sh: no build outside a clean shell: /proc/self/environ is not the launcher's list of \
                  names\n";
     refused_unbuilt(&tree, "a last field with no NUL", &output, names, "");
+
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    patch(
+        &tree,
+        "a record that does not open",
+        "</proc/self/cmdline",
+        "</nonexistent/cmdline",
+        1,
+    );
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .arg("-i")
+        .arg(format!("PATH={}", tree.default_path()))
+        .args(["/bin/bash", "--noprofile", "--norc", "-e", "--"])
+        .arg(tree.launcher())
+        .args(["--build", "-"])
+        .current_dir(tree.at("caller"))
+        .env_clear();
+    let output = finish(command, b"");
+    let unread = "tool.sh: no build outside a clean shell: /proc/self/cmdline is not readable\n";
+    refused_unbuilt(
+        &tree,
+        "a record that does not open under errexit",
+        &output,
+        unread,
+        "no-clean-shell",
+    );
 }
 
 #[test]
@@ -3582,6 +3645,17 @@ fn a_caller_s_readonly_function_named_refuse_ends_the_call_with_status_126() {
         (
             "a readonly refuse beside a readonly launch",
             format!("{planted}launch() {{ echo ran >> '@MARKS@'; }}\nreadonly -f launch\n"),
+        ),
+        (
+            "a readonly refuse beside an exit function that returns",
+            format!("exit() {{ echo ran >> '@MARKS@'; }}\n{planted}"),
+        ),
+        (
+            "a readonly refuse beside a printf function and alias",
+            format!(
+                "printf() {{ echo ran >> '@MARKS@'; }}\nshopt -s expand_aliases\n\
+                 alias printf=\"echo ran >> '@MARKS@' #\"\n{planted}"
+            ),
         ),
     ];
     for (row, startup) in rows {

@@ -17,15 +17,19 @@ fi
 
 # A caller's readonly function named `refuse` blocks this definition, so the `||` branch reports that readonly
 # function and exits with status 126. Even with `errexit` set, bash runs the `||` branch when the definition
-# fails.
+# fails. Unless `POSIXLY_CORRECT` is a name reference, the branch attempts to enable posix mode by assigning
+# `POSIXLY_CORRECT=1`. In posix mode, bash resolves `unset` and `exit` as special builtins before it looks up a
+# function.
 function refuse {
-  printf 'tool.sh: no build outside a clean shell: %s\n' "$1" >&2 || true
-  [[ ${2-} != --build ]] || printf no-clean-shell || true
+  printf 'tool.sh: no build outside a clean shell: %s\n' "$1" >&2 || :
+  [[ ${2-} != --build ]] || printf no-clean-shell || :
   \exit 126
 } || {
-  printf 'tool.sh: no build outside a clean shell: %s\n' "the caller's shell holds a readonly function named refuse" \
-    >&2 || true
-  [[ ${1-} != --build ]] || printf no-clean-shell || true
+  [[ -R POSIXLY_CORRECT ]] || ! (POSIXLY_CORRECT=1) 2>/dev/null || POSIXLY_CORRECT=1
+  [[ :$SHELLOPTS: != *:posix:* ]] || { \unset -f printf; } 2>/dev/null
+  \printf 'tool.sh: no build outside a clean shell: %s\n' "the caller's shell holds a readonly function named refuse" \
+    >&2 || :
+  [[ ${1-} != --build ]] || \printf no-clean-shell || :
   \exit 126
 }
 
@@ -280,12 +284,12 @@ if [[ ${1-} == --build ]]; then
   set -uo pipefail
   argv=() field='' extra=x
   { while IFS= read -r -d '' field; do argv+=("$field"); done
-    read -r -N 1 extra || :; } 2>/dev/null </proc/self/cmdline
+    read -r -N 1 extra || :; } 2>/dev/null </proc/self/cmdline || :
   [[ -z $extra ]] || \refuse '/proc/self/cmdline is not readable' --build
   [[ -z $field ]] || \refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
   envp=() extra=x
   { while IFS= read -r -d '' field; do envp+=("$field"); done
-    read -r -N 1 extra || :; } 2>/dev/null </proc/self/environ
+    read -r -N 1 extra || :; } 2>/dev/null </proc/self/environ || :
   [[ -z $extra ]] || \refuse '/proc/self/environ is not readable' --build
   [[ -z $field ]] || \refuse "/proc/self/environ is not the launcher's list of names" --build
   set -- /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" "$@"
