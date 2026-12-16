@@ -211,6 +211,10 @@ struct Drive<'d> {
     /// The calls of `park` one view period takes: each call but the last of a period returns that the period
     /// goes on.
     park_calls: u32,
+    /// How long the incarnation waits for the agent's take of its `Starting` status ([`Announce::taken_us`]).
+    taken_us: u64,
+    /// Makes the caller's lookup of a host's instance unwind.
+    lookup_unwinds: bool,
 }
 
 impl Drive<'_> {
@@ -243,6 +247,8 @@ impl Drive<'_> {
             stop_at_connect: false,
             park: Box::leak(Box::new(|| {})),
             park_calls: 1,
+            taken_us: 0,
+            lookup_unwinds: false,
         }
     }
 }
@@ -333,6 +339,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         stop_at_connect,
         park,
         park_calls,
+        taken_us,
+        lookup_unwinds,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -366,7 +374,12 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         }
         None => inputs(),
     };
-    let unbound = |_| None;
+    let unbound = move |_| {
+        if lookup_unwinds {
+            std::panic::resume_unwind(Box::new("the lookup unwound"));
+        }
+        None
+    };
     let halting = &stop;
     let connect = move || {
         connecting();
@@ -381,7 +394,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             link,
             run: run(2),
             tries: NonZeroU32::MIN,
-            taken_us: 0,
+            taken_us,
         },
         inputs: &inputs,
         instance: &unbound,
@@ -2957,6 +2970,22 @@ enum Ahead {
     Lookup,
 }
 
+/// Gives the volume record of `world` the attach of another host, which binds no instance, by a raw
+/// exact-version write: a role read's record then names a host the caller's lookup is asked for.
+fn another_host_attaches(world: &World) {
+    use crate::failover::records::{ERA, EventKind, Record};
+    let key = Key::Volume(inputs().holder().volume);
+    let item = world.store.0.borrow().current(&key).cloned().unwrap();
+    let mut record = VolumeRecord::decode(&item.value).unwrap();
+    record.push(EventKind::Attach, c_host(), ERA).unwrap();
+    let write = Write::Exact {
+        expect: item.version,
+        value: record.encode(),
+    };
+    let committed = Store::write(&mut world.store.clone(), &key, &write);
+    assert!(matches!(committed, Outcome::Committed(_)));
+}
+
 /// An unwind of the caller's own code ahead of the sequence ends the incarnation through its one exit,
 /// [`Rerun::Unwound`], with no connect and nothing released: the turn clock's reading that dates the start,
 /// ahead of the `Starting` status; a reading of the wait for the agent's take; and the lookup of a standby
@@ -2964,23 +2993,11 @@ enum Ahead {
 /// unwound are not taken.
 #[test]
 fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends_unwound() {
-    use crate::failover::records::{ERA, EventKind, Record};
     use crate::storage::device::connect::Connected;
     for ahead in [Ahead::Start, Ahead::Wait, Ahead::Lookup] {
         let world = World::warm(false);
         if ahead == Ahead::Lookup {
-            // The volume record gains the attach of another host, which binds no instance, by a raw
-            // exact-version write: the role read's record then names a host the lookup is asked for.
-            let key = Key::Volume(inputs().holder().volume);
-            let item = world.store.0.borrow().current(&key).cloned().unwrap();
-            let mut record = VolumeRecord::decode(&item.value).unwrap();
-            record.push(EventKind::Attach, c_host(), ERA).unwrap();
-            let write = Write::Exact {
-                expect: item.version,
-                value: record.encode(),
-            };
-            let committed = Store::write(&mut world.store.clone(), &key, &write);
-            assert!(matches!(committed, Outcome::Committed(_)));
+            another_host_attaches(&world);
         }
         let store = world.store.clone();
         let (arena, steps) = (arena_with(16, 9), Ticking::default());
@@ -3064,6 +3081,56 @@ fn a_clock_reading_or_an_instance_lookup_that_unwinds_ahead_of_the_sequence_ends
         );
         let starting = link.status.take().map(|status| status.phase);
         assert_eq!(starting, published.then_some(Phase::Starting), "{ahead:?}");
+    }
+}
+
+/// Through the driver, an unwind of the caller's code ahead of the sequence is a refused open: the caller is
+/// told of it once, with the exit as its cause; no custody was taken and the exit does not park, so no stop runs
+/// and the transport returns in the result; the store client returns; and no device command was issued. The rows
+/// are the reading that dates the start, a reading of the wait for the agent's take, and the lookup of another
+/// host's instance.
+#[test]
+fn an_unwind_ahead_of_the_sequence_is_a_refused_open_that_returns_the_client_and_the_transport() {
+    for ahead in [Ahead::Start, Ahead::Wait, Ahead::Lookup] {
+        let (world, link) = (World::warm(false), Link::default());
+        if ahead == Ahead::Lookup {
+            another_host_attaches(&world);
+        }
+        let unwinds = match ahead {
+            Ahead::Start => 1,
+            Ahead::Wait => 2,
+            Ahead::Lookup => 0,
+        };
+        let drive = Drive {
+            taken_us: match ahead {
+                Ahead::Wait => STATUS_US,
+                Ahead::Start | Ahead::Lookup => 0,
+            },
+            lookup_unwinds: ahead == Ahead::Lookup,
+            reading: Box::new(move |reading, _, _| {
+                if reading == unwinds {
+                    std::panic::resume_unwind(Box::new("the turn clock unwound"));
+                }
+            }),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran
+            .ending
+            .expect("the incarnation ends ahead of its sequence");
+        let unwound = Exit::Rerun(Rerun::Unwound);
+        assert_eq!(ending.exit, unwound, "{ahead:?}");
+        let refused = Opening::Refused(Cause::Exit(unwound));
+        assert_eq!(ending.open, refused, "{ahead:?}");
+        assert_eq!(ran.opened, Some(refused), "{ahead:?}");
+        assert_eq!(ran.events, ["told"], "{ahead:?}: one report and no stop");
+        assert_eq!(
+            (ending.stopped, ending.left, ran.custody),
+            (Stopped::Nothing(()), None, None),
+            "{ahead:?}"
+        );
+        assert!(ending.client.is_some(), "{ahead:?}");
+        assert!(commands(&world.registry).is_empty(), "{ahead:?}");
     }
 }
 
