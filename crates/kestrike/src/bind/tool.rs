@@ -61,7 +61,10 @@
 //! bound. Each wait for a tool with a confirmed descriptor goes through it
 //! (`waitid` with `P_PIDFD`, which needs Linux 5.4), and only an exit or a
 //! death report settles the tool. The drop's
-//! reap of a killed tool blocks in `waitid` until the exit. Behind a failed
+//! reap of a killed tool blocks in `waitid` until the exit, for a caller
+//! that drops a runner whose run it did not finish; the capture of an ENI's
+//! network state finishes each program it has fed and leaves no fed
+//! program to that drop. Behind a failed
 //! read of standard output, the run awaits the tool it killed in `poll` on
 //! the confirmed descriptor, as a stop does. Where that wait cannot be
 //! made, the run waits on without blocking, a millisecond apart, until the

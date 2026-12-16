@@ -13,6 +13,8 @@ use super::fixture::{
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::metadata::body;
+use super::tool::{self, Act, By, Found, Running};
+use super::tool_tests::spawn_sh;
 
 /// Every kernel file and listing the ENI's resolution and the capture of its
 /// network state take as evidence is the kernel's own only where no mount
@@ -1463,6 +1465,182 @@ fn the_capture_feeds_both_programs_before_it_finishes_either() {
     assert_eq!(
         *kernel.events.borrow(),
         ["feed -4", "feed -6", "finish -4", "finish -6"]
+    );
+}
+
+/// A kernel whose two `ip` programs are live tools under the binder's
+/// runner. Each tool is `cat`, fed the listing the fake kernel prints for
+/// the program's commands, so the runner reads that listing from a tool and
+/// records each wait and signal it gives the tool. The tool of the family
+/// `failing` reads its input and exits 1.
+struct Relayed<'k> {
+    kernel: &'k FakeKernel,
+    failing: Option<&'static str>,
+}
+
+/// One program of [`Relayed`]: the fake kernel's program, which prints the
+/// listing, and the tool that relays it.
+struct Relay<'k> {
+    listed: Box<dyn Started + 'k>,
+    tool: Box<Running>,
+}
+
+impl Started for Relay<'_> {
+    fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
+    where
+        Self: 's,
+    {
+        let Relay { listed, tool } = *self;
+        let listing = (listed.feed(input).finish()).expect("the fake kernel's listing");
+        Started::feed(tool, &listing)
+    }
+}
+
+impl Kernel for Relayed<'_> {
+    fn write(&self, _: &std::path::Path, _: &str) -> std::io::Result<()> {
+        unreachable!("a capture writes nothing")
+    }
+
+    fn start<'k>(&'k self, program: &str, args: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
+        let script = if self.failing == Some(args[0]) {
+            "cat >/dev/null; exit 1"
+        } else {
+            "exec cat"
+        };
+        Ok(Box::new(Relay {
+            listed: self.kernel.start(program, args)?,
+            tool: Box::new(Running::new(spawn_sh(script))),
+        }))
+    }
+
+    fn solicit(&self, _: &str, _: Ipv4Addr) -> std::io::Result<()> {
+        unreachable!("a capture solicits no neighbor")
+    }
+
+    fn settle(&self, _: Duration) {
+        unreachable!("a capture waits on its tools alone")
+    }
+
+    fn now(&self) -> std::time::Instant {
+        self.kernel.now()
+    }
+
+    fn open_group(&self, _: &std::path::Path) -> std::io::Result<fs::File> {
+        unreachable!("a capture opens no group")
+    }
+
+    fn group_status(&self, _: &fs::File) -> std::io::Result<u32> {
+        unreachable!("a capture queries no group")
+    }
+
+    fn open_device(&self, _: &std::path::Path, _: bool) -> std::io::Result<fs::File> {
+        unreachable!("a capture opens no block device")
+    }
+
+    fn device_geometry(&self, _: &fs::File) -> std::io::Result<(u32, u64)> {
+        unreachable!("a capture reads no block device")
+    }
+
+    fn block_size(&self, _: &fs::File) -> std::io::Result<u32> {
+        unreachable!("a capture reads no block device")
+    }
+
+    fn set_block_size(&self, _: &fs::File, _: u32) -> std::io::Result<()> {
+        unreachable!("a capture sets no block size")
+    }
+
+    fn sync_device(&self, _: &fs::File) -> std::io::Result<()> {
+        unreachable!("a capture syncs no block device")
+    }
+}
+
+/// A capture finishes both programs it fed ahead of its first judgment of
+/// either listing, so a capture that refuses returns with neither program
+/// left to its drop, which signals the tool and reaps it in a wait with no
+/// bound. Each row runs the capture over two live tools and counts, in the
+/// runner's record of its waits and signals, the exits a wait that does
+/// not block returned, which a finished run makes, and the signals and
+/// blocking waits, which the drop of an unfinished runner makes. The rows:
+/// the fixture's listings, which the capture admits; an IPv4 listing with
+/// a route that holds a program's annotation; an IPv4 program that exits
+/// 1; that refused IPv4 listing beside an IPv6 program that exits 1, which
+/// answers the listing's refusal, since the IPv6 run's failure is judged
+/// behind every judgment of the IPv4 listing; and an IPv6 program that
+/// exits 1 beside the admitted IPv4 listing.
+#[test]
+fn a_capture_finishes_both_fed_programs_and_a_refusal_leaves_neither_to_its_drop() {
+    crate::exact_child::run(
+        "bind::eni_tests::a_capture_finishes_both_fed_programs_and_a_refusal_leaves_neither_to_its_drop",
+        Duration::from_secs(60),
+        || {
+            const COMPLETE: &str = "ip -4 -o route show table all";
+            const EXITED: Act = Act::Wait {
+                by: By::Descriptor,
+                block: false,
+                found: Found::Exited,
+            };
+            let fixture = Fixture::new(512);
+            let kernel = FakeKernel::new(&fixture.host);
+            fixture.file(
+                "proc/thread-self/net/if_inet6",
+                "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
+            );
+            let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
+            let captured = |annotated: bool, failing: Option<&'static str>| {
+                let before = annotated.then(|| {
+                    kernel.outputs.borrow_mut().insert(
+                        COMPLETE.to_owned(),
+                        Some(
+                            "10.60.0.0/16  encap bpf in audit out via 10.1.1.1 dev d1\n".to_owned(),
+                        ),
+                    )
+                });
+                let relayed = Relayed {
+                    kernel: &kernel,
+                    failing,
+                };
+                let state = fixture.host.net_state(&relayed, "ens6");
+                match before {
+                    Some(Some(before)) => {
+                        kernel
+                            .outputs
+                            .borrow_mut()
+                            .insert(COMPLETE.to_owned(), before);
+                    }
+                    Some(None) => {
+                        kernel.outputs.borrow_mut().remove(COMPLETE);
+                    }
+                    None => {}
+                }
+                let acts = tool::acts();
+                let exits = acts.iter().filter(|act| **act == EXITED).count();
+                let dropped = acts
+                    .iter()
+                    .filter(|act| matches!(act, Act::Signal(_) | Act::Wait { block: true, .. }))
+                    .count();
+                (state.map(|state| state == alone), exits, dropped)
+            };
+            let refused = |detail| Err(EniError::Unverifiable(detail));
+            assert_eq!(
+                [
+                    captured(false, None),
+                    captured(true, None),
+                    captured(false, Some("-4")),
+                    captured(true, Some("-6")),
+                    captured(false, Some("-6")),
+                ],
+                [
+                    (Ok(true), 2, 0),
+                    (refused("routes"), 2, 0),
+                    (refused("ip"), 2, 0),
+                    (refused("routes"), 2, 0),
+                    (refused("ip"), 2, 0),
+                ],
+                "(the capture's answer, the exits its runs' waits returned, the signals and blocking waits of \
+                 a drop) for: the fixture's listings, a refused IPv4 listing, a failed IPv4 program, a refused \
+                 IPv4 listing beside a failed IPv6 program, a failed IPv6 program"
+            );
+        },
     );
 }
 

@@ -1095,11 +1095,16 @@ impl Host {
         // `if_inet6` refusals.
         let input6 = input6.ok_or(EniError::Unverifiable("ip"))?;
         let input = input.ok_or(EniError::Unverifiable("ip"))?;
-        // Both programs hold their commands from here, so `ip IP_SHOW6` can
-        // read the kernel while this thread reads and admits the IPv4
-        // output.
+        // Both programs hold their commands from here, so `ip IP_SHOW6`
+        // reads the kernel while `ip IP_SHOW` does. Each is finished here,
+        // inside the bounds of its run, ahead of the first judgment of
+        // either listing: a refusal below returns with no program left to
+        // its drop, whose reap of a killed tool has no bound. The IPv6
+        // run's failure is judged where its listing is read, behind every
+        // judgment of the IPv4 listing.
         let (ip, ip6) = (ip.feed(&input), ip6.feed(&input6));
-        let output = ip.finish().map_err(|_| EniError::Unverifiable("ip"))?;
+        let (output, output6) = (ip.finish(), ip6.finish());
+        let output = output.map_err(|_| EniError::Unverifiable("ip"))?;
         let (mut addresses, mut rules) = (Vec::new(), Vec::new());
         // What the kernel derives each address's local-table entries from.
         let mut assigned = Vec::new();
@@ -1253,7 +1258,7 @@ impl Host {
             return Err(EniError::Unverifiable("routes"));
         }
         let routes: Vec<String> = admitted.iter().map(|route| route.words.join(" ")).collect();
-        let output6 = ip6.finish().map_err(|_| EniError::Unverifiable("ip"))?;
+        let output6 = output6.map_err(|_| EniError::Unverifiable("ip"))?;
         let names = ipv6_state(&output6, netdev, link_local)?;
         // Release replays the main table alone, so a rule naming the device
         // by any of its names, or one of its addresses, refuses.
