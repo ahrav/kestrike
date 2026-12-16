@@ -50,8 +50,10 @@ Required variables:
                              symbolic link. The command takes its object sizes, metadata bytes, weights,
                              population and concurrency.
 A manifest or a workload file whose last name starts with cell-batch. is refused in any directory, and so is one
-at a name the cell keeps in the state directory. That refusal compares resolved path names: it does not see a file
-reached through a second mount of the state directory.
+at a name the cell keeps in the state directory, by its resolved path name. A file that is, by device and inode,
+an entry of the state directory at such a name is refused under any path name, as a hard link of it there or the
+file reached through a second mount of the state directory is. That check reads the state directory's own
+entries: it does not see a file below a directory the cell keeps there.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU, as the cell's measure command reads it.
 Exit 0: the batch ran whole, both lines were printed, every teardown step ended, the volume was released inside the
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
@@ -77,13 +79,40 @@ pub(super) struct Given {
     pub(super) workload_sha256: String,
 }
 
-/// Whether `path` collides with a name that the cell keeps in the state directory `state`, or holds a last name that starts as this module's records do, in whatever directory. A path that cannot be walked reads as a collision. The collision is the cell's `collides` over resolved path names, so a path through a second mount of the state directory reads as no collision.
+/// Whether `path` collides with a name that the cell keeps in the state directory `state`, or holds a last name that starts as this module's records do, in whatever directory. A path that cannot be walked reads as a collision. The collision is the cell's `collides` over resolved path names.
+fn named(state: &Path, path: &Path) -> bool {
+    let last = path.file_name().and_then(|last| last.to_str());
+    let record = last.is_none_or(|last| last.starts_with(record::PREFIX));
+    record || collides(state, path).unwrap_or(true)
+}
+
+/// Whether the file at `path` is, by its device and inode, an entry that stands in the state directory `state` at a name [`named`] refuses. A hard link of the file at such a name is that entry under another path name, and so is the file reached through a second mount of the state directory. The entries compared are those of the state directory itself, each read at its name with no link followed; an entry below a directory the cell keeps there is not compared. A file or an entry whose identity cannot be read reads as such an entry, and so does a state directory that stands and cannot be listed. A file that does not stand is none, and a state directory that is yet to be made holds none.
+fn aliased(state: &Path, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let unread = |error: std::io::Error| error.kind() != std::io::ErrorKind::NotFound;
+    let file = match std::fs::metadata(path) {
+        Ok(file) => (file.dev(), file.ino()),
+        Err(error) => return unread(error),
+    };
+    let entries = match std::fs::read_dir(state) {
+        Ok(entries) => entries,
+        Err(error) => return unread(error),
+    };
+    let same = |entry: std::io::Result<std::fs::DirEntry>| {
+        let at = entry.and_then(|entry| Ok((entry.metadata()?, entry.path())));
+        match at {
+            Ok((meta, at)) => (meta.dev(), meta.ino()) == file && named(state, &at),
+            Err(error) => unread(error),
+        }
+    };
+    entries.into_iter().any(same)
+}
+
+/// Whether the manifest or the workload file at `path` is one the command refuses for the state directory `state`: a path [`named`] refuses, or a file that [`aliased`] finds at such a name under another path.
 fn kept(state: &Path, path: &Path) -> bool {
-    let named = path.file_name().and_then(|last| last.to_str());
-    let record = named.is_none_or(|last| last.starts_with(record::PREFIX));
     // No file stands inside a directory that does not resolve, so the spelled path serves where the state directory is yet to be made.
     let state = std::fs::canonicalize(state).unwrap_or_else(|_| state.to_owned());
-    record || collides(&state, path).unwrap_or(true)
+    named(&state, path) || aliased(&state, path)
 }
 
 /// `given` reads the variables through the cell's [`Reader`] and the workload file through [`Workload::parse`]. Of the file it takes the classes, the weights, the population and the concurrency. The state directory is spelled by its components alone, so the cell's checks of its last entry read that entry and not, behind a last slash, the directory a link there names. The shape passes the build's attach checks as the cell's measure command applies them, and row `hit` takes a shape with a warm guard alone, since its second open must read warm. The shape holds no CPUs: the command reads them on its own thread behind this check.

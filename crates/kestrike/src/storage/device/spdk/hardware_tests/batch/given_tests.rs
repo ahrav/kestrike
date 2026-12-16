@@ -133,6 +133,42 @@ fn given_of(inputs: Inputs) -> Result<Batch, String> {
     given(&inputs.var()).map(|given| given.batch)
 }
 
+/// An input that is the entry at a name the state directory keeps is refused under any path name. A hard link of the workload file, and of the manifest, at a name of the cell's records or of this module's has the file's device and inode, and `given` names the variable whose file it is, though the file's own path stands in another directory under a name of its own. A hard link at a name the state directory does not keep, a symbolic link to the file at a kept name, and a copy of the file there are no such entry, and the inputs pass.
+#[test]
+fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
+    let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
+    let kept = [
+        "cell-record",
+        "cell-samples",
+        "cell-owner",
+        "cell-unstopped",
+        "cell-batch.batch-7.4",
+    ];
+    for name in kept {
+        for short in ["WORKLOAD", "WC_MANIFEST"] {
+            let inputs = Inputs::new("ebs");
+            let file = inputs.dir().join("input");
+            std::fs::copy(inputs.dir().join("workload.json"), &file).unwrap();
+            let inputs = inputs.with(short, &file);
+            assert!(given(&inputs.var()).is_ok(), "{name} {short}: no state yet");
+            std::fs::create_dir(inputs.state()).unwrap();
+            assert!(given(&inputs.var()).is_ok(), "{name} {short}: no entry");
+            let entry = inputs.state().join(name);
+            std::fs::hard_link(&file, &entry).unwrap();
+            let refused = given(&inputs.var()).map(drop);
+            assert_eq!(refused.err(), named(short), "{name}: a hard link");
+            std::fs::remove_file(&entry).unwrap();
+            std::os::unix::fs::symlink(&file, &entry).unwrap();
+            assert!(given(&inputs.var()).is_ok(), "{name} {short}: a link to it");
+            std::fs::remove_file(&entry).unwrap();
+            std::fs::copy(&file, &entry).unwrap();
+            assert!(given(&inputs.var()).is_ok(), "{name} {short}: a copy");
+            std::fs::hard_link(&file, inputs.state().join("notes")).unwrap();
+            assert!(given(&inputs.var()).is_ok(), "{name} {short}: a free name");
+        }
+    }
+}
+
 /// The batch holds neither the rate, the durations nor the seed list of the workload file: a file that differs in those alone gives the same shape and the same classes of its keys.
 #[test]
 fn given_takes_neither_the_rate_the_durations_nor_the_seed_list() {
