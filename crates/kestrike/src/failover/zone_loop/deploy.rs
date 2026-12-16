@@ -56,6 +56,9 @@
 //!   HELD-RESTART-MATCH needs an owner that reads live. The owner's entry comes from the last report the loop holds
 //!   for the owner, whatever that host reads, so under `OwnerNotReady` and under QUORUM-PREMISE, where the owner
 //!   reads other than live, the hold is the recorded-holder or device hold that host reported last.
+//!   `plan::owner_hold` reads `ShardRecords::unsent`, the owner's restart held on an unsent bump, as `RestartHeld`.
+//!   The loop takes `ShardRecords::unsent` from the last report it holds for the owner.
+//!   For a watched transfer, the gate uses the view's blocker to detect the owner's unsent hold.
 //! - WATCHED-SHARDS: the gate answers one way whether the view names the owner's hold on every shard or on the
 //!   shards of [`Gate::watchable`] alone, every other shard carrying the survey's blocker. It reads the three
 //!   labels of an owner's hold on the shard of a watched action alone (`Gate::halt_input`). The other label it
@@ -65,6 +68,7 @@
 //!   whose owner the view lists with a fresh report. The view lists no retired host, and any other host with a
 //!   fresh report does not read lost, so QUORUM-PREMISE does not hold for the shard, and its `Protected` row names
 //!   the owner's hold itself, ahead of the standby's label (`Zone::protected_blocker`).
+//!   The gate refuses a `Handoff` of a shard whose owner reports an unsent hold (`Reason::OwnerNotServing`).
 //! - PASS-SHARE: `ZoneLoop::gate_view` builds the cheaper of WATCHED-SHARDS' two views. A shard the gate can watch
 //!   costs two searches behind the view's pass, of the gate's facts and of the view, where the pass itself reads an
 //!   owner's hold at one read a shard. While the gate holds at most a sixty-fourth of the view's shards in rows,
@@ -79,17 +83,18 @@
 //!   controller's standing moves, and a successor in a new process waits for the controller's standing moves. A
 //!   loop under [`Controller::Absent`] reads the known empty set of moves until an `open_deploy` reaches it. That
 //!   open is refused `Unserved` and latches the loop: its phase stays closed, and it reads `Moves::Unknown` for the
-//!   rest of its life, so a loop a controller has reached gives no host a new role and flips no replacement
-//!   whatever its configuration names. The latch starts at the open the loop refuses: the roles a loop under
-//!   [`Controller::Absent`] gave ahead of that open stand, and a successor in a new process under the same
-//!   configuration reads the known empty set until an `open_deploy` reaches it. A zone therefore leaves
-//!   [`Controller::Serves`] only while the controller's record holds no standing move.
+//!   rest of its life, blocking new host roles and replacement flips.
+//!   Roles granted by a loop under [`Controller::Absent`] before the refused open remain valid.
+//!   A successor in a new process under that configuration reads the known empty set until `open_deploy` reaches it.
+//!   A zone therefore leaves [`Controller::Serves`] only while the controller's record holds no standing move.
 //! - DESIGNATING: `designating` counts every `Replace` step that can attach, name or flip
 //!   its replacement on the step's host this tick, and the gate holds `Enrolling` on a tick with a designation.
 //!   A hostless step counts as none: its attach request, naming and flip act on the plan's host alone
 //!   (PLANNED-HOST in `zone_loop::replace`). A hosted step counts unless `plan::inert` holds on the survey's
 //!   records of its shard: another spare supersedes the replacement, whose step raises `Spare`, or the
-//!   replacement's record reads `Retired` or `Deleted`, whose step raises `Foreign`. A hosted step counts where
+//!   replacement's record reads `Retired` or `Deleted`, whose step attaches, names and flips nothing, whether it
+//!   raises `Foreign` or goes to the abandon of that volume (ABANDON-ENTRY and ABANDON-OWED in
+//!   `zone_loop::replace`). A hosted step counts where
 //!   the survey lacks its shard's records; a created volume whose record the survey lacks reads short of retired.
 //!   A hosted step also counts as none where the survey's records stop it ahead of its attach, naming and flip:
 //!   its receipt names a generation past the shard record's next (`plan::next_generation`),
@@ -108,8 +113,8 @@ use crate::failover::records::Host;
 use crate::failover::report::HostReport;
 use crate::failover::rollout::grade::target;
 use crate::failover::rollout::{
-    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, MoveId, Observation as View,
-    Reason, RebuildError, ShardFact, State, TickOutcome,
+    Action, ActionKind, Bounds, Command, Gate, HostFact, Inputs, Kept, Members, MoveId,
+    Observation as View, Reason, RebuildError, ShardFact, State, TickOutcome,
 };
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::ZoneLoop;
@@ -256,6 +261,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Superseded` and the new gate's phase runs on no survey taken ahead of the reopen. A first open replaces no
     /// gate and withdraws nothing, and neither does an open the loop refuses.
     ///
+    /// Reopening a `Halted` gate with `open_deploy` replaces the gate and clears its latched halt.
+    /// To preserve a `Halted` gate during repair, the caller must defer `open_deploy` until the repair is complete.
+    ///
     /// # Errors
     ///
     /// [`OpenRefusal::Unserved`] when `ZoneConfig::controller` of the loop's validated configuration is
@@ -309,9 +317,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         Ok(())
     }
 
-    /// [`Gate::rebuild`] on the open phase's gate, over the controller's action log and its standing moves outside
-    /// the gate. `None` while the phase is closed. A rebuild that succeeds withdraws the identity of the loop's
-    /// latest survey (TICK-ORDER in `zone_loop::actuate`), whose plan read the gate's rows and moves as they stood
+    /// [`Gate::rebuild`] on the open phase's gate, over the controller's action log, its standing moves outside
+    /// the gate, the recorded owners of its last [`ZoneLoop::kept`] read and the whole record of its last
+    /// [`ZoneLoop::members`] read, passed unfiltered: every member, complete or owed, and any canary.
+    /// `members` is `None` where that read held no record: the gate then takes no member and no canary. `None`
+    /// while the phase is closed. A rebuild that succeeds withdraws the identity of the loop's latest survey
+    /// (TICK-ORDER in `zone_loop::actuate`), whose plan read the gate's rows and moves as they stood
     /// before it, so [`ZoneLoop::actuate`] refuses that survey `Superseded` whether or not the rebuild changed the
     /// loop's reading of the moves. A rebuild that fails changes no row or move of the gate and withdraws no
     /// identity. On a gate that had rebuilt it turns the loop's reading of the moves to unknown
@@ -321,14 +332,33 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         &mut self,
         log: Vec<Action>,
         moves: Vec<(Host, MoveId)>,
+        kept: Vec<Kept>,
+        members: Option<Members>,
         now_us: u64,
     ) -> Option<Result<(), RebuildError>> {
         let deploy = self.deploy.as_mut()?;
-        let rebuilt = deploy.gate.rebuild(log, moves, now_us);
+        let rebuilt = deploy.gate.rebuild(log, moves, kept, members, now_us);
         if rebuilt.is_ok() {
             self.survey.revoke();
         }
         Some(rebuilt)
+    }
+
+    /// The record of members of the phase's gate, for the controller to hand a successor whole
+    /// ([`Gate::members`]): every member of each unfinished color, complete or owed, and any canary. The
+    /// outer `None` is no reading: the phase is closed or its gate has not rebuilt, and the controller keeps its
+    /// last record. `Some` is the rebuilt gate's answer and replaces that record, `Some(None)` included, which a
+    /// gate that owes nothing gives.
+    pub fn members(&self) -> Option<Option<Members>> {
+        let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
+        rebuilt.map(|deploy| deploy.gate.members())
+    }
+
+    /// The recorded owners of the phase's gate, for the controller to hand a successor ([`Gate::kept`]). `None`
+    /// is no reading: the phase is closed or its gate has not rebuilt, and the controller keeps its last record.
+    pub fn kept(&self) -> Option<impl Iterator<Item = Kept> + '_> {
+        let rebuilt = (self.deploy.as_ref()).filter(|deploy| deploy.gate.rebuilt());
+        rebuilt.map(|deploy| deploy.gate.kept())
     }
 
     /// # Errors
@@ -478,6 +508,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let silence = self.reports.silence(host.entry.host, now_us);
                 HostFact {
                     host: host.entry.host,
+                    instance: host.entry.instance,
                     placement: host.entry.placement,
                     report: host.report.as_deref(),
                     fresh: silence.advanced
@@ -485,6 +516,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         && host.verdict != HostEvidence::Conflict,
                 }
             })
+            .collect();
+        // The view carries a retired host's report whenever present, regardless of `HostView::down`: that report
+        // can be the only one that names an omitted shard's volume (NAMED in `rollout::gate`).
+        let retired = (view.hosts.iter())
+            .filter(|host| host.entry.state == DirectoryState::Retired)
+            .filter_map(|host| host.report.as_deref())
             .collect();
         let rows = &survey.status().shards;
         let shards = (view.shards.iter())
@@ -536,8 +573,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         View {
             now_us,
             zone: self.bounds.config().zone,
+            directory: view.directory.version(),
             hosts,
             shards,
+            volumes: view.volumes.as_deref().ok(),
+            retired,
             inputs: Inputs {
                 store: complete.store && !unread,
                 control_plane: complete.instances && complete.volumes,
