@@ -1040,6 +1040,7 @@ impl Member<'_> {
         !expired(publication.deadline, Some(ClockSample::Seconds(0)))
             && segments(self.live, publication, self.log)
                 .is_some_and(|(low, high)| high > self.dropper && low == tenure)
+            && self.sampled_in(publication, tenure)
     }
 
     /// Whether `activation`'s tenure holds the member before `bound`, a hit

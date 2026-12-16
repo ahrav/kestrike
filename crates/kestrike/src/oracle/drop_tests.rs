@@ -5667,3 +5667,61 @@ fn a_cover_inside_the_hit_counts_where_a_removal_took_out_each_restore_the_hit_c
     assert_eq!(unsearched, spent);
     assert!(matches!(searched, Verdict::Pass(_)), "{searched:?}");
 }
+
+fn captured_behind_a_sampled_retry(later: u64) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, None);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut retry = s.begin_publish(K, A, BODY, None);
+    retry.set_clock(ClockSample::Seconds(2));
+    retry.set_target(Place::AtLeast(Tenure::INITIAL));
+    s.close_custody(retry, timed_out);
+    let miss = s.begin_lookup(K, ClockSample::Seconds(later));
+    s.end_lookup(miss, MISSING, None);
+    s.captured(RECOVERED, (K, A), OTHER_CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1_THIRD), Some(OTHER_CUT));
+    s.restore(K, A, OTHER_CUT);
+    let hit = s.lookup(K, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// One tenure's owner samples one monotonic timeline, so a retry that samples second 2 takes effect in no
+/// tenure where a later row samples second 1.
+#[test]
+fn a_retry_whose_sample_a_later_sample_of_its_tenure_refuses_vouches_for_no_capture() {
+    let behind = |later: u64| {
+        let (served, hit) = captured_behind_a_sampled_retry(later);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish)
+            .expect("the cold tenure's retry");
+        let fill = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Fill)
+            .expect("the retry's fill");
+        let miss = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.outcome == Some(MISSING))
+            .expect("the miss");
+        let capture = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Captured)
+            .expect("the capture behind the drop");
+        assert!(retry.pending_effect() && retry.op == fill.op);
+        assert_eq!((retry.sample(), miss.sample()), (Some(2), Some(later)));
+        assert_eq!(log.place(retry), Place::AtLeast(Tenure::INITIAL));
+        assert_eq!((log.tag(fill), log.latest(retry)), (T1_SECOND, T1_SECOND));
+        assert_eq!((log.tag(miss), log.tag(capture)), (T1_SECOND, T1_SECOND));
+        assert!(retry.custody_end < miss.invoked && miss.responded < capture.responded);
+        assert_eq!(capture.cut, Some(OTHER_CUT));
+        (served, hit)
+    };
+    let (refused, hit) = behind(1);
+    assert!(revived_at(&refused, hit), "{:?}", check(&refused));
+    let admitted = check(&behind(2).0);
+    assert!(matches!(admitted, Verdict::Pass(_)), "{admitted:?}");
+}
