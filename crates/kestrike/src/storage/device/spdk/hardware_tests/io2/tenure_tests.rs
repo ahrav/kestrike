@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::super::cell::binding::{self, OwnerLock, Records};
-use super::super::cell::ops::{Class, Op, Outcome, TRIES, budget, key_bytes};
+use super::super::cell::ops::{Class, Op, Outcome, STAGED_LIMIT, TRIES, budget, key_bytes};
 use super::super::cell::owner::{CellRig, Cut, Opened, Refused, Shape};
 use super::super::cell::phases::Plan;
 use super::super::cell::samples::{FILE_LIMIT, Samples};
@@ -17,7 +17,8 @@ use super::super::cell::state;
 use super::super::cell::tape::Tape;
 use super::pass::{Flight, GAP_S, pace_us};
 use super::tenure::{
-    Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, captured, held_form,
+    Arm, Captured, Counted, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, UNFRESH, captured,
+    held_form,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
@@ -644,6 +645,158 @@ fn a_plan_the_tape_does_not_fit_cuts_the_capture_tenure_ahead_of_its_zeroing() {
         assert_eq!((cut, stops), (Some("tape"), 0), "{pair:?}");
         assert!(ran.open.is_none() && ran.spans.is_empty() && !ran.stands());
     }
+}
+
+/// A pair the five phases refuse ahead of their zeroing starts no capture tenure, though the tenure would play none of the rows at fault: an open section of another length than the plan's rate over the longer of its steady and its restart span, a get at a new key of a class the plan lacks, and new keys out of their order are each cut with `tape` ahead of the zeroing.
+#[test]
+fn a_pair_the_five_phases_refuse_cuts_the_capture_tenure_ahead_of_its_zeroing() {
+    let unstarted = |what: &str, plan: &Plan, text: &str| {
+        let (tape, dir) = (Tape::parse(text).unwrap(), Dir::new());
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &plan.shape);
+        let mut now = FIRST_US;
+        let ran = captured(&mut sim, dir.path(), plan, &tape, || {
+            now += STEP_US;
+            Some(now)
+        });
+        let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+        assert_eq!((cut, sim.stops), (Some("tape"), 0), "{what}");
+        assert!(ran.open.is_none() && ran.spans.is_empty(), "{what}");
+    };
+    let short = Plan {
+        restart_span_s: 2,
+        ..plan()
+    };
+    unstarted(
+        "an open section a second longer than the plan's",
+        &short,
+        TAPE,
+    );
+    let unfit = [
+        (
+            "a get at a new key of a class the plan lacks",
+            "[333333,\"get\",8,1,1]",
+            "[333333,\"get\",8,2,1]",
+        ),
+        (
+            "a second new key that is not the next one",
+            "[1666666,\"get\",9,1,1]",
+            "[1666666,\"get\",10,1,1]",
+        ),
+    ];
+    for (what, row, other) in unfit {
+        assert_eq!(TAPE.matches(row).count(), 1, "premise: {what}");
+        unstarted(what, &plan(), &TAPE.replace(row, other));
+    }
+}
+
+/// A plan that could not load starts no capture tenure, by the five phases' two checks and their words: a class of no body, though no row of the tape is of it, and concurrent fills that pass the staging limit by one byte are each cut ahead of the stand's admission and the zeroing. The stand here holds the owner lock of another directory than the one the tenure is asked to run in, so its admission refuses the plan that fits: under each plan at fault the cut is the plan's, the stand is asked for no stretch and no draw, and the directory keeps its owner file and every other entry as it stood.
+#[test]
+fn a_plan_that_could_not_load_cuts_the_capture_tenure_ahead_of_its_admission_and_its_zeroing() {
+    let mut bodiless = plan();
+    bodiless.shape.classes.push(Class {
+        metadata: 64,
+        body: 0,
+    });
+    let mut overstaged = plan();
+    overstaged.shape.classes[1] = Class {
+        metadata: 1,
+        body: STAGED_LIMIT / 2,
+    };
+    let past = STAGED_LIMIT / 2 + 1;
+    let rows = [
+        (bodiless, "class 2: a body of 0 bytes".to_owned()),
+        (
+            overstaged,
+            format!("staged: 2 fills of {past} bytes pass {STAGED_LIMIT}"),
+        ),
+        (
+            plan(),
+            "state-directory: the owner lock holds another".to_owned(),
+        ),
+    ];
+    for (asked, cut) in rows {
+        let (shaped, dir, elsewhere) = (plan(), Dir::new(), Dir::new());
+        furnished(dir.path(), "this cell");
+        let before = entries(dir.path());
+        let lock = OwnerLock::acquire(elsewhere.path()).unwrap();
+        let arena = shaped.shape.arena(TestPlatform::heap(4096));
+        let mut stand = Locked {
+            sim: Sim::shaped(&arena, &shaped.shape),
+            lock: &lock,
+            named: dir.path(),
+            behind: None,
+            calls: Vec::new(),
+        };
+        let ran = clocked(&mut stand, &asked, dir.path(), &Cell::new(FIRST_US));
+        assert_eq!(ran.cut.map(|cut| cut.what), Some(cut.clone()));
+        assert!(stand.calls.is_empty() && stand.sim.stops == 0, "{cut}");
+        assert!(ran.open.is_none() && ran.spans.is_empty(), "{cut}");
+        assert!(entries(dir.path()) == before, "{cut}: an entry changed");
+    }
+}
+
+/// An owner file that the open read and that is gone at the open's admission passes that admission, and the open comes back live behind the file it read. The capture tenure takes a cold open that read no owner file and no other: it stops that tenure ahead of its load, is cut by the words of an open that is not fresh, and keeps the open's record.
+#[test]
+fn an_open_that_read_an_owner_file_cuts_the_capture_tenure_though_the_file_is_gone_at_its_admission()
+ {
+    let (plan, dir, tape) = (plan(), Dir::new(), Tape::parse(TAPE).unwrap());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut stand = Planting {
+        sim: Sim::shaped(&arena, &plan.shape),
+        dir: dir.path().to_owned(),
+    };
+    let owner = dir.path().join(state::OWNER);
+    let (mut now, mut found) = (FIRST_US, 0);
+    let ran = captured(&mut stand, dir.path(), &plan, &tape, || {
+        // The first reading that finds the planted file opens the serving stretch, ahead of the open's read of the file; the second is the open's admission, behind that read.
+        found += u32::from(owner.exists());
+        if found == 2 {
+            std::fs::remove_file(&owner).unwrap();
+        }
+        now += STEP_US;
+        Some(now)
+    });
+    assert_eq!(ran.cut, Some(Cut::new(UNFRESH)));
+    let open = ran.open.as_ref().unwrap();
+    assert!(
+        open.owner_file && open.open != Opened::Refused && open.session.is_some(),
+        "{open:?}"
+    );
+    assert_eq!(
+        stand.sim.stops, 2,
+        "the zeroing's driver and the stopped tenure's"
+    );
+    assert!(phases(ran.samples.text()).is_empty(), "no load");
+    assert!(!ran.stands() && ran.spans.is_empty());
+}
+
+/// A run whose limit cuts the capture `steady` at the first reading behind the poll that encoded the pass's cut states that poll's time, since both of its readings were taken. The least limit under which the tenure encodes its cut, found by halving, is the reading behind the encoding poll: the tenure is cut with `limit` there, and the encode's time is the one step of the clock between the two readings.
+#[test]
+fn a_tenure_cut_at_the_reading_behind_the_encoding_poll_states_the_encode_s_time() {
+    let limited = |steps: u64| {
+        let plan = Plan {
+            limit_us: FIRST_US + steps * STEP_US,
+            ..plan()
+        };
+        played(&plan, &Dir::new()).0
+    };
+    let (mut under, mut at) = (0, 1 << 12);
+    assert!(
+        limited(under).units == 0 && limited(at).units > 0,
+        "premise: the halving's ends"
+    );
+    while at - under > 1 {
+        let mid = under + (at - under) / 2;
+        match limited(mid).units {
+            0 => under = mid,
+            _ => at = mid,
+        }
+    }
+    let ran = limited(at);
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    assert_eq!((cut, ran.spans.len()), (Some("limit"), 0));
+    assert_eq!((ran.units > 0, ran.encode_us), (true, Some(STEP_US)));
 }
 
 /// An open that the rig refuses cuts the tenure with the open's refusal and keeps the open's record. A stop that fails behind a cut span is named behind that cut, and a stop that fails behind spans that ran whole is the tenure's cut, over an intact pass and a whole samples file.

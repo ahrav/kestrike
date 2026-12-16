@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 
 use super::super::cell::binding::{self, OwnerLock};
 use super::super::cell::device::held_dir;
-use super::super::cell::ops::{Local, Op, Ops, Outcome};
-use super::super::cell::owner::{CellRig, Cut, OpenRecord, Storages, Tenure, open, stop, zero};
+use super::super::cell::ops::{Local, Op, Ops, Outcome, STAGED_LIMIT, overstaged};
+use super::super::cell::owner::{
+    CellRig, Cut, OpenRecord, Opened, Storages, Tenure, open, stop, zero,
+};
 use super::super::cell::phases::Plan;
 use super::super::cell::samples::{Samples, unwritten};
 use super::super::cell::state::OWNER;
@@ -24,6 +26,9 @@ const SECOND_US: u64 = 1_000_000;
 
 /// The cut of a capture tenure whose directory holds an owner file at its open.
 pub(crate) const OWNED: &str = "open: an owner file stands behind the capture tenure's zeroing";
+
+/// The cut of a capture tenure whose open came back live and is not a cold open that read no owner file and fell back from none.
+pub(crate) const UNFRESH: &str = "open: not a cold open behind the capture tenure's zeroing";
 
 /// The share of a capture span, in percent, that the pass must stand in flight for the capture arm's lines. A working value.
 pub(crate) const SHARE_PERCENT: u64 = 95;
@@ -280,7 +285,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         }
     }
 
-    /// Opens the tenure cold. The capture pass names no checkpoint slot, so its tenure is one behind a zeroing with no owner file: an entry at the owner file's name in the tenure's directory refuses the open at its admission, ahead of the open's session, its attach and its retirement of that entry, and the entry stays as it stood.
+    /// Opens the tenure cold. The capture pass names no checkpoint slot, so its tenure is one behind a zeroing with no owner file: an entry at the owner file's name in the tenure's directory refuses the open at its admission, ahead of the open's session, its attach and its retirement of that entry, and the entry stays as it stood. The open reads the owner file ahead of that admission, so an entry that was read and is gone at the admission passes it: a tenure that comes back live from an open that is not cold, that read an owner file or that fell back from one is stopped here and cut with [`UNFRESH`], with its record kept.
     fn opened<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -303,12 +308,17 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         };
         let (cut, unproven) = (record.cut.clone(), record.unproven);
         let stopped = (record.stop.as_deref()).map_or(Ok(()), |stop| Err(Cut::new(stop)));
+        let fresh = record.open == Opened::Cold && !record.owner_file && !record.fallback;
         self.left.open = Some(record);
-        tenure.ok_or_else(|| {
-            let mut cut = cut.unwrap_or_else(|| Cut::new(refused));
-            cut.unproven |= unproven;
-            cut.behind(stopped)
-        })
+        match tenure {
+            Some(tenure) if !fresh => Err(Cut::new(UNFRESH).behind(stop(rig, tenure))),
+            Some(tenure) => Ok(tenure),
+            None => {
+                let mut cut = cut.unwrap_or_else(|| Cut::new(refused));
+                cut.unproven |= unproven;
+                Err(cut.behind(stopped))
+            }
+        }
     }
 
     /// Runs `rows` through the timed loop over `rig` and returns the span's end with the count of the rows it sampled. The load's fills are not sampled, and its first fill that is not acknowledged cuts it. A capture span samples its gets, and a get that misses cuts it ahead of the fill the loop would queue. A cut span writes the rows it staged ahead of its cut.
@@ -367,7 +377,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         self.left.samples.end(end_us)
     }
 
-    /// Runs the two capture spans and the pass's end, and keeps what the pass left whether or not a span was cut.
+    /// Runs the two capture spans and the pass's end, and keeps what the pass left whether or not a span was cut. A cut can end a span's loop at the clock's first reading behind the pass's last step, with no later step to hand that reading to the pass, so it is handed over here: where that step encoded the cut, the encode's time is stated from the two readings that were taken.
     fn passed<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -377,7 +387,10 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         let layout = plan.shape.admitted().map_err(Cut::new)?;
         let pass = RefCell::new(Pass::new(tenure.volume(), layout, outlast_us(plan)?)?);
         let ended = self.spans(rig, tenure, &pass);
-        let pass = pass.into_inner();
+        let mut pass = pass.into_inner();
+        if let Some(behind_us) = self.behind_us.take() {
+            pass.polled(behind_us);
+        }
         let left = &mut self.left;
         (left.units, left.pace_us, left.intact) = (pass.units(), pass.pace_us(), pass.intact());
         left.encode_us = pass.encode_us();
@@ -506,21 +519,48 @@ fn steady_rows<'t>(plan: &Plan, tape: &'t Tape) -> Option<&'t [Row]> {
     tape.open().get(..usize::try_from(rows).ok()?)
 }
 
-/// Whether `tape` is the tape of `plan`'s workload as far as the capture tenure plays it: the plan's rate; a load of the plan's population, which is not empty, each row of a class the plan holds; an open section that holds the plan's steady rows; and every get the tenure plays, a steady row whose key lies below the population or a saturation row, of the class its key was loaded with. A steady row of a key at or past the population is not played, and an open section longer than the steady rows fits.
+/// Whether `tape` is the tape of `plan`'s workload, by the rule the five phases hold the pair to ahead of their zeroing: the plan's rate; a load of the plan's population, which is not empty; an open section of exactly the plan's rate over the longer of its steady and its restart span; every row of a class the plan holds; every get of the open section below the population, and every saturation get, of the class its key was loaded with; and the open section's gets at or past the population naming the keys behind the population in their order. The capture tenure plays the steady rows below the population and the saturation alone, and holds the whole pair all the same: its tape is the one the five phases play behind it, and a pair they refuse is refused here ahead of the capture's zeroing.
 fn fits(plan: &Plan, tape: &Tape) -> bool {
-    let load = tape.load();
+    let (load, open, saturation) = (tape.load(), tape.open(), tape.saturation());
+    let spans = plan.steady_s.max(plan.restart_span_s);
+    let classes = plan.shape.classes.len();
+    let classed =
+        (load.iter().chain(open).chain(saturation)).all(|row| row.request.class < classes);
     let loaded = |row: &Row| {
         let filled = usize::try_from(row.request.key).ok();
         let filled = filled.and_then(|key| load.get(key));
         filled.is_some_and(|filled| filled.request.class == row.request.class)
     };
-    let played = |row: &&Row| row.request.key < plan.population;
+    let mut misses = 0u64;
+    let keyed = open.iter().all(|row| {
+        if row.request.key < plan.population {
+            return loaded(row);
+        }
+        let next = plan.population.checked_add(misses) == Some(row.request.key);
+        misses += 1;
+        next
+    });
     plan.population > 0
         && tape.rate() == plan.rate
+        && plan.rate.checked_mul(spans) == Some(open.len() as u64)
         && load.len() as u64 == plan.population
-        && (load.iter()).all(|row| row.request.class < plan.shape.classes.len())
-        && steady_rows(plan, tape).is_some_and(|rows| rows.iter().filter(played).all(loaded))
-        && tape.saturation().iter().all(loaded)
+        && classed
+        && keyed
+        && saturation.iter().all(loaded)
+}
+
+/// The two checks of the plan's classes that the five phases make ahead of their zeroing, with their cut words: `slots` concurrent fills of the largest class stay inside the staging limit, and no class has a body of 0 bytes, whether or not a row of the tape is of it. A plan that fails one could not load: its tenure would end at the load, behind a zeroing.
+fn staged(plan: &Plan, slots: NonZeroUsize) -> Result<(), Cut> {
+    let (classes, slots) = (&plan.shape.classes, slots.get());
+    if let Some(largest) = overstaged(slots, classes.iter().map(|class| class.staged())) {
+        return Err(Cut::new(format!(
+            "staged: {slots} fills of {largest} bytes pass {STAGED_LIMIT}"
+        )));
+    }
+    match classes.iter().position(|class| class.body == 0) {
+        Some(class) => Err(Cut::new(format!("class {class}: a body of 0 bytes"))),
+        None => Ok(()),
+    }
 }
 
 fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
@@ -530,6 +570,7 @@ fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     if !fits(arm.plan, arm.tape) {
         return Err(Cut::new("tape"));
     }
+    staged(arm.plan, arm.slots)?;
     outlast_us(arm.plan)?;
     arm.dir = admitted(stand, &arm.dir)?;
     stand.over(arm, Stretch::Zero)?;
@@ -537,7 +578,7 @@ fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     stand.over(arm, Stretch::Serve)
 }
 
-/// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `plan` and `tape` are of one workload: a tape with another rate, a load of another count than the plan's population or of a class the plan lacks, an open section short of the plan's steady rows, or a get the tenure plays of another class than its key was loaded with cuts the tenure with `tape`, and spans whose sum passes the clock cut it with `a span past the clock`, each ahead of the stand's admission and the zeroing. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.
+/// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `plan` and `tape` are of one workload, by the rule the five phases hold the pair to: a tape with another rate, a load of another count than the plan's population, an open section of another length than the plan's rate over the longer of its steady and its restart span, a row of a class the plan lacks, a get of another class than its key was loaded with, or new keys out of their order cuts the tenure with `tape`. A plan whose concurrent fills pass the staging limit, or with a class of no body, cuts it with the five phases' words for that, and spans whose sum passes the clock cut it with `a span past the clock`. Each of these cuts falls ahead of the stand's admission and the zeroing. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.
 pub(crate) fn captured<'a, S: Stand<'a>>(
     stand: &mut S,
     dir: &Path,
