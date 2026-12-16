@@ -1470,6 +1470,38 @@ fn holding(
 }
 
 #[test]
+fn a_held_ready_writer_does_not_hold_the_owners_failed_end_record() {
+    use super::super::cell::commands::end_published;
+    use super::super::cell::exercise::{Ended, end_status};
+    let dir = unlocked();
+    let base = based(&dir);
+    let digest = "ab".repeat(32);
+    let pending = super::super::cell::units::pending_ready_record(&base, 2, &digest);
+    let (publish, entered, release) = holding(pending);
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = super::commands::Readying::start(
+        std::fs::File::open(&dir),
+        (&base, 2, &digest),
+        publish,
+        Arc::clone(&stop),
+    );
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    writer.withdraw();
+    let (sent, result) = std::sync::mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        let reported = writer.reported();
+        assert!(reported.is_err(), "the ready writer is held");
+        let exit = end_published(&base, 2, Ended::Failed);
+        let status = end_status(&base.state, 2, &base);
+        sent.send((exit, status)).unwrap();
+    });
+    let observed = result.recv_timeout(Duration::from_secs(10));
+    drop(release);
+    owner.join().unwrap();
+    assert_eq!(observed.unwrap(), (1, Ok(Some(1))));
+}
+
+#[test]
 fn finished_returns_once_the_writer_s_thread_has_ended() {
     struct Slow(Arc<AtomicBool>);
     impl Drop for Slow {
@@ -1878,7 +1910,7 @@ pub(super) mod custody {
             Err("the watched binder answers its release with no node to read".to_owned())
         }
 
-        fn parts_by_read(&self) -> bool {
+        fn waits_behind_its_bind(&self) -> bool {
             false
         }
     }
@@ -2021,7 +2053,7 @@ fn the_gated_tenure_parts_with_the_device_ahead_of_its_wait_for_the_ready_writer
         assert_eq!(body.matches(text).count(), 1, "{text}");
         body.find(text).unwrap()
     };
-    let waited = at("Readying::finished");
+    let waited = at("Readying::reported");
     assert!(at("hand.until(") < waited, "{body}");
     assert!(at("hand.parted(") < waited, "{body}");
 }
@@ -2321,6 +2353,10 @@ impl super::super::cell::units::Units for Lingering {
     fn stop(&mut self, unit: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
         self.stopped.push(unit.to_owned());
         Ok(super::super::cell::units::Stopped::Ended)
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
     }
 }
 
