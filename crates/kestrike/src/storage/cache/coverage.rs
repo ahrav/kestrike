@@ -63,6 +63,8 @@ mod ack_tests;
 #[cfg(test)]
 mod crash_tests;
 #[cfg(test)]
+mod flood_tests;
+#[cfg(test)]
 mod index_tests;
 #[cfg(test)]
 mod tests;

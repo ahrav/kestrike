@@ -1638,6 +1638,9 @@ pub(crate) mod capture_tests;
 #[path = "duties_cover_tests.rs"]
 pub(super) mod cover_tests;
 #[cfg(test)]
+#[path = "duties_invalidate_flood_tests.rs"]
+mod invalidate_flood_tests;
+#[cfg(test)]
 #[path = "duties_lapse_tests.rs"]
 mod lapse_tests;
 #[cfg(test)]
