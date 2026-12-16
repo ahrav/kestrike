@@ -665,6 +665,13 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
         assert_eq!(gets[1].1, content(2, 0xee), "the suffix's replacement");
         let lines = stage.rounds.lines();
         assert_eq!(lines.len(), 1, "{lines:?}");
+        // The accepting sink was offered the line in one write: the whole line with its newline.
+        assert_eq!(stage.rounds.writes.get(), 1, "one write for the tenure");
+        assert_eq!(
+            *stage.rounds.record.borrow(),
+            format!("{}\n", lines[0]).into_bytes(),
+            "the one write held the whole line and its newline"
+        );
         // The head, then six fields a phase, then a label and a value for each warm count.
         const HEAD: usize = 5;
         const PHASE: usize = 6;
@@ -737,24 +744,30 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
 }
 
 /// A duty that unwinds on the turn whose poll closed the first-safe-hit span ends the tenure `Rerun(Unwound)`, and
-/// that turn still writes the line.
+/// that turn still writes the line: an accepting sink holds it, whole, after one write. A sink that answers
+/// `Interrupted` is offered the line in that one write too and holds nothing; the exit and the teardown are the
+/// same.
 #[test]
 fn a_turn_that_unwinds_after_closing_the_first_safe_hit_still_writes_the_line() {
-    staged(|mut stage| {
-        let mut sent = false;
-        let served = stage.serve(
-            |rounds, _, _| {
-                if !sent && rounds.client.borrow().state() == SessionState::Active {
-                    rounds.get(1);
-                    sent = true;
-                }
-            },
-            |owner, _| assert!(first_hit(owner).is_none(), "a duty that unwinds"),
-        );
-        assert_eq!(served.exit, Exit::Rerun(Rerun::Unwound));
-        assert!(served.teardown.is_ok());
-        assert_eq!(stage.rounds.lines().len(), 1);
-    });
+    for (answer, held) in [(Answer::Accept, 1), (Answer::Interrupt, 0)] {
+        staged(|mut stage| {
+            stage.rounds.sink.set(answer);
+            let mut sent = false;
+            let served = stage.serve(
+                |rounds, _, _| {
+                    if !sent && rounds.client.borrow().state() == SessionState::Active {
+                        rounds.get(1);
+                        sent = true;
+                    }
+                },
+                |owner, _| assert!(first_hit(owner).is_none(), "a duty that unwinds"),
+            );
+            assert_eq!(served.exit, Exit::Rerun(Rerun::Unwound));
+            assert!(served.teardown.is_ok());
+            assert_eq!(stage.rounds.writes.get(), 1, "one write, with no retry");
+            assert_eq!(stage.rounds.lines().len(), held);
+        });
+    }
 }
 
 /// NoPredecessorEffectAfterFB: a stop request while a GET's read is outstanding at the device ends the serving
