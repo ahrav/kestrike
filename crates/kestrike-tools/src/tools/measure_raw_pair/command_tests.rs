@@ -152,10 +152,10 @@ mod on_files {
     use crate::paths::tests::Scratch;
     use crate::tools::measure_raw_pair::command::{USAGE, decided, judged, ran, recorded, stored};
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
-    use crate::tools::measure_raw_pair::raw::Which;
     use crate::tools::measure_raw_pair::raw::tests::{
         COMMIT, WORKLOAD, plan_text, samples, workload,
     };
+    use crate::tools::measure_raw_pair::raw::{Opened, Which};
 
     /// A scratch directory with the fixture workload and both fixture files of seed 3.
     fn planted(label: &str) -> (Scratch, [PathBuf; 3]) {
@@ -484,8 +484,10 @@ mod on_files {
     /// `lines` ends at status 1, with the file's path and line and no line of its own, at a file the reader
     /// refuses by a rule of its rows or of its workload: a part at depth 4 with five rows in flight, where one
     /// with four in flight gives the seven lines; a row of the wire that is `ok` a second behind its start; and
-    /// a volume's file of a workload that asks for a flush, whose header names that workload and whose rows
-    /// follow the tape.
+    /// a volume's file of a workload that asks for a flush. That pair matches its workload in all else: each
+    /// header names the workload's digest and the digest of the plan the tool prints for it, and the rows
+    /// follow the tape. The run ends at status 1 with the volume's path and line 1 on standard error, standard
+    /// output unwritten and no record made.
     #[test]
     fn lines_ends_at_a_file_refused_by_its_depth_its_lost_second_or_its_flush() {
         let (scratch, paths) = planted("raw-pair-rules");
@@ -516,16 +518,44 @@ mod on_files {
                       is \"lost\"";
         assert_eq!(judge(&late), refused(&late[2], 3, reason));
         let flushed = WORKLOAD.replace("\"raw_flush\":false", "\"raw_flush\":true");
-        let digest = Workload::read(flushed.as_bytes()).expect("the workload reads");
-        let renamed = |which| samples(which, 3).replacen(workload().sha256(), digest.sha256(), 1);
+        let asked = Workload::read(flushed.as_bytes()).expect("the workload reads");
+        let planned = |text: String| sha256::hex(text.as_bytes());
+        let plans = [
+            planned(plan_text(4, 1)),
+            planned(plan_text(4, 1).replace("raw_flush false", "raw_flush true")),
+        ];
+        let renamed = |which| {
+            let text = samples(which, 3).replacen(workload().sha256(), asked.sha256(), 1);
+            assert!(text.contains(&plans[0]), "the fixture's plan");
+            text.replacen(&plans[0], &plans[1], 1)
+        };
         let mut flush = with(0, "flush.json", &flushed);
         flush[1] = scratch.0.join("flush-volume.samples");
         flush[2] = scratch.0.join("flush-wire.samples");
         fs::write(&flush[1], renamed(Which::Volume)).unwrap();
         fs::write(&flush[2], renamed(Which::Wire)).unwrap();
+        let record = scratch.0.join("flush-record.json");
+        let (mut out, mut err) = (String::new(), Vec::new());
+        let written = |text: &str| {
+            out.push_str(text);
+            Ok(())
+        };
+        let outcome = decided("linux", "aarch64", &lines(&flush, Some(&record)));
+        let status = ran(outcome, written, &mut err);
+        assert_eq!((status, out.as_str()), (1, ""));
         let reason =
             "belongs to a workload that asks for a flush, which the raw volume case refuses";
-        assert_eq!(judge(&flush), refused(&flush[1], 1, reason));
+        assert_eq!(
+            String::from_utf8(err).expect("UTF-8"),
+            format!("measure-raw-pair: {:?}: line 1: {reason}\n", flush[1])
+        );
+        assert!(!record.exists(), "no record for a refused pair");
+        let opened = fs::File::open(&flush[2]).expect("the wire's file of the pair");
+        let header = Opened::open(Which::Wire, io::BufReader::new(opened), &asked);
+        assert!(
+            header.is_ok(),
+            "the wire's header of the pair is taken: the flush alone refuses the pair"
+        );
     }
 
     /// A run whose wire's file holds no counting hit of the first class, where the volume's holds 472 counting

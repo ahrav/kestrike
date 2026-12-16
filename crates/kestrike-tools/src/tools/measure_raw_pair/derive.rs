@@ -118,8 +118,8 @@ pub fn quantile(sorted: &[u64], q: Quantile) -> Option<[u64; 3]> {
 ///
 /// # Panics
 ///
-/// If a row ends ahead of the part's begin or holds a class `bodies` has no entry for; an accepted file holds
-/// neither.
+/// If a row ends ahead of the part's begin or holds a class `bodies` has no entry for; a file accepted against
+/// the workload whose sizes `bodies` are holds neither.
 pub fn rate(part: &Part, bodies: &[u64], window_us: u64) -> Option<(u128, [u128; 3])> {
     let window = u128::from(window_us);
     let (mut tenths, mut total) = ([0u128; 10], 0u128);
