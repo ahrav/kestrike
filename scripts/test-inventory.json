@@ -3195,6 +3195,7 @@
             "net::world_tests::boundary::tests::boundary_frames_and_records_keep_reserved_fields_zero",
             "net::world_tests::boundary::tests::control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublished_hit_rule",
             "net::world_tests::boundary::tests::control_a_hit_of_the_stranger_key_fails_its_root_through_the_unpublished_hit_rule",
+            "net::world_tests::boundary::tests::control_data_toward_the_strangers_client_refuses_the_mark_of_the_miss",
             "net::world_tests::boundary::tests::custody_requires_every_slot_returned_at_the_attempts_last_state",
             "net::world_tests::boundary::tests::the_keys_apart_run_on_root_1_ends_the_16_root_lines_with_no_false_positive",
             "net::world_tests::boundary::tests::the_long_mixed_run_replays_with_its_witnesses",

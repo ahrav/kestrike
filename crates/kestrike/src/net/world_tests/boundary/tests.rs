@@ -11,7 +11,7 @@ use crate::sim::turn::End;
 
 use super::super::super::audit::Verdict;
 use super::super::super::fetch::Outcome;
-use super::super::super::frame::Status;
+use super::super::super::frame::{Kind, Status};
 use super::super::super::observe::Failure;
 use super::super::super::owner_tests::{OWNER, client_config};
 use super::super::super::rules::Bound;
@@ -20,11 +20,13 @@ use super::super::bundle::{
     ACT, AUDIT, PUT, PutRecord, RULE, STOP, UPLOAD, UploadState, WITNESS, admit, failure_code,
     named, traced,
 };
+use super::super::histories::STAY;
 use super::super::histories::warm_loads::stranger_behind_restart;
 use super::super::nic_return_link;
 use super::super::replay::{Edit, Replayed, Stop, premise, reduce, replay};
 use super::super::{
-    LIMITS, Plant, Ran, STRANGER, completed_step, key, mixed, mixed_run, sites_for, upload_code,
+    LIMITS, Mixed, Plant, Ran, STRANGER, Step, WAIT_US, completed_step, key, mixed, mixed_run,
+    sites_for, upload_code,
 };
 use super::{LARGE_LEN, collision_plan, mixed_size_plan};
 
@@ -778,6 +780,84 @@ fn control_a_hit_of_the_stranger_key_behind_a_restart_fails_through_the_unpublis
             Err(format!(
                 "root {root}: first failure {rule:?}\nroot {root} behind a restart: first failure {rule:?}"
             ))
+        );
+    }
+}
+
+/// A second GET of client 1, of the resident key, beside its read of the
+/// stranger key. The owner answers it with DATA frames of the resident
+/// object, which travel toward client 1 on the link that the stranger's
+/// GET tapped.
+fn resident_beside(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    match world.scene.clients[1].get(key(1), 0, 1 << 20, now, WAIT_US) {
+        Ok(_) => 1,
+        Err(_) => STAY,
+    }
+}
+
+/// Client 1's read of the stranger key is decided, and its link was handed
+/// a DATA frame toward the client.
+fn decided_beside_data(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
+    let decided = world.gets[1]
+        .as_ref()
+        .is_some_and(|get| world.scene.clients[1].outcome(get.id).is_some());
+    let net = world.scene.nets[1].borrow();
+    let data = |capture: &super::super::super::rules::Capture| {
+        capture.kind == Some(Kind::Data) && capture.toward == 0
+    };
+    decided && net.rules().captures().iter().any(data)
+}
+
+/// The restart run's script under `root` with one step more: a GET of the
+/// resident key by the GET client beside its read of the stranger key,
+/// which is collected once it is decided and the link was handed a DATA
+/// frame toward the client. Returns the run and its first failure.
+fn beside_ran(root: u64) -> (Ran, Option<Failure>) {
+    let (profile, plan, goal) = stranger_behind_restart(root, true);
+    let mut steps = plan.script.to_vec();
+    let get = steps.iter().position(|step| step.name == "get-stranger");
+    let collect = get.expect("the script issues the stranger's read") + 1;
+    assert_eq!(steps[collect].name, "collect-stranger");
+    steps[collect].ready = decided_beside_data;
+    let beside = Step {
+        name: "resident-beside",
+        ready: |_, _| true,
+        run: resident_beside,
+    };
+    steps.insert(collect, beside);
+    // A plan borrows its script for the life of the process, so each call
+    // leaks its one edited copy.
+    let plan = super::super::Plan {
+        script: Box::leak(steps.into_boxed_slice()),
+        ..plan
+    };
+    let chooser = profile.recorder(&sites_for(&plan));
+    let (ran, first, _) = mixed_run(chooser, &profile, plan, goal, LIMITS, &mut ());
+    (ran, first)
+}
+
+/// The restart run reads the wire of the stranger's read. A DATA frame
+/// handed to the GET client's link between the read's issue and its
+/// collection refuses the mark of the miss, though the client reports the
+/// read `Missing` with no byte. The control runs the restart run's script
+/// with one step more ([`beside_ran`]), on two roots. Its DATA frame
+/// answers the second GET: the tap holds a frame's kind and direction and
+/// not its request. The script's own collecting step ends the run
+/// Unsuccessful under its mark, and the client's report of the stranger's
+/// read is the one that [`tabled`] accepts.
+#[test]
+fn control_data_toward_the_strangers_client_refuses_the_mark_of_the_miss() {
+    for root in [1, ROOT] {
+        let (ran, first) = beside_ran(root);
+        assert_eq!(
+            first,
+            Some(Failure::Unsuccessful("the stranger's read ended Missing")),
+            "root {root}"
+        );
+        assert_eq!(
+            ran.get,
+            Some((Some(Outcome::Missing), true)),
+            "root {root}: the client reports a miss with no byte"
         );
     }
 }

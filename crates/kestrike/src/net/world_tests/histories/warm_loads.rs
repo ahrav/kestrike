@@ -1372,20 +1372,66 @@ pub(super) fn look_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     }
 }
 
+/// The client's end of a link, as a link capture's `toward` names it.
+const TOWARD_CLIENT: usize = 0;
+
+/// Issues client 1's GET as `old_get` does and, on the turn the client
+/// admits it, puts a passive tap on client 1's link to the living owner
+/// through `pressured_gets::set_rules`. From that turn the link captures
+/// each datagram it is handed while both its ends live: the kind of its
+/// frame, its direction and its committed decision. The tap changes no
+/// decision, so the request and every frame of its answer stand in the
+/// captures [`requested_without_data`] reads; a datagram that packs
+/// several GET frames is captured once, as a GET. The tap replaces the
+/// link's chain, so the link must hold neither a rule nor a tap of its
+/// own.
+fn tapped_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let issued = old_get(world, now);
+    if issued != STAY {
+        assert!(
+            world.scene.nets[1].borrow().rules().is_empty(),
+            "the tap replaces the chain of client 1's link"
+        );
+        super::pressured_gets::set_rules(world, Vec::new());
+    }
+    issued
+}
+
+/// Whether client 1's link, tapped by [`tapped_get`], was handed the GET
+/// toward the owner and no DATA frame toward the client, carried or
+/// dropped, with every frame since the tap captured. A DATA frame counts
+/// whatever the client did with it: a client that ends a GET on an ERROR
+/// drops the fragments it had not handed out, so its report of the read
+/// shows none of them.
+fn requested_without_data(world: &Mixed<'_, '_, '_>) -> bool {
+    let net = world.scene.nets[1].borrow();
+    let chain = net.rules();
+    let handed = |kind: Kind, to_client: bool| {
+        let matches = |capture: &super::super::super::rules::Capture| {
+            capture.kind == Some(kind) && (capture.toward == TOWARD_CLIENT) == to_client
+        };
+        chain.captures().iter().any(matches)
+    };
+    chain.overflow().is_none() && handed(Kind::Get, false) && !handed(Kind::Data, true)
+}
+
 /// Collects client 1's GET, a read of the stranger key under a plan that
 /// sets `read_stranger`, through the world's read action, which judges the
 /// outcome and the bytes by `misread` and records a failure itself. Nothing
 /// registers the stranger key, so a complete read of it fails the run
 /// through the rule "a hit of a version no linearized fill published";
 /// `Plant::UnpublishedHit` turns a `Missing` read into such a complete
-/// read. A read that ended `Missing` with no byte marks `STRANGER_MISSING`;
-/// any other ending that the read action left unjudged ends the run
-/// Unsuccessful under that mark.
+/// read. A read that ended `Missing` with no byte handed to the client's
+/// application, whose request the tapped link was handed and toward whose
+/// client the link was handed no DATA frame ([`requested_without_data`]),
+/// marks `STRANGER_MISSING`; any other ending that the read action left
+/// unjudged ends the run Unsuccessful under that mark.
 fn collect_stranger(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
     world.read(1);
     let get = world.gets[1].as_ref().expect("the stranger's GET");
     let missed = get.outcome == Some(Outcome::Missing) && get.bytes.is_empty();
-    premised(world, missed, STRANGER_MISSING)
+    let bare = requested_without_data(world);
+    premised(world, missed && bare, STRANGER_MISSING)
 }
 
 /// `CUT` stands for the published checkpoint together with the suffix the
@@ -1729,7 +1775,7 @@ const STRANGER_STEPS: [Step; 10] = [
     step("relaunch", relaunchable, relaunch_warm),
     step("look-up", look_ready, look_up),
     step("judge-warm", always, judge_warm),
-    step("get-stranger", active_get, old_get),
+    step("get-stranger", active_get, tapped_get),
     step("collect-stranger", old_decided, collect_stranger),
     JUDGE,
 ];
@@ -1753,7 +1799,8 @@ const STRANGER_WITNESSES: &[&str] = &[
 /// loads that checkpoint warm. The successor serves key 1 its exact bytes,
 /// and client 1 then reads the stranger key, which nothing was published
 /// under. The marks hold an `Open` load, key 1 restored and served, and
-/// the stranger's read ended `Missing` with no byte.
+/// the stranger's read ended `Missing` with no byte handed to the client
+/// and no DATA frame handed to the client's link from the read's issue on.
 ///
 /// Property: "a hit of a version no linearized fill published", array
 /// `ORACLE` of `crates/kestrike/src/net/world_tests/narrate/rules.rs`,
