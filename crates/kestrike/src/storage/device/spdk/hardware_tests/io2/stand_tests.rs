@@ -6,13 +6,12 @@ use std::path::Path;
 use super::super::cell::binding::{
     self, Check, Host, Manifest, OwnerLock, Record, Recorded, Resolved, Unbound,
 };
-use super::super::cell::measure::{
-    Left, Reads, Steps, Stopped, Tenures, Untenured, closed, custody_begun,
-};
+use super::super::cell::measure::{Left, Reads, Steps, Stopped, Untenured, closed, custody_begun};
 use super::super::cell::owner::{Cpus, Cut, KEPT, Opened, keep_store, recover_store};
 use super::super::cell::phases::{Bench, Plan, Runner, Stretch as Phase, five_phases, gated};
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Tape;
+use super::cell_form::tenures;
 use super::stand::{ELSEWHERE, ELSEWHERE_NAMED, Held, Volume, tenured};
 use super::tenure::{Stand, admitted, captured, held_form, held_path, identity};
 use super::tenure_tests::{
@@ -181,18 +180,11 @@ fn the_tenure_is_refused_where_its_lock_holds_another_directory_than_the_admitte
     pair.swap();
     let before = entries(dir.path());
     let (binding, _) = Record::sample().standing(Check::Current).unwrap();
-    let of = Tenures {
-        state: dir.path(),
-        admitted: admitted.unwrap(),
-        binding: &binding,
-        shape: &plan.shape,
-        scope: (plan.run.as_str(), 1),
-        limit_us: u64::MAX,
-        boot: BOOT,
-        binder: &Locking,
-    };
     let (mut io, mut custody, mut ran) = (None, None, 0);
     let mut refused = |admitted: Option<(u64, u64)>| {
+        let scope = (plan.run.as_str(), 1);
+        let held = (dir.path(), admitted);
+        let of = tenures(held, &binding, &plan.shape, scope, u64::MAX, BOOT, &Locking);
         let ended = tenured(&of, &mut io, &mut custody, admitted, |_| ran += 1, |_| None);
         ended.err().map(|refused| refused.why().to_owned())
     };
@@ -207,6 +199,68 @@ fn the_tenure_is_refused_where_its_lock_holds_another_directory_than_the_admitte
     assert_eq!(unread.as_deref(), Some(ELSEWHERE));
     assert!(ran == 0 && custody.is_none() && io.is_none());
     assert_eq!(at_path, before, "the directory at the name");
+}
+
+/// A tenure whose admitted directory was not read is refused in the admitted directory itself. The cell's values of such a tenure hold no numbers of that directory, zeros over a cell that has a member for them, and the tenure takes the same unread numbers as its own argument: it is refused directly behind its bind, ahead of every step that takes those values. No stop mark is lodged, no store is recovered, `run` is not called, no lock goes into custody, and the directory keeps every entry and byte.
+#[test]
+fn a_tenure_whose_admitted_directory_was_not_read_is_refused_ahead_of_every_step() {
+    const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
+    let (plan, dir) = (plan(), Dir::new());
+    furnished(dir.path(), "the admitted cell");
+    assert_eq!(keep_store(dir.path()), Ok(()));
+    let read = identity(&OwnerLock::acquire(dir.path()).unwrap());
+    let before = entries(dir.path());
+    let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let scope = (plan.run.as_str(), 1);
+    let unread = (dir.path(), None);
+    let of = tenures(
+        unread,
+        &binding,
+        &plan.shape,
+        scope,
+        u64::MAX,
+        BOOT,
+        &Locking,
+    );
+    let (mut io, mut custody, mut ran) = (None, None, 0);
+    let ended = tenured(&of, &mut io, &mut custody, None, |_| ran += 1, |_| None);
+    let refused = ended.err().map(|refused| refused.why().to_owned());
+    assert!(
+        read.is_some(),
+        "premise: the directory's numbers can be read"
+    );
+    assert_eq!(refused.as_deref(), Some(ELSEWHERE));
+    assert!(ran == 0 && custody.is_none() && io.is_none());
+    assert_eq!(entries(dir.path()), before, "the admitted directory");
+    assert!(dir.path().join(KEPT).exists(), "the kept store stays aside");
+}
+
+/// The two forms of the file that holds the module's calls of the cell's changed items hold the same functions with the same signatures, and neither is selected by a `cfg`: the form for this tree's cell, which this build compiles, and the form for the start commit's cell, which no build of this tree compiles and the recipe of the baseline's executor copies over the first.
+#[test]
+fn the_two_forms_of_the_cell_s_calls_hold_the_same_functions_with_the_same_signatures() {
+    fn signatures(source: &str) -> Vec<String> {
+        let (mut rest, mut found) = (source, Vec::new());
+        while let Some(at) = rest.find("\npub(super) fn ") {
+            let item = &rest[at + 1..];
+            let end = item.find(" {\n").expect("a function's body");
+            let words: Vec<&str> = item[..end].split_whitespace().collect();
+            found.push(words.join(" "));
+            rest = &item[end..];
+        }
+        found
+    }
+    let forms = [
+        include_str!("cell_form.rs"),
+        include_str!("cell_form.start.rs"),
+    ];
+    let [head, start] = forms.map(signatures);
+    assert!(!head.is_empty(), "premise: the file holds a function");
+    assert_eq!(head, start);
+    for form in forms {
+        assert!(!form.contains("#[cfg") && !form.contains("cfg!("));
+        let items = form.matches("\nfn ").count() + form.matches("\npub(crate) fn ").count();
+        assert_eq!(items, 0, "each function is the module's own");
+    }
 }
 
 /// The steps of the tenure's setup and end that take a directory act in the one the stand's owner lock holds, given the directory the stand admits. Behind a swap the store's recovery puts the held directory's kept store back at its name, the stop mark is lodged there, taken off there behind a clean end and left there behind an unproven one, and the directory at the path, which holds a kept store of its own, keeps every entry and byte.
