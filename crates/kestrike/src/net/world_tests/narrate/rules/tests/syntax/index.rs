@@ -1044,7 +1044,11 @@ impl Index {
             arity,
             min_arity,
             local: !self.scopes.is_empty(),
-            definite: self.macro_names.is_empty() && !conditional(attrs),
+            // A trait's default method stands in the trait, outside the
+            // module's free functions, so it shadows no helper for certain.
+            definite: self.macro_names.is_empty()
+                && !conditional(attrs)
+                && !(self.is_trait_impl && !associated),
             changed: false,
             returns: Vec::new(),
         });

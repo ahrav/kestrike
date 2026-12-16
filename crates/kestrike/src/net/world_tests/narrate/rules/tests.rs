@@ -5834,3 +5834,13 @@ fn a_renamed_include_fails_the_scan() {
         assert_failure_contains(&report, "unsupported include");
     }
 }
+
+/// A trait's default method stands in the trait, outside the module's free
+/// functions, so a bare call of its name beside it fails the scan.
+#[test]
+fn a_trait_default_method_shadows_no_helper_for_certain() {
+    let source = "fn send(rule: &'static str) { Failure::Violation(0, rule); }\nmod child { use super::*; trait T { fn send(&self, _: &'static str) {} } pub fn run() { send(\"actual\"); } }";
+    let report = ast_fixture(&[("lib.rs", source)], false).scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_failure_contains(&report, "can rebind send");
+}
