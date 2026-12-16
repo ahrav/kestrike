@@ -527,7 +527,7 @@ impl Stages<TestPlatform> for Scripted {
             .charge(POOL_CHARGES[2])
             .map_err(MempoolError::Budget)?;
         let mock = self.receive.take().expect("the view stage made the mock");
-        // The mock is used only over the arena it was made over: its pool is the one this view holds. A mock that an earlier view stage cached over another arena is refused here, ahead of any use. The pools' records outlive their arena's release, so the comparison reads live memory either way.
+        // The mock is used only over the arena it was made over: its pool is the one this view holds. A mock that an earlier view stage cached over another arena is refused here, ahead of any use. The comparison of the two pools' addresses is sound because the mock's leaked state holds the anchor that owns its arena's pool records: they stay allocated at their address for as long as the mock exists, through that arena's release, so no other arena's pool can stand there.
         assert!(
             std::ptr::eq(view.served(), mock.state.pool()),
             "the view stage's mock serves this view's arena"
