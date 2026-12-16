@@ -45,14 +45,23 @@
 //!   which a start keeps until its process exits, the host's count, read
 //!   behind the end record, equals the recorded first count and the end
 //!   record reads a release that ran to its end behind a start that met
-//!   its own rule with the host's count as its third.
+//!   its own rule with the host's count as its third. `check` tries the
+//!   lock once and answers at once, so its `check:running` names any
+//!   holder: a start that has not exited, or another `check` that runs at
+//!   that moment. A monitor runs one `check` at a time for one state
+//!   directory.
 //! - RECORDS: a start holds the lock of its mappings' directory and the
 //!   lock of its state directory, one lock where the two are one directory,
 //!   and under them removes the state directory's `end` and `ready`
 //!   records, in that order and durably, ahead of its first count, so a
 //!   record a later step reads is that start's and a removal cut short
 //!   leaves no end record alone; a start refused by a lock another holder
-//!   has, or that it cannot take, leaves the records as they are. Both
+//!   has, or that it cannot take, leaves the records as they are. A start
+//!   waits up to [`LOCK_WAIT`] for the state directory's lock, which a
+//!   `check` beside it holds for one read, and is refused where another
+//!   holder keeps the lock for all of that time; a mappings' directory
+//!   that is another directory has a lock no `check` and no `stop` takes,
+//!   and a start that finds it held is refused at once. Both
 //!   records of one start hold its `run`, a value no other start has. A
 //!   record is written through the crate's record writer: staged, synced
 //!   and renamed, so the state directory holds `ready`, `end`, their
@@ -69,7 +78,12 @@
 //!   spell them.
 //! - SIGNAL: a start holds SIGTERM through [`Serving`] from ahead of its
 //!   first count until its end line is written, so the service manager's
-//!   stop ends the body and the one release path runs. Between its first
+//!   stop ends the body and the one release path runs. The guard stands
+//!   behind the locks: a stop that arrives ahead of it ends the process by
+//!   the signal, with no count read and no record written, and the kernel
+//!   gives back a lock the process held; a stop inside the wait for the
+//!   state directory's lock finds the records as the start found them.
+//!   Between its first
 //!   stage and its end record's publication a start writes no line on the
 //!   error stream, so a reader that takes none of that stream holds no
 //!   release back.
@@ -131,6 +145,13 @@ const RECORD_BYTES: u64 = 1 << 16;
 const TURN: Duration = Duration::from_millis(50);
 /// How long the ready datagram waits on a notify socket that takes none.
 const TOLD: Duration = Duration::from_secs(2);
+/// How long a start waits for the state directory's lock while another
+/// holder has it. A `check` holds that lock for the read of one record and
+/// one count, so a start that begins beside one finds the lock free well
+/// inside this bound.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+/// How long a waiting start pauses between two tries of that lock.
+const LOCK_TURN: Duration = Duration::from_millis(10);
 
 /// The words a start takes.
 pub(crate) const START_WORDS: [&str; 15] = [
@@ -1079,15 +1100,40 @@ fn held(state: &Path) -> Result<HeldDirectory, String> {
     HeldDirectory::open(state).map_err(|error| error.to_string())
 }
 
+/// Takes the lock of `directory`, which a refusal names as `what`. Where
+/// another holder has it, the lock is tried again every [`LOCK_TURN`] until
+/// it is free or `wait` has passed. Each try comes back at once, so the
+/// wait ends at its bound, and a wait of zero is one try.
+///
+/// # Errors
+///
+/// The line of a lock another holder kept for the whole of `wait`, and of
+/// a lock that cannot be taken, which is not tried again.
+fn taken(directory: &Path, what: &str, wait: Duration) -> Result<OwnerLock, String> {
+    let began = Instant::now();
+    loop {
+        let held = match OwnerLock::acquire(directory) {
+            Ok(lock) => return Ok(lock),
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => began.elapsed(),
+            Err(error) => return Err(format!("{what}: {error}")),
+        };
+        let Some(left) = wait.checked_sub(held).filter(|left| !left.is_zero()) else {
+            return Err(format!("another holder has the lock of {what}"));
+        };
+        std::thread::sleep(left.min(LOCK_TURN));
+    }
+}
+
 /// What stands ahead of a start over the process's native stages: the two
 /// directories admitted as private, their locks, RECORDS under the locks,
-/// the mappings and the start's identity.
+/// the mappings and the start's identity. The state directory's lock is
+/// waited for up to `wait`.
 ///
 /// # Errors
 ///
 /// Why the start cannot run, as a line for the error stream. The locks the
 /// refused start took are given back as this returns, ahead of that line.
-fn admitted(words: &Start) -> Result<(Locks, Mappings, String), String> {
+fn admitted(words: &Start, wait: Duration) -> Result<(Locks, Mappings, String), String> {
     if !words.state.is_dir() {
         return Err(format!("--state names no directory: {:?}", words.state));
     }
@@ -1095,18 +1141,20 @@ fn admitted(words: &Start) -> Result<(Locks, Mappings, String), String> {
     let directory = words.mappings.parent();
     let directory = directory.ok_or("--mappings names no directory")?;
     private(directory).map_err(|refused| format!("the mappings' directory: {refused}"))?;
-    let taken = |directory: &Path, what: &str| {
-        OwnerLock::acquire(directory).map_err(|error| match error.kind() {
-            std::io::ErrorKind::WouldBlock => format!("another holder has the lock of {what}"),
-            _ => format!("{what}: {error}"),
-        })
-    };
-    let lock = taken(directory, "the mappings' directory")?;
-    // Where the state directory is the mappings' own, its lock is the one this start holds already.
+    // RECORDS: a `check` holds the state directory's lock and a `stop` holds none, so only the state directory's lock is waited for. A mappings' directory that is another directory has a lock neither of them takes, and a holder of it, a binding or another client's start, refuses this start at once; where the two are one directory its lock is the state directory's.
+    let one = std::fs::metadata(&words.state)
+        .map_err(|error| format!("the state directory: {error}"))
+        .and_then(|state| {
+            let one = HeldDirectory::open(directory).and_then(|held| held.is(&state));
+            one.map_err(|error| format!("the mappings' directory: {error}"))
+        })?;
+    let patience = if one { wait } else { Duration::ZERO };
+    let lock = taken(directory, "the mappings' directory", patience)?;
+    // Where the state directory is the mappings' own, its lock is the one this start holds already: the lock's own directory decides it.
     let shared = std::fs::metadata(&words.state).and_then(|state| lock.directory().is(&state));
     let own = match shared {
         Ok(true) => None,
-        Ok(false) => Some(taken(&words.state, "the state directory")?),
+        Ok(false) => Some(taken(&words.state, "the state directory", wait)?),
         Err(error) => return Err(format!("the state directory: {error}")),
     };
     let state = own.as_ref().map_or(lock.directory(), OwnerLock::directory);
@@ -1136,18 +1184,20 @@ fn admitted(words: &Start) -> Result<(Locks, Mappings, String), String> {
     Ok(((lock, own), mappings, run))
 }
 
-/// A start over the process's native stages: what [`admitted`] gives, then
+/// A start over the process's native stages: what [`admitted`] gives, with
+/// `wait` as the bound of its wait for the state directory's lock, then
 /// the guarded start with the parking supervisor. A start refused ahead of
 /// its first count, the guard's refusal included, gives its locks back
 /// ahead of its line on the error stream.
-fn native(
+pub(crate) fn native(
     kind: Kind,
     words: &Start,
+    wait: Duration,
     notify: Option<&OsStr>,
     counts: &mut dyn FnMut() -> Option<Free>,
     out: &mut dyn Write,
 ) -> u8 {
-    let (locks, mappings, run) = match admitted(words) {
+    let (locks, mappings, run) = match admitted(words, wait) {
         Ok(admitted) => admitted,
         Err(refused) => return failed(refused),
     };
@@ -1249,7 +1299,8 @@ fn stop(state: &Path, program: &OsStr, arguments: &[OsString]) -> u8 {
 /// `state` is the state directory the step holds the lock of, or the
 /// reason code of a step that could not: `check:state` for a directory it
 /// could not admit or lock, `check:running` where another holder has the
-/// lock, which a start keeps until its process exits.
+/// lock: a start, which keeps it until its process exits, or another
+/// `check` at that moment.
 pub(crate) fn check(
     state: Result<&HeldDirectory, &'static str>,
     counts: &mut dyn FnMut() -> Option<Free>,
@@ -1302,20 +1353,23 @@ pub fn run_client(args: impl IntoIterator<Item = OsString>, notify: Option<OsStr
     // Each line takes the stream's lock for its own write: a served start holds none while it waits.
     let out = &mut std::io::stdout();
     match step {
-        Step::Start(kind, words) => native(kind, &words, notify.as_deref(), &mut counts, out),
+        Step::Start(kind, words) => {
+            let notify = notify.as_deref();
+            native(kind, &words, LOCK_WAIT, notify, &mut counts, out)
+        }
         Step::Stop {
             state,
             program,
             arguments,
         } => stop(&state, &program, &arguments),
         Step::Check { state } => {
-            // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit.
+            // STATUS: a start keeps the state directory's lock until its process exits, so the lock in this step's hands puts the host's count behind that exit. The lock is tried once: the step answers at once, and a start beside it waits for the lock in its place.
             let lock = private(&state)
                 .map_err(|refused| (refused, "check:state"))
                 .and_then(|()| {
                     OwnerLock::acquire(&state).map_err(|error| match error.kind() {
                         std::io::ErrorKind::WouldBlock => (
-                            "another holder has the lock: a start of this client has not exited"
+                            "another holder has the lock: a start of this client has not exited, or another check runs"
                                 .to_owned(),
                             "check:running",
                         ),

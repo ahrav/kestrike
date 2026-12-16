@@ -2,27 +2,30 @@
 //! the words, the three counts with the place each is read at and the
 //! status each step ends at, the two records, the check's line, and, each
 //! in a process of its own, the service manager's ready and stop reaching a
-//! served start.
+//! served start. Two cases run a start through the process's own admission,
+//! over directories with no mappings file, for its wait for the state
+//! directory's lock.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::Permissions;
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{SocketAddr, UnixDatagram};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::bringup::{ReleaseStage, Stage};
 use super::bringup_tests::{self, Plant, Process};
 use super::dataplane_tests::mappings;
 use super::hosted::{
-    Free, Given, Kind, Locked, START_WORDS, Start, Step, check, free_hugepages, guarded, notified,
-    parse, started,
+    Free, Given, Kind, Locked, START_WORDS, Start, Step, check, free_hugepages, guarded, native,
+    notified, parse, started,
 };
+use crate::bind::fixture::Live;
 use crate::bind::{HeldDirectory, Mappings, OwnerLock};
 use crate::net::serving::Serving;
 use crate::storage::test_platform::TestPlatform;
@@ -1331,6 +1334,239 @@ fn a_start_publishes_into_the_state_directory_it_holds_whatever_its_path_names()
     assert_eq!(check(Ok(&state), &mut || free(10), &mut out), 0);
     assert!(String::from_utf8(out).unwrap().contains("\"ok\": true"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A fresh 0700 directory under a private parent of this user's home: a
+/// start admits a state directory and a mappings' directory only where no
+/// other user can write them or a directory above them, which a shared
+/// temporary directory does not give.
+fn private_scratch(name: &str) -> PathBuf {
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")))
+        .join(".tmp/kestrike-hosted-tests");
+    let user = std::fs::metadata("/proc/self").unwrap().uid();
+    crate::bind::prepare_state_dir(&base, user).unwrap();
+    crate::scratch::own_dir(&base, &format!("hosted-{name}"), 0o700)
+}
+
+/// The regular files of `dir`, each by its name with its bytes, in the names' order.
+fn files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let entries = std::fs::read_dir(dir).unwrap();
+    let mut files: Vec<_> = entries
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .map(|entry| {
+            let name = entry.file_name().into_string().unwrap();
+            (name, std::fs::read(entry.path()).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    files(dir).into_iter().map(|(name, _)| name).collect()
+}
+
+/// One client's two directories under a private root, for a start through
+/// [`native`]: the state directory, with the two records an earlier start
+/// left, and the mappings' directory, which is the state directory where
+/// `one` and holds no mappings file, so a start that took its locks and
+/// removed the records ends there, ahead of every stage.
+struct Client {
+    root: PathBuf,
+    state: PathBuf,
+    bound: PathBuf,
+    kind: Kind,
+    start: Start,
+}
+
+impl Client {
+    fn new(step: &str, one: bool) -> Self {
+        let root = private_scratch("lock");
+        let state = root.join("state");
+        let bound = if one {
+            state.clone()
+        } else {
+            root.join("bound")
+        };
+        let mut private = std::fs::DirBuilder::new();
+        private.recursive(true).mode(0o700);
+        for directory in [&state, &bound] {
+            private.create(directory).unwrap();
+        }
+        let mappings = bound.join("mappings");
+        let changed = [("--mappings", mappings.to_str().unwrap())];
+        let (kind, start) = start_with(step, &state, ROUTED, &changed);
+        let client = Self {
+            root,
+            state,
+            bound,
+            kind,
+            start,
+        };
+        client.plant();
+        client
+    }
+
+    /// Writes the two records an earlier start left.
+    fn plant(&self) {
+        for name in ["end", "ready"] {
+            let record = format!("format=1\nword=serve\nrun=earlier-{name}\n");
+            std::fs::write(self.state.join(name), record).unwrap();
+        }
+    }
+
+    /// The start, with `wait` as the bound of its wait for the state
+    /// directory's lock: its status, each line it wrote on the error stream
+    /// and what it printed. It reads no count: each start of these cases
+    /// ends ahead of its first.
+    fn admit(&self, wait: Duration) -> (u8, Vec<String>, Vec<u8>) {
+        let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let listener = Rc::clone(&heard);
+        super::hosted::HEARD.set(Some(Box::new(move |line: &str| {
+            listener.borrow_mut().push(line.to_owned());
+        })));
+        let mut out = Vec::new();
+        let mut counts =
+            || -> Option<Free> { panic!("a start that ends ahead of its first count reads none") };
+        let status = native(self.kind, &self.start, wait, None, &mut counts, &mut out);
+        super::hosted::HEARD.set(None);
+        let heard = heard.borrow().clone();
+        (status, heard, out)
+    }
+
+    /// Asserts that the start took its locks, removed the earlier start's
+    /// records under them and ended at its mappings, at 1 with nothing
+    /// printed: what the same start does where no holder has a lock.
+    fn went_on(&self, (status, heard, out): &(u8, Vec<String>, Vec<u8>), what: &str) {
+        assert_eq!(*status, 1, "{what}: {heard:?}");
+        assert_eq!(heard.len(), 1, "{what}: {heard:?}");
+        assert!(heard[0].starts_with("the mappings: "), "{what}: {heard:?}");
+        assert!(out.is_empty(), "{what}");
+        assert_eq!(names(&self.state), ["bind.lock"], "{what}: the records");
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The four starts the lock's cases run: each step, with a mappings'
+/// directory of its own and with the state directory as the mappings' own.
+const LOCKED: [(&str, bool); 4] = [
+    ("serve", false),
+    ("serve", true),
+    ("start-fail", false),
+    ("start-fail", true),
+];
+
+/// A start that finds the state directory's lock in another holder's hands
+/// waits for it. While the holder has the lock the start does not come
+/// back and the records stand; once the holder lets go, inside the bound,
+/// the start takes the lock and goes on as the same start does with no
+/// holder: it removes the records an earlier start left and ends at the
+/// same place with the same line. The same holds where the state directory
+/// is the mappings' own and the one lock is the held one, and for `serve`
+/// and `start-fail` alike. The bound here is the case's patience: no start
+/// of the case waits it out.
+#[test]
+fn a_start_takes_the_state_directory_s_lock_once_its_holder_lets_go_inside_the_bound() {
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    for (step, one) in LOCKED {
+        let what = format!("{step}, one directory: {one}");
+        // The control: no holder has the lock.
+        let client = Client::new(step, one);
+        let free = client.admit(DEADLINE);
+        client.went_on(&free, &what);
+
+        client.plant();
+        let holder = OwnerLock::acquire(&client.state).unwrap();
+        let let_go = std::sync::atomic::AtomicBool::new(false);
+        let order = std::sync::atomic::Ordering::SeqCst;
+        let (waited, behind) = std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| {
+                let ended = client.admit(DEADLINE);
+                (ended, let_go.load(order))
+            });
+            std::thread::sleep(Duration::from_millis(150));
+            assert!(
+                !waiting.is_finished(),
+                "{what}: the start waits while the holder has the lock"
+            );
+            let stood = names(&client.state);
+            assert_eq!(stood, ["bind.lock", "end", "ready"], "{what}");
+            let_go.store(true, order);
+            drop(holder);
+            waiting.join().expect("the waiting start")
+        });
+        assert!(behind, "{what}: the start came back behind the release");
+        client.went_on(&waited, &what);
+        assert_eq!(waited, free, "{what}: as the start with no holder");
+    }
+}
+
+/// A start is refused once another holder has kept the state directory's
+/// lock for the whole bound, and not ahead of it: it ends at 1 with the
+/// lock's line, prints nothing, reads no count, leaves the records an
+/// earlier start left byte for byte and, where the mappings' directory is
+/// another directory, gives that directory's lock back. The same start
+/// with the lock free is not refused. A mappings' directory's own lock is
+/// not waited for: a start that finds it held is refused at once, whatever
+/// the bound.
+#[test]
+fn a_start_is_refused_where_a_holder_keeps_the_state_directory_s_lock_past_the_bound() {
+    const BOUND: Duration = Duration::from_millis(100);
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    for (step, one) in LOCKED {
+        let what = format!("{step}, one directory: {one}");
+        let client = Client::new(step, one);
+        let holder = OwnerLock::acquire(&client.state).unwrap();
+        let stood = files(&client.state);
+        let began = Instant::now();
+        let (status, heard, out) = client.admit(BOUND);
+        let waited = began.elapsed();
+        assert_eq!(status, 1, "{what}");
+        let held = if one {
+            "the mappings' directory"
+        } else {
+            "the state directory"
+        };
+        let line = format!("another holder has the lock of {held}");
+        assert_eq!(heard, [line], "{what}");
+        assert!(waited >= BOUND, "{what}: refused behind {waited:?}");
+        assert!(out.is_empty(), "{what}");
+        assert_eq!(files(&client.state), stood, "{what}: the records stand");
+        if !one {
+            let back = OwnerLock::acquire(&client.bound).map(drop);
+            assert!(back.is_ok(), "{what}: the mappings' lock is given back");
+        }
+        drop(holder);
+        // The control: the same start, with the same bound, where no holder has the lock.
+        client.went_on(&client.admit(BOUND), &what);
+        if one {
+            continue;
+        }
+        // The lock of a mappings' directory that is another directory, with the case's patience as the bound.
+        client.plant();
+        let stood = files(&client.state);
+        let holder = OwnerLock::acquire(&client.bound).unwrap();
+        let began = Instant::now();
+        let (status, heard, out) = client.admit(DEADLINE);
+        assert!(began.elapsed() < DEADLINE, "{what}: no wait for this lock");
+        drop(holder);
+        assert_eq!(status, 1, "{what}");
+        let line = "another holder has the lock of the mappings' directory";
+        assert_eq!(heard, [line], "{what}");
+        assert!(out.is_empty(), "{what}");
+        assert_eq!(files(&client.state), stood, "{what}: the records stand");
+    }
 }
 
 /// The lines a guarded start prints. At the end line it raises SIGTERM on

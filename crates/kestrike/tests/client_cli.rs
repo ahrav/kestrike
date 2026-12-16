@@ -1,7 +1,8 @@
 //! `kestrike-client` refuses its words before any effect, answers `check`
 //! with one line, runs the stop's words whatever the records read and
-//! judges the end record behind them, and ends a start that cannot run
-//! ahead of any stage. These tests spawn
+//! judges the end record behind them, ends a start that cannot run
+//! ahead of any stage, and waits for the state directory's lock where
+//! another holder has it. These tests spawn
 //! the built binary through `CARGO_BIN_EXE_kestrike-client`; a start that
 //! comes up needs a device, and runs in the host exercise.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -9,8 +10,10 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::Duration;
 
 #[path = "../src/scratch.rs"]
 #[allow(
@@ -75,6 +78,42 @@ fn client(args: &[&OsStr]) -> Output {
         .args(args)
         .output()
         .unwrap()
+}
+
+/// Starts the program with `args` and its output streams piped, and
+/// returns at once. The caller runs inside [`alone`]: it holds a lock
+/// while the child runs.
+fn spawned(args: &[&OsStr]) -> Child {
+    assert!(ALONE.get(), "a child beside a held lock is spawned alone");
+    Command::new(env!("CARGO_BIN_EXE_kestrike-client"))
+        .env_clear()
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Pauses the calling case for `span`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the cases of the state directory's lock wait on the built program's process, which runs on the host and outside the simulation"
+)]
+fn pause(span: Duration) {
+    std::thread::sleep(span);
+}
+
+/// Waits until `met` holds, through thirty thousand pauses of two
+/// milliseconds at most: `what` names what did not come.
+fn until(what: &str, met: impl Fn() -> bool) {
+    for _ in 0..30_000 {
+        if met() {
+            return;
+        }
+        pause(Duration::from_millis(2));
+    }
+    panic!("{what}");
 }
 
 /// The words of `step` for the client `state` addresses, with `mappings` and one routed peer.
@@ -550,8 +589,10 @@ fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) {
 /// its state directory then holds the lock's entry alone. One refused
 /// ahead of its locks, or by a lock another holder has, leaves the records
 /// byte for byte: an absent state directory or mappings' directory, either
-/// directory where another user can write it, the mappings' lock or the
-/// state directory's lock in another holder's hands. One whose end record
+/// directory where another user can write it, the mappings' lock in
+/// another holder's hands. The state directory's lock in another holder's
+/// hands is waited for; the cases behind this one hold the wait, and the
+/// library's cases the refusal behind its bound. One whose end record
 /// cannot be removed leaves the ready record too, so no end record ever
 /// stands alone behind a removal cut short.
 #[test]
@@ -620,12 +661,6 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
             refused(step, &state, &mappings, reason);
             left("the mappings' lock held");
         });
-        // Another holder has the lock of the state directory, and the start names a mappings' directory whose lock is free.
-        alone(|| {
-            let _held = kestrike::bind::OwnerLock::acquire(&state).unwrap();
-            refused(step, &state, &shared, "the lock of the state directory");
-            left("the state directory's lock held");
-        });
         // The end record's entry cannot be removed: the ready record stays.
         fs::remove_file(state.join("end")).unwrap();
         fs::create_dir(state.join("end")).unwrap();
@@ -636,7 +671,126 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
         );
         fs::remove_dir(state.join("end")).unwrap();
         fs::remove_file(state.join("ready")).unwrap();
-        fs::remove_file(other.join("bind.lock")).unwrap();
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// One client's directories for the cases of the state directory's lock:
+/// a state directory with the records an earlier start left, and a
+/// mappings' directory of its own that holds no `mappings` file, so a
+/// start that took both locks removes the records and ends at its
+/// mappings.
+struct Locked {
+    root: PathBuf,
+    state: PathBuf,
+    bound: PathBuf,
+}
+
+impl Locked {
+    fn new(name: &str) -> Self {
+        let root = scratch(name);
+        let [state, bound] = ["state", "bound"].map(|name| root.join(name));
+        for made in [&state, &bound] {
+            fs::create_dir(made).unwrap();
+            mode(made, 0o700);
+        }
+        Self { root, state, bound }
+    }
+
+    /// Writes the records an earlier start left.
+    fn plant(&self) {
+        let counts = ["2048kB:10", "2048kB:6", "2048kB:10"];
+        let end = self.state.join("end");
+        end_record(&end, ("serve", "a"), counts, "none", true);
+        written(&self.state.join("ready"), "format=1\nword=serve\nrun=a\n");
+    }
+
+    /// Starts `step` while this process holds the state directory's lock,
+    /// and returns the child once it holds the lock of its mappings'
+    /// directory, which a start takes ahead of the state directory's: the
+    /// child then stands at the held lock. It is still running a moment
+    /// later, with the records as they were.
+    fn waiting(&self, step: &str) -> Child {
+        let stood = files(&self.state);
+        let mappings = self.bound.join("mappings");
+        let mut child = spawned(&start(step, &self.state, &mappings));
+        let entry = self.bound.join("bind.lock");
+        until("the start takes its mappings' lock", || entry.exists());
+        pause(Duration::from_millis(50));
+        let ended = child.try_wait().unwrap();
+        assert_eq!(ended, None, "{step}: the start waits for the held lock");
+        assert_eq!(files(&self.state), stood, "{step}: the records stand");
+        child
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The program waits for the state directory's lock, with its own bound.
+/// A start that begins while another holder has that lock, as a `check`
+/// beside it has for one read, does not end there: it stands at the lock
+/// with the records untouched, takes the lock once the holder lets go
+/// inside the bound, and goes on as the same start does with no holder: it
+/// removes the records an earlier start left and ends at its mappings, at
+/// 1 with nothing on standard output. `serve` and `start-fail` alike.
+#[test]
+fn a_start_waits_for_the_state_directory_s_lock_and_goes_on_once_its_holder_lets_go() {
+    let client = Locked::new("waited");
+    let mappings = client.bound.join("mappings");
+    for step in ["serve", "start-fail"] {
+        // The control: no holder has the lock.
+        client.plant();
+        refused(step, &client.state, &mappings, "the mappings: ");
+        assert_eq!(entries(&client.state), ["bind.lock"], "{step}");
+        fs::remove_file(client.bound.join("bind.lock")).unwrap();
+
+        client.plant();
+        let output = alone(|| {
+            let held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
+            let child = client.waiting(step);
+            drop(held);
+            child.wait_with_output().unwrap()
+        });
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
+        assert!(stderr.contains("the mappings: "), "{step}: {stderr}");
+        assert!(!stderr.contains("another holder"), "{step}: {stderr}");
+        assert!(output.stdout.is_empty(), "{step}");
+        assert_eq!(entries(&client.state), ["bind.lock"], "{step}");
+        fs::remove_file(client.bound.join("bind.lock")).unwrap();
+    }
+}
+
+/// A stop that arrives while a start waits for the state directory's lock
+/// ends the process by the signal. The start has not reached the guard
+/// that holds SIGTERM, which stands behind its locks: it removes no
+/// record, writes no line on either stream, and the lock of its mappings'
+/// directory has no holder once it is gone.
+#[test]
+fn a_stop_inside_the_wait_for_the_state_directory_s_lock_ends_the_start_by_the_signal() {
+    let client = Locked::new("stopped");
+    for step in ["serve", "start-fail"] {
+        client.plant();
+        let (output, stood) = alone(|| {
+            let _held = kestrike::bind::OwnerLock::acquire(&client.state).unwrap();
+            let stood = files(&client.state);
+            let child = client.waiting(step);
+            let id = libc::pid_t::try_from(child.id()).unwrap();
+            // SAFETY: `kill` takes the id of a child this process has not reaped, so the id names that child, and a valid signal number, and reads no memory.
+            assert_eq!(unsafe { libc::kill(id, libc::SIGTERM) }, 0);
+            let output = child.wait_with_output().unwrap();
+            let back = kestrike::bind::OwnerLock::acquire(&client.bound).map(drop);
+            assert!(back.is_ok(), "{step}: the mappings' lock has no holder");
+            (output, stood)
+        });
+        assert_eq!(output.status.signal(), Some(libc::SIGTERM), "{step}");
+        assert!(output.stdout.is_empty(), "{step}");
+        assert!(output.stderr.is_empty(), "{step}");
+        assert_eq!(files(&client.state), stood, "{step}: the records stand");
+        fs::remove_file(client.bound.join("bind.lock")).unwrap();
+    }
 }

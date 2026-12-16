@@ -24,7 +24,13 @@
 //! refuses a directory another user could change, and a start refuses a
 //! mappings file that another user owns or can write. A start holds the lock of
 //! `<bind dir>` and the lock of `<dir>`, so a second start that names
-//! either leaves the records of a unit that is up as they are.
+//! either leaves the records of a unit that is up as they are. A start that
+//! finds the lock of `<dir>` in another holder's hands waits for it up to
+//! two seconds, since a `check` beside it holds that lock for one read; it
+//! takes the lock where the holder lets go in that time and is refused,
+//! with exit 1, where the holder keeps it. The lock of a `<bind dir>` that
+//! is another directory than `<dir>` is not waited for: no `check` and no
+//! `stop` takes it, and a start that finds it held is refused at once.
 //!
 //! The size words, each required, give every field of the dataplane's
 //! configuration and the limit of what its stages charge:
@@ -96,6 +102,10 @@
 //! hugepages, and
 //! prints one line, `RESULT {"ok": <bool>, "open": null, "reason_code": <text or
 //! null>, "format_version": null, "first_hit_ms": null, "refill_s": null}`.
+//! It tries the lock once and answers at once: a start beside it waits for
+//! the lock, `check` does not. A monitor runs one `check` at a time for
+//! one state directory, since a second `check` that runs at the same
+//! moment finds the lock held and answers `check:running` with no start up.
 //! `ok` is true only where the state directory was admitted and its lock
 //! was free, it read both,
 //! the host's count equals the recorded first count, the record reads a
@@ -112,7 +122,7 @@
 //! other step. `reason_code` names the first that fails:
 //! `check:state` (the state directory is refused), `check:running`
 //! (another holder has the state directory's lock: a start of this client
-//! has not exited), `check:count` (the
+//! that has not exited, or another `check` that runs at that moment), `check:count` (the
 //! host's count is unreadable), `check:record` (no whole `end` record),
 //! `check:first` (the record holds no first count), `check:unequal` (the
 //! host's count differs from the first), `check:release` (the release
@@ -164,7 +174,12 @@
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's
 //! stop timeout covers the whole stop, from the signal to the process's
-//! exit. For a stop asked for ahead of ready: the rest of the bring-up,
+//! exit. The guard that holds SIGTERM stands behind the start's locks and
+//! ahead of its first count: a stop that reaches a start ahead of the
+//! guard ends the process by the signal, with no `end` record written, and
+//! one inside the wait for the state directory's lock finds the records as
+//! the start found them.
+//! For a stop asked for ahead of ready: the rest of the bring-up,
 //! the `ready` record's publication, the `READY` line and up to two
 //! seconds of notify, all of which run before the release begins. Then the
 //! port's stop, which waits out the device's own admin timeout and, where
