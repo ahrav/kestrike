@@ -1,6 +1,6 @@
 //! A batch's stretches over any `CellRig`: the owner's zeroing, open, clean stop and stop, and the timed loop's closed mode over the cell's operations, each called as the cell gives it.
 //!
-//! A run is a zeroing, one session draw directly behind it and the fill stretch, and for row `hit` the hit stretch behind that. The fill stretch opens cold and sends the fills; row `fill` counts them and ends with the owner's stop, and row `hit` ends with a clean stop. The hit stretch opens warm on the next session of the same draw, sends the counted hits and ends with the owner's stop. [`Runner`] prints `BATCH` directly ahead of the first counted request and `WORK` directly behind the end of the last, and the fills ahead of a row `hit`'s gets print neither. An open that reads another word than its stretch asks, and a request that ends otherwise than acknowledged or hit, cuts the run.
+//! A run is a zeroing, one call of the bench's draw directly behind it and the fill stretch, and for row `hit` the hit stretch behind that. The fill stretch opens cold and sends the fills; row `fill` counts them and ends with the owner's stop, and row `hit` ends with a clean stop. The hit stretch opens warm, sends the counted hits and ends with the owner's stop. Each open takes its session from the rig of its stretch, and a store-backed bench hands out there the sessions its draw brought. [`Runner`] prints `BATCH` directly ahead of the first counted request. Where the timed loop returns with every counted request ended as the row asks, the runner folds their slots into the digest, 16 bytes a fill and 20 a hit, and prints `WORK`; every other end of the loop is a cut, which leaves `BATCH` the last line. The two lines stand around the counted requests alone: the fills ahead of a row `hit`'s gets end ahead of `BATCH`. An open that reads another word than its stretch asks, and a request that ends otherwise than acknowledged or hit, cuts the run.
 
 use std::cell::RefCell;
 use std::io::Write;
@@ -17,7 +17,7 @@ use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
 use super::requests::{Batch, Row, fills, hits, work};
 use super::sums::{Slotted, Summed, Sums};
 
-/// A part of the run that one rig carries from its first step to its last. No session is drawn inside a stretch.
+/// A part of the run that one rig carries from its first step to its last. The bench's draw stands between two stretches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stretch {
     Zero,
@@ -25,7 +25,7 @@ pub(super) enum Stretch {
     Hit,
 }
 
-/// A bench carries a batch's stretches over its device and draws the sessions of its opens, as the cell's bench does for the five phases. An open takes its session from the draw through [`CellRig::authority`].
+/// A bench carries a batch's stretches over its device and draws the sessions of its opens, as the cell's bench does for the five phases. An open takes its session through [`CellRig::authority`] of the rig its stretch runs over: a store-backed bench hands out there the sessions its draw brought, and the simulated rig makes one at each open.
 pub(super) trait Bench<'a> {
     /// The directory the runner zeroes and opens in. A store-backed bench refuses `dir` where it resolves to another directory than its session store's.
     fn admits(&mut self, dir: &Path) -> Result<PathBuf, Cut> {
@@ -44,7 +44,7 @@ pub(super) trait Bench<'a> {
         stretch: Stretch,
     ) -> Result<(), Cut>;
 
-    /// Draws the sessions that the next `opens` opens can take. The runner calls it directly behind the zeroing that ran to its end, with no driver of the bench standing.
+    /// Draws the sessions that the next `opens` opens can take. The runner calls it once, directly behind the zeroing that ran to its end, when the zeroing's driver has stopped. A cut it returns ends the run ahead of the fills.
     fn draw(&mut self, opens: usize) -> Result<(), Cut>;
 }
 
@@ -60,7 +60,7 @@ pub(super) struct Runner<'r, C> {
     lines: Vec<String>,
 }
 
-/// What a run leaves: every open record in order, refusals included, the `BATCH` and the `WORK` line as printed, and the step that cut the run. `lines` holds both lines exactly where the counted requests all ended as the row asks.
+/// What a run leaves: every open record in order, refusals included, each line that was printed and flushed, and the step that cut the run. `lines` holds `WORK` behind `BATCH` only where every counted request ended as the row asks. It holds `BATCH` alone where the loop was cut, by a request, the limit or a failed read step, or where `WORK` could not be printed. A stop that fails behind `WORK` leaves both lines beside its cut.
 pub(super) struct Ran {
     pub(super) opens: Vec<OpenRecord>,
     pub(super) lines: Vec<String>,
@@ -87,7 +87,7 @@ pub(super) fn served(phase: &str, sample: &Sample) -> Result<(), Cut> {
     }
 }
 
-/// The cut of an open that gave no tenure, made by the cell's own conversion of a refusal. It reads the text of the admission's cut that refused the open, or else the code `open refused` with the record's reason code and its reason. Behind either stands the teardown step that failed, and the cut is unproven where the record or the admission's cut is.
+/// The cut of an open that gave no tenure, made by the cell's own conversion of a refusal. It reads the text of the admission's cut that refused the open, or else the code `open refused` with the record's reason code and its reason. Where a teardown step failed, it stands behind either, and the cut is unproven where the record or the admission's cut is.
 pub(super) fn refused(record: &OpenRecord) -> Cut {
     let (code, reason, unproven) = match &record.cut {
         Some(cut) => (cut.what.clone(), None, cut.unproven),
@@ -117,7 +117,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         Ok(())
     }
 
-    /// Opens a tenure through the owner's [`open`] and keeps its record. A refused open, and an open that reads another word than `asked`, cuts the run; the tenure of the latter is stopped first.
+    /// Opens a tenure through the owner's [`open`] and keeps its record. A refused open, and an open that reads another word than `asked`, cuts the run. The owner's stop runs on the tenure of the latter first, and a stop that fails stands behind the cut.
     fn opened<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -127,11 +127,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         let batch = self.batch;
         let mut admit = || timely(&mut self.clock, batch.limit_us);
         let (record, tenure) = open(rig, &self.dir, &batch.shape, storages, &mut admit);
-        let (read, refusal) = (record.open, refused(&record));
+        let read = record.open;
+        let tenure = tenure.ok_or_else(|| refused(&record));
         self.opens.push(record);
-        let Some(tenure) = tenure else {
-            return Err(refusal);
-        };
+        let tenure = tenure?;
         if read == asked {
             return Ok(tenure);
         }
@@ -140,15 +139,16 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         Err(other.behind(stop(rig, tenure)))
     }
 
-    /// Sends `rows` through the cell's operations in the timed loop's closed mode at the batch's concurrency. A `counted` batch prints `BATCH` directly ahead of the loop and `WORK` directly behind it. Every row must start and end acknowledged or hit.
+    /// Sends `rows`, the requests of row `sent`, through the cell's operations in the timed loop's closed mode at the batch's concurrency. The requests of the batch's own row are the counted ones: the runner prints `BATCH` directly ahead of their loop and, where the loop returns whole, folds their slots into the digest and prints `WORK`. The fills ahead of a row `hit`'s gets are sent the same way and end ahead of `BATCH`. Every row must start and end acknowledged or hit. The slots and the sums are reserved ahead of the loop.
     fn requested<'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
         tenure: &mut Tenure<'_, 'a, R::Disk>,
-        (phase, rows): (&'static str, &[timed::Row]),
-        counted: bool,
+        sent: Row,
+        rows: &[timed::Row],
     ) -> Result<(), Cut> {
         let batch = self.batch;
+        let (phase, counted) = (sent.word(), sent == batch.row);
         let (seed, classes) = (batch.pattern.seed, batch.shape.classes.as_slice());
         let sums = RefCell::new(Sums::new());
         let mut summed = Summed::over(rig, &sums);
@@ -156,6 +156,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             return Err(Cut::new("reader"));
         };
         let mut ops = Slotted::over(local, &sums, classes);
+        ops.reserve(rows.len(), self.slots.get());
         let bounds = Bounds {
             concurrency: self.slots,
             cut_us: batch.limit_us,
@@ -165,9 +166,9 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             ends: Ends::AtPoll,
         };
         if counted {
-            let (row, count, slots) = (batch.row.word(), rows.len(), self.slots);
+            let (count, slots) = (rows.len(), self.slots);
             let line = format!(
-                "{{\"row\": \"{row}\", \"seed\": {seed}, \"count\": {count}, \"concurrency\": {slots}}}"
+                "{{\"row\": \"{phase}\", \"seed\": {seed}, \"count\": {count}, \"concurrency\": {slots}}}"
             );
             self.said("BATCH", &line)?;
         }
@@ -206,14 +207,13 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         }
     }
 
-    /// The cold open and the fills. Row `fill` counts the fills and ends the tenure with the owner's stop; row `hit` ends it with a clean stop, which leaves the owner file for the warm open.
+    /// The cold open and the fills. Row `fill` counts the fills and ends the tenure with the owner's stop; row `hit` ends it with a clean stop, which leaves the owner file for the warm open. The rows are made ahead of the open, so the tenure stands for its requests alone.
     fn filled<'a, R: CellRig<'a>>(&mut self, rig: &mut R) -> Result<(), Cut> {
         let batch = self.batch;
         let storages = Storages::default();
-        let mut tenure = self.opened(rig, &storages, Opened::Cold)?;
         let rows = fills(&batch.pattern, batch.fills);
-        let counted = batch.row == Row::Fill;
-        let sent = self.requested(rig, &mut tenure, ("fill", &rows), counted);
+        let mut tenure = self.opened(rig, &storages, Opened::Cold)?;
+        let sent = self.requested(rig, &mut tenure, Row::Fill, &rows);
         match (sent, batch.row) {
             (Err(cut), _) => Err(cut.behind(stop(rig, tenure))),
             (Ok(()), Row::Fill) => stop(rig, tenure),
@@ -224,13 +224,13 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
         }
     }
 
-    /// The warm open and the counted hits of the filled keys, ended with the owner's stop.
+    /// The warm open and the counted hits of the filled keys, ended with the owner's stop. The rows are made ahead of the open.
     fn hit<'a, R: CellRig<'a>>(&mut self, rig: &mut R) -> Result<(), Cut> {
         let batch = self.batch;
         let storages = Storages::default();
-        let mut tenure = self.opened(rig, &storages, Opened::Warm)?;
         let rows = hits(&batch.pattern, batch.fills, batch.hits);
-        match self.requested(rig, &mut tenure, ("hit", &rows), true) {
+        let mut tenure = self.opened(rig, &storages, Opened::Warm)?;
+        match self.requested(rig, &mut tenure, Row::Hit, &rows) {
             Ok(()) => stop(rig, tenure),
             Err(cut) => Err(cut.behind(stop(rig, tenure))),
         }
@@ -250,7 +250,7 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
     }
 }
 
-/// The order of a run. The one draw stands directly behind the zeroing that ran to its end, the place the cell's sessions state for a draw, and brings the sessions of every open of the run: one open for row `fill`, and for row `hit` the cold open and the warm open behind the clean stop, which takes the next session of the draw, above the one the owner file names. A draw that does not bring them cuts the run ahead of the fills.
+/// The order of a run. The bench's one draw stands directly behind the zeroing that ran to its end, where the cell's store-backed draw asks to be called, since behind a refusal it may remove the session store. It asks for the sessions of every open of the run: one open for row `fill`, and for row `hit` the cold open and the warm open behind the clean stop, whose session stands above the one the owner file names. A cut the draw returns ends the run ahead of the fills.
 fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     bench: &mut B,
     run: &mut Runner<'_, C>,
@@ -270,7 +270,20 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     }
 }
 
-/// `sent` runs `batch` over `bench` in the state directory `dir`, reads the limit on `clock` and prints the two lines to `out`. `Ran.cut` names the step that ended the run early.
+/// The slots of a batch that fits, or the cut that names what does not fit: `concurrency` where the shape's concurrency is 0, `classes` where the pattern stands over other classes than the shape's, in their order, and `counts` where the count of fills differs from the pattern's count of keys or the row counts 0 requests. The pattern gives each request its class and the shape that class's lengths, and the pattern holds its keys to 1 or more, so a batch that fits sends every row in the class of its pattern and draws each hit below a count of fills of 1 or more.
+fn fitted(batch: &Batch) -> Result<NonZeroUsize, Cut> {
+    let slots = NonZeroUsize::new(batch.shape.concurrency as usize);
+    let slots = slots.ok_or_else(|| Cut::new("concurrency"))?;
+    if batch.pattern.classes() != batch.shape.classes.as_slice() {
+        return Err(Cut::new("classes"));
+    }
+    if batch.fills != batch.pattern.keys || batch.count() == 0 {
+        return Err(Cut::new("counts"));
+    }
+    Ok(slots)
+}
+
+/// `sent` runs `batch` over `bench` in the state directory `dir`, reads the limit on `clock` and prints the two lines to `out`. `Ran.cut` names the step that ended the run early. A batch that does not fit is cut ahead of any act on the bench.
 pub(super) fn sent<'a, B: Bench<'a>>(
     bench: &mut B,
     dir: &Path,
@@ -278,12 +291,15 @@ pub(super) fn sent<'a, B: Bench<'a>>(
     clock: impl FnMut() -> Option<u64>,
     out: &mut dyn Write,
 ) -> Ran {
-    let Some(slots) = NonZeroUsize::new(batch.shape.concurrency as usize) else {
-        return Ran {
-            opens: Vec::new(),
-            lines: Vec::new(),
-            cut: Some(Cut::new("concurrency")),
-        };
+    let slots = match fitted(batch) {
+        Ok(slots) => slots,
+        Err(cut) => {
+            return Ran {
+                opens: Vec::new(),
+                lines: Vec::new(),
+                cut: Some(cut),
+            };
+        }
     };
     let mut runner = Runner {
         batch,
@@ -293,7 +309,7 @@ pub(super) fn sent<'a, B: Bench<'a>>(
         clock: timed::forward(clock),
         out,
         opens: Vec::new(),
-        lines: Vec::new(),
+        lines: Vec::with_capacity(2),
     };
     let cut = ordered(bench, &mut runner).err();
     Ran {
