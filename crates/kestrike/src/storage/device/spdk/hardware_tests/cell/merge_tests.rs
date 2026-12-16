@@ -78,7 +78,7 @@ fn share_over(text: &str, stated: u64) -> Value {
 }
 
 fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
-    let inputs = inputs(unit.path());
+    let mut inputs = inputs(unit.path());
     let line = identity(&inputs.base(), serial, &format!("nvme{owner}n1"));
     state::publish(&unit.anchored(), IDENTITY, line.as_bytes()).unwrap();
     state::publish(&unit.anchored(), CELL_SAMPLES, text.as_bytes()).unwrap();
@@ -104,7 +104,8 @@ fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
         provenance,
     );
     assert_eq!(end.exit, 0);
-    let end = sealed(&super::measure_tests::inputs(&unit.anchored()), end, true);
+    inputs.state = unit.anchored();
+    let end = sealed(&inputs, end, true);
     end.record
 }
 

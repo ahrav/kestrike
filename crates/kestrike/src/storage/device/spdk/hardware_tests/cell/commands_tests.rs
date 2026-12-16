@@ -5700,6 +5700,7 @@ fn stop_behind_an_unreadable_mappings_file_still_reads_the_node_and_exits_1() {
 
 #[test]
 fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1() {
+    let _quiet = super::binding::spawn_quiet();
     let scratch = Scratch::new();
     let base = base(scratch.path());
     let namespace = base
@@ -5722,9 +5723,11 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
         stopped: Vec::new(),
         lingering: 0,
     };
+    let pair = Some((Record::sample().pair().0.to_owned(), BOOT.to_owned()));
     let mut asked = None;
     let release = |serial: &str, _| {
-        asked = Some(serial.to_owned());
+        let step = settle_of(&base.state, serial, pair);
+        asked = Some((serial.to_owned(), matches!(step, Settle::Refuse(_))));
         false
     };
     let exit = stop_run(
@@ -5736,7 +5739,8 @@ fn stop_behind_an_unreadable_mappings_file_stops_the_cycle_s_units_and_exits_1()
     );
     assert_eq!(exit, 1);
     assert_eq!(units.stopped, ["made-run-1-4-1"]);
-    assert_eq!(asked.as_deref(), Some("vol-held"));
+    let refused = Some(("vol-held".to_owned(), true));
+    assert_eq!(asked, refused, "(the serial, a refused mappings read)");
 }
 
 #[test]

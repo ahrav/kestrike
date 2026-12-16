@@ -8656,7 +8656,11 @@ impl Bound {
     }
 
     pub(crate) fn record(&self) -> Option<Vec<u8>> {
-        std::fs::read(mappings_path(&self.state)).ok()
+        match std::fs::read(mappings_path(&self.state)) {
+            Ok(record) => Some(record),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => panic!("the mappings record: {error}"),
+        }
     }
 }
 
@@ -13267,4 +13271,15 @@ fn a_bound_fixture_whose_root_names_another_directory_writes_its_records_into_th
     for name in ["beside", "kept"] {
         assert!(held.contains(&name.into()), "{name}: {held:?}");
     }
+    let state = bound.held_at(&bound.state);
+    assert_eq!(state, bound.held(), "the state path itself");
+    let held = super::device_tests::beside_a_substitute(&root, whole, || {
+        std::fs::write(state.join("exact"), b"made").unwrap();
+        std::fs::write(bound.held_at(&root.join("sibling")), b"made").unwrap();
+    });
+    assert!(
+        held.contains(&"sibling".into()),
+        "a path beside the state: {held:?}"
+    );
+    assert!(bound.state.join("exact").is_file(), "the state path itself");
 }

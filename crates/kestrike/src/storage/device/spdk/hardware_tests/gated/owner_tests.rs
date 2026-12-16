@@ -321,7 +321,11 @@ fn record_in(dir: &std::path::Path, name: &str) -> serde_json::Value {
 }
 
 fn no_store(setup: &Setup) -> bool {
-    absent(&setup.state.join(crate::soak::STORE_DIR))
+    no_store_in(&setup.state)
+}
+
+fn no_store_in(state: &std::path::Path) -> bool {
+    absent(&state.join(crate::soak::STORE_DIR))
 }
 
 fn absent(path: &std::path::Path) -> bool {
@@ -1078,10 +1082,7 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
         (Opened::Refused, "binding", &Stopped::Clean)
     );
-    assert!(
-        store_records(&setup).is_empty() && untouched(&rig),
-        "{tenured:?}"
-    );
+    assert!(no_store(&setup) && untouched(&rig), "{tenured:?}");
     assert_eq!(record(&setup, "cell-open.1")["reason_code"], "binding");
 
     let local = FreshRecords {
@@ -1103,7 +1104,7 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         (tenured.open, tenured.code.as_str()),
         (Opened::Refused, "binding")
     );
-    assert!(store_in(other.0.state_dir()).is_empty() && untouched(&rig));
+    assert!(no_store_in(other.0.state_dir()) && untouched(&rig));
     let landed = state::read(other.0.state_dir(), "cell-open.1")
         .unwrap()
         .expect("the refused open record in the lock's directory");
@@ -1162,7 +1163,7 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
             (Opened::Refused, "pair"),
             "{pair:?}"
         );
-        assert!(store_in(held.0.state_dir()).is_empty() && untouched(&rig));
+        assert!(no_store_in(held.0.state_dir()) && untouched(&rig));
         let name = format!("cell-open.{ordinal}");
         assert!(held.0.state_dir().join(&name).is_file() && absent(&setup.state.join(&name)));
     }
@@ -1179,7 +1180,7 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
         (Opened::Refused, "bounds", &Stopped::Clean)
     );
-    assert!(store_in(held.0.state_dir()).is_empty() && untouched(&rig));
+    assert!(no_store_in(held.0.state_dir()) && untouched(&rig));
 
     assert!(!direct().unproven(&rig));
     rig.unstopped = true;
