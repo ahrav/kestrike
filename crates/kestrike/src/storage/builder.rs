@@ -344,7 +344,16 @@ impl<'s, P: Platform> Builder<'s, P> {
             .map_err(|error| refused(ReserveError::Gate(error)))?
             .poison_on_unwind();
         let mut place = || {
-            // Readiness under the gate and before the hold's first write, as for the promise, so a placement after a close or a withdrawal claims nothing (ALLOCATION-READY).
+            // Readiness under the gate and before the hold's first table write, as for the promise
+            // (ALLOCATION-READY). A withdrawal and the volume's close move the readiness word, so a
+            // placement after either claims nothing. `Storage::close` stores the admission cutoff
+            // and leaves the word, so a placement after it can still take units, those of a slot
+            // that service returned under the close included. The placed object gets its writable
+            // owner only from the shard hold's revalidation: where that reaches its cutoff read
+            // under the shard gate it refuses `Closed`, ahead of the place claim and of every
+            // device write, and an earlier refusal of it (`Superseded`, `TornDown`,
+            // `BudgetExhausted`, `Contended`) leaves the fill with no writable owner and no device
+            // write as well.
             if let Some(refusal) = self.storage.readiness.fill_refusal() {
                 return Err(refused(refusal));
             }
