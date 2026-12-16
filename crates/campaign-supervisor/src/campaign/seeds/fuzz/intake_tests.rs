@@ -4512,3 +4512,46 @@ fn a_directory_put_at_the_corpus_name_behind_the_move_takes_no_restored_entry() 
     assert_eq!(std::fs::read(first.join("entry")).unwrap(), b"the 1nput");
     assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
 }
+
+#[test]
+fn a_settle_checks_and_removes_the_held_copy_whatever_directory_takes_the_hold_s_name() {
+    session!(case, plan, worker, session);
+    let (corpus, held) = (plan.root.join("corpus"), plan.root.join("corpus.intake"));
+    std::fs::write(corpus.join("copy"), "the input").unwrap();
+    let files = [
+        ("first-failure.input", "the input"),
+        ("first-failure.claim", "a claim\n"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    let slots = names(&held);
+    assert_eq!(slots.len(), 1, "{slots:?}");
+    let aside = plan.root.join("aside");
+    std::fs::rename(&held, &aside).unwrap();
+    let other = left_at(&held.join(&slots[0]), &[("copy", "another file")]);
+    session.settled().unwrap();
+    assert!(names(&aside).is_empty(), "{:?}", names(&aside));
+    assert_eq!(std::fs::read(other.join("copy")).unwrap(), b"another file");
+    assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
+}
+
+#[test]
+fn a_changed_copy_returns_to_the_corpus_it_left_whatever_directory_takes_the_corpus_s_name() {
+    use std::os::unix::fs::FileExt;
+    session!(case, plan, worker, session);
+    let (corpus, first) = (plan.root.join("corpus"), plan.root.join("first"));
+    std::fs::write(corpus.join("entry"), "the input").unwrap();
+    let mut options = std::fs::OpenOptions::new();
+    let writer = options.write(true).open(corpus.join("entry")).unwrap();
+    let files = [
+        ("first-failure.input", "the input"),
+        ("first-failure.claim", "a claim\n"),
+    ];
+    filed(&session, &left(&session, "w0", &files)).unwrap();
+    writer.write_all_at(b"THE", 0).unwrap();
+    std::fs::rename(&corpus, &first).unwrap();
+    std::fs::create_dir(&corpus).unwrap();
+    session.settled().unwrap();
+    assert_eq!(names(&first), ["entry"]);
+    assert_eq!(std::fs::read(first.join("entry")).unwrap(), b"THE input");
+    assert!(names(&corpus).is_empty(), "{:?}", names(&corpus));
+}
