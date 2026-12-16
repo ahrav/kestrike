@@ -931,6 +931,13 @@ fn wait(
     descriptor: Option<&OwnedFd>,
     block: bool,
 ) -> io::Result<Option<ExitStatus>> {
+    #[cfg(test)]
+    let waited = if !block && held() {
+        Ok(None)
+    } else {
+        exited(child, descriptor, block)
+    };
+    #[cfg(not(test))]
     let waited = exited(child, descriptor, block);
     #[cfg(test)]
     record(Act::Wait {
@@ -1098,6 +1105,10 @@ pub(crate) enum Found {
 #[cfg(test)]
 thread_local! {
     static ACTS: std::cell::RefCell<Vec<Act>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The cases' hook on the calling thread: how many of the runner's waits that do not block
+    /// answer that the tool runs, with no wait made, once the runner has recorded a signal, and
+    /// whether it has recorded one since the hook was set.
+    static HELD: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) };
 }
 
 #[cfg(test)]
@@ -1105,7 +1116,32 @@ pub(crate) fn acts() -> Vec<Act> {
     ACTS.take()
 }
 
+/// Makes the first `waits` waits that do not block, behind the next signal
+/// the runner sends on the calling thread, answer that the tool runs, with
+/// no wait made: the tool stays unreaped past those waits whenever the
+/// kernel ends it, so a case reads what the runner does next without
+/// resting on the scheduler.
+#[cfg(test)]
+pub(crate) fn hold_behind_signal(waits: usize) {
+    HELD.set((waits, false));
+}
+
+/// Whether the hook answers this wait, and counts the wait where it does.
+#[cfg(test)]
+fn held() -> bool {
+    match HELD.get() {
+        (left @ 1.., true) => {
+            HELD.set((left - 1, true));
+            true
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 fn record(act: Act) {
+    if let Act::Signal(_) = act {
+        HELD.set((HELD.get().0, true));
+    }
     ACTS.with_borrow_mut(|acts| acts.push(act));
 }

@@ -429,10 +429,11 @@ fn a_refused_descriptor_leaves_stop_and_the_drop_one_kill_by_pid_each_behind_a_w
 /// PID once, behind a wait, and waits on by PID, without blocking, until a
 /// wait returns the exit.
 ///
-/// Each tool shares one processor with the case's thread under the idle
-/// scheduling policy ([`yield_processor_to`]), so a killed tool exits only
-/// once the run sleeps or waits for it: a run that gave the tool up behind
-/// one wait that does not block would leave it a child of this process.
+/// The case's hook ([`tool::hold_behind_signal`]) answers the run's first
+/// wait behind its signal as a tool that still runs, whenever the kernel
+/// ends the tool, so each run must wait again to reap it: a run that gave
+/// the tool up behind one wait that does not block leaves it a child of
+/// this process, and its waits end with no exit.
 #[test]
 fn a_run_whose_output_read_fails_kills_a_live_tool_and_reaps_it_by_descriptor_or_by_pid() {
     exact_child::run(
@@ -442,12 +443,12 @@ fn a_run_whose_output_read_fails_kills_a_live_tool_and_reaps_it_by_descriptor_or
             let unread = |descriptor: &str| {
                 let mut child = spawn_sh("exec sleep 60");
                 let pid = child.id();
-                yield_processor_to(pid);
                 let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
                 child.stdout = Some(directory.into());
                 let mut running = Running::new(child);
                 let opened = tool::acts();
                 running.feed("");
+                tool::hold_behind_signal(1);
                 let error =
                     (running.run()).expect_err("a run whose standard output cannot be read");
                 assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
@@ -461,17 +462,27 @@ fn a_run_whose_output_read_fails_kills_a_live_tool_and_reaps_it_by_descriptor_or
                 (opened, acts)
             };
 
+            let held = polled(By::Descriptor, Found::Running);
             let (opened, acts) = unread("a confirmed descriptor");
             assert_eq!(opened, [OPENED, RUNNING], "new");
             assert!(
-                acts.first() == Some(&BY_DESCRIPTOR) && reaped_through_descriptor(&acts[1..]),
+                acts.starts_with(&[BY_DESCRIPTOR, held]) && reaped_through_descriptor(&acts[1..]),
                 "the run with a confirmed descriptor: {acts:?}"
             );
 
             refuse(libc::SYS_pidfd_open, libc::ENOSYS);
             let (opened, acts) = unread("a refused descriptor");
             assert_eq!(opened, [UNOPENED, RUNNING], "new");
-            let [UNOPENED, RUNNING, BY_PID, UNOPENED, running @ .., EXITED] = &acts[..] else {
+            let [
+                UNOPENED,
+                RUNNING,
+                BY_PID,
+                UNOPENED,
+                RUNNING,
+                running @ ..,
+                EXITED,
+            ] = &acts[..]
+            else {
                 panic!("the run with a refused descriptor: {acts:?}");
             };
             assert!(
@@ -480,39 +491,6 @@ fn a_run_whose_output_read_fails_kills_a_live_tool_and_reaps_it_by_descriptor_or
             );
         },
     );
-}
-
-/// Pins the calling thread and the process `pid` to the processor the
-/// thread runs on and gives `pid` the idle scheduling policy. A task under
-/// that policy does not preempt a task under the default one, so from here
-/// `pid` runs only while the calling thread sleeps or waits, and a signal
-/// that kills it takes effect only then. For a case in a fresh process:
-/// the thread keeps its one processor.
-fn yield_processor_to(pid: u32) {
-    let os_error = std::io::Error::last_os_error;
-    let pid = libc::pid_t::try_from(pid).expect("a PID");
-    // SAFETY: `sched_getcpu` takes no argument and returns a processor's number or -1.
-    let processor = unsafe { libc::sched_getcpu() };
-    let processor = usize::try_from(processor).unwrap_or_else(|_| panic!("{}", os_error()));
-    // SAFETY: an all-zero `cpu_set_t` is the empty set, and `CPU_SET` sets one bit of the set it is
-    // given, for a processor's number below the set's size.
-    let one = unsafe {
-        let mut one: libc::cpu_set_t = std::mem::zeroed();
-        libc::CPU_SET(processor, &mut one);
-        one
-    };
-    for task in [0, pid] {
-        // SAFETY: `one` is a `cpu_set_t` of the size passed, which outlives the call; the call reads
-        // it and sets the affinity of the calling thread, for 0, or of the task `task`.
-        let pinned =
-            unsafe { libc::sched_setaffinity(task, size_of::<libc::cpu_set_t>(), &raw const one) };
-        assert_eq!(pinned, 0, "pin {task}: {}", os_error());
-    }
-    let idle = libc::sched_param { sched_priority: 0 };
-    // SAFETY: `idle` is a `sched_param` that outlives the call, which reads it and sets the policy
-    // of the task `pid`.
-    let set = unsafe { libc::sched_setscheduler(pid, libc::SCHED_IDLE, &raw const idle) };
-    assert_eq!(set, 0, "the idle policy for {pid}: {}", os_error());
 }
 
 fn assert_unstopped(error: &std::io::Error, pid: u32, stream: &str, errno: libc::c_int) {
