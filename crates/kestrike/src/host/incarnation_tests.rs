@@ -178,6 +178,9 @@ struct Drive<'d> {
     /// Runs at each reading of the turn clock behind the point where the bring-up ended short, with the device's
     /// control and the reading's count from one. The first is the reading a volume's drain starts at.
     drain: Box<dyn FnMut(&SimControl, u32)>,
+    /// `reading` runs before each turn-clock reading with the reading's count from one, the device's control and
+    /// the stop flag.
+    reading: Box<dyn FnMut(u32, &SimControl, &AtomicBool)>,
     serving: Serving,
     log: MemLog,
     /// Makes the caller's stop refuse the driver it is handed, as a stop that is not proven.
@@ -214,6 +217,7 @@ impl Drive<'_> {
             patience_us: u64::MAX,
             window: None,
             drain: Box::new(|_, _| {}),
+            reading: Box::new(|_, _, _| {}),
             serving: linked(),
             log: MemLog::default(),
             unproven: false,
@@ -296,6 +300,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         patience_us,
         window,
         mut drain,
+        mut reading,
         serving,
         log,
         unproven,
@@ -475,16 +480,19 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             exit.clone()
         });
         let mut ticks = turns(&control);
-        let (short, readings) = (Rc::clone(&events), Cell::new(0_u32));
+        let (short, drained) = (Rc::clone(&events), Cell::new(0_u32));
+        let mut readings = 0_u32;
         let now = || {
+            readings += 1;
+            reading(readings, &control, &stop);
             let mut opening = opening.borrow_mut();
             if opening.last().is_some_and(|last| *last != "told") {
                 opening.push("clock");
             }
             drop(opening);
             if short.borrow().contains(&"short") {
-                readings.set(readings.get() + 1);
-                drain(&control, readings.get());
+                drained.set(drained.get() + 1);
+                drain(&control, drained.get());
             }
             ticks()
         };
@@ -1136,6 +1144,48 @@ fn a_restart_held_behind_an_unknown_bump_hands_its_held_status_over() {
             "{held}"
         );
     }
+}
+
+/// If the turn clock unwinds while dating a held status, the caller's stop receives custody and the cell takes
+/// the held status.
+#[test]
+fn a_clock_that_unwinds_at_the_reading_of_a_held_status_still_hands_the_custody_to_the_stop() {
+    let (world, link) = (World::warm(false), Link::default());
+    for _ in 0..5 {
+        world.store.schedule(Arm::Pass);
+    }
+    world.store.schedule(Arm::Timeout { commit: true });
+    let unwound = Rc::new(Cell::new(false));
+    let unwinding = Rc::clone(&unwound);
+    // Reading 1 dates the incarnation's start, and reading 2 dates the held status.
+    let reading = move |reading, _: &SimControl, _: &AtomicBool| {
+        if reading == 2 {
+            unwinding.set(true);
+            panic!("the turn clock unwinds");
+        }
+    };
+    let drive = Drive {
+        reading: Box::new(reading),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert!(unwound.get(), "the reading of the held status unwound");
+    assert!(
+        matches!(ending.exit, Exit::Held { recovery } if recovery.attempts == 4),
+        "{:?}",
+        ending.exit
+    );
+    assert_eq!(
+        (&ran.events[..], ending.stopped, ending.left),
+        (&["told", "stop"][..], Stopped::Custody(Ok(())), None)
+    );
+    assert!(ending.unpublished.is_none());
+    let last = link.status.take().expect("the cell took the held status");
+    assert_eq!(
+        (last.phase, last.ended, last.run()),
+        (Phase::Held, Some(Label::Held), run(2))
+    );
 }
 
 /// A turn's exit is the duties', ahead of the hook's. The store log unwinds under a job of the duties, which
