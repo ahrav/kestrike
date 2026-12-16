@@ -7,6 +7,7 @@
 //! A shell sets the limit with `ulimit -v` and executes the tool in its own place, so the exit
 //! status of a start is the tool's. When `ulimit -v` fails, the shell exits 125 and the replay
 //! fails that start with the limit named.
+//! The shell of an unlimited start sets its soft limit to the hard limit it starts under.
 //!
 //! [`readelf`] reads the image's headers and its dynamic section through [`listed`], with
 //! [`LIMIT`] as the deadline. When `listed` polls a running child and either the deadline has
@@ -569,6 +570,7 @@ pub(super) fn image() -> &'static Image {
 /// The same-limit replay starts the tool under the input row's limit as [`Room::limit`] moves
 /// it for the built image. The headroom case starts it with the named kibibytes less. A separate
 /// completion check starts the same input with an unlimited address space.
+/// An unlimited start runs at the hard address space limit of the test process.
 #[derive(Clone, Copy)]
 pub(super) enum AddressSpace {
     Recorded,
@@ -731,11 +733,18 @@ impl Room {
     }
 }
 
-/// `limit` uses kibibytes; `None` selects `unlimited`.
-fn started(tree: &Tree, row: &Object, limit: Option<u64>) -> (Outcome, bool) {
-    started_below(tree, row, limit, None)
+/// An unprivileged process may raise its soft limit up to its hard limit.
+fn limit_step(limit: Option<u64>) -> (String, String) {
+    match limit {
+        Some(limit) => (format!("ulimit -v {limit}"), format!("{limit} KiB")),
+        None => (
+            "hard=$(ulimit -H -v) && [ -n \"$hard\" ] && ulimit -S -v \"$hard\"".to_owned(),
+            "its hard limit".to_owned(),
+        ),
+    }
 }
 
+/// `limit` uses kibibytes; `None` raises the soft limit to the hard limit the shell starts under.
 /// `Some(ceiling)` starts the shell with a hard address space limit of `ceiling` bytes.
 fn started_below(
     tree: &Tree,
@@ -747,8 +756,8 @@ fn started_below(
     let search = std::env::var_os("PATH").expect("the test process has a search path");
     let kept = tree.root.parent().expect("a tree stands in its scratch");
     let ((stdout, out), (stderr, err)) = (stream(row, kept, "stdout"), stream(row, kept, "stderr"));
-    let limit = limit.map_or_else(|| "unlimited".to_owned(), |limit| limit.to_string());
-    let mut script = format!("ulimit -v {limit} 2>/dev/null || exit {REFUSED}; exec \"$@\"");
+    let (step, limit) = limit_step(limit);
+    let mut script = format!("{{ {step}; }} 2>/dev/null || exit {REFUSED}; exec \"$@\"");
     for (number, name) in [(1, "stdout"), (2, "stderr")] {
         if end(row, name) == "closed" {
             script.push_str(&format!(" {number}>&-"));
@@ -790,7 +799,7 @@ fn started_below(
     assert_ne!(
         status.code(),
         Some(REFUSED),
-        "{}: the shell could not set an address space limit of {limit} KiB, or the tool gave \
+        "{}: the shell could not set an address space limit of {limit}, or the tool gave \
          the shell's status for that, {REFUSED}",
         text_of(row, "id")
     );
@@ -884,12 +893,17 @@ fn stopped(result: &Outcome, exit: u8, stderr: &[u8], before: &Snapshot, after: 
 
 impl Observation {
     pub(super) fn run(document: &Document, row: &Object, space: AddressSpace) -> Self {
+        Self::below(document, row, space, None)
+    }
+
+    /// `below` is [`Observation::run`] with `ceiling` as [`started_below`] reads it.
+    fn below(document: &Document, row: &Object, space: AddressSpace, ceiling: Option<u64>) -> Self {
         let limit = Room::of(document).limit(row, space);
         let tree = Tree::build(document, row);
         tree.sources("chaos_judges");
         planted(&tree, row);
         let before = snapshot(&tree.root);
-        let (result, captured) = started(&tree, row, limit);
+        let (result, captured) = started_below(&tree, row, limit, ceiling);
         Self {
             tree,
             before,
@@ -1104,8 +1118,7 @@ fn a_start_whose_shell_cannot_set_the_limit_fails_and_gives_no_result() {
         eprintln!("skipped: uid 0 may hold CAP_SYS_RESOURCE, which lets the shell raise its limit");
         return;
     }
-    let own = rustix::process::getrlimit(rustix::process::Resource::As).maximum;
-    let ceiling = own.map_or(1 << 40, |own| own.min(1 << 40));
+    let ceiling = finite_ceiling();
     let limit = ceiling / 1024 * 2;
     for state in ["closed", "broken", "full"] {
         let row = found(state);
@@ -1123,6 +1136,77 @@ fn a_start_whose_shell_cannot_set_the_limit_fails_and_gives_no_result() {
         );
         assert!(said.contains(&owed), "{said}");
     }
+}
+
+/// `finite_ceiling` gives the finite hard address space limit, in bytes, that a case sets ahead
+/// of a shell: 1 TiB, or the test process's own hard limit where that is lower.
+fn finite_ceiling() -> u64 {
+    let own = rustix::process::getrlimit(rustix::process::Resource::As).maximum;
+    own.map_or(1 << 40, |own| own.min(1 << 40))
+}
+
+/// The row is one the script completed with exit 0 and a receipt under its limit. The shell of
+/// its unlimited start begins under a finite hard address space limit. Its step sets the soft
+/// limit to that hard limit, which a process without privilege may do, so the tool starts and
+/// gives the completion the row records.
+#[test]
+fn an_unlimited_start_below_a_finite_hard_limit_gives_the_recorded_completion() {
+    let (document, _) = document(NAME);
+    let since = now();
+    let locales = listed_locales();
+    let completed = |row: &Object| {
+        matches!(row.get("exit"), Some(Value::Integer(code)) if code.to_string() == "0")
+            && !items_of(row, "written").is_empty()
+    };
+    let row = document
+        .rows()
+        .find(|row| eligible(row, &locales) && completed(row))
+        .expect("the file holds a completed row with a receipt");
+    let ceiling = Some(finite_ceiling());
+    let seen = Observation::below(&document, row, AddressSpace::Unlimited, ceiling);
+    assert_eq!(seen.limit(), None);
+    assert_eq!(seen.against(row, &since), [""; 0]);
+}
+
+/// A shell starts under a finite hard address space limit, set in the forked child, and lowers
+/// its soft limit to half of it. The step of an unlimited start then sets the soft limit equal
+/// to the hard limit: the shell prints the hard limit's kibibytes for both limits.
+#[test]
+fn the_step_of_an_unlimited_start_raises_the_soft_limit_to_a_finite_hard_limit() {
+    use std::os::unix::process::CommandExt as _;
+    let ceiling = finite_ceiling();
+    let kib = ceiling / 1024;
+    let (step, _) = limit_step(None);
+    let script = format!(
+        "ulimit -S -v {} && {step} && ulimit -S -v && ulimit -H -v",
+        kib / 2
+    );
+    let search = std::env::var_os("PATH").expect("the test process has a search path");
+    let mut shell = Command::new(executable_on("sh", &search));
+    shell.args(["-c", &script]);
+    let limit = libc::rlimit64 {
+        rlim_cur: ceiling,
+        rlim_max: ceiling,
+    };
+    // SAFETY: the closure runs in the child between fork and exec. It calls `setrlimit64`, a
+    // system call that takes no lock and allocates nothing, on the `rlimit64` it captured, and
+    // reads `errno`.
+    unsafe {
+        shell.pre_exec(move || match libc::setrlimit64(libc::RLIMIT_AS, &limit) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+    let shown = crate::restart::bounded(shell, LIMIT);
+    assert_eq!(
+        (
+            shown.status.code(),
+            String::from_utf8_lossy(&shown.stdout).as_ref()
+        ),
+        (Some(0), format!("{kib}\n{kib}\n").as_str()),
+        "{}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
 }
 
 #[test]

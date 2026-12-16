@@ -365,24 +365,92 @@ fn the_identity_line_and_named_inputs_leave_the_judgment_as_the_tracked_inputs_g
     assert!(!refused.exists());
 }
 
-/// `env --default-signal=XFSZ` makes the exit at the limit depend on the tool's own ignore of `SIGXFSZ`, whatever
-/// disposition this test process passes on.
-fn limited(record: &Path, blocks: &str) -> std::process::Output {
-    Command::new("/bin/sh")
-        .args([
-            "-c",
-            "ulimit -f \"$0\" && exec /usr/bin/env --default-signal=XFSZ \"$@\"",
-        ])
-        .arg(blocks)
+/// The shell of [`behind_the_limit_step`] exits with `REFUSED` where its limit step fails. The
+/// judge's own statuses in these cases are 0, 1, 2 and 120.
+const REFUSED: i32 = 125;
+
+/// The finite hard file size limit, in bytes, that a case sets ahead of a shell. It is a whole
+/// number of the shell's blocks of 512 bytes and holds the judge's record.
+const CEILING: u64 = 1 << 20;
+
+/// An unprivileged process may raise its soft limit up to its hard limit.
+/// A POSIX shell reads the operand of `ulimit -f` in units of 512 bytes.
+///
+/// `env --default-signal=XFSZ` makes the exit at the limit depend on the tool's own ignore of
+/// `SIGXFSZ`, whatever disposition this test process passes on.
+fn behind_the_limit_step(blocks: Option<u64>, ceiling: Option<u64>) -> Command {
+    use std::os::unix::process::CommandExt;
+
+    let step = match blocks {
+        Some(blocks) => format!("ulimit -f {blocks}"),
+        None => "hard=$(ulimit -H -f) && [ -n \"$hard\" ] && ulimit -S -f \"$hard\"".to_owned(),
+    };
+    let script =
+        format!("{{ {step}; }} || exit {REFUSED}; exec /usr/bin/env --default-signal=XFSZ \"$@\"");
+    let mut shell = Command::new("/bin/sh");
+    shell.args(["-c", &script, "sh"]).stdin(Stdio::null());
+    if let Some(ceiling) = ceiling {
+        let limit = libc::rlimit64 {
+            rlim_cur: 0,
+            rlim_max: ceiling,
+        };
+        // SAFETY: the closure runs in the child between fork and exec. It calls `setrlimit64`, a
+        // system call that takes no lock and allocates nothing, on the `rlimit64` it captured,
+        // and reads `errno`.
+        unsafe {
+            shell.pre_exec(
+                move || match libc::setrlimit64(libc::RLIMIT_FSIZE, &limit) {
+                    0 => Ok(()),
+                    _ => Err(std::io::Error::last_os_error()),
+                },
+            );
+        }
+    }
+    shell
+}
+
+/// `stepped` runs a shell of [`behind_the_limit_step`] and returns the output of the program the
+/// shell put in its place.
+///
+/// # Errors
+///
+/// A run that ends with [`REFUSED`] returns the shell's standard error: the limit step failed and
+/// the program did not start, or the program gave that status itself.
+///
+/// # Panics
+///
+/// `stepped` panics where the shell does not start, which includes a ceiling the forked child
+/// cannot set.
+fn stepped(mut shell: Command) -> Result<std::process::Output, String> {
+    let output = shell
+        .output()
+        .expect("the shell starts under its file size limits");
+    if output.status.code() == Some(REFUSED) {
+        return Err(format!(
+            "the shell could not set its file size limit, or the program gave the shell's status \
+             for that, {REFUSED}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(output)
+}
+
+/// `limited` runs the judge on the held evidence behind the limit step of
+/// [`behind_the_limit_step`], with `record` as its record.
+fn limited(
+    record: &Path,
+    blocks: Option<u64>,
+    ceiling: Option<u64>,
+) -> Result<std::process::Output, String> {
+    let mut shell = behind_the_limit_step(blocks, ceiling);
+    shell
         .arg(BINARY)
         .arg(tree())
         .args(["gameday-judge", "--evidence"])
         .arg(held())
         .arg("--record")
-        .arg(record)
-        .stdin(Stdio::null())
-        .output()
-        .expect("the judge runs")
+        .arg(record);
+    stepped(shell)
 }
 
 #[test]
@@ -438,7 +506,7 @@ fn a_refused_command_line_the_help_and_a_file_size_limit_end_with_the_tools_code
     assert!(shown.starts_with(&head), "{shown}");
     assert!(help.stderr.is_empty());
     let unbounded = scratch.0.join("unbounded.json");
-    let output = limited(&unbounded, "unlimited");
+    let output = limited(&unbounded, None, None).expect("the shell raises its soft limit");
     assert!(
         matches!(output.status.code(), Some(0 | 1)),
         "{}",
@@ -450,13 +518,87 @@ fn a_refused_command_line_the_help_and_a_file_size_limit_end_with_the_tools_code
         .mode(0o700)
         .create(&out)
         .expect("the directory is made");
-    let output = limited(&out.join("record.json"), "1");
+    let output =
+        limited(&out.join("record.json"), Some(1), None).expect("the shell lowers its limits");
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
         "gameday-judge: the record cannot be written: File too large; no record written\n"
     );
     assert_eq!(fs::read_dir(&out).expect("the directory lists").count(), 0);
+}
+
+/// `ceiling` returns [`CEILING`], the hard limit the cases below set ahead of their shells.
+///
+/// # Panics
+///
+/// `ceiling` panics, naming this process's hard file size limit and [`CEILING`], where that hard
+/// limit is below [`CEILING`]: the forked child cannot raise its hard limit to the ceiling.
+fn ceiling() -> u64 {
+    let own = rustix::process::getrlimit(rustix::process::Resource::Fsize).maximum;
+    if let Some(own) = own.filter(|own| *own < CEILING) {
+        panic!(
+            "the hard file size limit of {own} bytes is below the {CEILING} bytes the case \
+             starts its shell under"
+        );
+    }
+    CEILING
+}
+
+/// The shell starts under a soft file size limit of 0 and a finite hard limit. Its unbounded limit
+/// step sets the soft limit equal to that hard limit: a shell started behind the step prints the
+/// hard limit's blocks for both limits, and the judge behind the step writes its record, which
+/// needs a soft limit above 0.
+#[test]
+fn an_unbounded_start_below_a_finite_hard_file_size_limit_runs_the_judge_at_that_limit() {
+    let scratch = Scratch::new();
+    let ceiling = ceiling();
+    let mut probe = behind_the_limit_step(None, Some(ceiling));
+    probe.args(["/bin/sh", "-c", "ulimit -S -f && ulimit -H -f"]);
+    let shown = stepped(probe).expect("the shell raises its soft limit");
+    let blocks = ceiling / 512;
+    assert_eq!(
+        (
+            shown.status.code(),
+            String::from_utf8_lossy(&shown.stdout).as_ref()
+        ),
+        (Some(0), format!("{blocks}\n{blocks}\n").as_str()),
+        "{}",
+        String::from_utf8_lossy(&shown.stderr)
+    );
+    let record = scratch.0.join("record.json");
+    let output = limited(&record, None, Some(ceiling)).expect("the shell raises its soft limit");
+    assert!(
+        matches!(output.status.code(), Some(0 | 1)),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let held = fs::metadata(&record).expect("the judge wrote its record");
+    assert!(held.len() > 0 && held.len() <= ceiling, "{}", held.len());
+}
+
+/// A limit step that asks for more blocks than the hard limit holds fails in a process without
+/// privilege. The shell then exits with [`REFUSED`] before the judge starts, and `limited`
+/// returns the shell's refusal.
+#[test]
+fn a_limit_step_above_the_hard_file_size_limit_is_refused_and_starts_no_judge() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: uid 0 may hold CAP_SYS_RESOURCE, which lets the shell raise its limit");
+        return;
+    }
+    let scratch = Scratch::new();
+    let ceiling = ceiling();
+    let record = scratch.0.join("record.json");
+    let refused = limited(&record, Some(ceiling / 512 * 2), Some(ceiling));
+    let said = match refused {
+        Ok(output) => panic!("a refused limit gave {}", output.status),
+        Err(said) => said,
+    };
+    assert!(
+        said.starts_with("the shell could not set its file size limit"),
+        "{said}"
+    );
+    assert!(!record.exists());
 }
 
 fn changed(path: &Path, change: impl FnOnce(&mut Value)) {
