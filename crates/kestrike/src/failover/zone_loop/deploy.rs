@@ -92,7 +92,9 @@
 //!   A hostless step counts as none: its attach request, naming and flip act on the plan's host alone
 //!   (PLANNED-HOST in `zone_loop::replace`). A hosted step counts unless `plan::inert` holds on the survey's
 //!   records of its shard: another spare supersedes the replacement, whose step raises `Spare`, or the
-//!   replacement's record reads `Retired` or `Deleted`, whose step raises `Foreign`. A hosted step counts where
+//!   replacement's record reads `Retired` or `Deleted`, whose step attaches, names and flips nothing, whether it
+//!   raises `Foreign` or goes to the abandon of that volume (ABANDON-ENTRY and ABANDON-OWED in
+//!   `zone_loop::replace`). A hosted step counts where
 //!   the survey lacks its shard's records; a created volume whose record the survey lacks reads short of retired.
 //!   A hosted step also counts as none where the survey's records stop it ahead of its attach, naming and flip:
 //!   its receipt names a generation past the shard record's next (`plan::next_generation`),
