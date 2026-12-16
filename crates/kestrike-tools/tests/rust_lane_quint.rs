@@ -2239,24 +2239,33 @@ fn each_git_read_of_the_lane_starts_with_lazy_fetch_off() {
     executable(&lane.bin().join("git"), script);
     let mut command = quint(&lane, &root, &["quint", "1"]);
     command
+        .env("EVIDENCE", root.join("held"))
         .env("STUB_GIT", which("git"))
         .env("STUB_LAZY", &record);
     let step = lane.run(command);
     assert_eq!(step.code, Some(0), "{}", shown(&step));
     let lines = read(&record);
+    let top = fs::canonicalize(&root).expect("the made repository resolves");
+    let made = format!(" -C {} ", top.display());
+    let seen = |read: &str| lines.lines().any(|line| line.contains(read));
     for words in [
         "rev-parse --path-format=absolute --git-dir",
+        "rev-parse --path-format=absolute --git-common-dir",
         "rev-parse --path-format=absolute --git-path index",
+        "--work-tree=. ls-files --full-name",
         "ls-files --full-name",
-        "show-ref --verify --hash HEAD",
     ] {
-        let reads: Vec<_> = lines.lines().filter(|line| line.contains(words)).collect();
-        assert!(!reads.is_empty(), "{words}: {lines}");
-        assert!(
-            reads.iter().all(|line| line.starts_with("1 ")),
-            "{words}: {lines}"
-        );
+        let read = format!("{made}{words}");
+        assert!(seen(&read), "{read}: {lines}");
     }
+    let exact = "1 show-ref --verify --hash HEAD";
+    assert!(lines.lines().any(|line| line == exact), "{exact}: {lines}");
+    assert!(seen(" cat-file -t "), "cat-file -t: {lines}");
+    let unswitched: Vec<_> = lines
+        .lines()
+        .filter(|line| !line.starts_with("1 "))
+        .collect();
+    assert!(unswitched.is_empty(), "{unswitched:?}: {lines}");
 }
 
 #[test]
