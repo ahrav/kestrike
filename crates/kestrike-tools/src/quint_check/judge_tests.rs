@@ -941,9 +941,9 @@ fn the_depth_of_the_search_is_read_from_a_whole_line() {
     }
 }
 
-/// TLC ends a stuttering behavior with the marker `State N: Stuttering` after its last state. The
-/// trace's length counts the states before the marker, and a state header after the marker is a
-/// mismatch.
+/// TLC ends a stuttering behavior with the marker `State N: Stuttering` after its last state, numbered
+/// one past that state. The trace's length counts the states before the marker. A state header after
+/// the marker is a mismatch, and so is a marker with another number or with no state before it.
 #[test]
 fn tlc_s_stuttering_marker_ends_the_trace_and_leaves_its_labels() {
     let session = recorded_session();
@@ -978,6 +978,27 @@ fn tlc_s_stuttering_marker_ends_the_trace_and_leaves_its_labels() {
             format!("{stutters}State 4: <step>\n/\\ x = 2\n\n"),
             None,
             Err("stray: the trace's state 4 follows the stuttering marker of state 3"),
+        ),
+        (
+            format!("{first}{second}State 99: Stuttering\n"),
+            None,
+            Err(
+                "stray: the trace's stuttering marker is numbered 99, not one past the state before it",
+            ),
+        ),
+        (
+            format!("{first}{second}State 2: Stuttering\n"),
+            None,
+            Err(
+                "stray: the trace's stuttering marker is numbered 2, not one past the state before it",
+            ),
+        ),
+        (
+            "State 1: Stuttering\n".to_owned(),
+            None,
+            Err(
+                "stray: the trace's stuttering marker is numbered 1, not one past the state before it",
+            ),
         ),
         (
             format!("{first}{second}State bad: Stuttering\n"),

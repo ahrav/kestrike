@@ -158,12 +158,14 @@ fn stutters(line: &str) -> bool {
 /// next header or the end of the log; a repeated number maps to its last text. A header line that
 /// holds only an action label, as `<Initial predicate>`, needs a nonblank line below it, and any other
 /// header, including one with a `<<` tuple, needs nonblank text after `State N: `. The stuttering
-/// header ends the trace.
+/// header ends the trace and must be numbered one higher than the preceding header.
 ///
 /// # Errors
 ///
-/// `blocks` returns [`Refused::Mismatch`] for a header that holds no state and for a header after
-/// the stuttering header, and the refusal of [`number`] for a header number it cannot read.
+/// `blocks` returns [`Refused::Mismatch`] for a non-stuttering header with a blank state body, for a
+/// header after the stuttering header, or when the stuttering header's number differs from the
+/// preceding header's number plus one. `blocks` propagates the refusal of [`number`] for a header
+/// number it cannot read.
 fn blocks<'l>(log: &'l str, name: &str) -> Result<BTreeMap<Integer, &'l str>, Refused> {
     let headers: Vec<_> = HEADER.captures_iter(log).collect();
     let mut states = BTreeMap::new();
@@ -173,8 +175,17 @@ fn blocks<'l>(log: &'l str, name: &str) -> Result<BTreeMap<Integer, &'l str>, Re
         let text = &log[header.get_match().end()..end];
         let (line, below) = text.split_once('\n').unwrap_or((text, ""));
         if stutters(line) {
-            let Some(next) = next else { break };
-            refuse! { Mismatch, name, "the trace's state {} follows the stuttering marker of state {}", &next[1], &header[1] }
+            if let Some(next) = next {
+                refuse! { Mismatch, name, "the trace's state {} follows the stuttering marker of state {}", &next[1], &header[1] }
+            }
+            let before = at.checked_sub(1).map(|before| number(&headers[before][1]));
+            let wanted = before
+                .transpose()?
+                .and_then(|before| Integer::sum([&before, &Integer::from(1u64)]));
+            if wanted != Some(number(&header[1])?) {
+                refuse! { Mismatch, name, "the trace's stuttering marker is numbered {}, not one past the state before it", &header[1] }
+            }
+            break;
         }
         let label = line.trim();
         let held = if label.starts_with('<') && !label.starts_with("<<") && label.ends_with('>') {
