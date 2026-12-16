@@ -1812,14 +1812,23 @@ mod custody {
         pub(super) vars: HashMap<String, String>,
     }
 
+    /// `root` creates a directory for one `Cycle` under the state directory of these cases.
+    pub(super) fn root() -> PathBuf {
+        let owner = std::fs::metadata("/proc/self").unwrap().uid();
+        let states = std::env::var_os("HOME")
+            .map_or_else(std::env::temp_dir, PathBuf::from)
+            .join(".tmp/kestrike-gated-commands-tests");
+        crate::bind::prepare_state_dir(&states, owner).unwrap();
+        crate::scratch::own_dir(&states, "cycle", 0o700)
+    }
+
     impl Cycle {
         pub(super) fn new() -> Self {
-            let owner = std::fs::metadata("/proc/self").unwrap().uid();
-            let states = std::env::var_os("HOME")
-                .map_or_else(std::env::temp_dir, PathBuf::from)
-                .join(".tmp/kestrike-gated-commands-tests");
-            crate::bind::prepare_state_dir(&states, owner).unwrap();
-            let root = crate::scratch::own_dir(&states, "cycle", 0o700);
+            Self::rooted(root())
+        }
+
+        /// `rooted` expects an empty directory. The returned `Cycle` removes `root` on drop.
+        pub(super) fn rooted(root: PathBuf) -> Self {
             let state = root.join("state");
             std::fs::create_dir(&state).unwrap();
             std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -2303,6 +2312,7 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
     );
     const UNPAIRED: &str = "KESTRIKE_CELL_CASE_UNPAIRED";
     const IGNORED: &str = "KESTRIKE_CELL_CASE_SIGCHLD_IGNORED";
+    const HELD: &str = "KESTRIKE_CELL_CASE_HELD_CYCLES";
     let child = crate::exact_child::is_child(CASE);
     let ignored = child && std::env::var(IGNORED).as_deref() == Ok("1");
     if child && !ignored {
@@ -2313,38 +2323,32 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
         // SAFETY: `none` remains valid for the duration of `setrlimit`.
         let lowered = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const none) };
         assert_eq!(lowered, 0, "{}", std::io::Error::last_os_error());
-        let cycle = custody::Cycle::new();
+        let off: libc::c_ulong = 0;
+        // SAFETY: `prctl` takes each operand after the option as a `c_ulong` value, and `PR_SET_DUMPABLE` sets this process's dumpable attribute.
+        let cleared = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, off, off, off, off) };
+        assert_eq!(cleared, 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: `prctl` takes each operand after the option as a `c_ulong` value, and `PR_GET_DUMPABLE` returns this process's dumpable attribute.
+        let dumpable = unsafe { libc::prctl(libc::PR_GET_DUMPABLE, off, off, off, off) };
+        assert_eq!(dumpable, 0, "the kernel dumps no core of this child");
+        let root = std::env::var_os(HELD).expect("the parent's directory");
+        let cycle = custody::Cycle::rooted(root.into());
         let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
         let workload = std::fs::read(&exercise.workload).unwrap();
         let digest = super::super::cell::tools::sha256_of(&workload);
         let set = crate::storage::CpuSet::from_cpus(&[3, 7, 11]).unwrap();
         let pair = super::super::cell::owner::cpus_of(Ok(set), Ok(7)).unwrap();
         let cpus = std::env::var_os(UNPAIRED).is_none().then_some(pair);
-        let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
-            code: u16::try_from(code).unwrap(),
-            jt,
-            jf: 0,
-            k,
-        };
-        let read = u32::try_from(libc::SYS_sched_getaffinity).unwrap();
-        // The system call's number is the first word of `seccomp_data`. A matching call jumps over the admitting statement.
-        let filter = [
-            statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0),
-            statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, read),
-            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW),
-            statement(libc::BPF_RET, 0, libc::SECCOMP_RET_KILL_PROCESS),
-        ];
+        let filter = super::owner_tests::affinity_filter(libc::SECCOMP_RET_KILL_PROCESS);
         let planned = std::thread::spawn(move || {
             crate::seccomp::install(&filter, 0);
             let pattern = super::commands::carried(&exercise, &digest, cpus).unwrap();
             let (_, shape) = exercise.shaped(&workload, cpus).unwrap();
             let layout = sizing::sized(&shape, pattern, &BOUNDS).unwrap().layout;
-            let built = sizing::storage(&shape, pattern, &layout).map(drop);
-            let held = shape.fixture(1 << 20, 64, 4).recovery.cpus;
-            (shape.cpus, held, built)
+            let built = sizing::storage(&shape, pattern, &layout);
+            (shape.cpus, built.map(|storage| storage.recovery.cpus))
         });
         let planned = planned.join().unwrap();
-        assert_eq!(planned, (Some(pair), pair.recovery(), Ok(())));
+        assert_eq!(planned, (Some(pair), Ok(pair.recovery())));
         return;
     }
     if ignored {
@@ -2354,23 +2358,43 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
     }
     assert_eq!(super::super::cell::tools::children_awaited(), Ok(()));
     let ended = |env: &[(&str, &str)], seconds: u64| {
-        let child = crate::exact_child::ExactChild::spawn(CASE, env).unwrap();
-        match child.finish(std::time::Instant::now() + Duration::from_secs(seconds)) {
-            crate::exact_child::Outcome::Completed { .. } => Ok(None),
-            crate::exact_child::Outcome::Crashed { signal, .. } => Ok(Some(signal)),
-            crate::exact_child::Outcome::Failed { status, stderr, .. } => {
-                Err(format!("{status:?}: {stderr:?}"))
-            }
-            _ => Err("the child stayed past its limit".to_owned()),
+        let root = custody::root();
+        let env = [&[(HELD, root.to_str().unwrap())], env].concat();
+        let started = crate::exact_child::ExactChild::spawn(CASE, &env);
+        let started = started.map_err(|error| format!("the child's start: {error}"));
+        let limit = Duration::from_secs(seconds);
+        let ended =
+            started.and_then(
+                |child| match child.finish(std::time::Instant::now() + limit) {
+                    crate::exact_child::Outcome::Completed { .. } => Ok(None),
+                    crate::exact_child::Outcome::Crashed { signal, .. } => Ok(Some(signal)),
+                    crate::exact_child::Outcome::Failed { status, stderr, .. } => {
+                        Err(format!("{status:?}: {stderr:?}"))
+                    }
+                    unfinished => Err(format!("{unfinished:?}")),
+                },
+            );
+        let left = root.exists();
+        if left {
+            std::fs::remove_dir_all(&root).unwrap();
         }
+        (ended, left)
     };
     let planning = (IGNORED, "0");
     let paired = ended(&[planning], 60);
-    assert_eq!(paired, Ok(None), "the sizing and storage on a pair");
+    assert_eq!(
+        paired,
+        (Ok(None), false),
+        "the sizing and storage on a pair"
+    );
     let unpaired = ended(&[planning, (UNPAIRED, "1")], 60);
-    assert_eq!(unpaired, Ok(Some(libc::SIGSYS)), "the fixture's read");
+    let read = (Ok(Some(libc::SIGSYS)), true);
+    assert_eq!(
+        unpaired, read,
+        "the fixture's read, and the ended child's cycle"
+    );
     if !ignored {
-        let ignoring = ended(&[(IGNORED, "1")], 180);
+        let ignoring = ended(&[(IGNORED, "1")], 180).0;
         assert_eq!(ignoring, Ok(None), "both children under an ignored SIGCHLD");
     }
     let served = "let pattern = match carried(exercise, loaded.1, shape.cpus) {";
