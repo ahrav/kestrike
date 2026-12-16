@@ -8,21 +8,24 @@ use std::rc::Rc;
 
 use super::super::super::{
     DELTA, OFFSET, STEP, Serving, Timed, VIEW, ViewDuties, World, live_with_duties, next_view,
-    serve_turn,
+    no_instance, serve_turn,
 };
 use super::{Locals, entry, reconciler, successor, successor_volume};
 use crate::failover::loss::tests::single_reach::lost_alone;
 use crate::failover::poll::Holder;
+use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Reach, ShardRecord};
 use crate::failover::restart::tests::shard_now;
 use crate::failover::serving::State;
 use crate::failover::supersede_tests::assert_started;
 use crate::failover::takeover::tests::rewrite;
+use crate::host::duties::{Periods, Records};
 use crate::host::recover_reach_tests::{recovered_clocked, tenure};
 use crate::host::renewal::Renewal;
 use crate::host::serve::tests::{Wire, attachment, endpoint};
 use crate::host::serve::{Rising, start_up, turn_up};
-use crate::host::{HostGate, Inputs};
+use crate::host::{Duties, HostGate, Inputs, Lane};
+use crate::net::ownership::Validity;
 use crate::storage::device::sim::{SimControl, media};
 use crate::storage::gate_fixture::{arena_with, bounds_with, limits};
 use crate::storage::store_tests::{client, shard};
@@ -69,8 +72,16 @@ struct Overlap {
     old_stops: u64,
     old_admits_after_acknowledgment: u64,
     both: u64,
+    both_claim: u64,
     /// `last_both` records the last time both GET gates admit, or `None` for zero overlap.
     last_both: Option<u64>,
+}
+
+fn claims(owner: &mut Serving<'_, '_, '_>) -> bool {
+    let serving = Validity::SERVING | Validity::LIVE;
+    owner
+        .ownership_claim()
+        .is_some_and(|(bits, _)| bits & serving == serving)
 }
 
 fn admits(owner: &Serving<'_, '_, '_>) -> bool {
@@ -187,9 +198,22 @@ fn overlap(gap: u64, pace: u64, reads: Reads, (wait, fast): (Wait, u64)) -> Over
         );
         let mut next = started
             .unwrap_or_else(|unbrought| panic!("the successor's start ended {:?}", unbrought.exit));
+        let periods = Periods::new(&bounds_with(limits(), window, 0), VIEW, 2 * VIEW, (20, 30));
+        let records = Records {
+            holder,
+            instance: &no_instance,
+        };
+        let mut views = Duties::new(
+            (&gate, StandbyGate::qualified()),
+            Lane::inline(other.client(), next.storage()),
+            records,
+            None,
+            crate::host::lane::tests::bounds(),
+            periods.expect("a view period the window admits"),
+        );
         measured.set(Some(stepped(
             (world, owner, duties, control),
-            (&mut next, &mut renewal, &device, &gate),
+            (&mut next, &mut renewal, &mut views, &device, &gate),
             (pace, reads, written, end),
         )));
     });
@@ -203,22 +227,23 @@ type Old<'r, 's, 'a, 'm, 'l> = (
     &'r SimControl,
 );
 
-type New<'r, 's, 'a, 'm, 'c> = (
+type New<'r, 's, 'a, 'm, 'c, 'l> = (
     &'r mut Serving<'s, 'a, 'm>,
     &'r mut Renewal<'c>,
+    &'r mut ViewDuties<'l>,
     &'r SimControl,
     &'r HostGate,
 );
 
 fn stepped(
     (world, owner, duties, control): Old<'_, '_, '_, '_, '_>,
-    (next, renewal, device, gate): New<'_, '_, '_, '_, '_>,
+    (next, renewal, views, device, gate): New<'_, '_, '_, '_, '_, '_>,
     (pace, reads, written, end): (u64, Reads, u64, u64),
 ) -> Overlap {
     let (mut live, mut both, mut last_both) = (false, 0, None);
     let (mut successor_admits, mut old_stops) = (None, None);
     let (mut held, mut acknowledged, mut successor_acknowledges) = (false, Vec::new(), None);
-    let mut old_admits_after_acknowledgment = 0;
+    let (mut old_admits_after_acknowledgment, mut both_claim) = (0, 0);
     let mut pages = client(&world.store);
     for _ in 0..400_000 {
         world.clock.set(world.now() + pace);
@@ -230,10 +255,8 @@ fn stepped(
         }
         device.tick(64);
         if live {
-            if renewal.due(next, now) {
-                let _ = renewal.read(next, now);
-            }
             next.poll(now);
+            let _ = views.turn(next, now);
         } else {
             match turn_up(gate, next, Some(&mut *renewal), || now) {
                 Rising::Initializing => {}
@@ -270,6 +293,9 @@ fn stepped(
             both += 1;
             last_both = Some(at);
         }
+        if claims(next) && claims(owner) {
+            both_claim += 1;
+        }
         let settled = successor_admits.is_some() && successor_acknowledges.is_some();
         if settled && world.serving() >= end + 2 * STEP {
             break;
@@ -282,6 +308,7 @@ fn stepped(
         old_stops: old_stops.expect("the old owner stops admitting"),
         old_admits_after_acknowledgment,
         both,
+        both_claim,
         last_both,
     }
 }
@@ -308,6 +335,10 @@ fn a_successor_on_another_device_admits_gets_inside_the_old_owner_s_record_windo
             assert!(
                 held.old_admits_after_acknowledgment > 0,
                 "the old owner admits a GET behind the successor's acknowledged INVALIDATE"
+            );
+            assert!(
+                held.both_claim > 0,
+                "both owners' ownership claims assert SERVING and LIVE at one step"
             );
             for reads in [Reads::Answered, Reads::Unavailable] {
                 let viewed = overlap(gap, pace, reads, (Wait::Present, 0));
@@ -336,6 +367,7 @@ fn a_successor_that_waits_one_window_admits_and_acknowledges_behind_the_old_owne
                     (0, 0),
                     "{waited:?}"
                 );
+                assert_eq!(waited.both_claim, 0, "{waited:?}");
                 assert!(waited.successor_admits >= waited.window_left, "{waited:?}");
                 assert!(
                     waited.successor_acknowledges >= waited.window_left,
