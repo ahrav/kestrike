@@ -1700,6 +1700,8 @@ fn calls_macro(text: &str, entries: &[(usize, &Entry)], place: usize) -> bool {
 
 /// [`unlisted_call`] treats a call to a macro in `ITEM_MACROS` as a possible module source only
 /// when its arguments contain a `mod` token.
+/// The second field of each entry names the file that defines the macro, and `std` names the
+/// standard library.
 const ITEM_MACROS: [(&str, &str); 4] = [
     ("thread_local", "std"),
     ("generated_corpus", "crates/kestrike/src/sim/round.rs"),
@@ -2550,6 +2552,11 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
                 found
                     .calls
                     .push((named.clone(), file.clone(), name.clone()));
+                if joins != named {
+                    found
+                        .calls
+                        .push((joins.clone(), file.clone(), name.clone()));
+                }
             }
             for line in lines {
                 let name = unraw(&line.name);
@@ -2632,7 +2639,7 @@ fn path_mounted(
                 holder,
                 " calls the macro ",
                 called,
-                " above the keeper ",
+                " beside or above the keeper ",
                 name,
                 MACRO_MOUNT
             ),

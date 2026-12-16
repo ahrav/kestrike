@@ -4880,48 +4880,90 @@ fn a_keeper_below_a_module_a_path_moves_or_a_file_that_does_not_exist_is_unreach
 }
 
 #[test]
-fn an_item_macro_call_outside_the_list_above_an_unreached_keeper_is_a_problem() {
+fn an_item_macro_call_outside_the_list_beside_or_above_an_unreached_keeper_is_a_problem() {
     let inner = "#[cfg(test)]\nmod inner {\n    mounts! {}\n}\n";
     let quiet = "labels! { A => \"a\", }\nmacro_rules! mounts { () => { mod stale; }; }\n";
+    let holder = "#[cfg(test)]\nmod holder;\n";
+    let calling = Some(("client/holder.rs", "mounts! {}\n"));
     let rows = [
         (
             "client.rs",
             "mounts! {}\n",
+            None,
             "client/stale.rs",
             Some("mounts"),
         ),
         (
             "client.rs",
             "crate::mounts!();\n",
+            None,
             "client/deep/stale.rs",
             Some("mounts"),
         ),
         (
             "client.rs",
             "labels! { mod stale; }\n",
+            None,
             "client/stale.rs",
             Some("labels"),
         ),
-        ("client.rs", inner, "client/inner/stale.rs", Some("mounts")),
-        ("client.rs", inner, "client/stale.rs", None),
-        ("client.rs", quiet, "client/stale.rs", None),
-        ("fetch.rs", "mounts! {}\n", "client/stale.rs", None),
-        ("client.rs", "mounts! {}\n", "stale_tests.rs", None),
+        (
+            "client.rs",
+            inner,
+            None,
+            "client/inner/stale.rs",
+            Some("mounts"),
+        ),
+        ("client.rs", inner, None, "client/stale.rs", None),
+        ("client.rs", quiet, None, "client/stale.rs", None),
+        (
+            "fetch.rs",
+            "mounts! {}\n",
+            None,
+            "client/stale.rs",
+            Some("mounts"),
+        ),
+        (
+            "client.rs",
+            "mounts! {}\n",
+            None,
+            "stale_tests.rs",
+            Some("mounts"),
+        ),
+        (
+            "client.rs",
+            holder,
+            calling,
+            "client/stale.rs",
+            Some("mounts"),
+        ),
+        ("client.rs", holder, calling, "stale_tests.rs", None),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (edited, text, keeper, called) in rows {
+    for (edited, text, written, keeper, called) in rows {
         let scratch = Top::new();
         let net = with_net(&scratch);
         append_to(&net.join(edited), text);
+        if let Some((file, source)) = written {
+            fs::create_dir_all(net.join(file).parent().expect("a parent"))
+                .expect("the directory is made");
+            fs::write(net.join(file), source).expect("the file is written");
+        }
         let (missing, plant) = stale_keeper(&scratch, &net, keeper, "c-stale");
-        found.push(((text, keeper), net_rules(&scratch.loaded())));
+        found.push(((text, written, keeper), net_rules(&scratch.loaded())));
+        let caller = written.map_or(edited, |(file, _)| file);
+        let name = keeper
+            .trim_end_matches(".rs")
+            .rsplit('/')
+            .next()
+            .expect("a name");
         let problem = called.map(|called| {
             format!(
-                "crates/kestrike/src/net/{edited} calls the macro {called} above the keeper stale, whose expansion can declare a module this check does not read"
+                "crates/kestrike/src/net/{caller} calls the macro {called} beside or above the keeper {name}, whose expansion can declare a module this check does not read"
             )
         });
         let cited = problem.into_iter().chain(missing).collect::<Vec<_>>();
-        expected.push(((text, keeper), (cited, plant)));
+        expected.push(((text, written, keeper), (cited, plant)));
     }
     assert_eq!(found, expected);
 }
