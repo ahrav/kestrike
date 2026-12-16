@@ -41,7 +41,7 @@ const SLACK: Duration = Duration::from_secs(86_400);
 const SAID: Duration = Duration::from_secs(1);
 
 /// `READS` caps `waitid` attempts per state read.
-const READS: usize = 32;
+pub(crate) const READS: usize = 32;
 
 const PROBE: Duration = Duration::from_secs(10);
 
@@ -93,7 +93,7 @@ fn pass(leader: u32) -> io::Result<bool> {
 ///
 /// `read` propagates non-`EINTR` errors and returns an error of kind `Interrupted` once
 /// [`READS`] calls in a row have returned `EINTR`.
-fn read(pid: u32) -> io::Result<Held> {
+pub(crate) fn read(pid: u32) -> io::Result<Held> {
     read_of(libc::P_PID, pid)
 }
 

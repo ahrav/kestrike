@@ -27,7 +27,7 @@ pub(crate) use members::live;
 #[cfg(target_os = "linux")]
 pub use supervise::{GRACE, LAUNCH, REAP, STATED, TIMED_OUT, UNREAD, USAGE, run};
 #[cfg(target_os = "linux")]
-pub(crate) use supervise::{by_signal, code, pinned, reporting, say};
+pub(crate) use supervise::{READS, by_signal, code, pinned, read, reporting, say};
 
 #[cfg(not(target_os = "linux"))]
 pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {

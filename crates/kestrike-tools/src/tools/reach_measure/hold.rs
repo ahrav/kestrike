@@ -25,12 +25,13 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
@@ -38,7 +39,9 @@ use std::time::{Duration, Instant};
 
 use super::{NAME, USAGE};
 use crate::process::{self, Environment, Held, INTERRUPT};
-use crate::tools::lane_supervise::{UNREAD, by_signal, code, live, pinned, reporting};
+use crate::tools::lane_supervise::{
+    READS, UNREAD, by_signal, code, live, pinned, read as state, reporting,
+};
 
 /// The tool sends the child the first signal of `STOPS` that it did not inherit as ignored.
 const STOPS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGHUP, libc::SIGINT];
@@ -202,7 +205,7 @@ fn held(
         Err(error) => return refused(&name, &format!("the status end gets no tick: {error}")),
     };
     let status = status.as_raw_fd();
-    match granted(stop, ticker.taken.as_raw_fd(), &open) {
+    match granted(stop, &ticker, &open) {
         Ok(true) => {}
         Ok(false) => return by_signal(INTERRUPT.recorded().unwrap_or(signal)),
         Err(error) => return refused(&name, &format!("the stop end cannot be read: {error}")),
@@ -342,42 +345,16 @@ fn launched(
                 killed = Some(Instant::now());
             }
         }
-        match returned(&taken) {
-            Some(Ok(mut child)) => {
-                let pid = child.id();
-                let early = killed.is_none() && matches!(process::held(pid), Ok(Held::Ended(_)));
-                if group {
-                    let _ = by_id(pid, true, libc::SIGKILL);
-                }
-                if killed.is_none() && !early && child.kill().is_ok() {
-                    killed = Some(Instant::now());
-                }
-                let bound = killed.map_or(REAP, |at| REAP.saturating_sub(at.elapsed()));
-                let unreaped = || {
-                    say(&format!(
-                        "reach-measure: {name} ({pid}) stays unreaped {} seconds after its SIGKILL",
-                        REAP.as_secs()
-                    ));
-                };
-                if group {
-                    if ended_within(pid, bound) != Some(true) {
-                        unreaped();
-                        return Launch::Cut(UNREAD);
-                    }
-                    if !swept(pid, name) {
-                        let _ = reaped_within(&mut child, REAP);
-                        return Launch::Cut(UNREAD);
-                    }
-                }
-                if let Some(status) = reaped_within(&mut child, bound) {
-                    let ours = killed.is_some() && status.signal() == Some(libc::SIGKILL);
-                    return Launch::Cut(if ours { cut } else { code(status) });
-                }
-                unreaped();
+        match taken.try_recv() {
+            Ok(Ok(child)) => return Launch::Cut(settled(child, group, killed, cut, name)),
+            Ok(Err(_)) => return Launch::Cut(cut),
+            Err(TryRecvError::Disconnected) => {
+                say(&format!(
+                    "reach-measure: the thread that starts {name} ended with no answer; what it started may run"
+                ));
                 return Launch::Cut(UNREAD);
             }
-            Some(Err(_)) => return Launch::Cut(cut),
-            None => {}
+            Err(TryRecvError::Empty) => {}
         }
         let left = REAP.saturating_sub(began.elapsed());
         if left.is_zero() {
@@ -394,6 +371,56 @@ fn launched(
     }
 }
 
+/// `settled` returns the outcome of an interrupted launch. `killed` is the instant of a SIGKILL
+/// sent before `settled` began. A single deadline, [`REAP`] behind the first SIGKILL, bounds the
+/// waits for the child's end, its group's scans and its reap. With `group == false`, a child that
+/// reads as running here gets `UNREAD` when the SIGKILL that `settled` sends ends it.
+fn settled(mut child: Child, group: bool, killed: Option<Instant>, cut: u8, name: &str) -> u8 {
+    let pid = child.id();
+    let read = killed.is_none().then(|| state(pid));
+    let early = matches!(read, Some(Ok(Held::Ended(_))));
+    let mut first = killed;
+    if group && by_id(pid, true, libc::SIGKILL).is_ok() {
+        first = first.or_else(|| Some(Instant::now()));
+    }
+    let forced = read.is_some() && !early && child.kill().is_ok();
+    if forced {
+        first = first.or_else(|| Some(Instant::now()));
+    }
+    let deadline = first.unwrap_or_else(Instant::now) + REAP;
+    let unreaped = || {
+        say(&format!(
+            "reach-measure: {name} ({pid}) stays unreaped {} seconds after its SIGKILL",
+            REAP.as_secs()
+        ));
+        UNREAD
+    };
+    if group {
+        if ended_by(pid, deadline) != Some(true) {
+            return unreaped();
+        }
+        if !swept(pid, name, deadline) {
+            let _ = reaped_within(&mut child, Duration::ZERO);
+            return UNREAD;
+        }
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let Some(status) = reaped_within(&mut child, remaining) else {
+        return unreaped();
+    };
+    let ours = first.is_some() && status.signal() == Some(libc::SIGKILL);
+    if cut == UNREAD {
+        return UNREAD;
+    }
+    if ours && forced && !group {
+        say(&format!(
+            "reach-measure: the tool's SIGKILL ended {name} ({pid}) behind its execve; what it started may run"
+        ));
+        return UNREAD;
+    }
+    if ours { cut } else { code(status) }
+}
+
 /// `ready_now` treats any event on `fd` in a single zero-timeout poll as ready: the exit of the
 /// process a process descriptor names, or a byte or EOF on a pipe end. A failed poll reads as
 /// no event.
@@ -407,12 +434,12 @@ fn polled(fd: RawFd, open: &libc::sigset_t) -> io::Result<bool> {
 }
 
 /// `descriptor` and `pid` name one child. A poll of `descriptor` with no event reads as running,
-/// and one with an event as ended. If the poll fails, `runs` checks `process::held(pid)`, where
+/// and one with an event as ended. If the poll fails, `runs` reads the child's state, where
 /// `Held::Gone` or an error reads as unknown, `None`.
 fn runs(descriptor: &OwnedFd, pid: u32, open: &libc::sigset_t) -> Option<bool> {
     match polled(descriptor.as_raw_fd(), open) {
         Ok(ready) => Some(!ready),
-        Err(_) => match process::held(pid) {
+        Err(_) => match state(pid) {
             Ok(Held::Running) => Some(true),
             Ok(Held::Ended(_)) => Some(false),
             Ok(Held::Gone) | Err(_) => None,
@@ -517,51 +544,51 @@ fn stopped(
         }
     }
     if group && !drained(pid, signal, name) {
-        let _ = child.wait();
+        let _ = reaped_within(&mut child, REAP);
         return UNREAD;
     }
     let forced = marks.killed.is_some();
-    match child.wait() {
-        Ok(status) if forced && !group && status.signal() == Some(libc::SIGKILL) => {
+    match reaped_within(&mut child, REAP) {
+        Some(status) if forced && !group && status.signal() == Some(libc::SIGKILL) => {
             say(&format!(
                 "reach-measure: the tool's SIGKILL ended {name} ({pid}); what it started may run"
             ));
             UNREAD
         }
-        Ok(status) => code(status),
-        Err(error) => {
+        Some(status) => code(status),
+        None => {
             say(&format!(
-                "reach-measure: the wait for {name} ({pid}) failed: {error}; its exit is unknown"
+                "reach-measure: {name} ({pid}) ended and stays unreaped {} seconds; its exit is unknown",
+                REAP.as_secs()
             ));
             UNREAD
         }
     }
 }
 
-/// `ended_within` leaves `pid` unreaped. It returns `Some(true)` on `Held::Ended`, even if the
-/// final poll occurs after `bound`, `Some(false)` when `process::held` reports `Held::Running`
-/// and `began.elapsed() >= bound`, and `None` where `process::held` answers `Held::Gone` or
-/// fails.
-fn ended_within(pid: u32, bound: Duration) -> Option<bool> {
-    let began = Instant::now();
+/// `ended_by` leaves `pid` unreaped. It returns `Some(true)` for `Held::Ended`. After a
+/// `Held::Running` read, `ended_by` returns `Some(false)` if the clock has reached `deadline`. It
+/// returns `None` for `Held::Gone` or a failed read.
+fn ended_by(pid: u32, deadline: Instant) -> Option<bool> {
     loop {
-        match process::held(pid) {
+        match state(pid) {
             Ok(Held::Ended(_)) => return Some(true),
-            Ok(Held::Running) if began.elapsed() < bound => thread::sleep(LOOK),
-            Ok(Held::Running) => return Some(false),
+            Ok(Held::Running) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Some(false);
+                }
+                thread::sleep(LOOK.min(left));
+            }
             Ok(Held::Gone) | Err(_) => return None,
         }
     }
 }
 
 /// `drained` runs while the ended leader `pid` stays unreaped, which keeps the group's ID its own.
-/// `drained` attempts `signal`, then `SIGCONT` if `signal` succeeds. It attempts `SIGKILL` if
-/// `emptied(pid, ESCALATE)` reports a running member or a scan error, and returns `true` once a
-/// scan finds the group free of running members. Either `emptied` call can succeed even if its
-/// final scan finishes after its bound.
 fn drained(pid: u32, signal: libc::c_int, name: &str) -> bool {
     let _ = by_id(pid, true, signal).and_then(|()| by_id(pid, true, libc::SIGCONT));
-    if emptied(pid, ESCALATE).is_ok() {
+    if emptied(pid, Instant::now() + ESCALATE).is_ok() {
         return true;
     }
     let _ = by_id(pid, true, libc::SIGKILL);
@@ -569,12 +596,12 @@ fn drained(pid: u32, signal: libc::c_int, name: &str) -> bool {
         "reach-measure: a member of the group of {name} ({pid}) ran {} seconds after the group's stop; the group got SIGKILL",
         ESCALATE.as_secs()
     ));
-    swept(pid, name)
+    swept(pid, name, Instant::now() + REAP)
 }
 
-fn swept(pid: u32, name: &str) -> bool {
+fn swept(pid: u32, name: &str, deadline: Instant) -> bool {
     let behind = format!("{} seconds after the group's SIGKILL", REAP.as_secs());
-    match emptied(pid, REAP) {
+    match emptied(pid, deadline) {
         Ok(()) => true,
         Err(None) => {
             say(&format!(
@@ -591,20 +618,86 @@ fn swept(pid: u32, name: &str) -> bool {
     }
 }
 
-/// `emptied` scans `/proc` for a running member of the group `pid` leads until a scan finds none
-/// or `bound` passes. Its error holds the last scan's error, or `None` for a running member.
-fn emptied(pid: u32, bound: Duration) -> Result<(), Option<io::Error>> {
-    let (own, began) = (std::process::id(), Instant::now());
+/// `emptied` scans `/proc` for a running member of the group `pid` leads. After each
+/// unsuccessful scan, `emptied` checks the clock and stops if it has reached `deadline`. At
+/// timeout, `emptied` returns `Err(Some(error))` if the last scan failed or `Err(None)` if the
+/// last scan found a running member. A scan succeeds only where [`whole`] accepts the mount at
+/// `/proc`.
+fn emptied(pid: u32, deadline: Instant) -> Result<(), Option<io::Error>> {
+    let own = std::process::id();
     loop {
-        let read = live(Path::new("/proc"), own, pid);
+        let read = whole(Path::new(MOUNTS)).and_then(|()| live(Path::new("/proc"), own, pid));
         if matches!(read, Ok(false)) {
             return Ok(());
         }
-        if began.elapsed() >= bound {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
             return Err(read.err());
         }
-        thread::sleep(SCAN);
+        thread::sleep(SCAN.min(left));
     }
+}
+
+const MOUNTS: &str = "/proc/self/mountinfo";
+
+/// `TABLE` bounds the bytes of the mount table that [`whole`] reads.
+const TABLE: u64 = 1 << 20;
+
+/// `whole` accepts the mount table `table` where its last entry at `/proc` is of type `proc` and
+/// every `hidepid` option of that entry is either `hidepid=0` or `hidepid=off`.
+fn whole(table: &Path) -> io::Result<()> {
+    let refused = |text: String| io::Error::new(io::ErrorKind::InvalidData, text);
+    let mut text = String::new();
+    File::open(table)?
+        .take(TABLE + 1)
+        .read_to_string(&mut text)?;
+    if text.len() > usize::try_from(TABLE).unwrap_or(usize::MAX) {
+        return Err(refused(format!(
+            "{} holds more than {TABLE} bytes",
+            table.display()
+        )));
+    }
+    let mut last = None;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let at = fields.iter().skip(6).position(|field| *field == "-");
+        let entry = at.and_then(|at| {
+            Some((
+                *fields.get(4)?,
+                *fields.get(6 + at + 1)?,
+                *fields.get(6 + at + 3)?,
+            ))
+        });
+        let Some((point, kind, options)) = entry else {
+            return Err(refused(format!(
+                "{} holds a malformed entry: {line}",
+                table.display()
+            )));
+        };
+        if point == "/proc" {
+            last = Some((kind, options));
+        }
+    }
+    let Some((kind, options)) = last else {
+        return Err(refused(format!(
+            "{} names no mount at /proc",
+            table.display()
+        )));
+    };
+    if kind != "proc" {
+        return Err(refused(format!("the mount at /proc is of type {kind}")));
+    }
+    let hiding = options.split(',').find(|option| {
+        option
+            .strip_prefix("hidepid=")
+            .is_some_and(|value| !matches!(value, "0" | "off"))
+    });
+    if let Some(option) = hiding {
+        return Err(refused(format!(
+            "the procfs at /proc is mounted with {option}, so its listing can omit a member"
+        )));
+    }
+    Ok(())
 }
 
 /// `ended` waits until `descriptor` reports the child's end, and watches `stop` until `stop`
@@ -634,27 +727,29 @@ fn ended(
         }
         let mut left = None;
         if let Some(at) = marks.halted {
-            if marks.killed.is_none() && at.elapsed() >= ESCALATE {
+            if marks.tried.is_none() && at.elapsed() >= ESCALATE {
                 if let Some(leader) = leader {
                     let _ = by_id(leader, true, libc::SIGKILL);
                 }
                 let sent = process::killed_through(descriptor);
-                marks.killed = Some(Instant::now());
+                let now = Instant::now();
+                marks.tried = Some(now);
                 say(&format!(
                     "reach-measure: {name} ran {} seconds after its stop; it got SIGKILL",
                     ESCALATE.as_secs()
                 ));
-                if let Err(error) = sent {
-                    say(&format!(
+                match sent {
+                    Ok(()) => marks.killed = Some(now),
+                    Err(error) => say(&format!(
                         "reach-measure: the SIGKILL of {name} failed: {error}"
-                    ));
+                    )),
                 }
             }
-            let time = match marks.killed {
+            let time = match marks.tried {
                 Some(sent) => REAP.saturating_sub(sent.elapsed()),
                 None => ESCALATE.saturating_sub(at.elapsed()),
             };
-            if marks.killed.is_some() && time.is_zero() {
+            if marks.tried.is_some() && time.is_zero() {
                 break Ok(ready_now(descriptor.as_raw_fd(), open));
             }
             left = Some(timespec(time));
@@ -677,18 +772,21 @@ fn ended(
     ended
 }
 
-/// The instants at which [`ended`] called its `halt` and attempted its SIGKILL.
+/// [`ended`] records the `halt` call in `halted` and the SIGKILL attempt through `descriptor` in
+/// `tried`. On success, `killed` holds the same instant as `tried`.
 #[derive(Default)]
 struct Marks {
     halted: Option<Instant>,
+    tried: Option<Instant>,
     killed: Option<Instant>,
 }
 
 /// `escalated` leaves `pid` unreaped. With `killed` empty it waits for the child's end until
-/// [`ESCALATE`] after `halted`. If [`ended_within`] reports `Some(false)`, `escalated` calls
-/// `kill`. If `group` is true, `escalated` first attempts to send SIGKILL to the group. The
-/// [`REAP`] deadline starts when `kill` returns. With `killed` set it waits until [`REAP`] after
-/// `killed`. It answers as [`ended_within`] does.
+/// [`ESCALATE`] after `halted`, and it returns early only where [`ended_by`] reads that end. At
+/// the [`ESCALATE`] deadline, `escalated` attempts to send SIGKILL to the group if `group` is
+/// true, then calls `kill` regardless of the attempt's result. The [`REAP`] deadline starts when
+/// `kill` returns. With `killed` set it waits until [`REAP`] after `killed`. It answers as
+/// [`ended_by`] does.
 fn escalated(
     pid: u32,
     group: bool,
@@ -698,10 +796,12 @@ fn escalated(
     let killed = match killed {
         Some(at) => at,
         None => {
-            let state = ended_within(pid, ESCALATE.saturating_sub(halted.elapsed()));
-            if state != Some(false) {
+            let until = halted + ESCALATE;
+            let state = ended_by(pid, until);
+            if state == Some(true) {
                 return state;
             }
+            thread::sleep(until.saturating_duration_since(Instant::now()));
             if group {
                 let _ = by_id(pid, true, libc::SIGKILL);
             }
@@ -709,7 +809,7 @@ fn escalated(
             Instant::now()
         }
     };
-    ended_within(pid, REAP.saturating_sub(killed.elapsed()))
+    ended_by(pid, killed + REAP)
 }
 
 fn chosen() -> io::Result<libc::c_int> {
@@ -797,21 +897,27 @@ struct Ticker {
     done: Option<mpsc::Sender<()>>,
     thread: Option<thread::JoinHandle<()>>,
     taken: io::PipeReader,
+    failed: Arc<Mutex<Option<io::Error>>>,
 }
 
 impl Ticker {
     fn started(status: Arc<File>) -> io::Result<Self> {
-        if unread(&status).is_none() {
-            return Err(io::Error::last_os_error());
-        }
+        unread(&status)?;
         let (taken, read) = io::pipe()?;
         let (done, ended) = mpsc::channel();
-        let thread = thread::Builder::new().spawn(move || ticking(&status, read, &ended))?;
+        let failed = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&failed);
+        let thread = thread::Builder::new().spawn(move || ticking(&status, read, &ended, &slot))?;
         Ok(Self {
             done: Some(done),
             thread: Some(thread),
             taken,
+            failed,
         })
+    }
+
+    fn failure(&self) -> Option<io::Error> {
+        self.failed.lock().ok().and_then(|mut slot| slot.take())
     }
 }
 
@@ -824,16 +930,34 @@ impl Drop for Ticker {
     }
 }
 
-fn ticking(status: &File, read: io::PipeWriter, ended: &Receiver<()>) {
+fn ticking(
+    status: &File,
+    read: io::PipeWriter,
+    ended: &Receiver<()>,
+    failed: &Mutex<Option<io::Error>>,
+) {
     let mut read = Some(read);
     let mut written = false;
     loop {
-        if unread(status) == Some(0) {
-            if written {
-                read = None;
+        let tick = match unread(status) {
+            Ok(0) => {
+                if written {
+                    read = None;
+                }
+                let mut end = status;
+                end.write(b"\n").map(|count| written |= count == 1)
             }
-            let mut end = status;
-            written |= matches!(end.write(b"\n"), Ok(1));
+            Ok(_) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = tick
+            && !written
+            && error.kind() != io::ErrorKind::Interrupted
+        {
+            if let Ok(mut slot) = failed.lock() {
+                *slot = Some(error);
+            }
+            return;
         }
         let pause = if read.is_some() { LOOK } else { TICK };
         let waited = ended.recv_timeout(pause);
@@ -843,19 +967,27 @@ fn ticking(status: &File, read: io::PipeWriter, ended: &Receiver<()>) {
     }
 }
 
-fn unread(end: &File) -> Option<libc::c_int> {
+fn unread(end: &File) -> io::Result<libc::c_int> {
     let mut count: libc::c_int = 0;
     // SAFETY: `FIONREAD` writes one `c_int` into `count`, which outlives the call.
     let read = unsafe { libc::ioctl(end.as_raw_fd(), libc::FIONREAD, &raw mut count) };
-    (read == 0).then_some(count)
+    if read == 0 {
+        Ok(count)
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
-fn granted(stop: RawFd, taken: RawFd, open: &libc::sigset_t) -> io::Result<bool> {
+fn granted(stop: RawFd, ticker: &Ticker, open: &libc::sigset_t) -> io::Result<bool> {
+    let ends = [stop, ticker.taken.as_raw_fd()];
     while INTERRUPT.recorded().is_none() {
-        match ready(&[stop, taken], open, None) {
+        match ready(&ends, open, None) {
             Ok(events) if events.first().is_some_and(|&event| event != 0) => return Ok(false),
             Ok(events) if events.get(1).is_some_and(|&event| event != 0) => {
-                return Ok(INTERRUPT.recorded().is_none() && !ready_now(stop, open));
+                if let Some(error) = ticker.failure() {
+                    return Err(error);
+                }
+                return looked(&ends, open);
             }
             Ok(_) => {}
             Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
@@ -863,6 +995,28 @@ fn granted(stop: RawFd, taken: RawFd, open: &libc::sigset_t) -> io::Result<bool>
         }
     }
     Ok(false)
+}
+
+fn looked(ends: &[RawFd], open: &libc::sigset_t) -> io::Result<bool> {
+    let now = timespec(Duration::ZERO);
+    for _ in 0..READS {
+        match ready(ends, open, Some(&now)) {
+            Ok(events) => {
+                let quiet = events.first().is_some_and(|&event| event == 0);
+                return Ok(quiet && INTERRUPT.recorded().is_none());
+            }
+            Err(error) if error.raw_os_error() == Some(libc::EINTR) => {
+                if INTERRUPT.recorded().is_some() {
+                    return Ok(false);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::Interrupted,
+        format!("the poll of the stop end was interrupted {READS} times in a row"),
+    ))
 }
 
 #[derive(Default)]
@@ -873,7 +1027,7 @@ struct Asked {
 }
 
 fn heard(stop: RawFd, asked: &mut Asked) -> io::Result<()> {
-    let mut bytes = [0_u8; 64];
+    let mut bytes = [0_u8; libc::PIPE_BUF];
     loop {
         // SAFETY: `read` writes at most `bytes.len()` bytes into `bytes`, which outlives the call.
         let count = unsafe { libc::read(stop, bytes.as_mut_ptr().cast(), bytes.len()) };
@@ -1011,3 +1165,7 @@ fn refused(name: &str, reason: &str) -> u8 {
 fn say(line: &str) {
     crate::tools::lane_supervise::say(line.to_owned());
 }
+
+#[cfg(test)]
+#[path = "hold_tests.rs"]
+mod tests;
