@@ -9717,6 +9717,8 @@ fn clearable(bound: &Bound, dir: &std::path::Path) -> Vec<u8> {
 }
 
 const STAGED: &str = "a staging file planted at the path\n";
+const EIO_AT_MAPPINGS: &str =
+    "release: mappings failed: Input/output error (os error 5); device now ";
 
 fn re_pointed_at_the_write() {
     let bound = Bound::on("nvme");
@@ -9750,9 +9752,13 @@ fn re_pointed_at_the_unlink_with_its_sync_failing() {
     };
     let sync = RecordStep::DirectorySync;
     let handoff = bound.state.join(HANDOFF);
+    let failing = std::rc::Rc::new(std::cell::Cell::new(None));
+    let scripted_for = failing.clone();
     let at_the_write = move |reached: Handing| {
         if reached == Handing::Held {
-            let unsynced = [(sync, Scripted::Pass), (sync, eio_on(&handoff))];
+            let failing = eio_on(&handoff);
+            scripted_for.set(Some(failing));
+            let unsynced = [(sync, Scripted::Pass), (sync, failing)];
             SCRIPT.with_borrow_mut(|script| {
                 let script = script.as_mut().expect("the row's script");
                 script.outcomes.extend(unsynced);
@@ -9763,10 +9769,9 @@ fn re_pointed_at_the_unlink_with_its_sync_failing() {
     let release = || freed(|| binder.release(SERIAL, None));
     let run = || scripted(Vec::new(), Box::new(at_the_unlink), release);
     let (released, reached) = handing(at_the_write, run);
-    let unsynced = "release: mappings failed: ";
     let refused = released.as_ref().err();
     assert!(
-        refused.is_some_and(|refused| refused.starts_with(unsynced)),
+        refused.is_some_and(|refused| refused.starts_with(EIO_AT_MAPPINGS)),
         "the failed sync of the handoff directory: {released:?}"
     );
     let unlinks: Vec<usize> = (reached.iter().enumerate())
@@ -9775,13 +9780,11 @@ fn re_pointed_at_the_unlink_with_its_sync_failing() {
     let &[product, cell] = unlinks.as_slice() else {
         panic!("the product's unlink and the cell's: {reached:?}");
     };
-    let failed = |(step, outcome): &(RecordStep, Option<Scripted>)| {
-        *step == sync && outcome.is_some_and(|outcome| outcome != Scripted::Pass)
-    };
-    let unsynced = reached.iter().position(failed);
+    let failing = failing.get().expect("the outcome scripted at the write");
+    let unsynced = (reached.iter()).position(|entry| *entry == (sync, Some(failing)));
     assert!(
         unsynced.is_some_and(|at| product < at && at < cell),
-        "the sync behind the product's unlink: {reached:?}"
+        "the handoff directory's failed sync behind the product's unlink: {reached:?}"
     );
     let at_the_path = listing(&bound.state);
     assert_eq!(at_the_path, names(&[HANDOFF]), "the directory at the path");
