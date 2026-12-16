@@ -451,6 +451,46 @@ fn the_five_phases_over_a_held_bench_act_in_the_held_directory_when_another_take
     assert!(!unchanged, "a bench that admits the name acts at the name");
 }
 
+/// The stand owns its rig's construction and its stop state, and the state is only ever set. A closure over a rig that ends clean leaves the stand free and the rig's figures in it. A closure whose rig ends with an unproven driver stop sets the state. Behind it a closure that would run a second hand-back over a fresh rig, and clear that rig's flag, is refused by the stand with no rig built and the closure not run, and a bench whose caller clears the bench's flag leaves the stand's state set: it reads unproven behind each.
+#[test]
+fn a_second_rig_behind_an_unproven_stop_is_refused_and_the_stop_state_stays_set() {
+    let (plan, dir) = (plan(), Dir::new());
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+    let figures = serde_json::json!({"reads": 7});
+    let clean = volume.rigged(|rig| {
+        rig.io = Some(figures.clone());
+        rig.serial.len()
+    });
+    assert_eq!(clean, Ok(0), "the closure ran over a rig of the stand");
+    assert!(!volume.unstopped() && volume.io == Some(figures));
+
+    let first = volume.rigged(|rig| rig.unstopped = true);
+    assert_eq!(first, Ok(()));
+    assert!(volume.unstopped(), "an unproven stop sets the state");
+
+    let unproven = Cut::unproven("a driver's stop is unproven");
+    let mut handed = 0;
+    let second = volume.rigged(|rig| {
+        rig.unstopped = false;
+        handed += 1;
+    });
+    assert_eq!(second, Err(unproven.clone()));
+    assert_eq!(handed, 0, "the second hand-back is not run");
+    assert!(volume.unstopped(), "the state behind the refused rig");
+
+    let cleared = volume.benched(|held| {
+        let stood = held.bench.unstopped;
+        held.bench.unstopped = false;
+        stood
+    });
+    assert!(cleared, "the bench starts from the stand's state");
+    assert!(volume.unstopped(), "a bench that cleared its flag");
+    assert_eq!(volume.draw(), Err(unproven));
+}
+
 /// What the cell's bench leaves of its drivers stands in the stand behind it: a bench that left an unproven stop and its I/O figures hands both back, and the stand then refuses its next draw.
 #[test]
 fn the_stand_keeps_what_the_bench_left_of_its_drivers() {

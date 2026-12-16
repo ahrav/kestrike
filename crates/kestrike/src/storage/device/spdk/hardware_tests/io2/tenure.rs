@@ -10,7 +10,7 @@ use super::super::cell::binding::{self, OwnerLock};
 use super::super::cell::device::held_dir;
 use super::super::cell::ops::{Local, Op, Ops, Outcome, STAGED_LIMIT, overstaged};
 use super::super::cell::owner::{
-    CellRig, Cut, OpenRecord, Opened, Storages, Tenure, open, stop, zero,
+    CellRig, Cut, OpenRecord, Opened, Storages, Tenure, open, state_admitted, stop, zero,
 };
 use super::super::cell::phases::Plan;
 use super::super::cell::samples::{Samples, unwritten};
@@ -69,13 +69,25 @@ pub(crate) trait Stand<'a> {
 
 /// The directory of the owner lock `lock` for the state directory `dir`, in the held form: a path through the lock's own descriptor of that directory, closed by `.`.
 ///
-/// `dir` first passes the cell's admission for the lock, and its name must still lead to the directory the lock holds: a name that leads to another is refused with the cell's words and nothing changed. The path returned leads through the descriptor and not through the name. The zeroing and the open resolve the path they are handed again at each of their steps: the zeroing at its admission of the store, its retirement of the owner file and its removal of the store, the open at its read and its retirement of the owner file. Through this path each of those steps acts in the directory the lock holds, whatever takes that directory's name behind this call. Its closing `.` makes the directory itself the path's last component, so the owner's check of the entry at the path reads the directory and not the descriptor's link.
+/// `dir` first passes the cell's admission for the lock, and its name must still lead to the directory the lock holds: a name that leads to another is refused with the cell's words and nothing changed. The cell's admission reads the owner and the mode of the entry at the name, and the name is then read again against the lock, so the two reads can be of two directories where the name changes between them. The owner and the mode are therefore read once more through the path the lock holds, behind the read of the name against the lock: the directory judged private is the one the lock holds and the path returned leads to, whatever stood at the name when the cell's admission read it. The path returned leads through the descriptor and not through the name. The zeroing and the open resolve the path they are handed again at each of their steps: the zeroing at its admission of the store, its retirement of the owner file and its removal of the store, the open at its read and its retirement of the owner file. Through this path each of those steps acts in the directory the lock holds, whatever takes that directory's name behind this call. Its closing `.` makes the directory itself the path's last component, so the owner's check of the entry at the path reads the directory and not the descriptor's link.
 ///
 /// The path leads to that directory while `lock` lives, on a thread that holds the lock's descriptor at its number: a lock that is released gives that number up, and the path then leads wherever the number's next descriptor does. This function checks nothing of that behind its return. [`captured`] reads the directory's numbers through the lock at its admission and holds the lock its stand states to them ahead of each stretch, as [`Stand::lock`] says. The path rests on the cell's `held_state` being the path of that descriptor, as the binding file's head form, `cell/binding.rs`, gives it. Its start form, `cell/binding_start.rs`, gives the lock's state path, a name, and this module is built in no tree that takes the start form.
 pub(crate) fn held_form(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
-    let named = held_dir(lock, dir)?;
-    binding::state_held(Some(lock), &named).map_err(Cut::new)?;
-    Ok(held_path(lock))
+    held_form_with(lock, dir, || ())
+}
+
+/// [`held_form`] with `named` run between the cell's admission of the name `dir` and the read of that name against the lock: a case changes there what stands at the name.
+pub(super) fn held_form_with(
+    lock: &OwnerLock,
+    dir: &Path,
+    named: impl FnOnce(),
+) -> Result<PathBuf, Cut> {
+    let name = held_dir(lock, dir)?;
+    named();
+    binding::state_held(Some(lock), &name).map_err(Cut::new)?;
+    let held = held_path(lock);
+    state_admitted(&held, &held)?;
+    Ok(held)
 }
 
 /// The device and inode numbers of the directory `lock` holds, read through the lock's own descriptor.
