@@ -11,10 +11,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use super::command::{
-    CATALOG, INVENTORY, REGISTRY, STREAM_FAILED, answered, day_of, load_declared, local_day,
+    CATALOG, STREAM_FAILED, answered, day_of, load_declared, load_with_catalog, local_day,
     parse_args, stopped, summaries_value, verdict, written,
 };
-use super::{Error, libtest_lane, load_inventory, parse_summaries, policy_gaps, read, read_stream};
+use super::input::read_walked;
+use super::{Error, libtest_lane, parse_summaries, policy_gaps, read, read_stream};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any};
 use crate::json::{self, Object, Value};
 use crate::text::Text;
@@ -127,7 +128,7 @@ fn inventory(top: &Path, values: &Values) -> Result<Value, Error> {
     let catalog = values
         .get("--catalog")
         .map_or_else(|| top.join(CATALOG), PathBuf::from);
-    load_inventory(&top.join(INVENTORY), &top.join(REGISTRY), &catalog)
+    load_with_catalog(top, &catalog, read_walked).map(|loaded| loaded.declared)
 }
 
 /// `registry` emits one `policy_gaps` entry per gap that [`policy_gaps`] returns for a row alone on the
