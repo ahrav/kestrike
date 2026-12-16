@@ -1,5 +1,6 @@
 //! Package discovery distinguishes directory enumeration order from returned scope order.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
@@ -7,9 +8,19 @@ use std::path::{Path, PathBuf};
 
 use crate::paths::tests::Scratch;
 
-use super::module_scopes;
 use super::recorded_tests::padded;
-use super::walk::{Declared, Input, walk, walk_with};
+use super::walk::{Declared, Input, scopes_from, walk, walk_with};
+use super::{Reader, Start, module_scopes};
+
+pub(super) fn planted(name: &str, files: &[(&str, &str)]) -> Scratch {
+    let top = Scratch::new(name);
+    for (file, text) in files {
+        let path = top.0.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    top
+}
 
 fn replaced(path: &Path, text: &str) {
     let other = path.with_extension("other");
@@ -307,4 +318,57 @@ fn a_nested_file_this_process_may_not_read_is_a_fault_ahead_of_the_flat_file_s_t
     .unwrap_err();
     assert_eq!(fault.path(), nested);
     assert_eq!(fault.error().kind(), ErrorKind::PermissionDenied);
+}
+
+/// Rust drops one U+FEFF at a source file's start, so a `#[path]` behind it on the first line
+/// belongs to the module declared below. A placed read drops the mark from a target's root, a
+/// library's root and a module file, so `#[path]` selects `actual.rs` over `cases.rs`. A second
+/// mark stays as text and hides the attribute. The read over a package's roots keeps the mark.
+#[test]
+fn a_placed_read_drops_one_byte_order_mark_at_a_file_s_start() {
+    let marked = "\u{feff}#[path = \"actual.rs\"]\nmod cases;\n";
+    let twice = format!("\u{feff}{marked}");
+    let actual = "#[test]\nfn t() {\n    actual()\n}\n";
+    let decoy = "#[test]\nfn t() {\n    decoy()\n}\n";
+    let top = planted(
+        "walk-mark",
+        &[
+            ("crates/k/tests/probe.rs", marked),
+            ("crates/k/tests/twice.rs", &twice),
+            ("crates/k/tests/actual.rs", actual),
+            ("crates/k/tests/cases.rs", decoy),
+            ("crates/k/tests/outer.rs", "mod inner;\n"),
+            ("crates/k/tests/inner.rs", marked),
+            ("crates/k/tests/inner/cases.rs", decoy),
+            ("crates/k/src/lib.rs", marked),
+            ("crates/k/src/actual.rs", actual),
+            ("crates/k/src/cases.rs", decoy),
+        ],
+    );
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&top.0);
+    for (id, start) in [
+        ("cases::t", Start::Target("probe")),
+        ("inner::cases::t", Start::Target("outer")),
+        ("cases::t", Start::Library),
+    ] {
+        assert!(
+            reader.declares_test_from(id, k, start).unwrap(),
+            "{start:?}"
+        );
+        let text = reader.control_text_from(id, k, start).unwrap();
+        assert!(text.contains("actual()"), "{start:?}: {text}");
+    }
+    for start in [Start::Target("twice"), Start::Roots] {
+        let text = reader.control_text_from("cases::t", k, start).unwrap();
+        assert!(text.contains("decoy()"), "{start:?}: {text}");
+    }
+    let scopes = scopes_from(
+        &top.0,
+        "t",
+        k,
+        Start::Target("twice"),
+        &mut Declared::default(),
+    );
+    assert_eq!(scopes.unwrap()[0].text, marked);
 }

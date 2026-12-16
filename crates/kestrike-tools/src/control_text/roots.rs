@@ -25,6 +25,8 @@ use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 use super::generated;
 
 const LIMIT: u64 = 8 << 20;
+/// The byte order mark, which Rust drops from the start of a source file.
+const MARK: char = '\u{feff}';
 static INCLUDE: LazyLock<regex::Regex> =
     LazyLock::new(|| compiled(r#"(?m)^[ \t]*(?:::)?(?:core::|std::)?include!\("([^"/]+)"\);"#));
 
@@ -113,7 +115,7 @@ pub(super) fn sibling_text(mut file: File) -> Option<String> {
     }
     let text = std::str::from_utf8(&bytes).ok()?;
     let text = text
-        .strip_prefix('\u{feff}')
+        .strip_prefix(MARK)
         .unwrap_or(text)
         .replace("\r\n", "\n");
     lexemes(&text)
@@ -175,16 +177,20 @@ fn decoded(mut file: File, path: &Path) -> Result<String, PathError> {
     })
 }
 
-/// The text of `file` as [`source_text`] reads it, for a source read for a placed test: a
-/// carriage return with no line feed behind it is refused, since Rust reads on through it inside
-/// a line comment and a reader that took it for a line end would read the comment's rest as code.
+/// `placed_text` uses [`source_text`] semantics with two exceptions for placed tests. It drops
+/// one U+FEFF at the file's start, as Rust drops a byte order mark, and keeps a later one as
+/// text. It refuses a carriage return with no line feed behind it: Rust reads on through it
+/// inside a line comment, so taking it for a line end would read the comment's rest as code.
 ///
 /// # Errors
 ///
 /// The errors of [`source_text`], and `InvalidData` with the line of the first such carriage
 /// return.
 fn placed_text(file: File, path: &Path) -> Result<String, PathError> {
-    let text = decoded(file, path)?;
+    let mut text = decoded(file, path)?;
+    if text.starts_with(MARK) {
+        text.drain(..MARK.len_utf8());
+    }
     match lone_return(&text) {
         Some(line) => {
             let words = format!("line {line}: {LONE_RETURN}");

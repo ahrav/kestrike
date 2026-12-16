@@ -561,3 +561,35 @@ fn the_keywords_and_the_list_parameters_are_the_build_script_s() {
     }
     assert_eq!(calls.next(), None);
 }
+
+/// Rust drops a byte order mark at a file's start, so an include behind one stands at its
+/// line's start.
+#[test]
+fn a_placed_read_declares_the_modules_of_an_include_behind_a_byte_order_mark() {
+    let top = planted("generated-marked");
+    let package = top.0.join("crates").join(TOOLS);
+    for (includer, include) in [
+        ("src/tools/mod.rs", TOOLS_INCLUDE),
+        ("tests/tools.rs", CASES_INCLUDE),
+    ] {
+        fs::write(package.join(includer), format!("\u{feff}{include}")).unwrap();
+    }
+    let mut reader = Reader::new(&top.0);
+    let tools = OsStr::new(TOOLS);
+    for (id, start, body) in [
+        (
+            "tools::beta::tests::holds",
+            Start::Library,
+            "assert!(beta());",
+        ),
+        (
+            "grouped::inner::holds",
+            Start::Target("tools"),
+            "assert!(grouped());",
+        ),
+    ] {
+        assert!(reader.declares_test_from(id, tools, start).unwrap(), "{id}");
+        let text = reader.control_text_from(id, tools, start).unwrap();
+        assert!(text.contains(body), "{id}: {text}");
+    }
+}
