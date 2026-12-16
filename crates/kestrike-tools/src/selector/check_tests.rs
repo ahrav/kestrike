@@ -1870,9 +1870,21 @@ fn the_root_s_unit_test_in_a_form_outside_the_tree_s_is_the_one_problem() {
     }
 }
 
+fn unmounted_in(module: &str, file: &str, link: &str) -> String {
+    let root = format!("crates/kestrike/src/{module}/");
+    format!("the keeper {root}{file} has no mount this check reads: {root}{link}")
+}
+
+fn storage_file(name: &str) -> &'static str {
+    super::STORAGE_LIBRARY
+        .iter()
+        .map(|(file, _)| *file)
+        .find(|file| super::stem(file).rsplit('/').next() == Some(name))
+        .expect("a keeper of the name")
+}
+
 fn unmounted(file: &str, link: &str) -> String {
-    const ROOT: &str = "crates/kestrike/src/failover/";
-    format!("the keeper {ROOT}{file} has no mount this check reads: {ROOT}{link}")
+    unmounted_in("failover", file, link)
 }
 
 /// `failover_edit` writes the bytes of `file` back after the rule runs, so one scratch tree serves
@@ -2471,9 +2483,11 @@ fn a_storage_keeper_declared_inline_beside_its_mod_line_is_a_problem() {
     replace_in(&storage.join("mod.rs"), line, &format!("{line}{inline}"));
     assert_eq!(
         rule(&scratch, super::storage_unit_cited),
-        [
-            "crates/kestrike/src/storage/mod.rs declares the keeper credit_model in several mod lines"
-        ]
+        [unmounted_in(
+            "storage",
+            "credit_model.rs",
+            "mod.rs declares the keeper credit_model in several mod lines"
+        )]
     );
 }
 
@@ -4039,7 +4053,6 @@ fn a_comment_inside_a_keeper_s_unit_test_is_no_fault_and_another_macro_is_one() 
 
 #[test]
 fn a_keeper_s_module_line_outside_the_form_of_its_build_is_a_problem() {
-    const ROOT: &str = "crates/kestrike/src/storage/mod.rs";
     const LITMUS: &str = "#[cfg(all(test, not(loom), target_os = \"linux\", target_pointer_width = \"64\"))]\nmod litmus_tests;";
     const CREDIT: &str = "#[cfg(all(test, loom))]\nmod credit_model;";
     const GATE: &str =
@@ -4048,7 +4061,12 @@ fn a_keeper_s_module_line_outside_the_form_of_its_build_is_a_problem() {
     const LOOM: &str = " for the Loom build alone, and the ordinary build compiles its tests";
     const ORDINARY: &str = " for the ordinary build, and the Loom build alone compiles its tests";
     let keeper = |parent: &str, name: &str, words: &str| {
-        format!("crates/kestrike/src/storage/{parent} declares the keeper {name}{words}")
+        let link = format!("{parent} declares the keeper {name}{words}");
+        unmounted_in("storage", storage_file(name), &link)
+    };
+    let absent = |name: &str| {
+        let link = format!("mod.rs holds no mod line of the keeper {name}");
+        unmounted_in("storage", storage_file(name), &link)
     };
     let rows = [
         (
@@ -4075,17 +4093,12 @@ fn a_keeper_s_module_line_outside_the_form_of_its_build_is_a_problem() {
             "#[cfg(all(test, loom))]\nmod litmus_tests;".to_owned(),
             keeper("mod.rs", "litmus_tests", LOOM),
         ),
-        (
-            "mod.rs",
-            LITMUS,
-            String::new(),
-            format!("{ROOT} holds no mod line of the keeper litmus_tests"),
-        ),
+        ("mod.rs", LITMUS, String::new(), absent("litmus_tests")),
         (
             "mod.rs",
             LITMUS,
             LITMUS.replace("mod litmus_tests;", "mod litmus_tests {}"),
-            format!("{ROOT} holds no mod line of the keeper litmus_tests"),
+            absent("litmus_tests"),
         ),
         (
             "mod.rs",
@@ -4700,10 +4713,11 @@ fn a_storage_keeper_declared_by_a_file_with_an_inner_cfg_is_a_problem() {
         let problems: Vec<String> = ["segment_v2_barrier_tests", "segment_v2_tests"]
             .iter()
             .map(|name| {
-                format!(
-                    "crates/kestrike/src/storage/portable/mod.rs declares the keeper {name}{}",
+                let link = format!(
+                    "portable/mod.rs declares the keeper {name}{}",
                     super::UNREAD_LINE
-                )
+                );
+                unmounted_in("storage", storage_file(name), &link)
             })
             .collect();
         expected.push((inner, problems));
@@ -4976,6 +4990,100 @@ fn a_net_or_storage_source_whose_groups_nest_past_the_bound_is_the_rule_s_fault(
                 }
             }
         }
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_storage_keeper_is_read_through_every_link_of_its_chain() {
+    const HOLDER: &str = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]\n";
+    let below_device = [
+        ("arena_tests", "arena_tests"),
+        ("nic_tests", "nic_tests"),
+        ("pool_tests", "pool_tests"),
+        ("hardware_tests", "spdk"),
+        ("staging_tests", "spdk"),
+        ("statistics_model", "spdk"),
+    ];
+    let below_volume = ["helpers_model", "lifecycle_tests", "warm_model"];
+    let refused = |parent: &str, keeper: &str, link: &str| {
+        let words = format!("{parent} declares the keeper {link}{UNREAD}");
+        unmounted_in("storage", storage_file(keeper), &words)
+    };
+    let rows: [(&str, &str, String, Vec<String>); 6] = [
+        (
+            "device/mod.rs",
+            "",
+            "#![cfg(any())]\n".to_owned(),
+            below_device
+                .iter()
+                .map(|(keeper, link)| refused("device/mod.rs", keeper, link))
+                .collect(),
+        ),
+        (
+            "mod.rs",
+            "\nmod volume;\n",
+            "\n#[cfg(test)]\nmod volume;\n".to_owned(),
+            below_volume
+                .iter()
+                .map(|keeper| refused("mod.rs", keeper, "volume"))
+                .collect(),
+        ),
+        (
+            "device/spdk/mod.rs",
+            "\nmod statistics;\n",
+            "\n".to_owned(),
+            vec![unmounted_in(
+                "storage",
+                storage_file("statistics_model"),
+                "device/spdk/mod.rs holds no mod line of the keeper statistics",
+            )],
+        ),
+        (
+            "mod.rs",
+            "#[cfg(test)]\npub(crate) mod record;\n",
+            "#[cfg(any())]\npub(crate) mod record;\n".to_owned(),
+            vec![refused("mod.rs", "crc32c_tests", "record")],
+        ),
+        (
+            "mod.rs",
+            "#[cfg(not(test))]\nmod record;\n",
+            "#[cfg(not(loom))]\nmod record;\n".to_owned(),
+            vec![unmounted_in(
+                "storage",
+                storage_file("crc32c_tests"),
+                "mod.rs declares the keeper record in several mod lines",
+            )],
+        ),
+        (
+            "mod.rs",
+            "pub mod portable;\n",
+            format!(
+                "pub mod portable {{\n    #[cfg(all(test, target_arch = \"aarch64\", target_os = \"linux\", not(miri), not(loom)))]\n    mod segment_v2_barrier_tests;\n    #[cfg(test)]\n    mod segment_v2_tests;\n}}\n{HOLDER}mod portable_file;\n"
+            ),
+            Vec::new(),
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, from, to, problems) in rows {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        let path = storage.join(file);
+        if from.is_empty() {
+            let source = fs::read_to_string(&path).expect("the source reads");
+            fs::write(&path, format!("{to}{source}")).expect("the source is written");
+        } else {
+            replace_in(&path, from, &to);
+        }
+        if to.contains("mod portable {") {
+            fs::rename(
+                storage.join("portable/mod.rs"),
+                storage.join("portable_file.rs"),
+            )
+            .expect("the file is moved");
+        }
+        found.push((file, from, rule(&scratch, super::storage_unit_cited)));
+        expected.push((file, from, problems));
     }
     assert_eq!(found, expected);
 }

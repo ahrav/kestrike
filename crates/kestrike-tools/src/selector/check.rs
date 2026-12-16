@@ -2112,19 +2112,16 @@ const STORAGE_LIBRARY: [(&str, &str); 34] = [
     ("writable_tests.rs", "storage::writable_tests::"),
 ];
 
-/// A `MountRule` uses the module directory, file, and prefix to check the `mod` items that mount a
-/// [`Split`]'s `library` file. It returns `Ok(Some(diagnostic))` for a rejected mount.
-type MountRule = fn(&Split, &Path, &str, &str, &mut Parents) -> Result<Option<Text>, Error>;
-
 /// `Split` partitions a kernel crate module's unit tests between the library and dedicated test
 /// targets. In [`own_unit_tests`] order, `library` pairs each module file that defines its own
-/// `unit_test!` with the test-name prefix the library target keeps.
+/// `unit_test!` with the test-name prefix the library target keeps. `above` judges the outer
+/// attributes of each `mod` item above a keeper's own.
 struct Split {
     module: &'static str,
     target: &'static str,
     library: &'static [(&'static str, &'static str)],
     loom: &'static [&'static str],
-    mount: MountRule,
+    above: fn(&[String]) -> Option<&'static str>,
 }
 
 const FAILOVER: Split = Split {
@@ -2132,7 +2129,7 @@ const FAILOVER: Split = Split {
     target: "failover_unit",
     library: &FAILOVER_LIBRARY,
     loom: &[],
-    mount: Split::chained,
+    above: failover_line,
 };
 
 const STORAGE_LOOM: [&str; 14] = [
@@ -2157,7 +2154,7 @@ const STORAGE: Split = Split {
     target: "storage_unit",
     library: &STORAGE_LIBRARY,
     loom: &STORAGE_LOOM,
-    mount: Split::line,
+    above: storage_line,
 };
 
 fn stem(file: &str) -> &str {
@@ -2205,7 +2202,7 @@ fn other_build(counted: Build) -> &'static str {
 
 /// A `LineRule` returns `None` for accepted attribute forms of a `mod` item and a diagnostic for
 /// every other form.
-type LineRule = fn(&[String]) -> Option<&'static str>;
+type LineRule<'a> = &'a dyn Fn(&[String]) -> Option<&'static str>;
 
 /// `Tree` is a module of the kernel crate whose keepers [`chain`] reads. `directory` holds the
 /// module's `mod.rs`, and `shown` is that directory below the checkout's top with a closing `/`.
@@ -2215,8 +2212,8 @@ type LineRule = fn(&[String]) -> Option<&'static str>;
 struct Tree<'a> {
     directory: &'a Path,
     shown: &'a str,
-    above: LineRule,
-    own: LineRule,
+    above: LineRule<'a>,
+    own: LineRule<'a>,
 }
 
 /// `Mount` classifies a keeper's file by the chain of `mod` items from its tree's `mod.rs` to it.
@@ -2329,47 +2326,17 @@ fn declaration(lines: &[Line], name: &str, base: &str, files: &[String]) -> Decl
     if renamed {
         return Declaration::Renamed;
     }
-    let mut named = (0..lines.len()).filter(|at| unraw(&lines[*at].name) == name);
-    match (named.next(), named.next()) {
-        (None, _) => Declaration::Absent,
-        (Some(at), None) => Declaration::One(at),
+    let mut named: Vec<usize> = (0..lines.len())
+        .filter(|at| unraw(&lines[*at].name) == name)
+        .collect();
+    if named.len() > 1 {
+        named.retain(|at| lines[*at].attributes != ["cfg(not(test))"]);
+    }
+    match named[..] {
+        [] => Declaration::Absent,
+        [at] => Declaration::One(at),
         _ => Declaration::Several,
     }
-}
-
-/// `mount` reads the declarations of `module`, a module path relative to `directory` with `/`
-/// between its segments, in the file [`parent_file`] names. `mount` returns `None` for a single
-/// matching file `mod` item whose attributes `refusal` accepts, and a diagnostic otherwise. A
-/// file whose top level holds an inner attribute that [`inner_cfg`] counts gives the diagnostic
-/// for every module it declares: the file's own text decides its build.
-fn mount(
-    directory: &Path,
-    shown: &str,
-    module: &str,
-    parents: &mut Parents,
-    refusal: impl FnOnce(&[String]) -> Option<&'static str>,
-) -> Result<Option<Text>, Error> {
-    let (above, name) = module.rsplit_once('/').unwrap_or(("", module));
-    let parent = parent_file(directory, above)?;
-    let shown = format!("{shown}/{}", parent.display());
-    let items = cached(directory, &parent, parents)?;
-    let lines = &items.lines;
-    let keeper = |words: &str| Some(declares_keeper(&shown, name, words));
-    if items.inner_cfg {
-        return Ok(keeper(UNREAD_LINE));
-    }
-    let beside = parent
-        .parent()
-        .map(Path::to_string_lossy)
-        .unwrap_or_default();
-    let files = default_files(module);
-    Ok(match declaration(lines, name, &beside, &files) {
-        Declaration::One(at) if lines[at].file => refusal(&lines[at].attributes).and_then(keeper),
-        Declaration::One(_) | Declaration::Absent => Some(holds_no_line(&shown, name)),
-        Declaration::Renamed => keeper(" under another name through #[path]"),
-        Declaration::Unread => Some(unread_path(&shown, name)),
-        Declaration::Several => keeper(" in several mod lines"),
-    })
 }
 
 fn ordinary_line(attributes: &[String]) -> Option<&'static str> {
@@ -2394,6 +2361,17 @@ fn failover_line(attributes: &[String]) -> Option<&'static str> {
     }
 }
 
+const LINT_LEVELS: [&str; 5] = ["allow(", "expect(", "warn(", "deny(", "forbid("];
+
+fn storage_line(attributes: &[String]) -> Option<&'static str> {
+    let deciding: Vec<String> = attributes
+        .iter()
+        .filter(|attribute| !LINT_LEVELS.iter().any(|level| attribute.starts_with(level)))
+        .cloned()
+        .collect();
+    failover_line(&deciding)
+}
+
 const OTHER_FILE: &str = " without one #[path] this check resolves to the keeper's file";
 
 /// `path_mount` checks the keeper's `mod` item when `file` has a nonstandard module path. It
@@ -2402,7 +2380,7 @@ const OTHER_FILE: &str = " without one #[path] this check resolves to the keeper
 /// resolving to `file` relative to `base`. Any `..` component disqualifies the mount even when
 /// `resolved(base, path)` yields `file`. So does a final component that is empty or `.`: such a
 /// path names `file` as a directory.
-fn path_mount(line: &Line, base: &str, file: &str, beside: LineRule) -> Option<&'static str> {
+fn path_mount(line: &Line, base: &str, file: &str, beside: LineRule<'_>) -> Option<&'static str> {
     let others: Vec<String> = line
         .attributes
         .iter()
@@ -2690,34 +2668,6 @@ impl Split {
         }
     }
 
-    fn line(
-        &self,
-        directory: &Path,
-        file: &str,
-        prefix: &str,
-        parents: &mut Parents,
-    ) -> Result<Option<Text>, Error> {
-        let counted = self.counted(file);
-        let whole = format!("{}::{}::", self.module, stem(file).replace('/', "::"));
-        let (reads, other): (&[&str], &[&str]) = match counted {
-            _ if prefix != whole => (&HOLDER_LINES, &[]),
-            Build::Ordinary => (&ORDINARY_LINES, &LOOM_LINES),
-            Build::Loom => (&LOOM_LINES, &ORDINARY_LINES),
-        };
-        let shown = format!("crates/kestrike/src/{}", self.module);
-        mount(
-            directory,
-            &shown,
-            stem(file),
-            parents,
-            |attributes| match attributes {
-                [one] if reads.contains(&one.as_str()) => None,
-                [one] if other.contains(&one.as_str()) => Some(other_build(counted)),
-                _ => Some(UNREAD_LINE),
-            },
-        )
-    }
-
     /// [`chain`] checks `mod` declarations starting at the split's `mod.rs`. `chained` passes
     /// `chain` the stem of `file` by default. When `prefix` has the form
     /// `<self.module>::<below>::` and starts outside the stem's module path, `chained` passes
@@ -2731,13 +2681,24 @@ impl Split {
         parents: &mut Parents,
     ) -> Result<Option<Text>, Error> {
         let shown = format!("crates/kestrike/src/{}/", self.module);
+        let counted = self.counted(file);
+        let whole = format!("{}::{}::", self.module, stem(file).replace('/', "::"));
+        let (reads, other): (&[&str], &[&str]) = match counted {
+            _ if prefix != whole => (&HOLDER_LINES, &[]),
+            Build::Ordinary => (&ORDINARY_LINES, &LOOM_LINES),
+            Build::Loom => (&LOOM_LINES, &ORDINARY_LINES),
+        };
+        let own = |attributes: &[String]| match attributes {
+            [one] if reads.contains(&one.as_str()) => None,
+            [one] if other.contains(&one.as_str()) => Some(other_build(counted)),
+            _ => Some(UNREAD_LINE),
+        };
         let tree = Tree {
             directory,
             shown: &shown,
-            above: failover_line,
-            own: ordinary_line,
+            above: &self.above,
+            own: &own,
         };
-        let whole = format!("{}::{}::", self.module, stem(file).replace('/', "::"));
         let below = prefix
             .strip_prefix(self.module)
             .and_then(|below| below.strip_prefix("::"))
@@ -2762,7 +2723,6 @@ impl Split {
     /// - `mod.rs` passes its tests to the dedicated target's macro and places its `unit_test!`
     ///   before all module declarations.
     /// - The files that define their own `unit_test!` are the files in `library`.
-    /// - `mount` returns `None` for each such file.
     /// - Each module test in `named`, the names a lane selects in the library target, starts with a
     ///   `library` prefix.
     /// - Each `library` prefix starts a test in `named`.
@@ -2789,7 +2749,7 @@ impl Split {
         let mut parents = Parents::new();
         for (file, prefix) in self.library {
             if own.iter().any(|(held, _)| held == file)
-                && let Some(problem) = (self.mount)(self, &directory, file, prefix, &mut parents)?
+                && let Some(problem) = self.chained(&directory, file, prefix, &mut parents)?
             {
                 problems.push(problem);
             }
@@ -2987,8 +2947,8 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
     let tree = Tree {
         directory: &directory,
         shown: NET,
-        above: net_line,
-        own: net_line,
+        above: &net_line,
+        own: &net_line,
     };
     let mut own = own_unit_tests(&directory, |file| {
         Ok(match chain(&tree, stem(file), file, &mut parents)? {
