@@ -2,7 +2,7 @@
 
 `targets-ebs.json` cites fifteen runs, and `verdict-ebs.md` counts five more. `runs-ebs.jsonl` holds one row for each of the twenty. This file states the cell the runs ran on, each fact with its source, and the meaning of each word that the targets file and a run's row use.
 
-The case `targets_record::the_committed_record_recomputes_the_sealed_rows_and_the_verdict` of the tools crate, under `crates/kestrike-tools/tests/targets_record/`, reads the four files. It holds each fact below whose source is a run's record to every row of `runs-ebs.jsonl`, it holds that file to the row count and the digest this file states, and it fails where this file leaves out a word of the three lists below.
+The case `targets_record::the_committed_record_recomputes_the_sealed_rows_and_the_verdict` of the tools crate, under `crates/kestrike-tools/tests/targets_record/`, reads the four files and `value-rules.md`. It holds each fact below whose source is a run's record to every row of `runs-ebs.jsonl`, it holds that file to the row count and the digest this file states, and it fails where this file leaves out a word of the three lists below.
 
 ## The cell
 
