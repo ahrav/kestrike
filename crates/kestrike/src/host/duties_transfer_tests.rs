@@ -4451,7 +4451,8 @@ struct HeldAtStop {
     published: Option<(crate::failover::records::NamedCheckpoint, u64)>,
     /// The tenure's session.
     session: u64,
-    /// The durable end of the tenure's idle suffix log on the turn of its withdrawal.
+    /// The durable end of the tenure's suffix log, sampled on the first turn after which the owner reports a state
+    /// other than `Serving`: `Some` only with the log idle and its head equal to its durable end.
     durable: Option<u64>,
 }
 
@@ -4763,8 +4764,9 @@ fn held_invalidate_cell(
         .map(|suffix| suffix.certified);
     premise(
         &format!(
-            "the record certifies the own-session suffix from its cut {cut}, a block or more, to the durable end at \
-             the withdrawal"
+            "the record's own-session certified end is above its cut {cut} and equals the durable end sampled on the \
+             first turn after which the owner reports a state other than Serving, with the log idle and its head \
+             equal to its durable end"
         ),
         (certified, certified.is_some_and(|end| end > cut)),
         (left.durable, true),
