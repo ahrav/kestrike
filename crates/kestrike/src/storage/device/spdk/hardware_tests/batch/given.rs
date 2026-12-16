@@ -81,9 +81,9 @@ its admission lock holds, and compares devices and inodes: an input whose path i
 file than the one the first walk opened, is refused there. The second walk reads no byte again. The command
 keeps the directory of its admission open to its end, and holds to that directory's device and inode the
 directory of each lock it takes behind the admission by the state path's name: the tenure's and the one it
-publishes under. Where another directory took the state path behind the admission, the run is cut with exit 1
-under KESTRIKE_CELL_STATE, behind that lock and ahead of any other act of the command in that directory, and
-no record is published there. Two limits
+publishes under. Where another directory took the state path behind the admission, the tenure is refused
+under KESTRIKE_CELL_STATE behind its lock, ahead of the frame's custody mark and of every act of the run in
+that directory, the command exits 1, and no record is published there. Two limits
 remain: a manifest that is replaced and put back between the two walks is not seen, and a file that another
 writer moves into the held directory between the second walk and a removal is not seen.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU, as the cell's measure command reads it.
