@@ -173,15 +173,26 @@ impl Drop for Writer {
 }
 
 fn polled(child: &mut Child, cutoff: Instant) -> io::Result<Option<ExitStatus>> {
+    sampled(|| child.try_wait(), Instant::now, cutoff)
+}
+
+/// `sampled` returns the first state that `poll` reports of a child that no longer runs, and
+/// `None` once a poll that began at or behind `cutoff` still finds the child running.
+///
+/// The clock is read ahead of each poll, so a child that ends between its last sample ahead of
+/// the cutoff and the cutoff is reported as ended. An interrupted poll is no sample.
+fn sampled<T>(
+    mut poll: impl FnMut() -> io::Result<Option<T>>,
+    mut now: impl FnMut() -> Instant,
+    cutoff: Instant,
+) -> io::Result<Option<T>> {
     loop {
-        match child.try_wait() {
+        let remaining = cutoff.saturating_duration_since(now());
+        match poll() {
+            Ok(None) if remaining.is_zero() => return Ok(None),
             Ok(None) => {}
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             result => return result,
-        }
-        let remaining = cutoff.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Ok(None);
         }
         std::thread::sleep(remaining.min(POLL_INTERVAL));
     }
