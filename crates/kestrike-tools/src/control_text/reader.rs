@@ -31,10 +31,12 @@ impl Prepared {
 type Walk = (Option<String>, OsString, Option<String>);
 
 /// `Reader` answers [`control_text`] and [`declares_test`] for one checkout whose sources stay
-/// unchanged while it lives. It keeps the scopes of each module path and package selector once
-/// it reads them, with each scope's masked code and inline module spans, so the ids of one
-/// module share one walk. The module path of an id is its text before the last `::`, and an id
-/// with no `::` has none, which differs from the empty path of an id that opens with `::`.
+/// unchanged while it lives. It keeps the scopes of each module path, package selector and
+/// integration target once it reads them, with each scope's masked code and inline module spans,
+/// so the ids of one module share one walk, and a lookup from a target's root shares none with a
+/// lookup from the package's roots. The module path of an id is its text before the last `::`,
+/// and an id with no `::` has none, which differs from the empty path of an id that opens with
+/// `::`.
 ///
 /// A lookup starts at a package's `lib.rs` and `main.rs`, or with a target at the root of that
 /// integration target, `tests/<target>.rs` of the one package named.
