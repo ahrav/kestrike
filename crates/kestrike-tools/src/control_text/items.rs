@@ -43,28 +43,38 @@ fn balancing(bytes: &[u8], open: usize) -> Option<usize> {
 /// brackets balance on a later line and a line feed follows the closing one. The run ends ahead
 /// of the first line that opens no such attribute, and of an attribute that never closes.
 pub(super) fn attributes(mask: &str) -> Vec<Range<usize>> {
-    let bytes = mask.as_bytes();
     let mut run = Vec::new();
     let mut at = 0;
-    loop {
-        let open = indented(bytes, at);
-        if !bytes[open..].starts_with(b"#[") {
-            return run;
-        }
-        let Some(line) = mask[open..].find('\n') else {
-            return run;
-        };
-        let close = if bytes[open + line - 1] == b']' {
-            open + line - 1
-        } else {
-            match balancing(bytes, open) {
-                Some(close) if bytes.get(close + 1) == Some(&b'\n') => close,
-                _ => return run,
-            }
-        };
+    while let Some(close) = closed(mask, at) {
         run.push(at..close + 1);
         at = close + 2;
     }
+    run
+}
+
+/// `run_end` returns the byte offset of the line after the last attribute, or 0 for an empty
+/// run.
+pub(super) fn run_end(mask: &str) -> usize {
+    let mut at = 0;
+    while let Some(close) = closed(mask, at) {
+        at = close + 2;
+    }
+    at
+}
+
+/// `closed` returns the byte offset of `]` for an attribute that opens on the line starting
+/// at `at` in `mask`.
+fn closed(mask: &str, at: usize) -> Option<usize> {
+    let bytes = mask.as_bytes();
+    let open = indented(bytes, at);
+    if !bytes[open..].starts_with(b"#[") {
+        return None;
+    }
+    let line = mask[open..].find('\n')?;
+    if bytes[open + line - 1] == b']' {
+        return Some(open + line - 1);
+    }
+    balancing(bytes, open).filter(|close| bytes.get(close + 1) == Some(&b'\n'))
 }
 
 static NAMED: LazyLock<Regex> =
@@ -91,8 +101,7 @@ fn literal_end(source: &str, code: &str, name: &str) -> Option<usize> {
     })
 }
 
-/// `opens` holds where a header can start at the head of `tail`: behind its leading spaces and
-/// tabs stands `#[`, `pub`, `async` or `fn`, the four starts the pattern of [`prefix`] takes.
+/// `#[` starts the attribute run that [`attributes`] reads.
 fn opens(tail: &str) -> bool {
     let bytes = tail.as_bytes();
     let rest = &bytes[indented(bytes, 0)..];
@@ -140,7 +149,7 @@ pub(super) fn header_behind(
     name: &str,
     word: bool,
 ) -> Option<usize> {
-    let run = attributes(mask).last().map_or(0, |last| last.end + 1);
+    let run = run_end(mask);
     let end = if word {
         NAMED
             .captures(&tail[run..])
@@ -166,20 +175,11 @@ pub(super) fn fn_spans(source: &str, code: &str, name: &str) -> Vec<Range<usize>
 pub(super) fn direct_items<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
     let code = rust_text::code(source);
     let modules = inline_spans(&code);
-    coded_items(source, &code, &modules, name)
-}
-
-pub(super) fn coded_items<'a>(
-    source: &'a str,
-    code: &str,
-    modules: &[Range<usize>],
-    name: &str,
-) -> Vec<&'a str> {
-    let spans = coded_spans(source, code, modules, name);
+    let spans = coded_spans(source, &code, &modules, name);
     spans.into_iter().map(|span| &source[span]).collect()
 }
 
-/// The spans of [`coded_items`]' items in `source`.
+/// `coded_spans` returns byte ranges into `source`.
 pub(super) fn coded_spans(
     source: &str,
     code: &str,

@@ -385,8 +385,6 @@ fn a_read_from_one_root_refuses_a_lone_carriage_return_in_each_source_it_reads()
     assert!(!reader.declares_test("hidden", joined).unwrap());
 }
 
-/// A root that holds test-shaped text below its outer depth, in two macro definitions and in a
-/// function's body, a test at its outer depth, and a module with attributes that span lines.
 const SHAPED: &str = concat!(
     "macro_rules! hand_cases {\n    ($case:ident) => {\n        #[test]\n        fn $case() {\n",
     "            template()\n        }\n    };\n}\n\n",
@@ -395,8 +393,11 @@ const SHAPED: &str = concat!(
     "            fn t() {}\n        }\n    };\n}\n\n",
     "fn outer() {\n    #[test]\n    fn inner() {\n        in_function()\n    }\n",
     "    mod local {\n        #[test]\n        fn t() {}\n    }\n}\n\n",
+    "macro_rules! rounded (\n    () => (\n        #[test]\n        fn round() {\n",
+    "            in_round()\n        }\n    );\n);\n\n",
+    "#[test]\nfn _() {\n    unnamed()\n}\n\n",
     "#[test]\nfn real() {\n    direct()\n}\n\n",
-    "mod guides {\n    #[test]\n    #[should_panic(\n        expected = \"lacks [a] file\"\n    )]\n",
+    "mod guides {\n    #[test]\n    #[should_panic(\n        expected = \"lacks a] file\"\n    )]\n",
     "    fn refuses() {\n        panic!()\n    }\n\n",
     "    #[allow(\n        dead_code\n    )]\n    #[test]\n    fn above() {}\n\n",
     "    #[should_panic(\n        expected = \"plain\"\n    )]\n    fn untested() {}\n}\n",
@@ -427,7 +428,15 @@ fn a_read_from_one_root_takes_a_function_at_its_module_s_outer_depth_alone() {
         assert!(reader.declares_test_from("real", k, start).unwrap());
         let text = reader.control_text_from("real", k, start).unwrap();
         assert!(text.contains("direct()"), "{start:?}: {text}");
-        for id in ["$case", "fixed", "inner", "hidden::t", "local::t"] {
+        for id in [
+            "$case",
+            "fixed",
+            "inner",
+            "hidden::t",
+            "local::t",
+            "round",
+            "_",
+        ] {
             let declared = reader.declares_test_from(id, k, start).unwrap();
             assert!(!declared, "{start:?} {id}");
             let text = reader.control_text_from(id, k, start).unwrap();
@@ -442,7 +451,7 @@ fn a_read_from_one_root_takes_a_function_at_its_module_s_outer_depth_alone() {
             text.starts_with("    #[test]\n    #[should_panic("),
             "{text}"
         );
-        assert!(text.contains("lacks [a] file"), "{text}");
+        assert!(text.contains("lacks a] file"), "{text}");
         let text = reader.control_text_from("guides::above", k, start).unwrap();
         assert!(text.starts_with("    #[allow(\n"), "{text}");
         let untested = "guides::untested";
@@ -450,7 +459,7 @@ fn a_read_from_one_root_takes_a_function_at_its_module_s_outer_depth_alone() {
         let text = reader.control_text_from(untested, k, start).unwrap();
         assert!(text.contains("expected = \"plain\""), "{text}");
     }
-    for id in ["fixed", "inner", "$case"] {
+    for id in ["fixed", "inner", "$case", "round", "_"] {
         assert!(reader.declares_test(id, k).unwrap(), "{id}");
     }
     assert!(reader.declares_test("guides::refuses", k).unwrap());
@@ -708,4 +717,37 @@ fn a_read_from_one_root_passes_over_a_function_that_no_build_holds() {
         live.contains("#[test]\n// #[cfg(false)]\nfn live()"),
         "{live}"
     );
+}
+
+#[test]
+fn the_empty_id_names_no_test_and_only_the_free_lookup_gives_it_a_text() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start, control_text, declares_test};
+
+    let source = "#[test]\nfn holds() {\n    only()\n}\n";
+    let top = planted(
+        "reader-empty-id",
+        &[
+            ("crates/k/src/lib.rs", source),
+            ("crates/k/src/main.rs", source),
+        ],
+    );
+    let k = OsStr::new("k");
+    let item = source.trim_end();
+    let mut reader = Reader::new(&top.0);
+    for _ in 0..2 {
+        for start in [Start::Roots, Start::Library, Start::Binary] {
+            assert!(reader.declares_test_from("holds", k, start).unwrap());
+            let text = reader.control_text_from("holds", k, start).unwrap();
+            assert_eq!(text, item, "{start:?}");
+            assert!(!reader.declares_test_from("", k, start).unwrap());
+            let text = reader.control_text_from("", k, start).unwrap();
+            assert_eq!(text, "", "{start:?}");
+        }
+    }
+    assert!(declares_test(&top.0, "holds", k).unwrap());
+    assert_eq!(control_text(&top.0, "holds", k).unwrap(), item);
+    assert!(!declares_test(&top.0, "", k).unwrap());
+    assert_eq!(control_text(&top.0, "", k).unwrap(), item);
 }

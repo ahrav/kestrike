@@ -61,10 +61,6 @@ enum Root {
     Target(String),
 }
 
-/// The name a test id's last segment holds, or `None` for an empty one, which names no function:
-/// the matcher would find an empty name ahead of every function's own. The functions
-/// [`control_text`] and [`declares_test`] refuse an id that ends at a separator the same way and
-/// keep the matcher's answer for the empty id, which their recorded cases hold.
 fn leaf(test: &str) -> Option<&str> {
     let name = test.rsplit("::").next().unwrap_or(test);
     (!name.is_empty()).then_some(name)
@@ -310,10 +306,9 @@ pub fn control_text(top: &Path, test: &str, crate_name: &OsStr) -> Result<String
 /// Propagates the path and error of a failed [module lookup](module_scopes).
 pub fn declares_test(top: &Path, test: &str, crate_name: &OsStr) -> Result<bool, PathError> {
     let scopes = module_scopes(top, test, crate_name)?;
-    if test.ends_with("::") {
+    let Some(name) = leaf(test) else {
         return Ok(false);
-    }
-    let name = test.rsplit("::").next().unwrap_or(test);
+    };
     Ok(scopes.iter().any(|scope| {
         direct_items(&scope.text, name)
             .iter()
