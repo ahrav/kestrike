@@ -1956,6 +1956,7 @@ fn a_failed_comparison_reserves_no_key_toward_the_bound() {
         let mut filing = Filing {
             record: super::super::Record::default(),
             storing: BTreeSet::new(),
+            refused: BTreeSet::new(),
         };
         for number in 0..KEYS - 1 {
             filing.record.keys.insert(format!("key {number}"), 1);
@@ -2011,6 +2012,7 @@ fn a_full_key_table_sends_a_new_key_to_other_at_the_root_alone() {
     let mut filing = Filing {
         record: super::super::Record::default(),
         storing: BTreeSet::new(),
+        refused: BTreeSet::new(),
     };
     for number in 0..KEYS {
         filing.record.keys.insert(format!("key {number}"), 1);
@@ -3753,6 +3755,7 @@ fn a_new_key_at_the_bound_waits_for_the_stagings_that_decide_it() {
     let mut filing = Filing {
         record: super::super::Record::default(),
         storing: BTreeSet::new(),
+        refused: BTreeSet::new(),
     };
     for number in 0..KEYS - 1 {
         filing.record.keys.insert(format!("key {number}"), 1);
@@ -4902,4 +4905,83 @@ fn a_second_link_of_a_failure_s_file_is_removed_with_it_and_counted_once() {
     );
     assert!(names(&artifacts).is_empty(), "{:?}", names(&artifacts));
     assert_eq!(count(&plan.root, "libfuzzer: crash"), Some(1));
+}
+
+#[test]
+fn a_refused_publication_leaves_its_key_unknown_to_the_intakes_behind_it() {
+    use crate::step::Step;
+    session!(case, plan, worker, session);
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let artifacts = left(&session, "w0", &files);
+    let named = plan.root.join("failures").join(id("a claim"));
+    let staged = named.with_extension("tmp");
+    let (from, aside) = (staged.clone(), case.root.join("aside"));
+    let mut swap = Some(move || {
+        std::fs::rename(&from, &aside).unwrap();
+        std::fs::create_dir(&from).unwrap();
+    });
+    let observe = move |step| {
+        if step == Step::Rename
+            && staged.join("record.json").exists()
+            && let Some(swap) = swap.take()
+        {
+            swap();
+        }
+    };
+    let refused = crate::store::fixture::observed(observe, || filed(&session, &artifacts));
+    assert!(
+        matches!(&refused, Err(Error::Held(reason)) if reason.contains("staged")),
+        "{refused:?}"
+    );
+    assert!(named.is_dir(), "premise: an entry stands at the key's name");
+    let behind = left(&session, "w1", &files);
+    let held = filed(&session, &behind);
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("refused")),
+        "{held:?}"
+    );
+    assert_eq!(count(&plan.root, "a claim"), None);
+    assert!(findings(&plan.root).is_empty());
+    assert_eq!(names(&behind), files.map(|(file, _)| file));
+    assert!(session.filing.lock().unwrap().storing.is_empty());
+}
+
+#[test]
+fn a_publication_whose_rename_fails_leaves_its_key_free_for_the_next_filing() {
+    use crate::step::{Outcome, Step};
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "i"),
+    ];
+    let rename = {
+        session!(case, plan, worker, session);
+        let artifacts = left(&session, "w0", &files);
+        let (filed, reached) = crate::store::fixture::scripted([], || filed(&session, &artifacts));
+        filed.expect("the filing returns").unwrap();
+        let renames: Vec<usize> = (0..reached.len())
+            .filter(|&at| reached[at] == Step::Rename)
+            .collect();
+        let named = renames[4];
+        assert_eq!(reached[named + 1..named + 3], [Step::Check, Step::Sync]);
+        named
+    };
+    session!(case, plan, worker, session);
+    let artifacts = left(&session, "w0", &files);
+    let failed = [(rename, Outcome::Errno(libc::EIO))];
+    let (held, _) = crate::store::fixture::scripted(failed, || filed(&session, &artifacts));
+    let held = held.expect("the filing returns");
+    assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
+    assert!(!plan.root.join("failures").join(id("a claim")).exists());
+    let first = filed(&session, &artifacts).unwrap();
+    assert_eq!(
+        (first.key.as_str(), first.rerun),
+        ("a claim", Some("not run"))
+    );
+    let repeat = filed(&session, &left(&session, "w1", &files)).unwrap();
+    assert_eq!((repeat.key.as_str(), repeat.rerun), ("a claim", None));
+    assert_eq!(count(&plan.root, "a claim"), Some(2));
+    assert_eq!(findings(&plan.root).len(), 1);
 }

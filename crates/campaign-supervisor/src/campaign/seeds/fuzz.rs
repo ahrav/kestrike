@@ -195,6 +195,9 @@ struct Filing {
     /// directory exists waits on [`Session::stored`] until the entry
     /// leaves `storing`.
     storing: BTreeSet<(PathBuf, String)>,
+    /// `refused` records each (base, key) pair for which intake found a
+    /// different entry at `failures/ID` than the directory it staged.
+    refused: BTreeSet<(PathBuf, String)>,
 }
 
 /// A started run's number and its archive's build digest.
@@ -1240,6 +1243,7 @@ fn opened<'a>(
         filing: Mutex::new(Filing {
             record,
             storing: BTreeSet::new(),
+            refused: BTreeSet::new(),
         }),
         stored: Condvar::new(),
         discarding: Mutex::new(intake::Discards::default()),

@@ -986,6 +986,13 @@ impl Filing {
             key
         };
         if known(base.dir, key)? {
+            if self.refused.contains(&entry(key)) {
+                return Err(Error::Held(format!(
+                    "this run's publication of failures/{} was refused, and the entry at that \
+                     name is another than the directory it staged",
+                    id(key)
+                )));
+            }
             return Ok(Admitted::Known(key.to_owned()));
         }
         if self.storing.contains(&entry(key)) {
@@ -1086,6 +1093,12 @@ impl Session<'_> {
             let (synced, published) = published(base.dir, &staged, &key, &record);
             if let Some(reserved) = reserved.as_mut() {
                 reserved.release(&mut filing);
+            }
+            let stands = synced || standing_under(base.dir, "failures", &id(&key), &staged).is_ok();
+            if stands {
+                filing.refused.remove(&entry(&key));
+            } else {
+                filing.refused.insert(entry(&key));
             }
             let line = match published {
                 Ok(line) => line,
