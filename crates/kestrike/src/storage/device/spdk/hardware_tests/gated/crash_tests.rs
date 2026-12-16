@@ -1583,6 +1583,43 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
     );
 }
 
+#[test]
+fn a_check_behind_a_refused_open_judges_the_cycle_under_the_session_its_adopted_owner_answers() {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let ((exit, out), report) = behind_a_kill(&cycle, || {
+        let planted = later(exercise, (3, second_session(dir)), false);
+        let name = record_name("open", 3);
+        let open = state::read(dir, &name).unwrap().expect("the open record");
+        let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+        (open["open"], open["reason_code"]) = ("refused".into(), "custody".into());
+        (open["generation"], open["session"]) = (Value::Null, Value::Null);
+        state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+        let checked = check(exercise);
+        let report = state::read(dir, &record_name("check", 3)).unwrap();
+        for name in planted.iter().chain([&record_name("check", 3)]) {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        (checked, report)
+    });
+    let report: Value = serde_json::from_str(report.expect("the report").trim_end()).unwrap();
+    let result = tagged(&out, "RESULT").expect("a RESULT line");
+    assert_eq!(
+        (exit, result["ok"].as_bool(), result["reason_code"].as_str()),
+        (0, Some(false), Some("check:open")),
+        "the owner that answers behind a refused open is the judged start's: {out} {report}"
+    );
+    assert_eq!(
+        (
+            &report["interrupted"],
+            &report["no_result"],
+            &report["result"]
+        ),
+        (&json!(2), &Value::Null, &result),
+        "the report of the refused start holds the crash's members: {report}"
+    );
+}
+
 /// `standing_check` runs the cell's standing check with no tap, under that check's own hold.
 fn standing_check(exercise: &Exercise) -> (i32, String) {
     let seen = Seen {
