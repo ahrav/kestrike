@@ -275,7 +275,8 @@ impl Census {
         self.rows().is_empty()
     }
 
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (Shard, Entry)> + '_ {
+    /// Each held slot's shard with its entry, ascending by shard.
+    pub fn entries(&self) -> impl Iterator<Item = (Shard, Entry)> + '_ {
         let entry = |row: &Row| Some((Shard::new(fields(row).0)?, parsed(row)?));
         self.rows().iter().filter_map(entry)
     }
