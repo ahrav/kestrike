@@ -2,6 +2,8 @@
 //!
 //! The fills are the keys from 0 up, one each at version 1 in the class the cell's pattern gives the key for the seed. The hits are keys that `SplitMix64` on the seed draws below the count of fills. [`work`] folds what each request moved in the order of the rows, so the digest is the same for every order in which the requests ended. A hit adds its key, the count of its bytes and their checksum. A fill adds its key and the record length of its class, so a row of fills follows the seed through the class the pattern draws for each key.
 
+use std::cell::Cell;
+
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::{Cut, Shape};
 use super::super::cell::pattern::Pattern;
@@ -62,10 +64,22 @@ fn row(pattern: &Pattern, op: Op, key: u64) -> timed::Row {
     }
 }
 
-/// A vector with room for `count` items, or the cut `memory` where the count passes the address space or the allocator refuses the room. The room is reserved once, at the exact count, so a vector that takes `count` items or fewer allocates nothing behind this call. A host that overcommits its memory refuses no room here.
+thread_local! {
+    /// A case's refusal of one reservation on its thread: `Some(ahead)` lets the next `ahead` calls of [`room`] pass and refuses the call behind them, as the allocator's refusal would be, and is `None` from then on.
+    pub(super) static REFUSED: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// Whether a case refuses this reservation through [`REFUSED`].
+fn refused() -> bool {
+    let ahead = REFUSED.get();
+    REFUSED.set(ahead.and_then(|ahead| ahead.checked_sub(1)));
+    ahead == Some(0)
+}
+
+/// A vector with room for `count` items, or the cut `memory` where the count passes the address space or the allocator refuses the room. The room is reserved once, at the exact count, so a vector that takes `count` items or fewer allocates nothing behind this call. A host that overcommits its memory grants a room it has no pages for and refuses one only where the count passes what the process may map.
 pub(super) fn room<T>(count: u64) -> Result<Vec<T>, Cut> {
     let mut room = Vec::new();
-    let count = usize::try_from(count).ok();
+    let count = usize::try_from(count).ok().filter(|_| !refused());
     let reserved = count.and_then(|count| room.try_reserve_exact(count).ok());
     reserved.map(|()| room).ok_or_else(|| Cut::new("memory"))
 }
@@ -81,7 +95,7 @@ pub(super) fn fills(pattern: &Pattern, count: u64) -> Result<Vec<timed::Row>, Cu
 ///
 /// # Panics
 ///
-/// If `filled` is zero and `count` is not, and a vector of `count` rows fits the address space.
+/// If `filled` is zero and `count` is not, behind a reservation of the rows' room that was granted.
 pub(super) fn hits(pattern: &Pattern, filled: u64, count: u64) -> Result<Vec<timed::Row>, Cut> {
     let mut rows = room(count)?;
     let mut draws = SplitMix64::new(pattern.seed);
