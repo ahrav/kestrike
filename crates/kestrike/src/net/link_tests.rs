@@ -1544,6 +1544,39 @@ fn retiring_keeps_the_first_failure_noted_past_the_bound_first() {
     assert_eq!(audit.records().len(), 2);
 }
 
+/// A datagram of a header and two retained pieces, each longer than a kilobyte, reaches the far end as the
+/// header's bytes followed by each piece's bytes in order, and the link records no altered datagram.
+#[test]
+fn a_datagram_of_several_pieces_is_delivered_as_their_bytes_in_order() {
+    let arena = test_arena(4, 16384);
+    let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
+    let pattern = |at: usize| (at % 251) as u8;
+    for (at, byte) in buffer.bytes_mut().iter_mut().enumerate() {
+        *byte = pattern(at);
+    }
+    let expected: Vec<u8> = b"header"
+        .iter()
+        .copied()
+        .chain((0..4096).map(pattern))
+        .collect();
+    let (mut near, mut far, net) = network(8, 8384, 0, [Faults::default(); 2]);
+    let datagram = Outgoing {
+        peer: PeerId(0),
+        header: b"header",
+        payload: [
+            Payload::Retained(buffer.source(0..3000).unwrap()),
+            Payload::Retained(buffer.source(3000..4096).unwrap()),
+        ],
+    };
+    assert_eq!(near.send(&[datagram]), Ok(1));
+    let pool = test_pool(8, 1).unwrap();
+    let mut meta = [Received::default(); 4];
+    let mut leases: [Option<PacketLease<'_>>; 4] = [None, None, None, None];
+    assert_eq!(far.receive(&pool, &mut leases, &mut meta), Ok(1));
+    assert_eq!(leases[0].as_ref().unwrap().bytes(), expected);
+    assert_eq!(net.borrow().report(1).altered, 0);
+}
+
 /// `delivered` counts each lease a receive hands back toward its end and
 /// nothing else: a duplicate and a stale copy count as their own
 /// deliveries, a truncated datagram counts once, an injected datagram
