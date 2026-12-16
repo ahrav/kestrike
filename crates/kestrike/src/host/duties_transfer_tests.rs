@@ -1612,15 +1612,19 @@ fn control_a_mutation_after_the_seal_fails_the_cycles_cut_check_at_the_first_tra
 /// Control for the cycles' cut check at a requested restart. Seed 4 of the cycle function draws a requested restart
 /// as its first exit. Under the machine's switch that withdraws where it would certify, the tenure ends as a restart
 /// does and the cycle function returns cycle 0 of that seed with the cut check's mismatch: the settled durable end
-/// the cycle reads on the turn the restart withdraws lies past the end the record certifies. Without the switch the
-/// same call passes.
+/// the cycle reads on the turn the restart withdraws lies past the end the record certifies. That text names no exit
+/// kind, so the control also reads what the failed tenure started: one machine, for a requested restart. Without the
+/// switch the same call passes.
 #[test]
 fn control_a_withdrawal_before_the_certify_fails_the_cycles_cut_check_at_a_requested_restart() {
+    use crate::failover::planned::ExitKind;
     use crate::failover::planned::machine::tests::{Plant as Machine, with_plant as with_machine};
     let cycles = || crate::host::serve::tests::inline(|| handoff_cycles(4..=4, 1));
     cycles().unwrap_or_else(|failure| panic!("{failure}"));
     let failure = with_machine(Machine::TransferBeforeCertify, cycles)
         .expect_err("a withdrawal before the certify left the durable end past the certified one");
+    assert_eq!(super::roll_tests::started_kind(), Some(ExitKind::Restart));
+    assert_eq!(super::roll_tests::starts(), 1);
     assert_eq!(
         failure,
         "seed 4 cycle 0: the roll withdrew at durable end 29 over a record certifying 28"
