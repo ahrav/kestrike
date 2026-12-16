@@ -3641,6 +3641,90 @@ fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_drive
 }
 
 #[test]
+fn a_clock_that_fails_at_the_reading_the_duties_are_built_at_starts_no_lane_and_runs_no_turn() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let reads = Rc::new(Cell::new(0_u32));
+    let stepped = |fails_at: Option<u32>| {
+        let reads = Rc::clone(&reads);
+        move || {
+            reads.set(reads.get() + 1);
+            let at = 1_000_000_000 + u64::from(reads.get()) * 50_000;
+            (Some(reads.get()) != fails_at).then_some(at)
+        }
+    };
+    let (lanes, turns) = (Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(0_u32)));
+    let first_turn = Rc::new(Cell::new(None));
+    let (ended, turned) = (Rc::clone(&lanes), Rc::clone(&turns));
+    let (read, first) = (Rc::clone(&reads), Rc::clone(&first_turn));
+    super::owner::LANE_ENDS.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || ended.set(ended.get() + 1)));
+    });
+    super::owner::DOMAIN.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| {
+            turned.set(turned.get() + 1);
+            first.set(first.get().or(Some(read.get())));
+        }));
+    });
+    let tenured = |fails_at: Option<u32>| {
+        let setup = owner_setup();
+        let (mut rig, drivers) = rig(&arena);
+        let stop = AtomicBool::new(false);
+        let ticks = stepped(fails_at);
+        let run = Run {
+            ticks_ns: &ticks,
+            stop: Some(&stop),
+            ..Run::of(1)
+        };
+        reads.set(0);
+        lanes.set(0);
+        turns.set(0);
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        let open = record(&setup, "cell-open.1");
+        let stopped = (drivers.get(), rig.stops, rig.contained);
+        (tenured, open, stopped, stop.load(Ordering::Acquire))
+    };
+    let (served, ..) = tenured(None);
+    assert_eq!(served.open, Opened::Cold, "premise: {served:?}");
+    assert_eq!(
+        lanes.get(),
+        1,
+        "premise: a serving tenure ends the one store lane it started"
+    );
+    let first_turn = first_turn.get();
+    let built_at = first_turn.expect("premise: a serving turn ran at a counted reading") - 1;
+    assert!(
+        built_at > 2,
+        "premise: the reading ahead of the first serving turn's follows the entry reading"
+    );
+
+    let (refused, open, stopped, raised) = tenured(Some(built_at));
+    super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
+    super::owner::DOMAIN.with(|hook| drop(hook.borrow_mut().take()));
+    assert!(reads.get() >= built_at, "the failing reading was taken");
+    assert_eq!(
+        (refused.open, refused.code.as_str(), &refused.stopped),
+        (Opened::Refused, "clock", &Stopped::Clean),
+        "{refused:?}"
+    );
+    assert_eq!(
+        (lanes.get(), turns.get()),
+        (0, 0),
+        "store lanes that ended, so started, and serving turns behind the failed reading: {refused:?}"
+    );
+    assert_eq!(
+        refused.reason.as_deref(),
+        Some("Exit::Fault; capture clock"),
+        "the reading that failed is the one the duties are built at: {refused:?}"
+    );
+    assert_eq!(
+        (&open["open"], &open["reason_code"]),
+        (&"refused".into(), &"clock".into())
+    );
+    assert_eq!(stopped, (1, 1, 0), "the driver started and stopped once");
+    assert!(raised, "the failed reading raised the stop");
+}
+
+#[test]
 fn a_publish_first_read_behind_a_failed_clock_is_recorded_with_no_turn_beside_a_refused_open() {
     let arena = shape().arena(TestPlatform::heap(4096));
     let stepped = |fails_from: u64| {
