@@ -803,6 +803,110 @@ fn a_takeover_over_a_record_that_names_no_checkpoint_binds_its_volume_records_la
     }
 }
 
+/// What a reader of the words reads behind their verdict: the verdict with the attached pair, and whether the words
+/// admit each of the two layouts.
+fn words_read(
+    words: &crate::storage::recovery::JournalWords,
+    layouts: [Layout; 2],
+) -> (Option<crate::storage::recovery::Attachment>, [bool; 2]) {
+    let admits = layouts.map(|layout| words.admits(&layout, layout.units));
+    (words.attachment(), admits)
+}
+
+/// The attach words take one publication in their life. A second claim is refused while the first publication is in
+/// flight and once it stored its verdict, and a refused claim changes no word: the pair, the layout and the verdict
+/// stay the first publication's, also where the second carried another layout or none, and words published with
+/// no layout stay with none.
+#[test]
+fn a_second_publication_of_the_attach_words_is_refused_and_changes_no_word() {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::recovery::JournalWords;
+    let first = four_unit_layout();
+    let second = two_unit_layout(first);
+    let pairs = [3, 4].map(|attempts| (shard(), session_at(3, attempts).get()));
+    assert_ne!(pairs[0], pairs[1], "premise: two pairs");
+    // A second publication as a second attach makes it: whether it claimed the words and published.
+    let again = |words: &JournalWords, layout: Option<Layout>| {
+        let claimed = words.claim();
+        let published = claimed.is_some();
+        if let Some(publication) = claimed {
+            publication.publish(pairs[1], layout, BlockWrite::Sealed);
+        }
+        published
+    };
+    for bound in [Some(first), None] {
+        let words = JournalWords::default();
+        let publication = words.claim().expect("the words' first claim");
+        assert!(
+            !again(&words, Some(second)),
+            "{bound:?}: a claim while the first publication is in flight"
+        );
+        assert_eq!(
+            words_read(&words, [first, second]),
+            (None, [false, false]),
+            "{bound:?}: no verdict ahead of the first publication's"
+        );
+        publication.publish(pairs[0], bound, BlockWrite::Atomic);
+        let held = (
+            Some((BlockWrite::Atomic, Some(pairs[0]))),
+            [bound.is_some(), false],
+        );
+        assert_eq!(words_read(&words, [first, second]), held, "{bound:?}");
+        for layout in [Some(second), None] {
+            assert!(
+                !again(&words, layout),
+                "{bound:?}: a claim behind the verdict, carrying {layout:?}"
+            );
+            assert_eq!(
+                words_read(&words, [first, second]),
+                held,
+                "{bound:?}: a refused publication carrying {layout:?} changed a word"
+            );
+        }
+    }
+}
+
+/// An attach whose election of the storage's bit passes, over words another publication already claimed, is
+/// refused `AlreadyAttached` and leaves the pair, the layout and the verdict of that publication as they stand.
+/// The control attaches the same authority over unclaimed words, which then hold its own pair and layout.
+#[test]
+fn an_attach_over_words_another_publication_claimed_is_refused_and_leaves_them() {
+    use crate::storage::device::BlockWrite;
+    use crate::storage::volume::AttachError;
+    let first = four_unit_layout();
+    let second = two_unit_layout(first);
+    let pairs = [3, 4].map(|attempts| (shard(), session_at(3, attempts).get()));
+    let buffers = arena_with(4, 9);
+    for claimed in [true, false] {
+        let storage = storage(1);
+        let words = storage.pool().journal_words();
+        if claimed {
+            let publication = words.claim().expect("the words' first claim");
+            publication.publish(pairs[0], Some(first), BlockWrite::Atomic);
+        }
+        let before = words_read(words, [first, second]);
+        let authority = ServingAuthority::fixture_under(session_at(3, 4)).laid_out(second);
+        let attach = attach_under(&storage, &buffers, &media(MEDIA), authority);
+        let (refusal, after) = (
+            attach.as_ref().err().copied(),
+            words_read(words, [first, second]),
+        );
+        if claimed {
+            assert_eq!(refusal, Some(AttachError::AlreadyAttached));
+            assert_eq!(after, before, "the refused attach changed a word");
+            assert_eq!(after.0.map(|(_, pair)| pair), Some(Some(pairs[0])));
+        } else {
+            assert_eq!(refusal, None, "control: the attach over unclaimed words");
+            assert_eq!(after.0.map(|(_, pair)| pair), Some(Some(pairs[1])));
+            assert_eq!(
+                after.1,
+                [false, true],
+                "control: the attach bound its own layout"
+            );
+        }
+    }
+}
+
 /// The rule the volume's and the storage's `admits_layout` share, over the words an attach publishes. Before a
 /// verdict the words admit no layout. A verdict with no layout bound admits none. A verdict behind a bound layout
 /// admits that layout alone where it spans the storage's metadata units: a layout that differs from it in one
@@ -840,7 +944,8 @@ fn the_attach_words_admit_the_bound_layout_equal_in_every_field_over_the_storage
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
         let unbound = JournalWords::default();
         assert!(!unbound.admits(&loaded, loaded.units), "no verdict yet");
-        unbound.publish(pair, None, write);
+        let publication = unbound.claim().expect("the words' first claim");
+        publication.publish(pair, None, write);
         for layout in [loaded, valid[0], valid[1], valid[2], wide] {
             assert!(
                 !unbound.admits(&layout, layout.units),
@@ -850,7 +955,8 @@ fn the_attach_words_admit_the_bound_layout_equal_in_every_field_over_the_storage
         let bound = JournalWords::default();
         bound.set_layout(loaded);
         assert!(!bound.admits(&loaded, loaded.units), "no verdict yet");
-        bound.publish(pair, Some(loaded), write);
+        let publication = bound.claim().expect("the words' first claim");
+        publication.publish(pair, Some(loaded), write);
         assert!(bound.admits(&loaded, loaded.units), "{write:?}: bound");
         for other in others {
             assert!(

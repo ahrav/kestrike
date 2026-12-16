@@ -413,16 +413,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if storage.attached().swap(true, Ordering::Relaxed) {
             return Err((AttachError::AlreadyAttached, disk));
         }
+        // The words take one publication in their life. A storage whose words another publication claimed is
+        // attached by that publication's account, and this attach leaves its pair, layout and verdict as they stand.
+        let words = storage.pool().journal_words();
+        let Some(publication) = words.claim() else {
+            return Err((AttachError::AlreadyAttached, disk));
+        };
         authority.publish(&storage.readiness);
         // The bootstrap replaces the membership, so a capture pass or proof from before the gate rose cannot publish.
         storage.pool().replaced();
-        let words = storage.pool().journal_words();
         let session = authority.session();
         // The attach binds one layout, the layout a warm source reads under and otherwise the layout the authority
         // carries from its volume record, and from here on the volume admits that layout alone for its checkpoint
         // units and suffix blocks. The publication stores the pair and the layout ahead of the verdict's release
         // store, so a reader that acquires the verdict reads both whole.
-        words.publish(
+        publication.publish(
             (session.shard(), session.get()),
             authority.bound_layout(),
             area.block_write(),
