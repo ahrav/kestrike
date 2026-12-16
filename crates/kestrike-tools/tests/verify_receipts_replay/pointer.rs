@@ -1785,7 +1785,7 @@ const CASES: &[Case] = &[
     Case { name: "a frozen file rewritten with other line endings, in a repository that converts them",
         falsifier: "PT4: a conversion of the checkout hides a frozen file's changed bytes from Git's comparison, and the row stays credited",
         base: &[ROW_CREDITED], index: &[&["config", "core.autocrlf", "true"]], head: &[&[Write(E_FROZEN, "the statement\r\n")]],
-        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, is not held with the bytes of the base's blob")], ..BASE_E },
+        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, is not held with the bytes and the execute bit of the base's entry")], ..BASE_E },
     Case { name: "a frozen file with the base's bytes, in a repository that converts line endings",
         falsifier: "the comparison of bytes refuses a frozen file that stands as the base holds it",
         base: &[ROW_CREDITED], index: &[&["config", "core.autocrlf", "true"]], ..BASE_E },
@@ -1793,7 +1793,7 @@ const CASES: &[Case] = &[
         falsifier: "PT4: a clean filter hides a frozen file's changed bytes from Git's comparison, and the row stays credited",
         base: &[ROW_CREDITED, &[Write(".gitattributes", "verification/e/statements/*.md filter=kept\n")]],
         index: &[&["config", "filter.kept.clean", "printf 'the statement\\n'"]], head: &[&[Write(E_FROZEN, "another statement\n")]],
-        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, is not held with the bytes of the base's blob")], ..BASE_E },
+        refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths, is not held with the bytes and the execute bit of the base's entry")], ..BASE_E },
     Case { name: "a frozen file with the base's bytes behind a clean filter",
         falsifier: "the comparison of bytes refuses a frozen file that stands as the base holds it",
         base: &[ROW_CREDITED, &[Write(".gitattributes", "verification/e/statements/*.md filter=kept\n")]],
@@ -1802,6 +1802,13 @@ const CASES: &[Case] = &[
         falsifier: "PT4: a row reads credited where a link stands in a frozen file's place",
         base: &[ROW_CREDITED], head: &[&[Link(E_FROZEN, "two.md")]],
         refused: &[("ledger-change", E, "\"verification/e/statements/one.md\", under the base's frozen_paths")], ..BASE_E },
+    Case { name: "a held status on a record with a projection, beside a change of one of the two models the projection joins",
+        falsifier: "PT2: a model that a projection's case reads changes under a held status, and no path of the target shows it",
+        tip: &[&[Set(CATALOG, "records/4/tests/3", r#""join-capture-suffix-safety""#), Set(F, "targets/0/paths/2", r#""quint/joins.qnt""#),
+            Set(F, "targets/0/paths/3", r#""quint/capture.qnt""#), Set(F, "targets/0/paths/4", r#""quint/suffix.qnt""#)]],
+        head: &[&[Set(F, STATUS, HELD), Set(F, BOUNDS, r#""two binders""#), Set(F, NOTED, CHECK_TIP), Write(FILED, RECORD_TIP),
+            Append("quint/suffix.qnt", "// a changed model\n")]],
+        refused: &[("ledger-held", P, "the file quint/suffix.qnt at the commit")], ..ON_F },
 ];
 
 #[test]
@@ -2448,4 +2455,61 @@ fn a_listing_that_warns_of_a_directory_it_could_not_read_is_a_crash() {
     }
     let crashed = stdout.contains("git ls-files cannot compare with");
     assert!(code == 2 && crashed, "exit {code}, report {stdout}");
+}
+
+/// A frozen file rewritten with other bytes of the same count, behind the index's record of its
+/// size and times, is refused by its bytes: in a repository that is set to compare a file with
+/// the index by its size and the second of its last change alone, Git's comparison takes the
+/// file as unchanged and names nothing, and the comparison with the base's blob names it.
+#[test]
+fn a_frozen_file_rewritten_behind_the_index_s_record_of_its_size_and_times_is_refused() {
+    let left = |top: &Path| {
+        let aged = || {
+            let file = fs::File::options().write(true).open(top.join(E_FROZEN));
+            let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+            let set = file.and_then(|file| file.set_modified(old));
+            set.expect("the frozen file takes its old time");
+        };
+        for words in [
+            &["config", "core.trustctime", "false"][..],
+            &["config", "core.checkStat", "minimal"],
+        ] {
+            git(top, words).expect("git takes the setting");
+        }
+        aged();
+        git(top, &["update-index", "--refresh"]).expect("the index takes the file's old time");
+        write(top, E_FROZEN, "the statemenT\n");
+        aged();
+        let unseen = git(top, &["diff", "--name-only", "HEAD"]).expect("git compares");
+        assert!(unseen.is_empty(), "Git's comparison names no file");
+    };
+    let (code, stdout) = based(&[], left, |_| ());
+    let named =
+        stdout.contains("is not held with the bytes and the execute bit of the base's entry");
+    assert!(code == 1 && named, "exit {code}, report {stdout}");
+}
+
+/// A frozen file is held to the execute bit of the base's entry, whatever the repository is set
+/// to read of a file's mode: in a repository that is set to read none, Git's comparison names no
+/// file whose execute bit alone changed, and the comparison with the base's entry names it. The
+/// same repository with the file as the base holds it passes.
+#[test]
+fn a_frozen_file_whose_execute_bit_differs_from_the_base_s_entry_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let unread = |top: &Path| {
+        git(top, &["config", "core.fileMode", "false"]).expect("git takes the setting");
+    };
+    let (code, stdout) = based(&[], unread, |_| ());
+    assert_eq!(code, 0, "the file as the base holds it: {stdout}");
+    let left = |top: &Path| {
+        unread(top);
+        let mode = fs::Permissions::from_mode(0o755);
+        fs::set_permissions(top.join(E_FROZEN), mode).expect("the mode is set");
+        let unseen = git(top, &["diff", "--name-only", "HEAD"]).expect("git compares");
+        assert!(unseen.is_empty(), "Git's comparison names no file");
+    };
+    let (code, stdout) = based(&[], left, |_| ());
+    let named =
+        stdout.contains("is not held with the bytes and the execute bit of the base's entry");
+    assert!(code == 1 && named, "exit {code}, report {stdout}");
 }

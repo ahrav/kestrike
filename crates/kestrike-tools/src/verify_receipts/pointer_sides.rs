@@ -173,13 +173,7 @@ impl Side<'_> {
             return Ok(None);
         }
         let Some(commit) = self.commit else {
-            let Reached::Opened(file, named) = self.walked(path)? else {
-                return Ok(None);
-            };
-            let read = bounded_read(file, READ_LIMIT);
-            return read
-                .map(Some)
-                .map_err(|unread| Fault::unread(&named, &unread));
+            return Ok(self.working(path)?.map(|(bytes, _)| bytes));
         };
         let unread =
             |cause: &str| Crash::new(Text::from(format!("unreadable {path} at {commit}{cause}")));
@@ -199,6 +193,28 @@ impl Side<'_> {
         Ok(Some(blob))
     }
 
+    /// `working` is the bytes of the working tree's regular file at `path`, a [`below`] path,
+    /// with whether its owner may execute it, both of the one descriptor that the walk of
+    /// [`open_beneath`] opens through no link; and `None` where no such file stands there.
+    ///
+    /// # Errors
+    ///
+    /// `working` returns the fault of a status or a read that fails or that passes
+    /// [`READ_LIMIT`].
+    fn working(&self, path: &str) -> Result<Option<(Vec<u8>, bool)>, Fault> {
+        use std::os::unix::fs::PermissionsExt;
+        let Reached::Opened(file, named) = self.walked(path)? else {
+            return Ok(None);
+        };
+        let status = file
+            .metadata()
+            .map_err(|error| Fault::system(&named, &error))?;
+        let runs = status.permissions().mode() & 0o100 != 0;
+        let read = bounded_read(file, READ_LIMIT);
+        read.map(|bytes| Some((bytes, runs)))
+            .map_err(|unread| Fault::unread(&named, &unread))
+    }
+
     /// `json` reads the file at `path` through [`held_json`], and returns `None` for a file the
     /// side lacks and for one that is no UTF-8 or no strict JSON.
     pub(super) fn json(&self, path: &str) -> Result<Option<Value>, Fault> {
@@ -214,21 +230,24 @@ impl Side<'_> {
     /// skipped or unmerged, whose bytes that comparison does not read, by the repository's own
     /// index. An entry that ends in `/` holds the files under its directory alone, and any other
     /// entry the file of its name and the files under it. Behind those answers each regular file
-    /// that the commit's tree lists there is held to its bytes: the blob as Git stores it, read
-    /// by [`bound_blob`] through no index, no filter and no conversion of the checkout, against
-    /// the working file's bytes by [`Side::file`], so a file the working tree lacks, holds as a
-    /// link or as no regular file, or holds with other bytes is named whatever Git's comparison
-    /// makes of it. An entry the commit lists as a link or a submodule stays with Git's
-    /// comparison. The working tree's own side names none. An execute bit that the repository
-    /// is set not to read is none it names, and neither is an entry that is no file and no
-    /// directory, which Git lists nowhere.
+    /// that the commit's tree lists there is held to its bytes and its execute bit: the blob as
+    /// Git stores it, read by [`bound_blob`] through no index, no filter and no conversion of
+    /// the checkout, and the mode of its entry, against the working file's bytes and its
+    /// owner's execute bit, both of one descriptor, so a file the working tree lacks, holds as
+    /// a link or as no regular file, or holds with other bytes or another execute bit is named
+    /// whatever Git's comparison makes of it and whatever the repository is set to read of a
+    /// mode. An entry the commit lists as a link or a submodule, whose mode no descriptor of a
+    /// regular file gives, stays with Git's
+    /// comparison, and so does a file whose name the rule reads as no path, one that is no
+    /// UTF-8 or is not [`below`]. The working tree's own side names none. An entry that is no
+    /// file and no directory, which Git lists nowhere, is none it names.
     ///
     /// # Errors
     ///
     /// `changed` returns a crash where Git cannot make the comparison or one of the listings,
     /// where a listing ends well and warns of an entry it could not read: such a listing is
     /// no whole one, and its silence shows no file; and the crash of [`bound_blob`] and the
-    /// fault of [`Side::file`] for a file whose bytes are compared.
+    /// fault of [`Side::working`] for a file whose bytes and execute bit are compared.
     pub(super) fn changed(
         &self,
         entries: &[String],
@@ -298,7 +317,8 @@ impl Side<'_> {
         }
         // Behind Git's three answers, each regular file that the commit's tree lists at or under
         // an entry is held to its blob's bytes as Git stores them, read through no index, no
-        // filter and no conversion, against the working file's bytes as the rule reads a file.
+        // filter and no conversion, and to its entry's execute bit, against the working file's
+        // bytes and its owner's execute bit as the rule reads a file.
         let listing = [
             &LISTING[..2],
             &["-r"],
@@ -309,20 +329,26 @@ impl Side<'_> {
         .concat();
         let listing: Vec<&OsStr> = listing.iter().map(OsStr::new).collect();
         let unlisted = || Crash::new(Text::from(format!("unreadable frozen files of {commit}")));
-        let files = tree_entries(&git_read(self.top, &own, &listing)?.ok_or_else(unlisted)?);
+        let printed = git_read(self.top, &own, &listing)?.ok_or_else(unlisted)?;
+        let records = printed.split(|&byte| byte == 0);
+        let records = records.filter(|record| !record.is_empty());
         let tree = Side {
             commit: None,
             ..*self
         };
-        for entry in &files {
-            if !entry.regular || !covered(&entry.path) {
+        for (record, entry) in records.zip(&tree_entries(&printed)) {
+            let Ok(name) = str::from_utf8(&entry.path) else {
+                continue;
+            };
+            if !entry.regular || !below(name) || !covered(&entry.path) {
                 continue;
             }
-            let name = String::from_utf8_lossy(&entry.path).into_owned();
-            let stored = bound_blob(self.top, &own, commit, &name, entry)?;
-            if tree.file(&name)?.as_deref() != Some(stored.as_slice()) {
-                let how = "is not held with the bytes of the base's blob: the working tree lacks it, holds no regular file there, or holds other bytes";
-                return Ok(Some((name, how)));
+            let stored = bound_blob(self.top, &own, commit, name, entry)?;
+            let ran = record.starts_with(b"100755");
+            let held = tree.working(name)?;
+            if !held.is_some_and(|(bytes, runs)| bytes == stored && runs == ran) {
+                let how = "is not held with the bytes and the execute bit of the base's entry: the working tree lacks it, holds no regular file there, or holds other bytes or another execute bit";
+                return Ok(Some((name.to_owned(), how)));
             }
         }
         Ok(None)
