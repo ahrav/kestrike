@@ -159,10 +159,8 @@
 //!   `StoreError::Unknown` can commit after a survey reads the record short of retired. The loop's actuation
 //!   of that survey, where TICK-ORDER admits it (`zone_loop::actuate`), ends the entry, and this loop then
 //!   reads the receipt over its own retirement as a
-//!   rejection, which waits for the operator until the volume reads lost on a complete loss run
-//!   (ABANDON-ENTRY). An entry outlasts each survey the loop discards: where the write commits behind such a
-//!   survey, a later survey that reads the record retired under the same receipt finds the entry standing, and
-//!   an admitted `Replace` step resumes the abandon. The loop keeps at most `OWED_MAX` entries: with
+//!   rejection, which waits for the operator until the volume reads lost on a complete loss run.
+//!   The loop keeps at most `OWED_MAX` entries.
 //!   `OWED_MAX` kept and none of them the shard's, an abandon raises `Reason::Owed` after
 //!   `Reconciler::judge_spare` and ahead of its spend and its writes, and every entry stays. An attempt at
 //!   `u32::MAX` has no successor, so its abandon raises `Reason::Attempts` ahead of the retirement. The invariant:
@@ -178,20 +176,6 @@
 //!   shard names in no role and whose record is short of retired, refuses the start of a later replacement with a
 //!   step conflict alarm on every tick. The operator settles it: `Reconciler::create_replacement` repeats the stored
 //!   token and records the volume it made, and `Reconciler::retire` retires that volume.
-//!
-//! The create times and failure counts, the kept provider refusals, the displaced volumes, the rejected volumes and
-//! the owed abandons live in this loop's memory. A restarted loop repeats an issued token at once, counts failures
-//! from zero, and asks `Provider::admits` for an open receipt's layout ahead of its first spend. A displaced volume
-//! whose retirement the earlier process left unfinished stays
-//! recorded active and named by no shard; while it lists impaired or lost it counts beside every loss of the zone
-//! (CORRELATED-HOLD), and the operator retires it with `Reconciler::retire`. A rejection lasts beyond its process
-//! through the replacement's retired state: a restarted loop judges a replacement whose record reads short of
-//! retired by that record and its own listings, and names and flips it when they read clean. An abandon whose
-//! retirement an earlier process committed ahead of a failed receipt write reads as a rejection to a restarted loop:
-//! the receipt takes the ordinary `Created` path, which raises `Reason::Foreign` where the step reaches its read of
-//! the retired record, until the volume reads lost on a complete loss run, when ABANDON-ENTRY moves the receipt, or
-//! until the operator settles the shard. In a running loop, a retired-state write that returns
-//! `StoreError::Unknown` can commit after the read of the survey whose actuation ends its entry (ABANDON-OWED).
 
 use std::collections::BTreeMap;
 
