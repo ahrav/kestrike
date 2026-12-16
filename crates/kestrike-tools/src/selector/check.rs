@@ -1603,6 +1603,7 @@ fn lines(tokens: &Tokens, text: &str, scope: Option<usize>) -> Vec<Line> {
                 name: listed_name(word(text, name)),
                 attributes: groups
                     .iter()
+                    .filter(|group| !lint_level(tokens, text, **group))
                     .map(|group| spelled(tokens, text, *group))
                     .collect(),
                 paths: installing
@@ -1628,6 +1629,15 @@ fn lines(tokens: &Tokens, text: &str, scope: Option<usize>) -> Vec<Line> {
         }
     }
     found
+}
+
+const LINT_LEVELS: [&str; 5] = ["allow", "expect", "warn", "deny", "forbid"];
+
+fn lint_level(tokens: &Tokens, text: &str, group: usize) -> bool {
+    let inside = siblings(tokens, Some(group));
+    inside.len() == 2
+        && LINT_LEVELS.contains(&word(text, inside[0].1))
+        && bracketed(&inside, 1, Bracket::Parenthesis).is_some()
 }
 
 /// `plain_names` returns a fault that names `path` and the line of the first `mod` item among
@@ -2114,14 +2124,12 @@ const STORAGE_LIBRARY: [(&str, &str); 34] = [
 
 /// `Split` partitions a kernel crate module's unit tests between the library and dedicated test
 /// targets. In [`own_unit_tests`] order, `library` pairs each module file that defines its own
-/// `unit_test!` with the test-name prefix the library target keeps. `above` judges the outer
-/// attributes of each `mod` item above a keeper's own.
+/// `unit_test!` with the test-name prefix the library target keeps.
 struct Split {
     module: &'static str,
     target: &'static str,
     library: &'static [(&'static str, &'static str)],
     loom: &'static [&'static str],
-    above: fn(&[String]) -> Option<&'static str>,
 }
 
 const FAILOVER: Split = Split {
@@ -2129,7 +2137,6 @@ const FAILOVER: Split = Split {
     target: "failover_unit",
     library: &FAILOVER_LIBRARY,
     loom: &[],
-    above: failover_line,
 };
 
 const STORAGE_LOOM: [&str; 14] = [
@@ -2154,7 +2161,6 @@ const STORAGE: Split = Split {
     target: "storage_unit",
     library: &STORAGE_LIBRARY,
     loom: &STORAGE_LOOM,
-    above: storage_line,
 };
 
 fn stem(file: &str) -> &str {
@@ -2222,9 +2228,8 @@ struct Tree<'a> {
 enum Mount {
     /// `Absent` means the chain ends above the file: a link holds zero declarations of the next
     /// segment, declares the file's own module inline, carries a `path` above the last link, or
-    /// names a module whose file does not exist. A refused link above a file that [`may_keep`]
-    /// rules out as a keeper is `Absent`. `Absent` holds the diagnostic of the first failing
-    /// link from the tree's `mod.rs`.
+    /// names a module whose file does not exist. `Absent` holds the diagnostic of the first
+    /// failing link from the tree's `mod.rs`.
     Absent(Text),
     /// `Declared` holds `None` where each link is one `mod` item that the tree's `above` or `own`
     /// admits and that its outer attributes alone gate. Otherwise it holds the diagnostic of the
@@ -2363,17 +2368,6 @@ fn failover_line(attributes: &[String]) -> Option<&'static str> {
     }
 }
 
-const LINT_LEVELS: [&str; 5] = ["allow(", "expect(", "warn(", "deny(", "forbid("];
-
-fn storage_line(attributes: &[String]) -> Option<&'static str> {
-    let deciding: Vec<String> = attributes
-        .iter()
-        .filter(|attribute| !LINT_LEVELS.iter().any(|level| attribute.starts_with(level)))
-        .cloned()
-        .collect();
-    failover_line(&deciding)
-}
-
 const OTHER_FILE: &str = " without one #[path] this check resolves to the keeper's file";
 
 /// `path_mount` checks the keeper's `mod` item when `file` has a nonstandard module path. It
@@ -2414,8 +2408,7 @@ fn path_mount(line: &Line, base: &str, file: &str, beside: LineRule<'_>) -> Opti
 /// one. For each remaining nonfinal link, `tree.above` checks the attributes. For a remaining final
 /// file declaration, `tree.own` checks them when `file` equals `{module}.rs` or `{module}/mod.rs`,
 /// and [`path_mount`] checks the item for every other `file`. `chain` keeps the first broken link's
-/// diagnostic and reads the deeper links. A broken link above a file that [`may_keep`] rules out as
-/// a keeper also returns `Mount::Absent`.
+/// diagnostic and reads the deeper links.
 fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result<Mount, Error> {
     let segments: Vec<&str> = module.split('/').collect();
     let (mut parent, mut inline): (PathBuf, Vec<usize>) = (PathBuf::from("mod.rs"), Vec::new());
@@ -2481,9 +2474,6 @@ fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result
             path_mount(line, &base, file, tree.beside)
         };
         if let Some(words) = refused {
-            if failed.is_none() && !last && !may_keep(&tree.directory.join(file)) {
-                return Ok(Mount::Absent(keeper(words)));
-            }
             failed.get_or_insert_with(|| keeper(words));
         }
         if !line.file {
@@ -2610,8 +2600,8 @@ fn loads(directory: &Path, parents: &mut Parents) -> Result<Loads, Error> {
     Ok(found)
 }
 
-/// `path_mounted` reads the files of `unreached`, the files below `directory` that [`chain`]
-/// classes `Absent`, that [`may_keep`] does not rule out. It returns each one that defines a
+/// `path_mounted` reads the files of `unreached`, the files below `directory` that [`may_keep`]
+/// accepts and [`chain`] classifies as `Absent`. It returns each one that defines a
 /// `unit_test!` and that the walk of [`loads`] identifies as a possible module target, with its
 /// definitions and the problem. `path_mounted` reads files only when `unreached` contains a
 /// candidate.
@@ -2620,16 +2610,12 @@ fn path_mounted(
     unreached: Vec<String>,
     parents: &mut Parents,
 ) -> Result<Vec<(String, Vec<UnitTest>, Text)>, Error> {
-    let keepers: Vec<String> = unreached
-        .into_iter()
-        .filter(|file| may_keep(&directory.join(file)))
-        .collect();
-    if keepers.is_empty() {
+    if unreached.is_empty() {
         return Ok(Vec::new());
     }
     let loads = loads(directory, parents)?;
     let mut found = Vec::new();
-    for file in keepers {
+    for file in unreached {
         let name = stem(&file).rsplit('/').next().unwrap_or_default();
         let call = loads
             .calls
@@ -2703,7 +2689,7 @@ impl Split {
             _ => Some(UNREAD_LINE),
         };
         let beside = |attributes: &[String]| match (counted, attributes) {
-            (Build::Ordinary, _) => (self.above)(attributes),
+            (Build::Ordinary, _) => failover_line(attributes),
             (Build::Loom, [one]) if LOOM_LINES.contains(&one.as_str()) => None,
             (Build::Loom, []) => Some(other_build(counted)),
             (Build::Loom, [one]) if ORDINARY_LINES.contains(&one.as_str()) => {
@@ -2714,7 +2700,7 @@ impl Split {
         let tree = Tree {
             directory,
             shown: &shown,
-            above: &self.above,
+            above: &failover_line,
             own: &own,
             beside: &beside,
         };
@@ -2974,6 +2960,9 @@ fn net_library(top: &Path) -> Result<Result<NetLibrary, Text>, Error> {
         beside: &net_line,
     };
     let mut own = own_unit_tests(&directory, |file| {
+        if !may_keep(&directory.join(file)) {
+            return Ok(false);
+        }
         Ok(match chain(&tree, stem(file), file, &mut parents)? {
             Mount::Absent(_) => {
                 unreached.push(file.to_owned());

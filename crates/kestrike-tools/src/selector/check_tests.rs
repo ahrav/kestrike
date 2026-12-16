@@ -5305,3 +5305,52 @@ fn a_failover_holder_the_check_cannot_follow_is_a_refusal_that_names_the_first_l
     }
     assert_eq!(found, expected);
 }
+
+#[test]
+fn a_lint_level_on_a_mod_line_above_a_keeper_of_net_keeps_its_tests() {
+    let unread = "crates/kestrike/src/net/mod.rs declares the keeper client under attributes outside the forms this check reads";
+    let rows = [
+        ("#[allow(dead_code)]\nmod client;\n", true),
+        (
+            "#[expect(dead_code, reason = \"a reason\")]\nmod client;\n",
+            true,
+        ),
+        (
+            "#[warn(missing_docs)]\n#[cfg(test)]\n#[deny(unused)]\nmod client;\n",
+            true,
+        ),
+        ("#[forbid(unsafe_code)]\nmod client;\n", true),
+        ("#[cfg_attr(test, allow(dead_code))]\nmod client;\n", false),
+        ("#[allow]\nmod client;\n", false),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (line, read) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("mod.rs"), "\nmod client;\n", &format!("\n{line}"));
+        let kept = format!("#[cfg(test)]\n{KEEPER}");
+        replace_in(&net.join("client.rs"), &kept, "");
+        fs::create_dir(net.join("client")).expect("the directory is made");
+        fs::write(net.join("client/route.rs"), kept).expect("the file is written");
+        let loaded = scratch.loaded();
+        found.push((line, net_rules(&loaded)));
+        let cited = if read {
+            let moved = moved(&loaded, &["net::client::"], &["net::client::route::"]);
+            [vec![LEFT_OUT.to_owned()], moved].concat()
+        } else {
+            [vec![unread.to_owned()], client_moved(&loaded)].concat()
+        };
+        expected.push((line, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_file_that_cannot_keep_is_passed_over_before_a_link_of_its_chain_is_read() {
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    append_to(&net.join("fetch.rs"), "/*\n");
+    fs::create_dir(net.join("fetch")).expect("the directory is made");
+    fs::write(net.join("fetch/plain.rs"), "fn plain() {}\n").expect("the file is written");
+    assert_eq!(net_rules(&scratch.loaded()), (Vec::new(), Vec::new()));
+}
