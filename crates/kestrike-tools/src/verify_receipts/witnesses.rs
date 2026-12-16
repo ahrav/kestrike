@@ -212,10 +212,10 @@ pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot
             let (name, text) = placed_root(&package, binary)?
                 .ok_or_else(|| Fault::new("IndexError", "list index out of range"))?;
             let directory = package.join("src");
-            let listed = if library {
-                "unittests src/lib.rs".to_owned()
-            } else {
-                format!("src/{target}.rs")
+            let listed = match &rooted {
+                _ if library => "unittests src/lib.rs".to_owned(),
+                Rooting::Source(path) => path.clone(),
+                _ => format!("src/{target}.rs"),
             };
             (text, directory.clone(), directory.join(name), listed)
         }
