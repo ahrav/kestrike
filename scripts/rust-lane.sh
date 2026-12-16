@@ -2308,6 +2308,7 @@ quint() {
             || [ -e "${above:-/}/commondir" ] || [ -L "${above:-/}/commondir" ]; }; }; then
         for word in --git-dir --git-common-dir; do
           if ! found=$("${own[@]}" git -C "${above:-/}" rev-parse --path-format=absolute "$word" && printf x) \
+            || [[ $found != /*$'\nx' ]] \
             || ! found=$(cd -P -- "${found%$'\nx'}" && pwd -P && printf x); then
             refusal="git rev-parse $word could not name a directory at ${above:-/} for $EVIDENCE, whose earlier records a Quint $kind removes"
             break

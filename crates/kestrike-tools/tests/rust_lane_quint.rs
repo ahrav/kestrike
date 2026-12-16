@@ -2135,6 +2135,56 @@ fn a_run_ends_at_a_git_directory_whose_head_is_a_dangling_link() {
     kept(&held, "a dangling HEAD");
 }
 
+#[test]
+fn a_run_ends_at_a_git_read_of_the_chain_that_fails_or_names_no_directory() {
+    let directory_line = |word: &str, root: &Path, held: &Path| {
+        format!(
+            "::error::git rev-parse {word} could not name a directory at {} for {}, whose earlier \
+             records a Quint run removes\n",
+            root.display(),
+            held.display()
+        )
+    };
+    let rows = [
+        ("rev-parse", "exit 0", "--git-dir"),
+        ("rev-parse", "echo relative; exit 0", "--git-dir"),
+        (
+            "rev-parse",
+            "echo 'fatal: the stand-in names none' >&2; exit 128",
+            "--git-dir",
+        ),
+        ("--git-common-dir", "exit 0", "--git-common-dir"),
+        ("ls-files", "exit 128", ""),
+    ];
+    for (word, body, named) in rows {
+        let lane = Lane::new();
+        let root = rooted(&lane, false);
+        directory(&root.join("x"), 0o700);
+        directory(&root.join("relative"), 0o700);
+        let held = root.join("held");
+        earlier(&held);
+        let script = format!(
+            "#!/bin/bash\ncase \" $* \" in *\" {word} \"*) {body} ;; esac\nexec \"$STUB_GIT\" \"$@\"\n"
+        );
+        executable(&lane.bin().join("git"), &script);
+        let mut command = quint(&lane, &root, &["quint", "1"]);
+        command.env("EVIDENCE", &held).env("STUB_GIT", which("git"));
+        let step = lane.run(command);
+        let row = format!("{word}: {body}");
+        assert_eq!(step.code, Some(1), "{row}: {}", shown(&step));
+        assert_eq!(calls(&lane), "", "{row}");
+        let line = match named {
+            "" => format!(
+                "::error::git ls-files could not list {}, whose earlier records a Quint run removes\n",
+                held.display()
+            ),
+            named => directory_line(named, &root, &held),
+        };
+        assert!(step.stderr.ends_with(&line), "{row}: {}", shown(&step));
+        kept(&held, &row);
+    }
+}
+
 /// The join uses the checkout's index to decide whether cleanup would remove a tracked file.
 #[test]
 fn the_lane_reads_its_checkout_under_five_exported_variables_that_name_another_repository() {
