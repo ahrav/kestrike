@@ -1830,13 +1830,14 @@ and closes on one line, and it refuses:
   outside a code span, in the same paragraph, with no link closed between the two. The reader ends
   a paragraph at a blank line, at a fenced block and, behind at most three spaces, at a heading
   line that opens with `#`, at a thematic break, at the line that opens a bullet item or an item
-  of number 1 with content, at the first line of the paragraph that opens with a quote mark, and
-  at a line of quote marks alone. It reads through every other line: a table row, an item of
-  another number, a line under a heading, a quote inside a quote and a line behind more than
-  three spaces. So it can veil the parentheses of a `](` that a page shows behind such a line,
-  and it veils none that a page reads as a link's. Inside a link's parentheses it also refuses a
-  backtick, `<`, `$` and `![`. A `](` that closes no link is text, which the rules of this list
-  read as any other;
+  of number 1 with content, at a line that opens with a quote mark where no line of the paragraph
+  holds one among the marks that open it, and at a line of quote marks alone. It reads through
+  every other line: a table row, an item of another number, a line under a heading, a quote
+  inside a quote and a line behind more than three spaces. So it can veil the parentheses of a
+  `](` that a page shows behind such a line, and it ends no paragraph where a page reads on, so
+  a link's destination stays veiled. Inside a link's parentheses it also refuses a backtick, `<`,
+  `$` and `![`. A `](` that closes no link is text, which the rules of this list read as any
+  other;
 - a line that opens with `[`, behind indentation, quote marks and list marks, and holds no `]`
   behind it or holds `]:` there: a link reference definition, which a page does not show;
 - in a table, from the line above a delimiter row to the next blank line, a row with more cells than

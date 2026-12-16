@@ -456,8 +456,9 @@ const ANCHORED: &str = "the-gate-holds";
 /// row reports that the mark stands veiled alone, a `count` row counts 0 places, a cut at the
 /// mark finds no place, and an `out` row reports the mark as present. A field's joined region
 /// keeps the destination veiled behind a character of several bytes, a link's text can open on
-/// the line above its destination, in a list item and in a quote's paragraph that runs on through
-/// lines without its mark, and an escaped parenthesis stays inside its destination.
+/// the line above its destination, in a list item, in a quote that a list item holds and in a
+/// quote's paragraph that runs on through lines without its mark, and an escaped parenthesis
+/// stays inside its destination.
 #[test]
 fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_place_of_a_row() {
     let tree = Tree::new();
@@ -483,6 +484,16 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
         (
             "lazy.md",
             "> See [the\nstep, which a quote's\n===\nparagraph keeps\n> to its end](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "listed.md",
+            "- > See [the\n  > step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
+        (
+            "second.md",
+            "2. > See [the\n   > step](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
         ("escapes.md", "See [a](b\\)the-gate-holds\\(c) d.\n", "[]"),
@@ -623,7 +634,7 @@ fn a_mark_in_parentheses_that_close_no_link_holds_its_place() {
         ("heading.md", "# See [name\n](the-gate-holds) here.\n"),
         ("bullets.md", "- See [name\n- b](the-gate-holds).\n"),
         ("numbered.md", "1. See [name\n01) b](the-gate-holds).\n"),
-        ("ruled.md", "See [name\n* * *\nb](the-gate-holds).\n"),
+        ("ruled.md", "See [name\n***\nb](the-gate-holds).\n"),
         ("quoted.md", "See [name\n> b](the-gate-holds).\n"),
         ("parted.md", "> See [name\n>\n> b](the-gate-holds).\n"),
     ] {

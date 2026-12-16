@@ -160,7 +160,10 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         if ends {
             brackets = Brackets::default();
         }
-        brackets.quoted |= begins == Some(Begins::Quote);
+        brackets.quoted |= line
+            .bytes()
+            .take_while(|byte| CONTAINER.contains(byte))
+            .any(|byte| byte == b'>');
         let spans = spans(line).map_err(refused)?;
         let linked = prose(line, &spans, &mut brackets).map_err(refused)?;
         veils.extend(
@@ -360,9 +363,10 @@ fn closer(bytes: &[u8], mut at: usize, length: usize) -> Option<usize> {
 
 /// `open` counts unmatched, unescaped `[` outside code in the paragraph. The earliest `dead` of
 /// them precede a link, so a `]` matching one of those openers acts as a literal bracket.
-/// `quoted` is set once a line of the paragraph opens with a quote mark. The reader ends a
-/// paragraph at a blank line, at a fenced block and at a line that [`begins`] a block. A page
-/// ends it at each of these, so the reader counts no fewer openers than a page.
+/// `quoted` is set once a line of the paragraph holds a quote mark among the marks that open it,
+/// behind a list mark as well. The reader ends a paragraph at a blank line, at a fenced block and
+/// at a line that [`begins`] a block. A page ends it at each of these, so the reader counts no
+/// fewer openers than a page.
 #[derive(Default)]
 struct Brackets {
     open: usize,
