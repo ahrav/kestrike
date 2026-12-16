@@ -72,6 +72,7 @@ pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std:
 pub(crate) enum Put {
     /// The write renames the record into place, as `state::publish` does.
     Replacing,
+    /// The write links the record at a vacant name, as `state::lodged_first` does.
     First,
 }
 
@@ -304,10 +305,10 @@ impl Owner for Binder {
         lock: OwnerLock,
         serial: &str,
         whole: Option<&Recorded>,
-        _: Left<'_>,
+        left: Left<'_>,
         _: Ahead<'_>,
     ) -> Result<Recorded, String> {
-        Binder::release_under(self, lock, serial, whole)
+        Binder::release_under(self, lock, serial, whole, left)
     }
 
     fn waits_behind_its_bind(&self) -> bool {
@@ -1402,9 +1403,9 @@ fn confirmed(
 /// the recovery does, and appends any recovery diagnostics to `notes`. If `state::replaced` or
 /// `state::foreign_staging` matches the `line` error, `published` preserves the other writer's entry at `name` or at
 /// its staging name. After any other `line` error, `published` attempts cleanup at `name` through
-/// `state::remove_read`, then links `spare` at `name` only if `name` is vacant. `Unpublished::spared` is true
-/// exactly when the recovery makes that link, and `Unpublished::foreign` is true when the recovery leaves another
-/// writer's entry at `name` or at the removal's aside name.
+/// `state::remove_read`, then links `spare` at `name` only if `name` is vacant.
+/// `Unpublished::foreign` is true when the recovery leaves another writer's entry at `name` or at the removal's
+/// aside name.
 pub(crate) fn published(
     dir: &Path,
     name: &str,
@@ -1453,8 +1454,8 @@ pub(crate) fn published(
     })
 }
 
-/// `Unpublished` preserves the original `publish` error. `spared` records whether the recovery linked `spare` at
-/// `name`, and `foreign` whether the recovery left another writer's entry at `name` or at the removal's aside name.
+/// `Unpublished` preserves the original `publish` error. `foreign` records whether the recovery left another
+/// writer's entry at `name` or at the removal's aside name.
 #[derive(Debug)]
 pub(crate) struct Unpublished {
     pub(crate) error: std::io::Error,
@@ -1709,7 +1710,9 @@ pub(crate) fn owner_by(
             let workload = admitted_workload(&exercise)?;
             let loaded = sha256_of(&workload);
             chosen(var, ordinal, &loaded)?;
-            let (word, _, mut shape) = exercise.kinded(&workload)?;
+            let pair = cpus()?;
+            startable(&pair)?;
+            let (word, _, shape) = exercise.kinded(&workload, Some(pair))?;
             let launch = (exercise.base.launch.as_ref()).ok_or_else(|| Reader::name("LAUNCH"))?;
             let held = entered_state(&exercise.base.state, owner, launch)?;
             exercise.base.state = pinned(&held);
@@ -1720,9 +1723,6 @@ pub(crate) fn owner_by(
             let serial = serial_named(serial, binder.recorded_serial()?)?;
             started(&exercise.base.state, ordinal, &exercise.base)?;
             unentered(&exercise.base.state, ordinal)?;
-            let pair = cpus()?;
-            startable(&pair)?;
-            shape.cpus = Some(pair);
             Ok((ordinal, shape, (serial, loaded), binder, held))
         });
         match read {
@@ -2133,7 +2133,7 @@ pub(crate) fn start_as<U: Units>(
 /// `worded` returns the workload's kind word and the SHA-256 of the one snapshot the word was read from.
 fn worded(exercise: &Exercise) -> Result<(String, String), String> {
     let workload = admitted_workload(exercise)?;
-    let (word, _, _) = exercise.kinded(&workload)?;
+    let (word, _, _) = exercise.kinded(&workload, None)?;
     Ok((word, sha256_of(&workload)))
 }
 
@@ -2870,7 +2870,7 @@ pub(crate) fn filled<C: Call>(
     let read = outside_state(&exercise.base.state, &inputs(exercise)).and_then(|()| {
         reserved(&exercise.base.state, "fill", FILL_RESERVE)?;
         let workload = exercise.snapshot()?;
-        let (pattern, _) = exercise.shaped(&workload)?;
+        let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         clean(&exercise.base.state, last, &opening, &exercise.base)?;
         let peer = peer(exercise)?;
@@ -3171,7 +3171,7 @@ pub(crate) fn checked<C: Call>(
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
         let workload = exercise.snapshot()?;
-        let (pattern, _) = exercise.shaped(&workload)?;
+        let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         let start = started(dir, last, base)?;
         let clean = clean(dir, last, &opening, base)?;

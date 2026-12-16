@@ -53,11 +53,14 @@ impl Shape {
         }
     }
 
-    /// The count of states of the probe `late`: the states up to the recipe's last action for a
-    /// declared length under a recipe, and one state past [`Shape::length`] for every other case.
+    /// The `late` probe uses the states through the recipe's last action when the case has a recipe
+    /// and its declared trace length differs from that count. Otherwise, the probe uses one state
+    /// past [`Shape::length`].
     fn late(&self) -> usize {
         match self.trace {
-            Some(_) if self.recipe > 0 => self.recipe + 1,
+            Some(length) if self.recipe > 0 && usize::from(length) != self.recipe + 1 => {
+                self.recipe + 1
+            }
             _ => self.length() + 1,
         }
     }
