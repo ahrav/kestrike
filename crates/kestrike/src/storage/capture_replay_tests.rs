@@ -34,7 +34,8 @@
 //! publication for that model id, or against zero where no word is recorded. While the storage stands, at the
 //! initial state and after each of the 37 steps that are
 //! neither a `crash` nor a `load`, each state is compared on: the live, bound and retiring entries by slot, as
-//! the slot's state, incarnation and step word, and for a resident slot as the entry its tables hold, which is
+//! the slot's state, incarnation and step word, zero for a bound entry and nonzero for a live one, and for a
+//! resident slot as the entry its tables hold, which is
 //! its reservation's; the free units, as the allocator's free set through the unit map and its total;
 //! the free and owned counts of the raw ledger; the insert clock; the cursor while a pass is in flight and not
 //! abandoned, and that no pass stands where the model's phase is not `capture`; `t0`, which the pass itself
@@ -426,11 +427,11 @@ impl<'s> Replay<'s> {
                 if unit != Err(CaptureError::Released) {
                     return Err("complete of a pass the storage would publish".into());
                 }
-                let saved = storage.capture_saved(counter);
-                self.saved = saved.map_err(|error| format!("complete {error:?}"))?;
                 if submitted {
                     return Err("complete submitted a unit of a released pass".into());
                 }
+                let saved = storage.capture_saved(counter);
+                self.saved = saved.map_err(|error| format!("complete {error:?}"))?;
                 finish_test_capture(storage, counter)
                     .map_err(|error| format!("finish {error:?}"))?;
                 self.checkpoint = (self.emitted.iter().chain(&self.saved).cloned()).collect();
@@ -483,26 +484,30 @@ impl<'s> Replay<'s> {
             })
             .collect();
         access.release();
-        // A completed owner's slot is resident ahead of its publication, with a zero step word.
-        const SETS: [(&str, SlotState); 3] = [
-            ("live", SlotState::Resident),
-            ("bound", SlotState::Resident),
-            ("retiring", SlotState::Retired),
+        // A completed owner's slot is resident ahead of its publication with a zero step word, and its
+        // publication gives the slot a nonzero one: the slot's step word tells a bound entry from a live one.
+        const SETS: [(&str, SlotState, bool); 3] = [
+            ("live", SlotState::Resident, true),
+            ("bound", SlotState::Resident, false),
+            ("retiring", SlotState::Retired, false),
         ];
-        let held: Vec<(Entry, SlotState)> = (SETS.iter())
-            .flat_map(|(set, held_as)| entries(st, set).into_iter().map(|e| (e, *held_as)))
+        let held: Vec<(Entry, SlotState, bool)> = (SETS.iter())
+            .flat_map(|(set, held_as, stepped)| {
+                let named = entries(st, set).into_iter();
+                named.map(|e| (e, *held_as, *stepped))
+            })
             .collect();
         // A model entry names one of the slots, and no two entries of the three sets name the same one.
-        if let Some((e, _)) = held.iter().find(|(e, _)| e.slot >= SLOTS) {
+        if let Some((e, ..)) = held.iter().find(|(e, ..)| e.slot >= SLOTS) {
             return Err(format!("slot {}", e.slot));
         }
         for (slot, word) in slot_words.into_iter().enumerate() {
             let (state, incarnation) = self.storage.slot_state(SlotIndex(slot)).unwrap();
-            let mut named = held.iter().filter(|(e, _)| e.slot == slot);
+            let mut named = held.iter().filter(|(e, ..)| e.slot == slot);
             let agrees = match (named.next(), named.next()) {
                 (None, _) => (state, word) == (SlotState::Free, 0),
                 (Some(_), Some(_)) => false,
-                (Some((e, held_as)), None) => self.names.entry(e).is_some_and(|entry| {
+                (Some((e, held_as, stepped)), None) => self.names.entry(e).is_some_and(|entry| {
                     let id = AllocationId::of_record_tag(entry.allocation);
                     // The removal clears the step word, where the model's retiring entry keeps its step.
                     let insert = if *held_as == SlotState::Retired {
@@ -514,6 +519,7 @@ impl<'s> Replay<'s> {
                     let kept =
                         *held_as != SlotState::Resident || stored[slot].as_ref() == Some(entry);
                     kept && (state, incarnation, word) == (*held_as, id.incarnation(), insert)
+                        && (word != 0) == *stepped
                 }),
             };
             if !agrees {
@@ -760,13 +766,13 @@ fn a_driver_that_drops_a_scan_or_a_release_fails_at_that_state() {
     }
 }
 
-/// Each of twenty-nine recorded values, changed alone, fails its trace at the state it changes, on the component
+/// Each of thirty-two recorded values, changed alone, fails its trace at the state it changes, on the component
 /// the value belongs to: among them an entry's insertion step in each set that holds one, a slot that two of
 /// the live, bound and retiring sets name, and a slot, a free unit and a key outside the model's.
 #[test]
 fn an_altered_capture_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 29] = [
+    let rows: [(&str, &str, Edit); 32] = [
         ("reuse", "state 1: slot 0", |trace| {
             st(trace, 1)["bound"]["#set"][0]["insert"] = int(1);
         }),
@@ -778,6 +784,16 @@ fn an_altered_capture_trace_fails_at_the_state_it_changes() {
         }),
         ("reuse", "state 2: slot 0", |trace| {
             st(trace, 2)["live"]["#set"][0]["insert"] = int(2);
+        }),
+        ("reuse", "state 1: slot 0", |trace| {
+            let bound = st(trace, 1)["bound"].clone();
+            st(trace, 1)["live"] = bound;
+            st(trace, 1)["bound"] = empty();
+        }),
+        ("reuse", "state 2: slot 0", |trace| {
+            let live = st(trace, 2)["live"].clone();
+            st(trace, 2)["bound"] = live;
+            st(trace, 2)["live"] = empty();
         }),
         ("reuse", "state 1: free units", |trace| {
             st(trace, 1)["free"] = serde_json::json!({ "#set": [int(1), int(2)] });
@@ -814,6 +830,10 @@ fn an_altered_capture_trace_fails_at_the_state_it_changes() {
         }),
         ("reuse", "state 11: side list", |trace| {
             st(trace, 11)["side"]["#set"][0]["unit"] = int(1);
+        }),
+        ("reuse", "state 11: side list", |trace| {
+            let live = st(trace, 11)["live"]["#set"][0].clone();
+            st(trace, 11)["side"]["#set"][0] = live;
         }),
         ("visited", "state 9: checkpoint", |trace| {
             st(trace, 9)["checkpoint"] = empty();
