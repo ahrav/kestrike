@@ -21,7 +21,7 @@ use super::hosted::{
     Free, Given, Kind, START_WORDS, Start, Step, check, free_hugepages, guarded, notified, parse,
     started,
 };
-use crate::bind::HeldDirectory;
+use crate::bind::{HeldDirectory, Mappings};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{HugepageSize, PoolKind};
 
@@ -162,11 +162,24 @@ fn run_start(
 }
 
 /// [`run_start`] for the start `kind` of `start`'s words, with `state` as
-/// the state directory it holds open.
+/// the state directory it holds open, over the fixture's inventory.
 fn run_in(
     kind: Kind,
     start: &Start,
     state: &HeldDirectory,
+    script: (Option<Stage>, Option<Plant>),
+    counts: &[Option<Free>],
+    ready: bool,
+) -> Shown {
+    run_over(kind, start, state, &mappings(false), script, counts, ready)
+}
+
+/// [`run_in`] over `inventory` as the mappings the start is given.
+fn run_over(
+    kind: Kind,
+    start: &Start,
+    state: &HeldDirectory,
+    inventory: &Mappings,
     (fail, plant): (Option<Stage>, Option<Plant>),
     counts: &[Option<Free>],
     ready: bool,
@@ -187,7 +200,7 @@ fn run_in(
         words: start,
         run: RUN,
         state,
-        mappings: &mappings(false),
+        mappings: inventory,
     };
     let (_, ok) = started(
         given,
@@ -672,6 +685,40 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
     let facts = ["failed", "held", "second"].map(|key| value(&end, key));
     assert_eq!(facts, ["unstarted", "none", "unasked"]);
     let _ = std::fs::remove_dir_all(&state);
+}
+
+/// A start over an inventory another instance or an earlier boot wrote
+/// ends unstarted, for `serve` and `start-fail` alike: no stage is called,
+/// so no environment probes a device the inventory names, no stage's time
+/// is recorded, no second count is asked for, and the end record names no
+/// stage and a release with nothing to run.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_over_a_stale_inventory_ends_unstarted_with_no_stage_called() {
+    let mut other = mappings(false);
+    other.instance = "i-0fffffffffffffff0".into();
+    let mut earlier = mappings(false);
+    earlier.boot = "earlier".into();
+    for (step, stale) in [("serve", &other), ("start-fail", &earlier)] {
+        let state = scratch("stale");
+        let (kind, start) = start_of(step, &state, ROUTED);
+        let two = [free(10), free(10)];
+        let held = held(&state);
+        let shown = run_over(kind, &start, &held, stale, (None, None), &two, true);
+        assert!(!shown.ok && !shown.reported, "{step}");
+        assert_eq!(shown.reads, [(0, 0), (0, 0)], "{step}: no stage called");
+        assert!(!state.join("ready").exists(), "{step}");
+        let end = record(&state, "end");
+        let facts = ["ready", "failed", "held", "second", "ok"].map(|key| value(&end, key));
+        let expected = ["false", "unstarted", "none", "unasked", "false"];
+        assert_eq!(facts, expected, "{step}");
+        let timed = end.iter().filter(|(key, _)| key.starts_with("us.")).count();
+        assert_eq!(timed, 0, "{step}: no stage's time: {end:?}");
+        let _ = std::fs::remove_dir_all(&state);
+    }
 }
 
 /// The words' engine budget is the start's: a stage whose charge passes
