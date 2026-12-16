@@ -34,7 +34,12 @@ interval or, for a driver's load phase, over a span of no time gives a note and 
 a latency row where more than one in a thousand of the requests it expects ended with another
 outcome: a hit row expects the steady GETs of a key of the population, every GET in the hit
 gate's file, the large row those of the large object, and the fills' row the steady GETs of a
-key outside the population with their fills; the note names both counts.
+key outside the population with their fills; the note names both counts. A throughput row
+stands on the requests its phase started, counted by record size, the body size of a class of
+the workload file: it gives a note with those counts and no line where a record size of positive
+weight has no request that the phase started, or where more than one in a thousand of the
+requests of one record size ended otherwise than as an acknowledged fill in the load phase or a
+hit in the saturation phase.
 A driver's file is refused where its header, its rows or its counts differ from the tape of the
 workload file and the header's seed, where a row of a closed loop starts ahead of the row before
 it or the loop holds more requests in flight than the

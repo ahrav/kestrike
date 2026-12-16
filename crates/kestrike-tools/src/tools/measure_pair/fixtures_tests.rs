@@ -238,9 +238,14 @@ pub(crate) fn driver() -> Vec<String> {
 /// one latency; and 392 saturation hits, four in flight, that end inside a phase of exactly
 /// `saturation_s`.
 pub(crate) fn driver_of(seed: u64) -> Vec<String> {
-    let workload = workload();
+    driver_for(&workload(), seed)
+}
+
+/// The lines of [`driver_of`] for `workload`, a workload file of [`WORKLOAD`]'s rates, spans
+/// and population, and `seed`.
+pub(crate) fn driver_for(workload: &Workload, seed: u64) -> Vec<String> {
     let mut tape_text = Vec::new();
-    tape::write(&workload, seed, &mut tape_text).expect("the tape is written");
+    tape::write(workload, seed, &mut tape_text).expect("the tape is written");
     let tape_text = String::from_utf8(tape_text).expect("the tape is UTF-8");
     let mut sections: Vec<Vec<(u64, u64, usize)>> = Vec::new();
     for line in tape_text.lines().skip(1) {
