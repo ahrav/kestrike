@@ -63,7 +63,6 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     ///
     /// The call applies at most `terminal_burst` terminals and submits at most `submit_burst` commands.
     /// `validate_bytes` limits the bytes of arrived reads one call folds into their running header and chunk checksums.
-    /// The call works only while `out` has at least two spare slots and pushes at most one `Chunk` and one `Done` per operation, so `out` keeps its capacity; an `out` with fewer than two spare slots gets no events and no terminal applies.
     /// Operations share the byte budget in slot order, starting one slot later each call that serves: a call with at least two spare output slots, a live operation and work to do (a taken terminal, a ready read, a waiting read the share has room for, a sweep, the proven stop, or a metadata command the call submits).
     /// A call with fewer than two spare output slots, or with room and nothing to do, leaves the cursor, so every ready operation is visited within `read_ops` calls that have room, however many calls without room fall between them.
     /// The call visits the operations with work, and every live operation at or past `next_deadline`, after a proven stop or once the volume is lost; on a lost volume every call that serves visits the live operations in slot order while two output slots stay spare, so every live operation free to end, one with nothing outstanding or verifying arrived bytes, ends `Lost` within as many calls with room as operations are live.
