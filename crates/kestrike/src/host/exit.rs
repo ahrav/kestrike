@@ -46,7 +46,8 @@ pub enum Exit {
 impl Exit {
     /// Whether the process parks: it keeps running, holds no device and rereads its role once per view period, and
     /// leaves with [`Rerun::RoleChanged`] when the role changed, with [`Rerun::Records`] when a role read fails on
-    /// a withdrawn store client, and with [`Exit::Stopped`] on its stop request.
+    /// a withdrawn store client, with [`Rerun::Unwound`] when a role read unwinds, and with [`Exit::Stopped`] on
+    /// its stop request.
     /// [`Exit::Retire`], [`Exit::Refused`] and [`Exit::Retired`] park; every other kind ends the process.
     pub fn parks(&self) -> bool {
         match self {
@@ -78,7 +79,9 @@ pub enum Rerun {
     /// the tenure's duties submitted to the store lane completed as `host::lane::Done::Panicked`: the job unwound
     /// on the lane thread or that thread ended with the job outstanding, and the possibly-named set the job carried
     /// is lost. In builds whose panics unwind, a restart or fresh sequence that unwinds inside `recover` ends
-    /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`.
+    /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`. So does a role read that
+    /// unwinds, ahead of a sequence in `incarnation::begin` and in a park's or a standby's wait (`serve::wait_with`),
+    /// and the caller's clock or lookup that unwinds in `incarnation::begin`.
     Unwound,
     /// A waiting standby's takeover refused and `Takeover::next` returned `takeover::Next::Restart`. The next
     /// incarnation reads its role. If the record names this host as owner, the incarnation runs the same-host
@@ -126,6 +129,8 @@ pub enum Rerun {
 pub enum Refusal {
     Restart(restart::Check),
     Fresh(fresh::Check),
-    /// `recover::single_exit` keeps `refused.check` here when a single-reach sequence parks.
+    /// `recover::single_exit` keeps `refused.check` here when a single-reach sequence parks, and
+    /// `incarnation::begin` builds it with `SingleReachCheck::Reach` where it refuses a record of another reach
+    /// than its reserving fencer serves, ahead of every sequence.
     SingleReach(single_reach::SingleReachCheck),
 }

@@ -366,7 +366,10 @@ pub struct Ended<'a, D: Disk> {
     /// carries is past `E = 0`, or, for a refusal that carries no target, its check is one that follows the
     /// acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as the coverage
     /// refusals that park are. A bump of unknown reply and every refusal ahead of the bump read false, as does
-    /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart.
+    /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart. The
+    /// fresh arm of single reach reads the refusal's recovery target in its place, the record as that sequence
+    /// observed it, which a refusal ahead of the bump can carry past `E = 0` as well; `incarnation::begin`
+    /// refuses a record of single reach ahead of that arm, so no park reads the value from it.
     pub bumped: bool,
 }
 
