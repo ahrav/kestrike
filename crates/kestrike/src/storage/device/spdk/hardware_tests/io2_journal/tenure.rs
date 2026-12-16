@@ -76,7 +76,7 @@ pub(super) fn journal(storage: &Storage<TestPlatform>) -> Option<Journal> {
 
 /// One open tenure of the module over a rig's volume: live behind a cold open, with its suffix log open once [`Tenure::log`] returned `Ok`.
 ///
-/// The tenure's store is a simulated store that holds the tenure's shard record alone, seeded at the volume's session. The tenure keeps it, with the one possibly-named set its Publish settled, until its shut.
+/// The tenure's store is a simulated store that holds the tenure's shard alone, its record and that record's coverage pages, seeded at the volume's session. The tenure keeps it, with the one possibly-named set its Publish settled, until its shut.
 pub(crate) struct Tenure<'s, 'a, D: Disk> {
     pub(super) volume: RigVolume<'s, 'a, D>,
     layout: Layout,
@@ -92,7 +92,7 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
         self.store.as_ref().map(|store| store.read.value())
     }
 
-    /// The tenure's volume beside its one possibly-named set, behind an opening of the log that returned `Ok`; `None` ahead of one and behind an opening that was refused, whose set may name no slot or hold the reservation of a stage that was cut. The set is the one the first Publish settled, with that checkpoint's slot named: a capture pass of the tenure stages its units through it, so the pass reserves no slot the store's record names.
+    /// The tenure's volume beside its one possibly-named set, once the opening of the log returned `Ok`, and still behind a later call of [`Tenure::log`], which is refused as opened before; `None` ahead of the opening and where the opening was refused, whose set may name no slot or hold the reservation of a stage that was cut. The set is the one the first Publish settled, with that checkpoint's slot named: a capture pass of the tenure stages its units through it, so the pass reserves no slot the store's record names.
     pub(crate) fn parts(&mut self) -> Option<(&mut RigVolume<'s, 'a, D>, &mut PossiblyNamed)> {
         let store = self.store.as_mut().filter(|_| self.logged)?;
         Some((&mut self.volume, &mut store.possible))
@@ -334,7 +334,7 @@ fn commanded<'s, 'a, R: CellRig<'a>>(
     ended.unwrap_or_else(|| Err("unfinished".to_owned()))
 }
 
-/// The tenure's store: the client of a simulated store that holds the tenure's shard record alone, the tenure's one set of the slots that record may name, the read the store committed last, and the record's generation, owner and attempts.
+/// The tenure's store: the client of a simulated store that holds the tenure's shard alone, its record and that record's coverage pages, the tenure's one set of the slots that record may name, the read the store committed last, and the record's generation, owner and attempts.
 struct Store {
     client: Client<Shared, MemLog>,
     possible: PossiblyNamed,
