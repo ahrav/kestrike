@@ -74,7 +74,7 @@ fn records() -> [(&'static str, Mappings); 3] {
 
 fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(
-        &std::env::temp_dir(),
+        &super::fixture::temp_base(),
         &format!("mappings-other-format-{name}"),
         0o700,
     )

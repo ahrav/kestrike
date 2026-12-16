@@ -176,7 +176,10 @@
 //!   replacement's attach event owes one attachment slot (ATTACH-DEBT) and holds a role until the flip makes that
 //!   host the owner.
 //!   A created replacement whose surveyed record reads `Retired` or `Deleted` (`retired`) keeps its step and its
-//!   host, and the step raises `Foreign` (VERIFY-BEFORE-NAMING in `zone_loop::replace`). The role count of
+//!   host, and the step attaches, names and flips nothing. It raises `Foreign` where it reaches its read of that
+//!   record (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Ahead of that read it goes to the abandon where the
+//!   volume reads lost on a complete loss run (ABANDON-ENTRY) and where the loop keeps the entry of its own
+//!   abandon of that receipt attempt, which goes on to the receipt's write (ABANDON-OWED). The role count of
 //!   `Zone::new`, the `picked` tally and the deploy phase's designations (DESIGNATING in `zone_loop::deploy`)
 //!   each count a replacement only while its record reads short of retired.
 //!   A step whose receipt's layout the create step refuses ahead of its spend (CREATE-AFTER-ISSUE in
