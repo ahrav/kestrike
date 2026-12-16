@@ -20,6 +20,7 @@ pub(super) enum Rooting {
     First,
     /// The crate's binary root: the target's one table names `src/main.rs`.
     Binary,
+    Source(String),
     Tests,
     Elsewhere(String),
     /// `Unbuilt` means the named test target at `tests/<target>.rs` falls outside the set the
@@ -39,7 +40,18 @@ impl Rooting {
                 "the manifest of {krate} builds no test target {target} at tests/{target}.rs"
             )),
             Self::Unread(clause) => Some(format!("the manifest of {krate} {clause}")),
-            Self::First | Self::Binary | Self::Tests => None,
+            Self::First | Self::Binary | Self::Source(_) | Self::Tests => None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn cited_refusal(&self, krate: &str, target: &str) -> Option<String> {
+        match self {
+            Self::Source(path) => Some(format!(
+                "the manifest of {krate} roots {target} at {path}, and a cited test is read from \
+                 src/lib.rs or src/main.rs alone"
+            )),
+            _ => self.refusal(krate, target, "a cited test"),
         }
     }
 }
@@ -152,8 +164,9 @@ fn rooted_at(path: &str, test: bool, target: &str) -> Rooting {
     let flat = format!("{target}.rs");
     match components(path).as_deref() {
         Some(["tests", file]) if test && *file == flat => Rooting::Tests,
+        Some(["src", "lib.rs"]) => Rooting::First,
         Some(["src", "main.rs"]) => Rooting::Binary,
-        Some(["src", file]) if file.ends_with(".rs") => Rooting::First,
+        Some(["src", file]) if file.ends_with(".rs") => Rooting::Source(path.to_owned()),
         _ => Rooting::Elsewhere(path.to_owned()),
     }
 }

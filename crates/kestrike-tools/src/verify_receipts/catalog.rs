@@ -499,18 +499,20 @@ impl<'a> Catalog<'a> {
                 rooting
             }
         };
-        let refusal = rooting.refusal(krate, target, "a cited test");
-        if let Some(words) = refusal.filter(|_| !holder) {
-            return Ok(Read::Refused(Text::from(words)));
-        }
-        Ok(Read::From(match rooting {
-            Rooting::First | Rooting::Binary if holder => Origin::Roots,
-            Rooting::First => Origin::Library,
-            Rooting::Binary => Origin::Binary,
-            Rooting::Tests | Rooting::Elsewhere(_) | Rooting::Unbuilt | Rooting::Unread(_) => {
-                Origin::Target(target.to_owned())
+        let read = |origin| Read::From(origin);
+        Ok(match rooting {
+            Rooting::First | Rooting::Binary | Rooting::Source(_) if holder => read(Origin::Roots),
+            Rooting::First => read(Origin::Library),
+            Rooting::Binary => read(Origin::Binary),
+            Rooting::Tests => read(Origin::Target(target.to_owned())),
+            Rooting::Elsewhere(_) | Rooting::Unbuilt | Rooting::Unread(_) if holder => {
+                read(Origin::Target(target.to_owned()))
             }
-        }))
+            Rooting::Source(_) | Rooting::Elsewhere(_) | Rooting::Unbuilt | Rooting::Unread(_) => {
+                let words = rooting.cited_refusal(krate, target);
+                words.map_or(Read::Nothing, |words| Read::Refused(Text::from(words)))
+            }
+        })
     }
 }
 

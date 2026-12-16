@@ -1297,6 +1297,29 @@ fn a_library_place_of_another_crate_is_read_where_the_manifest_roots_the_library
     );
 }
 
+#[test]
+fn a_target_at_another_file_of_src_is_refused_for_another_crate_s_place() {
+    let (library, unit) = (declaring("library"), declaring("unit"));
+    let manifest =
+        "[package]\nname = \"far\"\n\n[[test]]\nname = \"unit\"\npath = \"src/unit.rs\"\n";
+    let files = [
+        ("Cargo.toml", manifest),
+        ("src/lib.rs", library.as_str()),
+        ("src/unit.rs", unit.as_str()),
+    ];
+    let refused = unrooted(
+        "unit",
+        "roots unit at src/unit.rs, and a cited test is read from src/lib.rs or src/main.rs alone",
+    );
+    for call in ["library", "unit"] {
+        assert_eq!(far("unit", &files, call), refused, "{call}");
+    }
+    let rooted = manifest.replace("src/unit.rs", "src/lib.rs");
+    let files = [("Cargo.toml", rooted.as_str()), files[1], files[2]];
+    assert_eq!(far("unit", &files, "library"), Ok(Vec::new()));
+    assert_eq!(far("unit", &files, "unit"), lacking("unit"));
+}
+
 /// The source reader takes the crate name `*` for every crate. An ordinary crate of that name
 /// that requires tests ends the judgment with a fault, so its list places no test: the cited
 /// test is a test of the library of `duo` with the control's text, no other list names it, and a

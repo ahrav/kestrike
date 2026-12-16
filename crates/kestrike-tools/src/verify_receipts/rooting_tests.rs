@@ -104,7 +104,11 @@ fn a_target_one_table_declares_is_rooted_by_that_table() {
         ),
         (
             format!("{OPEN}{}", table("test", "\"src/unit.rs\"")),
-            Rooting::First,
+            Rooting::Source("src/unit.rs".to_owned()),
+        ),
+        (
+            format!("{OPEN}{}", table("bin", "\"./src/unit.rs\"")),
+            Rooting::Source("./src/unit.rs".to_owned()),
         ),
         (
             format!("{OPEN}{}", table("bin", "\"src/main.rs\"")),
