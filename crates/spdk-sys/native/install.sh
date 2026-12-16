@@ -128,6 +128,34 @@ read_rows() {
   while IFS= read -r row; do into+=("$row"); done < "$1" || die "reading $1"
 }
 
+sum_row() {
+  local row=$1 name=$2 mark=
+  [[ $name != *$'\r'* ]] || return 1
+  if [[ $name == *\\* || $name == *$'\n'* ]]; then
+    mark=\\
+    name=${name//\\/\\\\}
+    name=${name//$'\n'/\\n}
+  fi
+  [[ $row =~ ^(\\?)[0-9a-f]{64}\ \ (.*)$ && ${BASH_REMATCH[1]} == "$mark" && ${BASH_REMATCH[2]} == "$name" ]]
+}
+
+publish() {
+  local file=$1 beside=$2 written
+  written=$(mktemp "$beside/.written.XXXXXX") || die "making a file in $beside"
+  cat > "$written" && chmod "$(printf '%o' $((0666 & ~$(umask))))" "$written" && mv -fT -- "$written" "$file" \
+    || { rm -f -- "$written"; die "writing $file"; }
+}
+
+destinations() {
+  local name
+  for name in DESTDIR MAKEFLAGS GNUMAKEFLAGS prefix; do
+    [ -z "${!name:-}" ] || die "the environment sets $name, which can move the installation away from PREFIX; unset it"
+  done
+  for name in CONFIG_PREFIX CONFIG_LIBDIR bindir libdir includedir; do
+    [ -z "${!name+set}" ] || die "the environment sets $name, which can move the installation away from PREFIX; unset it"
+  done
+}
+
 # `patch_names ROOT LIST` writes the NUL-terminated names of ROOT/patches/*.patch to LIST in C-locale order and
 # reads them into the caller's array `names`. It exits 1 unless it reads one name per NUL byte written.
 patch_names() {
@@ -142,12 +170,14 @@ patch_names() {
 # `patches ROOT DIR` prints the sha256 of the `sha256sum` lines of ROOT/patches/*.patch and writes
 # DIR/patches.list.
 patches() {
-  local root=$1 names patch line listing=
+  local root=$1 names patch row listing=
   patch_names "$root" "$2/patches.list"
   for patch in "${names[@]}"; do
-    [ -f "$root/$patch" ] && line=$(cd "$root" && sha256sum -- "$patch") \
+    [ -f "$root/$patch" ] && row=$(cd "$root" && sha256sum -- "$patch" && echo .) \
       || die "hashing the patches under native/patches"
-    listing+=$line$'\n'
+    [[ $row == *$'\n'. ]] && sum_row "${row%$'\n'.}" "$patch" \
+      || die "the digest line \`${row%.}\` is not that of native/$patch"
+    listing+=${row%.}
   done
   printf '%s' "$listing" | sha256sum | cut -c1-64
 }
@@ -168,7 +198,7 @@ build_inputs() {
 
 measure() (
   local libdir=$1 includedir=$2 dir=$3 scratch digests archives slice files jobs=() job i compilers sums=() line
-  local spdk=() rte=() lines=() patchset inputs configure names written
+  local spdk=() rte=() lines=() patchset inputs configure names name written
   scratch=$(mktemp -d) || die "making a scratch directory"
   trap 'wait; rm -rf "$scratch"' EXIT
   (
@@ -185,6 +215,9 @@ measure() (
     || die "listing the archives in $libdir"
   read_names "$scratch/archives" "$written" "the archives in $libdir"
   archives=("${names[@]}")
+  for name in "${archives[@]}"; do
+    [ -f "$libdir/$name" ] || die "$libdir/$name is no regular file"
+  done
   slice=$(((${#archives[@]} + 3) / 4))
   for ((i = 0; i < ${#archives[@]}; i += slice)); do
     files=("${archives[@]:i:slice}")
@@ -203,8 +236,7 @@ measure() (
   [ "${#sums[@]}" -eq "${#archives[@]}" ] \
     || die "read ${#sums[@]} digests of the ${#archives[@]} archives in $libdir"
   for i in "${!archives[@]}"; do
-    [[ ${sums[i]} =~ ^(\\?)[0-9a-f]{64}\ \ (.*)$ ]] \
-      && [[ -n ${BASH_REMATCH[1]} || ${BASH_REMATCH[2]} == "${archives[i]}" ]] \
+    sum_row "${sums[i]}" "${archives[i]}" \
       || die "the digest line \`${sums[i]}\` is not that of ${archives[i]} in $libdir"
   done
   for line in "${sums[@]}"; do
@@ -243,15 +275,17 @@ normalize_include_root() {
 
 # `record` and `build` run in subshells, so each one's EXIT trap removes its own scratch tree on every exit.
 record() (
-  local prefix=$1 pc target cflags core includedir roots libs sanitizer install line recorded scratch measured
-  local sources source headers rows=()
+  local prefix=$1 pc target cflags core includedir roots libs sanitizer install line recorded scratch
+  local sources source found headers status=0 rows=()
   local build=$prefix/share/spdk-sys/build.txt
   [ -f "$build" ] || die "$prefix holds no $build; only the controlled build writes a lineage"
   # The one Source line select.rs (lineage) requires of a record.
-  sources=$(grep -c '^Source: ' "$build") || true
+  sources=$(grep -c '^Source: ' "$build") || [ $? -eq 1 ] || die "reading $build"
   [ "$sources" -eq 1 ] || die "$build names its Source $sources times; the controlled build writes one"
-  source=$(grep '^Source: ' "$build")
-  [[ $source == "Source: "?* ]] || die "$build names an empty Source"
+  source="Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT"
+  found=$(grep '^Source: ' "$build") || die "reading $build"
+  [ "$found" = "$source" ] \
+    || die "$build names \`$found\`, not the \`$source\` this script pins; build the install again with this script"
   pc=$prefix/lib/pkgconfig
   target=$(uname -m)-unknown-linux-gnu
   read -r -a cflags <<<"$(PKG_CONFIG_PATH=$pc PKG_CONFIG_LIBDIR=$pc pkg-config --cflags libdpdk spdk_nvme spdk_env_dpdk)"
@@ -278,25 +312,35 @@ record() (
   recorded=$(sed -n 's/^Header digest: //p' "$install" | head -n 1)
   [ "$recorded" = "$headers" ] \
     || die "$install records headers with digest ${recorded:-none}, and this install's headers digest $headers; the digest covers rte_build_config.h, which names the install's prefix, so only a build at the record's standing prefix matches; run regenerate.sh against this install, then install.sh record $prefix"
-  scratch=$(mktemp -d)
+  scratch=$(mktemp -d) || die "making a scratch directory"
   trap 'rm -rf "$scratch"' EXIT
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
-  measured=$(< "$scratch/measured")
-  [ "$measured" = "$(grep -v '^Source: ' "$build")" ] \
-    || die "$prefix measures other than its controlled build recorded in $build"
-  ! grep -qxE 'Build inputs: (unrecorded|stale)' <<<"$measured" \
-    || die "$prefix holds no build-inputs.txt naming every input this script names"
   read_rows "$scratch/measured" rows
+  cmp -s <(printf '%s\n' "$source" "${rows[@]}") "$build" \
+    || die "$prefix measures other than its controlled build recorded in $build"
+  [[ ! ${rows[1]:-} =~ ^Build\ inputs:\ (unrecorded|stale)$ ]] \
+    || die "$prefix holds no build-inputs.txt naming every input this script names"
   [[ ${rows[0]:-} =~ ^Patches:\ [0-9a-f]{64}$ && ${rows[1]:-} =~ ^Build\ inputs:\ [0-9a-f]{64}$ ]] \
     || die "the measurement of $prefix opens with other lines than its Patches and Build inputs digests"
-  # The complete record is assembled in scratch before the committed file is opened for writing.
-  grep -v -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$install" > "$scratch/record"
+  grep -v -E '^(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$install" > "$scratch/record" \
+    || [ $? -eq 1 ] || die "reading $install"
+  grep -qE $'\r(Source|Patches|Build inputs|Compilers|Configure|Archive): ' "$scratch/record" || status=$?
+  case $status in
+    0) die "$install holds a Source, Patches, Build inputs, Compilers, Configure or Archive field behind a carriage return, where its readers start a line; run regenerate.sh against this install, then install.sh record $prefix" ;;
+    1) ;;
+    *) die "reading the record assembled from $install" ;;
+  esac
   printf '%s\n' "$source" "${rows[0]}" >> "$scratch/record"
-  cat "$scratch/record" > "$install"
-  echo "install.sh: wrote the lineage of $prefix to $install"
+  if cmp -s "$scratch/record" "$install"; then
+    echo "install.sh: $install holds the lineage of $prefix"
+  else
+    publish "$install" src/generated < "$scratch/record"
+    echo "install.sh: wrote the lineage of $prefix to $install"
+  fi
 )
 
 build() (
+  destinations
   local spelled=$1 prefix part tree spdk dpdk option variable variables=() names patch applied
   shift
   # The build measures and records PREFIX, so the installation goes there and nowhere else.
@@ -347,7 +391,8 @@ build() (
   grep -qxF "Patches: $applied" "$tree/lineage" \
     || die "native/patches hashes otherwise than the set this build applied, whose digest is $applied; $prefix holds that build's install and no build.txt, so empty it and build again from a checkout that keeps its patches through the build"
   { echo "Source: SPDK $spdk DPDK $dpdk"
-    cat "$tree/lineage"; } > "$prefix/share/spdk-sys/build.txt"
+    cat "$tree/lineage"; } > "$tree/build.txt"
+  publish "$prefix/share/spdk-sys/build.txt" "$prefix/share/spdk-sys" < "$tree/build.txt"
   record "$prefix"
 )
 

@@ -505,9 +505,28 @@ fn a_lineage_needs_each_of_its_two_lines_once_and_refuses_a_line_of_a_measuremen
             std::format!("{HEAD}{archive}"),
             "holds a `Archive: ` line, which measures one build",
         ),
+        (
+            std::format!("{whole}Note: n\rBuild inputs: {inputs}\n"),
+            "holds a `Build inputs: ` line, which measures one build",
+        ),
+        (
+            std::format!("{HEAD}Note: n\r{archive}"),
+            "holds a `Archive: ` line, which measures one build",
+        ),
+        (
+            std::format!("{whole}Note: n\rPatches: {patches}\n"),
+            "`Patches: ` 2 times",
+        ),
     ] {
         let refused = crate::select::lineage(&broken).unwrap_err();
         assert!(refused.contains(reason), "{reason}: {refused}");
+    }
+    for ends in [
+        std::format!("{HEAD}Note: n\rSource: SPDK a DPDK b\rPatches: {patches}\n"),
+        whole.replace('\n', "\r\n"),
+    ] {
+        let read = crate::select::lineage(&ends);
+        assert_eq!(read, Ok(Some(lineage.clone())), "{ends:?}");
     }
     let root = crate::generators_tests::scratch("install-records");
     let installs = root.join(crate::select::INSTALLS);
@@ -1095,6 +1114,55 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
         "{stderr}"
     );
     assert_eq!(read_if_present(&called), None, "a refused build called git");
+    let absent = root.join("absent");
+    for (name, value) in [
+        ("DESTDIR", "/elsewhere"),
+        ("prefix", "/elsewhere"),
+        ("MAKEFLAGS", "DESTDIR=/elsewhere"),
+        ("GNUMAKEFLAGS", "-e"),
+        ("CONFIG_PREFIX", "/elsewhere"),
+        ("CONFIG_LIBDIR", ""),
+        ("bindir", "/elsewhere/bin"),
+        ("libdir", ""),
+        ("includedir", "/elsewhere/include"),
+    ] {
+        let refused = bash(&stub)
+            .arg(&script)
+            .arg("build")
+            .arg(&absent)
+            .env(name, value)
+            .output()
+            .unwrap();
+        let stderr = std::string::String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success(), "{name}: {stderr}");
+        let reason = std::format!(
+            "install.sh: the environment sets {name}, which can move the installation away from PREFIX"
+        );
+        assert!(stderr.contains(&reason), "{name}: {stderr}");
+        assert_eq!(
+            read_if_present(&called),
+            None,
+            "{name}: a refused build called git"
+        );
+        assert!(
+            !absent.exists(),
+            "{name}: the refused build made its prefix"
+        );
+    }
+    let reached = bash(&stub)
+        .arg(&script)
+        .arg("build")
+        .arg(&absent)
+        .env("DESTDIR", "")
+        .output()
+        .unwrap();
+    let stderr = std::string::String::from_utf8_lossy(&reached.stderr);
+    assert!(!reached.status.success(), "{stderr}");
+    let words = read_if_present(&called);
+    assert!(
+        unlisted(root, &stderr) || words.is_some_and(|words| words.starts_with("clone ")),
+        "an empty DESTDIR keeps the build from its clone: {stderr}"
+    );
 }
 
 fn recording_git(stub: &Path) -> PathBuf {
@@ -1299,19 +1367,29 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
         assert!(!refused.status.success());
         std::string::String::from_utf8(refused.stderr).unwrap()
     };
+    let pinned = std::format!(
+        "Source: SPDK {} DPDK {}",
+        pinned("SPDK_COMMIT"),
+        pinned("DPDK_COMMIT")
+    );
+    let other = |found: &str| std::format!("names `{found}`, not the `{pinned}` this script pins");
     for (build, reason) in [
-        ("Patches: p\n", "names its Source 0 times"),
+        ("Patches: p\n", "names its Source 0 times".to_string()),
         (
             "Source: SPDK a DPDK b\nSource: SPDK a DPDK b\n",
-            "names its Source 2 times",
+            "names its Source 2 times".to_string(),
         ),
-        ("Source: \nPatches: p\n", "names an empty Source"),
+        ("Source: \nPatches: p\n", other("Source: ")),
+        (
+            "Source: SPDK a DPDK b\nPatches: p\n",
+            other("Source: SPDK a DPDK b"),
+        ),
     ] {
         std::fs::write(share.join("build.txt"), build).unwrap();
         let stderr = record();
-        assert!(stderr.contains(reason), "{build:?}: {stderr}");
+        assert!(stderr.contains(&reason), "{build:?}: {stderr}");
     }
-    std::fs::write(share.join("build.txt"), "Source: SPDK a DPDK b\n").unwrap();
+    std::fs::write(share.join("build.txt"), std::format!("{pinned}\n")).unwrap();
     for name in ["libdpdk", "spdk_nvme", "spdk_env_dpdk"] {
         std::fs::write(
             pc.join(std::format!("{name}.pc")),
@@ -1355,23 +1433,25 @@ fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_
         ],
         "the lines the patch takes out of spdk_env_init"
     );
-    let added = body('+', "+++");
-    let direct: Vec<&&str> = added
-        .iter()
-        .filter(|line| line.contains("stderr") || line.contains("ERR_print_errors_fp"))
-        .collect();
-    assert!(direct.is_empty(), "the patch adds {direct:?}");
-    let count = |line: &str| added.iter().filter(|added| **added == line).count();
-    for (line, times) in [
-        (
+    assert_eq!(
+        body('+', "+++"),
+        [
+            "/* Each line of OpenSSL's error queue reaches SPDK's log as one error line. */",
+            "static int",
+            "openssl_error_logged(const char *line, size_t len, void *ctx)",
+            "{",
+            "(void)ctx;",
+            r#"SPDK_ERRLOG("%.*s", len > INT_MAX ? INT_MAX : (int)len, line);"#,
+            "return 1;",
+            "}",
+            "",
             r#"SPDK_ERRLOG("Failed to create openssl settings object\n");"#,
-            1,
-        ),
-        (r#"SPDK_ERRLOG("Failed to initialize OpenSSL\n");"#, 1),
-        ("ERR_print_errors_cb(openssl_error_logged, NULL);", 2),
-    ] {
-        assert_eq!(count(line), times, "{line}");
-    }
+            "ERR_print_errors_cb(openssl_error_logged, NULL);",
+            r#"SPDK_ERRLOG("Failed to initialize OpenSSL\n");"#,
+            "ERR_print_errors_cb(openssl_error_logged, NULL);",
+        ],
+        "the lines the patch adds: the callback and each branch's two log calls"
+    );
 }
 
 #[cfg(not(spdk_sys_asan))]

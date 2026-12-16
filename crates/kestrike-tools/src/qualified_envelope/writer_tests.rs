@@ -19,7 +19,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch as Owned;
 use crate::python::{hexdigest, truthy};
 use crate::qualified_envelope::records::{
-    Unread, checkout_path, exhausted, pure, read_closed, read_json, sha256,
+    Unread, checkout_path, exhausted, lineage, pure, read_closed, read_json, sha256,
 };
 use crate::qualified_envelope::{
     ACCELERATORS, Accel, Args, AsanArgs, Basis, Domain, QemuArgs, Refusal, Run, WriterFault,
@@ -612,7 +612,7 @@ const LONG: &str = concat!(
 /// fault where the script raised, or where it computed on an inventory entry whose deadline is a float,
 /// a sentence where the script's recursion ended it, and a code point unassigned in Unicode 13.0
 /// written as itself.
-const OTHERWISE: [(&str, &str, Expected); 46] = [
+const OTHERWISE: [(&str, &str, Expected); 49] = [
     (
         "an inventory member nested past 1000 levels",
         "RecursionError: ",
@@ -852,6 +852,27 @@ const OTHERWISE: [(&str, &str, Expected); 46] = [
         "{",
         Expected::Fault(
             "the inventory's qemu entry.namespace_cases[0].deadline_seconds holds 30.5, where an integer is required",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Patches names its digest",
+        "{",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds 0 lines that start with Source; a record's lineage holds Source and Patches once each",
+        ),
+    ),
+    (
+        "a record whose one lineage line is Patches refuses unrecorded",
+        "the lineage unrecorded is not e3bc43df06000e62b5fe651a73de5e7d0f86d36ce3a2b7e1e824ad0f0222766c,",
+        Expected::Sentence(
+            "<case>/installs/x86_64-unknown-linux-gnu-native-asan holds 0 lines that start with Source; a record's lineage holds Source and Patches once each",
+        ),
+    ),
+    (
+        "a committed record with lineage names its digest",
+        "{",
+        Expected::Sentence(
+            "<top>/crates/spdk-sys/src/generated/installs/x86_64-unknown-linux-gnu-x86-64-v2 holds 0 lines that start with Patches; a record's lineage holds Source and Patches once each",
         ),
     ),
     (
@@ -1662,17 +1683,78 @@ fn the_lineage_names_the_record_s_digest_or_unrecorded_and_a_stale_one_is_refuse
     }
     let lines = group("lineage lines");
     let row = |name: &str| named(&lines, name).expect("the row locks nothing");
-    let mut record = planted("<case>/installs/x86_64-unknown-linux-gnu-native-asan");
-    record.extend_from_slice(format!("Patches: {}\n", "b".repeat(64)).as_bytes());
-    let digest = hexdigest(&record);
-    let lineaged = written(row(
+    for name in [
         "a record whose one lineage line is Patches names its digest",
-    ));
-    assert_eq!(member(&lineaged, &["native", "lineage"]), &string(&digest));
-    let stale = sentence(row(
         "a record whose one lineage line is Patches refuses unrecorded",
-    ));
-    assert!(stale.contains(&format!("is not {digest}")), "{stale}");
+    ] {
+        let refused = sentence(row(name));
+        let reason = "holds 0 lines that start with Source; a record's lineage holds Source and \
+                      Patches once each";
+        assert!(refused.ends_with(reason), "{name}: {refused}");
+    }
+}
+
+#[test]
+fn a_lineage_holds_source_and_patches_once_each_with_a_value() {
+    let scratch = Owned::new("lineage-lines");
+    let record = scratch.0.join("record");
+    let path = Text::from_os(record.as_os_str());
+    let head = "Target: t\nHeader digest: h\nOutput: o\n";
+    let judged = |lines: &str| {
+        let text = format!("{head}{lines}");
+        fs::write(&record, &text).expect("the record is written");
+        let digest = hexdigest(text.as_bytes());
+        let named = lineage(&path, &Text::from(digest.as_str()));
+        (named, lineage(&path, &Text::from("unrecorded")), digest)
+    };
+    for whole in [
+        "Source: SPDK a DPDK b\nPatches: p\n",
+        "Patches: p\rSource: SPDK a DPDK b\r\n",
+    ] {
+        let (named, unrecorded, digest) = judged(whole);
+        assert_eq!(named, Ok(Text::from(digest.as_str())), "{whole:?}");
+        let stale = format!(
+            "the lineage unrecorded is not {digest}, the identity of {}; the record is stale",
+            record.display()
+        );
+        assert_eq!(
+            unrecorded,
+            Err(Refusal::Sentence(Text::from(stale))),
+            "{whole:?}"
+        );
+    }
+    for (lines, held) in [
+        ("Patches: p\n", "0 lines that start with Source"),
+        ("Source: SPDK a DPDK b\n", "0 lines that start with Patches"),
+        (
+            "Source: SPDK a DPDK b\nPatches: p\nPatches: p\n",
+            "2 lines that start with Patches",
+        ),
+        (
+            "Source: SPDK a DPDK b\rSource: SPDK a DPDK b\nPatches: p\n",
+            "2 lines that start with Source",
+        ),
+        (
+            "Source: \nPatches: p\n",
+            "a Source line that names no value",
+        ),
+        (
+            "Source: SPDK a DPDK b\nPatches: unrecorded\n",
+            "a Patches line that names no value",
+        ),
+        (
+            "Source: SPDK a DPDK b\nPatches: stale\n",
+            "a Patches line that names no value",
+        ),
+    ] {
+        let refusal = Refusal::Sentence(Text::from(format!(
+            "{} holds {held}; a record's lineage holds Source and Patches once each",
+            record.display()
+        )));
+        let (named, unrecorded, _) = judged(lines);
+        assert_eq!(named, Err(refusal.clone()), "{lines:?}");
+        assert_eq!(unrecorded, Err(refusal), "{lines:?}");
+    }
 }
 
 #[test]

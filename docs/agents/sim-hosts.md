@@ -1475,8 +1475,8 @@ Prepare the host once, as root unless a step says otherwise:
    checkout's record
    `crates/spdk-sys/src/generated/installs/aarch64-unknown-linux-gnu-neoverse-v2`.
    Where that record already names the pinned commits and the digest of
-   the checkout's patch set, the build writes the bytes the record
-   holds, and the checkout stays clean. The archive build accepts only
+   the checkout's patch set, the build leaves the record as it
+   stands, and the checkout stays clean. The archive build accepts only
    an install whose header digest equals the one in that record, which
    was taken from an install configured with `--prefix=/usr/local`. The
    installed `rte_build_config.h` holds the prefix, so an install under

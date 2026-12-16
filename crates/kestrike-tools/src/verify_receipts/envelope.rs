@@ -373,10 +373,8 @@ pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
     let read = str::from_utf8(&bytes).map_err(|error| {
         Fault::new("UnicodeDecodeError", text!(record, ": ", error.to_string()))
     })?;
-    let starts = |prefix: &str| {
-        read.split(['\n', '\r'])
-            .any(|line| line.starts_with(prefix))
-    };
+    let lines = || read.split(['\n', '\r']);
+    let starts = |prefix: &str| lines().any(|line| line.starts_with(prefix));
     if let Some(prefix) = MEASUREMENT_LINES.iter().find(|prefix| starts(prefix)) {
         return Ok(vec![text!(
             "the committed ",
@@ -387,6 +385,24 @@ pub fn lineage_gaps(envelope: &Object, top: &Path) -> Result<Vec<Text>, Fault> {
         )]);
     }
     let recorded = LINEAGE_LINES.iter().any(|prefix| starts(prefix));
+    for prefix in LINEAGE_LINES.iter().filter(|_| recorded) {
+        let values: Vec<&str> = lines()
+            .filter_map(|line| line.strip_prefix(prefix))
+            .collect();
+        let named = prefix.trim_end_matches(": ");
+        let held = match values.as_slice() {
+            ["" | "unrecorded" | "stale"] => text!("a ", named, " line that names no value"),
+            [_] => continue,
+            _ => text!(values.len().to_string(), " lines that start with ", named),
+        };
+        return Ok(vec![text!(
+            "the committed ",
+            said(install),
+            " holds ",
+            held,
+            "; a record's lineage holds Source and Patches once each"
+        )]);
+    }
     let expected = if recorded {
         python::hexdigest(&bytes)
     } else {

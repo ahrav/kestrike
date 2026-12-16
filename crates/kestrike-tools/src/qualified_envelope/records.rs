@@ -57,7 +57,7 @@ static OUTPUT: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?m)^Output: ({NONSPACE}+)$")));
 
 /// A line of the controlled native build's lineage in an install record.
-static LINEAGE_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^(Source|Patches): "));
+static LINEAGE_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^(Source|Patches): (.*)$"));
 
 /// Each matching line measures a single build.
 static MEASUREMENT_LINE: LazyLock<Regex> =
@@ -390,11 +390,19 @@ pub(super) fn recorded(record: &Text, bindings: &Text) -> Result<Recorded, Refus
 }
 
 /// `lineage` returns `identity` if it matches the install record's lineage identity: the SHA-256 of
-/// the record's bytes if its text matches [`LINEAGE_LINE`], or `unrecorded` otherwise. On a match,
-/// `lineage` reads the record again to compute the digest.
-/// `lineage` rejects [`MEASUREMENT_LINE`] lines because they measure a single build.
+/// the record's bytes if its text matches [`LINEAGE_LINE`], or `unrecorded` otherwise.
+/// `lineage` rejects [`MEASUREMENT_LINE`] lines because they measure a single build. A record with a
+/// lineage line must hold `Source` and `Patches` once each, with a value other than `unrecorded` or
+/// `stale`.
 pub(super) fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
-    let read = read_record(record, "record")?;
+    let bytes = read_bytes(record).map_err(|unread| unread.refusal(record, Some("record")))?;
+    let digest = hexdigest(&bytes);
+    let Ok(read) = String::from_utf8(bytes).map(newlines) else {
+        return Err(WriterFault::Undecoded {
+            path: record.clone(),
+        }
+        .into());
+    };
     if let Some(found) = MEASUREMENT_LINE.captures(&read) {
         let kind: &str = &found[1];
         return Err(Refusal::Sentence(text!(
@@ -404,10 +412,30 @@ pub(super) fn lineage(record: &Text, identity: &Text) -> Result<Text, Refusal> {
             ", which measures one build; a record's lineage holds Source and Patches alone"
         )));
     }
-    let expected = if LINEAGE_LINE.is_match(&read) {
-        sha256(record)?
-    } else {
+    let lines: Vec<(&str, &str)> = LINEAGE_LINE
+        .captures_iter(&read)
+        .map(|found| found.extract())
+        .map(|(_, [kind, value])| (kind, value))
+        .collect();
+    for kind in ["Source", "Patches"].iter().filter(|_| !lines.is_empty()) {
+        let of_kind = lines.iter().filter(|(found, _)| found == kind);
+        let values: Vec<&str> = of_kind.map(|(_, value)| *value).collect();
+        let held = match values.as_slice() {
+            ["" | "unrecorded" | "stale"] => text!("a ", *kind, " line that names no value"),
+            [_] => continue,
+            _ => text!(values.len().to_string(), " lines that start with ", *kind),
+        };
+        return Err(Refusal::Sentence(text!(
+            record,
+            " holds ",
+            held,
+            "; a record's lineage holds Source and Patches once each"
+        )));
+    }
+    let expected = if lines.is_empty() {
         Text::from("unrecorded")
+    } else {
+        Text::from(digest)
     };
     if *identity != expected {
         return Err(Refusal::Sentence(text!(

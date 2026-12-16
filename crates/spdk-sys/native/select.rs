@@ -57,18 +57,15 @@ pub struct Install {
 ///
 /// [`lineage`] rejects [`MEASUREMENT`] lines because they measure a single build.
 pub fn lineage(text: &str) -> Result<Option<Lineage>, String> {
-    if let Some(prefix) = MEASUREMENT
-        .iter()
-        .find(|prefix| text.lines().any(|line| line.starts_with(**prefix)))
-    {
+    let starts = |prefix: &str| lines(text).any(|line| line.starts_with(prefix));
+    if let Some(prefix) = MEASUREMENT.iter().find(|prefix| starts(prefix)) {
         return Err(std::format!(
             "the record holds a `{prefix}` line, which measures one build; a lineage holds the \
              `Source` and `Patches` lines alone, as \
              crates/spdk-sys/native/install.sh record writes them"
         ));
     }
-    let lines: Vec<&str> = text
-        .lines()
+    let lines: Vec<&str> = lines(text)
         .filter(|line| LINEAGE.iter().any(|prefix| line.starts_with(prefix)))
         .collect();
     if lines.is_empty() {
@@ -95,6 +92,10 @@ pub fn lineage(text: &str) -> Result<Option<Lineage>, String> {
         }
     }
     Ok(Some(Lineage { values }))
+}
+
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split(['\n', '\r'])
 }
 
 /// The target line an install record holds for an install of `target`

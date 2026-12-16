@@ -242,7 +242,7 @@ fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs()
     let top = top("lineage");
     let installs = top.0.join(INSTALLS);
     // A lone carriage return ends a line, so `Source: ` opens one.
-    let recorded = "Target: t\rSource: SPDK a DPDK b\n";
+    let recorded = "Target: t\rSource: SPDK a DPDK b\nPatches: p\n";
     fs::write(installs.join("built"), recorded).unwrap();
     let digest = python::hexdigest(recorded.as_bytes());
     fs::write(top.0.join("outside"), "Target: t\n").unwrap();
@@ -280,10 +280,45 @@ fn a_lineage_is_the_identity_of_a_committed_record_directly_under_the_installs()
             );
         }
     }
-    let patched = "Target: t\nPatches: p\n";
-    fs::write(installs.join("patched"), patched).unwrap();
-    let identity = format!(r#""{}""#, python::hexdigest(patched.as_bytes()));
-    assert_eq!(gaps(&top.0, &quoted("patched"), &identity), none);
+    for (lines, held) in [
+        ("Patches: p\n", "0 lines that start with Source"),
+        ("Source: SPDK a DPDK b\n", "0 lines that start with Patches"),
+        (
+            "Source: SPDK a DPDK b\nPatches: p\nPatches: p\n",
+            "2 lines that start with Patches",
+        ),
+        (
+            "Source: SPDK a DPDK b\rSource: SPDK a DPDK b\nPatches: p\n",
+            "2 lines that start with Source",
+        ),
+        (
+            "Source: \nPatches: p\n",
+            "a Source line that names no value",
+        ),
+        (
+            "Source: SPDK a DPDK b\nPatches: unrecorded\n",
+            "a Patches line that names no value",
+        ),
+        (
+            "Source: SPDK a DPDK b\nPatches: stale\n",
+            "a Patches line that names no value",
+        ),
+    ] {
+        let partial = format!("Target: t\n{lines}");
+        fs::write(installs.join("partial"), &partial).unwrap();
+        let gap = format!(
+            "the committed {INSTALLS}/partial holds {held}; a record's lineage holds Source and \
+             Patches once each"
+        );
+        let identity = format!(r#""{}""#, python::hexdigest(partial.as_bytes()));
+        for lineage in [r#""unrecorded""#.to_owned(), identity] {
+            assert_eq!(
+                gaps(&top.0, &quoted("partial"), &lineage),
+                std::slice::from_ref(&gap),
+                "{lines:?} {lineage}"
+            );
+        }
+    }
     fs::write(
         installs.join("noted"),
         "Target: t\nNote: Source: SPDK a DPDK b\n",
