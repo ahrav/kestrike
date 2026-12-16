@@ -282,10 +282,19 @@ impl Piece<'_> {
     }
 }
 
+/// The bytes of `slices` in order, in one allocation of their summed length, each slice copied whole.
+fn gathered<'s>(slices: impl Iterator<Item = &'s [u8]> + Clone) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(slices.clone().map(<[u8]>::len).sum());
+    for slice in slices {
+        bytes.extend_from_slice(slice);
+    }
+    bytes
+}
+
 impl Entry<'_> {
     /// The datagram's bytes as the device reads them now.
     fn bytes(&self) -> Vec<u8> {
-        self.pieces.iter().flat_map(Piece::bytes).copied().collect()
+        gathered(self.pieces.iter().map(Piece::bytes))
     }
 
     /// Bytes the link copied for this datagram.
@@ -698,11 +707,9 @@ impl<'a> Net<'a> {
         } else if self.chance(Draw::Loss, to, faults.loss) {
             base.drop = Some(Dropped::Fault);
         }
-        let bytes: Vec<u8> = std::iter::once(datagram.header)
-            .chain(datagram.payload.iter().map(Payload::bytes))
-            .flatten()
-            .copied()
-            .collect();
+        let bytes = gathered(
+            std::iter::once(datagram.header).chain(datagram.payload.iter().map(Payload::bytes)),
+        );
         let message = Message::decode(self.actor, to, ordinal, &bytes);
         let key = message.header.as_ref().map(ResendKey::of);
         let keys = &mut self.directions[to].resend_keys;
@@ -855,7 +862,7 @@ impl<'a> Net<'a> {
         if due > self.now {
             self.outcome(to, Class::Injected, Reason::Delayed);
         }
-        let sent = pieces.iter().flat_map(Piece::bytes).copied().collect();
+        let sent = gathered(pieces.iter().map(Piece::bytes));
         self.directions[to].queue.insert(
             at,
             Entry {
