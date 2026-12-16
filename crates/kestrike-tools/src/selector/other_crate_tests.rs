@@ -3,8 +3,9 @@
 //! [`load_inventory`] declares from them: the test stays out of the list of the target that holds the
 //! catalog job, is runnable by its own target's `unbuilt` list, and is refused where a second required
 //! target lists it. One case holds the checkout's declared lists to the derivation that gives every
-//! cited test to the holder's crate, less the tests it names, and [`checkout_with_tools_lists`] builds
-//! the inventory of the two lane cases.
+//! cited test to the holder's crate, less the tests it names, a second shows on planted lists that
+//! the same comparison reports each test another crate lists and no other difference, and
+//! [`checkout_with_tools_lists`] builds the inventory of the two lane cases.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -115,6 +116,7 @@ fn mismatch(reason: &str) -> Error {
     Error::Refused(Refusal::new(INVENTORY_MISMATCH, Text::from(reason)))
 }
 
+/// The checkout's inventory, registry and catalog, as the selector's loader reads and checks them.
 fn checkout() -> Committed {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let [inventory, registry, catalog]: [PathBuf; 3] =
@@ -166,6 +168,9 @@ fn at_mut<'v>(value: &'v mut Value, path: &[&str]) -> Option<&'v mut Value> {
     })
 }
 
+/// Two workspace records: `mixed` cites a test no list holds, a test of the holder's second target
+/// and, through a control, a case of the tools crate; `tool` cites a tool's test and a second test
+/// no list holds.
 fn mixed_and_tool() -> [String; 2] {
     [
         record("mixed", &["k::cited", "u::listed"], &["words::holds"]),
@@ -276,7 +281,9 @@ fn a_cited_id_that_a_second_required_target_lists_is_refused() {
 /// A test another crate lists runs on an architecture by its own target's `unbuilt` list, and the
 /// holder's list and ignores say nothing of it. A record whose one test its target declares
 /// unbuilt has no runnable test there and is refused in that crate's name, and in both crates'
-/// names where the holder's crate declares modules unbuilt for the architecture too. The holder's
+/// names where the holder's crate declares modules unbuilt for the architecture too. Where that
+/// target declares another module unbuilt, the same record declares: the rule is of the test's
+/// module and not of the whole target. The holder's
 /// `unbuilt` list and ignore of the same name leave the declaration standing, and each refuses
 /// the record where no other crate lists the test. A target that ignores a test it requires is
 /// refused by its own crate.
@@ -327,7 +334,8 @@ fn a_test_another_crate_lists_is_runnable_by_its_own_target_s_rules() {
 /// declaration keeps out of a holder's list. A change that adds such a citation names its tests
 /// here, once its review has read whether the holder's crate also holds a test function of the
 /// id: the list alone places a cited test, so an id of both crates is the lister's and the
-/// holder's test of that id is required by no list.
+/// holder's test of that id is required by no list. The checkout case compares the two lists
+/// sorted, so the names stand here in any order, each once.
 const LISTED_BY_ANOTHER_CRATE: [&str; 0] = [];
 
 /// `given_to_the_holder` is the list of `target` of `krate` by the derivation that gives each cited
@@ -427,6 +435,7 @@ fn taken_from_holders(
     Ok((taken, derived))
 }
 
+/// `sorted` is `tests` in the order of their bytes, with each repeat kept.
 fn sorted<S: AsRef<str>>(tests: &[S]) -> Vec<&str> {
     let mut tests: Vec<&str> = tests.iter().map(AsRef::as_ref).collect();
     tests.sort_unstable();
@@ -434,9 +443,11 @@ fn sorted<S: AsRef<str>>(tests: &[S]) -> Vec<&str> {
 }
 
 /// The checkout's declared lists are those of the derivation that gives each cited test to the
-/// holder's crate, less the tests of [`LISTED_BY_ANOTHER_CRATE`]: no list of the committed catalog
-/// changes by the rule until a record cites a test another crate lists, and such a record takes
-/// exactly its named tests out of the holder's list.
+/// holder's crate, less the tests a required list of another crate names: [`taken_from_holders`]
+/// holds each target's whole list, in order, to that reference. The tests it finds taken are the
+/// ones [`LISTED_BY_ANOTHER_CRATE`] names: no list of the committed catalog changes by the rule
+/// until a record cites a test another crate lists, and the first such record fails this case
+/// until its tests are named there.
 #[test]
 fn the_checkout_s_derived_lists_are_the_holder_s_less_the_named_tests_of_other_crates() {
     let Committed {
@@ -470,6 +481,8 @@ fn the_checkout_s_derived_lists_are_the_holder_s_less_the_named_tests_of_other_c
     );
 }
 
+/// What [`taken_from_holders`] makes of `declared` for the planted `inventory` and a catalog of
+/// `records`, under the one ignore the planted registry of [`loaded`] holds.
 fn planted(
     inventory: &str,
     records: &[String],
@@ -481,6 +494,7 @@ fn planted(
     taken_from_holders(&inventory, &ignored, &catalog, declared)
 }
 
+/// `declared` with the list of `target` of `krate` replaced by `tests`.
 fn relisted(declared: &Value, (krate, target): (&str, &str), tests: &[&str]) -> Value {
     let mut declared = declared.clone();
     let path = ["ordinary", krate, "required", target, "tests"];
@@ -492,6 +506,14 @@ fn relisted(declared: &Value, (krate, target): (&str, &str), tests: &[&str]) -> 
     declared
 }
 
+/// The comparison of the checkout case, on planted lists. It reports exactly the two cited tests
+/// the tools crate lists, in the order it meets them, and the sorted comparison takes them in
+/// either order and no fewer and no repeat. It refuses a declaration that differs otherwise: a
+/// cited test of the holder's that is missing, a test another crate lists that stayed in the
+/// holder's list, a list in another order, and a list of the other crate that lost its test.
+/// Where the tools crate requires nothing it reports no test. Two holders of one crate whose
+/// records cite one test agree with the reference, which gives the test to the first of them,
+/// and a test of the tools crate that both cite is reported once.
 #[test]
 fn the_comparison_reports_the_tests_another_crate_lists_and_refuses_another_difference() {
     let records = mixed_and_tool();
