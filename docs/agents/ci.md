@@ -1183,6 +1183,15 @@ when the step's test selection or the nightly pin changes.
   at three workers five at a time on that host under that JDK and Node.js
   v24.22.3, 237 of them in the 22 drain cases, the 24 join cases, which keep
   their state counts with that exit and took 985 case-seconds in that run,
+  the cold fallback's cases, which those runs do not hold: 22 suffix cases,
+  13 preserve cases and 2 join cases, which bring those families to 120, 95
+  and 26 cases and have no measurement here, and the watermark family at its
+  133 cases, which took 1,279 case-seconds at four workers six cases at a
+  time on a 32-vCPU Graviton4 (Neoverse V2) host of its own under Quint
+  0.33.0 and Apalache 0.62.1 with the 32-vCPU host's aarch64 builds of
+  Node.js v24.22.3 and Temurin 21.0.12.1, `watermark-safety` 57 seconds
+  there for 3,659,341 distinct states, where the entries behind this one
+  name the 16-vCPU host again as that host,
   the 225 standbys
   cases with the planned transfer, model-attachment-authority-ended's storm instance and its review
   fixes, each case's instance pruned to what the case reaches, which took
@@ -1254,7 +1263,9 @@ when the step's test selection or the nightly pin changes.
   at eight workers on a 64-core AArch64 development host under JDK 21 and
   Node.js 26: the `watermark-run-timeout-after-other` run, its reachability
   case, `watermark-uncommitted-timeout-is-unwitnessed` and
-  `custody-mutant-FailedRestartReturnsEvery-charged`.
+  `custody-mutant-FailedRestartReturnsEvery-charged`. The watermark
+  family's measurement above covers all 133 of its cases, those among the
+  407 and among the four included, so its seconds overlap both figures.
 - The architecture lanes `isa-x86-64` and `isa-aarch64` require native hosts
   labelled `kestrike-isa-x86-64` and `kestrike-isa-aarch64`. Each lane's
   inventory entry declares its `arch` and the `/proc/cpuinfo` features its
@@ -2804,7 +2815,50 @@ source under the measurement cell's test directory
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and fail on a
 process start there that their read of the source's syntax credits neither to
 a live spawn guard of its function nor to the cache crate's spawner written by
-its whole path. The credit is a read of syntax. The spawner takes the spawn
+its whole path. The credit is a read of syntax. A source whose one item is a
+call of a macro whose path ends in `head_form`, with no outer attribute on the
+call, reads as a source of the items that the call's tokens parse to. The
+reading matches the call by its path's last segment alone: a call that the
+build resolves to another macro of that name, through a plain or glob import, a
+macro outside the directory or a binding file's re-export of another macro
+under that name, reads as items too. Where such a call writes a name between
+its `!` and its tokens and those tokens parse as a file, the scan fails on the
+call, as `head_form! with a name`. Where an unnamed one's tokens parse to a
+file that opens with an inner attribute, as a `//!` line, a `/*! .. */` block
+or `#![...]`, the scan fails on the call, as
+`head_form! with an inner attribute`. It reads the tokens of either call as
+any macro's. Rust refuses a
+name on an item-position call of any macro but `macro_rules!` and an inner
+attribute at the head of an item-position expansion, so the head form's macro
+cannot expand either call. A macro that places its tokens in a module can
+expand the second, and a macro that takes the first among its own call's
+tokens can expand it to any items; the token reading fails, as the reading of
+parsed items does, on the name that follows `fn` inside the braces of an
+`extern` block (a brace group behind `extern`, or behind `extern` and one
+literal), and it lacks the rules that read parsed items alone, as the one that
+fails on a `use` item that imports the name `libc` (`use other::libc;`).
+The head form's `head_form!`, in the
+directory's `binding.rs`, expands to its tokens, and the start form's, in
+`binding_start.rs`, to nothing. The case
+`the_head_form_s_macro_expands_to_its_call_s_tokens_and_the_start_form_s_to_none`
+holds each of those two files to one match of the token sequences
+`macro_rules ! head_form` and `as head_form` among its tokens at any depth,
+the head form's definition to that one arm and the start form's to its empty
+one. The case
+`the_cell_defines_a_head_form_macro_in_its_two_binding_files_alone_at_any_depth`
+finds those sequences, a macro call's tokens included, in those two files
+alone among the directory's sources. Both cases read tokens: neither reads
+which macro a call resolves to or what a macro expands its tokens to. A cast
+written `as head_form` counts as a match, and so does either sequence that a
+macro's body or a call's tokens write, as `make!(as head_form)`; a call that
+passes the bare name to a macro whose expansion defines a macro of that name,
+as `make!(head_form)`, writes neither sequence and counts as none. The
+scan and both cases refuse a source whose text, after one optional byte-order
+mark, opens with `#!` and not with `#![`, since rustc can drop such a first
+line as a shebang. A `head_form!` call
+in any other place, under an outer attribute or with
+tokens that fail to parse as a file's items, reads as any macro's tokens. The
+spawner takes the spawn
 guard in its own body and waits on a guard its caller holds, so its caller
 holds none: the scan credits a call expression written
 `crate::exact_child::ExactChild::spawn`,
@@ -2875,7 +2929,18 @@ later in the loop's body, or one in a compound assignment's target, reads by
 its place in the text. The
 cases read
 `crates/kestrike/src/exact_child.rs`, the cache crate's guarded spawner,
-beside the cell's sources. They are cases of the `tools` test executable:
+beside the cell's sources, and those two are the scan's scope. Cases of other
+modules of the library's test process start children with no spawn guard. A
+child that such a case forks outside the guard while a cell case holds a
+ledger open inherits a reference to the ledger's open file description. The
+lock belongs to that description, so the reference keeps the ledger locked
+behind the cell case's close of its descriptor, whether the case took the lock
+ahead of the fork or behind it. The child drops its reference where it
+executes (the descriptor is close-on-exec), closes the descriptor or exits,
+and the lock ends with the last reference. So a cell case that closes a ledger
+and opens it again
+meanwhile reads `the ledger has another writer`. The scan's cases are cases of
+the `tools` test executable:
 `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan::` runs
 them, and the `workspace` job runs them with every case of the crate once its
 workflow is enabled. The pre-push hook has no row for them: before pushing a
@@ -4873,13 +4938,27 @@ pull request that cites a mutation report, follow
   `failure.txt` as it stands in `EVIDENCE`.
   `rust-lane.sh quint`, sharded or not,
   ends ahead of every other step at an `EVIDENCE` that is a symbolic link,
-  holds a `..` step or a line feed in its name, is the checkout's top, holds
+  holds a `..` step or a line feed in its name, is the checkout's top,
+  stands in a repository's Git directory or common directory, holds
   a file that a repository above it tracks, holds a Git work tree (a `.git`
   entry at any depth) or holds a directory under a record's name; a
   sharded lane, `rust-lane.sh quint SHARD`, then replaces `EVIDENCE` with
   the directory's physical path for its judge, the tool `judge-quint`.
-  `rust-lane.sh quint join` keeps the value the fold left and ends at an
-  `EVIDENCE` that is a symbolic link.
+  `rust-lane.sh quint join` keeps the value the fold left. It ends ahead of
+  every removal and every write at an `EVIDENCE` that holds a `..` step, is
+  the checkout's top or the top of another Git work tree, stands in a
+  repository's Git directory or common directory, or holds a tracked path at
+  or under an entry the join removes or its judge writes, and it ends at an
+  `EVIDENCE` that is a symbolic link with `failure.txt` replaced through the
+  link. Until those checks pass, a `rust-lane.sh quint` of each kind keeps
+  `EVIDENCE` as it stands: the lane's start makes the directory only behind
+  them, a start that fails ahead of them writes its line to standard error
+  and to a step summary outside `EVIDENCE`, and that start or one a signal
+  ends there leaves `failure.txt` and `exit.txt` as they stand. Every other
+  lane makes `EVIDENCE` at its start, behind the refusals above, and its
+  `fail` and its signal handler write `failure.txt` and `exit.txt` there
+  from then on.
+  [The Quint guide](../../quint/README.md) states each refusal.
 - A new record of `verification/obligations.json` carries a control or a
   `no_control` member stating why it has none.
   `verify-receipts admit` refuses a record with neither as

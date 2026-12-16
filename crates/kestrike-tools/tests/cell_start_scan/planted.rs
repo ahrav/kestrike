@@ -1,12 +1,12 @@
 use super::planted_trees;
 use super::rows::{FUNCTIONS, KINDS, REFUSED};
-use super::scan::starts;
+use super::scan::{Start, parsed, starts};
 
 #[test]
 fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line() {
     type Read = &'static [(usize, &'static str, bool)];
     let none: Read = &[];
-    let planted: [(&str, Read); 118] = [
+    let planted: [(&str, Read); 124] = [
         (
             "fn case() {\n    let child = Command::new(\"true\").spawn();\n}\n",
             &[(2, ".spawn()", false)],
@@ -536,6 +536,38 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
             "fn case(m: Mode) {\n    let g = spawn_quiet();\n    match m {\n        | Mode::A => c.status(),\n    };\n}\n",
             &[(4, ".status()", true)],
         ),
+        (
+            "#![doc = link_name!()]\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n",
+            &[(4, ".status()", true)],
+        ),
+        (
+            "#![doc = link_name!()]\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+            &[(5, ".status()", true)],
+        ),
+        (
+            "#![cfg_attr(any(), path = \"starts.inc\")]\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+            &[(1, "path", false), (5, ".status()", true)],
+        ),
+        (
+            "#![doc = link_name!()]\nhead_form! {\n#![allow(unused)]\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+            &[
+                (2, "head_form! with an inner attribute", false),
+                (5, "spawn_quiet", false),
+                (6, ".status()", false),
+            ],
+        ),
+        (
+            "#![doc = link_name!()]\nhead_form! name {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+            &[
+                (2, "head_form! with a name", false),
+                (4, "spawn_quiet", false),
+                (5, ".status()", false),
+            ],
+        ),
+        (
+            "#![doc = r#\"\n#[test]\nfn unguarded() {\n    let _ = std::process::Command::new(\"true\").status();\n}\n// \"#]\n",
+            none,
+        ),
     ];
 
     let mut failed = Vec::new();
@@ -555,9 +587,11 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         );
     }
     for (row, (text, expected)) in KINDS.into_iter().enumerate() {
-        let read = starts(text).map(|read| {
-            read.into_iter().map(|start| {
-                let guard = start.credit.map(|credit| format!("|{credit}"));
+        let row = row + 1;
+        let bare = starts(text);
+        let read = bare.as_ref().map_err(String::clone).map(|read| {
+            read.iter().map(|start| {
+                let guard = start.credit.as_ref().map(|credit| format!("|{credit}"));
                 format!(
                     "{}|{}{}",
                     start.line,
@@ -569,9 +603,25 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
         let expected = expected.split_terminator(", ").map(str::to_owned);
         differ(
             &mut failed,
-            format!("kind row {}", row + 1),
+            format!("kind row {row}"),
             read,
             expected.collect(),
+        );
+        let whole = text.trim_start_matches('\u{feff}');
+        let wrapped = starts(&format!("head_form! {{\n{whole}}}\n"));
+        let inner = parsed(whole).is_ok_and(|(_, file)| !file.attrs.is_empty());
+        let report = "1  head_form! with an inner attribute None";
+        let (kept, expected) = match bare.as_deref() {
+            Ok(_) if inner => (1, vec![report.to_owned()]),
+            Ok(bare) => (usize::MAX, placed(bare, 1)),
+            Err(_) => (usize::MAX, Vec::new()),
+        };
+        let wrapped = wrapped.map(|read| placed(&read, 0).into_iter().take(kept));
+        differ(
+            &mut failed,
+            format!("kind row {row} in a wrapper"),
+            wrapped,
+            expected,
         );
     }
     let (text, expected) = FUNCTIONS;
@@ -593,6 +643,15 @@ fn the_start_scan_reports_each_planted_start_outside_a_live_guard_with_its_line(
     assert_eq!(failed, Vec::<String>::new());
 }
 
+fn placed(read: &[Start], by: usize) -> Vec<String> {
+    let placed = read.iter().map(|start| {
+        let credit = start.credit.as_ref().map(|credit| credit.to_string());
+        let line = start.line + by;
+        format!("{line} {} {} {credit:?}", start.function, start.token)
+    });
+    placed.collect()
+}
+
 fn differ<T: PartialEq + std::fmt::Debug>(
     failed: &mut Vec<String>,
     row: String,
@@ -605,6 +664,24 @@ fn differ<T: PartialEq + std::fmt::Debug>(
     }
 }
 
+fn thread_cpu_time() -> std::time::Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `now` is a valid, writable `timespec` that outlives the call, and `clock_gettime` writes
+    // only that struct.
+    let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+    assert_eq!(failed, 0, "the thread's CPU clock reads");
+    std::time::Duration::new(
+        u64::try_from(now.tv_sec).expect("whole seconds from zero"),
+        u32::try_from(now.tv_nsec).expect("nanoseconds below a second"),
+    )
+}
+
+/// A drop or an ungated shadowing `let` removes the matching guard record. A gated shadow keeps one record for
+/// the name. For each input, the scanner must report exactly one cell start within `BOUND` of scanning-thread
+/// CPU time.
 #[test]
 fn blocks_of_many_guard_records_read_within_their_bound() {
     const LINES: usize = 20_000;
@@ -628,15 +705,16 @@ fn blocks_of_many_guard_records_read_within_their_bound() {
     ];
     let mut failed = Vec::new();
     for (shape, text, line, credited) in texts {
-        let begun = std::time::Instant::now();
+        let begun = thread_cpu_time();
         let read = starts(&text).map(|read| {
             let read = read.into_iter();
             read.map(|start| (start.line, start.token, start.credit.is_some()))
                 .collect::<Vec<_>>()
         });
-        let took = begun.elapsed();
-        if took > BOUND || read != Ok(vec![(line, "run".to_owned(), credited)]) {
-            failed.push(format!("{shape}: read {read:?} in {took:?}"));
+        let took = thread_cpu_time().checked_sub(begun);
+        let bounded = took.is_some_and(|took| took <= BOUND);
+        if !bounded || read != Ok(vec![(line, "run".to_owned(), credited)]) {
+            failed.push(format!("{shape}: read {read:?} in {took:?} of CPU time"));
         }
     }
     assert_eq!(failed, Vec::<String>::new());

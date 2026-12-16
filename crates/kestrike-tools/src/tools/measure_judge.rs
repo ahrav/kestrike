@@ -78,20 +78,53 @@ rate it does not count from the intended issue of an operation that starts late,
 holds no wait for a free slot of the queue depth. A raw latency line is fio's own percentile value,
 which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket.
 raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max, which hold only
-windows in which a byte completed. Under raw_flush, raw-write-p99 holds the write alone and
-raw-write-rate holds the write and its sync; both write jobs then run at depth 1.
+windows in which a byte completed. Under raw_flush every write job runs at depth 1. Each job of
+write, the rated section, holds sync=dsync: fio opens DEVICE with O_DSYNC, so each write completes
+once the storage behind DEVICE has reported its data durable, and raw-write-p99 holds the write up
+to that completion. What that asks of a block device follows its write cache: a write marked
+forced unit access, a cache flush behind the write, or the write alone. fio's output holds no sync
+and no count of flushes for write: measure-judge fio holds the section to sync=dsync among the
+options that fio reports for it and to no sync, and reads no figure of a flush. write-rate, which
+holds no rate, holds fsync=1 and end_fsync=1: fio issues a sync behind each write and reports it on
+the job's sync side, where its lat_ns counts from the submission of the write before it, and
+raw-write-rate holds the write and its sync.
 read is capped at requests_per_second, read-large at the share of that rate its class's weight
 gives, and write at requests_per_second times rates.miss_share, each cap rounded up to at least one
-request a second; a section runs below its cap where the device is slower. Every rated section with
-a size split, read and write, is paced in bytes, at its request cap times the split's weighted mean
-size rounded up, so the cap is a nominal request rate: the sizes drawn, the rounding and the device
-decide any one second's requests. read-rate and write-rate
-run with no cap. The two write sections of a split of several sizes hold randseed=137, so a pass
-that begins again continues the draw of sizes where the pass before it ended.
-In a job with a size split a block of L bytes starts only at an offset up to span - L; offsets past
-that take a smaller size of the split. The write sections are paced in bytes, so the sizes that a
-pass's end forces can raise their request rate above the stated cap, by at most the 1 in 100 writes
-that the fit check admits. fio-job and measure-judge fio refuse a split block above
+request a second; a section runs below its cap where the device is slower. A rated section, read
+or write, of a split of several sizes is one job for each size: the job holds bs, the size, and
+rate, the section's request cap times the size's percent of the split in bytes a second, rounded
+up. fio paces a job of one size at rate / bs requests a second, so the section issues each size at
+its share of the cap. The section's first job holds its name, and each of its jobs holds
+group_reporting=1 and the section's depth, so a section of K sizes can hold K times that depth in
+flight, and under raw_flush K writes at once. fio reports such a section as one entry: the
+totals and the merged latency percentiles of its jobs, a job_runtime that is the sum of their run
+times, a side's runtime that is the longest of theirs, the description of the first job as desc,
+and the options of the last job. measure-judge fio holds that desc and those options; the options
+of the section's other jobs are not in the output. The write
+section is then one sequential stream for each size, each from the span's start. A rated section
+of a split of one size is one job, paced in bytes at its request cap times that size.
+measure-judge fio holds a rated section's requests to its request cap by a rule below. read-rate
+and write-rate run with no cap, one job each, which draws its sizes by the split. write-rate of a
+split of several sizes holds randseed=137, so a pass that begins again continues the draw of sizes
+where the pass before it ended.
+In a job that draws its sizes a block of L bytes starts only at an offset up to span - L; offsets
+past that take a smaller size of the split. fio holds a job of one size to the length of DEVICE
+alone, so fio-job and measure-judge fio refuse a split of several sizes in which the write job of a
+size that leaves a remainder of the span could move more than a pass's whole blocks in
+seconds * 1000 + 1 ms, the time in which fio issues the job's requests, at its rate plus 1 percent
+and two blocks; no write of such a job then ends past the span while fio paces the job. fio 3.32
+handles SIGUSR1, its status signal, and runs on: the signal ends the sleep that paces a job, and
+fio issues the job's next request ahead of its due time, so SIGUSR1 sent again and again lets such
+a job write the block that ends past the span of a longer DEVICE. measure-judge fio-run starts fio
+with SIGUSR1 blocked; fio changes no signal mask and its jobs inherit it, so the signal stays
+pending. A run by hand starts fio with SIGUSR1 blocked as well, as in
+  env --block-signal=USR1 fio ...
+with the env of GNU coreutils 8.31 or later, or receives no SIGUSR1. SIGINT, SIGTERM and SIGQUIT
+stay open: each ends the run, and a job that ends issues no request. The C library's own signals
+are outside the mask: glibc unblocks its signals 32 and 33 where fio starts its first thread and
+handles 33, and a signal 33 from another process ends a pacing sleep as SIGUSR1 does. No status
+request sends it; during a run no process sends fio or its jobs a signal other than one that ends
+the run. fio-job and measure-judge fio refuse a split block above
 1/1024 of the span, a split whose sequential writes could hold more than 1 in 100 of a size the
 span's end forced, a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
 2,147,418,112 bytes. They refuse a split of three or more sizes whose table for the check of a byte
@@ -99,25 +132,41 @@ total would hold more than 4,194,304 entries. The table holds (D - 1) * E + 1 en
 E are the largest and the second largest distance of a size from the least size, counted in steps
 of the greatest common divisor of those distances. Every split of two sizes is taken.
 The rules of measure-judge fio were measured on fio 3.32, and an output of another release is
-refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each by one rule:
-- a rated section that moved more than its rate plus 1 percent and its slack over its job_runtime,
-  counted up to its seconds plus 1 ms, and one that moved less than its rate less 1 percent and its
-  slack over its seconds. The slack is two largest blocks for a byte rate over a split of several
-  sizes, one block for a byte rate over one size, and one request for a rate in requests. The
-  under-rate bound refuses nothing where rate times seconds is below its slack, which is two
-  largest blocks for a split of several sizes;
-- a timed job whose job_runtime is below its seconds less 1 ms, or above them by more than its
-  driven side's longest request (lat_ns.max, with the sync's under raw_flush) and 1 percent of its
-  seconds;
-- a timed job whose driven side, or whose sync under raw_flush, reports a lat_ns whose min is above
-  its max, whose mean is more than 1 ns below its min or more than 1 ns above its max, or whose max
-  is above N times the mean less N - 1 times the min, plus 1 ns a sample for the rounding of the
-  mean, or above 0 where N is 0. lat_ns.mean is read in the six decimals that fio prints, and a
-  mean in another form than digits, a point and six digits is refused. A latency maximum the judge
-  uses as a grace is held to N times the mean less the minimum above the minimum, so on a side of
-  many samples a runtime can be stretched inside that bound with three members of the summary
-  changed; the check does not authenticate an output;
-- a timed side whose runtime is 0, above its job_runtime plus 1 ms, or below its job_runtime by
+refused: its fio version reads exactly fio-3.32. For the rules below a section's run time is its
+job_runtime where the section is one job. For a section of one job a size, of K jobs, it is
+job_runtime - (K - 1) * (seconds * 1000 - 1) ms, the most one of the jobs ran where each other job
+ran its seconds less 1 ms. A section's window is its run time, counted up to its seconds plus 1 ms.
+One job's limit is seconds * 1000 + 1 ms with its driven side's longest request (lat_ns.max), for
+write-rate under raw_flush the sync's longest latency as well, and 1 percent of its seconds.
+measure-judge fio refuses, each by one rule:
+- a rated section that moved more than its rate plus 1 percent and its slack over its window, and
+  one that moved less than its rate less 1 percent and its
+  slack over its seconds. The rate of a section of one job a size is the sum of its jobs' byte
+  rates. The slack is two blocks of each size for a section of one job a size, one block for a byte
+  rate over one size, and one request for a rate in requests: a job issues its first request at its
+  start, and a job of such a section was seen to issue one more as its seconds ended. The
+  under-rate bound refuses nothing where rate times seconds is below its slack;
+- a section paced in bytes whose requests (total_ios) are above its request cap plus 1 percent and
+  its slack over its window, or below its request cap
+  less 1 percent and its slack over its seconds. That slack is two requests for each size of a
+  section of one job a size and one request for one size. The rule holds a section's total: no
+  single second's requests and no single size's;
+- a section of one job a size, of K jobs, whose job_runtime is below K * (seconds * 1000 - 1) ms,
+  or above K * (one job's limit - 1 ms); one whose side's runtime is above its run time plus 1 ms,
+  or above one job's limit; and one whose job_runtime is above K times the sum of that runtime and
+  1 percent of its seconds;
+- a timed job that is its section's one job whose job_runtime is below its seconds less 1 ms, or
+  above one job's limit less 1 ms, or whose side's runtime is above one job's limit;
+- a timed job whose driven side, or the sync side of write-rate under raw_flush, reports a lat_ns
+  whose min is above its max, whose mean is more than 1 ns below its min or more than 1 ns above
+  its max, or whose max is above N times the mean less N - 1 times the min, plus 1 ns a sample for
+  the rounding of the mean, or whose min, mean or max is above 0 where N is 0. lat_ns.mean is read
+  in the six decimals that fio prints, and a mean in another form than digits, a point and six
+  digits is refused. A latency maximum the judge uses as a grace is held to N times the mean less
+  the minimum above the minimum, so on a side of many samples a runtime can be stretched inside
+  that bound with three members of the summary changed; the check does not authenticate an output;
+- a timed side whose runtime is 0, and the side of a section's one job whose runtime is above its
+  job_runtime plus 1 ms, or below its job_runtime by
   more than 1 percent of its seconds;
 - a job with a side that reports a short or dropped transfer, or whose undriven side reports a
   request or a latency sample, a sync or a sync latency sample where it holds no fsync among them;
@@ -132,8 +181,8 @@ refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each
   block size, and for a split a total other than a sum of exactly as many of the split's sizes as
   the side has requests. In a section whose split holds several block sizes, a completion of 0
   bytes is not told from fio's totals;
-- under raw_flush, a write job that reports a count of syncs outside its count of writes less one
-  up to that count, or a count of sync latency samples other than its syncs. Where a pass of the
+- under raw_flush, a write-rate job that reports a count of syncs outside its count of writes less
+  one up to that count, or a count of sync latency samples other than its syncs. Where a pass of the
   writes can end short of the span's end (a size of the split is no multiple of its least size, or
   the span is no multiple of that size), fio counts one more sync at each pass that ends so, and
   the judge admits up to writes + floor(bytes / (span - least + 1)) syncs.
@@ -149,14 +198,16 @@ are the single quotes of a POSIX shell (sh, bash, dash, zsh), in which fio recei
 word byte for byte, a backslash of DEVICE included. In such a shell a single quote inside a word is
 written as '\\'' (the quote closed, an escaped quote, the quote opened again). JSON from
 fio's standard output can hold notice lines ahead of it, which measure-judge fio refuses. Where a
-size of the split is no multiple of its least size, the four split sections of the job file hold
+size of the split is no multiple of its least size, read-rate and write-rate hold
 bs_unaligned=1, and fio writes the line 'fio: bs_unaligned may not work with raw io' into that file
-once for each of them, ahead of the JSON. measure-judge fio reads past exactly those four lines, or
+once for each of them, ahead of the JSON. measure-judge fio reads past exactly those two lines, or
 past none, and refuses any other text ahead of the JSON. fio
 truncates the file it is given under --output. Each job
-of JOBFILE holds description=workload_sha256=DIGEST, the SHA-256 of the workload file, and
-measure-judge fio refuses an output whose jobs hold another digest or none: an output is judged
-with the workload file its job file was printed from. DEVICE
+of JOBFILE holds description=workload_sha256=DIGEST, the SHA-256 of the workload file, and fio
+reports it among a job's options and as its desc. measure-judge fio refuses an output that reports
+another digest or none in either place: an output is
+judged with the workload file its job file was printed from. Of a section of one job a size the
+output reports the digest of the first job, as desc, and of the last, among its options. DEVICE
 is the word fio takes as its file name, and it names one path: each colon of the path takes one
 added backslash right before it, also where the path already holds a backslash there, and fio takes
 out the added one alone. The word holds no colon without that backslash, no ';', '#' or control
@@ -201,15 +252,29 @@ and the directory of --receipt and refuses the run where one of them is not sync
 --job with the fio-job
 text, --output empty and the .part name, each by an exclusive create at mode 0644, which the
 kernel reduces by the process's umask or, in a directory with a default ACL, sets from 0644 and
-that ACL in the umask's place; starts --fio, an absolute
-path, with exactly the arguments of the command above, standard input null and its standard
+that ACL in the umask's place; starts /usr/bin/env --block-signal=USR1 with --fio, an absolute
+path that holds no '=', and exactly the arguments of the command above behind it, so that fio
+starts with SIGUSR1 blocked, standard input null and its standard
 output on the tool's standard error, and waits for its exit with no timeout and no retry, so a
-caller bounds the run; reads the identity of --device again and requires the first, holding the
+caller bounds the run; /usr/bin/env is the env of GNU coreutils 8.31 or later: it exits 125 where
+it fails itself, as an env that does not take the option does, and fio-run reports that as fio's
+status; reads the identity of --device again and requires the first, holding the
 first descriptor open from the first read to the second; requires that --output still names the file
 it made, which fio truncates and writes, refuses it empty, syncs it and its directory and reads it
 under its 16 MiB bound through the descriptor of its create; and writes the receipt whole, syncs
 it and its directory and exits 0. --job and --output stand with ./ ahead of them or as absolute
-paths, and --device, --fio, --job and --output are UTF-8. The mount list is read twice, ahead of
+paths, and --device, --fio, --job and --output are UTF-8. env starts --fio through execvp, which
+hands a file that the kernel refuses with ENOEXEC to /bin/sh, so ahead of its creates fio-run
+refuses a --fio that is absent or no regular file, reads up to the first 256 bytes of the file and
+refuses one whose first line is neither the ELF magic nor a #! line with an interpreter's name. The
+name starts at the first byte behind #! that is no space or tab and stands ahead of a line feed or
+a NUL, and a file of 256 bytes or more with neither in its first 256, the kernel's bound, holds a
+space or a tab behind the name's start. A --fio whose open for reading fails with EACCES is started
+unread: /bin/sh runs with fio-run's rights and cannot read that file either. The check reads those
+bytes alone and takes a file that the kernel refuses with ENOEXEC for a cause outside them, such as
+a script whose #! line names an interpreter that is itself a text file with no #! line, or a text
+file that opens with the ELF magic, which some shells run. The
+mount list is read twice, ahead of
 the creates: a procfs mounted behind those reads is not seen, nor a name that names another file in
 fio through a file system of another type. On kernels before 5.8 a mount removed during one read
 can hide the next row, and two equal reads narrow that and do not close it, so fio-run refuses
@@ -777,6 +842,85 @@ fn anchored_invocation(fio: &str, output: &str, job: &str) -> bool {
     fio.starts_with('/') && anchored(output) && anchored(job)
 }
 
+/// `ENV` must support `BLOCKED`.
+const ENV: &str = "/usr/bin/env";
+const BLOCKED: &str = "--block-signal=USR1";
+
+pub fn launch(program: &str, arguments: &[String]) -> Result<Command, String> {
+    if !program.starts_with('/') || program.contains('=') {
+        return Err(format!(
+            "--fio {program:?} is no absolute path with no '=', which {ENV} takes as the program"
+        ));
+    }
+    let mut command = Command::new(ENV);
+    command
+        .arg(BLOCKED)
+        .arg(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(io::stderr()));
+    Ok(command)
+}
+
+const ELF: &[u8] = b"\x7fELF";
+const SCRIPT: &[u8] = b"#!";
+const LINE_MAX: usize = 256;
+
+/// `open` fails with `EACCES` where the file's mode or a directory of its path denies the access.
+const EACCES: i32 = 13;
+
+fn interpreted(head: &[u8]) -> bool {
+    let Some(rest) = head.strip_prefix(SCRIPT) else {
+        return false;
+    };
+    let ended = rest.iter().position(|byte| matches!(byte, b'\n' | 0));
+    let line = &rest[..ended.unwrap_or(rest.len())];
+    let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+    let Some(name) = line.iter().position(|byte| !blank(byte)) else {
+        return false;
+    };
+    let cut = ended.is_none() && head.len() == LINE_MAX;
+    !cut || line[name..].iter().any(blank)
+}
+
+/// glibc's `execvp`, through which `ENV` starts `program`, hands a file that the kernel refuses
+/// with `ENOEXEC` to `/bin/sh`. `kernel_form` returns `Ok` for a regular file whose first
+/// `LINE_MAX` bytes open with `ELF`, or with `SCRIPT` and hold an interpreter's name whole.
+/// `kernel_form` also returns `Ok` for a regular file whose open for reading fails with `EACCES`:
+/// `/bin/sh` starts with the caller's rights, so the shell's open of that file fails as well.
+/// `kernel_form` returns `Err` for every other `program`.
+pub fn kernel_form(program: &Path) -> Result<(), String> {
+    let named = |reason: String| format!("--fio {program:?}: {reason}");
+    let unread = |error: io::Error| named(error.to_string());
+    let regular = |meta: fs::Metadata| match meta.is_file() {
+        true => Ok(()),
+        false => Err(named("the name is of no regular file".to_owned())),
+    };
+    regular(fs::metadata(program).map_err(unread)?)?;
+    let opened = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK | O_NOCTTY)
+        .open(program);
+    let file = match opened {
+        Err(error) if error.raw_os_error() == Some(EACCES) => return Ok(()),
+        opened => opened.map_err(unread)?,
+    };
+    regular(file.metadata().map_err(unread)?)?;
+    let mut head = Vec::with_capacity(LINE_MAX);
+    file.take(LINE_MAX as u64)
+        .read_to_end(&mut head)
+        .map_err(unread)?;
+    if head.starts_with(ELF) || interpreted(&head) {
+        return Ok(());
+    }
+    Err(named(match head.starts_with(SCRIPT) {
+        true => format!(
+            "the file's \"#!\" line names no interpreter whole in its first {LINE_MAX} bytes"
+        ),
+        false => "the file opens with neither the ELF magic nor \"#!\"".to_owned(),
+    }))
+}
+
 fn prescribed(arguments: &[String], word: &str, span: u128) -> bool {
     let [fio, _, _, _, output, job] = arguments else {
         return false;
@@ -864,6 +1008,9 @@ pub fn collected<L: Read, K: Read, T: Read>(
     let word = fio::device_word(path).ok_or(format!(
         "--device {path:?} gives fio no word that names one device"
     ))?;
+    let arguments = invocation(program, &word, span(&workload), output, job);
+    let mut started = launch(program, &arguments[1..])?;
+    kernel_form(&run.fio)?;
     let mut part = run.receipt.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -906,13 +1053,9 @@ pub fn collected<L: Read, K: Read, T: Read>(
         // through different paths. Publication creates the receipt entry, so this check covers it
         // before fio starts.
         absent(&run.receipt)?;
-        let arguments = invocation(program, &word, span(&workload), output, job);
-        let mut child = Command::new(program)
-            .args(&arguments[1..])
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(io::stderr()))
-            .spawn()
-            .map_err(|error| format!("fio {program:?} does not start: {error}"))?;
+        let mut child = started.spawn().map_err(|error| {
+            format!("{ENV} does not start, so fio {program:?} is not started: {error}")
+        })?;
         let status = child.wait().map_err(|error| {
             format!("fio's exit is not read, and fio may have written the device: {error}")
         })?;

@@ -762,14 +762,10 @@ impl Scenario {
             Self::Restart(_) | Self::Takeover(_) => {
                 !matches!(verdict, "settle or blocker" | "untouched shards")
             }
-            Self::ColdFallback { damaged } => {
-                let unswept = damaged && verdict == "retained set";
-                !unswept
-                    && !matches!(
-                        verdict,
-                        "settle or blocker" | "untouched shards" | "volume kept"
-                    )
-            }
+            Self::ColdFallback { .. } => !matches!(
+                verdict,
+                "settle or blocker" | "untouched shards" | "volume kept"
+            ),
             Self::Successive(cell) if !cell.repairs() => {
                 !matches!(verdict, "settle or blocker" | "untouched shards")
             }
@@ -1774,6 +1770,9 @@ pub(crate) const OTHER_ZONE: &str =
     "a zone loss changed another zone's shard record, volume record, census or tenure";
 pub(crate) const DEPOSED_SERVED: &str = "a deposed host served after its zone returned";
 pub(crate) const NO_BUMP: &str = "a returning owner restarted without an attempt bump";
+pub(crate) const RESTART_TWICE: &str = "a zone log holds one returning restart twice";
+pub(crate) const UNROWED: &str =
+    "a zone restart, a lost volume or a stalled volume names a shard that holds no shard row";
 pub(crate) const COLD_RETURN: &str = "a returning owner did not serve its retained set warm";
 pub(crate) const HANDED_OFF: &str = "witness handoff-committed missing";
 pub(crate) const TARGET_SERVED: &str = "witness target-lineage-served missing";
@@ -1812,16 +1811,22 @@ pub(crate) fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
         );
         return Some(Verdict::Fail(OTHER_ZONE, at));
     }
+    let mut restarted = BTreeSet::new();
     for &(shard, host, tenure, from) in &zones.restarts {
         let rows = report.shards.iter();
         let named = |row: &super::ShardReport| row.placement.shard.get() == shard;
         let Some(row) = rows.into_iter().position(named) else {
-            let at = format!("shard {shard} host {host}");
-            return Some(Verdict::Fail(NO_BUMP, at));
+            let at = format!("a zone restart of shard {shard} host {host}");
+            return Some(Verdict::Fail(UNROWED, at));
         };
+        if !restarted.insert((shard, host, tenure.g, tenure.a)) {
+            let at = format!("shard {shard} host {host}");
+            return Some(Verdict::Fail(RESTART_TWICE, at));
+        }
         let recoveries = &report.shards[row].recoveries;
         let at = recoveries.iter().rposition(|r| r.tenure == tenure);
-        let bump = bump_of(report, shard, tenure);
+        let at = at.filter(|&at| recoveries[at].host.get() == host && recoveries[at].after_crash);
+        let bump = bump_of(report, shard, tenure).filter(|bump| bump.owner.get() == host);
         let (Some(at), Some(bump)) = (at, bump) else {
             return Some(Verdict::Fail(NO_BUMP, format!("shard {shard} host {host}")));
         };
@@ -1925,21 +1930,40 @@ fn captured_by(
 ) -> Option<usize> {
     let captures = captures_of(report, shard);
     let &(_, entries, landed) = captures.iter().find(|(of, ..)| *of == named)?;
-    let mut stored = paired(report, shard)?;
+    let (versions, stored) = paired(report, shard)?;
+    let mut stored = versions.iter().zip(stored.iter().copied());
     let (_, published) = stored.find(|(version, _)| version.checkpoint == Some(named))?;
     (landed? < published).then_some(entries)
 }
 
-/// `paired` yields each version of shard `shard`'s record with its store version. One history row and one version
-/// row name the shard, and the version row holds one store version for each version of the history, counting up by
-/// one from the store's first version; any other report yields `None`.
-fn paired(report: &super::Report, shard: u32) -> Option<impl Iterator<Item = (&ShardRecord, u64)>> {
+/// Each store version corresponds to the shard record at the same index. Exactly one history row and one version
+/// row must name the shard, and each history record must hold the shard's id. The history and version rows must
+/// have equal lengths, and store versions must count up by one from the store's first version. Any violation
+/// yields `None`.
+fn paired(report: &super::Report, shard: u32) -> Option<(&[ShardRecord], &[u64])> {
     let mut histories = (report.evidence.histories.iter()).filter(|(of, _)| of.get() == shard);
     let (Some((id, versions)), None) = (histories.next(), histories.next()) else {
         return None;
     };
+    if versions.iter().any(|record| record.shard != *id) {
+        return None;
+    }
     let stored = stored_versions(report, *id, versions.len())?;
-    Some(versions.iter().zip(stored.iter().copied()))
+    Some((&versions[..], stored))
+}
+
+pub(crate) const HISTORY_ROWS: &str =
+    "a shard's record history is not one filed row that its store versions number";
+
+pub(crate) fn unpaired(report: &super::Report) -> Option<super::Verdict> {
+    let ids = report.shards.iter().map(|row| row.placement.shard.get());
+    let refused = ids
+        .into_iter()
+        .find(|&shard| paired(report, shard).is_none())?;
+    Some(super::Verdict::Fail(
+        HISTORY_ROWS,
+        format!("shard {refused}"),
+    ))
 }
 
 /// The returning tenures the fence-before-admission check judged: those with a logged first admission.
@@ -2168,8 +2192,8 @@ fn named_a_standby(report: &super::Report, at: u32, tenure: Tenure, met: u64) ->
 /// The versions of shard `at`'s record that the store had committed by the store version `met`, each paired with
 /// its store version through the row of `Evidence::shard_versions` that names the shard ([`paired`]).
 fn versions_by(report: &super::Report, at: u32, met: u64) -> impl Iterator<Item = &ShardRecord> {
-    let versions = paired(report, at).into_iter().flatten();
-    versions
+    let (versions, stored) = paired(report, at).unwrap_or_default();
+    (versions.iter().zip(stored.iter().copied()))
         .filter(move |&(_, version)| version <= met)
         .map(|(version, _)| version)
 }
@@ -2252,10 +2276,17 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// A tenure under a capture policy names each checkpoint it publishes, so a version of a shard whose duties hold
 /// one may name a checkpoint the shard's history recorded a capture of, whole by its slot, session, capture and
 /// units, where that capture landed ahead of the Publish that names it ([`captured_by`]), of a session that a
-/// tenure of the shard activated, at or before the tenure the version itself names. In the history's first run,
-/// the first pair of versions that `drop_of` recognizes clears the checkpoint, and the shard's recorded drops
-/// number one with that pair and zero otherwise. Starting with the clearing version, each version of that run has
-/// an empty checkpoint field or a published checkpoint later than the cleared one in (session, capture) order. A
+/// tenure of the shard activated, at or before the tenure the version itself names. Each pair of versions that
+/// `drop_of` recognizes, in any generation's run, is an admitted clear, and the shard's recorded drops number the
+/// admitted clears of each of its history rows. A history row admits a clear when [`paired`] returns store
+/// versions for that row. The rule fails a shard if two history rows that name it hold different records, if a
+/// history row that names it holds records of two shard ids, or if a
+/// version that names a checkpoint immediately precedes a lower-generation version with a different checkpoint
+/// field. From an
+/// admitted clear on,
+/// each version of that generation has an
+/// empty checkpoint field or a published checkpoint later, in (session, capture) order, than the checkpoint the
+/// latest admitted clear at or before that version cleared. A
 /// shard listed in `DutyLog::plain` names the seeded checkpoint until an admitted drop clears it, and names that
 /// checkpoint alone. Each
 /// version that names another checkpoint than the version before it names a later one, by session and then by
@@ -2264,21 +2295,25 @@ pub(crate) fn unscripted_wait(report: &super::Report) -> Option<super::Verdict> 
 /// version itself names: a tenure publishes under its own session, and a version another tenure commits keeps the
 /// checkpoint it read.
 ///
-/// The clauses judge each generation's run of versions by itself, from the run's first version: the flip to a
-/// replacement starts a run whose first version names no checkpoint, which is that run's seed, so the flip drops
-/// the lost volume's checkpoint and no version behind it drops one. A flip writes a record of a higher generation
-/// that names no checkpoint (`failover::flip::flipped`), so a run that follows a lower generation and whose first
-/// version names a checkpoint fails, whatever the versions behind it name. A run that follows a higher generation
-/// is no flip's, and its first version is its seed whatever it names.
+/// A flip writes the first version of a higher generation's run with an empty checkpoint field
+/// (`failover::flip::flipped`), so a run that follows a lower generation fails when its first version names a
+/// checkpoint. `drop_of` recognizes a pair only while every version ahead of the pair carries the pair's
+/// generation or a lower one, so each admitted clear stands in a run of the highest generation the shard's
+/// history has reached. After a generation decrease, the run's first version must name no checkpoint, retain
+/// the checkpoint field of the last version of that generation's latest earlier run, or name a later published
+/// checkpoint of its own tenure's session.
 ///
 /// A history of a shard the report holds no row of reads no activation and no capture. Both are read by the
 /// shard's number, not by the place of its history row. [`outcome`] judges this rule ahead of the zone outcomes;
 /// `Report::credit` judges the duty-exit rule first, and a host run's credit needs both.
 pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdict> {
-    for (shard, versions) in report.evidence.histories.iter() {
+    let histories = &report.evidence.histories;
+    for (shard, versions) in histories.iter() {
+        let split = (histories.iter()).any(|(of, other)| of == shard && other != versions);
+        let mixed = (versions.windows(2)).any(|pair| pair[0].shard != pair[1].shard);
         let row = report.shards.get(shard.get() as usize - 1);
         let activated = row.map_or(&[][..], |row| &row.activated[..]);
-        let validated = stored_versions(report, *shard, versions.len());
+        let validated = paired(report, shard.get()).map(|(_, stored)| stored);
         let capturing = !report.duties.plain.contains(&shard.get());
         let own = |record: &ShardRecord| {
             (record.generation.get() << 32) | (u64::from(record.attempts) * 2)
@@ -2286,23 +2321,41 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
         let published = |record: &ShardRecord| {
             capturing
                 && record.checkpoint.is_some_and(|named| {
+                    let refused = (report.evidence.drops.iter()).any(|drop| {
+                        drop.shard == *shard
+                            && super::degraded::fence_of(drop.tenure) == named.session
+                    });
                     named.session <= own(record)
+                        && !refused
                         && (activated.iter())
                             .any(|(tenure, _)| super::degraded::fence_of(*tenure) == named.session)
                         && captured_by(report, shard.get(), named).is_some()
                 })
         };
+        let fell = versions.windows(2).any(|pair| {
+            let (named, lower) = (&pair[0], &pair[1]);
+            lower.generation < named.generation && named.checkpoint.is_some()
+        });
         let runs: Vec<&[ShardRecord]> = versions
             .chunk_by(|a, b| a.generation == b.generation)
             .collect();
         let drops = &report.evidence.drops;
         let stored_at = |version: usize| validated.and_then(|stored| stored.get(version).copied());
-        let dropped = runs.first().and_then(|run| {
-            (1..run.len()).find(|&version| {
-                let (named, cleared) = (&run[version - 1], &run[version]);
-                drop_of((row, drops), named, cleared, stored_at(version)).is_some()
-            })
+        let starts = runs.iter().scan(0, |next, run| {
+            let start = *next;
+            *next += run.len();
+            Some(start)
         });
+        let admitted: Vec<Vec<usize>> = (runs.iter().zip(starts))
+            .map(|(run, start)| {
+                let clears = (1..run.len()).filter(|&version| {
+                    let ahead = &versions[..start + version - 1];
+                    let pair = (ahead, &run[version - 1], &run[version]);
+                    drop_of((row, drops), pair, stored_at(start + version)).is_some()
+                });
+                clears.collect()
+            })
+            .collect();
         let changed = runs.iter().enumerate().any(|(at, run)| {
             let seed = &run[0];
             let flipped = at > 0 && runs[at - 1][0].generation < seed.generation;
@@ -2310,33 +2363,48 @@ pub(crate) fn checkpoint_outcome(report: &super::Report) -> Option<super::Verdic
             let order = |record: &ShardRecord| {
                 (record.checkpoint).map(|named| (named.session, named.capture))
             };
-            let cleared = dropped.map(|dropped| &runs[0][dropped - 1]);
-            let returned = at > 0 && seed.generation == runs[0][0].generation;
-            let dropped = dropped.filter(|_| at == 0);
+            let mut resumed = (0..at)
+                .rev()
+                .filter(|&of| runs[of][0].generation == seed.generation);
+            let resumed = resumed.find_map(|of| runs[of].last());
+            let rejoined = at > 0
+                && !flipped
+                && seed.checkpoint.is_some_and(|named| {
+                    let retained = resumed.is_some_and(|last| last.checkpoint == seed.checkpoint);
+                    let later = resumed.is_none_or(|last| order(last) < order(seed));
+                    let tenured = named.session == own(seed);
+                    !retained && !(published(seed) && tenured && later)
+                });
+            let cleared_by = |version: usize| {
+                let here = (admitted[at].iter().rev()).find(|&&clear| clear <= version);
+                let mut before = (0..at)
+                    .rev()
+                    .filter(|&of| runs[of][0].generation == seed.generation);
+                let here = here.map(|&clear| &run[clear - 1]);
+                here.or_else(|| {
+                    before.find_map(|of| admitted[of].last().map(|&clear| &runs[of][clear - 1]))
+                })
+            };
             let earlier = (run.windows(2).enumerate()).any(|(before, pair)| {
-                Some(before + 1) != dropped
+                !admitted[at].contains(&(before + 1))
                     && pair[1].checkpoint != pair[0].checkpoint
                     && order(&pair[1]) <= order(&pair[0])
             });
-            let unpublished = (run.iter().enumerate()).any(|(version, record)| {
-                let behind = match dropped {
-                    Some(dropped) => version >= dropped,
-                    None => returned,
-                };
-                match cleared.filter(|_| behind) {
+            let unpublished =
+                (run.iter().enumerate()).any(|(version, record)| match cleared_by(version) {
                     Some(_) if record.checkpoint.is_none() => false,
                     Some(cleared) => !published(record) || order(record) <= order(cleared),
                     None => record.checkpoint != seed.checkpoint && !published(record),
-                }
-            });
+                });
             let foreign = (run.windows(2)).any(|pair| {
                 pair[1].checkpoint != pair[0].checkpoint
                     && (pair[1].checkpoint).is_some_and(|named| named.session != own(&pair[1]))
             });
-            kept || unpublished || earlier || foreign
+            kept || rejoined || unpublished || earlier || foreign
         });
         let receipts = drops.iter().filter(|drop| drop.shard == *shard).count();
-        if changed || receipts != usize::from(dropped.is_some()) {
+        let clears: usize = admitted.iter().map(Vec::len).sum();
+        if split || mixed || fell || changed || receipts != clears {
             let at = format!("shard {}", shard.get());
             return Some(super::Verdict::Fail(CHECKPOINT, at));
         }
@@ -2707,8 +2775,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             && !volumes.lost.contains(shard)
             && !host_lost.contains(shard)
     };
-    let unmoved = |&shard: &u32| moved(shard) != Some(0);
-    if stall_only && let Some(shard) = shards.filter(healthy).find(unmoved) {
+    let moved_or_unfiled = |&shard: &u32| moved(shard) != Some(0);
+    if stall_only && let Some(shard) = shards.filter(healthy).find(moved_or_unfiled) {
         return Err(Verdict::Fail(HEALTHY_MOVED, moves(shard, moved(shard))));
     }
     if stall_only && let Some((shard, _)) = unrowed {
@@ -2740,6 +2808,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let displaced = match scenario {
         Scenario::Replace(cell) if cell.strands() => match volumes.lost.first() {
             Some(&shard) => {
+                if shard_row(report, shard).is_none() {
+                    let at = format!("a lost volume of shard {shard}");
+                    return Err(Verdict::Fail(UNROWED, at));
+                }
                 let Some(versions) = filed(shard) else {
                     let at = format!("shard {shard} holds no single history");
                     return Err(Verdict::Fail(DISPLACED_STRANDED, at));
@@ -2766,8 +2838,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let mut stalled_rows = Vec::with_capacity(volumes.stalled.len());
     for &shard in &volumes.stalled {
         let Some(row) = shard_row(report, shard) else {
-            let at = format!("shard {shard} names no shard row");
-            return Err(Verdict::Fail(VOLUME_STALLED, at));
+            let at = format!("a stalled volume of shard {shard}");
+            return Err(Verdict::Fail(UNROWED, at));
         };
         stalled_rows.push(row);
     }
@@ -3321,6 +3393,8 @@ pub(crate) fn situations(report: &super::Report) -> Vec<(bool, &'static str)> {
 /// drop spans two consecutive versions with the same tenure: the first names a checkpoint and a suffix with
 /// `certified > start`, and the second names no checkpoint. The cold reopening is the shard's last recovery, on
 /// `shard.owner`, in the same generation one attempt after the drop, with a sweep of `(0, 0)`.
+/// The damaged arm requires exactly one `Settle` row for the shard with `serving` set, and the history's last
+/// record must carry that recovery's tenure and host.
 pub(super) fn fallback_witnesses(
     report: &super::Report,
     damaged: bool,
@@ -3358,9 +3432,13 @@ pub(super) fn fallback_witnesses(
         let pair = &versions[at..at + 2];
         let version = stored.get(at + 1).copied();
         let of_seed = pair.iter().all(|record| Some(record.generation) == seeded);
-        drop_of((Some(shard), drops), &pair[0], &pair[1], version)
-            .filter(|_| of_seed)
-            .map(|drop| (at, drop))
+        drop_of(
+            (Some(shard), drops),
+            (&versions[..at], &pair[0], &pair[1]),
+            version,
+        )
+        .filter(|_| of_seed)
+        .map(|drop| (at, drop))
     };
     let first = (0..versions.len().saturating_sub(1)).find_map(admitted);
     let drop = first
@@ -3374,19 +3452,26 @@ pub(super) fn fallback_witnesses(
         .filter(|last| last.host == shard.owner);
     if damaged {
         let judged = retention.judged;
+        let mut settled = (report.evidence.settle.iter()).filter(|row| row.shard == id);
+        let serving = matches!((settled.next(), settled.next()), (Some(row), None) if row.serving);
         // A later version with an empty checkpoint corroborates the owner's final recovery at tenure (g, a + 2),
         // where (g, a) is the post-drop tenure.
         let reopened = drop.zip(last).is_some_and(|(at, last)| {
             let cleared = &versions[at + 1];
             let (g, a) = tenure(cleared);
-            let bumped = (versions[at + 2..].iter()).any(|record| {
-                tenure(record) == (g, a + 2)
-                    && record.checkpoint.is_none()
-                    && record.owner == last.host
-                    && (record.owner, record.active) == (cleared.owner, cleared.active)
+            // A cold restart must reopen `cleared` with only the attempt incremented by one.
+            let reopening = crate::failover::flip::bumped(cleared).ok();
+            let bumped = versions.get(at + 2).is_some_and(|record| {
+                let whole = Some(*record) == reopening;
+                whole && record.owner == last.host
+            });
+            let ended = versions.last().is_some_and(|record| {
+                tenure(record) == (last.tenure.g, last.tenure.a) && record.owner == last.host
             });
             (last.tenure.g, last.tenure.a) == (g, a + 2)
                 && bumped
+                && ended
+                && serving
                 && last.sweep == Some((0, 0))
                 && judged == super::oracles::Judged::Passed
         });
@@ -3408,15 +3493,13 @@ pub(super) fn fallback_witnesses(
     vec![(!cleared && restored, SUFFIX_RESTORED)]
 }
 
-/// `drop_of` recognizes a checkpoint drop within one tenure. The checkpoint rule admits the first such pair of a
-/// shard's seeded generation. Later checkpoint-free versions skip the publication check, but a second drop violates
-/// checkpoint ordering.
-///
 /// `drop_of` requires the checkpoint's session value to encode an earlier activated epoch in `cleared`'s generation.
+/// `drop_of` also requires each record of `ahead`, the versions committed before `named` in the same history row,
+/// to carry `cleared`'s generation or a lower one. `drop_of` requires `row.activated` to hold exactly one entry
+/// with `cleared`'s tenure, and that entry's host to equal `cleared.owner`.
 fn drop_of<'d>(
     (row, drops): (Option<&super::ShardReport>, &'d [super::Dropped]),
-    named: &ShardRecord,
-    cleared: &ShardRecord,
+    (ahead, named, cleared): (&[ShardRecord], &ShardRecord, &ShardRecord),
     version: Option<u64>,
 ) -> Option<&'d super::Dropped> {
     let tenure = super::owners::tenure_at(crate::failover::retire::Target::of(cleared));
@@ -3430,7 +3513,8 @@ fn drop_of<'d>(
         return None;
     }
     let refused = row.is_some_and(|row| {
-        row.activated.contains(&(tenure, cleared.owner))
+        let mut held = (row.activated.iter()).filter(|(of, _)| *of == tenure);
+        matches!((held.next(), held.next()), (Some((_, host)), None) if *host == cleared.owner)
             && row
                 .recoveries
                 .iter()
@@ -3442,7 +3526,11 @@ fn drop_of<'d>(
         return None;
     };
     let matched = drop.tenure == tenure && Some(drop.checkpoint) == named.checkpoint;
-    (refused && matched && drop.cause.counts()).then_some(drop)
+    let receipts =
+        (drops.iter()).filter(|drop| drop.shard == cleared.shard && drop.tenure == tenure);
+    let once = receipts.count() == 1;
+    let newest = || (ahead.iter()).all(|record| record.generation <= cleared.generation);
+    (refused && matched && once && drop.cause.counts() && newest()).then_some(drop)
 }
 
 pub(super) fn emptied(named: &ShardRecord) -> ShardRecord {

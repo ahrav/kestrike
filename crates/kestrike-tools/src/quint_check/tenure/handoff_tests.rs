@@ -279,6 +279,23 @@ fn a_missing_named_row_or_an_overflowing_bound_is_refused_with_no_case() {
 }
 
 #[test]
+fn handoff_cases_refuses_a_target_activates_on_read_mutant_that_holds_no_replacement() {
+    let model = [mutant("target-activates-on-read", "Made", &[])];
+    let built = handoff_cases(
+        &*HANDOFF_ROOTS,
+        &HANDOFF_REACHES,
+        &*HANDOFF_RUNS,
+        &*HANDOFF_MUTANTS,
+        &*RECLAIM_MUTANTS,
+        &model,
+    );
+    assert_eq!(
+        built.unwrap_err().to_string(),
+        "tenure-mutant-handoff-target-serves-on-read: the model mutant target-activates-on-read holds no replacement"
+    );
+}
+
+#[test]
 fn a_bound_of_usize_max_is_written_with_its_depth_one_past_it() {
     let mut widest = HANDOFF_ROOTS.to_vec();
     widest[0].2 = usize::MAX;

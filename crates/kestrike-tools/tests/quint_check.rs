@@ -42,6 +42,23 @@ impl Drop for Scratch {
     }
 }
 
+const HEAD_READ: &str = concat!(
+    "if [ \"$#\" -eq 6 ] && [ \"$1 $3 $4 $5 $6\" = \"-C show-ref --verify --hash HEAD\" ]; then ",
+    "set -- -C \"$2/quint\" rev-parse HEAD; ",
+    "elif [ \"$#\" -eq 5 ] && [ \"$1 $3 $4 $5\" = \"-C status --porcelain --untracked-files=no\" ]; ",
+    "then set -- -C \"$2/quint\" \"$3\" \"$4\" \"$5\"; fi",
+);
+
+/// Each recorded Git stand-in expects `git -C <source> rev-parse HEAD` and
+/// `git -C <source> status --porcelain --untracked-files=no`. `head_read` sets `<source>` to
+/// `$2/quint` for both calls and maps `show-ref --verify --hash HEAD` to `rev-parse HEAD`.
+pub(super) fn head_read(standin: &str) -> String {
+    let body = standin
+        .strip_prefix("#!/bin/sh\n")
+        .expect("a stand-in is a script of /bin/sh");
+    format!("#!/bin/sh\n{HEAD_READ}\n{body}")
+}
+
 /// `scratch` makes a directory that holds `quint` with the text `quint`, and `bin/java`, which prints
 /// `stub`, each at mode 0755.
 pub(super) fn scratch(quint: &str) -> Scratch {
@@ -255,7 +272,7 @@ fn run_typecheck(
     let dir = scratch(quint);
     executable(
         &dir.0.join("bin/git"),
-        "#!/bin/sh\ncase \"$3\" in\nrev-parse) printf '%s\\n' 1111111111111111111111111111111111111111;;\nstatus) printf '%s\\n' ' M quint/model.qnt';;\n*) exit 9;;\nesac\n",
+        "#!/bin/sh\ncase \"$3\" in\nshow-ref) printf '%s\\n' 1111111111111111111111111111111111111111;;\nstatus) printf '%s\\n' ' M quint/model.qnt';;\n*) exit 9;;\nesac\n",
     );
     if top.is_relative() {
         std::os::unix::fs::symlink(tree(), dir.0.join(top)).expect("the link is made");
