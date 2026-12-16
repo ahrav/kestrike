@@ -419,9 +419,11 @@ fn an_end_sent_again_behind_the_next_start_leaves_the_running_incarnation_runnin
 
 /// Control of the reference model's rule for an end: the planted core `AnyEnd` takes the first incarnation's
 /// end, sent again while the second runs, for the second's. The judge passes that step, whose wake breaks no
-/// rule by itself, and the model, which drops the end, refuses it. Over the generated runs the judge refuses
-/// that core first, at an end that names another incarnation beside the running child's unpublished status,
-/// which that core answers with a publish try.
+/// rule by itself, and the model, which drops the end, refuses it. Behind a forwarded stop request that core
+/// exits at an end that names another incarnation than the stopping child's: the judge, which holds no time
+/// for the exit, passes the step and the model refuses it. Over the generated runs the judge refuses that core
+/// first, at an end that names another incarnation beside the running child's unpublished status, which that
+/// core answers with a publish try.
 #[test]
 fn control_a_core_that_takes_an_end_sent_again_fails_the_reference_model() {
     let fault = Some(Ended::Fault);
@@ -431,6 +433,13 @@ fn control_a_core_that_takes_an_end_sent_again_fails_the_reference_model() {
     assert_eq!(run.step(tick(5 * S)), Ok(start(5 * S, fault)));
     assert_eq!(
         run.step(end(3 * S, 6 * S, fault, None)),
+        Err("the core agrees with its reference model")
+    );
+    let mut run = Modelled::new(Some(Plant::AnyEnd), None);
+    assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
+    assert_eq!(run.step(Event::Stop), Ok(Some(Output::Forward)));
+    assert_eq!(
+        run.step(end(2 * S, 4 * S, fault, None)),
         Err("the core agrees with its reference model")
     );
     assert_eq!(broken(Plant::AnyEnd), Err("hand-over precedes Starting"));

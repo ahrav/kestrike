@@ -53,7 +53,7 @@ pub(super) enum Plant {
     IdleAfterSignal,
     /// Keeps the backoff at its first value however many incarnations end without `Serving`.
     FlatBackoff,
-    /// Takes an end that names another incarnation for the running child's.
+    /// Takes an end that names another incarnation for the end of the child the state holds.
     AnyEnd,
 }
 
@@ -129,7 +129,7 @@ impl Subject {
             }
             (
                 Some(Plant::AnyEnd),
-                State::Running { incarnation, .. },
+                State::Running { incarnation, .. } | State::Stopping { incarnation },
                 Event::End {
                     now_us,
                     label,
@@ -935,8 +935,8 @@ fn control_a_core_that_idles_behind_a_death_by_signal_fails_every_end_starts_a_b
 }
 
 /// Control of the end's token: the planted core `AnyEnd` takes an end that names another incarnation for the
-/// running child's. The table's row of an earlier incarnation's end fails. In a run where the first
-/// incarnation's end comes again while the second runs, that core backs off behind it and starts a third
+/// end of the child its state holds. The table's row of an earlier incarnation's end fails. In a run where the
+/// first incarnation's end comes again while the second runs, that core backs off behind it and starts a third
 /// incarnation beside the second, and the judge refuses that start.
 #[test]
 fn control_a_core_that_takes_another_incarnation_s_end_fails_one_at_a_time() {
