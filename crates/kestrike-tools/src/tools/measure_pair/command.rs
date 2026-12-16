@@ -23,11 +23,18 @@ const USAGE: &str = "usage: measure-pair lines --workload FILE --samples FILE [-
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
 measuring driver's file, which gives up to seven lines: a row with no counting sample, with no rank
-on one side of its interval or over a phase that spans no time gives a note in place of its line.
+on one side of its interval or, for the load phase, over a span of no time gives a note in place
+of its line.
 The file is refused where its header, its rows or its counts differ from the tape of the workload
-file and the header's seed, where it holds no closing line, and where it ends in a failed line,
-which the refusal names. A samples file of the open-loop hit gate's client cell, whose first line
-holds workload, records and rate, is a usage fault: the command reads the driver's form alone.
+file and the header's seed, where a closed loop holds more requests in flight than the workload
+file's concurrency, where the saturation phase spans less than its saturation_s, where it holds
+no closing line, and where it ends in a failed line, which the refusal names. A workload file
+whose restart_span_s is above its steady_s is refused, and so is a file in which a latency row
+counts more than 33,554,432 samples, whichever rows a targets file selects. The workload file and
+a targets file hold at most 1 MiB and the samples file at most 8 GiB, its first line at most
+65,536 bytes and every other line at most 4,096.
+A samples file of the open-loop hit gate's client cell, whose first line holds workload, records
+and rate, is a usage fault: the command reads the driver's form alone.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread, with standard
