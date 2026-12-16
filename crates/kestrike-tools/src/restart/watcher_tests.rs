@@ -1291,6 +1291,12 @@ fn the_watcher_starts_in_a_descriptor_table_with_two_free_slots() {
 }
 
 const REFUSED: u32 = libc::SECCOMP_RET_ERRNO | libc::EPERM as u32;
+const ENDED: u32 = libc::SECCOMP_RET_KILL_PROCESS;
+const WAITING: [[libc::c_long; 2]; 3] = [
+    [libc::SYS_write, libc::SYS_writev],
+    [libc::SYS_pwrite64, libc::SYS_pwritev],
+    [libc::SYS_sendto, libc::SYS_sendmsg],
+];
 
 #[derive(Clone, Copy)]
 enum Taking {
@@ -1791,18 +1797,17 @@ fn the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_el
     }
     let (mut heard, said) = io::pipe().expect("the pipe is made");
     let (mut near, far) = std::os::unix::net::UnixStream::pair().expect("the sockets are made");
-    for unwritten in [said.as_raw_fd(), far.as_raw_fd()] {
-        let number = u32::try_from(unwritten).expect("a descriptor's number");
-        for waiting in [
-            [libc::SYS_write, libc::SYS_writev],
-            [libc::SYS_pwrite64, libc::SYS_pwritev],
-            [libc::SYS_sendto, libc::SYS_sendmsg],
-        ] {
-            filtered(waiting, Some(number), REFUSED).expect("the role's filter is set");
+    let waits_given = |action: u32| {
+        for unwritten in [said.as_raw_fd(), far.as_raw_fd()] {
+            let number = u32::try_from(unwritten).expect("a descriptor's number");
+            for waiting in WAITING {
+                filtered(waiting, Some(number), action).expect("the role's filter is set");
+            }
         }
-    }
-    let waiting = Taking::SixthOperandOtherThan(libc::RWF_NOWAIT.unsigned_abs());
-    sifted([libc::SYS_pwritev2; 2], waiting, REFUSED).expect("the role's filter is set");
+        let waiting = Taking::SixthOperandOtherThan(libc::RWF_NOWAIT.unsigned_abs());
+        sifted([libc::SYS_pwritev2; 2], waiting, action).expect("the role's filter is set");
+    };
+    waits_given(REFUSED);
     let byte = libc::iovec {
         iov_base: b".".as_ptr().cast_mut().cast(),
         iov_len: 1,
@@ -1822,6 +1827,7 @@ fn the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_el
     };
     let refused = waited == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
     assert!(refused, "a `pwritev2` call without `RWF_NOWAIT` is refused");
+    waits_given(ENDED);
     let mut line = vec![0; UNHANDED.len() + 1];
     assert!(told(said.as_raw_fd(), UNHANDED), "a pipe with room");
     let read = heard.read(&mut line).expect("the pipe reads");
