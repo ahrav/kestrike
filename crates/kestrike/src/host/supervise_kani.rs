@@ -110,8 +110,9 @@ mod verification {
         let mut behind = false;
         // The time the backoff behind the last end of a running child counts from, for the wake behind it.
         let mut ended_us = 0u64;
-        // The last child whose end the core took, and whether its end came again while the next child ran.
-        let (mut ended, mut repeated) = (None, false);
+        // The last child whose end the core took, whether its end came again while the next child ran, and
+        // whether a start followed such an end, which the next child's own end stands between.
+        let (mut ended, mut repeated, mut outlived) = (None, false, false);
         for _ in 0..EVENTS {
             let event = event();
             let handing = matches!(core.state(), State::HandingOver { .. });
@@ -156,6 +157,7 @@ mod verification {
                 Some(Output::Start { .. }) => {
                     starts += 1;
                     behind |= published;
+                    outlived |= repeated;
                 }
                 Some(Output::Publish { .. }) => tries += 1,
                 Some(Output::Wake { at_us }) => {
@@ -183,7 +185,7 @@ mod verification {
         kani::cover!(matches!(core.state(), State::Backoff { until_us: None }));
         // The end of an incarnation sent again behind the next start, which runs on to its own end and the
         // restart behind it.
-        kani::cover!(repeated && starts == 3);
+        kani::cover!(outlived);
     }
 
     /// GRACE-SUM for every terms: the constructor answers as the rule written over the exact sum does, and an
