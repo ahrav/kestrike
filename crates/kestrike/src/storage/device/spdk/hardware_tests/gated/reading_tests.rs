@@ -34,7 +34,7 @@ use super::owner::{Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use super::reading::{
     Driven, Failed, Found, Judged, Medium, Observed, Open, Prebind, READING, Report, Road, Settled,
-    Start, UNIT_BYTES, UNREAD, UNSTORED, Wait, observed, replayed, standing, taken, timed,
+    Start, UNIT_BYTES, UNREAD, UNSTORED, Wait, direct, observed, replayed, standing, taken, timed,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{Fault as DeviceFault, QuiesceMode, SimControl};
@@ -810,6 +810,86 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     );
 }
 
+/// The bounds of a record's replay, and its empty edge. A record replays for a reader up to 64 starts on and
+/// for none further. A record of another run, an entry at the record's name that is no regular file, and a
+/// tenure record between the two starts that is not the run's and cycle's each leave a report that states no
+/// record and reads `check:reading`. A record that settles no piece asks the reader for nothing and leaves a
+/// report of no piece, which the check passes. A cell's output that holds no `RESULT` line ends the check 1
+/// with nothing printed.
+#[test]
+fn a_record_replays_inside_its_bounds_and_one_that_settles_no_piece_passes_with_nothing_read() {
+    let unread = |_: &[Judged]| -> Observed { panic!("no piece is read") };
+    let laid = |bytes: Option<Vec<u8>>, reader: u64| {
+        let scratch = Scratch::new();
+        started(scratch.path(), reader);
+        if let Some(bytes) = bytes {
+            std::fs::write(scratch.path().join(WRITES), bytes).unwrap();
+        }
+        scratch
+    };
+    let stored: Vec<u8> = (0..9).flat_map(piece).collect();
+    let read = |settled: &[Judged]| observed(&mut Stored::of(&stored), settled);
+    let near = laid(Some(nine_pieces()), 65);
+    let report = taken(near.path(), &start(65), Road::Kernel, read).unwrap();
+    let whole = (report.writer, report.observed.read);
+    assert_eq!(whole, (Some(1), 9), "a reader 64 starts on");
+    let refused = |what: &str, scratch: &Scratch, reader: u64, why: &str| {
+        let report = taken(scratch.path(), &start(reader), Road::Kernel, unread).unwrap();
+        let stated = (report.writer, &report.writes, report.settled);
+        assert_eq!(stated, (None, &None, 0), "{what}");
+        let reason = report.observed.unread.expect("the reason");
+        assert!(reason.contains(why), "{what}: {reason}");
+        let (result, _) = checked(scratch.path(), None, &passing_cell());
+        assert_eq!(verdict(&result), (false, UNREAD), "{what}");
+    };
+    let far = laid(Some(nine_pieces()), 66);
+    refused("a reader 65 starts on", &far, 66, "does not follow closely");
+    let other_run = Header {
+        run: "another-run".to_owned(),
+        ..header(1)
+    };
+    let run = laid(Some(other_run.line().into_bytes()), 2);
+    refused("another run's record", &run, 2, "is of run another-run");
+    let entry = laid(None, 2);
+    std::fs::create_dir(entry.path().join(WRITES)).unwrap();
+    refused(
+        "a directory at the record's name",
+        &entry,
+        2,
+        "does not read",
+    );
+    let between = laid(Some(nine_pieces()), 3);
+    let foreign = Base {
+        cycle: CYCLE + 1,
+        ..base(between.path())
+    };
+    let entered = tenure_record(&foreign, 2);
+    let name = record_name("tenure", 2);
+    state::publish(between.path(), &name, entered.as_bytes()).unwrap();
+    let why = format!("{name} is no record of this run, cycle and ordinal");
+    refused(
+        "another cycle's tenure record between the starts",
+        &between,
+        3,
+        &why,
+    );
+
+    let empty = laid(Some(record(&[])), 2);
+    let report = taken(empty.path(), &start(2), Road::Kernel, unread).unwrap();
+    let stated = (report.writer, report.settled, &report.observed);
+    assert_eq!(stated, (Some(1), 0, &Observed::default()));
+    let (result, tags) = checked(empty.path(), None, &passing_cell());
+    assert_eq!(
+        verdict(&result),
+        (true, "Warm"),
+        "no completed write to judge"
+    );
+    assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
+    let (var, mut out) = (words(empty.path(), None), Vec::new());
+    let lineless = judged(&var, Some(HELD), b"CLOCK {}\n", &mut out);
+    assert_eq!((lineless, out.is_empty()), (1, true), "no RESULT line");
+}
+
 /// READ-FIRST, the synced act: a reading reads its pieces ahead of its one publish, whose file is synced ahead
 /// of its rename and whose directory is synced behind it. A reader that looks at each of those steps finds no
 /// report up to the rename and the whole one from the directory's sync on. A reading whose publish fails, at
@@ -1213,6 +1293,50 @@ fn hosted(scratch: &Scratch) -> Host {
     Host::rooted(&root, &mappings.instance, &mappings.boot)
 }
 
+/// What the kernel answers a direct read whose unit is not one aligned piece at a piece's offset: the node's
+/// doubles refuse such a read as the node would.
+fn direct_unit(into: &[u8], start: u64) -> io::Result<()> {
+    let aligned = (into.len(), into.as_ptr().align_offset(PIECE)) == (PIECE, 0);
+    match aligned && start.is_multiple_of(UNIT) {
+        true => Ok(()),
+        false => Err(io::Error::from_raw_os_error(libc::EINVAL)),
+    }
+}
+
+/// The reading opens the kernel's node as the cell's own read of it does: the two openers hold the same open
+/// and the same two members of the opened file, by their text, and the reading's refuses a link at the node's
+/// name.
+#[test]
+fn the_reading_opens_the_kernel_s_node_as_the_cell_s_own_read_does() {
+    let open = concat!(
+        "        .read(true)\n",
+        "        .custom_flags(libc::O_DIRECT | libc::O_NOFOLLOW | libc::O_NONBLOCK)\n",
+        "        .open(path)",
+    );
+    let members = concat!(
+        "        rdev: meta.rdev(),\n",
+        "        block: meta.file_type().is_block_device(),\n",
+    );
+    let body = |source: &'static str, name: &str| {
+        let opener = format!("fn {name}(path: &Path)");
+        let body = &source[source.find(&opener).expect("the opener")..];
+        &body[..body.find("\n}\n").unwrap()]
+    };
+    let cell = body(include_str!("../cell/measure.rs"), "node_opened");
+    let own = body(include_str!("reading.rs"), "direct");
+    for opener in [cell, own] {
+        assert!(
+            opener.contains(open) && opener.contains(members),
+            "{opener}"
+        );
+    }
+    let scratch = Scratch::new();
+    let (target, link) = (scratch.path().join("target"), scratch.path().join("link"));
+    std::fs::write(&target, [0; PIECE]).unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(direct(&link).is_err(), "a link at the node's name");
+}
+
 /// `prebind` is a start's reading through a double of the kernel's node over a copy of `medium`, with the
 /// entries of `host` that name the node as the block device of the volume's serial.
 fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
@@ -1236,6 +1360,7 @@ fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
             rdev: libc::makedev(259, 1 + u32::from(fault == Fault::Renumbered)),
             block: fault != Fault::Regular,
             read: Box::new(move |into, start| {
+                direct_unit(into, start)?;
                 if fault == Fault::Held {
                     let _ = held.recv();
                 }
@@ -1538,6 +1663,7 @@ fn three_pieces(host: &Host, medium: &[u8], second: Second) -> (Prebind, Asked) 
                 // The reader holds these senders until the node is let go, behind the last read.
                 let _held_until_the_node_goes = (&reading, &going);
                 asked.lock().unwrap().push(start);
+                direct_unit(into, start)?;
                 if start == UNIT && second == Second::Refused {
                     return Err(io::Error::from_raw_os_error(libc::EBADE));
                 }
