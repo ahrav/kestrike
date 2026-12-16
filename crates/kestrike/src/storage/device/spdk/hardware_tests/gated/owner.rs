@@ -10,6 +10,9 @@
 //!   over the layout to be seeded initializes.
 //! - PAIR-BEFORE-CONNECT: The connect hands out the rig's driver only when the host-local record holds the caller's
 //!   whole pair and the adapter's driver issues as that pair.
+//! - FENCE-BEFORE-MEDIUM: The tenure's first medium command follows its fence. The connect takes the fencer's driver
+//!   from [`Inside::gated`], and the device adapter's driver admits reads and writes at the gate pass for its own
+//!   pair.
 //! - SEED-ONCE: The owner seeds an empty store with shard and volume records and refuses a half-seeded store.
 //! - TURNS-HAND-OFF: A serving turn delegates the open's record writes to a writer thread and polls for the write
 //!   result.
@@ -140,9 +143,13 @@ pub(crate) trait Inside<'a, R: CellRig<'a>> {
     /// Both timeouts are microseconds of the turn clock.
     fn limits(&self) -> ReservationLimits;
 
-    /// `issued` returns the pair under which the driver from `wrap(rig.driver(), caller)` issues reservation
+    /// `issued` returns the pair under which the driver from `wrap(self.gated(rig)?, caller)` issues reservation
     /// commands. The device adapter reads it from `rig`.
     fn issued(&self, rig: &R, caller: Pair) -> Pair;
+
+    /// `gated` starts the fresh driver of `rig` that the connect hands to the fencer. The device adapter starts it
+    /// under the rig's medium gate, where the driver admits reads and writes at the gate pass for its own pair.
+    fn gated(&mut self, rig: &mut R) -> Result<R::Disk, Refused>;
 
     /// `binds` returns `Ok(())` when it verifies that `rig`'s device matches `local`'s bound volume. On failure, it
     /// returns the reason in `Err`.
@@ -181,6 +188,10 @@ impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
 
     fn issued(&self, rig: &Spdk<'a, 'l>, _: Pair) -> Pair {
         rig.pair
+    }
+
+    fn gated(&mut self, rig: &mut Spdk<'a, 'l>) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        rig.start_gated()
     }
 
     /// `binds` returns `Ok(())` when the rig attaches through `local`'s owner lock and that lock's mappings name
@@ -1182,7 +1193,8 @@ where
             let refused = SpdkAttachError::Authority(AdmissionError::Key);
             return Err(ConnectError::Attach(refused));
         }
-        match rig.borrow_mut().driver() {
+        let started = inside.borrow_mut().gated(&mut **rig.borrow_mut());
+        match started {
             Ok(capped) => {
                 let capped = inside.borrow_mut().wrap(capped, pair);
                 Ok((Relayed::over(capped), pair))

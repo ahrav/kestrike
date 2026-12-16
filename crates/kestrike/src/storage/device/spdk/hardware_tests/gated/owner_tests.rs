@@ -55,6 +55,7 @@ pub(super) struct Doubled {
     pinned: Option<Pair>,
     unstopped: Unstopped,
     issues: Cell<u32>,
+    gate_refused: Option<Refused>,
 }
 
 impl Doubled {
@@ -65,6 +66,7 @@ impl Doubled {
             pinned: None,
             unstopped: Unstopped::Never,
             issues: Cell::new(0),
+            gate_refused: None,
         }
     }
 }
@@ -79,6 +81,13 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
     fn issued(&self, _: &Sim<'a>, caller: Pair) -> Pair {
         self.issues.set(self.issues.get() + 1);
         self.pinned.unwrap_or(caller)
+    }
+
+    fn gated(&mut self, rig: &mut Sim<'a>) -> Result<Capped<SimDisk>, Refused> {
+        match self.gate_refused.clone() {
+            Some(refused) => Err(refused),
+            None => rig.driver(),
+        }
     }
 
     fn binds(&self, _: &Sim<'a>, _: &FreshRecords<'_>) -> Result<(), String> {
@@ -327,7 +336,11 @@ fn record_in(dir: &std::path::Path, name: &str) -> serde_json::Value {
 }
 
 fn no_store(setup: &Setup) -> bool {
-    absent(&setup.state.join(crate::soak::STORE_DIR))
+    no_store_in(&setup.state)
+}
+
+fn no_store_in(state: &std::path::Path) -> bool {
+    absent(&state.join(crate::soak::STORE_DIR))
 }
 
 fn absent(path: &std::path::Path) -> bool {
@@ -764,6 +777,108 @@ fn a_refused_driver_start_carries_the_rig_s_code_and_a_refused_stop_reads_unfini
 }
 
 #[test]
+fn a_refused_gated_start_of_the_adapter_ends_the_tenure_under_its_code_with_no_driver_started() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let mut refusing = Doubled {
+        gate_refused: Some(Refused::new("gate-start")),
+        ..Doubled::new()
+    };
+    let tenured = tenure_of(&mut rig, &mut refusing, &setup, 1);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "gate-start", &Stopped::Clean)
+    );
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+
+    let setup = owner_setup();
+    let (mut rig, drivers) = self::rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Cold, "opened fresh")
+    );
+    assert_eq!((drivers.get(), rig.stops), (1, 1));
+}
+
+#[test]
+fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_of_the_canary_read()
+{
+    use crate::oracle::guard_tests::{sources, test_source, tokens};
+    fn body(source: &str, from: &str, end: &str) -> String {
+        assert_eq!(source.matches(from).count(), 1, "{from}");
+        let text = &source[source.find(from).unwrap()..];
+        tokens(&text[..text.find(end).unwrap()]).concat()
+    }
+    fn calls(source: &str, name: &str) -> bool {
+        let tokens = tokens(source);
+        tokens.windows(2).any(|call| call == [name, "("])
+    }
+    let owner = include_str!("owner.rs");
+    let device = include_str!("../cell/device.rs");
+
+    let connect = body(owner, "\n    let connect = || {\n", "\n    };\n");
+    let handed = "letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());matchstarted{\
+                  Ok(capped)=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
+                  Ok((Relayed::over(capped),pair))}";
+    assert_eq!(connect.matches(handed).count(), 1, "{connect}");
+    assert_eq!(connect.matches("rig.borrow_mut()").count(), 1, "{connect}");
+    assert_eq!(connect.matches("Relayed::over(").count(), 1, "{connect}");
+    let fenced = "letfencer=Fencer::new(&gate,connect,limits,arena,&turns);";
+    let whole = tokens(owner).concat();
+    assert_eq!(whole.matches(fenced).count(), 1);
+    assert_eq!(whole.matches("Fencer::new(").count(), 1);
+
+    assert!(calls("match rig.borrow_mut().driver() {", "driver"));
+    assert!(calls("CellRig::driver(rig)", "driver"));
+    assert!(!calls("match volume.release_driver() {", "driver"));
+    assert!(calls(
+        "disk.canary(&registration, canary, deadline)",
+        "canary"
+    ));
+    assert!(!calls("let canary = (arena.acquire(kind))", "canary"));
+    let gated =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/device/spdk/hardware_tests/gated");
+    let mut tree = Vec::new();
+    sources(&gated, &gated, &mut tree);
+    tree.retain(|(path, _)| !test_source(path));
+    let read = tree.iter().find(|(path, _)| path == "owner.rs");
+    assert_eq!(read.map(|(_, text)| text.as_str()), Some(owner));
+    let mut starts = 0;
+    for (path, source) in &tree {
+        assert!(!calls(source, "driver"), "{path}");
+        assert!(!calls(source, "canary"), "{path}");
+        starts += tokens(source).concat().matches("fngated(").count();
+    }
+    assert_eq!(starts, 2, "the trait's method and the device adapter's");
+    let direct = body(
+        owner,
+        "\nimpl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {\n",
+        "\n}\n",
+    );
+    let adapted = "fngated(&mutself,rig:&mutSpdk<'a,'l>)->Result<Capped<SpdkDisk<'l>>,Refused>{\
+                   rig.start_gated()}";
+    assert_eq!(direct.matches(adapted).count(), 1, "{direct}");
+
+    let start = body(
+        device,
+        "\n    pub(crate) fn start_gated(&mut self)",
+        "\n    }\n",
+    );
+    let forward = "{self.start_by((self.pair,Medium::Gate),ArenaRegistration::register,attach,)";
+    assert!(start.ends_with(forward), "{start}");
+    let started = body(device, "\n    pub(super) fn start_by(", "\n    }\n");
+    let arm = ".and_then(|()|{ifmedium==Medium::Gate{returnOk(());}\
+               letcanary=(self.arena.acquire(PoolKind::ReadResponse))";
+    assert_eq!(started.matches(arm).count(), 1, "{started}");
+    assert_eq!(started.matches("medium").count(), 2, "{started}");
+    assert_eq!(started.matches("PoolKind::").count(), 1, "{started}");
+    assert_eq!(started.matches(".canary(").count(), 1, "{started}");
+    assert!(started.find(arm) < started.find(".canary("), "{started}");
+}
+
+#[test]
 fn an_open_record_that_cannot_be_written_ends_the_tenure_refused_with_the_driver_stopped() {
     let setup = owner_setup();
     std::fs::create_dir(setup.state.join("cell-open.1")).unwrap();
@@ -1084,10 +1199,7 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
         (Opened::Refused, "binding", &Stopped::Clean)
     );
-    assert!(
-        store_records(&setup).is_empty() && untouched(&rig),
-        "{tenured:?}"
-    );
+    assert!(no_store(&setup) && untouched(&rig), "{tenured:?}");
     assert_eq!(record(&setup, "cell-open.1")["reason_code"], "binding");
 
     let local = FreshRecords {
@@ -1095,7 +1207,7 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         ..owner_records(&setup)
     };
     assert_eq!(direct().binds(&rig, &local), Ok(()));
-    let mappings = other.0.state_dir().join("mappings");
+    let mappings = other.0.directory().anchored().join("mappings");
     let mut elsewhere = crate::bind::mappings_tests::sample(None);
     (elsewhere.nvme.as_mut().unwrap()).volume = "vol-0fedcba9876543210".to_owned();
     std::fs::remove_file(&mappings).unwrap();
@@ -1109,7 +1221,7 @@ fn a_device_rig_over_another_owner_lock_or_another_volume_is_refused_binding_ahe
         (tenured.open, tenured.code.as_str()),
         (Opened::Refused, "binding")
     );
-    assert!(store_in(other.0.state_dir()).is_empty() && untouched(&rig));
+    assert!(no_store_in(other.0.state_dir()) && untouched(&rig));
     let landed = state::read(other.0.state_dir(), "cell-open.1")
         .unwrap()
         .expect("the refused open record in the lock's directory");
@@ -1168,7 +1280,7 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
             (Opened::Refused, "pair"),
             "{pair:?}"
         );
-        assert!(store_in(held.0.state_dir()).is_empty() && untouched(&rig));
+        assert!(no_store_in(held.0.state_dir()) && untouched(&rig));
         let name = format!("cell-open.{ordinal}");
         assert!(held.0.state_dir().join(&name).is_file() && absent(&setup.state.join(&name)));
     }
@@ -1185,7 +1297,7 @@ fn the_device_adapter_reads_the_rig_s_pair_limits_and_stop_mark_and_refuses_ahea
         (tenured.open, tenured.code.as_str(), &tenured.stopped),
         (Opened::Refused, "bounds", &Stopped::Clean)
     );
-    assert!(store_in(held.0.state_dir()).is_empty() && untouched(&rig));
+    assert!(no_store_in(held.0.state_dir()) && untouched(&rig));
 
     assert!(!direct().unproven(&rig));
     rig.unstopped = true;
@@ -1308,7 +1420,12 @@ fn a_store_the_retirement_marker_names_is_refused_store_with_its_records_unchang
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH);
     let marker = format!("{} {}\n", store.ino(), born.unwrap().as_nanos());
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     let tenured = refused_with_no_driver(&setup, Run::of(2), "store");
     assert_eq!(tenured.reason.as_deref(), Some(MARKED), "{tenured:?}");
 
@@ -1334,7 +1451,12 @@ fn a_store_the_retirement_marker_names_is_refused_store_with_its_records_unchang
         .unwrap()
         .duration_since(std::time::UNIX_EPOCH);
     let marker = format!("{} {}\n", store.ino(), born.unwrap().as_nanos());
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     let tenured = refused_with_no_driver(&setup, Run::of(1), "store");
     assert_eq!(tenured.reason.as_deref(), Some(MARKED), "{tenured:?}");
     assert!(
@@ -1353,7 +1475,12 @@ fn a_store_made_beside_a_marker_that_names_no_directory_opens_again_though_it_re
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let marker = "7 11\n";
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     let repeating = Repeating::of(marker);
     let first = tenure_of(&mut rig, &mut doubled, &setup, 1);
     let second = tenure_of(&mut rig, &mut doubled, &setup, 2);
@@ -1364,7 +1491,12 @@ fn a_store_made_beside_a_marker_that_names_no_directory_opens_again_though_it_re
     );
     assert!(absent(&setup.state.join("soak-store.retiring")));
 
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     let named = refused_with_no_driver(&setup, Run::of(3), "store");
     assert_eq!(
         named.reason.as_deref(),
@@ -1388,7 +1520,12 @@ fn a_tenure_removes_a_marker_that_names_no_directory_ahead_of_the_store_or_ends_
     let retiring = setup.state.join("soak-store.retiring");
     let live = setup.state.join(crate::soak::STORE_DIR);
     let marker = "7 11\n";
-    state::publish(&setup.state, "soak-store.retiring", marker.as_bytes()).unwrap();
+    state::publish(
+        &setup.lock.directory().anchored(),
+        "soak-store.retiring",
+        marker.as_bytes(),
+    )
+    .unwrap();
     assert!(no_store(&setup), "premise: the marker names no directory");
 
     let unlink = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
@@ -1449,6 +1586,10 @@ impl<'a> Inside<'a, Sim<'a>> for Swapping<'_> {
 
     fn issued(&self, rig: &Sim<'a>, caller: Pair) -> Pair {
         Inside::<Sim<'a>>::issued(&*self.doubled, rig, caller)
+    }
+
+    fn gated(&mut self, rig: &mut Sim<'a>) -> Result<Capped<SimDisk>, Refused> {
+        Inside::<Sim<'a>>::gated(&mut *self.doubled, rig)
     }
 
     fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -3811,6 +3952,10 @@ impl<'a> Inside<'a, Sim<'a>> for Shifting {
         }
     }
 
+    fn gated(&mut self, rig: &mut Sim<'a>) -> Result<Capped<SimDisk>, Refused> {
+        Inside::<Sim<'a>>::gated(&mut self.doubled, rig)
+    }
+
     fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
         self.doubled.binds(rig, local)
     }
@@ -5120,6 +5265,10 @@ impl<'a> Inside<'a, Replanned<'a>> for Doubled {
 
     fn issued(&self, rig: &Replanned<'a>, caller: Pair) -> Pair {
         Inside::<Sim<'a>>::issued(self, &rig.sim, caller)
+    }
+
+    fn gated(&mut self, rig: &mut Replanned<'a>) -> Result<Capped<SimDisk>, Refused> {
+        Inside::<Sim<'a>>::gated(self, &mut rig.sim)
     }
 
     fn binds(&self, rig: &Replanned<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
