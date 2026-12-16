@@ -1391,9 +1391,15 @@ fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
         .take()
         .expect("an incarnation that ended");
     assert_eq!(
-        (left, last.map(|status| status.phase)),
+        (left, last.as_ref().map(|status| status.phase)),
         (Some(crate::host::Exit::Stopped), Some(Phase::Parked)),
         "the park published its parked status and ended on the stop the owner's release raised"
+    );
+    let parked = last.expect("a parked status");
+    assert_eq!(
+        (parked.entry.is_none(), parked.ended.is_some()),
+        (true, true),
+        "the gated duties hold no status link, so the parked status carries the exit's label and no entry"
     );
     assert_eq!((rig.stops, rig.contained), (1, 0));
 }
