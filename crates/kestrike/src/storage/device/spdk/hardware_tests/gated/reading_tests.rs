@@ -1374,32 +1374,62 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
         "format_version": crate::storage::recovery::BLOCK_VERSION,
         "first_hit_ms": null, "refill_s": null,
     });
-    let another_run = |printed: &mut Vec<u8>| {
-        let report = json!({
-            "form": 1, "run": "another", "cycle": CYCLE, "ordinal": 2, "arm": "event",
-            "result": cell, "missed_fills": 0,
-        });
-        let line = format!("{report}\n");
-        state::publish(&path, &record_name("check", 2), line.as_bytes()).unwrap();
-        printing(printed)
+    // A report written at the judged start's name since the hold, with the printed result, that states
+    // another run, cycle or start than the held ones: each of the tie's comparisons has a row of its own.
+    let misstated = |run: &'static str, cycle: u64, ordinal: u64| {
+        let (path, cell) = (path.clone(), cell.clone());
+        move |printed: &mut Vec<u8>| {
+            let report = json!({
+                "form": 1, "run": run, "cycle": cycle, "ordinal": ordinal, "arm": "event",
+                "result": cell, "missed_fills": 0,
+            });
+            let line = format!("{report}\n");
+            state::publish(&path, &record_name("check", 2), line.as_bytes()).unwrap();
+            tagged(printed, "RESULT", &cell.to_string()).unwrap();
+            tagged(printed, "CLOCK", "{}").unwrap();
+            0
+        }
     };
+    let (another_run, another_cycle, another_start) = (
+        misstated("another", CYCLE, 2),
+        misstated(RUN, CYCLE + 1, 2),
+        misstated(RUN, CYCLE, 1),
+    );
     type StandIn<'s> = &'s dyn Fn(&mut Vec<u8>) -> i32;
     let later = |printed: &mut Vec<u8>| {
         let ended = celled(&path, &cell)(printed);
         started(&path, 3);
         ended
     };
-    let untied: [(&str, bool, StandIn<'_>); 6] = [
+    let untied: [(&str, bool, StandIn<'_>); 8] = [
         ("no check report", false, &printing),
         ("a check report of another result", false, &|printed| {
             check_reported(&path, 2, &failed);
             printing(printed)
         }),
-        ("a check report of another start", false, &|printed| {
-            check_reported(&path, 1, &cell);
-            printing(printed)
-        }),
-        ("a check report of another run", false, &another_run),
+        (
+            "a check report at another start's name",
+            false,
+            &|printed| {
+                check_reported(&path, 1, &cell);
+                printing(printed)
+            },
+        ),
+        (
+            "a check report that states another run",
+            false,
+            &another_run,
+        ),
+        (
+            "a check report that states another cycle",
+            false,
+            &another_cycle,
+        ),
+        (
+            "a check report that states another start",
+            false,
+            &another_start,
+        ),
         ("the report an earlier check left", true, &printing),
         ("a start behind the judged one", false, &later),
     ];
