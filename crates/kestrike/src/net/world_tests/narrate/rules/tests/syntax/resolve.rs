@@ -223,7 +223,11 @@ impl<'a> Solver<'a> {
                 Event::Error(error) => self.error(file, site, error),
                 Event::Opaque {
                     name, words, sink, ..
-                } if *sink || words.contains("mod") && words.contains("path") => {
+                } if *sink
+                    || words.contains("Failure")
+                        && (words.contains("Violation") || words.contains("type"))
+                    || words.contains("mod") && words.contains("path") =>
+                {
                     self.error(
                         file,
                         site,
@@ -286,28 +290,45 @@ impl<'a> Solver<'a> {
                         } else {
                             usize::MAX
                         };
-                        matches.push((rank, value));
+                        matches.push(((rank, rank == 0 && other != file), value));
                     }
                 }
                 Event::Opaque {
                     name: macro_name,
                     constants,
+                    words,
+                    item,
+                    block,
                     ..
-                } if constants.contains(name) => hidden.push((other, at, macro_name)),
+                } => {
+                    let local = path.len() == 1 && other == file && at.inline == site.inline;
+                    let shadows = local
+                        && block.is_some_and(|(start, end)| (start..=end).contains(&site.place));
+                    if constants.contains(name)
+                        || *item && local && (block.is_none() || shadows) && words.contains(name)
+                    {
+                        hidden.push((other, at, macro_name, shadows));
+                    }
+                }
                 _ => {}
             }
         }
         matches.sort_unstable_by_key(|(rank, _)| *rank);
-        let selected_here = matches.first().is_some_and(|(rank, _)| *rank == 0)
-            && matches.get(1).is_none_or(|(rank, _)| *rank != 0);
-        if !selected_here && !hidden.is_empty() {
-            for (other, at, macro_name) in hidden {
+        let here = (0, false);
+        let selected_here = matches.first().is_some_and(|(rank, _)| *rank == here)
+            && matches.get(1).is_none_or(|(rank, _)| *rank != here);
+        let mut obstructed = false;
+        for (other, at, macro_name, shadows) in hidden {
+            if !selected_here || shadows {
                 self.error(
                     other,
                     at,
                     &format!("opaque {macro_name} can declare rule constant {name}"),
                 );
+                obstructed = true;
             }
+        }
+        if obstructed {
             return;
         }
         match matches.as_slice() {
@@ -412,6 +433,10 @@ impl<'a> Solver<'a> {
             match event {
                 Event::Call(call) if !call.shadowed && is_target(&call.path, call.local) => {
                     let name = &function.name;
+                    if let Some(hiding) = call.undetermined {
+                        self.error(file, site, &format!("{name} may name {hiding}"));
+                        continue;
+                    }
                     if function.method != call.method {
                         if function.method && call.path.len() > 1 {
                             self.error(
@@ -428,10 +453,18 @@ impl<'a> Solver<'a> {
                             site,
                             &format!("{name} uses explicit generic arguments"),
                         );
-                    } else if let Some(value) = call.args.get(arg) {
-                        self.resolve(file, site, value);
-                    } else {
+                    } else if call.args.get(arg).is_none() {
                         self.error(file, site, &format!("{name} without its rule argument"));
+                    } else if call.args.len() != function.arity {
+                        self.error(
+                            file,
+                            site,
+                            &format!("{name} expects {} arguments", function.arity),
+                        );
+                    } else {
+                        // A rule parameter's index is below its function's
+                        // arity, and this call passes that many arguments.
+                        self.resolve(file, site, &call.args[arg]);
                     }
                 }
                 Event::Reference(path, local) if is_target(path, *local) => {
@@ -474,7 +507,18 @@ fn path_group_matches(group: &str, path: &[String], target: &str) -> bool {
             }
         }
         _ => {
+            // Relative paths match group segments by module name, the part
+            // ahead of a block module's `@` offset.
             let name = prefix.collect::<Vec<_>>().join("/");
+            let target: String = target
+                .split_terminator('/')
+                .map(|segment| {
+                    let module = segment
+                        .split_once('@')
+                        .map_or(segment, |(module, _)| module);
+                    format!("{module}/")
+                })
+                .collect();
             return target == format!("{name}/") || target.ends_with(&format!("/{name}/"));
         }
     }

@@ -370,10 +370,10 @@ struct Draws {
     latest: BTreeMap<(u64, u64), u64>,
 }
 
-fn state_of(lock: &OwnerLock) -> std::io::Result<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let state = std::fs::metadata(super::binding::held_state(lock))?;
-    Ok((state.dev(), state.ino()))
+/// `state_of` reads the device and inode of the directory at `binding::held_state(lock)`: the directory the lock
+/// holds in the head form of the binding file, and the directory at the lock's state path in the start form.
+pub(crate) fn state_of(lock: &OwnerLock) -> std::io::Result<(u64, u64)> {
+    super::owner::dir_identity(&super::binding::held_state(lock))
 }
 
 /// Once `begun` succeeds, `tenancy` refuses sessions queued by earlier draws for the same state directory, even if every subsequent `binding::draw` in the batch panics.
@@ -469,6 +469,11 @@ impl<'b> Sessions<'b> {
     /// The returned directory contains the soak store that supplies sessions for the run's opens.
     pub(crate) fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
         held_dir(self.lock, dir)
+    }
+
+    pub(crate) fn held(&self) -> Option<PathBuf> {
+        let held = super::binding::held_state(self.lock);
+        (held != self.lock.0.state_dir()).then_some(held)
     }
 
     /// Each draw replaces the previous sessions and reserves two per open: one for attach and one for cold fallback if the warm load is refused. Call `draw` immediately after zeroing completes so [`drawn_behind_zero`] can remove the store in the lock's state directory and retry once if every refusal of the first draw has reason [`MARKED`] or [`RECORDS_REFUSED`].
@@ -570,6 +575,10 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         self.sessions.admits(dir)
     }
 
+    fn held(&self) -> Option<PathBuf> {
+        self.sessions.held()
+    }
+
     fn draw(&mut self, opens: usize) -> Result<(), Cut> {
         self.stopped()?;
         self.sessions.draw(opens)
@@ -668,6 +677,16 @@ impl<'a, 'l> Spdk<'a, 'l> {
 
     fn start(&mut self, pair: Pair) -> Result<Capped<SpdkDisk<'l>>, Refused> {
         self.start_by((pair, Medium::Canary), ArenaRegistration::register, attach)
+    }
+
+    /// `start_gated` starts a driver under the rig's `pair` and `Medium::Gate`.
+    /// An owner that fences the device itself issues its first medium read or write after its fence passes the gate.
+    pub(crate) fn start_gated(&mut self) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        self.start_by(
+            (self.pair, Medium::Gate),
+            ArenaRegistration::register,
+            attach,
+        )
     }
 
     pub(super) fn start_under(

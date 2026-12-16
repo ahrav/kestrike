@@ -9,7 +9,7 @@ use super::{
 use crate::failover::retire::Target;
 use crate::failover::{fresh, restart, single_reach, takeover};
 use crate::storage::page_coverage::{FenceRefused, Withdraw};
-use crate::storage::store::StoreError;
+use crate::storage::store::{Refusal, StoreError};
 use crate::storage::{LoadCause, LoadRefusal};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub struct RecoveryRefusal {
     /// A restart's lineage arm refused at a device command after its acknowledged bump, its Register, its preempt or
     /// its Report #2, or before its bump at a full registrant table.
     lineage: bool,
+    unsent: bool,
 }
 
 /// RecoveryStatus tracks one volume's attempt count since writer boot, the last attempt's kind, start time on the
@@ -108,6 +109,13 @@ impl RecoveryStatus {
         self.end(Outcome::Refused(refusal));
     }
 
+    pub fn unsent(&self) -> bool {
+        matches!(
+            self.last.map(|attempt| attempt.outcome),
+            Some(Outcome::Refused(refusal)) if refusal.unsent
+        )
+    }
+
     /// Whether the last attempt runs.
     pub fn running(&self) -> bool {
         self.last
@@ -190,6 +198,10 @@ impl RecoveryStatus {
     }
 }
 
+fn unsent(store: Option<&StoreError>) -> bool {
+    matches!(store, Some(StoreError::Refused(Refusal::Unsent)))
+}
+
 impl From<&restart::Refused> for RecoveryRefusal {
     fn from(refused: &restart::Refused) -> Self {
         let next = match (refused.flip, refused.recovery) {
@@ -202,6 +214,7 @@ impl From<&restart::Refused> for RecoveryRefusal {
             check,
             next,
             store: store.map(StoreClass::from),
+            unsent: unsent(store),
             lineage: lineage_device(&refused.check),
         }
     }
@@ -241,6 +254,7 @@ impl From<&takeover::Refused> for RecoveryRefusal {
             check,
             next,
             store: store.map(StoreClass::from),
+            unsent: unsent(store),
             lineage: false,
         }
     }
@@ -253,6 +267,7 @@ impl RecoveryRefusal {
             check,
             next,
             store: store.map(StoreClass::from),
+            unsent: unsent(store),
             lineage: false,
         }
     }
@@ -305,6 +320,7 @@ impl From<&fresh::Refused> for RecoveryRefusal {
             check,
             next,
             store: store.map(StoreClass::from),
+            unsent: unsent(store),
             lineage: false,
         }
     }

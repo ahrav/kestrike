@@ -759,11 +759,53 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
-pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {
-    match Mappings::read_regular(&bind::mappings_path(state)) {
-        Ok(mappings) => standing(&mappings, Ok(())).map(drop),
-        Err(_) => Ok(()),
+fn parsed(text: &str) -> Result<Mappings, MappingsError> {
+    Mappings::parsed(text)
+}
+
+const EBS_PCI: &str = "1d0f:8061";
+const NO_VOLUME_ID: &str = "no-volume-id";
+
+fn format_4_of(text: &str) -> Option<String> {
+    let format = text.lines().find(|line| *line == "format=3")?;
+    let version = format.as_ptr().addr() - text.as_ptr().addr() + "format=".len();
+    let mut restated = String::new();
+    if text.lines().any(|line| line.starts_with("nvme.")) {
+        let volume = (text.lines()).find_map(|line| line.strip_prefix("nvme.volume="));
+        let serial = volume.and_then(serial_of);
+        let serial = serial.as_deref().unwrap_or(NO_VOLUME_ID);
+        restated = format!("nvme.kind=ebs\nnvme.serial={serial}\nnvme.pci={EBS_PCI}\n");
     }
+    // The conversion preserves the original line endings, including a bare final CR and trailing blank lines.
+    restated.push_str(&text[..version]);
+    restated.push('4');
+    restated.push_str(&text[version + 1..]);
+    Some(restated)
+}
+
+fn restated(text: &str) -> Result<Option<Mappings>, String> {
+    Ok(format_4_of(text).and_then(|text| parsed(&text).ok()))
+}
+
+fn read_whole(path: &Path) -> Result<Option<Mappings>, String> {
+    let Ok(bytes) = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true) else {
+        return Ok(None);
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    match parsed(&text) {
+        Err(MappingsError::Version) => restated(&text),
+        read => Ok(read.ok()),
+    }
+}
+
+pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
+    let Some(mappings) = read_whole(&bind::mappings_path(state))? else {
+        return Ok(None);
+    };
+    let (recorded, _) = standing(&mappings, Ok(()))?;
+    Ok(Some(recorded.serial().to_owned()))
 }
 
 pub(crate) fn read_bytes(
@@ -1159,6 +1201,15 @@ impl Resolved {
 
 pub(crate) use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
+pub(crate) fn eio_on(dir: &Path) -> Scripted {
+    let meta = fs::metadata(dir).unwrap();
+    Scripted::ErrnoOn {
+        errno: libc::EIO,
+        device: meta.dev(),
+        inode: meta.ino(),
+    }
+}
+
 pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000002";
 pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
 
@@ -1413,6 +1464,11 @@ macro_rules! head_form {
     };
 }
 pub(crate) use head_form;
+
+pub(crate) fn serving() -> (crate::net::serving::Serving, Option<String>) {
+    let said = format!("owner serving until {:?} or SIGTERM", Duration::MAX);
+    (crate::net::serving::Serving::installed(), Some(said))
+}
 
 mod held_log;
 pub(crate) use held_log::HeldLog;

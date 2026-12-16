@@ -762,10 +762,24 @@ fn resync(agent: &mut Agent, store: &Shared, now: u64) {
 /// commits when `commit` holds; the final status `held_status` builds for it, handed over to A's link.
 fn held_restart(store: &Shared, registry: &Control, commit: bool, owner: &Owner) -> Status {
     use crate::storage::store::sim::Arm;
+    let read = shard_now(store);
+    let status = held_at_bump(store, registry, Arm::Timeout { commit })
+        .expect("the held restart's final status");
+    assert_eq!(shard_now(store).attempts, read.attempts + u32::from(commit));
+    assert!(super::recover::hand_over(&owner.link.status, status, 8).is_ok());
+    status
+}
+
+fn held_at_bump(
+    store: &Shared,
+    registry: &Control,
+    bump: crate::storage::store::sim::Arm,
+) -> Option<Status> {
+    use crate::storage::store::sim::Arm;
     let arena = crate::storage::gate_fixture::arena_with(16, 9);
     let clock = crate::storage::gate_fixture::Ticking::default();
     let read = shard_now(store);
-    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Timeout { commit }] {
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, bump] {
         store.schedule(arm);
     }
     let disk = super::fencer_tests::host(registry, crate::failover::restart::tests::own(), 1).0;
@@ -790,16 +804,12 @@ fn held_restart(store: &Shared, registry: &Control, commit: bool, owner: &Owner)
             recovery: crate::failover::retire::Target::of(&read)
         }
     );
-    let status = super::recover::held_status(
+    super::recover::held_status(
         (&holder_of(a_host()), shard(), run(2)),
         &ended.exit,
         &attempts,
         1,
     )
-    .expect("the held restart's final status");
-    assert_eq!(shard_now(store).attempts, read.attempts + u32::from(commit));
-    assert!(super::recover::hand_over(&owner.link.status, status, 8).is_ok());
-    status
 }
 
 /// HOST-HEALTH with the real publisher: A serves, stops, and its next incarnation's restart holds after a bump whose
@@ -847,6 +857,72 @@ fn a_restart_held_after_an_unanswered_bump_is_taken_over_by_its_named_standby() 
         );
         let expected: Vec<_> = (1..=4).map(|n| (n, Some(retained(n)))).collect();
         assert_eq!(succeeded.served, expected, "commit {commit}");
+    }
+}
+
+#[test]
+fn a_restart_held_on_a_bump_that_was_not_sent_is_reported_and_taken_over_by_its_named_standby() {
+    use crate::storage::store::sim::Arm;
+    let volume = warm_volume_certified(0);
+    let store = volume.0.clone();
+    let (registry, media, exit, mut owner, mut standby) = serve_beside(volume, &store);
+    assert_eq!(exit, Exit::Stopped);
+    let read = shard_now(&store);
+    let built = held_at_bump(&store, &registry, Arm::Unsent);
+    assert_eq!(shard_now(&store), read, "the bump reached no record");
+    let diagnostic = built.and_then(|status| status.entry);
+    assert!(
+        diagnostic.is_some_and(|entry| entry.held_unsent() && !entry.held_restart()),
+        "held_status builds the final status of the hold: {built:?}"
+    );
+    let held = built.unwrap();
+    assert!(super::recover::hand_over(&owner.link.status, held, 8).is_ok());
+    let now = standby.now.get() + H;
+    resync(&mut owner.agent, &store, now);
+    resync(&mut standby.agent, &store, now);
+    standby.now.set(now);
+    standby.reading = DECLARED;
+    let unhealthy = Cell::new(true);
+    let sealed = RefCell::new(Vec::new());
+    let succeeded = succeed_beside(&store, &media, &registry, &mut standby, &mut |now, c| {
+        let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
+        assert!(statuses.iter().all(|status| *status == held));
+        let out = owner.agent.turn(
+            now,
+            Inputs {
+                statuses: &statuses,
+                clock: clock(now),
+                ..Inputs::NONE
+            },
+        );
+        if let Some(report) = &out.report {
+            let report = Reader::default().accept(report, reader_key).unwrap();
+            let entries = report.entries.iter().filter(|e| e.shard == shard());
+            sealed
+                .borrow_mut()
+                .push(entries.copied().collect::<Vec<_>>());
+        }
+        c.inbound.borrow_mut().extend(beats_to(&out, c_host()));
+        unhealthy.set(unhealthy.get() && !owner.agent.healthy(now));
+    });
+    assert!(unhealthy.get(), "A read unhealthy at every turn");
+    assert!(succeeded.nominations >= 1);
+    let record = shard_now(&store);
+    assert_eq!((record.owner, record.standby), (c_host(), None));
+    let expected: Vec<_> = (1..=4).map(|n| (n, Some(retained(n)))).collect();
+    assert_eq!(succeeded.served, expected);
+    let sealed = sealed.into_inner();
+    assert!(!sealed.is_empty(), "A's agent sealed a report");
+    for entries in sealed {
+        let [entry] = entries.as_slice() else {
+            panic!("one entry of the shard in each report: {entries:?}");
+        };
+        assert!(entry.held_unsent() && !entry.held_restart());
+        // The fields the alarm row `hold-store` reads.
+        assert_eq!(
+            (entry.recovery.next, entry.recovery.store),
+            (Some(RecoveryNext::Hold), Some(StoreClass::Refused))
+        );
     }
 }
 

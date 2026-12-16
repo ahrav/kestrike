@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 20 |
+| Revision | 21 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
 | Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's and that record states shared reach): the displaced volume of a flip that committed and whose retirement did not finish, or a volume that a create left `Provisioning` with no receipt to record it ([RB-orphan-cleanup](RB-orphan-cleanup.md) names that class and holds the delete of a retired volume). Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)), and the volume of a replacement create still in flight: one whose `kestrike:create-token` names a generation above its shard record's, or the generation and attempt of a receipt that reads `Issued`. The loop's retry of that create records the volume only where the receipt is pending, its request's generation one above the shard record's (`replace` in `failover/zone_loop/replace.rs`, `pending` in `failover/zone_loop/plan.rs`); a receipt at or below its shard record's generation gets no retry, and the call that settles its token, `Reconciler::create_replacement`, has no production command (step 2's Deviation). A volume that a create left `Provisioning` is in flight only while its shard's receipt reads `Open` or `Issued` at the token's own generation and attempt: once that receipt has moved past the token (step 2), no retry records the volume, and it is in scope whatever generation its shard record reads. |
@@ -93,9 +93,26 @@ volume's own text, which can be stale or copied from another volume. So the proo
 volume stays a read of every shard record and receipt of the store table, the ones of a shard the directory
 file omits among them.
 
-The refusal is for a volume that names no shard and that the shard record names in no role.
-`Reconciler::retire_spare` still retires a spare the shard record names, whatever the volume record names, and a
-shard of single reach takes no spare.
+`Reconciler::retire` and `Reconciler::retire_spare` refuse a volume that names no shard and that the shard record
+names in no role. `Reconciler::retire_spare` also refuses a spare that the shard record names, short of retired,
+whose record names another shard or none: an admitted request for it returns `ForeignVolume` before any write,
+since a first volume that another shard serves names no shard until a flip names one on it (ACTIVE-NOT-RETIRED
+in `failover/reconcile.rs`). It removes and retires a named spare only where the volume record names that shard
+too. A named spare whose record already reads retired it clears from the slot whatever the
+volume record names. A shard of single reach takes no spare.
+
+A spare that the shard record names, short of retired, whose record names no shard has no retire act and no
+abandon in this build. The loop's rejection of it and its abandon of it, once it lists lost, each raise
+`Step(ForeignVolume)` with no store write. Its receipt stays `Created`, so no next attempt opens for the shard,
+and the loop flips to no spare while that spare lists lost. While that receipt reads pending and unheld it keeps
+one unit of `replacements_inflight_max`, so at a limit of 1 no other shard of the zone starts work that needs a
+free unit, and the shard's `Replace` step still counts as a designation for the deploy gate, which holds the
+handoffs a designation holds. A named spare that already reads retired is cleared by one settling write; where
+that write's reply is lost, the retry refuses `ForeignVolume` and an abandon that waited on it does not move
+the receipt. A restarted loop holds no rejection of it, so it can
+flip to such a spare once the spare's listings read clean. Collect the shard record, the volume record and the
+receipt with their versions, leave the volume as it is, and escalate to `{escalation_owner}`. This build has no
+command that clears the slot and moves the receipt.
 
 On this tree the loop retires only the displaced volumes in its own memory, through `ZoneLoop::actuate`, which no
 production command calls, so the operator retires a stranded volume by the steps below (`Reconciler::retire`).

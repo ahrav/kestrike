@@ -163,8 +163,8 @@ to this rule: `DIR` is a new directory outside the committed fixtures, every
 ancestor of `DIR` is writable by the maintainer alone, and the run's umask,
 such as 022, leaves the tree the writer creates writable by its owner alone.
 A default POSIX ACL on the directory under which the writer creates that
-tree is inherited by the tree in place of the umask, so the maintainer gives
-`DIR` a parent with no default ACL.
+tree is inherited by the tree in place of the umask, so the nearest existing
+ancestor of `DIR` holds no default ACL.
 Give `QUINT` as an absolute path: the writer starts Quint inside each work
 directory, so a relative path resolves from there, and so does each relative
 or empty entry of `PATH` that a bare name is searched through. For each
@@ -2640,11 +2640,18 @@ the retained set to be served with its exact bytes or to lie on a unit the
 test damaged. Every host's card and every tenure's medium commands share one
 reservation table: a read or write a deposed tenure has not yet executed
 completes with Reservation Conflict, the NEW-EXCLUSION premise for a command
-issued after the preempt. The no-fence control alone clears that scripted
-status after the takeover and its preempt, so its deposed write lands. A
+issued after the preempt. The no-fence control clears that scripted status
+after the takeover and its preempt, so its deposed write lands, and the
+control of the deposed-commands history, described below, clears it for the
+one write its deposed tenure holds. A
 command already executed keeps its bytes, and each test asserts that a tenure
 it keeps stepping holds no waiting command when a takeover preempts it, so no
-test establishes or relies on END. The
+test with a takeover preempt establishes or relies on END. The
+deposed-commands history is the one exception: its deposed tenure holds one
+write, submitted ahead of the preempt and not yet executed, and the script
+ends it, which supplies END-foreign there and establishes nothing. The same
+script ends a waiting read after hand removal in the fenced arm of
+`fleet::host_tests::window_step`. The
 device's Reservation Report is answered from a table of the tenure's own,
 which takes the shared reservation's registrants once the tenure is deposed.
 Each tenure's serving clock reads the elapsed time of the tenure's own rounds
@@ -2696,12 +2703,97 @@ table entry states.
 | `run-tombCompleted` | A certified removal record excludes its object. |
 | `run-tombLanded` | A removal record on the media whose suffix the store never certified excludes its object. |
 | `run-tombLost`, suffix `run-tombLost` | A removal record that never reached the media leaves its object in the cut, and it is served. |
+| `run-deposedWrites` | A witness with the limits its entry below states. Between the successor's takeover write and its preempt the deposed tenure invalidates an object, runs a capture pass whose Publish is refused on the record's version, and submits a fill's write; the successor recovers the named cut less the invalidated object, and the held write has its terminal behind the fence the harness scripts, with no byte moved. |
 | suffix `run-wrapRefused` | The store refuses a suffix reservation whose end would take a unit at or above the floor, and with that bound planted away the `SuffixLog` the test drives refuses the append. |
 | `mutant-all-or-nothing-load-row` | Planted in the slot reader: a refusal of the whole slot on one damaged row unit loses objects outside the damage set. |
 | suffix `mutant-wrap-before-floor` | Planted in both places the capacity rule holds, the store's reservation bound and the log's capacity: a block lands over the replacement record the replay needs, and the replaced label is lost. A plant in either place alone is refused by the other. |
 
-`run-deposedWrites` has no witness. Its deposed commands all precede the
-fence and its outcome is an attempt the fence ended. The test
+`run-deposedWrites` is witnessed by the history
+`a_deposed_tenures_refused_publish_keeps_the_named_checkpoint_and_slot`
+in `crates/kestrike/src/net/takeover_history_tests/deposed_commands.rs`. The
+history is written by hand and carries no trace-replay credit: no ITF trace,
+model digest or registry entry binds it to the run, and a trace replay of the
+preservation model, which the repository does not hold, would. A takeover's
+device runs the deposed tenure between the successor's takeover write and its
+preempt. There the deposed tenure takes an INVALIDATE of one object, which
+its serving duties acknowledge; its duties run a capture pass of their own,
+which writes and reads back its units and sends its Publish at the version
+the duties hold as their read; and the tenure submits a fill's write, which the
+device has not executed when the fence lands. The Publish is refused on the
+record's version; the units of the slot the store names hold, at the window's
+end and after the successor's load, the bytes they held before the window,
+read as three images of the slot; the successor loads the named cut less the
+invalidated object; and the held write ends with no byte moved. The witness
+claims that composition. The refusal of
+a Publish on a stale version as one step belongs to the record
+`store-named-checkpoint-slots`.
+
+Its premises: the refusal rests on the store's exact-version condition alone,
+which the store double decides, and the kept slot on the possibly named set;
+neither rests on a fence premise. In the test's names C is the deposed tenure
+and D its successor: the harness runs C's INVALIDATE and capture commands
+before D's fence in both the witness and the control; the Reservation
+Conflict script stands in for END-foreign for the held write, which reaches
+its terminal without moving a byte. The harness supplies that premise: its
+Reservation Conflict script completes a command the
+device has not executed once the preempt removed the tenure's registration.
+The harness documents that script for a command issued after the preempt, and
+this history is the one exception to the rule that a stepped tenure holds no
+waiting command at a takeover's preempt. The simulated device draws no line
+between a
+write submitted ahead of the preempt and not yet executed and a write issued
+behind it, so the ownership monitor records the held write as accepted after
+the fence: the device counts the write accepted at its submit, and the
+deposed tenure takes no turn between the submit and the fence. The script's
+terminal is the Reservation Conflict status, so the
+history reads the deposed tenure's withdrawal on a conflict and not on the
+status of a command that a Preempt-and-Abort aborted. NEW-EXCLUSION is the
+premise of the successor's fence for a command issued behind it, and the
+deposed tenure issues no command behind the fence, which the history asserts
+on the count of medium submissions the deposed tenure's driver keeps,
+admitted or refused, across its four steps there,
+so this history does not exercise it. END-self is an external premise of the
+preservation model's END; this history runs no in-tenure barrier and neither
+relies on nor establishes it. Test builds alone build the host's
+composition, so the duties that turn the pass run in no deployed binary.
+END-self, END-foreign and NEW-EXCLUSION, none of them read as established,
+and that deployment assumption are external assumptions, and
+neither the history nor its control establishes END.
+
+Its order: the model's run takes the fill ahead of the capture, and the
+history takes the held write last. The ownership monitor's O1 passes a write
+it saw accepted before the fence, and the control needs one it did not. The
+order changes what the capture and the recovery meet. In the model the fill's
+payload is on the media and the capture stages a row of it in its unnamed
+slot; the recovery reads the named cut and excludes the invalidated payload,
+and the run then probes the landing of the fill's write. In the history the
+fill's write is still waiting at the successor's fence and the deposed
+tenure's next device round completes it with no byte moved, its stage holds
+no row of the invalidated key, and the write has its terminal before the
+successor loads. The pass's start seals the INVALIDATE's removal record into
+the deposed tenure's suffix, which lands ahead of the fence and which the
+successor replays, so the successor's miss does not tell that replay from the
+fenced coverage. Two readings of the history stand beside the miss. The first
+reads the recorded range and its bytes ahead of the successor's attach: the
+record the successor takes over holds the deposed tenure's suffix as it stood
+before the window, with its cut at or below the suffix's start, and the suffix
+holds on the media the block of the removal record in its first block. The
+second reads the count of entries the successor's warm load omitted, which is
+zero: an entry that the replay removed never reaches the coverage's omission.
+The successor's device reads no
+unit of a checkpoint slot but those of the named checkpoint. The
+control clears the script for the held write, which lands behind the fence
+and fails O1, a second control drops the deposed tenure's suffix from the
+takeover's write and requires the history to fail at the comparison with the
+descriptor saved before the window, before the successor attaches or the
+history reads the omitted count, and a sibling with
+no deposed command in the window passes. The
+history runs under three pinned roots, which draw the invalidated object and
+the rounds between the window's commands; its class is a simulation result.
+The record `takeover-history-deposed-commands-precede-the-fence` carries it
+and lifts no block of the Quint registry.
+
+The test
 `a_deposed_tenures_fill_after_the_successors_fence_writes_nothing_and_withdraws_it`
 runs under a different premise, NEW-EXCLUSION, which the harness supplies: a
 deposed successor's fill issued after the later takeover's preempt reaches
@@ -2740,7 +2832,6 @@ These preservation runs have no witness:
 |---|---|
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; no tenure on this base releases a quarantined unit. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt a successor's fence ended, END-foreign, after reuse of the deposed tenure's unit. |
-| `deposedWrites` | Its deposed commands precede the fence, and its outcome is the attempt the fence ended, END-foreign. |
 | `replaceRefused`, `releaseReuse`, `journalWrap`, `slotsExhausted`, `logFull`, `payloadFull`, `exhaustedTakeover` | The refusals and releases belong to the owner's suffix and capture writer, which the owner does not run; the saturation tests check the refusals at the library seams. |
 | `damageRepairedByCapture` | Needs the successor's capture writer. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
@@ -3807,9 +3898,10 @@ the seventeen traces to equal the one that file records: a byte-identical
 regeneration passes it, and a change of those bytes fails it.
 `net::put_replay_tests` replays them against the owner of `net/put.rs`, its
 storage and the simulated disk and links, on one thread. The replay starts
-each trace on a fresh scene, which it takes as the trace's first state
-without comparing the two, and counts `init` itself; its checks run from
-the second state on. After every step the replay requires the replies the
+each trace on a fresh scene, which it takes as the trace's first state, and
+counts `init` itself; of the first state it requires `published` to be 0,
+the model's initial value, and its other checks run from the second state
+on. After every step the replay requires the replies the
 owner sent each peer to equal the step's recorded reply. It takes those
 replies from the datagrams on each peer's link: it keeps the ones that
 parse as PUT kinds and drops every other datagram. Each reply's kind,
@@ -3824,9 +3916,12 @@ both ranges from `none` to `submitted`, the replay requires two new write
 commands, the model's `order` to read range 1, then range 0, and the
 header's command, at the lower device offset, to be accepted last, and it
 attributes each command to its range; another DATA must start no write
-command. From then on the replay requires the completion of each
-attributed command to stay undelivered while the model's range is
-`submitted` and to be delivered once it is not. At the model's `sbegin` the
+command. After every step the replay requires each range's recorded state
+to equal the one the device's capture gives the range's command: `none`
+while the replay has attributed no command to the range, `submitted` while
+the command's completion is undelivered, `written` once the device
+delivered a completion that succeeded for the command's whole length, and
+`failed` once it delivered any other completion. At the model's `sbegin` the
 replay sends the successor's BEGIN, PREPARE and DATA from peer 0 and
 requires a nonzero allocation other than the first upload's, the replies
 READY 1 and ACK 1 to peer 0 and one write command; the model's event
@@ -3852,18 +3947,37 @@ from its event's or, for a nonempty recipe, whose action and arguments
 differ from its recipe entry, a DATA whose fragment number or a terminal
 whose range number lies outside the upload's two, and a terminal, of the
 upload or of its successor, whose write command the device has already
-completed. It replays a
+completed, and a state whose `ws` is no object of the one member `#map`
+that maps ranges 0 and 1 once each to `none`, `submitted`, `written` or
+`failed`, whose `stage` is none of `idle`, `authority`, `ready`,
+`draining` and `ended`, whose `succ` is none of `none`, `writing`,
+`published` and `failed`, or whose `published` is none of 0, 1 and 2, each
+named by its field, its value and the state. It replays a
 trace with an empty recipe as a seeded one; the cases
 `each_committed_trace_is_written_byte_for_byte` and
 `a_directory_binds_or_is_refused_at_its_first_fault` hold each committed
 trace's recipe to its declaration. Controls: drivers that drop a device
 fault, an invalidation or a write hold and a trace whose two ranges
-exchange their recorded states each fail the replay; a reply, a base, a
+exchange their recorded states each fail the replay; a driver that drops
+the device fault of a draining upload, whose terminal the owner answers
+with no reply, fails at the failed range's state; a range recorded as
+`failed` in the state that publishes the upload, as `none` in that state,
+as `written` where its command ended in a device error, or as `written` or
+`failed` in an upload that submitted no write fails at that state; a
+reply, a base, a
 stage, a range, a visibility or an action label altered at one state fails
-at that state, a repeated terminal of the upload or of its successor fails
+at that state, a `ws`, `stage`, `succ` or `published` outside the model's
+values fails by its field at its state, a first state whose `published` is
+other than 0 fails at that state, a repeated terminal of the upload or of
+its successor fails
 at its second state, and a last
-state's published upload altered fails at the read back. The replay is
-evidence for exactly the schedules these traces record.
+state's published upload altered fails at the read back. One further case
+replays `step_a` with its last state replaced by the model's `differ(1)`
+from the state before it: fragment 1 arrived twice while fragment 0 is
+missing, so the owner compares the differing body with the fragment it
+holds in its receive window; in the committed traces every differing DATA
+names a fragment the owner has consumed. The replay is
+evidence for exactly the schedules these traces and that case record.
 
 ## Request identity model
 
@@ -5129,7 +5243,10 @@ steps of the model's own `step` under pinned seeds, which together reach
 set. Each trace names the model's sha256. Controls: a driver that releases
 at a stamp equal to the certified era, one that skips the second visit and
 one that skips the unpin each fail at the step they change, and a trace
-with a raised certified era fails at its state. The replay is evidence for
+with a raised certified era fails at its state. A state's label is its
+event's action or the wrapper `step` gives that action, compared
+case-sensitively: a state relabelled `RETIRE`, `someRetire` or `somePIN`
+fails at that state. The replay is evidence for
 exactly the schedules these traces record.
 
 ## Receive window model
@@ -5409,7 +5526,10 @@ and every choice of `step` with each outcome; the test asserts that set.
 Each trace names the model's sha256. Controls: a driver that keeps a guard
 past its exit, one that keeps a dropped lease and one that skips the
 certification call that completes a pass each fail at the step they
-change, and a trace with a raised certified era fails at its state. The
+change, and a trace with a raised certified era fails at its state. A
+state's label is its event's action or the wrapper `step` gives that
+action, compared case-sensitively: a state relabelled `RETIRE`,
+`someRetire` or `someENTER` fails at that state. The
 replay is evidence for exactly the schedules these traces record.
 
 ## Extent allocator model
@@ -5512,30 +5632,63 @@ both from the allocator's tables, and it reads a refused call's `NoFit` or
 allocated start against the recorded event, the reservation's length against
 the requested units, and the maximal free runs, the indexed runs and the
 drop count against the model's state. The allocator's `check` runs after
-every step. The model's `held` set is the replay's premise: the model
-returns an extent it holds, or names one that covers a free unit or passes
-the volume's end and refuses it as `NotHeld`, and the replay passes the
-recorded extent to the allocator without reading `held`. The model's
-`misplaced` history stays inside the model. Together the traces reach
+every step. The replay keeps the start and length of each extent its own
+reservations placed. A return whose recorded outcome is other than
+`NotHeld` must name one of them, which then leaves the set; a return
+recorded as `NotHeld` goes to the allocator, and the replay compares the
+allocator's refusal with the recorded outcome. The model's `held` set and
+`misplaced` history stay inside the model. Together the traces reach
 `init` and every outcome of both actions; the test asserts that set. The
-replay refuses a trace of another model text, one whose `states` is no
-array, or one that holds no state or whose state count differs from its
-recorded steps plus one, before any state replays. It refuses there as well
+replay refuses a trace of another model text, one whose `states` or
+`recipe` is no array, or one that holds no state or whose state count
+differs from its recorded steps plus one, before any state replays. It
+refuses there as well
 a number in a form the writer does not produce: an object that holds
 `#bigint` beside another member or with another text than a `u64`'s, and a
-plain JSON number outside `u64`. It fails a trace whose first state is
+plain JSON number outside `u64`. The replay reads from a trace's recipe
+which run the trace records: an empty recipe marks a trace of the model's
+own `step`, which labels a reservation `someReserve` and a return
+`someRelease`, the wrappers that draw their arguments, and a nonempty
+recipe marks a directed run, which labels them `reserve` and `release`. It
+fails a state that carries the other run's label for its event's action,
+and a state whose label is neither of that action's two; the comparison
+is case-sensitive. The
+model's draw bounds apply to every reservation and return of a trace of
+the model's own `step` and to no state of a directed run. It fails a trace
+whose first state is
 another action than `init`, a step whose recorded length does not fit a
-locator's `u32`, a reservation of the model's own `step` whose length is
-none of 1, 2 and 3, and a return whose start and length overflow or lie
-outside a locator's limits, each before its call, and it fails a state
-whose free units hold `u64::MAX`, the unit whose run's end overflows.
+locator's `u32`, in a trace of the model's own `step` a reservation or a
+return whose length is none of 1, 2 and 3 and a return whose
+start lies outside 0 to 8, a return whose start and length overflow or lie
+outside a locator's limits, and a return recorded as other than `NotHeld`
+that names no extent the replay holds, each before its call, and it fails
+a state whose free units hold `u64::MAX`, the unit whose run's end
+overflows.
 Controls: a driver that drops a return, one that grows a reservation and
 one that reads a reservation's locator one unit short each fail at the step
 they change, a grown reservation of `u32::MAX` units fails at the
 allocator's refusal of its length, and an outcome, a start, the indexed
 runs, the drop count, the free units or an action label altered at one
-state fails at that state. The
-replay is evidence for exactly the schedules these traces record.
+state fails at that state. A reservation or a return of the model's own
+`step` outside its draw, a return that spans two reservations and a second
+return of an extent already returned each fail at their state. In a trace
+of the model's own `step`, a return relabelled `release` with a start of
+9, a reservation relabelled `reserve` with a length of 4 and a reservation
+relabelled `someRESERVE` each fail at their state by the label; in a
+directed run, a reservation relabelled `someReserve` and a return
+relabelled `someRelease` do; a directed run whose recipe is emptied and a
+trace of the model's own `step` whose recipe is given an entry each fail
+at their first step by the label; and a trace whose recipe is missing,
+null or a string fails before any state replays. One further
+case appends four states to `fullIndexDrop`, each with the event, free
+units, indexed runs and drop count the model gives: two reservations of
+two units that take the indexed runs, a reservation of one unit that takes
+the first fit at unit 0 and offers the remainder at unit 1 to the index,
+and the return of unit 0, which joins that remainder; in the committed
+traces the one first fit takes its whole run and is its trace's last
+step. The
+replay is evidence for exactly the schedules these traces and that case
+record.
 
 ## Watermark client model
 
@@ -6605,7 +6758,10 @@ and every choice of `step` with each outcome; the test asserts that set.
 Each trace names the model's sha256. Controls: a driver that looks up the
 other key, one that keeps a dropped lease and one that skips a removal
 each fail at the step they change, and a trace with a raised certified
-era fails at its state. The replay is evidence for exactly the schedules
+era fails at its state. A state's label is its event's action or the
+wrapper `step` gives that action, compared case-sensitively: a state
+relabelled `CERTIFY`, `someCertify` or `someLOOKUP` fails at that state.
+The replay is evidence for exactly the schedules
 these traces record.
 
 ## Escrow model (family escrow)
@@ -8500,7 +8656,10 @@ asserts that set.
 Each trace names the model's sha256. Controls: a driver that enters
 without arming the close, one that exits a guard the model leaks and one
 that keeps a dropped registration each fail at the step they change, and
-a trace with a raised interval count fails at its state. The replay is
+a trace with a raised interval count fails at its state. A state's label
+is its event's action or the wrapper `step` gives that action, compared
+case-sensitively: a state relabelled `REGISTER`, `someRegister` or
+`someINTERVAL` fails at that state. The replay is
 evidence for exactly the schedules these traces record.
 
 ## Marklog model

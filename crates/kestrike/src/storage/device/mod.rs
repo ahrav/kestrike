@@ -114,6 +114,7 @@ mod report_over_bound_tests;
 mod reservation;
 #[cfg(test)]
 mod reserved_completion_tests;
+mod shape;
 #[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
@@ -148,8 +149,6 @@ mod torn_write;
 #[cfg(test)]
 mod write_cache;
 
-#[cfg(test)]
-pub(crate) use acceptance::assume_supplies;
 pub(crate) use acceptance::attaches_kind;
 pub(crate) use acceptance::mechanism;
 pub use acceptance::{
@@ -157,7 +156,10 @@ pub use acceptance::{
     LossState, Mechanism, Observation, OwnershipReading, Provenance, Supply, SupplyRefusal,
     SupplySlot, SupplyVerdict,
 };
+#[cfg(test)]
+pub(crate) use acceptance::{Assumed, assume_label, assume_supplies};
 pub use acceptance::{Exclusion, exclusion};
+pub(crate) use acceptance::{Named, OpenReport, Unreported};
 pub use arena::{
     ArenaBacking, ArenaFailure, BufferArena, RegistrationHold, ReleaseBlocked, Released,
 };
@@ -202,6 +204,7 @@ pub use reservation::{
     ReservationLimits, ReservationLimitsError, SelfPreempt, check_own_record,
     parse_extended_report, report_exhid,
 };
+pub use shape::{AttachShape, ShapeMember, ShapeRefusal};
 #[cfg(test)]
 pub use spdk::CanaryError;
 pub use spdk::connect;
