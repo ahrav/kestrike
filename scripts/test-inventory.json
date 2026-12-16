@@ -3700,6 +3700,7 @@
             "storage::device::power_cut_tests::the_early_setting_fails_the_gate_check_on_a_kernel_count",
             "storage::device::power_cut_tests::the_first_sector_index_past_the_memory_is_refused",
             "storage::device::power_cut_tests::the_runs_of_one_landing_fit_the_journal_together",
+            "storage::device::sim_tests::a_loss_handle_taken_before_each_loss_event_reads_it_and_reads_none_behind_a_healthy_command",
             "storage::device::sim_tests::a_read_completed_before_the_stop_meets_the_disk_contract",
             "storage::device::sim_tests::a_read_whose_byte_lands_after_its_completion_fails_the_disk_contract",
             "storage::device::sim_tests::a_recorded_write_attempt_lands_again_after_its_completion_and_its_device",
