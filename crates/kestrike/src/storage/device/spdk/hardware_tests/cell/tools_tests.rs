@@ -11,6 +11,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{RecvTimeoutError, channel, sync_channel};
 use std::time::{Duration, Instant};
 
+use super::binding::OwnerLock;
 use super::inputs::Workload;
 use super::measure::published;
 use super::measure_tests::{
@@ -2312,8 +2313,9 @@ fn the_stage_the_image_and_the_samples_each_name_a_write_past_the_limit() {
     let named = "the tools image: copy: FileTooLarge".to_owned();
     assert_eq!(copied, Some(Unpinned::Image(named)));
     let text = "0".repeat(1 << 16);
-    let (lock, digest) = published(scratch.path(), &text, None);
-    assert!(lock.is_some() && digest.is_none());
+    let lock = OwnerLock::acquire(scratch.path()).unwrap();
+    let digest = published(&lock, &text);
+    assert!(digest.is_none());
     assert!(!scratch.path().join(super::record::SAMPLES).exists());
     assert_eq!(staged_names(&scratch), Vec::<String>::new());
 }
