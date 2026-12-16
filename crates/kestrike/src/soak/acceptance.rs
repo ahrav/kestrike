@@ -106,6 +106,8 @@ fn behind(error: String, cleanup: Result<(), String>) -> String {
     }
 }
 
+/// After `limits_as_errors` succeeds, a write that must extend a file beyond the process's file size limit returns
+/// `EFBIG` because the process ignores `SIGXFSZ`.
 pub fn limits_as_errors() -> std::io::Result<()> {
     // SAFETY: `SIG_IGN` selects the kernel's ignore disposition, and the call changes the disposition of `SIGXFSZ`
     // alone.

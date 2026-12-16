@@ -1489,6 +1489,17 @@ fn a_report_that_meets_the_file_size_limit_ends_with_status_3_behind_the_stop_an
             use std::io::{Seek, SeekFrom};
             const LIMIT: u64 = 1 << 20;
             let xfsz = 1_u64 << (libc::SIGXFSZ - 1);
+            let mut set = MaybeUninit::<libc::sigset_t>::uninit();
+            // SAFETY: `SIG_DFL` selects the kernel's default disposition for `SIGXFSZ` alone, and `pthread_sigmask`
+            // reads the set that `sigemptyset` and `sigaddset` initialized with that signal.
+            unsafe {
+                assert_ne!(libc::signal(libc::SIGXFSZ, libc::SIG_DFL), libc::SIG_ERR);
+                assert_eq!(libc::sigemptyset(set.as_mut_ptr()), 0);
+                assert_eq!(libc::sigaddset(set.as_mut_ptr(), libc::SIGXFSZ), 0);
+                let unblocked =
+                    libc::pthread_sigmask(libc::SIG_UNBLOCK, set.as_ptr(), std::ptr::null_mut());
+                assert_eq!(unblocked, 0);
+            }
             assert_eq!(
                 (
                     signals("SigIgn:") & xfsz,
@@ -1496,7 +1507,7 @@ fn a_report_that_meets_the_file_size_limit_ends_with_status_3_behind_the_stop_an
                     signals("SigBlk:") & xfsz
                 ),
                 (0, 0, 0),
-                "the premise: the case starts with SIGXFSZ at its default and unblocked"
+                "the premise: the case set SIGXFSZ to its default and unblocked it"
             );
             super::acceptance::limits_as_errors().unwrap();
             assert_eq!(signals("SigIgn:") & xfsz, xfsz);
