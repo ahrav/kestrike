@@ -1,6 +1,6 @@
 //! The request driver over the simulated link against the simulated owner.
 //!
-//! Every case turns one [`Driver`] over a [`LinkEnd`], which the driver reaches as its transport parameter alone, beside an owner started from a fixed boot nonce, in rounds of 100 microseconds of simulated time. The scenario holds the first obligation: a put, a get of the exact bytes, a miss and an acknowledged invalidate, with equal delivery logs for equal seeds. The endings table holds the second: each operation under each way a request can end writes one terminal by the first turn at or after its deadline. The unsettled-put rows hold the third.
+//! Every case turns one [`Driver`] over a [`LinkEnd`], which the driver reaches as its transport parameter alone, beside an owner started from a fixed boot nonce, in rounds of 100 microseconds of simulated time. The scenario holds the first obligation: a put, a get of the exact bytes, a miss and an acknowledged invalidate, with equal delivery logs for equal seeds. The endings table holds the second: each operation under each way a request can end writes one terminal by the first turn at or after its deadline. The unsettled-put rows hold the third. The late-return case runs the scenario's put and get over a link that returns a source buffer only behind its fragment's receipt, beside a control whose link returns each at delivery.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -26,13 +26,14 @@ use super::driver::{
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Kind, Status};
 use super::geometry::FRAGMENT_LEN;
-use super::link::{Delivery, LinkEnd, Net, network};
+use super::link::{Delivery, Landed, LinkEnd, Net, TxRelease, network};
 use super::memory::{EndpointConfig, sources};
 use super::owner_tests::{
     OWNER, PRINCIPALS, TestOwner, client_config, entries, key, payload, pool,
 };
 use super::ownership::{ActivatedEpoch, Tenure};
 use super::packet::{PacketPool, test_arena};
+use super::requests::RequestId;
 use super::rules::{Chain, Effect, MANIFEST, Message, Rule, Selector};
 use crate::failover::route::HighWater;
 
@@ -589,6 +590,285 @@ fn the_scenario_runs_over_the_link_and_equal_seeds_give_equal_delivery_logs() {
 fn negative_control_a_copy_out_that_drops_the_last_fragment_fails_the_byte_comparison() {
     let _planted = plant(Plant::LastFragmentDropped);
     run(SEEDS[0]);
+}
+
+/// Rounds the late-return script's link withholds the source buffers of fragments the receipt has passed, and rounds it withholds the last of them past the put's terminal: longer than the fixtures' upload retry interval, so the first wait spans a resend by the engine.
+const HOLD: u64 = 40;
+
+/// What the link and the source slots show of a put behind one round, read outside the driver.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Custody {
+    /// The highest receipt base of a PUT ACK the link delivered to the driver: the fragments the owner's receipt has passed, as the driver's transport handed it over.
+    receipt: u32,
+    /// Each source slot: the fragment whose bytes it holds, if it holds a piece, and whether a device reference holds its buffer.
+    slots: Vec<(Option<u32>, bool)>,
+    /// One past the highest fragment a slot was seen to hold: the fragments the driver has supplied, which it supplies in order.
+    supplied: u32,
+    /// The fragment of each PUT DATA the link carried toward the owner, in the order they left.
+    left: Vec<u32>,
+    /// Device references the link holds, of datagrams in flight and of delivered ones it has not returned.
+    held: usize,
+    /// Those of delivered datagrams that the link withholds until a return is selected.
+    withheld: usize,
+}
+
+/// A put's custody read round by round, each reading held to what no return time may break.
+struct Watch<'o> {
+    /// The put's bytes, whose fragments name what a slot holds.
+    object: &'o [u8],
+    last: Custody,
+}
+
+impl Watch<'_> {
+    /// Reads the custody behind a round of the put, from the link's tap and delivery log and from the engine's source slots, and requires three things of it. A slot a device reference holds keeps the piece and the fragment it held at the reading before. The fragments supplied number at most the source slots and the references the link has returned. No fragment past that count has left.
+    fn read(&mut self, scene: &Scene<'_, '_>) -> Custody {
+        let net = scene.net.borrow();
+        let (carried, (deliveries, overflow)) = (net.rules().captures(), net.deliveries());
+        let whole = !overflow && net.rules().overflow().is_none();
+        assert!(whole, "the link's tap and its delivery log are whole");
+        let delivered = |ordinal| {
+            let reached = (0, ordinal, Landed::Delivered);
+            let landed = |entry: &Delivery| (entry.toward, entry.ordinal, entry.landed) == reached;
+            deliveries.iter().any(landed)
+        };
+        let acknowledged = carried.iter().filter(|sent| {
+            sent.toward == 0 && sent.kind == Some(Kind::PutAck) && delivered(sent.ordinal)
+        });
+        let receipt = acknowledged
+            .filter_map(|sent| sent.index)
+            .max()
+            .unwrap_or(0);
+        let data = carried
+            .iter()
+            .filter(|sent| sent.toward == 1 && sent.kind == Some(Kind::PutData));
+        let left: Vec<u32> = data.filter_map(|sent| sent.index).collect();
+        let fragment = |bytes: &[u8]| {
+            let mut fragments = self.object.chunks(FRAGMENT_LEN as usize);
+            let at = fragments.position(|whole| whole == bytes);
+            at.expect("a slot that holds a piece holds one fragment of the put") as u32
+        };
+        let sources = scene.driver.client().sources().iter();
+        let slots: Vec<_> = sources
+            .map(|slot| {
+                let holds = slot.piece().map(|_| fragment(slot.bytes()));
+                (holds, slot.device_held())
+            })
+            .collect();
+        for (at, now) in slots.iter().enumerate() {
+            let before = self.last.slots.get(at).copied().unwrap_or_default();
+            assert!(
+                !now.1 || now.0.is_some() && now.0 == before.0,
+                "slot {at} changed under a device reference: {before:?}, then {now:?}"
+            );
+        }
+        let highest = slots.iter().filter_map(|slot| slot.0).max();
+        let supplied = highest.map_or(0, |last| last + 1).max(self.last.supplied);
+        // Each PUT DATA took one device reference as it left, and the owner sends no retained bytes while a put runs.
+        let held = net.nic_held();
+        let returned = (left.len().checked_sub(held)).expect("each reference is a PUT DATA's");
+        let room = slots.len() + returned;
+        assert!(
+            supplied as usize <= room,
+            "{supplied} fragments were supplied into {} slots with {returned} references returned",
+            slots.len()
+        );
+        assert!(
+            left.iter().all(|&at| (at as usize) < room),
+            "a fragment left ahead of the return that frees its slot: {left:?} with {returned} references returned"
+        );
+        self.last = Custody {
+            receipt,
+            slots,
+            supplied,
+            left,
+            held,
+            withheld: net.withheld(),
+        };
+        self.last.clone()
+    }
+}
+
+/// What a run of [`put_and_get_under`] showed where a late return and a prompt one differ.
+#[derive(Debug, PartialEq, Eq)]
+struct Shown {
+    /// Behind the first turn that took a receipt past a fragment: the copies the link withheld, the source slots a device reference held, and the fragments supplied.
+    at_receipt: (usize, usize, u32),
+    /// Rounds from that turn until a slot took a fragment past the first slots' worth.
+    waited: u64,
+    /// With the put's terminal taken: the entries in use, and the source slots a device reference held.
+    at_terminal: (u32, usize),
+}
+
+/// The scenario's put, then its get, over a link that returns the source reference of each delivered PUT DATA as `release` says, with a [`Watch`] reading the custody behind every round of the put. Where the link withholds, the script selects each return: none for [`HOLD`] rounds behind the first receipt, then the oldest copy, and from there the oldest copy in each round whose receipt has passed that copy's fragment, while the put has a fragment left to supply. The copies still out stay out for [`HOLD`] rounds past the put's terminal, until the link releases all it holds. Where the link withholds nothing, the same steps select nothing. The put ends `Published`, each fragment left once and in order, the get, which runs with returns at delivery, gives the exact bytes of the seed's object, and the driver drains.
+fn put_and_get_under(release: TxRelease) -> Shown {
+    let late = release == TxRelease::Withheld;
+    let [put, get, _, _] = scenario(SEEDS[0]);
+    let mut shown = None;
+    scene(SEEDS[0], |mut scene| {
+        scene.open(1);
+        // A tap ahead of an empty chain records every datagram the link carries and changes none.
+        let tap = Chain::new(Vec::new(), &[0], &MANIFEST).expect("a tap within the manifest");
+        scene.net.borrow_mut().set_rules(tap);
+        scene.net.borrow_mut().set_tx_release(release);
+        let slots = scene.driver.client().sources().len();
+        let count = put.object.len().div_ceil(FRAGMENT_LEN as usize) as u32;
+        let device_held = |custody: &Custody| custody.slots.iter().filter(|slot| slot.1).count();
+        let prepares = |scene: &Scene<'_, '_>| {
+            let net = scene.net.borrow();
+            let sent = net.rules().captures().iter();
+            sent.filter(|sent| sent.kind == Some(Kind::PutPrepare))
+                .count()
+        };
+        let mut watch = Watch {
+            object: &put.object,
+            last: Custody::default(),
+        };
+        let began = scene.turn;
+        let id = scene.submit(put.key, put.request, &put.object, 5_000_000);
+        let mut custody = watch.read(&scene);
+        while custody.receipt == 0 {
+            assert!(scene.turn - began < 100, "a receipt passes a fragment");
+            scene.round();
+            custody = watch.read(&scene);
+        }
+        let passed = custody.clone();
+        if late {
+            // The premise, ahead of every claim below: the receipt the link delivered, which the engine took, has passed each fragment that left, the link still withholds the copy of each, and a device reference holds the slot of each.
+            let (engine, client) = (RequestId::from_wire(0), scene.driver.client());
+            assert_eq!(
+                (client.put_wire(engine), scene.begins.len()),
+                (scene.begins.first().copied(), 1),
+                "the scene's first engine request carries the put's BEGIN"
+            );
+            let base = client.put_receipt(engine).map(|(_, base, _)| base);
+            let behind: Vec<u32> = (0..passed.receipt).collect();
+            assert_eq!(
+                (base, &passed.left, passed.withheld),
+                (Some(passed.receipt), &behind, behind.len()),
+                "the premise: the receipt passed each fragment that left, and the link withholds each copy"
+            );
+            let read = |at: &u32| passed.slots.contains(&(Some(*at), true));
+            assert!(
+                behind.iter().all(read),
+                "the premise: a device reference holds the slot of each: {passed:?}"
+            );
+        }
+        let at_receipt = (passed.withheld, device_held(&passed), passed.supplied);
+        let (resent, mut returned, mut waited) = (prepares(&scene), 0, 0);
+        while custody.supplied as usize == slots {
+            assert!(waited <= HOLD, "the returned slot took no fragment");
+            if waited == HOLD {
+                assert!(prepares(&scene) > resent, "the wait spans a resend");
+                scene.net.borrow_mut().return_tx(0);
+                returned += 1;
+            }
+            scene.round();
+            let next = watch.read(&scene);
+            assert!(
+                waited == HOLD || next == custody,
+                "ahead of the return the custody moved: {custody:?}, then {next:?}"
+            );
+            custody = next;
+            waited += 1;
+        }
+        if late {
+            let both = custody.slots.iter().zip(&passed.slots);
+            let moved: Vec<_> = both.filter(|(now, before)| now != before).collect();
+            assert_eq!(
+                (moved, &custody.left),
+                (
+                    vec![(&(Some(slots as u32), false), &(Some(0), true))],
+                    &passed.left
+                ),
+                "the one return freed the slot of its fragment alone, which took the next fragment"
+            );
+        }
+        // Each copy returns behind the receipt of its fragment: the fragments leave once and in order, so the oldest copy out is the next fragment's.
+        let terminal = loop {
+            assert!(scene.turn - began < 2_000, "the put ends");
+            let out = scene.net.borrow().withheld();
+            if out > 0 && custody.supplied < count && returned < custody.receipt {
+                scene.net.borrow_mut().return_tx(0);
+                returned += 1;
+            }
+            scene.round();
+            custody = watch.read(&scene);
+            if let Taken::Done(terminal) = scene.take(id) {
+                break terminal;
+            }
+        };
+        judge(&put, &terminal, began * ROUND_US);
+        let at_terminal = (
+            scene.driver.counters().entries_in_use,
+            device_held(&custody),
+        );
+        for _ in 0..HOLD {
+            scene.round();
+            let (next, held) = (watch.read(&scene), scene.driver.counters().entries_in_use);
+            assert_eq!(
+                (next, held),
+                (custody.clone(), at_terminal.0),
+                "behind the terminal the custody moved, or the put's entry"
+            );
+        }
+        scene.net.borrow_mut().release_tx();
+        scene.net.borrow_mut().set_tx_release(TxRelease::AtDelivery);
+        scene.round();
+        let freed = watch.read(&scene);
+        assert_eq!(
+            (
+                scene.driver.counters().entries_in_use,
+                freed.slots,
+                freed.held
+            ),
+            (0, vec![(None, false); slots], 0),
+            "the release frees every slot, and the next turn retires the put"
+        );
+        let each: Vec<u32> = (0..count).collect();
+        assert_eq!(freed.left, each, "each fragment left once, in order");
+        let began = scene.turn;
+        let id = scene.submit(get.key, get.request, &[], 5_000_000);
+        let terminal = scene.end(id, 50_000);
+        judge(&get, &terminal, began * ROUND_US);
+        scene.drain();
+        let (altered, out) = (
+            scene.net.borrow().report(1).altered,
+            scene.net.borrow().nic_held(),
+        );
+        assert_eq!(
+            (scene.begins.len(), altered, out),
+            (1, 0, 0),
+            "one BEGIN left, the device read what was sent, and the link holds no reference"
+        );
+        shown = Some(Shown {
+            at_receipt,
+            waited,
+            at_terminal,
+        });
+    });
+    shown.expect("the scene ran")
+}
+
+/// A put whose device returns a source buffer behind its fragment's receipt reuses no slot early, then goes on, and retires at the release. The link withholds the reference of every delivered PUT DATA. The premise comes first, read from the link and the slots: the receipt has passed all four fragments that left while the link withholds each copy and a device reference holds each slot. For [`HOLD`] rounds, across a resend by the engine, each slot keeps its fragment's bytes, no fragment leaves and none is supplied ([`Watch::read`] holds every round to that). The first return frees one slot, which takes the fifth fragment in that turn. The put publishes with its last four copies still out: its entry stays in use and the four slots keep their bytes until the link releases them, and the next turn retires the put. The get returns the exact bytes. What this drives is one script of late returns over the simulated link; the return times of a device are not measured here, and no replay of them is shown.
+#[test]
+fn a_put_reuses_no_source_slot_ahead_of_its_late_return_and_retires_at_the_release() {
+    let late = Shown {
+        at_receipt: (4, 4, 4),
+        waited: HOLD + 1,
+        at_terminal: (1, 4),
+    };
+    assert_eq!(put_and_get_under(TxRelease::Withheld), late);
+}
+
+/// The control of the late-return case: the same steps over a link that returns each reference at delivery wait for no return. The turn that takes the first receipt finds no copy withheld and no slot under a device reference, and supplies the next four fragments at once; the put's entry is free as soon as its terminal is taken.
+#[test]
+fn a_put_whose_sources_return_at_delivery_waits_for_no_return() {
+    let prompt = Shown {
+        at_receipt: (0, 0, 8),
+        waited: 0,
+        at_terminal: (0, 0),
+    };
+    assert_eq!(put_and_get_under(TxRelease::AtDelivery), prompt);
 }
 
 /// The operation a row of the endings table asks.
