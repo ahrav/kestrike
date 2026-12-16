@@ -1487,15 +1487,28 @@ pub(crate) fn link_index(word: &str) -> Option<u32> {
 /// Whether an `ip -o` link line shows `word` as its device's name or as an
 /// altname, from `words`, the line's words behind its leading index:
 /// `d1: <BROADCAST> ...\    altname x9\    altname if2`, where a backslash
-/// ends each line of the device's listing.
+/// ends each line of the device's listing. `altname` counts as the field's
+/// keyword only behind a word that ends in that backslash, where `ip`
+/// prints it: the same word inside a link's alias, which `ip` prints as it
+/// stands, names no altname.
 pub(crate) fn held_as<'l>(mut words: impl Iterator<Item = &'l str>, word: &str) -> bool {
-    if words.next().and_then(link_name) == Some(word) {
+    let Some(mut before) = words.next() else {
+        return false;
+    };
+    if link_name(before) == Some(word) {
         return true;
     }
     while let Some(token) = words.next() {
-        let altname = token == "altname";
-        if altname && words.next().map(|name| name.trim_end_matches('\\')) == Some(word) {
-            return true;
+        let altname = token == "altname" && before.ends_with('\\');
+        before = token;
+        if altname {
+            let Some(name) = words.next() else {
+                return false;
+            };
+            if name.trim_end_matches('\\') == word {
+                return true;
+            }
+            before = name;
         }
     }
     false
@@ -1954,7 +1967,10 @@ impl<'r> RouteWords<'r> {
     /// a route recorded under an earlier admission rule and for a host
     /// route the capture records nothing of, and keeps what such a route
     /// lists beyond a route of the device: `encap`, `nhid`, `dev` and the
-    /// `dev` of each `nexthop`.
+    /// `dev` of each `nexthop`. Behind an `encap` word it takes the word
+    /// after `link_dev`, `oif`, `iif`, `in`, `out` and `xmit` as that word's
+    /// name, of a device or of a program, whatever it spells, and returns
+    /// `None` where the name is missing.
     fn read(listed: &[&'r str], strict: bool) -> Option<Self> {
         let mut words = listed.iter();
         let kind = listed.first().copied().filter(|word| {
@@ -2026,6 +2042,11 @@ impl<'r> RouteWords<'r> {
                 }
                 "table" => route.table = Some(*words.next()?),
                 "encap" if !strict => route.encap = true,
+                // A word of an encapsulation block that takes a name, of a device or of a program, takes
+                // it whatever it spells, so that no name reads as an attribute of the route.
+                "link_dev" | "oif" | "iif" | "in" | "out" | "xmit" if !strict && route.encap => {
+                    words.next()?;
+                }
                 "nhid" if !strict => {
                     words.next()?;
                     route.object = true;
@@ -2156,41 +2177,23 @@ impl<'r> RouteWords<'r> {
     /// behind it.
     ///
     /// The rule is [`replaced_under`](Self::replaced_under)'s, widened
-    /// twice, because a miss here lets a replace write over this route and
-    /// because the record's words and this listing's come from two `ip`
-    /// processes a bind apart. A route with an `encap` block matches under
-    /// any metric as well: a device's name inside the block can read as the
-    /// route's metric. Two types of service match unless both are numbers
-    /// of other values ([`tos_number`]), since a value that gained or lost
-    /// its name on the host lists in another word than the record holds. A
-    /// route with no type of service matches only another with none: `ip`
-    /// lists the word for every value but zero.
+    /// where a miss would let a replace write over this route, because the
+    /// record's words and this listing's come from two `ip` processes a
+    /// bind apart. A route with an `encap` block, listed or recorded,
+    /// matches under any metric as well: a device's name inside the block
+    /// can read as the route's metric. A recorded type of service matches
+    /// every listed one and none: `ip` lists a value by the name the host's
+    /// table gives it, reads a name ahead of a number, and lists no word
+    /// for zero, so the table at the release decides what a recorded word
+    /// writes. A recorded route with no type of service writes zero, and
+    /// matches only a listed route with none.
     fn holds_key_of(&self, recorded: &Self) -> bool {
-        let same_tos = match (self.tos, recorded.tos) {
-            (None, None) => true,
-            (Some(listed), Some(kept)) => {
-                listed == kept
-                    || tos_number(listed)
-                        .zip(tos_number(kept))
-                        .is_none_or(|(listed, kept)| listed == kept)
-            }
-            _ => false,
-        };
+        let same_tos = recorded.tos.is_some() || self.tos.is_none();
         self.destination == recorded.destination
-            && (self.encap || (self.metric == recorded.metric && self.table.is_none() && same_tos))
+            && (self.encap
+                || recorded.encap
+                || (self.metric == recorded.metric && self.table.is_none() && same_tos))
     }
-}
-
-/// The value of `word`, a type of service as `ip` lists one that the
-/// host's table gives no name: `0x` and its hexadecimal digits. `None` for
-/// every other word, a name among them.
-fn tos_number(word: &str) -> Option<u32> {
-    let digits = word
-        .strip_prefix("0x")
-        .or_else(|| word.strip_prefix("0X"))?;
-    (digits.bytes().all(|digit| digit.is_ascii_hexdigit()))
-        .then(|| u32::from_str_radix(digits, 16).ok())
-        .flatten()
 }
 
 /// What release's replay gives the kernel to reach gateways through, from a
@@ -2664,7 +2667,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   by their count, so a route of that destination removed between two
 ///   replies leaves a later one out of the listing. A recorded route under
 ///   the key of a route left out that way is replaced, and the replace
-///   writes over that route.
+///   writes over that route, or is refused where the recorded route stands
+///   behind it.
 /// - A route of the device under a recorded key in other words than the
 ///   record's, which the kernel tells from the recorded route, as a prefix
 ///   route changed behind the address that made it,
@@ -2673,6 +2677,15 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   is gone at a later run, the recorded route stands behind the
 ///   device's other route with no route of another device under its key,
 ///   and the replace it then gets is refused on every run.
+/// - A device that holds the word `if<index>`, as a name or an altname,
+///   only while the listing by device runs. `ip` reads that device for the
+///   word, the link lines behind the listing no longer show it, and its
+///   routes read as the ENI's own: a recorded route it lists in the
+///   recorded words gets no command where another route holds the key.
+/// - A route the listing by device leaves out as a listing of several
+///   replies can: a recorded route that stands on the ENI then reads as
+///   absent, is appended beside another device's route of its key, and the
+///   kernel refuses the append, so that run fails at its `network` step.
 /// - A name that moves inside the read. `ip` prints each route of the
 ///   complete listing under the name its process first resolved for the
 ///   route's device, which for the ENI is its link line's unless the
@@ -2681,21 +2694,28 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   and the link lines then leaves its routes under the earlier name, and
 ///   they read as another device's; a device enumerated under the ENI's
 ///   vacated name between the link lines and the complete listing reads as
-///   the ENI.
-/// - A link line of the ENI that holds `@`. `ip` prints a name that holds
-///   `@` as it prints a name with its lower device behind it
-///   ([`link_name`]), so the line gives no name that is the ENI's alone,
-///   and every route of the complete listing, the ENI's own among them,
-///   reads as another device's.
+///   the ENI, and so does a device whose name the listing by device
+///   resolved, as a next hop of a multipath route of the ENI, where that
+///   device is renamed and the ENI takes its old name ahead of the link
+///   lines.
+/// - A name two link lines can spell. `ip` prints a name that holds `@` as
+///   it prints a name with its lower device behind it ([`link_name`]), and
+///   the tool's runner puts one character in the place of each run of
+///   bytes that is no UTF-8, so two names can read as one. A name counts as
+///   the ENI's only where the ENI's link line can spell it and no other
+///   link line can; the routes under a name both can spell, the ENI's own
+///   among them, read as another device's.
 /// - A route with an `encap` block. The block prints ahead of the route's
 ///   own attributes and can hold a device's name, which the reader cannot
 ///   tell from an attribute's word, so such a route holds every key of its
 ///   destination and is no route of the ENI, whatever device it names.
-/// - A type of service the host's table names. `ip` lists one by that name
-///   and otherwise as `0x` and its hexadecimal digits, and a record holds
-///   the word a capture listed. Two such numbers hold one key where their
-///   values are equal; any other two words that differ may spell one value,
-///   and count as one key.
+/// - A recorded type of service. `ip` lists a value by the name the host's
+///   table gives it and otherwise as `0x` and its hexadecimal digits, reads
+///   a name ahead of a number, and lists no word for zero, so the table at
+///   the release decides what a recorded word writes. A recorded route
+///   with a type of service therefore counts every route of its
+///   destination and metric as holding its key, whatever type of service
+///   that route lists.
 /// - A recorded route that stands on the ENI in other words than the
 ///   record's while the kernel takes the two for one route: under a word no
 ///   record holds, as a route flagged `rt_offload` is listed, under a
@@ -2742,7 +2762,9 @@ impl<'o> HostRoutes<'o> {
     /// reads no `if<N>` word as an index, so the lines are every device's.
     /// A link prints on one line unless its alias holds a newline, which
     /// `ip` prints as it stands; [`read`](Self::read) refuses the output
-    /// such a line puts out of its order.
+    /// such a line puts out of its order, and reads what stands behind the
+    /// newline of the last link's alias as a route of the complete listing,
+    /// which it can only count as another device's.
     pub(crate) fn shows(device: &str) -> Option<String> {
         batch(
             [
@@ -2765,20 +2787,24 @@ impl<'o> HostRoutes<'o> {
     /// A route of the complete listing is the ENI's where it is of no
     /// device-less type, holds no `encap` block, and names the ENI's device
     /// and no other: as its one device, or on every next hop of a multipath
-    /// route. The ENI's name is the second word of the one link line its
-    /// index leads, where that word holds no `@`.
+    /// route, each of which names its device. A name is the ENI's where the
+    /// second word of the one link line its index leads can spell it, as
+    /// the whole word or as the part ahead of one of its `@`, and the word
+    /// of no other link line can.
     ///
     /// # Errors
     ///
     /// `InvalidData` for a line of the complete listing that
     /// [`RouteWords::read`] cannot read, for a second link line led by
-    /// `index`, for a link line led by `index` that names no device, and
+    /// `index`, for a line led by an index that names no device, and
     /// for a link line behind a route of the complete listing. `NotFound`
     /// when no link line is led by `index`, which leaves the ENI's routes
     /// in the complete listing untold from another device's, and when a
     /// link line of another index shows `if<index>` as its device's name or
-    /// an altname, as [`held_as`] tells: `ip` then read that device for the
-    /// word, and the listing by device is that device's.
+    /// an altname, as [`held_as`] tells: `ip` may then have read that
+    /// device for the word, and the listing by device may be that
+    /// device's. The link lines print behind that listing, so a device that
+    /// held the word only while the listing ran goes unseen.
     pub(crate) fn read(output: &'o str, index: u32) -> io::Result<Self> {
         /// Where a line of the output stands.
         #[derive(PartialEq)]
@@ -2797,9 +2823,18 @@ impl<'o> HostRoutes<'o> {
         };
         let unreadable = |what: &str, line: &str| refused(io::ErrorKind::InvalidData, what, line);
         let selector = format!("if{index}");
+        // Whether `word`, a link line's second word without its colon, can spell the device name `name`:
+        // as the whole word, or as the part ahead of one of its `@`, behind which `ip` prints a lower device.
+        let spells = |word: &str, name: &str| {
+            word.strip_prefix(name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('@'))
+        };
         let (mut own, mut others) = (Vec::new(), Vec::new());
-        // The ENI's link line, once it has passed, and the name it gives where that name is the ENI's alone.
-        let mut link: Option<Option<&str>> = None;
+        // The second word of the ENI's link line, once it has passed, and of every other link line.
+        let mut link: Option<&str> = None;
+        let mut links: Vec<&str> = Vec::new();
+        // The names the ENI's link word can spell and no other link line's can, once the link lines end.
+        let mut names: Option<Vec<&str>> = None;
         let mut section = Section::Own;
         let mut listed: Vec<&str> = Vec::new();
         for line in lines(output) {
@@ -2817,6 +2852,12 @@ impl<'o> HostRoutes<'o> {
                     ));
                 }
                 section = Section::Links;
+                // A link line names its device behind its index, `3: ens6:`.
+                let name = (words.clone().next())
+                    .and_then(|word| word.strip_suffix(':'))
+                    .ok_or_else(|| {
+                        unreadable("a line led by an index that names no device", line)
+                    })?;
                 if led != index {
                     if held_as(words, &selector) {
                         return Err(refused(
@@ -2825,16 +2866,13 @@ impl<'o> HostRoutes<'o> {
                             line,
                         ));
                     }
+                    links.push(name);
                     continue;
                 }
                 if link.is_some() {
                     return Err(unreadable("a second link line led by the index", line));
                 }
-                let name = words
-                    .next()
-                    .and_then(|word| word.strip_suffix(':'))
-                    .ok_or_else(|| unreadable("a link line that names no device", line))?;
-                link = Some(Some(name).filter(|name| !name.contains('@')));
+                link = Some(name);
                 continue;
             }
             listed.clear();
@@ -2848,13 +2886,25 @@ impl<'o> HostRoutes<'o> {
             let route = RouteWords::read(&listed, false)
                 .ok_or_else(|| unreadable("a line of the complete listing", line))?;
             // A route of a device-less type is no device's, whatever device its line names, and the words
-            // behind an `encap` word name no device the reader can trust.
+            // behind an `encap` word name no device the reader can trust. A next hop that names no
+            // device may leave through any. A name is the ENI's where its link word can spell it and no
+            // other link line's can: `ip` prints a name that holds `@` as it prints a name with its lower
+            // device behind it, and the tool's runner reads two names with bytes that are no UTF-8 as one.
+            let names = names.get_or_insert_with(|| {
+                let word = link.unwrap_or_default();
+                let cuts = word.match_indices('@').map(|(at, _)| &word[..at]);
+                (cuts.chain(link))
+                    .filter(|name| !links.iter().any(|other| spells(other, name)))
+                    .collect()
+            });
             let device_less = route.kind.is_some_and(|kind| DEVICE_LESS.contains(&kind));
+            let hops = listed.iter().filter(|word| **word == "nexthop").count();
             let mut devices = route.device.iter().chain(&route.hops).peekable();
             let ours = !device_less
                 && !route.encap
+                && route.hops.len() == hops
                 && devices.peek().is_some()
-                && devices.all(|device| link == Some(Some(*device)));
+                && devices.all(|device| names.contains(device));
             if !ours {
                 others.push(route);
             }

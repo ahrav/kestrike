@@ -123,9 +123,13 @@
 //! gained between that read and a route's command; a route that stood
 //! through the read while the kernel's listing left it out, as the listing
 //! of a route table that changes while it is listed can; and the route of a
-//! device that took the name the ENI gave up inside the read. A link line
-//! of the ENI whose name holds `@`, a route with a tunnel encapsulation and
-//! a type of service under a name each read toward the other device:
+//! device that took the name the ENI gave up inside the read. Where
+//! another device holds the word `if<N>` the read names the ENI by only
+//! while the ENI's own routes are listed, that device's routes read as the
+//! ENI's own, and a recorded route among them gets no command. A name that
+//! another link's line can spell as well, as a name with `@` beside the
+//! name ahead of its `@`, a route with a tunnel encapsulation and a
+//! recorded type of service each read toward the other device:
 //! release then appends, or runs no command, where a replace was due.
 //! Where the ENI itself holds a route
 //! under such a recorded route's destination, type of service and metric
@@ -134,7 +138,11 @@
 //! both; where the kernel takes the two for one route, as under a flag the
 //! record does not hold or a protocol the host has named since the bind,
 //! it refuses the append and the release fails at its
-//! `network` step. A read that fails, a line of the
+//! `network` step. A release that failed behind an append finds the
+//! appended route on its rerun and runs no command for it; where the other
+//! device's route is gone by then and the ENI holds another route under
+//! that destination, type of service and metric, the rerun's replace is
+//! refused until that other route of the ENI is removed. A read that fails, a line of the
 //! host's route listing that release cannot read, or a link listing out of
 //! its order, as a link whose alias holds a newline prints one, fails the
 //! release at its

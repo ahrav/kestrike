@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "eni-unrepresented-state-refuses",
-    "reason": "Its invariant's last clause states the new contract: the release's route read records nothing and applies no admission rule, so no refused attribute stops the replay, and the scripted case releases its record under each refused attribute and beside refused state in the read's own listings. The record keeps the tests it cited."
+    "reason": "Its invariant's last clause states the new contract: the release's route read records nothing and applies no admission rule, so no refused attribute stops the replay, and the scripted case releases its record under the refused attributes it plants and beside refused state in the read's own listings. The record keeps the tests it cited."
   }
 }

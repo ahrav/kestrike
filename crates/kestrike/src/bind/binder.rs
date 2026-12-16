@@ -1190,7 +1190,8 @@ impl<K: Kernel> Binder<K> {
     /// lines the same way. A device that takes the word behind the first
     /// listing takes the commands ahead of the route read, and one that
     /// takes it behind the read's link lines takes the route commands. A
-    /// word another device holds at the first listing fails the step as
+    /// word another device holds at the first listing, and a first listing
+    /// that does not lead exactly one line with the index, fail the step as
     /// `NotFound` before any command runs.
     pub(super) fn restore_net_at(&self, binding: &EniBinding, index: u32) -> Result<(), BindError> {
         let failed = |error| BindError::Step {
@@ -1512,17 +1513,28 @@ fn inputs<'w>(commands: impl IntoIterator<Item = Vec<&'w str>>) -> Option<Vec<St
 /// `3: d1: <BROADCAST> ...\    altname x9\    altname if2`. A VLAN prints its
 /// lower device after its name, as `4: d0.5@d0:`. A line that does not open
 /// with an index counts as holding the word, so the check refuses what it
-/// cannot read. The route read judges each link line of its own listing by
-/// the same two functions ([`link_index`], [`held_as`]).
+/// cannot read. A listing that does not lead exactly one line with `index`
+/// is refused the same way: none shows no device at the index, and a second
+/// is a line of the words behind a newline in a link's alias, on which the
+/// altnames of the alias's device print. The route read judges each link
+/// line of its own listing by the same two functions ([`link_index`],
+/// [`held_as`]) and the same count.
 pub(super) fn held_elsewhere(listing: &str, word: &str, index: u32) -> bool {
-    listing
+    let mut own = 0;
+    // `ip` ends a word at ASCII whitespace, so a device name holding other whitespace stays one word.
+    let held = listing
         .lines()
-        .filter(|line| !line.trim().is_empty())
+        .filter(|line| !line.trim_ascii().is_empty())
         .any(|line| {
-            let mut words = line.split_whitespace();
+            let mut words = line.split_ascii_whitespace();
             match words.next().and_then(link_index) {
-                Some(leading) => leading != index && held_as(words, word),
+                Some(leading) if leading == index => {
+                    own += 1;
+                    false
+                }
+                Some(_) => held_as(words, word),
                 None => true,
             }
-        })
+        });
+    held || own != 1
 }

@@ -12,9 +12,11 @@
 //! at most its byte bound, and the run reaches its total deadline 30
 //! seconds after spawn. A run that prints several listings in one process
 //! may be given a standard-output bound of its own in the place of the
-//! envelope's ([`Running::within`]). A read of a stream that fails with an
-//! error no retry clears ends the run with that error, since the bytes
-//! read ahead of it are no complete output. A tool past either bound is killed, then awaited for
+//! envelope's ([`Running::within`]). A read of standard output that fails
+//! with an error no retry clears ends the run with that error, since the
+//! bytes read ahead of it are no complete output: the run kills the tool
+//! and awaits its reap inside the cleanup bound first. A failed read of standard
+//! error closes that stream and the run goes on. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
 //! the deadline plus that bound. The refusal is a [`Stopped`] that records
 //! the tool's PID, the bound it passed and whether the reap completed.
@@ -345,9 +347,11 @@ impl Running {
     /// the exit. A tool never fed reads an empty input. A run past a bound
     /// ends in the stop's kill and bounded reap, which gives up the
     /// runner's handle with [`Stopped::reaped`] recording whether its exit
-    /// was observed; a run that returns on a `pidfd_open`, `poll`, `fcntl`
-    /// or output read error keeps an unsettled tool for the drop's kill and
-    /// reap.
+    /// was observed; a run that returns on a `pidfd_open`, `poll` or `fcntl`
+    /// error keeps an unsettled tool for the drop's kill and reap, and a
+    /// run whose read of standard output fails kills the tool and awaits its
+    /// reap inside the cleanup bound, as a stop does, before it answers the
+    /// read's error.
     /// Once its pipes close, a run whose tool a failed wait settled, at
     /// [`new`](Self::new) or later, returns that wait's error, and the tool
     /// gets no further signal or wait; a bound passed while a background
@@ -372,6 +376,12 @@ impl Running {
                 Ok(captured) => captured,
                 Err(Capture::Stopped(bound)) => return Err(self.stop(bound)),
                 Err(Capture::Failed(error)) => return Err(error),
+                Err(Capture::Unread(error)) => {
+                    // The tool may still run: it is killed and its reap awaited inside the cleanup
+                    // bound, as a stop's is, and the run answers the read's error.
+                    let _stopped = self.stop(Bound::Stdout);
+                    return Err(error);
+                }
             };
         let Some(status) = tool.exit(deadline)? else {
             return Err(self.stop(Bound::Deadline));
@@ -542,6 +552,8 @@ impl Tool {
 enum Capture {
     Stopped(Bound),
     Failed(io::Error),
+    /// A read of standard output failed with an error no retry clears.
+    Unread(io::Error),
 }
 
 /// Writes the unsent part of `input` to `child` and drains both its output
@@ -553,8 +565,9 @@ enum Capture {
 /// # Errors
 ///
 /// `Stopped(Deadline)` at `deadline`, `Stopped(Stdout)` or
-/// `Stopped(Stderr)` for a stream past its bound, and `Failed` with the
-/// `fcntl` or `poll` error or the error of a failed read of a stream.
+/// `Stopped(Stderr)` for a stream past its bound, `Failed` with the
+/// `fcntl` or `poll` error, and `Unread` with the error of a failed read of
+/// standard output.
 fn capture(
     child: &mut Child,
     input: &mut Input,
@@ -595,15 +608,18 @@ fn capture(
 }
 
 /// Reads what `pipe` holds when `ready`, appending it to `captured`, whose
-/// capacity stays within `limit`, and closes the pipe at its end.
+/// capacity stays within `limit`, and closes the pipe at its end, and the
+/// standard-error pipe at a read error as well: the run's answer rests on
+/// the tool's exit and its standard output, and standard error is the text
+/// of a failure alone.
 ///
 /// # Errors
 ///
 /// `Stopped(bound)` for a read that would carry the stream past `limit`
-/// bytes, and `Failed` with the error of a read that no retry clears: what
-/// the stream held behind it is unread, so the capture is no complete
-/// output, and a tool that had already written it all exits as it would
-/// behind a complete read.
+/// bytes, and `Unread` with the error of a read of standard output that no
+/// retry clears: what the stream held behind it is unread, so the capture
+/// is no complete output, and a tool that had already written it all exits
+/// as it would behind a complete read.
 fn drain<T: Read>(
     ready: bool,
     pipe: &mut Pipe<T>,
@@ -616,19 +632,23 @@ fn drain<T: Read>(
     };
     let mut chunk = [0; 8192];
     // One byte past the bound shows the stream passed it.
-    let room = (limit + 1 - captured.len()).min(chunk.len());
+    let room = (limit.saturating_add(1) - captured.len()).min(chunk.len());
     match stream.read(&mut chunk[..room]) {
         Ok(0) => pipe.pipe = None,
         Ok(count) if captured.len() + count > limit => return Err(Capture::Stopped(bound)),
         Ok(count) => {
-            // Growth stops at the bound, so a stream's capture requests at
-            // most `limit` bytes of capacity.
-            let wanted = (captured.len() + count).max(captured.capacity().saturating_mul(2));
-            captured.reserve_exact(wanted.min(limit) - captured.len());
+            // The capture grows when a read does not fit it, by doubling, and growth stops at the
+            // bound, so a stream's capture requests at most `limit` bytes of capacity.
+            let needed = captured.len() + count;
+            if needed > captured.capacity() {
+                let wanted = needed.max(captured.capacity().saturating_mul(2));
+                captured.reserve_exact(wanted.min(limit) - captured.len());
+            }
             captured.extend_from_slice(&chunk[..count]);
         }
         Err(error) if blocked(&error) => {}
-        Err(error) => return Err(Capture::Failed(error)),
+        Err(error) if bound == Bound::Stdout => return Err(Capture::Unread(error)),
+        Err(_) => pipe.pipe = None,
     }
     Ok(())
 }

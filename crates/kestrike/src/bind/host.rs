@@ -869,7 +869,11 @@ where
 /// as one of a file's keywords as resolved through that file, whether or
 /// not `ip` reads that position as the attribute, takes each part of a word
 /// holding `/` apart, as `ip` does for a pair of realms, and takes a word
-/// that opens with a digit or a sign as a number.
+/// that opens with a digit or a sign as a number. A type of service is a
+/// number as well where its word is hexadecimal digits alone, as `c` or
+/// `a0`: `ip` reads a type of service no name matches in base 16, with or
+/// without `0x`, where it reads the other three in the base their first
+/// characters give.
 pub(crate) fn rereads_name_after_number(read: &[Vec<&str>], command: &[&str]) -> bool {
     const FILES: [&[&str]; 4] = [
         &["proto", "protocol"],
@@ -884,9 +888,12 @@ pub(crate) fn rereads_name_after_number(read: &[Vec<&str>], command: &[&str]) ->
             .flat_map(|pair| pair[1].split('/'))
             .collect()
     }
-    let numbered =
-        |word: &str| word.starts_with(|c: char| c.is_ascii_digit() || c == '+' || c == '-');
     FILES.iter().any(|keywords| {
+        let hexadecimal = keywords.contains(&"tos");
+        let numbered = |word: &str| {
+            word.starts_with(|c: char| c.is_ascii_digit() || c == '+' || c == '-')
+                || (hexadecimal && word.bytes().all(|digit| digit.is_ascii_hexdigit()))
+        };
         let mut seen: Vec<&str> = read
             .iter()
             .flat_map(|earlier| resolved(earlier, keywords))
