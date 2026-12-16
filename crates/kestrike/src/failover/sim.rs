@@ -41,6 +41,8 @@ use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Client, Key, Outcome, Read, Store, StoreError, Tracked};
 use crate::storage::store_tests::client;
 
+mod displaced_owner_tests;
+
 /// The fleet hosts: the first owner, its standby, and the stale attacher.
 pub(crate) const HOSTS: [u64; 3] = [1, 2, 3];
 /// An instance outside the fleet.

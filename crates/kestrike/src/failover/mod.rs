@@ -174,3 +174,5 @@ mod successor_rule_tests;
 mod superseded_flip_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod token_admission_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod two_owners_tests;
