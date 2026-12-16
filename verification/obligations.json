@@ -3896,6 +3896,80 @@
         }
       ],
       "reference": "the order table of native/bringup_tests.rs, UP and DOWN, against the calls the scripted stages and the scripted caller's stage record; the arena's own release (storage/device/arena.rs BufferArena::release), the registration's undo (native/registration.rs ArenaRegistration::unregister, which refuses a leased device without its proof and an expired watchdog), the port's stop and close (native/ena.rs) and the environment's finish (native/env.rs Environment::finish_with), which run for real under the scripted stages; the test platform's log of the arena's unmap calls; the scripted burst reads the recovery watch's deadline; the first control plants a receive pool whose release takes effect behind the arena's, and the same check then fails at the arena's release, which the arena blocks; the second plants a payload pool whose release the script records behind the arena's: that pool serves no kind of the arena, so the release completes and the comparison of the recorded calls with the order fails. No native environment, device or hugepage runs in these cases"
+    },
+    {
+      "id": "b-client-memory-rebuilds",
+      "property": "b-client-memory-rebuilds",
+      "transition": "the two builds of one client's memory over one receive view of a heap arena: ValidEndpointConfig::initialize gives the receive view and the first request table, and ValidEndpointConfig::request_table gives the second table; between the builds a client over the simulated link (LinkEnd) opens its session with the simulated owner, completes a GET, and is closed and dropped, and the second client takes the same receive view, release board, shard routes and link end",
+      "invariant": "a client opens its session and completes a GET with the object's exact bytes on each of two builds of client memory over one receive view; the second build's request table comes from request_table, which takes no receive view, and the release board passes to the second client once the first is closed and dropped; the pool refuses a second view of the receive kind while the first build's view lives, so a second build that takes a receive view of its own is refused PacketPoolError::InUse",
+      "job": "workspace",
+      "tests": [
+        "net::memory_rebuild_tests::a_client_completes_a_get_on_each_of_two_builds_over_one_receive_view"
+      ],
+      "controls": [
+        {
+          "test": "net::memory_rebuild_tests::negative_control_a_second_build_that_takes_a_receive_view_of_its_own_is_refused",
+          "violation": "a second build takes the one-shot path"
+        }
+      ],
+      "reference": "the published object's bytes, a seeded payload the scene holds apart from both clients, against the bytes each client took in order, with each client's own session state and GET outcome; the control runs the same scene with a second build that first asks the pool for a receive view of its own, the view initialize takes beside its table, and the scene's check of its second build fails with the pool's refusal InUse, which net::memory_tests::a_view_holds_its_kind_alone_until_it_drops observes on the pool alone; the runs are over the simulated link and the simulated owner on a heap arena, and no device, no second client beside a live first one and no request driver is part of this record"
+    },
+    {
+      "id": "b-driver-generic-over-datagrams",
+      "property": "b-driver-generic-over-datagrams",
+      "transition": "the turns of one request driver (net::driver::Driver) over the simulated link (LinkEnd), which the driver reaches as its Datagrams parameter alone, beside the simulated owner started from a fixed boot nonce: the shared scenario of one seed, a put of a 200,000-byte object, a get of its key, a get of a key nothing published and an invalidate of the put's version, each submitted once the step before it ended, in rounds of 100 microseconds of simulated time",
+      "invariant": "the driver, generic over its datagram transport and turned on passed-in time, ends the put Published, the get Complete with the object's exact bytes, its lengths and an allocation, the miss Missing and the invalidate Acknowledged, each decided by the one endpoint's reply with its instants in order; one BEGIN request field leaves for the put, no call of the driver allocates, and the drained driver holds no entry, no engine request and no lease; two runs of one seed leave equal delivery logs of the link with the overflow flag false, and a run of another seed leaves another log",
+      "job": "workspace",
+      "tests": [
+        "net::driver_tests::the_scenario_runs_over_the_link_and_equal_seeds_give_equal_delivery_logs"
+      ],
+      "controls": [
+        {
+          "test": "net::driver_tests::negative_control_a_copy_out_that_drops_the_last_fragment_fails_the_byte_comparison",
+          "violation": "a get returned other bytes than the object's"
+        }
+      ],
+      "reference": "the two keys and the object's bytes that the test-only function scenario generates from the seed and holds apart from the driver, against the outcome and the bytes of each step's terminal; the link's own delivery log (Net::deliveries), a digest of each datagram as its receiving end holds it, compared between runs in one process; the control plants a copy-out that skips a get's last fragment (Plant::LastFragmentDropped), and the scenario's byte comparison fails; the runs are over the simulated link and the simulated owner on heap arenas, with fixed boot nonces and a storage hasher keyed from the seed, and no device, no second endpoint, no cluster profile and no hosted shell is part of this record"
+    },
+    {
+      "id": "b-every-request-ends-once",
+      "property": "b-every-request-ends-once",
+      "transition": "one operation of the request driver, a get, a put or an invalidate, submitted under an active session with its deadline, through one of six endings: an owner that takes no turn, a link that loses every datagram, a second session whose READY replaces the first, a shard route raised above the session's tenure, the caller's cancel, and the request's own result; then the drain of the driver; and two invalidates of one key and interval that wait at once while the link loses the INVALIDATE of the first, and in a second run of the second",
+      "invariant": "each of the eighteen rows writes exactly one terminal, in a turn no later than the first at or after its deadline and stamped with that turn's time, Expired in that first turn alone, and neither a terminal nor a cancel afterwards, also while the entry holds a later operation; the terminal is the row's own: Expired under a silent owner and under link loss, Failed with SessionMismatch for a get and Unknown for a put under a replaced session and under a withdrawn route, Failed for an invalidate whose session was replaced and Expired for one whose route was withdrawn, Cancelled for a cancelled get or invalidate and Unknown for a cancelled put whose cancel no reply settled, and Complete, Published and Acknowledged for a retired request, which alone names the endpoint, and a complete get alone names an object; no result is counted late, the engine admitted every row, after the drain the table is empty, the engine holds no request and no reserved receive box, the receive view holds no data lease, and no call of the driver allocated; of two invalidates of one key and interval, the one whose request field the owner's INVALIDATED names ends Acknowledged and the one whose INVALIDATE the link lost ends Expired, whichever of the two is lost",
+      "job": "workspace",
+      "tests": [
+        "net::driver_tests::every_operation_under_every_ending_writes_one_terminal_by_its_deadline",
+        "net::driver_tests::an_invalidate_is_acknowledged_only_by_the_invalidated_that_names_its_request"
+      ],
+      "controls": [
+        {
+          "test": "net::driver_tests::negative_control_a_request_without_its_deadline_never_ends",
+          "violation": "a request passed its deadline with no terminal"
+        },
+        {
+          "test": "net::driver_tests::negative_control_any_invalidated_acknowledging_the_oldest_invalidate",
+          "violation": "an INVALIDATED acknowledged another invalidate than the one it names"
+        }
+      ],
+      "reference": "the row's deadline as the case computes it at the submit, against the time of each round and the terminal's decided instant; the outcome and status of each row as the case's own table states them; the engine's request census, its reserved receive boxes and the receive view's report after the drain, each read apart from the driver's table, and the thread's allocation count around every call of the driver; the first control takes the driver's deadline step out (Plant::NoDeadline), and the invalidate under a silent owner, which the deadline alone ends, has no terminal at the first turn at or after its deadline; the second control lets any INVALIDATED acknowledge the oldest pending invalidate (Plant::OldestAcknowledged), and the first invalidate, whose INVALIDATE the link lost, reads Acknowledged; the runs are over the simulated link and the simulated owner on heap arenas, and no device, no second endpoint, no session policy and no hosted shell is part of this record"
+    },
+    {
+      "id": "b-unsettled-put-stays-unknown",
+      "property": "b-unsettled-put-stays-unknown",
+      "transition": "a put of the request driver whose BEGIN a send call was offered and which no reply of the owner settled, ended by its deadline under a silent owner and under link loss, by the caller's cancel, by a replaced session and by a withdrawn route; a put the caller cancels before the engine admitted it; and a put the owner settled, by its answer to the caller's cancel or by its result",
+      "invariant": "an unsettled sent put ends Expired or Unknown, never NotStarted and never Failed, and one BEGIN request field leaves for it over its life and the drain behind it; a put cancelled before the engine admitted it ends NotStarted, never admitted, with no BEGIN on the link; a put whose cancel the owner settled ends Failed with the owner's status and names the endpoint, and a published put left untaken past its deadline refuses a cancel and still reads Published",
+      "job": "workspace",
+      "tests": [
+        "net::driver_tests::an_unsettled_sent_put_ends_as_possibly_published_and_begins_once",
+        "net::driver_tests::a_settled_put_keeps_its_outcome"
+      ],
+      "controls": [
+        {
+          "test": "net::driver_tests::negative_control_an_unsettled_cancelled_put_ended_not_started",
+          "violation": "an unsettled sent put ended NotStarted"
+        }
+      ],
+      "reference": "each distinct request field of the PUT BEGIN frames in flight toward the owner, decoded from the link after every turn of the driver and apart from the driver's own state, with each row's terminal; the control ends a cancelled put NotStarted whatever the engine sent (Plant::CancelledPutNotStarted), and the cancelled row, whose BEGIN the link carried, fails; the runs are over the simulated link and the simulated owner on heap arenas, and no device, no stop of a hosted shell, no slot move and no containment is part of this record"
     }
   ]
 }

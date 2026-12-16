@@ -1,10 +1,12 @@
 //! Endpoint memory checks: exact charging and refusal, packet lease custody and the control reserve, request generations and census conservation, and the in-memory datagram link.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use crate::storage::owner_fixture::arena_sized;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
-    BufferArena, BufferConfig, EngineBudget, HugepageSize, NodeMask, PacketLayout, PoolKind,
-    PoolSpec, ValidatedBufferConfig,
+    BufferArena, BufferConfig, EngineBudget, EngineBudgetExceeded, HugepageSize, NodeMask,
+    PacketLayout, PoolKind, PoolSpec, ValidatedBufferConfig,
 };
 
 use super::datagram::{
@@ -62,6 +64,9 @@ fn packet_arena(config: &ValidatedBufferConfig) -> BufferArena<TestPlatform> {
     .unwrap()
 }
 
+/// The bytes a refused `initialize` may allocate beyond the same refusal on the pool alone. On a thread both have warmed, a refused call's panic allocates its message and the growth of the output the harness captures, under 100 KiB with a full backtrace. `request_table` builds the whole table in one call, so no order of `initialize` allocates less than a whole table ahead of the refusal.
+const REFUSED_PANIC_ALLOWANCE: usize = 1 << 20;
+
 /// The arena charges the packet backing, its padding and tail, and the pool records once; a budget one byte short refuses with the budget unchanged. The endpoint then charges exactly its request table once, leaving descriptor memory to the payload pool that allocates it, a budget one byte short refuses with the budget unchanged, and each invalid shape is refused with its documented error.
 #[test]
 fn initialization_charges_the_computed_total_once_or_nothing() {
@@ -99,6 +104,52 @@ fn initialization_charges_the_computed_total_once_or_nothing() {
     assert_eq!(memory.config, config());
     assert_eq!(memory.receive.report().free, 6);
     assert_eq!(memory.requests.slots(), 8);
+    // Over the live view of `memory`, on budgets that 1,000 earlier bytes have partly spent: one a byte short
+    // of the table is refused ahead of the view with its exact error and no allocation, and one that fits
+    // panics on the pool's refusal with no table built; each reads as before its call. Each refusal is taken
+    // twice, the first to warm the thread's panic and backtrace state: the second on the pool alone gives the
+    // bytes the panic itself allocates, and the second through `initialize` stays within the allowance of
+    // them, against a table of 65 MiB. The first through `initialize` is not held: a backtrace resolves its
+    // frames anew at a cost the build's debug information sets, and the call keeps no state, so both take
+    // one path.
+    let spent = |limit: usize| {
+        let mut budget = EngineBudget::new(limit);
+        budget.charge(1000).unwrap();
+        budget
+    };
+    let mut tight = spent(999 + valid.charge());
+    let exceeded = EngineBudgetExceeded {
+        limit: 999 + valid.charge(),
+        used: 1000,
+        requested: valid.charge(),
+    };
+    let quiet = crate::instrument::allocations();
+    let denied = valid.initialize(&arena, &mut tight).err();
+    assert_eq!(crate::instrument::allocations(), quiet);
+    assert_eq!(denied, Some(exceeded), "refused ahead of the view");
+    assert_eq!(tight, spent(999 + valid.charge()));
+    let mut wide = config();
+    wide.request_slots = MAX_REQUEST_SLOTS;
+    let wide = wide.validate::<[u64; 128]>(&arena_config).expect("valid");
+    let mut fits = spent(1000 + wide.charge());
+    let panics = |call: &mut dyn FnMut()| {
+        let before = crate::instrument::allocated_bytes();
+        let panic = catch_unwind(AssertUnwindSafe(call)).expect_err("the view is refused");
+        let text = panic.downcast_ref::<String>().expect("the panic's text");
+        assert!(
+            text.ends_with("viewed once: InUse"),
+            "the pool refuses: {text}"
+        );
+        crate::instrument::allocated_bytes().wrapping_sub(before)
+    };
+    let pool =
+        &mut || drop(PacketPool::new(&arena, PoolKind::PacketReceive, 2).expect("viewed once"));
+    let (_warm, alone) = (panics(pool), panics(pool));
+    let again = &mut || drop(wide.initialize(&arena, &mut fits));
+    let (_warm, built) = (panics(again), panics(again));
+    let bound = alone + REFUSED_PANIC_ALLOWANCE;
+    assert!(built < bound, "no table precedes the refusal");
+    assert_eq!(fits, spent(1000 + wide.charge()), "a refused view");
     drop(memory);
 
     let refused = |change: fn(&mut EndpointConfig)| {
@@ -195,7 +246,7 @@ fn the_receive_stride_holds_a_frame_inside_one_page() {
     drop(leases);
 }
 
-/// Initialization takes only the arena the configuration was validated against: another arena with both packet kinds and a fitting reserve, whose receive stride is too short for a frame, is refused.
+/// Initialization takes only the arena the configuration was validated against: another arena with both packet kinds and a fitting reserve, whose receive stride is too short for a frame, is refused, ahead of the charge that its empty budget would refuse.
 #[test]
 #[should_panic(
     expected = "an endpoint initializes over the arena its configuration was validated against"
@@ -205,7 +256,7 @@ fn initialization_refuses_an_arena_other_than_the_validated_one() {
         .validate::<()>(&packet_config(6, 16384))
         .expect("a valid shape");
     let other = packet_arena(&packet_config(6, 8192));
-    let _ = valid.initialize(&other, &mut EngineBudget::new(1 << 24));
+    let _ = valid.initialize(&other, &mut EngineBudget::new(0));
 }
 
 /// A lease holds its buffer exclusively and returns it to the pool it came from; a forgotten lease keeps its buffer out of the pool for good, and data never takes the control reserve.
@@ -1385,7 +1436,7 @@ fn a_count_one_past_the_slot_index_width_is_refused_on_a_pool_that_holds_it() {
     assert_eq!(free_buffers(&shared), 1, "the refused count took no buffer");
 }
 
-/// A pool of 8 buffers isolates the pool-count bound: 9 lies far inside the slot index width and the budget, so only the pool's buffer count refuses it. The refusal charges nothing and takes no buffer, and the pool then admits 8, charged once, with no buffer left.
+/// A pool of 8 buffers isolates the pool-count bound: 9 lies far inside the slot index width and the budget, so only the pool's buffer count refuses it. The refusal charges nothing and takes no buffer; the pool claimed by a device mempool refuses 8 at the first acquire with nothing allocated; and the pool then admits 8, charged once and built in exactly the charged bytes, with no buffer left.
 #[test]
 fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
     const POOL: u32 = 8;
@@ -1398,7 +1449,26 @@ fn a_count_one_past_the_pool_is_refused_far_inside_the_slot_index_width() {
         Some(SourcesError::Count)
     );
     assert_eq!(budget, before, "a refused count charges nothing");
+    // A kind that a device mempool claims has every buffer free, so it passes the count; the first acquire
+    // refuses it, before the build allocates.
+    let claimed = shared.pools().pool(PoolKind::ReadResponse);
+    assert!(
+        claimed.claim_served(),
+        "premise: no mempool serves the kind"
+    );
+    let quiet = crate::instrument::allocations();
+    let refused = sources(&shared, POOL, &mut budget).err();
+    assert_eq!(crate::instrument::allocations(), quiet, "a claimed kind");
+    claimed.end_served();
+    assert_eq!((refused, budget), (Some(SourcesError::Exhausted), before));
+    let unbuilt = crate::instrument::allocated_bytes();
     let slots = sources(&shared, POOL, &mut budget).unwrap();
+    let built = crate::instrument::allocated_bytes().wrapping_sub(unbuilt);
+    assert_eq!(
+        built,
+        sources_charge(POOL),
+        "the build allocates its charge"
+    );
     assert_eq!(slots.len(), POOL as usize);
     assert_eq!(
         budget.used() - before.used(),
