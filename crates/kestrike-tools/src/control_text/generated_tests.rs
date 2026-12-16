@@ -1,6 +1,7 @@
 //! The restated rule declares what the build script wrote for the checkout, the reader resolves
 //! a tool's test and a case's test through it on a planted tools package and on the checkout's,
-//! and each entry the script refuses is refused here with the script's reason.
+//! and `list` refuses each entry of the table [`REFUSED`] with the entry's path and the reason
+//! the table specifies.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -13,6 +14,7 @@ use crate::control_text::declarations::nested;
 use crate::control_text::roots::read_source;
 use crate::control_text::{Reader, Start};
 use crate::paths::tests::Scratch;
+use crate::rust_text::code_text;
 
 const TOOLS_INCLUDE: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));\n";
 const CASES_INCLUDE: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/cases.rs\"));\n";
@@ -310,6 +312,11 @@ fn the_checkout_s_tools_package_resolves_a_tool_s_test_and_a_case_s_test() {
         let name = id.rsplit("::").next().unwrap();
         let text = reader.control_text(id, tools).unwrap();
         assert!(text.contains(&format!("fn {name}()")), "{id}: {text}");
+        let declared = reader.declares_test_from(id, tools, Start::Library);
+        assert!(declared.unwrap(), "{id}");
+        let text = reader.control_text_from(id, tools, Start::Library);
+        let text = text.unwrap();
+        assert!(text.contains(&format!("fn {name}()")), "{id}: {text}");
     }
     for id in [
         "readiness_words::walking::every_word_row_of_the_tables_holds",
@@ -368,8 +375,8 @@ const OUTSIDE: &str = "the module name is outside [a-z][a-z0-9_]*";
 const RESERVED: &str =
     "the module name is a Rust keyword or one of [\"std\", \"tests\"], which the build reserves";
 
-/// Each row names one entry the build script refuses, beside the two entries of
-/// [`listed_directory`] that it takes, with the reason the script gives for it.
+/// Each row names one entry that `list` refuses beside the two entries of [`listed_directory`]
+/// that `list` accepts, the fixture at the rejected path, and the expected reason for rejection.
 const REFUSED: [(&str, Planted, &str); 11] = [
     ("linked.rs", Planted::LinkTo("alpha.rs"), "a link"),
     ("linked", Planted::LinkTo("beta"), "a link"),
@@ -414,10 +421,10 @@ fn listed_directory(name: &str) -> Scratch {
 
 /// `list` gives the modules in the order of their entry names' bytes, each with its root under
 /// the directory as named, and passes over the including file and every entry that is no
-/// candidate. Each entry the script refuses is refused with its path, the script's reason and
-/// the form the script states, and of two such entries the one whose name sorts first.
+/// candidate. `list` refuses each entry of [`REFUSED`] with the entry's path, the kind
+/// `InvalidData` and a message containing the row's reason, the directory's path and [`FORM`].
 #[test]
-fn an_entry_the_build_script_refuses_is_refused_with_the_script_s_reason() {
+fn an_entry_the_build_script_refuses_is_refused_with_its_path_and_this_file_s_reason() {
     let taken = ["std", "tests"];
     let clean = listed_directory("generated-listed");
     let prefix = clean.0.to_str().unwrap();
@@ -538,30 +545,78 @@ fn an_outer_attribute_on_a_generated_include_is_refused() {
     assert!(declared.unwrap());
 }
 
+fn quoted(text: &str) -> Vec<String> {
+    let words = text.split('"').skip(1).step_by(2);
+    words.map(str::to_owned).collect()
+}
+
+fn script_lists(script: &str) -> (Vec<String>, Vec<Vec<String>>) {
+    let code = code_text(script, Path::new("build.rs")).unwrap();
+    let (_, block) = code.split_once("const KEYWORDS: &[&str] = &[").unwrap();
+    let (block, _) = block.split_once("];").unwrap();
+    let calls = code.split("list(&package.join(").skip(1);
+    let calls = calls.map(|call| quoted(call.split_once(")?;").unwrap().0));
+    (quoted(block), calls.collect())
+}
+
+const SCRIPT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs"));
+
 /// The keyword list is the build script's, word for word, and each row of the generated files
 /// holds the directory, the skipped entry and the reserved names of the script's own call of its
 /// `list`, as the script's text states them. A word added to or removed from one list alone
 /// fails this case.
 #[test]
 fn the_keywords_and_the_list_parameters_are_the_build_script_s() {
-    let script = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs"));
-    let quoted = |text: &str| -> Vec<String> {
-        let words = text.split('"').skip(1).step_by(2);
-        words.map(str::to_owned).collect()
-    };
-    let (_, block) = script.split_once("const KEYWORDS: &[&str] = &[").unwrap();
-    let (block, _) = block.split_once("];").unwrap();
-    assert_eq!(quoted(block), KEYWORDS);
-    let mut calls = script.split("list(&package.join(").skip(1);
+    let (keywords, calls) = script_lists(SCRIPT);
+    assert_eq!(keywords, KEYWORDS);
+    let mut calls = calls.into_iter();
     for generated in &GENERATED {
-        let call = calls.next().expect(generated.file);
-        let (call, _) = call.split_once(")?;").expect(generated.file);
-        let mut words = quoted(call);
+        let mut words = calls.next().expect(generated.file);
         assert_eq!(words.remove(0), generated.directory);
         assert_eq!(words.remove(0), generated.skip);
         assert_eq!(words, generated.taken, "{}", generated.file);
     }
     assert_eq!(calls.next(), None);
+}
+
+#[test]
+fn a_word_or_a_call_in_a_comment_of_the_build_script_counts_for_no_list() {
+    let (keywords, calls) = script_lists(SCRIPT);
+    assert_eq!(keywords, KEYWORDS);
+    let live: Vec<String> = keywords
+        .iter()
+        .filter(|word| *word != "yield")
+        .cloned()
+        .collect();
+    assert_eq!(live.len() + 1, keywords.len());
+    let opening = "const KEYWORDS: &[&str] = &[\n";
+    let first = "    let tools = list(&package.join(\"src/tools\")";
+    let more = "    // let more = list(&package.join(\"src/more\"), \"mod.rs\", &[\"std\"])?;\n";
+    let reserved = "&[\"std\", \"tests\"]";
+    let rows = [
+        ("\"yield\",", "/* \"yield\", */".to_owned(), &live),
+        (
+            opening,
+            format!("{opening}    // \"planted\",\n"),
+            &keywords,
+        ),
+        (first, format!("{more}{first}"), &keywords),
+        (
+            reserved,
+            reserved.replace(", ", ", /* \"planted\", */ "),
+            &keywords,
+        ),
+    ];
+    let mut differing = Vec::new();
+    for (from, to, expected) in &rows {
+        assert_eq!(SCRIPT.matches(from).count(), 1, "{from}");
+        let text = SCRIPT.replacen(from, to, 1);
+        assert_ne!(text, SCRIPT, "{from}");
+        if script_lists(&text) != ((*expected).clone(), calls.clone()) {
+            differing.push(to);
+        }
+    }
+    assert_eq!(differing, [""; 0]);
 }
 
 /// Rust drops a byte order mark at a file's start, so an include behind one stands at its
