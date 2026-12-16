@@ -7,18 +7,31 @@
 //! the file unless the header's `workload` is
 //! `request-weighted`; its `records` are the workload file's body and metadata sizes, class by
 //! class, and its `weights` the workload file's; its `rate` is `requests_per_second`; its
-//! `requests` is `rate * steady_s`; its `seed` is one of the workload's; its `slots`, `source`
-//! and `started_unix_ms` are whole numbers and its `previous` is `none` or a SHA-256, as the
-//! judge holds them; the file holds one line
+//! `requests` is `rate * steady_s` and at most [`MAX_REQUESTS`], the most one run of the cell
+//! plans; its `seed` is one of the workload's; its `slots`, `source`
+//! and `started_unix_ms` are whole numbers, as the judge holds them; its `previous` is the
+//! text `none` or a SHA-256 in lowercase hexadecimal, where the judge takes the text form of
+//! any value; the file holds one line
 //! a request; line `i` is intended `floor(i * 1,000,000 / rate)` microseconds behind line 0;
-//! line `i`'s record is the judge's seeded draw for `i`; and each line's `source` is the
-//! header's, the label of the run's one routed owner, which the cell writes on every line.
+//! line `i`'s record is the judge's seeded draw for `i`; each line's `source` is the
+//! header's, the label of the run's one routed owner, which the cell writes on every line,
+//! where the judge takes a line of another source and pools the header's alone; and
+//! no more GETs stand between `admitted_us` and `end_us` at one instant than the header's
+//! `slots`, the request slots of the cell's client, which admits a GET only into a free slot
+//! and frees the slot behind the GET's end.
+//!
+//! Line 1 reaches [`read`] behind the command's reading of it, which picks the file's form
+//! with `measure::reader` and refuses, as no JSON object, a first line that opens with a byte
+//! order mark, repeats a key or holds a whole number above 2^64 - 1. The judge's `parse`,
+//! which reads the header and every line here, drops one such mark and keeps a repeated key's
+//! last value, so the judge's binder takes a header in those two spellings and this command
+//! does not.
 //!
 //! A line holds no count of compared bytes: the cell gives a GET the stratum `hit` only behind
 //! its own comparison of every returned byte with the record it generates.
 
-use super::run::{Form, Request, Run, Stage};
-use crate::hit_gate::{self, DIGEST, HEADER_KEYS, NOMINAL, Sample, Stratum};
+use super::run::{Form, Request, Run, Stage, in_flight};
+use crate::hit_gate::{self, DIGEST, HEADER_KEYS, MAX_REQUESTS, NOMINAL, Sample, Stratum};
 use crate::json::Value;
 use crate::measure::samples::{LINE_MAX_BYTES, Outcome};
 use crate::measure::workload::Workload;
@@ -26,7 +39,10 @@ use crate::text::Text;
 
 fn whole(value: &Value) -> Option<u64> {
     match value {
-        Value::Integer(integer) => integer.to_string().parse().ok(),
+        Value::Integer(integer) => match integer.parts() {
+            (false, digits) => digits.parse().ok(),
+            (true, _) => None,
+        },
         _ => None,
     }
 }
@@ -122,6 +138,11 @@ fn headed(head: &[u8], workload: &Workload) -> Result<Header, String> {
     if requests != rate * workload.steady_s() {
         return differs("requests are not its rate times the workload file's steady_s");
     }
+    if requests > MAX_REQUESTS {
+        return Err(format!(
+            "the header's requests are above {MAX_REQUESTS}, the most one run of the cell plans"
+        ));
+    }
     if !workload.seeds().contains(&seed) {
         return differs("seed is none of the workload file's seeds");
     }
@@ -138,7 +159,8 @@ fn headed(head: &[u8], workload: &Workload) -> Result<Header, String> {
 /// # Errors
 ///
 /// The first point in which the file differs from the module's text, a line's point with the
-/// line's index, counted from 0 behind the header.
+/// line's index, counted from 0 behind the header; or a refused reservation of the rows, one
+/// for each line the header plans, which is made once behind the count of lines.
 pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
     let mut lines = bytes.split_inclusive(|&byte| byte == b'\n');
     let header = headed(lines.next().unwrap_or_default(), workload)?;
@@ -151,6 +173,10 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
             "the file holds {found} samples where its header plans {planned}"
         ));
     }
+    let mut requests: Vec<Request> = Vec::new();
+    if requests.try_reserve_exact(found).is_err() {
+        return Err(format!("no memory holds the rows of {found} samples"));
+    }
 
     let what = Text::from("a sample");
     let mut run = Run {
@@ -158,10 +184,10 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
             slots: header.slots,
         },
         seed,
-        zero_unix_us: header.started_unix_ms.saturating_mul(1000),
+        zero_unix_us: u128::from(header.started_unix_ms) * 1000,
         members: Vec::new(),
         spans: Vec::new(),
-        requests: Vec::new(),
+        requests,
     };
     let mut first = None;
     for (i, line) in lines.enumerate() {
@@ -205,6 +231,14 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
             start_us: sample.admitted(),
             end_us: sample.end(),
         });
+    }
+    let flights = run.requests.iter();
+    let most = in_flight(flights.map(|request| (request.start_us, request.end_us)));
+    if most > header.slots {
+        let slots = header.slots;
+        return Err(format!(
+            "the file holds {most} requests in flight, above the {slots} slots its header states"
+        ));
     }
     Ok(run)
 }

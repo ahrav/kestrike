@@ -1,10 +1,12 @@
 //! The words of `measure-pair` and the one command `lines`.
 //!
 //! [`ended`] gives a run's exit status with the text of its two streams and writes neither, so
-//! a refused input holds no line by construction; [`run`] writes them.
+//! a refused input holds no line by construction; [`run`] writes them. The one file [`ended`]
+//! writes is the record of `--record`, which it creates new once the input is taken, ahead of
+//! its return, so a second call with the same words meets the entry and is refused.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
@@ -15,6 +17,7 @@ use crate::measure::input;
 use crate::measure::reader::{self, Value};
 use crate::measure::targets::Targets;
 use crate::measure::workload::Workload;
+use crate::stream::{block_file_size_signal, catch_file_size_signal};
 
 const FILE_MAX_BYTES: u64 = 1 << 20;
 const SAMPLES_MAX_BYTES: u64 = 1 << 33;
@@ -23,23 +26,36 @@ const USAGE: &str = "usage: measure-pair lines --workload FILE --samples FILE [-
                            [--record FILE] [--member NAME=NUMBER]...
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
-measuring driver's file, which gives seven lines, and an object with workload, records and rate
-is the file of the open-loop hit gate's client cell, which gives the four hit-latency lines.
+measuring driver's file, which gives a line for each of seven rows, and an object with workload,
+records and rate is the file of the open-loop hit gate's client cell, which gives a line for each
+of the four hit-latency rows. A row with no counting sample, with no rank on one side of its
+interval or over a phase that spans no time gives a note and no line.
 A driver's file is refused where its header, its rows or its counts differ from the tape of the
 workload file and the header's seed, where it holds no closing line, and where it ends in a
 failed line, which the refusal names. The hit gate's file is refused where its header differs
-from the workload file, where it holds another count of lines than its header plans, and where a
+from the workload file, where it holds another count of lines than its header plans, where a
 line's intended send or record is off the schedule its rate and seed give or its source is not
-the header's.
+the header's, and where more of its GETs stand between admission and end at one instant than its
+header's slots. Its header names no kind and no workload digest: its lines take their kind, and
+the large row its size, from the workload file given, and the record's workload_sha256 is that
+file's digest, which the samples file does not attest.
 --targets prints a line only for a row the targets file holds, with a note for each row left
-out. --member adds one member to every line of the hit gate's file and is refused beside a
+out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
 lines, with one JSON object of the run's counts, its table by object size and its closed-loop
-rates; an entry at FILE is refused, and a failed write can leave part of the object there.
+rates; an entry at FILE is refused, and where the write or its sync fails the command removes
+the entry it created. The sync covers the record's bytes and not its directory entry, so a host
+crash behind the command's end can leave no entry at FILE.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread and for a record
-not written, with standard output empty. Exit 2 for a usage fault or a target other than 64-bit
-Linux on x86-64 or aarch64. Exit 3 where a write of the lines returns an error; standard output
-may then hold part of them, and a record stands.";
+not written, with standard output empty. Exit 2 for a usage fault, a target other than 64-bit
+Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
+returns an error; standard output may then hold part of them, and a record that --record created
+stands.
+The command catches SIGXFSZ, so a write that a soft file size limit stops returns its error: a
+record at the limit is exit 1 and lines at it are exit 3.
+An allocation the allocator refuses ends the process by a signal, with no exit status of the
+tool's. The reservations of an input file's buffer and of the rows of the hit gate's file, one
+for each line its header plans, are the allocations whose refusal the tool detects, as exit 1.";
 
 #[derive(Debug)]
 struct Asked {
@@ -58,9 +74,28 @@ pub(super) struct Ended {
     pub(super) err: Vec<String>,
 }
 
+/// `run` first catches SIGXFSZ for the process, so a write that a soft file size limit stops,
+/// of the record or of standard output where that is a file, returns an error in place of
+/// ending the run by the signal: a record not written is exit 1 and lines not written whole
+/// are exit 3.
 pub fn run(_top: &Path, args: &[OsString]) -> u8 {
-    let ended = ended(args);
+    entered(args, catch_file_size_signal)
+}
+
+/// `entered` is [`run`] with `catch` as the step that installs the SIGXFSZ handler. Where
+/// `catch` fails, `entered` blocks SIGXFSZ in the calling thread, writes one line on standard
+/// error and returns 2 ahead of every read. With the signal blocked, that line's write returns
+/// its error where standard error is a file at its soft file size limit, and the run still
+/// returns 2; if the block fails as well, the write runs under the action SIGXFSZ had at the
+/// tool's start.
+pub(crate) fn entered(args: &[OsString], catch: fn() -> io::Result<()>) -> u8 {
     let mut err = io::stderr();
+    if let Err(error) = catch() {
+        let _ = block_file_size_signal();
+        let _ = writeln!(err, "{NAME}: SIGXFSZ cannot be caught: {error}");
+        return 2;
+    }
+    let ended = ended(args);
     for line in &ended.err {
         let _ = writeln!(err, "{line}");
     }
@@ -92,7 +127,7 @@ pub(super) fn ended(args: &[OsString]) -> Ended {
 /// The member of a `--member` word, `NAME=NUMBER` with a name and a whole number.
 fn member(word: &OsString) -> Option<(String, u64)> {
     let (name, number) = word.to_str()?.rsplit_once('=')?;
-    if name.is_empty() || number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+    if name.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
     Some((name.to_owned(), number.parse().ok()?))
@@ -188,21 +223,33 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
         None => verdict,
     };
     if let Some(path) = &asked.record {
-        created(path, &record::text(&workload, &run))?;
+        let text = record::text(&workload, &run);
+        created(path, |file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })?;
     }
     let notes = verdict.notes().iter();
     let notes = notes.map(|note| format!("{NAME}: {note}")).collect();
     Ok((membered(&verdict.text(), &run.members), notes))
 }
 
-/// Creates the record at `path`, which holds no entry, with `text`.
-fn created(path: &Path, text: &str) -> Result<(), String> {
+/// Creates the record at `path`, which holds no entry, and hands the new file to `write`.
+/// Where `write` fails, the entry this call created is removed, so a record that is not
+/// written whole leaves no entry and the same words can run again.
+///
+/// # Errors
+///
+/// The path with the cause: an entry that stands or another failed creation, or a failed
+/// `write`, with the cause of a failed removal behind it.
+fn created(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<(), String> {
+    let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
     let created = OpenOptions::new().write(true).create_new(true).open(path);
-    let written = created.and_then(|mut file| {
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
-    });
-    written.map_err(|error| format!("{path:?}: the record is not written: {error}"))
+    let mut file = created.map_err(unwritten)?;
+    write(&mut file).map_err(|error| match fs::remove_file(path) {
+        Ok(()) => unwritten(error),
+        Err(kept) => format!("{}, and its entry stays: {kept}", unwritten(error)),
+    })
 }
 
 /// `text` with `members` as the last member of each line's object, where the run names any.

@@ -41,6 +41,8 @@ pub(super) struct Request {
     pub(super) latency_us: u64,
     /// The first attempt less the intended send.
     pub(super) lag_us: u64,
+    /// Where the request starts to count as in flight: a driver's row's `start_us`, and a hit
+    /// gate's line's `admitted_us`.
     pub(super) start_us: u64,
     pub(super) end_us: u64,
 }
@@ -62,15 +64,20 @@ pub(super) enum Form {
     Gate { slots: u64 },
 }
 
-/// One samples file that passed its form's checks. Each span ends at or behind its begin, and
-/// each request ends at or behind the begin of its stage's span.
+/// One samples file that passed its form's checks. Each span ends at or behind its begin. In
+/// a driver's run each request stands in a stage whose span the file opens and ends between
+/// that span's begin and its end; the hit gate's run opens no span and holds each request as
+/// a steady GET.
 #[derive(Debug)]
 pub(super) struct Run {
     pub(super) form: Form,
     pub(super) seed: u64,
     /// The client's wall clock, in microseconds since the Unix epoch, where the sample clock
-    /// starts.
-    pub(super) zero_unix_us: u64,
+    /// starts: a driver's `zero_unix_us`, read as that clock reads 0, and for the hit gate's
+    /// form its header's `started_unix_ms` times 1,000, a reading of whole milliseconds that
+    /// the cell takes just behind the start of its sample clock. The product of any header's
+    /// number fits the type.
+    pub(super) zero_unix_us: u128,
     /// The members each line carries, in the order the run names them.
     pub(super) members: Vec<(String, u64)>,
     /// `begin_us` and `end_us` of each phase the file opens: the three of a driver's file, none
@@ -79,18 +86,40 @@ pub(super) struct Run {
     pub(super) requests: Vec<Request>,
 }
 
+/// What an edge of a request does to the count in flight. At one stamp the ends are applied
+/// first, then the requests of no length, then the starts, which is the variants' order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Edge {
+    End,
+    Instant,
+    Start,
+}
+
 /// The largest count of requests in flight at one instant among `spans`, each a request's
-/// `start_us` and `end_us`. A request is in flight from its start to the instant before its end,
-/// so a request that starts where another ends takes that one's place.
+/// `start_us` and `end_us` with the start at or ahead of the end, as far as the stamps force it.
+/// A request that spans time is in flight from its start to the instant before its end, so a
+/// request that starts where another ends takes that one's place. A request that starts and
+/// ends at one stamp holds one slot at that stamp beside the requests that span it; several such
+/// requests at one stamp may have run one behind another, so together they count as one.
 pub(super) fn in_flight(spans: impl Iterator<Item = (u64, u64)>) -> u64 {
-    let mut edges: Vec<(u64, bool)> = spans
-        .flat_map(|(start, end)| [(start, true), (end, false)])
-        .collect();
+    let mut edges: Vec<(u64, Edge)> = Vec::new();
+    for (start, end) in spans {
+        match start == end {
+            true => edges.push((start, Edge::Instant)),
+            false => edges.extend([(start, Edge::Start), (end, Edge::End)]),
+        }
+    }
     edges.sort_unstable();
     let (mut now, mut most) = (0i64, 0i64);
-    for (_, starts) in edges {
-        now += if starts { 1 } else { -1 };
-        most = most.max(now);
+    for (_, edge) in edges {
+        match edge {
+            Edge::End => now -= 1,
+            Edge::Instant => most = most.max(now + 1),
+            Edge::Start => {
+                now += 1;
+                most = most.max(now);
+            }
+        }
     }
     most.unsigned_abs()
 }
