@@ -1,17 +1,20 @@
 //! The driver's parts that run without a device: the gate, the judge runs' inputs, the capture samples' publication and the run's end from both arms, over the simulated rig and a stand-in for the tools.
 
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock};
+use super::super::cell::binding::{
+    BOOT, Binder, Check, Host, INSTANCE, Manifest, OwnerLock, Record, Recorded, Resolved, Unbound,
+};
 use super::super::cell::inputs::{CLASSES, Inputs, Workload};
 use super::super::cell::measure::{
-    Admitted, Device, Kind, Standing, Steps, admit, approved, clock_us, sealing_inputs,
+    Admitted, Device, Kind, Left, Reads, Standing, Steps, Untenured, admit, approved, clock_us,
+    sealing_inputs,
 };
 use super::super::cell::ops::{Op, Outcome};
-use super::super::cell::owner::{Opened, cpus_of};
+use super::super::cell::owner::{Cpus, Opened, cpus_of};
 use super::super::cell::phases::{Plan, Ran, five_phases};
 use super::super::cell::record::{Binding, Ended, Provenance, Released};
 use super::super::cell::samples::{FILE_LIMIT, Samples};
@@ -1901,7 +1904,14 @@ fn kind_gate(
     reason = "the cell's own item answers on a tree whose cell holds one"
 )]
 fn unwound(device: &Device, standing: Standing, binder: &dyn Steps, limit_us: u64) -> Released {
-    super::measure::unwound(device, standing, binder, limit_us)
+    super::measure::unwound(device, standing, (binder, named(binder)), limit_us)
+}
+
+/// The device and inode numbers of the directory at `binder`'s state path, which a run admitted in that directory holds.
+fn named(binder: &dyn Steps) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let named = std::fs::symlink_metadata(binder.state_dir()).ok()?;
+    Some((named.dev(), named.ino()))
 }
 
 type Gate = fn(
@@ -1985,7 +1995,8 @@ fn a_bind_that_left_nothing_to_hand_back_is_refused_by_the_cell_s_words() {
     for (standing, refusal) in refusals {
         for step in steps {
             let device = device(step);
-            let own = super::measure::unwound(&device, standing.clone(), &binder, u64::MAX);
+            let admitted = (&binder as &dyn Steps, named(&binder));
+            let own = super::measure::unwound(&device, standing.clone(), admitted, u64::MAX);
             assert_eq!(own, Err(refusal.to_owned()), "{standing:?} {step:?}");
             let cell = cell_unwound()(&device, standing.clone(), &binder, u64::MAX);
             assert_eq!(own, cell, "{standing:?} {step:?}");
@@ -1996,6 +2007,104 @@ fn a_bind_that_left_nothing_to_hand_back_is_refused_by_the_cell_s_words() {
         0,
         "no release was tried"
     );
+}
+
+/// The steps of a kind whose release counts its calls and writes a file in the directory at its state path, as the binder's release acts through that path, and then fails.
+struct Releasing {
+    state: PathBuf,
+    asked: Cell<u32>,
+}
+
+impl Reads for Releasing {
+    fn host(&self) -> &Host {
+        unreachable!("a release that fails reads no host")
+    }
+
+    fn held(&self, _: &OwnerLock, _: (&str, &str)) -> Result<Option<(Recorded, bool)>, String> {
+        unreachable!("a release that fails reads no record")
+    }
+
+    fn resolved(&self, _: &str) -> Result<Resolved, String> {
+        unreachable!("a release that fails resolves no serial")
+    }
+}
+
+impl Steps for Releasing {
+    fn attached(&self, _: &str) -> Result<(), String> {
+        unreachable!("a release attaches no kind")
+    }
+
+    fn state_dir(&self) -> &Path {
+        &self.state
+    }
+
+    fn bind(&self, _: &str, _: &Manifest, _: bool) -> Result<Option<Recorded>, Unbound> {
+        unreachable!("a release binds nothing")
+    }
+
+    fn bound(
+        &self,
+        _: &Path,
+        _: &Recorded,
+        _: &str,
+        _: Option<Cpus>,
+    ) -> Result<(OwnerLock, crate::native::Environment), Untenured> {
+        unreachable!("a release starts no tenure")
+    }
+
+    fn release(&self, _: &str, _: Option<&Recorded>, _: Left<'_>) -> Result<Recorded, String> {
+        self.asked.set(self.asked.get() + 1);
+        std::fs::write(self.state.join("released"), "through the state path\n").unwrap();
+        Err("the binder's release was asked".to_owned())
+    }
+}
+
+/// The release behind a tenure and the hand-back of an unfinished bind go through the binder's saved state path, and each is started only where that path still leads to the directory the run was admitted in. With the admitted directory parked behind the tenure and another private directory at the path, both are refused ahead of the binder: its release is not asked, and the directory at the path keeps every entry. A run whose admitted directory was not read is refused the same way. With the admitted directory back at its name, each goes to the binder.
+#[test]
+fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_binder() {
+    use super::measure::{RELEASED_ELSEWHERE, released_in, unwound};
+    let (state, other, park) = (Dir::new(), Dir::new(), Dir::new());
+    std::fs::write(other.path().join("mappings"), "another cell's\n").unwrap();
+    let admitted = AdmittedDir::at(state.path()).unwrap().identity();
+    let binder = Releasing {
+        state: state.path().to_owned(),
+        asked: Cell::new(0),
+    };
+    let (binding, _) = Record::sample().standing(Check::Current).unwrap();
+    let device = Device {
+        step: Binding::Reuse,
+        bound: Some(binding.clone()),
+        ..probed(&inputs(state.path(), false))
+    };
+    let released = |numbers| released_in("vol0abc", Some(&binding), (&binder, numbers), u64::MAX);
+    let handed = |numbers| unwound(&device, Standing::Unrestored, (&binder, numbers), u64::MAX);
+    let refused = Err(RELEASED_ELSEWHERE.to_owned());
+
+    let moved = park.path().join("held");
+    let pair = Restored::of(state.path(), other.path(), &moved);
+    pair.swap();
+    let before = entries(state.path());
+    let elsewhere = (released(admitted), handed(admitted));
+    let (asked, after) = (binder.asked.get(), entries(state.path()));
+    drop(pair);
+    assert!(
+        admitted.is_some(),
+        "premise: the admitted directory was read"
+    );
+    assert_eq!(elsewhere, (refused.clone(), refused.clone()));
+    assert_eq!(asked, 0, "the binder's release is not asked");
+    assert_eq!(after, before, "the directory at the path");
+
+    assert_eq!((released(None), handed(None)), (refused.clone(), refused));
+    assert_eq!(binder.asked.get(), 0, "a run whose directory was not read");
+
+    let asked = Err("the binder's release was asked".to_owned());
+    assert_eq!(
+        (released(admitted), handed(admitted)),
+        (asked.clone(), asked)
+    );
+    assert_eq!(binder.asked.get(), 2, "the admitted directory at its name");
+    assert!(state.path().join("released").exists());
 }
 
 /// With a targets file each arm's judge inputs name a sealed copy of that arm's rows and are the run's inputs otherwise; with none both are the run's inputs. A targets file that cannot be read or split refuses both.

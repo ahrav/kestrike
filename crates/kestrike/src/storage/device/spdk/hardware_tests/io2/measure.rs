@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock};
+use super::super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock, Recorded};
 use super::super::cell::inputs::{Base, Inputs, USAGE, Workload};
 use super::super::cell::measure::{
     Admitted, Checked, Concluded, Device, IDENTITY_UNSYNCED, MARK_PAUSE, Standing, Steps,
@@ -433,7 +433,7 @@ pub(super) fn admitted_held(
 pub(crate) const HELD_BY_A_RUN: &str =
     "KESTRIKE_CELL_STATE: another run of this entry holds the state directory";
 
-/// The directory a run was admitted in, held open from ahead of its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the locks the run compares with them to that directory: the admission's lock, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind and the release take the binder's lock by the state directory's name and are not compared. It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes. A run takes the guard ahead of its admission, so a second run of this entry in that directory is refused while the first lives with no owner lock taken by it: the first run's own attempts at the owner lock never find it held by a run the guard refuses, and no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals; the seal behind a lock taken again is then refused ([`resealed`]).
+/// The directory a run was admitted in, held open from ahead of its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the locks the run compares with them to that directory: the admission's lock, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind takes the binder's lock by the state directory's name and is not compared. The release and the hand-back of an unfinished bind go by that name as well, and are started only where it still leads to this directory ([`released_in`]). It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes. A run takes the guard ahead of its admission, so a second run of this entry in that directory is refused while the first lives with no owner lock taken by it: the first run's own attempts at the owner lock never find it held by a run the guard refuses, and no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals; the seal behind a lock taken again is then refused ([`resealed`]).
 pub(crate) struct AdmittedDir(std::fs::File);
 
 impl AdmittedDir {
@@ -518,11 +518,30 @@ pub(super) fn unwritten(lock: &OwnerLock) -> bool {
         .all(absent)
 }
 
-/// Hands back a device whose bind this run did not complete. A run that holds no record of its bind hands nothing back.
+/// The refusal of a release or a hand-back where the binder's state path leads to another directory than the one the run was admitted in.
+pub(crate) const RELEASED_ELSEWHERE: &str = "the state directory's path names another directory than the admitted one: nothing was released through it, and the binding stands for stop";
+
+/// The cell's release of the device of `serial`, started only where the binder's state path still leads to the directory the run was admitted in. The binder takes its lock, reads its record and restores the device through that path, a name it saved ahead of the admission, so a release behind a name that leads elsewhere would consult and change another directory. The entry at the path is read directly ahead of the release, with no link followed, against `admitted`, the admitted directory's numbers: where it is another entry, or the numbers were not read, nothing is released and nothing at the path is touched. The name can still change between this read and the binder's own open of the path.
+pub(super) fn released_in(
+    serial: &str,
+    whole: Option<&Recorded>,
+    (binder, admitted): (&dyn Steps, Option<(u64, u64)>),
+    limit_us: u64,
+) -> Released {
+    use std::os::unix::fs::MetadataExt;
+    let named = std::fs::symlink_metadata(binder.state_dir()).ok();
+    let numbers = named.map(|named| (named.dev(), named.ino()));
+    match admitted.is_some() && numbers == admitted {
+        true => release(serial, whole, binder, || limit_us),
+        false => Err(RELEASED_ELSEWHERE.to_owned()),
+    }
+}
+
+/// Hands back a device whose bind this run did not complete, through `held`, the kind's steps with the admitted directory's numbers: the hand-back is a release held to that directory ([`released_in`]). A run that holds no record of its bind hands nothing back.
 pub(crate) fn unwound(
     device: &Device,
     standing: Standing,
-    binder: &dyn Steps,
+    held: (&dyn Steps, Option<(u64, u64)>),
     limit_us: u64,
 ) -> Result<String, String> {
     handed_back(standing, |wrote| {
@@ -531,7 +550,7 @@ pub(crate) fn unwound(
             return Err(unheld.to_owned());
         };
         let serial = handed_serial(&device.serial, wrote);
-        release(serial, Some(whole), binder, || limit_us)
+        released_in(serial, Some(whole), held, limit_us)
     })
 }
 
@@ -940,7 +959,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     let mut saturation: Option<Saturated> = None;
     let unbound = |why: String, standing: Standing| Concluded {
         ran: Err(why),
-        released: unwound(&device, standing, &binder, limit_us),
+        released: unwound(&device, standing, (&binder, admitted.identity()), limit_us),
         teardown: None,
         unstopped: false,
         unproven: false,
@@ -1017,8 +1036,10 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
                 saturation = arms.saturation;
                 (arms.none, stopped)
             });
+            // The release goes through the binder's saved state path, so it is held to the admitted directory directly ahead of its start.
+            let held: (&dyn Steps, _) = (&binder, admitted.identity());
             concluded(ran, || {
-                release(&device.serial, Some(&binding), &binder, || limit_us)
+                released_in(&device.serial, Some(&binding), held, limit_us)
             })
         }
         Err((why, standing)) => unbound(why, standing),
