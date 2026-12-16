@@ -183,15 +183,16 @@ pub(crate) fn based(state: PathBuf) -> Base {
     }
 }
 
-/// `held_by` opens the state directory once, following no final link, as the cell's `start` does, and returns
-/// the descriptor. [`locked`] takes the owner lock, writes and reads back through it, so each acts in the
-/// directory `held_by` checked, whatever `state` names later. The open checks the directory's owner and mode on
-/// the descriptor and syncs each directory that holds a name of the path, which makes the state directory's own
-/// name durable and writes no entry.
+/// `held_by` opens the state directory once through the cell's `state_held`, the open by which the cell's
+/// `start` and `check` hold it, and returns the descriptor. [`locked`] takes the owner lock, writes and reads
+/// back through it, so each acts in the directory `held_by` checked, whatever `state` names later. The open
+/// follows no final link, checks the directory's owner and mode on the descriptor and syncs each directory
+/// that holds a name of the path, which makes the state directory's own name durable and writes no entry.
 ///
 /// The open takes the path as it resolves at that moment, so a last name that another directory took, or a
-/// link above it that was retargeted, behind the rule's read leads it to a directory the rule never read.
-/// `held_by` therefore applies the rule's remaining checks to the opened directory, by the path the descriptor
+/// link above it that was retargeted, behind the rule's read leads it to a directory the rule never read. The
+/// cell's `start` and `check` hold the directory they open under the open's checks, its owner and mode.
+/// `held_by` applies the rule's remaining checks to the opened directory as well, by the path the descriptor
 /// itself gives: that path stands outside `/run`, no other user can write one of its ancestors, and `placed`
 /// finds it apart from the cell's device directory.
 ///

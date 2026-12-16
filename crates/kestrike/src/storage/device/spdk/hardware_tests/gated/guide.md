@@ -49,7 +49,9 @@ the cache's own owner.
   the last name, or a link above it that was retargeted, between the rule's read and the open leads it to a
   directory the rule never read. The case therefore checks the opened directory itself ahead of the lock file:
   its owner and mode, its own path outside `/run`, ancestors of that path that no other user can write, and
-  the device directory's exclusion.
+  the device directory's exclusion. `start` and the cell's `check` hold the directory they open by its owner
+  and mode: a directory that passes both, and that the path came to name between the rule's read and their
+  open, takes their records.
 
   It lays once: beside an `authority` entry that stands when it looks, readable or not, it leaves that entry as
   it stood and exits 1. The second `start` of a cycle so meets the record the first met, and a record lost
