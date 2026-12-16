@@ -171,8 +171,8 @@ pub fn rooted_in_tests(top: &Path, krate: &str, target: &str) -> Result<bool, Fa
 /// library or tree target lacks a crate root file, and `ValueError` if `krate` or `target` is
 /// empty, equals `.` or `..`, or contains `/` or NUL. For the root `tests/tools.rs` of a tools
 /// package it returns the faults of [`spliced`], each with the path it implicates: the listed
-/// directory for a listing that fails, and the entry for one the build script refuses or whose
-/// status lookup fails.
+/// directory for a listing that fails, the entry for one the build script refuses or whose
+/// status lookup fails, and the root itself where an outer attribute stands on its include.
 pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot, Fault> {
     let package = top.join("crates").join(component(krate, "crate")?);
     let target = component(target, "target")?;

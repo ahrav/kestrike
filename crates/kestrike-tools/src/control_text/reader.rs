@@ -38,12 +38,6 @@ enum Root {
     Target(String),
 }
 
-impl<'t> From<Option<&'t str>> for Start<'t> {
-    fn from(target: Option<&'t str>) -> Self {
-        target.map_or(Self::Roots, Self::Target)
-    }
-}
-
 /// The name a test id's last segment holds, or `None` for an empty one, which names no function:
 /// the matcher would find an empty name ahead of every function's own. The functions
 /// [`control_text`] and [`declares_test`] refuse an id that ends at a separator the same way and
@@ -138,16 +132,16 @@ impl<'a> Reader<'a> {
     /// is `*`, that holds a NUL or that is no one name of a directory entry, and for a target
     /// that holds a NUL or is no such name; and the path and error of a failed
     /// [module lookup](module_scopes).
-    pub fn control_text_from<'t>(
+    pub fn control_text_from(
         &mut self,
         test: &str,
         crate_name: &OsStr,
-        start: impl Into<Start<'t>>,
+        start: Start<'_>,
     ) -> Result<String, PathError> {
         let Some(name) = leaf(test) else {
             return Ok(String::new());
         };
-        let scopes = self.rooted(test, crate_name, start.into())?;
+        let scopes = self.rooted(test, crate_name, start)?;
         let mut selected = None;
         for package in scopes.chunk_by(|a, b| a.crate_name == b.crate_name) {
             let mut missing = false;
@@ -187,16 +181,16 @@ impl<'a> Reader<'a> {
     /// # Errors
     ///
     /// The errors of [`Self::control_text_from`].
-    pub fn declares_test_from<'t>(
+    pub fn declares_test_from(
         &mut self,
         test: &str,
         crate_name: &OsStr,
-        start: impl Into<Start<'t>>,
+        start: Start<'_>,
     ) -> Result<bool, PathError> {
         let Some(name) = leaf(test) else {
             return Ok(false);
         };
-        let scopes = self.rooted(test, crate_name, start.into())?;
+        let scopes = self.rooted(test, crate_name, start)?;
         Ok(scopes
             .iter()
             .any(|scope| scope.items(name).iter().any(|item| is_test(item, name))))
