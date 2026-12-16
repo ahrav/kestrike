@@ -564,6 +564,37 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         .map(|(name, _)| (*name, reopened.clone()))
         .collect();
     assert_eq!(judged, unreached);
+    let skipped: Edit<'_> = &|report| {
+        let cleared = versions(report)[bump - 1];
+        let jumped = ShardRecord {
+            attempts: cleared.attempts + 2,
+            ..cleared
+        };
+        report.evidence.histories[FAULTED].1.insert(bump, jumped);
+        let stored = &mut report.evidence.shard_versions[FAULTED].1;
+        let last = *stored.last().expect("a stored version");
+        stored.push(last + 1);
+    };
+    let bump_attempt: Edit<'_> = &|report| record(report, bump, &|bumped| bumped.attempts += 1);
+    let dropped_alone = [
+        (true, hosts::CHECKPOINT_DROPPED),
+        (false, hosts::COLD_REOPENED),
+    ];
+    for (name, edit) in [
+        (
+            "a version of a later attempt between the clear and the bump",
+            skipped,
+        ),
+        ("a bump two attempts above the clear", bump_attempt),
+    ] {
+        let edited = altered(edit);
+        assert_eq!(hosts::checkpoint_outcome(&edited), None, "{name}");
+        assert_eq!(
+            hosts::fallback_witnesses(&edited, true),
+            dropped_alone,
+            "{name}"
+        );
+    }
 }
 
 /// The checkpoint rule and the fallback's witnesses read one version row that starts at the store's first version.
