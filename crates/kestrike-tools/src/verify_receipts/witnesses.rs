@@ -15,7 +15,7 @@ use regex::Regex;
 use super::evidence::read_committed;
 use super::fault::Fault;
 use super::lane::{Arch, LaneRoot};
-use super::rooting::rooting;
+use super::rooting::{names_library, rooting};
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
 use crate::classes::{WORD, compiled, is_word};
@@ -173,7 +173,7 @@ impl LibtestRoot {
 /// `target` is empty, equals `.` or `..`, or contains `/` or NUL.
 pub fn rooted_in_tests(top: &Path, krate: &str, target: &str) -> Result<bool, Fault> {
     let target = component(target, "target")?;
-    let library = target == component(krate, "crate")?.replace('-', "_");
+    let library = names_library(component(krate, "crate")?, target);
     Ok(!library && !tree_targets(top, krate)?.contains(target))
 }
 
@@ -204,7 +204,7 @@ pub fn rooted_in_tests(top: &Path, krate: &str, target: &str) -> Result<bool, Fa
 pub fn libtest_root(top: &Path, krate: &str, target: &str) -> Result<LibtestRoot, Fault> {
     let package = top.join("crates").join(component(krate, "crate")?);
     let target = component(target, "target")?;
-    let library = target == krate.replace('-', "_");
+    let library = names_library(krate, target);
     let (text, directory, source, listed) = if !rooted_in_tests(top, krate, target)? {
         let (name, text) = placed_root(&package, false)?
             .ok_or_else(|| Fault::new("IndexError", "list index out of range"))?;

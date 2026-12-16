@@ -16,7 +16,7 @@ use super::placement::{Place, Required, Resolved};
 use super::quint_cases::Runner;
 use super::records::{keyed, malformed, records_of};
 use super::report::Refusal;
-use super::rooting::{Rooting, rooting};
+use super::rooting::{Rooting, names_library, rooting};
 use super::shared::nonblank;
 use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
@@ -474,9 +474,10 @@ impl<'a> Catalog<'a> {
     /// there. A target the manifest builds elsewhere or not at all is refused with the words of
     /// [`Rooting::refusal`], and no file of its name is read for it. A holder's place is read as it was before a place
     /// had a target, from each root of its crate, or from `tests/<target>.rs` where its target
-    /// is no target of the library's sources. `origin` reads the crate's manifest once for each
-    /// place whose target is not the crate's library, and reads nothing for a place whose crate
-    /// or target holds a lone surrogate, which names no item.
+    /// falls outside the crate's library targets. A holder's place at its crate's library reads
+    /// each root of the crate directly. For every other place `origin` reads the crate's
+    /// manifest once. A lone surrogate in a place's crate or target makes the place
+    /// unresolvable before `origin` performs any reads.
     ///
     /// # Errors
     ///
@@ -486,6 +487,9 @@ impl<'a> Catalog<'a> {
         let (Some(krate), Some(target)) = (place.krate.to_str(), place.target.to_str()) else {
             return Ok(Read::Nothing);
         };
+        if holder && names_library(krate, target) {
+            return Ok(Read::From(Origin::Roots));
+        }
         let key = (krate.to_owned(), target.to_owned());
         let rooting = match self.rooted.get(&key) {
             Some(rooting) => rooting.clone(),

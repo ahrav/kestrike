@@ -1,6 +1,6 @@
 //! A matching `[[test]]` table takes precedence over `package.autotests`.
 
-use super::{Rooting, rooting};
+use super::{Rooting, names_library, rooting};
 use crate::paths::tests::Scratch;
 use crate::verify_receipts::fault::Fault;
 use crate::verify_receipts::witnesses_tests::written;
@@ -251,4 +251,82 @@ fn an_inferred_root_is_the_flat_file_where_it_stands_alone() {
             "{manifest} {files:?}"
         );
     }
+}
+
+fn library(krate: &str, manifest: &str) -> Result<Rooting, Fault> {
+    let scratch = Scratch::new("rooting-library");
+    let name = format!("crates/{krate}/Cargo.toml");
+    written(&scratch.0, &[(name.as_str(), manifest.as_bytes())]);
+    rooting(&scratch.0, krate, &krate.replace('-', "_"))
+}
+
+#[test]
+fn the_library_is_the_first_root_where_the_manifest_leaves_its_name_and_path() {
+    let named = [
+        OPEN.to_owned(),
+        "[package]\n".to_owned(),
+        format!("{OPEN}\n[lib]\ndoctest = false\n"),
+        format!("{OPEN}\n[lib]\nname = \"far\"\npath = \"./src//lib.rs\"\n"),
+        format!("{OPEN}\n[[bin]]\nname = \"far\"\ntest = false\n"),
+    ];
+    for manifest in named {
+        assert_eq!(library("far", &manifest), Ok(Rooting::First), "{manifest}");
+    }
+    for name in ["far-kit", "far_kit"] {
+        let manifest = format!("[package]\nname = \"{name}\"\n");
+        assert_eq!(library("far-kit", &manifest), Ok(Rooting::First), "{name}");
+    }
+    let test = "\n[[test]]\nname = \"far\"\n";
+    let binary = "\n[[bin]]\nname = \"far\"\npath = \"src/main.rs\"\n";
+    let twice = "declares the target far more than once";
+    let refused = [
+        (
+            format!("{OPEN}\n[lib]\npath = \"src/actual.rs\"\n"),
+            "roots its library at src/actual.rs",
+        ),
+        (
+            format!("{OPEN}\n[lib]\npath = \"src/main.rs\"\n"),
+            "roots its library at src/main.rs",
+        ),
+        (
+            format!("{OPEN}\n[lib]\npath = [\"src/lib.rs\"]\n"),
+            "gives the target far a path that is no string",
+        ),
+        (
+            format!("{OPEN}\n[lib]\nname = \"core\"\n"),
+            "names its library core",
+        ),
+        (
+            format!("{OPEN}\n[lib]\nname = \"core\"\n{test}"),
+            "names its library core",
+        ),
+        (
+            "[package]\nname = \"near\"\n".to_owned(),
+            "names its package near",
+        ),
+        (format!("{OPEN}{test}"), twice),
+        (format!("{OPEN}{binary}"), twice),
+    ];
+    for (manifest, clause) in refused {
+        assert_eq!(library("far", &manifest), Ok(unread(clause)), "{manifest}");
+    }
+    let unread = [
+        ("[package]\nname = 5\n", "package.name is no string"),
+        ("lib = 5\n\n[package]\n", "lib is no table"),
+        ("[package]\n\n[lib]\nname = 5\n", "lib.name is no string"),
+    ];
+    for (manifest, words) in unread {
+        for fault in [library("far", manifest), rooted(manifest, FLAT)] {
+            let fault = fault.unwrap_err();
+            assert_eq!(fault.class(), "ValueError", "{manifest:?}: {fault}");
+            let reason = fault.reason().to_str().unwrap();
+            let tail = format!("crates/far/Cargo.toml: {words}");
+            assert!(reason.contains(&tail), "{manifest:?}: {reason}");
+        }
+    }
+    let scratch = Scratch::new("rooting-absent");
+    let fault = rooting(&scratch.0, "far", "far").unwrap_err();
+    assert_eq!(fault.class(), "FileNotFoundError");
+    assert!(names_library("far-kit", "far_kit"));
+    assert!(!names_library("far-kit", "far-kit") && !names_library("far", "probe"));
 }

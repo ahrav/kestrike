@@ -44,19 +44,47 @@ impl Rooting {
     }
 }
 
-enum Declaration {
-    Inferred,
-    At(String, bool),
+enum Written {
+    Absent,
+    Text(String),
     Untyped,
 }
 
+struct Table {
+    test: bool,
+    path: Written,
+}
+
+struct Library {
+    name: Option<String>,
+    path: Written,
+}
+
 struct Declared {
+    package: Option<String>,
     automatic: bool,
-    tables: Vec<Declaration>,
+    library: Library,
+    tables: Vec<Table>,
 }
 
 fn member<'a, 'i>(table: &'a DeTable<'i>, key: &str) -> Option<&'a DeValue<'i>> {
     table.get(key).map(Spanned::get_ref)
+}
+
+fn string(table: &DeTable<'_>, key: &str, what: &str) -> Result<Option<String>, String> {
+    match member(table, key) {
+        None => Ok(None),
+        Some(DeValue::String(value)) => Ok(Some(value.to_string())),
+        Some(_) => Err(format!("{what} is no string")),
+    }
+}
+
+fn written(table: &DeTable<'_>) -> Written {
+    match member(table, "path") {
+        None => Written::Absent,
+        Some(DeValue::String(path)) => Written::Text(path.to_string()),
+        Some(_) => Written::Untyped,
+    }
 }
 
 fn declared(text: &str, target: &str) -> Result<Declared, String> {
@@ -69,6 +97,17 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
         None => true,
         Some(DeValue::Boolean(on)) => *on,
         Some(_) => return Err("package.autotests is no boolean".to_owned()),
+    };
+    let library = match member(tables, "lib") {
+        None => Library {
+            name: None,
+            path: Written::Absent,
+        },
+        Some(DeValue::Table(library)) => Library {
+            name: string(library, "name", "lib.name")?,
+            path: written(library),
+        },
+        Some(_) => return Err("lib is no table".to_owned()),
     };
     let mut found = Vec::new();
     for kind in ["test", "bin"] {
@@ -85,21 +124,16 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
             let Some(DeValue::String(name)) = member(table, "name") else {
                 return Err(format!("a [[{kind}]] table holds no name that is a string"));
             };
-            if name.as_ref() != target {
-                continue;
-            }
-            match member(table, "path") {
-                None if kind == "test" => found.push(Declaration::Inferred),
-                None => {}
-                Some(DeValue::String(path)) => {
-                    found.push(Declaration::At(path.to_string(), kind == "test"));
-                }
-                Some(_) => found.push(Declaration::Untyped),
+            let (test, path) = (kind == "test", written(table));
+            if name.as_ref() == target && (test || !matches!(path, Written::Absent)) {
+                found.push(Table { test, path });
             }
         }
     }
     Ok(Declared {
+        package: string(package, "name", "package.name")?,
         automatic,
+        library,
         tables: found,
     })
 }
@@ -124,12 +158,37 @@ fn rooted_at(path: &str, test: bool, target: &str) -> Rooting {
     }
 }
 
+pub(super) fn names_library(krate: &str, target: &str) -> bool {
+    target == krate.replace('-', "_")
+}
+
+fn library(declared: &Declared, target: &str) -> Rooting {
+    let package = declared.package.as_ref();
+    if let Some(name) = package.filter(|name| name.replace('-', "_") != target) {
+        return Rooting::Unread(format!("names its package {name}"));
+    }
+    let named = declared.library.name.as_ref();
+    if let Some(name) = named.filter(|name| *name != target) {
+        return Rooting::Unread(format!("names its library {name}"));
+    }
+    if !declared.tables.is_empty() {
+        return Rooting::Unread(format!("declares the target {target} more than once"));
+    }
+    match &declared.library.path {
+        Written::Absent => Rooting::First,
+        Written::Text(path) if components(path).as_deref() == Some(&["src", "lib.rs"]) => {
+            Rooting::First
+        }
+        Written::Text(path) => Rooting::Unread(format!("roots its library at {path}")),
+        Written::Untyped => Rooting::Unread(format!(
+            "gives the target {target} a path that is no string"
+        )),
+    }
+}
+
 pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, Fault> {
     let target = component(target, "target")?;
-    if target == component(krate, "crate")?.replace('-', "_") {
-        return Ok(Rooting::First);
-    }
-    let package = top.join("crates").join(krate);
+    let package = top.join("crates").join(component(krate, "crate")?);
     let manifest = package.join("Cargo.toml");
     let text = source_text(&manifest)?;
     let declared = on_stack(|| declared(&text, target))
@@ -138,6 +197,9 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
             Fault::new("RuntimeError", words)
         })?
         .map_err(|words| Fault::new("ValueError", text!(spelled(&manifest), ": ", words)))?;
+    if names_library(krate, target) {
+        return Ok(library(&declared, target));
+    }
     let inferred = || -> Result<Rooting, Fault> {
         let tests = package.join("tests");
         let flat = ownership::is_file(&tests.join(format!("{target}.rs")))?;
@@ -153,12 +215,16 @@ pub(super) fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, 
     };
     Ok(match declared.tables.as_slice() {
         [] if !declared.automatic => Rooting::Unbuilt,
-        [] | [Declaration::Inferred] => inferred()?,
-        [Declaration::At(path, test)] => rooted_at(path, *test, target),
-        [Declaration::Untyped] => Rooting::Unread(format!(
-            "gives the target {target} a path that is no string"
-        )),
-        _ => Rooting::Unread(format!("declares the target {target} more than once")),
+        [] => inferred()?,
+        [Table { test, path }] => match path {
+            Written::Absent if *test => inferred()?,
+            Written::Absent => Rooting::Unbuilt,
+            Written::Text(path) => rooted_at(path, *test, target),
+            Written::Untyped => Rooting::Unread(format!(
+                "gives the target {target} a path that is no string"
+            )),
+        },
+        [_, _, ..] => Rooting::Unread(format!("declares the target {target} more than once")),
     })
 }
 

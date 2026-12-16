@@ -1241,6 +1241,62 @@ fn a_root_cargo_infers_at_the_nested_file_is_refused_with_that_file_s_path() {
     }
 }
 
+#[test]
+fn a_library_place_of_another_crate_is_read_where_the_manifest_roots_the_library() {
+    let (library, binary, actual) = (
+        declaring("library"),
+        declaring("binary"),
+        declaring("actual"),
+    );
+    let package = "[package]\nname = \"far\"\n";
+    let plain = format!("{package}\n[lib]\ndoctest = false\n");
+    let spelled = format!("{package}\n[lib]\nname = \"far\"\npath = \"./src/lib.rs\"\n");
+    for manifest in [package, plain.as_str(), spelled.as_str()] {
+        let files = [("Cargo.toml", manifest), ("src/lib.rs", library.as_str())];
+        assert_eq!(far("far", &files, "library"), Ok(Vec::new()), "{manifest}");
+        assert_eq!(
+            far("far", &files, "binary"),
+            lacking("binary"),
+            "{manifest}"
+        );
+    }
+    let files = [("Cargo.toml", package), ("src/main.rs", binary.as_str())];
+    assert_eq!(far("far", &files, "binary"), Ok(Vec::new()));
+    let moved = format!("{package}\n[lib]\npath = \"src/actual.rs\"\n");
+    let renamed = format!("{package}\n[lib]\nname = \"core\"\n");
+    let taken = format!("{renamed}\n[[test]]\nname = \"far\"\npath = \"tests/far.rs\"\n");
+    let other = "[package]\nname = \"near\"\n";
+    let twice = format!("{package}\n[[test]]\nname = \"far\"\npath = \"tests/far.rs\"\n");
+    let refused = [
+        (moved.as_str(), "roots its library at src/actual.rs"),
+        (renamed.as_str(), "names its library core"),
+        (taken.as_str(), "names its library core"),
+        (other, "names its package near"),
+        (twice.as_str(), "declares the target far more than once"),
+    ];
+    for (manifest, words) in refused {
+        let files = [
+            ("Cargo.toml", manifest),
+            ("src/lib.rs", library.as_str()),
+            ("src/actual.rs", actual.as_str()),
+            ("tests/far.rs", actual.as_str()),
+        ];
+        for call in ["library", "actual"] {
+            assert_eq!(
+                far("far", &files, call),
+                unrooted("far", words),
+                "{manifest}"
+            );
+        }
+    }
+    let fault = far("far", &[("src/lib.rs", library.as_str())], "library").unwrap_err();
+    assert_eq!(fault.class(), "FileNotFoundError", "{fault}");
+    assert!(
+        fault.to_string().contains("crates/far/Cargo.toml"),
+        "{fault}"
+    );
+}
+
 /// The source reader takes the crate name `*` for every crate. An ordinary crate of that name
 /// that requires tests ends the judgment with a fault, so its list places no test: the cited
 /// test is a test of the library of `duo` with the control's text, no other list names it, and a
