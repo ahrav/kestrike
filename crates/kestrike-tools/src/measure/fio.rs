@@ -25,7 +25,7 @@ const _: () = assert!(RATE_MAX as u128 * BLOCK_MAX <= SPAN_MAX);
 const QUANTILES: [&str; 3] = ["50.000000", "90.000000", "99.000000"];
 const UNALIGNED_NOTICE: &str = "fio: bs_unaligned may not work with raw io\n";
 const RELEASE: &str = "fio-3.32";
-const RATES: [&str; 2] = ["rate", "rate_iops"];
+const RATES: [&str; 5] = ["rate", "rate_iops", "rate_min", "ratemin", "rate_iops_min"];
 const TABLE_MAX: u128 = 4_194_304;
 const MEAN_SCALE: u128 = 1_000_000;
 const MEAN_DECIMALS: usize = 6;
@@ -815,7 +815,7 @@ fn mean<'v>(latency: &'v Members, path: &str) -> Result<(&'v str, Option<u128>),
 
 fn allowed(max: u128, count: u128, mean: Option<u128>, min: u128) -> bool {
     let Some(others) = count.checked_sub(1) else {
-        return max == 0;
+        return max == 0 && min == 0 && mean == Some(0);
     };
     let within = || {
         let raised = mean?.checked_add(MEAN_SCALE)?;

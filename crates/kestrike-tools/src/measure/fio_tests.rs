@@ -1,6 +1,6 @@
 use super::{
-    DEVICES_MAX, Devices, Refusal, byte_rate, fit, job_file, jobs, judge, rounded, shape_fit,
-    shape_job_file, shape_jobs, shape_judge, split,
+    DEVICES_MAX, Devices, Refusal, byte_rate, fit, flushed, job_file, jobs, judge, rounded,
+    shape_fit, shape_job_file, shape_jobs, shape_judge, split,
 };
 use crate::measure::reader::{FaultKind, Value, parse};
 use crate::measure::workload::{Shape, Workload};
@@ -1011,7 +1011,11 @@ fn sampled(output: &str, job: &str, side: &str, samples: u128) -> String {
             .expect("a longest sample"),
     };
     let counted = latency(&counted, job, side, "max", longest);
-    latency(&counted, job, side, "mean", format!("{longest}.000000"))
+    let counted = latency(&counted, job, side, "mean", format!("{longest}.000000"));
+    match samples {
+        0 => latency(&counted, job, side, "min", 0),
+        _ => counted,
+    }
 }
 
 fn figure(output: &str, job: &str, side: &str, key: &str) -> std::ops::Range<usize> {
@@ -1787,6 +1791,34 @@ fn a_write_rate_job_in_its_first_pass_holds_its_syncs_to_its_writes_or_one_fewer
 }
 
 #[test]
+fn a_job_that_holds_a_rate_option_of_fio_takes_sync_dsync_and_one_with_none_takes_fsync() {
+    let dsync = vec![("sync", "dsync".to_owned())];
+    for key in ["rate", "rate_iops", "rate_min", "ratemin", "rate_iops_min"] {
+        let options = [("rw", "write".to_owned()), (key, "1".to_owned())];
+        assert_eq!(flushed(&options), dsync, "{key}");
+    }
+    let unrated = [("rw", "write".to_owned()), ("iodepth", "1".to_owned())];
+    let fsync = vec![("fsync", "1".to_owned()), ("end_fsync", "1".to_owned())];
+    assert_eq!(flushed(&unrated), fsync);
+}
+
+#[test]
+fn a_flushed_output_whose_rated_write_lacks_sync_dsync_or_holds_another_value_is_refused() {
+    let workload = flushed_mixed();
+    let option = ",\n        \"sync\" : \"dsync\"";
+    assert_eq!(FLUSHED.matches(option).count(), 1, "the rated write job");
+    assert!(judge(&workload, FLUSHED.as_bytes()).is_ok());
+    for replacement in ["", ",\n        \"sync\" : \"none\""] {
+        let output = FLUSHED.replacen(option, replacement, 1);
+        assert_eq!(
+            judge(&workload, output.as_bytes()),
+            Err(Refusal::Options("write".to_owned())),
+            "{replacement:?}"
+        );
+    }
+}
+
+#[test]
 fn a_sync_in_the_rated_write_job_of_a_flushed_workload_is_refused() {
     let workload = flushed_mixed();
     assert_eq!(
@@ -2521,6 +2553,20 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
             ),
         }
     }
+    let recorded = judge(&workload, FLUSHED.as_bytes());
+    for (total, held) in [(2023u128, true), (2024, false)] {
+        let output = whole(FLUSHED, "write", "job_runtime", total);
+        let output = member(&output, "write", "write", "runtime", total + 1);
+        let judged = judge(&workload, output.as_bytes());
+        match held {
+            true => assert_eq!(judged, recorded, "the rated write at {total} ms"),
+            false => assert_eq!(
+                judged,
+                Err(Refusal::Overtime("write".to_owned())),
+                "{total} ms"
+            ),
+        }
+    }
     let busy = latency(OUTPUT, "read", "read", "max", 962_000);
     let busy = latency(&busy, "read", "read", "min", 500_000);
     let busy = latency(&busy, "read", "read", "mean", "700000.000000");
@@ -2995,26 +3041,47 @@ fn a_latency_summary_whose_minimum_mean_and_maximum_are_out_of_order_is_refused(
 }
 
 #[test]
-fn a_latency_object_of_no_sample_holds_a_maximum_of_0() {
+fn a_latency_object_of_no_sample_holds_a_minimum_a_mean_and_a_maximum_of_0() {
     let workload = flushed_mixed();
     let one = moved(FLUSHED, "write-rate", "write", 1, 12_288);
     let one = level(&one, "write-rate", "write", 1_000_000);
     let unsynced = member(&one, "write-rate", "sync", "total_ios", 0);
     let unsynced = latency(&unsynced, "write-rate", "sync", "N", 0);
-    let mean = "1041388.280501".to_owned();
+    let stale = "1041388.280501";
+    let refusal = |max: u128, mean: &str, min: u128| {
+        let job = "write-rate".to_owned();
+        Err(Refusal::Longest(job, "sync", max, 0, mean.to_owned(), min))
+    };
     assert_eq!(
         judge(&workload, unsynced.as_bytes()),
-        Err(Refusal::Longest(
-            "write-rate".to_owned(),
-            "sync",
-            3_055_749,
-            0,
-            mean,
-            791_548
-        ))
+        refusal(3_055_749, stale, 791_548)
     );
     let cleared = latency(&unsynced, "write-rate", "sync", "max", 0);
-    let judged = judge(&workload, cleared.as_bytes());
+    assert_eq!(
+        judge(&workload, cleared.as_bytes()),
+        refusal(0, stale, 791_548),
+        "a minimum and a mean above 0"
+    );
+    let no_minimum = latency(&cleared, "write-rate", "sync", "min", 0);
+    assert_eq!(
+        judge(&workload, no_minimum.as_bytes()),
+        refusal(0, stale, 0),
+        "a mean above 0"
+    );
+    let no_mean = latency(&cleared, "write-rate", "sync", "mean", "0.000000");
+    assert_eq!(
+        judge(&workload, no_mean.as_bytes()),
+        refusal(0, "0.000000", 791_548),
+        "a minimum above 0"
+    );
+    let least = latency(&no_minimum, "write-rate", "sync", "mean", "0.000001");
+    assert_eq!(
+        judge(&workload, least.as_bytes()),
+        refusal(0, "0.000001", 0),
+        "the least mean above 0"
+    );
+    let empty = latency(&no_minimum, "write-rate", "sync", "mean", "0.000000");
+    let judged = judge(&workload, empty.as_bytes());
     assert!(judged.is_ok(), "one write with no sync: {judged:?}");
 }
 
