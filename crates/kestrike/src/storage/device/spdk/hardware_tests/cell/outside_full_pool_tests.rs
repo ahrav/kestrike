@@ -72,6 +72,8 @@ struct Window {
     fills: u64,
     published: u64,
     refused: u64,
+    /// The acknowledged fills that were refused at least once.
+    refused_fills: u64,
     refused_by_class: [u64; 4],
     waits: u64,
     most_tries: u32,
@@ -317,7 +319,7 @@ impl Run<'_> {
         let near = distances.partition_point(|&distance| distance <= 1 << 20);
         let domain = self.domain.expect("an examined domain");
         println!(
-            "FULL {name} published_payloads={:.2} requests={} hit_share={:.4} hit_by_class=[{:.4},{:.4},{:.4},{:.4}] fills={} refused={} refused_by_class={:?} waits={} most_tries={} stalled_fills={} wait_evicted={} settles={} evicted={} evicted_per_fill={:.3} blocked={}",
+            "FULL {name} published_payloads={:.2} requests={} hit_share={:.4} hit_by_class=[{:.4},{:.4},{:.4},{:.4}] fills={} refused={} refused_fills={} refused_by_class={:?} waits={} most_tries={} stalled_fills={} wait_evicted={} settles={} evicted={} evicted_per_fill={:.3} blocked={}",
             total as f64 / payload as f64,
             window.requests,
             per(hits, window.requests),
@@ -327,6 +329,7 @@ impl Run<'_> {
             by_class(3),
             window.fills,
             window.refused,
+            window.refused_fills,
             window.refused_by_class,
             window.waits,
             window.most_tries,
@@ -405,7 +408,7 @@ struct Flying {
     tries: u32,
 }
 
-/// One window's reading: its acknowledged fills, its refusals of a fill, the delta blocks the suffix log sealed in it, whether the log's head stands at the tenure's bound, the share of the payload that held extents take, the victims per fill, the share of writes that start at the previous write's end, and the most refusals one fill took.
+/// One window's reading: its acknowledged fills, its refusals (one for each refused try of a fill), the delta blocks the suffix log sealed in it, whether the log's head stands at the tenure's bound, the share of the payload that held extents take, the victims per fill, the share of writes that start at the previous write's end, and the most refusals one fill took.
 struct Reading {
     fills: u64,
     refused: u64,
@@ -581,7 +584,7 @@ fn outside_probe_a_journaled_full_pool_seals_a_delta_block_or_more_for_each_fill
     assert!(readings.iter().all(|reading| !reading.exhausted));
 }
 
-/// With the suffix log open and the soak's allowance of one largest object, a full pool refuses more than one fill in ten once: a retired slot returns its extent only once its REMOVE block is persisted, and a retired object of the largest class holds the whole allowance until then. The same pool with no suffix log refuses fewer than one fill in twenty.
+/// With the suffix log open and the soak's allowance of one largest object, a full pool counts more than one refusal for every ten fills: a retired slot returns its extent only once its REMOVE block is persisted, and a retired object of the largest class holds the whole allowance until then. The same pool with an unopened suffix log counts fewer than one refusal for every twenty fills.
 #[test]
 fn outside_probe_a_journaled_full_pool_refuses_fills_under_the_soaks_allowance() {
     let (fills, refused, _) = full(&full_pool(journaled(3.0, 1, 1 << 16)));
@@ -607,7 +610,7 @@ fn outside_probe_a_journaled_tenure_ends_at_its_delta_region() {
     assert!(fills > 4096 / 2, "{fills}");
 }
 
-/// Under a flush interval of 64 turns and an allowance of four largest objects, a full pool refuses more than one fill in ten once: the removals wait in the open block while their retired units fill the allowance. Sealing the open block once retired units reach half the allowance refuses fewer than one fill in a hundred under the same settings, and seals fewer than one delta block for every two fills.
+/// Under a flush interval of 64 turns and an allowance of four largest objects, a full pool counts more than one refusal for every ten fills: the removals wait in the open block while their retired units fill the allowance. Sealing the open block once retired units reach half the allowance counts fewer than one refusal for every hundred fills under the same settings, and seals fewer than one delta block for every two fills.
 #[test]
 fn outside_probe_a_seal_at_half_the_allowance_keeps_the_fills_under_a_long_flush_interval() {
     let long = |seal| {
@@ -817,6 +820,7 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
                 (true, Outcome::Acked) => {
                     run.window.fills += 1;
                     run.fills += 1;
+                    run.window.refused_fills += u64::from(tries > 0);
                     run.window.most_tries = run.window.most_tries.max(tries);
                     run.window.stalled += u64::from(tries > 8);
                     busy.remove(&key);
@@ -902,6 +906,7 @@ fn full_pool(settings: Settings) -> Vec<Reading> {
         }
         run.window.fills += 1;
         run.fills += 1;
+        run.window.refused_fills += u64::from(tries > 0);
         run.window.most_tries = run.window.most_tries.max(tries);
         run.window.stalled += u64::from(tries > 8);
         run.window.published += run.written - total;
