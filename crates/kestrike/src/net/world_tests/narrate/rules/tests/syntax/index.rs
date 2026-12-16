@@ -65,14 +65,47 @@ fn disabled(attrs: &[Attribute]) -> bool {
     Attributes::read(attrs).is_ok_and(|attrs| !attrs.active)
 }
 
-fn diverging_macro(mac: &syn::Macro) -> bool {
+/// Whether a macro path names the library macro `expected`: `::core::` or
+/// `::std::` rooted, or the bare name where the file defines and imports
+/// no macro of that name. A relative `core::` path can name a local module.
+fn library_macro(mac: &syn::Macro, expected: &str, shadowed: &BTreeSet<String>) -> bool {
     let path = &mac.path.segments;
-    path.last().is_some_and(|last| {
-        let name = last.ident.unraw();
-        (name == "panic" || name == "unreachable")
-            && (path.len() == 1
-                || path.len() == 2 && (path[0].ident == "core" || path[0].ident == "std"))
-    })
+    path.last()
+        .is_some_and(|last| last.ident.unraw() == expected)
+        && match path.len() {
+            1 => mac.path.leading_colon.is_none() && !shadowed.contains(expected),
+            2 => {
+                mac.path.leading_colon.is_some()
+                    && (path[0].ident == "core" || path[0].ident == "std")
+            }
+            _ => false,
+        }
+}
+
+fn diverging_macro(mac: &syn::Macro, shadowed: &BTreeSet<String>) -> bool {
+    library_macro(mac, "panic", shadowed) || library_macro(mac, "unreachable", shadowed)
+}
+
+/// The names of the library macros that a file's own macro definitions and
+/// imports can shadow.
+#[derive(Default)]
+struct Spellings(BTreeSet<String>);
+
+impl<'ast> Visit<'ast> for Spellings {
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        if let Some(ident) = &item.ident {
+            self.0.insert(name(ident));
+        }
+        visit::visit_item_macro(self, item);
+    }
+
+    fn visit_use_name(&mut self, leaf: &'ast syn::UseName) {
+        self.0.insert(name(&leaf.ident));
+    }
+
+    fn visit_use_rename(&mut self, alias: &'ast syn::UseRename) {
+        self.0.insert(name(&alias.rename));
+    }
 }
 
 fn type_ends(ty: &syn::Type, expected: &str) -> bool {
@@ -190,6 +223,8 @@ struct Index {
     history_ending: bool,
     /// Whether the `use` item being read stands under an undecided `cfg`.
     conditional_import: bool,
+    /// The macro names the file defines or imports.
+    shadowed: BTreeSet<String>,
     is_failure_impl: bool,
     /// Whether the nearest impl, trait or inline module that encloses the
     /// visited node is a trait or a trait impl. The scan treats the methods
@@ -226,6 +261,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         inline: Vec::new(),
         history_ending: false,
         conditional_import: false,
+        shadowed: BTreeSet::new(),
         is_failure_impl: false,
         is_trait_impl: false,
         impl_owner: None,
@@ -238,7 +274,12 @@ pub(super) fn parse(path: &str, text: &str) -> File {
                 index.inactive_item(item);
             }
         }
-        Ok(file) if index.active(&file.attrs) => index.visit_file(&file),
+        Ok(file) if index.active(&file.attrs) => {
+            let mut spellings = Spellings::default();
+            spellings.visit_file(&file);
+            index.shadowed = spellings.0;
+            index.visit_file(&file)
+        }
         Ok(_) => {}
         Err(error) => index.error(error.span(), format!("cannot parse Rust source: {error}")),
     }
@@ -254,6 +295,19 @@ fn rule_name(word: &str) -> bool {
         && word
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Each identifier of a token stream, through its groups.
+fn collect_words(tokens: &TokenStream, words: &mut BTreeSet<String>) {
+    for token in tokens.clone() {
+        match token {
+            TokenTree::Ident(ident) => {
+                words.insert(name(&ident));
+            }
+            TokenTree::Group(group) => collect_words(&group.stream(), words),
+            _ => {}
+        }
+    }
 }
 
 /// The names a known-false part of a macro's input can declare.
@@ -355,18 +409,8 @@ fn verbatim_static(tokens: &TokenStream) -> Option<(Vec<Attribute>, Ident)> {
 }
 
 /// The relative path of an `include!` of the core or standard library.
-fn included_path(mac: &syn::Macro) -> Option<String> {
-    let names: Vec<_> = mac
-        .path
-        .segments
-        .iter()
-        .map(|seg| seg.ident.unraw())
-        .collect();
-    let library = match names.as_slice() {
-        [last] => mac.path.leading_colon.is_none() && last == "include",
-        [crate_name, last] => (crate_name == "core" || crate_name == "std") && last == "include",
-        _ => false,
-    };
+fn included_path(mac: &syn::Macro, shadowed: &BTreeSet<String>) -> Option<String> {
+    let library = library_macro(mac, "include", shadowed);
     let path = syn::parse2::<syn::LitStr>(mac.tokens.clone()).ok()?;
     (library && path.suffix().is_empty()).then(|| path.value())
 }
@@ -1088,6 +1132,44 @@ impl<'ast> Visit<'ast> for Index {
         visit::visit_trait_item_const(self, item);
     }
 
+    /// An inherent impl's item macro whose input parses as impl items
+    /// writes associated functions of that impl's owner.
+    fn visit_impl_item_macro(&mut self, item: &'ast syn::ImplItemMacro) {
+        for attr in &item.attrs {
+            self.visit_attribute(attr);
+        }
+        let path = path_names(&item.mac.path).join("::");
+        let members = (|input: syn::parse::ParseStream<'_>| {
+            let mut members = Vec::new();
+            while !input.is_empty() {
+                match input.parse::<syn::ImplItem>()? {
+                    syn::ImplItem::Verbatim(_) => return Err(input.error("opaque impl item")),
+                    member => members.push(member),
+                }
+            }
+            Ok(members)
+        })
+        .parse2(item.mac.tokens.clone());
+        match members {
+            Ok(members)
+                if self.impl_owner.is_some()
+                    && !item.mac.tokens.is_empty()
+                    && self.macro_names.len() < 32
+                    && path.rsplit("::").next() != Some("stringify") =>
+            {
+                if self.macro_names.is_empty() {
+                    self.macro_block = self.block;
+                }
+                self.macro_names.push(path);
+                for member in &members {
+                    self.visit_impl_item(member);
+                }
+                self.macro_names.pop();
+            }
+            _ => self.macro_tokens(&item.mac, false, None),
+        }
+    }
+
     fn visit_foreign_item_macro(&mut self, item: &'ast syn::ForeignItemMacro) {
         for attr in &item.attrs {
             self.visit_attribute(attr);
@@ -1432,7 +1514,7 @@ impl<'ast> Visit<'ast> for Index {
         }
         if self.macro_names.is_empty()
             && self.scopes.is_empty()
-            && let Some(path) = included_path(&item.mac)
+            && let Some(path) = included_path(&item.mac, &self.shadowed)
         {
             let base = std::path::Path::new(&self.file.path)
                 .parent()
@@ -1487,6 +1569,44 @@ impl Index {
         {
             if self.macro_names.is_empty() {
                 self.macro_block = self.block;
+            }
+            // An item-position macro can expand its input's names into items
+            // of another kind, as a foreign static or a constant of a parsed
+            // `struct NAME;`, so its words stand as possible items.
+            let mut words = BTreeSet::new();
+            if item {
+                collect_words(&mac.tokens, &mut words);
+                let mut declared = Declared::default();
+                for item in &items {
+                    declared.visit_item(item);
+                }
+                for ident in &declared.names {
+                    words.remove(&name(ident));
+                }
+                // Nested macros and unparsed syntax record their own words.
+                for tokens in &declared.streams {
+                    let mut nested = BTreeSet::new();
+                    collect_words(tokens, &mut nested);
+                    words.retain(|word| !nested.contains(word));
+                }
+                words.retain(|word| rule_name(word));
+            }
+            if !words.is_empty() {
+                let event = Event::Opaque {
+                    name: path.clone(),
+                    words,
+                    constants: BTreeSet::new(),
+                    sink: false,
+                    module: false,
+                    item: true,
+                    block: if self.macro_names.is_empty() {
+                        self.block
+                    } else {
+                        self.macro_block
+                    },
+                    wide: false,
+                };
+                self.push(mac.path.span(), event);
             }
             self.macro_names.push(path);
             for item in &items {
@@ -2016,7 +2136,7 @@ impl Index {
                 return self.visit_expr(expr);
             }
             Expr::Return(_) | Expr::Continue(_) | Expr::Break(_) => return self.visit_expr(expr),
-            Expr::Macro(node) if diverging_macro(&node.mac) => {
+            Expr::Macro(node) if diverging_macro(&node.mac, &self.shadowed) => {
                 return self.visit_expr(expr);
             }
             _ => Slots {

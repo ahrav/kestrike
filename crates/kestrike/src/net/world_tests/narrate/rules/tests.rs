@@ -1200,7 +1200,7 @@ fn rule_block_labels_and_escaping_breaks_are_distinct() {
         fn run() { 'outer: loop { let rule = match x {
             0 => break 'outer,
             1 => ::core::panic!("panic arm"),
-            2 => std::unreachable!("unreachable arm"),
+            2 => ::std::unreachable!("unreachable arm"),
             _ => "still a rule",
         }; Violation { rule }; } }
     "#,
@@ -4062,4 +4062,47 @@ fn a_conditional_import_fails_a_read_of_its_name() {
     );
     let report = ast_scan(&known);
     assert!(!report.rules.contains("own"), "{report:?}");
+}
+
+/// `panic!` and `unreachable!` diverge as the library's macros alone: rooted
+/// under `::core` or `::std`, or bare where the file defines and imports no
+/// macro of the name. A local macro or module of that spelling leaves the
+/// operand an unsupported rule expression.
+#[test]
+fn a_diverging_macro_is_the_library_macro_alone() {
+    let helper = "fn send(rule: &'static str) { Failure::Violation(0, rule); }";
+    for local in [
+        "macro_rules! unreachable { () => { \"decoy\" } }\npub fn run() { send(unreachable!()); }",
+        "mod core { macro_rules! text { () => { \"decoy\" } } pub(crate) use text as panic; }\npub fn run() { send(core::panic!()); }",
+    ] {
+        let source = format!("{helper}\n{local}");
+        assert_ast_refusal(&ast_scan(&source), "unsupported rule expression");
+    }
+    let library =
+        format!("{helper}\npub fn run() {{ send(::core::panic!()); send(unreachable!()); }}");
+    assert_ast_rules(ast_scan(&library), &[]);
+}
+
+/// An inherent impl's item macro writes associated functions of the impl's
+/// owner, so a qualified call of a method it writes reads as one. An
+/// item-position macro whose input parses can expand a rule-named item of
+/// its input into a static or a constant, so the name stands as a possible
+/// item where a sink reads it.
+#[test]
+fn an_item_macro_writes_items_of_its_position() {
+    let method = "struct Checker; impl Checker { make! { fn send(&self, rule: &'static str) { Failure::Violation(0, rule); } } pub fn run(&self) { Self::send(self, \"actual\"); } }";
+    assert_ast_refusal(&ast_scan(method), "send used as a qualified method call");
+    let remote = ("remote.rs", "const RULE_TEXT: &str = \"remote\";");
+    for declared in [
+        "macro_rules! declare { (struct $name:ident;) => { safe static $name: &'static str; }; }\nunsafe extern \"Rust\" { declare!(struct RULE_TEXT;); }",
+        "declare!(struct RULE_TEXT;);",
+        "declare!(fn RULE_TEXT() {});",
+    ] {
+        let source = format!("{declared}\npub fn raise() {{ Violation {{ rule: RULE_TEXT }}; }}");
+        let report = ast_fixture(&[("fixture.rs", &source), remote], false).scan();
+        assert_ast_refusal(
+            &report,
+            "opaque declare can declare rule constant RULE_TEXT",
+        );
+    }
 }
