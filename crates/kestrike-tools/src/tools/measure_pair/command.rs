@@ -58,9 +58,14 @@ out. --member adds one member to every line printed for the hit gate's file and 
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
 lines, with one JSON object of the run's counts, its table by object size, the two counts of
 each latency row and its closed-loop
-rates; an entry at FILE is refused, and where the write or its sync fails the command removes
-the entry it created. The sync covers the record's bytes and not its directory entry, so a host
-crash behind the command's end can leave no entry at FILE.
+rates; an entry at FILE is refused. Where the write or its sync fails, the command removes the
+entry at FILE only where it is still the file it created; another file found there stays, and a
+removal that fails or an entry that cannot be read is named in the refusal. The comparison and
+the removal are two steps, so a file put at FILE between the two is removed in the created
+file's place: the command takes FILE's directory as the run's own, which no other program
+writes while it runs. The sync covers the record's bytes and neither the creation nor a removal
+of its directory entry, so a host crash behind the command's end can leave no entry at FILE, or
+the entry of a record the command removed.
 Exit 0 once the lines are written whole. Exit 1 for an input refused or unread and for a record
 not written, with standard output empty. Exit 2 for a usage fault, a target other than 64-bit
 Linux on x86-64 or aarch64, or a SIGXFSZ that cannot be caught. Exit 3 where a write of the lines
@@ -251,39 +256,54 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
 
 /// Creates the record at `path`, which holds no entry, and hands the new file to `write`.
 /// Where `write` fails, the entry at `path` is removed only where it is still the file this
-/// call created: the open file's device and inode are those of the entry, read with no link
-/// followed. A record that is not written whole then leaves no entry and the same words can
-/// run again. An entry that is another file by then, put there since the creation, stays as
-/// it is, and the error says so. The comparison and the removal are two calls on the path: an
-/// entry put there between the two is removed in the created file's place, and that window
-/// stays.
+/// call created, as [`cleared`] reads it. A record that is not written whole then leaves no
+/// entry and the same words can run again.
 ///
 /// # Errors
 ///
 /// The path with the cause: an entry that stands or another failed creation, or a failed
-/// `write`, with what became of the entry behind it where it stays.
+/// `write`, with what [`cleared`] learned of the entry behind it where one stays or may stay.
 fn created(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<(), String> {
     let unwritten = |error: io::Error| format!("{path:?}: the record is not written: {error}");
     let created = OpenOptions::new().write(true).create_new(true).open(path);
     let mut file = created.map_err(unwritten)?;
-    write(&mut file).map_err(|error| {
-        let identity = |entry: fs::Metadata| (entry.dev(), entry.ino());
-        let made = file.metadata().map(identity);
-        let stands = fs::symlink_metadata(path).map(identity);
-        let kept = match (made, stands) {
-            (Ok(made), Ok(stands)) if made == stands => fs::remove_file(path).err(),
-            (Ok(_), Ok(_)) => {
-                let other = "and the entry at its path is another file, which stays";
-                return format!("{}, {other}", unwritten(error));
-            }
-            (_, Err(gone)) if gone.kind() == io::ErrorKind::NotFound => None,
-            (Err(unread), _) | (_, Err(unread)) => Some(unread),
-        };
-        match kept {
+    write(&mut file).map_err(
+        |error| match cleared(path, &file, |path| fs::remove_file(path)) {
             None => unwritten(error),
-            Some(kept) => format!("{}, and its entry stays: {kept}", unwritten(error)),
-        }
-    })
+            Some(left) => format!("{}, {left}", unwritten(error)),
+        },
+    )
+}
+
+/// What became of the entry at `path` behind a failed write of `file`, the file [`created`]
+/// made there: `None` where no entry is left, and otherwise the words of the refusal.
+///
+/// The entry is removed, through `remove`, only where it is still `file`: the open file's
+/// device and inode are those of the entry, read with no link followed. An entry that is
+/// another file by then, put there since the creation, stays as it is. An entry that is gone,
+/// at the comparison or at the removal, is no entry left. Where the entry or the open file
+/// cannot be read for another cause, the comparison is not made and nothing is removed: the
+/// entry may stay, and the words say so with the cause. The comparison and the removal are
+/// two calls on the path: an entry put there between the two is removed in the created file's
+/// place, and that window stays. The record's directory is taken as the run's own, which no
+/// other program writes while the command runs.
+fn cleared(
+    path: &Path,
+    file: &File,
+    remove: impl FnOnce(&Path) -> io::Result<()>,
+) -> Option<String> {
+    let identity = |entry: fs::Metadata| (entry.dev(), entry.ino());
+    let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let made = file.metadata().map(identity);
+    match (made, fs::symlink_metadata(path).map(identity)) {
+        (Ok(made), Ok(stands)) if made == stands => match remove(path) {
+            Err(kept) if !gone(&kept) => Some(format!("and its entry stays: {kept}")),
+            _ => None,
+        },
+        (Ok(_), Ok(_)) => Some("and the entry at its path is another file, which stays".to_owned()),
+        (_, Err(unread)) if gone(&unread) => None,
+        (Err(unread), _) | (_, Err(unread)) => Some(format!("and its entry may stay: {unread}")),
+    }
 }
 
 /// `text` with `members` as the last member of each line's object, where the run names any.
