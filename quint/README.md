@@ -343,15 +343,23 @@ files, since the judge refuses a symbolic link, and without an entry
 that exports `STABLE` as above:
 
 ```sh
+revision=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+  -u GIT_OBJECT_DIRECTORY git show-ref --verify --hash HEAD) &&
 QUINT_HOST_RUN=$name EVIDENCE=JOIN bash scripts/rust-lane.sh quint join &&
   QUINT_HOST_RUN=$name bash scripts/tool.sh verify-receipts credit \
-    --job quint --receipt JOIN/receipt.json --evidence JOIN
+    --job quint --receipt JOIN/receipt.json --evidence JOIN --revision "$revision"
 ```
 
 The join runs no case. It writes the lane's receipt, which names the run
 under `host` and holds a `ci` of nulls, and `credit` judges that receipt
 again from both shard directories under the run's name, as it judges a
-GitHub join's. The recipe starts `credit` behind a join that exits 0. `bash scripts/tool.sh acceptance judge` and
+GitHub join's. The recipe starts `credit` behind a join that exits 0. It
+reads the checkout's commit once, by the read the join's judge makes for its
+default revision: the ref `HEAD` itself, with the five variables that name
+another repository cleared. It gives that commit to `credit` as
+`--revision`, since `credit` without `--revision` reads `git rev-parse HEAD`
+in the caller's environment, which names another repository's commit under
+an exported `GIT_DIR`. `bash scripts/tool.sh acceptance judge` and
 `bash scripts/tool.sh readiness judge` judge a host join through that
 `credit` call, under the environment of their
 own command, so set `QUINT_HOST_RUN` to the run's name on that command too:
