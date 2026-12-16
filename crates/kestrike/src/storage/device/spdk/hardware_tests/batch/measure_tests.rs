@@ -8,19 +8,22 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::super::cell::binding::{
-    Binder, Check, Host, Manifest, OwnerLock, Record, Recorded, Resolved, Unbound, attached,
+    self, Binder, Check, Host, Manifest, OwnerLock, Record, Recorded, Resolved, Unbound, attached,
 };
 use super::super::cell::device::no_iommu_allowed;
 use super::super::cell::measure::{
     Left, Reads, Steps, Stopped, Tenures, Untenured, ebs, kind_gate,
 };
 use super::super::cell::owner::{Cpus, Cut, Opened, Refused};
+use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tools::children_awaited;
 use super::given::given;
 use super::given_tests::Inputs;
 use super::judged_tests::{self, opened};
-use super::measure::{Closing, Rigs, bound, measured, recorded, sealed, tenures};
+use super::measure::{
+    Admission, Closing, Rigs, admitted_held, bound, measured, recorded, sealed, sealed_dir, tenures,
+};
 use super::record;
 use super::requests::Row;
 use super::run::{self, Bench};
@@ -291,7 +294,7 @@ fn ordered(text: &str, calls: &[&str]) {
     );
 }
 
-/// The frame starts an SPDK environment, so its text is held. `tenures` and `driven` are, token for token, the cell's functions of those names but for the bench they hand to `run`, for the path by which `driven` names the cell's `Deferred`, which this module imports, and for one named difference of `tenures`: behind the admission of `held_dir`, its state path is that of `binding::held_state` over the lock, where the cell's is the path `held_dir` returns, so the custody mark of `custody_begun` and of `closed` goes by the directory the lock holds. Every call of the standing frame stands in its order: the limit, the bound environment, the held directory, the custody mark, the store's recovery, the arena, the unwind guard, the scope of the deferred lines, which opens behind the guard and is dropped ahead of it, the run, the startup reports and the I/O report, the custody of an unproven stop, the store's advance, the finish and the close. The bench is the cell's member for member, over the owner lock itself and an empty queue of drawn sessions in place of the cell's sessions.
+/// The frame starts an SPDK environment, so its text is held. `tenures` and `driven` are, token for token, the cell's functions of those names but for the bench they hand to `run`, for the path by which `driven` names the cell's `Deferred`, which this module imports, and for two named differences of `tenures`. It takes the device and inode of the directory the admission lock held, and behind the bound environment and ahead of `held_dir` it refuses, behind the environment's end, a tenure whose lock holds another directory. And behind the admission of `held_dir`, its state path is that of `binding::held_state` over the lock, where the cell's is the path `held_dir` returns, so the custody mark of `custody_begun` and of `closed` goes by the directory the lock holds. Every call of the standing frame stands in its order: the limit, the bound environment, the held directory, the custody mark, the store's recovery, the arena, the unwind guard, the scope of the deferred lines, which opens behind the guard and is dropped ahead of it, the run, the startup reports and the I/O report, the custody of an unproven stop, the store's advance, the finish and the close. The bench is the cell's member for member, over the owner lock itself and an empty queue of drawn sessions in place of the cell's sessions.
 #[test]
 fn the_frame_makes_the_standing_frame_s_calls_in_their_order_around_its_own_bench() {
     let end = "\n}\n";
@@ -304,8 +307,17 @@ fn the_frame_makes_the_standing_frame_s_calls_in_their_order_around_its_own_benc
     let (admitted, held) = ("Ok(held)=>held,", "Ok(_)=>binding::held_state(&lock),");
     assert_eq!(standing.matches(admitted).count(), 1, "{standing}");
     let standing = standing.replacen(admitted, held, 1);
+    let numbers = "admitted:Identity,";
+    let same = concat!(
+        "ifletErr(taken)=admitted_held(&lock,admitted)",
+        "{returnErr(Untenured::refused(taken).behind(unbound(env)));}",
+    );
+    for added in [numbers, same] {
+        assert_eq!(tenures.matches(added).count(), 1, "{added}");
+    }
+    let restated = tenures.replacen(numbers, "", 1).replacen(same, "", 1);
     assert_eq!(
-        tenures,
+        restated,
         standing.replacen("pub(crate)fn", "pub(super)fn", 1)
     );
     let split = |driven: String| {
@@ -333,6 +345,7 @@ fn the_frame_makes_the_standing_frame_s_calls_in_their_order_around_its_own_benc
         &[
             "if!inside(clock_us(),of.limit_us)",
             ".bound(of.state,of.binding,of.boot,of.shape.cpus)?",
+            "admitted_held(&lock,admitted)",
             "held_dir(&lock,of.state)",
             "binding::held_state(&lock)",
             "Untenured::refused(cut.what).behind(unbound(env))",
@@ -514,7 +527,7 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
         .replace("(&base.run,base.cycle)", "(&inputs.run,inputs.cycle)")
         .replace("limit_us,boot", "limit_us:plan.limit_us,boot");
     assert!(standing.contains(&stated), "{stated}");
-    assert!(own.contains("tenures(&of,&mutio,&mutcustody,run,last)"));
+    assert!(own.contains("tenures(&of,admitted.numbers,&mutio,&mutcustody,run,last)"));
     let unwound = "unwound(&device,standing,&*binder,limit_us)";
     assert_eq!(
         (
@@ -527,6 +540,7 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
         &own,
         &[
             "admit(",
+            "letadmitted=matchAdmission::of(&lock){Ok(admitted)=>admitted,Err(reason)=>returnusage(&reason),};",
             "ifletErr(reason)=held_inputs(given,&binding::held_state(&lock)){returnusage(&reason);}",
             "ifletErr(reason)=record::retired(&binding::held_state(&lock),&name){returnusage(",
             "begun(",
@@ -535,7 +549,7 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
             "cut:ran.cut,",
             "concluded(ran,",
             "letsealing=custody.or_else(||OwnerLock::acquire(&base.state).ok());",
-            "letheld=sealing.as_ref().map(binding::held_state);",
+            "letheld=sealed_dir(sealing.as_ref(),admitted.numbers);",
             "cut:match&ran{Ok(ran)=>ran.cut.as_ref().map(|cut|cut.what.as_str()),Err(refused)=>Some(refused),},",
             "open:ran.as_ref().ok().and_then(|ran|ran.opens.last()),",
             "lines:&lines,",
@@ -570,10 +584,19 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     }
 }
 
-/// A binder for a case of the frame. Its `bound` takes the owner lock of the state directory and then lets the case's other directory take the state directory's path, as a move behind the binder's own check of that path would. The environment it returns makes no native call and holds one registration, so the frame's end of it makes none either and reads as unfinished.
+/// Where the case's other directory takes the state directory's path: at no point, ahead of the binder's lock, which then holds the other directory, or behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Never,
+    Ahead,
+    Behind,
+}
+
+/// A binder for a case of the frame. Its `bound` takes the owner lock at the state directory's path, as the cell's binder takes the tenure's lock by that name, and lets the case's other directory take the path at `taken`: ahead of the lock, as a move between the command's admission and its tenure, or behind it, as a move behind the binder's own check of that path would. The environment it returns makes no native call and holds one registration, so the frame's end of it makes none either and reads as unfinished.
 struct Moving<'d> {
     host: Host,
     dirs: &'d Swapped,
+    taken: Taken,
 }
 
 impl Reads for Moving<'_> {
@@ -610,8 +633,13 @@ impl Steps for Moving<'_> {
         _: &str,
         _: Option<Cpus>,
     ) -> Result<(OwnerLock, Environment), Untenured> {
+        if self.taken == Taken::Ahead {
+            self.dirs.swap();
+        }
         let lock = OwnerLock::acquire(state).unwrap();
-        self.dirs.swap();
+        if self.taken == Taken::Behind {
+            self.dirs.swap();
+        }
         let env = Environment::detached();
         env.registered();
         Ok((lock, env))
@@ -627,10 +655,11 @@ const BOOT: &str = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 const EARLIER_BOOT: &str = "1b2c3d4e-5f6a-4b7c-8d9e-0f1a2b3c4d5e";
 const MARK: &str = "cell-unstopped";
 
-/// What the frame left of a tenure whose state directory's path another directory took behind the binder's lock: the frame's answer, whether it reached its run, the other directory's entries as made and behind the frame, and the mark in the directory the lock holds.
+/// What the frame left of a tenure whose state directory's path another directory took by the binder's lock: the frame's answer, whether it reached its run, the entries of the admitted directory and of the other one, each as it stood behind the admission and as it stands behind the frame, and the mark in the admitted directory.
 struct Tenured {
     ended: Result<((), Stopped), Untenured>,
     ran: bool,
+    admitted: (Vec<Entry>, Vec<Entry>),
     other: (Vec<Entry>, Vec<Entry>),
     mark: Option<String>,
 }
@@ -638,15 +667,19 @@ struct Tenured {
 /// The refusal of a shape whose buffer pools cannot be sized, in the words of the cell's shape.
 const UNSIZED: &str = "concurrency: the buffer pools";
 
-/// Runs the frame over a [`Moving`] binder with the mark `held` in the state directory and the mark `other` in the directory that takes its path. The shape asks more requests in flight than the buffer pools can be sized for, so the shape's own sizing refuses it on every host, ahead of the arena's first mapping, and the frame ends there, behind its custody mark and ahead of its run.
-fn tenured(held: Option<&str>, other: Option<&str>) -> Tenured {
+/// Runs the frame over a [`Moving`] binder with the mark `held` in the state directory and the mark `other` in the directory that takes its path at `taken`. Each directory holds the lock file of an earlier run. Ahead of the frame the case takes the admission's lock on the state directory, reads that directory as the command's [`Admission`] does and drops the lock, as the cell's bind does. The shape asks more requests in flight than the buffer pools can be sized for, so the shape's own sizing refuses it on every host, ahead of the arena's first mapping, and a frame that passes its custody mark ends there, ahead of its run.
+fn tenured(held: Option<&str>, other: Option<&str>, taken: Taken) -> Tenured {
     let dirs = Swapped::new();
     for (dir, mark) in [(dirs.state.path(), held), (dirs.another(), other)] {
         if let Some(mark) = mark {
             std::fs::write(dir.join(MARK), mark).unwrap();
         }
+        drop(OwnerLock::acquire(dir).unwrap());
     }
-    let made = entries(dirs.another());
+    let admission = OwnerLock::acquire(dirs.state.path()).unwrap();
+    let admitted = Admission::of(&admission).unwrap();
+    drop(admission);
+    let (stood, made) = (entries(dirs.held()), entries(dirs.another()));
     let (recorded, _) = Record::sample().standing(Check::Current).unwrap();
     let mut shape = batch(Row::Hit, 7, (24, 64), 8).shape;
     shape.concurrency = u32::MAX;
@@ -655,6 +688,7 @@ fn tenured(held: Option<&str>, other: Option<&str>) -> Tenured {
     let binder = Moving {
         host: Host::system(),
         dirs: &dirs,
+        taken,
     };
     let of = Tenures {
         state: dirs.state.path(),
@@ -668,11 +702,19 @@ fn tenured(held: Option<&str>, other: Option<&str>) -> Tenured {
     let ran = Cell::new(false);
     let (mut io, mut custody) = (None, None);
     let run = |_: &mut Rigs<'_, '_>| ran.set(true);
-    let ended = tenures(&of, &mut io, &mut custody, run, |_: &()| None);
+    let ended = tenures(
+        &of,
+        admitted.numbers,
+        &mut io,
+        &mut custody,
+        run,
+        |_: &()| None,
+    );
     assert!(custody.is_none(), "no driver started");
     Tenured {
         ended,
         ran: ran.get(),
+        admitted: (stood, entries(dirs.held())),
         other: (made, entries(dirs.another())),
         mark: state::read(dirs.held(), MARK).unwrap(),
     }
@@ -700,14 +742,14 @@ fn the_custody_mark_goes_by_the_held_directory_where_another_took_the_state_path
     let early = std::env::var("KESTRIKE_ALLOW_NO_IOMMU").as_deref() == Ok("1");
     assert_eq!(no_iommu_allowed(), early, "the mode the parent gave");
     if early {
-        let found = tenured(Some(EARLIER_BOOT), Some(EARLIER_BOOT));
+        let found = tenured(Some(EARLIER_BOOT), Some(EARLIER_BOOT), Taken::Behind);
         assert_eq!(found.other.1, found.other.0, "the directory at the path");
         assert_eq!(found.mark, None, "the stale mark and the tenure's own");
         let refused = found.ended.unwrap_err();
         assert_eq!(refused.why(), format!("arena {UNSIZED}"), "{refused:?}");
         assert!(!refused.is_marked() && !found.ran, "{refused:?}");
     } else {
-        let found = tenured(Some(BOOT), None);
+        let found = tenured(Some(BOOT), None, Taken::Behind);
         assert_eq!(found.other.1, found.other.0, "the directory at the path");
         assert_eq!(found.mark.as_deref(), Some(BOOT), "the mark stays");
         let unproven =
@@ -716,4 +758,69 @@ fn the_custody_mark_goes_by_the_held_directory_where_another_took_the_state_path
         assert_eq!(found.ended, Err(marked));
         assert!(!found.ran, "no run behind a mark");
     }
+}
+
+/// The frame's refusal of a tenure whose lock holds another directory than the admission's, under the state directory's variable.
+fn frame_refusal() -> String {
+    "KESTRIKE_CELL_STATE: another directory took the state path behind the admission".to_owned()
+}
+
+/// The frame holds the directory of its tenure's lock to the one the admission lock held. Another private directory, furnished as a cell's, takes the state directory's path between the admission, whose lock the cell's bind drops, and the binder's lock, which is taken by that path's name and so holds the other directory. The frame refuses the tenure under the state directory's variable, behind the environment's end and ahead of `held_dir`: it reaches no custody mark and no run, and every entry of both directories stands as it stood behind the admission. With no such move the frame passes the check and ends at its shape's sizing, ahead of its run.
+#[test]
+fn a_tenure_whose_lock_holds_another_directory_than_the_admission_s_is_refused_ahead_of_any_act() {
+    let unfinished = Err("the environment stayed unfinished".to_owned());
+    let found = tenured(None, None, Taken::Ahead);
+    let taken = Untenured::refused(frame_refusal()).behind(unfinished);
+    assert_eq!(found.ended, Err(taken));
+    assert!(!found.ran, "no run in the other directory");
+    assert_eq!(found.other.1, found.other.0, "the directory at the path");
+    assert_eq!(found.admitted.1, found.admitted.0, "the admitted directory");
+    let found = tenured(None, None, Taken::Never);
+    let refused = found.ended.unwrap_err();
+    assert_eq!(refused.why(), format!("arena {UNSIZED}"), "{refused:?}");
+    assert_eq!(found.other.1, found.other.0, "the other directory");
+}
+
+/// A run behind the admission, over the simulated rig, by the steps the command takes: the admission's lock, the [`Admission`] read through it, the lock's drop, the tenure's lock by the state path's name, and the two checks the command makes of a later lock, the frame's and the publication's. Where the other directory took the state path between the two locks, the frame's check refuses in its words, the publication has no directory, no run is sent and every entry of both directories stands as it stood. With no move both checks pass, the publication's directory is the one the lock holds, and the run over the simulated rig in that directory is whole. No lock gives the publication no directory.
+#[test]
+fn a_run_behind_the_admission_is_whole_in_the_admitted_directory_and_cut_where_another_took_its_path()
+ {
+    let batch = batch(Row::Hit, 7, (6, 8), 2);
+    for swapped in [false, true] {
+        let dirs = Swapped::new();
+        for dir in [dirs.state.path(), dirs.another()] {
+            drop(OwnerLock::acquire(dir).unwrap());
+        }
+        let admission = OwnerLock::acquire(dirs.state.path()).unwrap();
+        let admitted = Admission::of(&admission).unwrap();
+        drop(admission);
+        let stood = (entries(dirs.held()), entries(dirs.another()));
+        if swapped {
+            dirs.swap();
+        }
+        let lock = OwnerLock::acquire(dirs.state.path()).unwrap();
+        let held = admitted_held(&lock, admitted.numbers);
+        let sealing = sealed_dir(Some(&lock), admitted.numbers);
+        if swapped {
+            assert_eq!(held, Err(frame_refusal()));
+            assert_eq!(sealing, None, "no record in the other directory");
+            let stands = (entries(dirs.held()), entries(dirs.another()));
+            assert_eq!(stands, stood, "every entry of both directories");
+            continue;
+        }
+        assert_eq!(held, Ok(()));
+        assert_eq!(sealing, Some(binding::held_state(&lock)));
+        let arena = batch.shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &batch.shape);
+        let mut now = 0u64;
+        let clock = move || {
+            now += 1;
+            Some(now)
+        };
+        let mut out = Vec::new();
+        let ran = run::sent(&mut sim, dirs.state.path(), &batch, clock, &mut out);
+        assert_eq!(ran.cut, None, "the run in the admitted directory");
+        assert_eq!(ran.lines.len(), 2, "{:?}", ran.lines);
+    }
+    assert_eq!(sealed_dir(None, (0, 0)), None, "no lock, no record");
 }

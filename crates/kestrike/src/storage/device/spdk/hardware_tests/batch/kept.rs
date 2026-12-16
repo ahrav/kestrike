@@ -2,7 +2,7 @@
 //!
 //! An admitted run unlinks entries of the state directory: the record that an earlier run of its run and cycle left, the cell's record and samples, and the soak store's files. [`Kept`] is what one gate of the command reads of that directory through one descriptor: the directory's own device and inode, and those of each entry the directory keeps, with the entries below a directory it keeps. [`Kept::opened`] walks an input's path from the root under held descriptors and hands out the file at its last name, opened for reading, only where no level of the route is such an entry or takes a kept name in the state directory.
 //!
-//! The module owns two rules. A listed entry is judged by its name alone, through [`kept_name`], and its device and inode are taken with no link followed: no entry of the state directory is resolved, whatever it links to, but the two names the command itself acts at, which [`Kept::read`] looks up. And both gates read an input through [`Kept::opened`], so the second gate refuses every route that the first refuses, and an input is known at both by the device and inode of the descriptor it was opened by.
+//! The module owns two rules. A listed entry is judged by its name alone, through [`kept_name`], and its device and inode are taken with no link followed: no entry of the state directory is resolved, whatever it links to, but the names at which the command or a step of the cell removes or replaces an entry, which [`Kept::read`] looks up. And both gates read an input through [`Kept::opened`], so the second gate refuses every route that the first refuses, and an input is known at both by the device and inode of the descriptor it was opened by.
 //!
 //! The walk's loop is this module's, since what it judges at each level is another rule than the cell's walk holds, which refuses every route that enters the state directory. Its two steps are the cell's: `entry` opens one name under a held descriptor with no link followed, and `queued` lays a route's names out.
 
@@ -38,6 +38,17 @@ pub(super) type Step = Box<dyn FnMut(&OsStr)>;
 thread_local! {
     /// The step runs behind each entry of the state directory whose device and inode the listing took, with that entry's name, and ahead of the entry's judgement.
     pub(super) static LISTED: RefCell<Option<Step>> = const { RefCell::new(None) };
+    /// The step runs ahead of the read of the device and inode of each entry of the state directory, with that entry's name.
+    pub(super) static READING: RefCell<Option<Step>> = const { RefCell::new(None) };
+}
+
+/// Runs a case's step of `hook`, where the thread holds one, with `name`.
+fn stepped(hook: &'static std::thread::LocalKey<RefCell<Option<Step>>>, name: &OsStr) {
+    hook.with_borrow_mut(|step| {
+        if let Some(step) = step {
+            step(name);
+        }
+    });
 }
 
 /// Whether the state directory keeps an entry of the name `name`: a name that starts as this module's records do, compared byte for byte, or a name that the cell's `owned` rule reserves with the tree below it. The predicate reads the name and no file.
@@ -99,11 +110,11 @@ pub(super) struct Kept {
 impl Kept {
     /// `read` lists the state directory that `dir` holds and reserves the device and inode of each entry whose name [`kept_name`] accepts, read with no link followed. Below such an entry that is a directory it reserves every entry, and descends each directory among them, to [`DEPTH`] levels of directories, 4, the entry itself being the first. It reads at most [`ENTRIES`] entries, 4096, in all.
     ///
-    /// `acted` are the names the command itself removes or replaces an entry at. Each is also looked up in the directory through any link at it, and the file it resolves to is reserved: a directory that folds case resolves such a name to an entry it lists under another spelling, which the comparison of bytes in [`kept_name`] passes.
+    /// `acted` are the names at which the command, or a step of the cell that it calls, removes or replaces an entry. Each is also looked up in the directory through any link at it, and the file it resolves to is reserved: a directory that folds case resolves such a name to an entry it lists under another spelling, which the comparison of bytes in [`kept_name`] passes.
     ///
     /// # Errors
     ///
-    /// [`Unlisted::Entries`] and [`Unlisted::Depth`] where the listing passes a bound, and [`Unlisted::Unread`] with the kind of the error of the directory's read, of an entry's or of a lookup's. An entry that is gone by the time its device and inode are read is no entry, and a name of `acted` that resolves to none adds none.
+    /// [`Unlisted::Entries`] and [`Unlisted::Depth`] where the listing passes a bound, and [`Unlisted::Unread`] with the kind of the error of the directory's read, of an entry's or of a lookup's. An entry that the directory's read gave and that is gone by the time its device and inode are read is `Unread` with `NotFound` where the listing would reserve it, at a kept name of the state directory or below a directory it keeps: such an entry moved aside inside the listing and put back behind it would stand unreserved. At a free name of the state directory an entry that is gone is no entry, and a name of `acted` that resolves to none adds none.
     pub(super) fn read(dir: &File, acted: &[String]) -> Result<Self, Unlisted> {
         let own = identity(&dir.metadata()?);
         let mut kept = Self {
@@ -130,20 +141,20 @@ impl Kept {
             let listed = listed?;
             *left = left.checked_sub(1).ok_or(Unlisted::Entries)?;
             let name = listed.file_name();
+            if level == 1 {
+                stepped(&READING, &name);
+            }
+            let reserves = level > 1 || kept_name(&name);
             let meta = match listed.metadata() {
                 Ok(meta) => meta,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) if error.kind() == io::ErrorKind::NotFound && !reserves => continue,
                 Err(error) => return Err(error.into()),
             };
             if level == 1 {
-                LISTED.with_borrow_mut(|step| {
-                    if let Some(step) = step {
-                        step(&name);
-                    }
-                });
-                if !kept_name(&name) {
-                    continue;
-                }
+                stepped(&LISTED, &name);
+            }
+            if !reserves {
+                continue;
             }
             self.reserved.insert(identity(&meta));
             if meta.is_dir() {

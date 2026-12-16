@@ -143,7 +143,7 @@ fn given_of(inputs: Inputs) -> Result<Batch, String> {
     given(&inputs.var()).map(|given| given.batch)
 }
 
-/// An input that is the entry at a name the state directory keeps is refused under any path name. A hard link of the workload file, and of the manifest, at a name of the cell's records or of this module's has the file's device and inode, and `given` names the variable whose file it is, though the file's own path stands in another directory under a name of its own. A hard link at a name the state directory does not keep, one at such a name that is no text, and a copy of the file at a kept name are no such entry, and the inputs pass. A symbolic link to the file at a kept name is no such entry either, but at the name of the run's own record, which the command looks up through any link: there the input is refused.
+/// An input that is the entry at a name the state directory keeps is refused under any path name. A hard link of the workload file, and of the manifest, at a name of the cell's records or of this module's has the file's device and inode, and `given` names the variable whose file it is, though the file's own path stands in another directory under a name of its own. A hard link at a name the state directory does not keep, one at such a name that is no text, and a copy of the file at a kept name are no such entry, and the inputs pass. A symbolic link to the file at a kept name is no such entry either, but the fixed names at which a step of the run removes or replaces an entry, and the name of the run's own record, are looked up through any link: there the input is refused. At the name of another cycle's record, which the state directory keeps by its prefix, the link is followed by no gate and the input passes.
 #[test]
 fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
     let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
@@ -171,7 +171,7 @@ fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
             std::fs::remove_file(&entry).unwrap();
             std::os::unix::fs::symlink(&file, &entry).unwrap();
             let linked = given(&inputs.var()).map(drop).err();
-            let own = (name == "cell-batch.batch-7.4").then(|| named(short));
+            let own = (name != "cell-batch.batch-7.5").then(|| named(short));
             assert_eq!(linked, own.flatten(), "{name} {short}: a link to it");
             std::fs::remove_file(&entry).unwrap();
             std::fs::copy(&file, &entry).unwrap();
@@ -252,7 +252,7 @@ fn the_inputs_are_read_again_against_the_directory_the_lock_holds() {
     );
 }
 
-/// The record's name and its staging name are looked up in the directory the admission lock holds, and an input that either resolves to is refused ahead of the retirement, with the input as it stood. No directory of a test host folds case, so a symbolic link stands in for the entry that such a directory stores under another spelling: the name's lookup resolves to the input's device and inode, and no entry that the directory lists at a reserved name has them, so the comparison of the listed entries passes the input. `held_inputs` names the variable whose file it is, for the workload file and for the manifest, at the record's name and at its staging name, and the input keeps its inode and its bytes. A link there to a copy of the input, a link that leads to no file, and a link to the input at a free name or at the name of another cycle's record resolve to no input of the run, and the inputs pass.
+/// The name of the run's record and each fixed name at which a step of the run removes or replaces an entry, with the staging name of each, are looked up in the state directory, and an input that one of them resolves to is refused at both gates, ahead of the retirement, with the input as it stood: the cell's record and samples, its identity record, its stop mark, the owner file and its scope, the mappings record and the handoff directory. No directory of a test host folds case, so a symbolic link stands in for the entry that such a directory stores under another spelling: the name's lookup resolves to the input's device and inode, and no entry that the directory lists at a reserved name has them, so the comparison of the listed entries passes the input. Each gate names the variable whose file it is, for the workload file and for the manifest, and the input keeps its inode and its bytes. A link there to a copy of the input, a link that leads to no file, and a link to the input at a free name or at the name of another cycle's record resolve to no input of the run, and the inputs pass.
 #[test]
 fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused() {
     use std::os::unix::fs::{MetadataExt, symlink};
@@ -268,6 +268,18 @@ fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused(
     let lock = OwnerLock::acquire(&state).unwrap();
     let held = binding::held_state(&lock);
     let record = "cell-batch.batch-7.4";
+    let acted = [
+        record,
+        "cell-record",
+        "cell-samples",
+        "cell-identity",
+        "cell-unstopped",
+        "cell-owner",
+        "cell-owner-scope",
+        "mappings",
+        "cell-release",
+    ];
+    let both = |at: &str| (first(&inputs), held_inputs(&given, &held), at.to_owned());
     let stood = |file: &Path| {
         let inode = std::fs::metadata(file).unwrap().ino();
         (inode, std::fs::read(file).unwrap())
@@ -276,16 +288,22 @@ fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused(
     for (short, file) in [("WORKLOAD", &workload), ("WC_MANIFEST", &manifest)] {
         let before = stood(file);
         std::fs::copy(file, &copy).unwrap();
-        for name in [record.to_owned(), format!("{record}.tmp")] {
-            let entry = state.join(&name);
+        let staged = acted.map(|name| format!("{name}.tmp"));
+        for name in acted
+            .iter()
+            .copied()
+            .chain(staged.iter().map(String::as_str))
+        {
+            let entry = state.join(name);
             symlink(file, &entry).unwrap();
-            assert_eq!(held_inputs(&given, &held), named(short), "{name}");
+            assert_eq!(both(name), (named(short), named(short), name.to_owned()));
             assert_eq!(stood(file), before, "{short} at {name}: the input");
             std::fs::remove_file(&entry).unwrap();
-            assert_eq!(held_inputs(&given, &held), Ok(()), "{name}: no entry");
+            assert_eq!(both(name), (Ok(()), Ok(()), name.to_owned()), "no entry");
             for other in [&copy, &nowhere] {
                 symlink(other, &entry).unwrap();
-                assert_eq!(held_inputs(&given, &held), Ok(()), "{name}: {other:?}");
+                let passed = (Ok(()), Ok(()), name.to_owned());
+                assert_eq!(both(name), passed, "{other:?}");
                 std::fs::remove_file(&entry).unwrap();
             }
         }
@@ -478,6 +496,49 @@ fn an_entry_replaced_at_a_kept_name_during_the_scan_is_reserved_by_the_identity_
         assert!(replaced.is_symlink(), "{gate}: the link took the name");
         std::fs::remove_file(&entry).unwrap();
         assert_eq!(held_inputs(&read, &held), Ok(()), "{gate}: no entry");
+    }
+}
+
+/// A kept entry that is gone when the listing reads it refuses the state directory at both gates. Inside the listing, ahead of the read of an entry's device and inode, the entry is moved out of the state directory, as an entry moved aside inside the scan and put back behind it would be: such an entry would stand unreserved behind a listing that went on past it. At a name the cell keeps, and at the soak store's, each gate refuses the state directory under its variable, as one that cannot be listed. At a free name the entry that is gone is no entry, and both gates pass.
+#[test]
+fn a_kept_entry_that_is_gone_at_its_read_refuses_the_listing_at_both_gates() {
+    let inputs = Inputs::new("ebs");
+    let read = given(&inputs.var()).unwrap();
+    let (_lock, held) = locked(&inputs);
+    let aside = inputs.dir().join("aside");
+    let state = inputs.state();
+    let unlisted = format!(
+        "KESTRIKE_CELL_STATE: the state directory {}: it cannot be listed: NotFound",
+        state.display()
+    );
+    for (name, kept) in [
+        ("cell-record", true),
+        ("soak-store", true),
+        ("notes", false),
+    ] {
+        let entry = state.join(name);
+        for gate in ["the first gate", "the second gate"] {
+            std::fs::write(&entry, "an entry").unwrap();
+            let (from, to) = (entry.clone(), aside.clone());
+            let moved = move |listed: &OsStr| {
+                if listed == name {
+                    std::fs::rename(&from, &to).unwrap();
+                }
+            };
+            kept::READING.set(Some(Box::new(moved)));
+            let said = match gate {
+                "the first gate" => first(&inputs),
+                _ => held_inputs(&read, &held),
+            };
+            kept::READING.set(None);
+            assert!(!entry.exists(), "premise: {name} is gone at {gate}");
+            let asked = match kept {
+                true => Err(unlisted.clone()),
+                false => Ok(()),
+            };
+            assert_eq!(said, asked, "{name} at {gate}");
+            std::fs::remove_file(&aside).unwrap();
+        }
     }
 }
 

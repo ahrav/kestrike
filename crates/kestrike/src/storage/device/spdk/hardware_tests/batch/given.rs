@@ -2,12 +2,14 @@
 
 use std::path::{Path, PathBuf};
 
+use super::super::cell::binding;
 use super::super::cell::commands::Var;
 use super::super::cell::inputs::{Base, Reader, Workload};
-use super::super::cell::measure::clock_us;
+use super::super::cell::measure::{UNSTOPPED, clock_us};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::phases::Plan;
 use super::super::cell::shape::dry_checked;
+use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::workload::captured;
 use super::kept::{self, Identity, Kept};
@@ -65,14 +67,21 @@ is refused under KESTRIKE_CELL_STATE, in words that name the bound it passes. Ea
 record cell-batch.<run>.<cycle> there, which counts against that bound; a record whose line the checker has
 printed is read by no later run and may be removed. A state directory that is yet
 to be made keeps nothing: an input is then refused by its own last name alone.
-The name of the run's record and that name's staging name, the two names the command removes or replaces an
-entry at, are also looked up through any link there: an input that either resolves to is refused, as in a
-directory that folds case the file stored under another spelling of the name. Every other name is compared as
-it is spelled: in a state directory that folds case, an input stored under another spelling of a name the cell
-keeps is not refused, so name a state directory that folds no case.
+The name of the run's record and the fixed names at which a step of the run removes or replaces an entry by
+name (cell-record, cell-samples, cell-identity, cell-unstopped, cell-owner, cell-owner-scope, mappings and
+cell-release), each with its staging name, are also looked up through any link there: an input that one of
+them resolves to is refused, as in a directory that folds case the file stored under another spelling of the
+name. The names the state directory keeps by a prefix, cell-batch. and the soak store's, are compared as they
+are spelled: in a state directory that folds case, an input stored under another spelling of such a name is
+not refused, so name a state directory that folds no case.
 Behind its admission and ahead of its first removal the command walks both paths again, against the directory
 its admission lock holds, and compares devices and inodes: an input whose path is gone, or leads to another
-file than the one the first walk opened, is refused there. The second walk reads no byte again. Two limits
+file than the one the first walk opened, is refused there. The second walk reads no byte again. The command
+keeps the directory of its admission open to its end, and holds to that directory's device and inode the
+directory of each lock it takes behind the admission by the state path's name: the tenure's and the one it
+publishes under. Where another directory took the state path behind the admission, the run is cut with exit 1
+under KESTRIKE_CELL_STATE, behind that lock and ahead of any other act of the command in that directory, and
+no record is published there. Two limits
 remain: a manifest that is replaced and put back between the two walks is not seen, and a file that another
 writer moves into the held directory between the second walk and a removal is not seen.
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU, as the cell's measure command reads it.
@@ -107,14 +116,34 @@ pub(super) struct Given {
     pub(super) workload_file: Identity,
 }
 
-/// What a gate reads of the state directory at `dir` for the run of `base`: the entries a route of an input must not pass, among them what the name of the run's record and that name's staging name resolve to there, the two names the command itself removes or replaces an entry at. `made` says that the directory must stand. The first gate takes a state directory that is yet to be made as one that keeps nothing, and then refuses an input by the input's own last name alone; the second gate, behind the admission, reads the directory the admission lock holds and is the one that lists it.
+/// The fixed names of the state directory at which a step of the run removes or replaces an entry by name, each by the cell's own constant: the cell's record and samples, which the cell's `begun` removes; the identity record of the admission; the stop mark, which a tenure's custody unlinks and installs; the owner file and its scope, which the zeroing, the opens and the clean stop remove and publish; the mappings record of the bind; and the handoff directory. The lock file is none of them: the run opens it and removes or replaces no entry there.
+const ACTED: [&str; 8] = [
+    super::super::cell::record::RECORD,
+    super::super::cell::record::SAMPLES,
+    super::super::cell::record::IDENTITY,
+    UNSTOPPED,
+    state::OWNER,
+    state::SCOPE,
+    crate::bind::MAPPINGS_NAME,
+    binding::HANDOFF,
+];
+
+/// The names that a gate looks up in the state directory for the run of `base`: the name of the run's record and each name of [`ACTED`], and each one's staging name, which a publication at the name writes and renames.
+fn acted(base: &Base) -> Vec<String> {
+    let record = record::name(&base.run, base.cycle);
+    let names = std::iter::once(record.as_str()).chain(ACTED);
+    names
+        .flat_map(|name| [format!("{name}.tmp"), name.to_owned()])
+        .collect()
+}
+
+/// What a gate reads of the state directory at `dir` for the run of `base`: the entries a route of an input must not pass, among them what each name of [`acted`] resolves to there, the names at which the command or a step of the cell that it calls removes or replaces an entry. `made` says that the directory must stand. The first gate takes a state directory that is yet to be made as one that keeps nothing, and then refuses an input by the input's own last name alone; the second gate, behind the admission, reads the directory the admission lock holds and is the one that lists it.
 ///
 /// # Errors
 ///
 /// The name of the state directory's variable, the state directory's path as `base` spells it, and the reason of [`kept::Unlisted`]: the bound of [`Kept::read`] that the directory passes, or the kind of the error that kept the directory or an entry of it from being read.
 fn listed(dir: &Path, base: &Base, made: bool) -> Result<Kept, String> {
-    let record = record::name(&base.run, base.cycle);
-    let acted = [format!("{record}.tmp"), record];
+    let acted = acted(base);
     let read = match kept::directory(dir) {
         Ok(held) => Kept::read(&held, &acted),
         Err(error) if !made && error.kind() == std::io::ErrorKind::NotFound => Ok(Kept::default()),
