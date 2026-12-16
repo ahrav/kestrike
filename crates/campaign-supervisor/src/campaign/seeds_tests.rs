@@ -1356,10 +1356,12 @@ fn noted_starts(root: &Path) -> usize {
 /// archived worker.
 fn assert_a_start_is_noted(frozen: &Frozen<'_>) {
     let before = noted_starts(&frozen.plan.root);
-    let control = archived(&frozen.program, &frozen.environment)
+    let mut control = archived(&frozen.program, &frozen.environment);
+    control
         .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let control = control.spawn().unwrap().wait_with_output().unwrap();
     assert!(control.status.success(), "{control:?}");
     assert_eq!(noted_starts(&frozen.plan.root), before + 1);
 }
@@ -3070,6 +3072,38 @@ fn suspects_name_the_supervised_jobs_of_the_lines_after_from() {
     crate::store::append_host(&file, format!("{rootless}\n").as_bytes()).unwrap();
     assert!(matches!(suspects(&case.root, 0), Err(Error::Held(_))));
     assert!(suspects(&case.root, 4).is_ok());
+}
+
+#[test]
+fn suspects_take_the_open_s_enoent_alone_as_no_list() {
+    use crate::step::{Outcome, Step};
+    let case = Case::new();
+    let line = json!({"campaign": "host", "profile": "upload", "run": 4, "counts": {"turns": 64}, "seed": 104, "build": "b0"});
+    let file = case.root.join("suspects.jsonl");
+    crate::store::append_host(&file, format!("{line}\n").as_bytes()).unwrap();
+    let listed = |at: Option<usize>| {
+        let at = at.map(|at| (at, Outcome::Errno(libc::ENOENT)));
+        let (listed, reached) = crate::store::fixture::scripted(at, || suspects(&case.root, 0));
+        let listed = listed.expect("the read returns");
+        (
+            listed.map(|(suspects, lines)| (suspects.len(), lines)),
+            reached,
+        )
+    };
+    let (opened, reached) = listed(Some(0));
+    assert!(
+        matches!(opened, Ok((0, 0))),
+        "the open's ENOENT reads as no list: {opened:?}"
+    );
+    assert_eq!(reached, [Step::Open]);
+    let (status, reached) = listed(Some(1));
+    assert!(
+        matches!(&status, Err(Error::Unreadable(error)) if crate::store::fixture::vanished(error)),
+        "the status query's ENOENT is a host fault: {status:?}"
+    );
+    assert_eq!(reached, [Step::Open, Step::Stat]);
+    let (read, _) = listed(None);
+    assert!(matches!(read, Ok((1, 1))), "{read:?}");
 }
 
 /// The reader's line bound holds the longest line the sweep writes. A
