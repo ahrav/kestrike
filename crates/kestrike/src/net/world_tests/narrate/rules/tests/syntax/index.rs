@@ -725,7 +725,14 @@ impl<'ast> Visit<'ast> for Index {
         if self.active(&arm.attrs) {
             self.scopes.push(BTreeMap::new());
             self.mask(&arm.pat);
-            visit::visit_arm(self, arm);
+            for attr in &arm.attrs {
+                self.visit_attribute(attr);
+            }
+            self.visit_pat(&arm.pat);
+            if let Some((_, guard)) = &arm.guard {
+                self.condition(guard);
+            }
+            self.visit_expr(&arm.body);
             self.scopes.pop();
         }
     }
@@ -1001,24 +1008,35 @@ impl Index {
                 self.mark_written(&node.expr)
             }
             Expr::MethodCall(node) => self.mark_receiver(&node.receiver),
+            Expr::Macro(node) => self.mark_closures(&node.mac.tokens),
             _ => {}
         }
     }
 
     fn mark_receiver(&mut self, receiver: &Expr) {
-        if let Expr::Path(path) = peel(receiver)
-            && let Some(ident) = path.path.get_ident()
-        {
-            match self.lookup(&name(ident)) {
-                Some(&Binding::Callable(id, Callee::Closure { mutable: true })) => {
-                    self.mark_reassigned(id)
+        match peel(receiver) {
+            Expr::Path(path) => {
+                if let Some(ident) = path.path.get_ident() {
+                    self.mark_closure(&name(ident));
                 }
-                Some(
-                    Binding::Rule(..)
-                    | Binding::Callable(_, Callee::Item | Callee::Closure { mutable: false }),
-                )
-                | None => {}
             }
+            Expr::Unary(node) if matches!(node.op, syn::UnOp::Deref(_)) => {
+                self.mark_receiver(&node.expr)
+            }
+            _ => {}
+        }
+    }
+
+    /// A method call or an expression macro can replace a closure that a `let mut` binds.
+    fn mark_closure(&mut self, name: &str) {
+        if let Some(&Binding::Callable(id, Callee::Closure { mutable: true })) = self.lookup(name) {
+            self.mark_reassigned(id);
+        }
+    }
+
+    fn mark_closures(&mut self, stream: &TokenStream) {
+        for name in token_names(stream) {
+            self.mark_closure(&name);
         }
     }
 

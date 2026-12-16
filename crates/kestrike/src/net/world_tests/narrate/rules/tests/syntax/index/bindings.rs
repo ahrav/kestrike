@@ -166,6 +166,9 @@ impl Index {
                     if self.active(&arm.attrs) {
                         self.scopes.push(BTreeMap::new());
                         self.mask(&arm.pat);
+                        if let Some((_, guard)) = &arm.guard {
+                            self.mask_condition(guard);
+                        }
                         rules.push(self.value(&arm.body, indices));
                         self.scopes.pop();
                     }

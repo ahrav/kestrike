@@ -1065,6 +1065,31 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
             "send can be reassigned",
         ),
         (
+            r#"macro_rules! set { ($place:ident) => { $place = replace() }; }
+               fn run() { let mut send = |rule| Violation { rule }; let _ = set!(send); send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let mut send = |rule| Violation { rule }; let _ = swap! { use send as other; }; send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let mut send = |rule| Violation { rule }; consume(set!(send)); send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let mut send: fn(&str) = |rule| Violation { rule }; let slot = &raw mut place!(fn send() {}); unsafe { *slot = replacement; } send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let ref mut send: fn(&str) = |rule| Violation { rule }; (*send).clone_from(&other); send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run(found: Option<&str>) { let rule = "old"; match found { _ if let Some(rule) = found => { Violation { rule }; } _ => {} } }"#,
+            "unresolved rule rule in run",
+        ),
+        (
             "fn show() { Failure::Violation(0, list()[i]); }",
             "unsupported rule expression",
         ),
@@ -1129,11 +1154,22 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
         r#"fn run() { let send = |rule| Violation { rule }; let slot = &raw mut SLOT; let ref mut held = SLOT; W(SLOT) = W(next()); SLOT.clone_from(&next()); SLOT += next(); send("kept"); }"#,
         r#"fn run() { let rule = "kept"; let p = &raw const rule; let ref view = rule; if let ref r = rule {} match rule { ref r => {} } Violation { rule }; }"#,
         r#"fn run() { show!(rule); let rule = "kept"; let other = 0; show!(other); Violation { rule }; }"#,
+        r#"fn run() { let rule = "kept"; let text = format!("{}", rule); Violation { rule }; }"#,
+        r#"fn run(found: Option<&str>) { let rule = "kept"; match found { _ if let Some(rule) = found => {} _ => { Violation { rule }; } } Violation { rule }; }"#,
         r#"macro_rules! rebind { ($p:ident) => { let $p = "new"; }; }
            fn run() { let rule = "kept"; #[cfg(any())] rebind!(rule); Violation { rule }; }"#,
     ] {
         assert_ast_rules(ast_scan(source), &["kept"]);
     }
+    let report = ast_scan(
+        r#"fn run(found: Option<&str>) { let rule = "old"; Violation { rule: match found { _ if let Some(rule) = found => rule, _ => "other" } }; }"#,
+    );
+    assert_eq!(report.rules, [String::from("other")].into(), "{report:?}");
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert!(
+        report.failures[0].ends_with("unresolved rule rule in run"),
+        "{report:?}"
+    );
     let report = ast_scan(
         r#"macro_rules! bind_mut { ($p:ident) => { mut $p }; }
            fn run() { let rule = "old"; let bind_mut!(rule) = "new"; Violation { rule }; }"#,
