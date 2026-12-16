@@ -580,21 +580,65 @@ fn preflight_starts_a_record_s_line_behind_a_lone_carriage_return() {
 }
 
 #[test]
-fn preflight_reads_the_lineage_of_a_record_that_holds_a_nul_byte() {
+fn preflight_refuses_a_record_that_holds_a_nul_byte() {
     let set = measured_install(&ARCHIVES);
     let (lane, machine, lineage) = (&set.lane, &set.machine, &set.lineage);
-    let notes = format!("{}Note: \0\n", "Note: n\n".repeat(16 * 1024));
-    let stale = lineage.replacen("Source: SPDK ", "Source: SPDK old", 1);
-    assert_ne!(&stale, lineage, "{lineage}");
-    let (step, _, evidence) = preflight_in(lane, machine, &format!("{notes}{stale}"), None);
+    let notes = "Note: n\n".repeat(16 * 1024);
+    let rows = [
+        (
+            "a NUL in the Source line",
+            lineage.replacen("Source: SPDK ", "Source: SPDK \0", 1),
+        ),
+        (
+            "a NUL in the Patches line",
+            lineage.replacen("Patches: ", "Patches: \0", 1),
+        ),
+        (
+            "a NUL behind 128 KiB of notes",
+            format!("{notes}Note: \0\n{lineage}"),
+        ),
+    ];
+    for (row, text) in rows {
+        assert_eq!(text.matches('\0').count(), 1, "{row}: {text:?}");
+        let (step, record, evidence) = preflight_in(lane, machine, &text, None);
+        assert_eq!(step.code, Some(1), "{row}: {}", step.stderr);
+        let failure = kept(&evidence.join("failure.txt"), &step, row);
+        let named = record
+            .strip_prefix(lane.path("root"))
+            .expect("the record stands under the root");
+        let reason = format!("{} holds a NUL byte", named.display());
+        assert!(failure.contains(&reason), "{row}: {failure}");
+        assert!(
+            absent(&evidence.join("native.txt")),
+            "{row}: the lane named the record's lineage"
+        );
+        let (step, record, evidence) = preflight_in(lane, machine, &text.replace('\0', ""), None);
+        let native = kept(&evidence.join("native.txt"), &step, row);
+        let line = format!("- install record lineage {}", hexdigest(&bytes(&record)));
+        assert!(native.contains(&line), "{row}: {native}");
+    }
+}
+
+#[test]
+fn preflight_ends_at_a_count_of_the_record_s_nul_bytes_that_fails() {
+    let set = measured_install(&ARCHIVES);
+    let failing = concat!(
+        "#!/usr/bin/env bash\nPATH=${PATH#*:}\n",
+        "case \"$*\" in '-cd \\0') exit 2 ;; esac\nexec tr \"$@\"\n",
+    );
+    executable(&set.lane.bin().join("tr"), failing);
+    let (step, record, evidence) = preflight_in(&set.lane, &set.machine, &set.lineage, None);
     assert_eq!(step.code, Some(1), "{}", step.stderr);
-    let failure = kept(&evidence.join("failure.txt"), &step, "a stale lineage");
-    let reason = "records a lineage this install does not measure";
-    assert!(failure.contains(reason), "{failure}");
-    let (step, record, evidence) = preflight_in(lane, machine, &format!("{notes}{lineage}"), None);
-    let native = kept(&evidence.join("native.txt"), &step, "the measured lineage");
-    let line = format!("- install record lineage {}", hexdigest(&bytes(&record)));
-    assert!(native.contains(&line), "{native}");
+    let failure = kept(&evidence.join("failure.txt"), &step, "a failed count");
+    let named = record
+        .strip_prefix(set.lane.path("root"))
+        .expect("the record stands under the root");
+    let reason = format!("reading {} failed", named.display());
+    assert!(failure.contains(&reason), "{failure}");
+    assert!(
+        absent(&evidence.join("native.txt")),
+        "the lane named the record's lineage"
+    );
 }
 
 #[test]

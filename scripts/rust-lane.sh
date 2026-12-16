@@ -409,7 +409,7 @@ step() {
 # lineage, `unrecorded` otherwise. native_identity appends NATIVE_LINEAGE to PINS.
 native_identity() {
   local includedir=$INCLUDEDIR libdir flags cflags libs roots line normalized sanitizer record records=() output compilers archives
-  local configure_sha configure_keys measured lineage installs targets=() forms i status=0 found=0 linked
+  local configure_sha configure_keys measured lineage installs targets=() forms i status=0 found=0 linked nuls
   libdir=$(native_pc --variable=libdir libdpdk 2>"$EVIDENCE/pkg-config.txt") \
     || fail "DPDK pkg-config: $(cat "$EVIDENCE/pkg-config.txt")"
   flags=$(native_pc --cflags libdpdk spdk_nvme spdk_env_dpdk 2>"$EVIDENCE/pkg-config.txt") \
@@ -439,6 +439,8 @@ native_identity() {
     [ "${forms[i + 1]:-}" != "${forms[0]}" ] || records+=("${installs[i]}")
   done
   [ "${#records[@]}" -eq 1 ] || fail "${#records[@]} install records name \`$line\`"
+  nuls=$(LC_ALL=C tr -cd '\0' < "${records[0]}" | wc -c) || fail "reading ${records[0]} failed"
+  [ "$nuls" -eq 0 ] || fail "${records[0]} holds a NUL byte; an install record is text"
   output=$(sed -n 's/^Output: //p' "${records[0]}")
   [ -d "crates/spdk-sys/src/generated/outputs/$output" ] \
     || fail "${records[0]} names the output $output, which crates/spdk-sys/src/generated/outputs lacks"
