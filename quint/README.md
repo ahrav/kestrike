@@ -387,16 +387,19 @@ and that start or one a signal ends there leaves `failure.txt` and
 checkout's top, or stands in a repository's Git directory: its physical path
 holds a step named `.git`, or stands at or under the Git directory or the
 common directory of a repository, which a linked work tree shares. A lane
-whose own checkout is a work tree inside its bare repository runs with an
-`EVIDENCE` inside that checkout. The lane
+whose own checkout is a work tree inside its bare repository ends that way
+at every `EVIDENCE` inside that checkout: give it an `EVIDENCE` outside that
+repository's directory. The lane
 asks Git for both directories, with
 `git rev-parse --path-format=absolute --git-dir` and `--git-common-dir`, at
 `EVIDENCE` and at each directory above it that holds an entry `.git`,
 resolves each answer and ends where Git gives none or gives an answer that is
-no absolute path. It ends by the entries alone at a directory with no `.git`
+no absolute path. It ends by the entries alone at each of those directories,
+with or without `.git`,
 that holds `HEAD` beside `objects` or `commondir` as a Git directory does,
-a symbolic link with no target counted. `--path-format=absolute` is a word of Git 2.31 and later,
-and the judge's read of an unborn HEAD uses `git show-ref --exists`, a word
+a symbolic link with no target counted. Each Git read of the lane starts
+with `GIT_NO_LAZY_FETCH=1`. `--path-format=absolute` is a word of Git 2.31 and later,
+and the lane's and the judge's read of an unborn HEAD use `git show-ref --exists`, a word
 of Git 2.43 and later: run the lane with Git 2.43 or later. Under
 `.git/refs/heads` each record's name is a branch's loose ref and `quint` the
 branches below that name, which the removal would unlink. A run and a shard
@@ -404,7 +407,10 @@ end the same way at a file that a repository above `EVIDENCE` tracks
 anywhere under it, at a Git work tree under it and at an `EVIDENCE` that is
 a symbolic link. Each of the three ends as well at a repository above
 `EVIDENCE` that holds a commit and no index file, where Git lists no
-tracked entry. A join ends that way at a tracked path at or under one of
+tracked entry: at a missing index the lane reads the branch with
+`git symbolic-ref HEAD` and goes on only where `git show-ref --exists`
+exits 2 for it. Each ends too at a listing of tracked entries that writes
+to standard error. A join ends that way at a tracked path at or under one of
 the nine entries of `JOIN` that it removes or that its judge writes
 (`failure.txt`, `cargo-config.json`, `config.txt`, `credit.json`, `exit.txt`,
 `report.json`, `receipt.json`, `quint-shards.json` and `pins.txt`) and at a
