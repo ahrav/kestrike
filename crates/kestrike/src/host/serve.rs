@@ -914,8 +914,10 @@ where
 /// [`serve`] calls this behind its unwind boundary, and a caller that steps [`turn`] itself calls it behind a
 /// turn whose unwind it contained, ahead of its teardown. The turn that unwound takes the readings a completed
 /// turn takes: the tenure's one attempt at its [`recovery_line`], for a span that turn's poll closed and no turn
-/// wrote, and then [`ended`], whose first reading of a lost volume withdraws the storage's readiness. Each
-/// reading has an unwind boundary of its own, so a sink that unwinds under the line keeps the exits' reading.
+/// wrote, and then the volume's loss ([`Owner::lost`]), whose first reading of a lost volume withdraws the
+/// storage's readiness. The loss is read for a poisoned owner too, where [`ended`] returns ahead of it: a poll
+/// that unwound ahead of the volume's tick leaves a device that was lost since the turn before unread. Each
+/// reading has an unwind boundary of its own, so a sink that unwinds under the line keeps the loss's reading.
 pub fn unwound<'a, P, D, T>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
     (recorded, record): (&mut bool, &mut (dyn std::io::Write + '_)),
@@ -928,7 +930,9 @@ where
     if !*recorded {
         let _ = contain(|| record_line(owner, recorded, record));
     }
-    let _ = contain(|| ended(owner));
+    // The loss reading, whatever ended the turn: [`ended`] returns for a poisoned owner ahead of it, and a poll
+    // that unwound ahead of the volume's tick poisons the owner with a lost device unread.
+    let _ = contain(|| owner.lost());
     Exit::Rerun(Rerun::Unwound)
 }
 

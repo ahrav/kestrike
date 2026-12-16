@@ -1641,6 +1641,41 @@ fn an_owner_poisoned_before_its_serving_turn_reruns() {
     });
 }
 
+/// A turn whose poll unwinds ahead of the volume's tick, over a device that was lost since the turn before,
+/// leaves the owner poisoned with the loss unread: the storage's readiness still reads `Live`. The readings
+/// behind the unwound turn read the loss all the same and withdraw that readiness ahead of the teardown, where
+/// the exit reading of a completed turn returns for the poisoned owner ahead of the loss.
+#[test]
+fn a_poll_that_unwinds_ahead_of_the_volume_s_tick_still_reads_a_lost_device() {
+    use crate::net::owner_tests::RECLAIM_UNWINDS;
+    use crate::storage::Readiness;
+    staged(|mut stage| {
+        let mut owner = stage.owner.take().unwrap();
+        let now = stage.rounds.round();
+        owner.poll(now);
+        assert_eq!(owner.readiness(), Readiness::Live);
+        stage.rounds.control.set_gone();
+        RECLAIM_UNWINDS.set(true);
+        let now = stage.rounds.round();
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| owner.poll(now)));
+        assert!(unwound.is_err());
+        assert_eq!(super::ended(&owner), Some(Exit::Rerun(Rerun::Poisoned)));
+        assert_eq!(
+            owner.readiness(),
+            Readiness::Live,
+            "the poll unwound ahead of the volume's tick, so nothing read the loss"
+        );
+        let mut recorded = false;
+        let exit = super::unwound(&owner, (&mut recorded, &mut std::io::sink()));
+        assert_eq!(exit, Exit::Rerun(Rerun::Unwound));
+        assert_ne!(
+            owner.readiness(),
+            Readiness::Live,
+            "the loss reading withdrew the storage's readiness"
+        );
+    });
+}
+
 /// A record sink that refuses the line takes one write attempt for the tenure: a second completed GET adds none,
 /// and the refusal changes neither the exit nor the teardown. A sink that answers `Interrupted`, and one that
 /// takes a part of the line, are offered the line once too: the write is one `write` call, where `write_all`
