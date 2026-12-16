@@ -27,7 +27,7 @@
 //! directory above it, the manifest and each approved module file must be
 //! root-owned and writable by root only.
 //!
-//! For an ENI the host and the deployment must hold four more things,
+//! For an ENI the host and the deployment must hold five more things,
 //! which a release reads and cannot check. The host's `ip` is iproute2 5.5
 //! or newer: from that release its link listing prints each device's
 //! alternative names. From the bind to the release the deployment keeps the
@@ -35,9 +35,16 @@
 //! release names the ENI by the word `if<N>` and tells its routes by its
 //! link line's name, and it finds another device under either only in the
 //! link listing it reads. That listing hides such a device behind a link's
-//! alias that holds a newline, or a backslash ahead of the word `altname`,
-//! and a listing the kernel interrupted, which `ip` prints with a warning
-//! and ends with success, is read as whole. The mappings file holds each
+//! alias that holds a newline, and a listing the kernel interrupted, which
+//! `ip` prints with a warning and ends with success, is read as whole. A
+//! link's alias that holds a backslash ahead of the words `altname if<N>`
+//! reads as that alternative name, since `ip` prints the alias's backslash
+//! as it prints its own separator: the release then fails at its `network`
+//! step with the mappings file kept, while the alias stands. The host's
+//! table names file names no routing table `all`: a bind and a release ask
+//! `ip` for the routes of `table all`, `ip` looks the word up among the
+//! table names first, and the listings then hold that one table. The
+//! mappings file holds each
 //! route as a bind wrote it: a route another hand wrote into it, with a
 //! `table` word or a type of service in another spelling than `ip` lists,
 //! is outside what a release compares. And the host's name files for

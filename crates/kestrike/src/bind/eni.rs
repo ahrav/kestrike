@@ -1501,9 +1501,12 @@ pub(crate) fn link_index(word: &str) -> Option<u32> {
 /// altname, from `words`, the line's words behind its leading index:
 /// `d1: <BROADCAST> ...\    altname x9\    altname if2`, where a backslash
 /// ends each line of the device's listing. `altname` counts as the field's
-/// keyword only behind a word that ends in that backslash, where `ip`
-/// prints it: the same word inside a link's alias, which `ip` prints as it
-/// stands, names no altname.
+/// keyword only behind a word that ends in a backslash, as the listing's
+/// separator does, and the word behind the keyword is the altname, less the
+/// backslashes that end it. `ip` prints a link's alias as it stands: the
+/// word `altname` inside an alias names no altname, unless the alias's word
+/// ahead of it ends in a backslash of its own, as in the alias
+/// `x\ altname if2`, which reads as the altname `if2`.
 pub(crate) fn held_as<'l>(mut words: impl Iterator<Item = &'l str>, word: &str) -> bool {
     let Some(mut before) = words.next() else {
         return false;
@@ -2797,14 +2800,24 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   alternative name goes unseen.
 /// - The deployment keeps the ENI's name off every other device's name and
 ///   alternative names from the bind to the release. The read finds such a
-///   device only by the link lines it is given, and the next two limits
+///   device only by the link lines it is given, and the next three limits
 ///   bound what those lines show.
-/// - A link's alias that holds a newline, or a backslash ahead of the word
-///   `altname`, can hide the device that holds the word `if<index>`: `ip`
-///   prints an alias as it stands.
+/// - A link's alias that holds a newline can hide the device that holds the
+///   word `if<index>`: `ip` prints an alias as it stands, and the altnames
+///   behind the newline print on a line no index leads.
+/// - A link's alias that holds a backslash ahead of the words
+///   `altname if<index>` reads as that alternative name, since `ip` prints
+///   the alias's backslash as it prints its own separator: the device reads
+///   as holding the word, and a release fails at its `network` step with
+///   the record kept while the alias stands.
 /// - A link listing the kernel interrupted is read as whole. `ip` prints
 ///   such a listing with a warning on its standard error and ends with
 ///   success, and a device it left out goes unseen.
+/// - A table names file of the host that names a routing table `all`
+///   narrows the read. Both route listings, and a bind's capture, ask for
+///   `table all`; `ip` looks the word up among the table names first, and
+///   the listings then hold that one table. The deployment names no table
+///   `all`.
 /// - A recorded route is one a capture wrote. A record another hand wrote,
 ///   with a `table` word or a type of service in another spelling than `ip`
 ///   lists, is outside what the read compares.
