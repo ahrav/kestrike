@@ -137,7 +137,12 @@ impl Cycle {
         let scratch = Scratch::new();
         let base = base(scratch.path());
         let line = super::record::identity(&base, super::sim::SERIAL, "nvme1n1");
-        state::publish(scratch.path(), super::record::IDENTITY, line.as_bytes()).unwrap();
+        state::publish(
+            &scratch.anchored(),
+            super::record::IDENTITY,
+            line.as_bytes(),
+        )
+        .unwrap();
         Self {
             scratch,
             base,
@@ -159,17 +164,17 @@ impl Cycle {
         self.scratch.path()
     }
 
+    fn held(&self) -> std::path::PathBuf {
+        self.scratch.anchored()
+    }
+
     fn publish(&self, kind: &str, ordinal: u64, line: &str) {
+        let held = self.held();
         if kind == "open" {
             let entry = tenure_record(&self.base, ordinal);
-            state::publish(
-                self.dir(),
-                &record_name("tenure", ordinal),
-                entry.as_bytes(),
-            )
-            .unwrap();
+            state::publish(&held, &record_name("tenure", ordinal), entry.as_bytes()).unwrap();
         }
-        state::publish(self.dir(), &record_name(kind, ordinal), line.as_bytes()).unwrap();
+        state::publish(&held, &record_name(kind, ordinal), line.as_bytes()).unwrap();
     }
 
     fn tenure<'a, T>(
@@ -1089,8 +1094,7 @@ fn serial_held_refuses_a_mappings_record_of_another_serial() {
     let cycle = Cycle::new();
     let (dir, base) = (cycle.dir(), &cycle.base);
     let mappings = super::binding::Record::sample();
-    let path = super::binding::mappings_path(dir);
-    mappings.write(dir);
+    mappings.write(&cycle.held());
     assert!(
         serial_held(dir, base).unwrap_err().contains("mappings"),
         "the identity record's serial is another device's"
@@ -1098,18 +1102,19 @@ fn serial_held_refuses_a_mappings_record_of_another_serial() {
     let (recorded, _) = mappings.standing(super::binding::Check::Current).unwrap();
     let serial = recorded.serial();
     let line = super::record::identity(base, serial, "nvme1n1");
-    state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+    state::publish(&cycle.held(), super::record::IDENTITY, line.as_bytes()).unwrap();
     assert_eq!(serial_held(dir, base).as_deref(), Ok(serial));
     let other = mappings.swapped("vol0123456789abcdef1", recorded.bdf());
     if let Some(forged) = other.restated(serial) {
-        forged.write(dir);
+        forged.write(&cycle.held());
         let refused = serial_held(dir, base).unwrap_err();
         assert!(
             refused.contains("a serial of another volume ID"),
             "{refused}"
         );
     }
-    std::fs::write(&path, "format=4\n").unwrap();
+    let held = super::binding::mappings_path(&cycle.held());
+    std::fs::write(held, "format=4\n").unwrap();
     assert!(serial_held(dir, base).is_err(), "an unreadable record");
 }
 
@@ -2488,7 +2493,7 @@ fn a_start_or_open_record_of_another_run_cycle_form_or_ordinal_is_refused() {
     let open: Value = serde_json::from_str("{\"authority\":\"fixture\",\"coverage\":\"harness\",\"cycle\":4,\"fallback\":null,\"form\":1,\"format_version\":32772,\"generation\":3,\"open\":\"cold\",\"ordinal\":1,\"owner_file\":false,\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}").unwrap();
     let write = |kind: &str, value: &Value| {
         let line = format!("{value}\n");
-        state::publish(dir, &record_name(kind, 1), line.as_bytes()).unwrap();
+        state::publish(&scratch.anchored(), &record_name(kind, 1), line.as_bytes()).unwrap();
     };
     write("start", &start);
     write("open", &open);
@@ -3664,7 +3669,7 @@ fn an_identity_serial_that_is_empty_or_holds_a_space_or_a_line_feed_is_refused()
     );
     for serial in ["", "vol 0", "vol0\n", "vol=0", "vol0\u{e9}"] {
         let line = super::record::identity(base, serial, "nvme1n1");
-        state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+        state::publish(&cycle.held(), super::record::IDENTITY, line.as_bytes()).unwrap();
         let refused = serial_held(dir, base);
         assert!(
             refused
@@ -3674,7 +3679,7 @@ fn an_identity_serial_that_is_empty_or_holds_a_space_or_a_line_feed_is_refused()
         );
     }
     let line = super::record::identity(base, "vol-0Ab", "nvme1n1");
-    state::publish(dir, super::record::IDENTITY, line.as_bytes()).unwrap();
+    state::publish(&cycle.held(), super::record::IDENTITY, line.as_bytes()).unwrap();
     assert_eq!(serial_held(dir, base).as_deref(), Ok("vol-0Ab"));
 }
 
@@ -4296,7 +4301,7 @@ fn drawn_names() -> Vec<String> {
     use super::binding::{OwnerLock, Record};
     let scratch = super::device_tests::BuildScratch::new();
     let dir = scratch.path();
-    Record::sample().write(dir);
+    Record::sample().write(&scratch.anchored());
     let mut lock = OwnerLock::acquire(dir).unwrap();
     let names = || -> std::collections::BTreeSet<String> {
         let entries = std::fs::read_dir(dir).unwrap();
@@ -4322,7 +4327,12 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
     let mut rig = rig(&arena);
     let (dir, shape, base) = (scratch.path(), shape(), base(scratch.path()));
     let start = start_record(&base, 1, BOOT, (1, None, None), true);
-    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    state::publish(
+        &scratch.anchored(),
+        &record_name("start", 1),
+        start.as_bytes(),
+    )
+    .unwrap();
     let names = || -> BTreeSet<String> {
         let entries = std::fs::read_dir(dir).unwrap();
         let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
@@ -4405,4 +4415,16 @@ fn an_owner_s_tenure_on_a_stand_in_writes_the_names_its_reserve_lists() {
     let behind = wrote.len() - 1 + release + store.len() + 1;
     assert_eq!(behind, OWNER_REMAINDER, "behind the attach");
     assert_eq!(behind + 2, OWNER_RESERVE, "with the tenure record");
+}
+
+#[test]
+fn a_cycle_whose_root_names_another_directory_publishes_its_records_into_the_directory_it_holds() {
+    let cycle = Cycle::beside();
+    let root = cycle.dir().to_owned();
+    let held = super::device_tests::beside_a_substitute(&root, Path::new(""), || {
+        cycle.publish("open", 1, "{}\n");
+    });
+    for name in [record_name("open", 1), record_name("tenure", 1)] {
+        assert!(held.contains(&name.clone().into()), "{name}: {held:?}");
+    }
 }
