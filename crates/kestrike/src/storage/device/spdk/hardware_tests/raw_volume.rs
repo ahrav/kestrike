@@ -41,7 +41,7 @@
 //!   queue of prefill commands. A tape whose open section holds more than 2^25 rows inside `steady_s` is refused
 //!   before the attach, and a rate part that fills the storage ends the case with no line of the part written.
 //!   Above a `saturation_s` of 111 seconds the 2^25 rows, and not the 300,000 rows a second, bound the rate a
-//!   part can hold: 2^25 rows divided by the span.
+//!   part can hold: 2^25 rows divided by the part's `saturation_s`.
 //! - FLUSH: the driver's commands are read, write and reservation. A plan whose `raw_flush` is true asks for a
 //!   flush behind each write, so the case refuses it, and the case runs only on a volume whose Identify data
 //!   admits durable completions: whole, of the attached volume, and reporting the volatile write cache absent.
@@ -1207,7 +1207,8 @@ unsafe fn timed<D: Disk>(
     let inputs = (plan, tape, commit);
     // SAFETY: `shape` is of this disk's geometry, and the rest is the caller's promise for this call.
     unsafe { run(disk, arena, shape, inputs, rows, clock, &mut out) }?;
-    // The run's last flush handed every byte to the file; this sync also settles the file's length.
+    // The run's last flush settled every byte and the file's length; this sync also settles the metadata a sync
+    // of the data may leave, once, behind the last timed part.
     let synced = out.0.get_ref().sync_all();
     synced.map_err(|error| format!("the samples file is not synced: {error}"))
 }
