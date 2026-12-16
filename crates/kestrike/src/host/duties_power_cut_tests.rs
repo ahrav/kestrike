@@ -28,7 +28,7 @@ use crate::failover::evidence::Registrant;
 use crate::host::fallback::{Fallback, fall_back};
 use crate::host::serve::Custody;
 use crate::host::serve::loop_tests::{
-    TRUSTED, staged_fresh, staged_over_on, staged_reading_on, staged_restart_as,
+    TRUSTED, staged_fresh, staged_over_on, staged_reading_on, staged_restart_as, staged_single,
 };
 use crate::storage::device::Operation;
 use crate::storage::device::sim::Captured;
@@ -37,6 +37,8 @@ use crate::storage::{IO_UNIT, SECTOR};
 
 #[path = "duties_full_volume_tests.rs"]
 mod full_volume_tests;
+#[path = "duties_single_reach_tests.rs"]
+mod single_reach_tests;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Mutation {
@@ -96,6 +98,9 @@ struct Left {
     own: Option<(u64, u64)>,
     /// `live` holds the tenure owner's answer to a GET of each key, read from the round `Press::probe` sets.
     live: Option<BTreeMap<u8, Got>>,
+    /// The capture starts the tenure's duties refused, and whether a checkpoint slot stood free, both at the last
+    /// serving turn.
+    stuck: (u64, bool),
     /// `pressed` counts, for a tenure under a [`Press`]: `[0]` INVALIDATEs that removed nothing, `[1]` FILLs whose
     /// reservation was refused, `[2]` FILLs of a key the ledger held, and at the last serving turn `[3]` resident
     /// slots, `[4]` retired slots and `[5]` free units.
@@ -117,7 +122,14 @@ struct Press {
 }
 
 thread_local! {
+    /// While set to `(lost, refusals)`, a tenure's store loses its first `lost` Publishes, each with an unknown
+    /// reply and no commit, and the tenure stops mutating once its suffix log refused `refusals` FILL publications
+    /// and INVALIDATEs.
+    static STANDSTILL: Cell<Option<(u32, u64)>> = const { Cell::new(None) };
     static PRESS: Cell<Option<Press>> = const { Cell::new(None) };
+    /// While set, the full-volume sweeps run over a device one host reaches, of `Attached` reach where the value is
+    /// true and of `Instance` reach otherwise.
+    static SINGLE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 fn pressed<R>(press: Press, body: impl FnOnce() -> R) -> R {
@@ -252,6 +264,9 @@ enum Start {
     Fresh,
     /// A same-host restart over the reservation table an earlier tenure of the volume left.
     Table(Vec<Registrant>, u8),
+    /// A tenure over a device one host reaches: the single-reach fresh sequence while the shard record stands at
+    /// `E = 0`, and the single-reach restart above it.
+    Single,
 }
 
 fn table_of(registry: &Control) -> (Vec<Registrant>, u8) {
@@ -261,7 +276,7 @@ fn table_of(registry: &Control) -> (Vec<Registrant>, u8) {
 
 fn registry_of(start: &Start) -> Control {
     match start {
-        Start::Owner | Start::Fresh => crate::host::recover_tests::own_holds(),
+        Start::Owner | Start::Fresh | Start::Single => crate::host::recover_tests::own_holds(),
         Start::Table(entries, rtype) => {
             let registry = crate::storage::gate_fixture::registry();
             registry.borrow_mut().entries = entries.clone();
@@ -380,6 +395,35 @@ fn stored_record(store: &Shared) -> ShardRecord {
 struct Faulty {
     inner: Shared,
     arms: Option<Choices>,
+    /// The Publishes still to lose: each write that names another checkpoint than the store's shard record takes an
+    /// unknown reply and commits nothing while the count is above zero.
+    lost_publishes: u32,
+}
+
+impl Faulty {
+    /// Whether `write` on `key` is a shard-record write that names another checkpoint than the stored record.
+    fn publishes(&self, key: &Key, write: &crate::storage::store::Write) -> bool {
+        let crate::storage::store::Write::Exact { value, .. } = write else {
+            return false;
+        };
+        let Key::Shard(_) = key else {
+            return false;
+        };
+        use crate::failover::records::Record;
+        let named = ShardRecord::decode(value)
+            .ok()
+            .map(|record| record.checkpoint);
+        let stored = self
+            .inner
+            .0
+            .borrow()
+            .current(key)
+            .map(|item| item.value.clone());
+        let before = stored
+            .and_then(|bytes| ShardRecord::decode(&bytes).ok())
+            .map(|record| record.checkpoint);
+        matches!((named, before), (Some(Some(next)), Some(prior)) if Some(next) != prior)
+    }
 }
 
 impl crate::storage::store::Store for Faulty {
@@ -416,6 +460,10 @@ impl crate::storage::store::Store for Faulty {
                 Arm::Duplicate,
             ][arms.next(9) as usize];
             self.inner.schedule(arm);
+        }
+        if self.lost_publishes > 0 && self.publishes(key, write) {
+            self.lost_publishes -= 1;
+            self.inner.schedule(Arm::Timeout { commit: false });
         }
         self.inner.write(key, write)
     }
@@ -479,10 +527,13 @@ fn tenure(
     let taken = Rc::clone(&left);
     let ran = crate::sim::unwind::caught(|| {
         let served = |mut stage: Stage<'_>| {
+            let standstill = STANDSTILL.get();
             let faulty = Faulty {
                 inner: stage.store.clone(),
                 arms: shape.faults.map(Choices::of),
+                lost_publishes: standstill.map_or(0, |(lost, _)| lost),
             };
+            let stuck = Cell::new((0u64, true));
             let mut bounds = wide();
             if let Some(flush_ns) = PRESS.get().and_then(|press| press.flush_ns) {
                 bounds.limits.flush_ns = flush_ns;
@@ -595,6 +646,7 @@ fn tenure(
                             own: own.get(),
                             live: None,
                             pressed: counted.get(),
+                            stuck: stuck.get(),
                         });
                         dead.set(true);
                     }
@@ -612,12 +664,23 @@ fn tenure(
                         let log = storage.with_suffix(|log| {
                             (log.idle(), log.head(), log.durable(), log.capacity())
                         });
+                        let pass = duties.capture.as_ref().map(|capture| {
+                            let pass = format!("{:?}", capture.pass);
+                            pass.chars().take(60).collect::<String>()
+                        });
                         failure.replace(Some(format!(
-                            "the tenure stalled past {CYCLE_TURNS} turns at {mutations} mutations: {}; publications {} History {} counts {:?} log {log:?}",
+                            "the tenure stalled past {CYCLE_TURNS} turns at {mutations} mutations: {}; publications {} History {} counts {:?} log {log:?} open {:?} pass {pass:?} unsettled {} writing {} stepping {} viewed {} read {:?} authority {:?}",
                             last.borrow(),
                             published(&duties),
                             histories.get(),
                             counted.get(),
+                            duties.open,
+                            duties.unsettled.is_some(),
+                            duties.writing,
+                            duties.stepping,
+                            duties.viewed_tenure,
+                            duties.read.as_ref().map(|read| (read.value().attempts, read.value().checkpoint.is_some(), read.value().ancestry.as_slice().len())),
+                            owner.authority_report().state,
                         )));
                     }
                     set_clock(storage, &[Some(nanos(now))]);
@@ -626,6 +689,13 @@ fn tenure(
                         let _ = storage.service_fills(crate::index::ShardIndex(shard), 2, &mut budget);
                     }
                     publications.set(published(&duties));
+                    stuck.set((
+                        duties.capture.as_ref().map_or(0, |capture| capture.refused),
+                        match &duties.possible {
+                            crate::host::duties::Set::Here(possible) => possible.free_slot().is_some(),
+                            _ => stuck.get().1,
+                        },
+                    ));
                     if owner.held_invalidations() == 0 {
                         covers_acked.set(covers.borrow().len());
                     }
@@ -655,6 +725,8 @@ fn tenure(
                         }
                         None => published_at.is_none_or(|at| mutations < at + 3),
                     };
+                    let mutating = mutating
+                        && !standstill.is_some_and(|(_, refusals)| histories.get() >= refusals);
                     if let (Some(_), Some(ledger)) =
                         (press, storage.pool_report().and_then(|report| report.ledger))
                     {
@@ -814,6 +886,7 @@ fn tenure(
                 own: own.get(),
                 live: probed.get().then(|| live.take()),
                 pressed: counted.get(),
+                stuck: stuck.get(),
             }))
         };
         match (acquire, shape.wide()) {
@@ -835,6 +908,19 @@ fn tenure(
                 MADE.get().unwrap_or(plain_storage),
                 served,
             ),
+            (Start::Single, _) => {
+                staged_single(volume, MADE.get().unwrap_or(plain_storage), move |staged| {
+                    match staged {
+                        Ok(stage) => {
+                            let mut served = served;
+                            served(stage)
+                        }
+                        Err((exit, outcome)) => {
+                            Err(format!("the bring-up ended {exit:?} with {outcome:?}"))
+                        }
+                    }
+                })
+            }
         }
     });
     let cut_left = left.borrow_mut().take();
@@ -928,6 +1014,17 @@ fn restart_over(store: &Shared, media: &Media, wide: bool, acquire: &Start) -> O
                 registry,
                 MADE.get().unwrap_or(plain_storage),
                 read_keys,
+            ),
+            (Start::Single, _) => staged_single(
+                volume,
+                MADE.get().unwrap_or(plain_storage),
+                |staged| match staged {
+                    Err((exit, outcome)) => Opened::Short {
+                        exit: format!("{exit:?}"),
+                        outcome: format!("{outcome:?}"),
+                    },
+                    Ok(stage) => read_keys(stage),
+                },
             ),
         })
     });
@@ -1171,6 +1268,14 @@ enum Base {
     /// A volume a fresh first acquisition formatted over a device of one-sector atomic writes, whose metadata area
     /// is sealed.
     Sealed,
+    /// A volume the single-reach fresh sequence enrolled and formatted, of `Attached` reach where `attached` is set
+    /// and of `Instance` reach otherwise, over a sealed metadata area where `sealed` is set. With `fresh` the swept
+    /// tenure is that first tenure, on blank media.
+    Single {
+        sealed: bool,
+        attached: bool,
+        fresh: bool,
+    },
 }
 
 fn sweep(
@@ -1180,14 +1285,20 @@ fn sweep(
     shape: Shape,
     over: Base,
 ) -> Result<Swept, String> {
-    let sealed = over == Base::Sealed;
+    let sealed = matches!(over, Base::Sealed | Base::Single { sealed: true, .. });
+    let single = match over {
+        Base::Single {
+            attached, fresh, ..
+        } => Some((single_reach_tests::reach_of(attached), fresh)),
+        Base::Warm | Base::Dropped | Base::Sealed => None,
+    };
     let _facts = sealed.then(|| {
         crate::storage::volume_fixture::OneBlock::hold(crate::storage::device::BlockWrite::Sealed)
     });
     let mut choices = Choices::of(seed);
     let mut reached = Reached::default();
     let from = |base: &(Shared, Media)| (copied_store(&base.0), copied_media(&base.1));
-    let (base, held, acquire) = match sealed {
+    let (base, held, acquire) = match sealed || single.is_some() {
         false => {
             let (mut base, mut held) = match over {
                 Base::Dropped => {
@@ -1199,7 +1310,9 @@ fn sweep(
                     }
                     ((store, media), Held::new())
                 }
-                Base::Warm | Base::Sealed => (warm_volume_certified(0), warm_objects()),
+                Base::Warm | Base::Sealed | Base::Single { .. } => {
+                    (warm_volume_certified(0), warm_objects())
+                }
             };
             for at in 0..prior {
                 (base, _, _) = contained((seed, at), || {
@@ -1208,9 +1321,21 @@ fn sweep(
             }
             (base, held, Start::Owner)
         }
+        true if matches!(single, Some((_, true))) => {
+            let blank = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
+            let (reach, _) = single.expect("a single-reach base");
+            let store = single_reach_tests::single_store(reach);
+            ((store, blank), Held::new(), Start::Single)
+        }
         true => {
             let blank = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
-            let store = crate::host::duties::capture_tests::fresh_store();
+            let (store, start) = match single {
+                Some((reach, _)) => (single_reach_tests::single_store(reach), Start::Single),
+                None => (
+                    crate::host::duties::capture_tests::fresh_store(),
+                    Start::Fresh,
+                ),
+            };
             let fills = &mut reached.fills;
             let earlier = Shape {
                 cover: false,
@@ -1222,13 +1347,16 @@ fn sweep(
                 &mut choices,
                 fills,
                 earlier,
-                &Start::Fresh,
+                &start,
                 None,
             )
             .map_err(|failure| format!("the fresh tenure: {failure}"))?;
             let mut held = state_after(&Held::new(), &first.acked, first.acked.len());
             let mut base = (first.store, first.media);
-            let acquire = Start::Table(first.table.0, first.table.1);
+            let acquire = match single {
+                Some(_) => Start::Single,
+                None => Start::Table(first.table.0, first.table.1),
+            };
             for at in 0..prior {
                 let next = tenure(
                     from(&base),
@@ -1306,10 +1434,26 @@ fn sweep(
             let again = match &acquire {
                 Start::Owner => Start::Owner,
                 Start::Fresh | Start::Table(..) => Start::Table(left.table.0.clone(), left.table.1),
+                Start::Single => Start::Single,
             };
             let (opened, behind) = match (shape.returned, shape.takeover) {
                 (true, _) => returned(&left.store, &left.media),
                 (false, true) => (taken_over(&left.store, &left.media), Vec::new()),
+                (false, false) if single.is_some() => {
+                    let substituted = single_reach_tests::substituted(&left.store);
+                    line.push_str(&substituted.0);
+                    let (opened, history, incarnations) =
+                        single_reach_tests::restarts(&left.store, &left.media);
+                    line.push_str(&history);
+                    let mut behind = substituted.1;
+                    if incarnations > 1 {
+                        behind.push(format!(
+                            "OPENS: {} starts ended short of Live",
+                            incarnations - 1
+                        ));
+                    }
+                    (opened, behind)
+                }
                 (false, false) => {
                     let opened = restart_over(&left.store, &left.media, shape.wide(), &again);
                     (opened, Vec::new())
@@ -1327,6 +1471,10 @@ fn sweep(
                     ));
                     marks = judged;
                     served_prefix = prefix;
+                }
+                Opened::Short { exit, outcome } if single.is_some() => {
+                    line.push_str(&format!(" -> Short {exit} {outcome}"));
+                    marks.push("HELD: three starts in a row ended short of Live".to_owned());
                 }
                 Opened::Short { exit, outcome } => {
                     let answer = fallen(&left.store, &left.media);

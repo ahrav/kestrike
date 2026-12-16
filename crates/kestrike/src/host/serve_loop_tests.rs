@@ -350,6 +350,67 @@ pub(crate) fn staged_restart_made_as<R>(
     )
 }
 
+/// What [`Stopping`] does at its next writes: the count of writes it still passes on, whether the write behind them
+/// commits, and the step that runs at that write.
+pub(crate) type WriteStop = (u64, bool, Box<dyn FnMut()>);
+
+thread_local! {
+    /// The stop the single-reach stage's store clients take, once.
+    pub(crate) static WRITE_STOP: RefCell<Option<WriteStop>> = const { RefCell::new(None) };
+}
+
+/// The store of a single-reach stage's sequence, label writes and fallback. It forwards each request to the shared
+/// store. Under a [`WRITE_STOP`] it counts the writes down, forwards the stopped write where the stop commits it,
+/// runs the stop's step and unwinds, as a process that ends at that write.
+#[derive(Clone)]
+pub(crate) struct Stopping(pub(crate) Shared);
+
+impl crate::storage::store::Store for Stopping {
+    fn read(
+        &mut self,
+        key: &Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        crate::storage::store::Store::read(&mut self.0, key)
+    }
+
+    fn write(
+        &mut self,
+        key: &Key,
+        write: &crate::storage::store::Write,
+    ) -> crate::storage::store::Outcome {
+        let stop = WRITE_STOP.with(|stop| {
+            let mut stop = stop.borrow_mut();
+            match stop.as_mut() {
+                Some((0, ..)) => stop.take(),
+                Some((left, ..)) => {
+                    *left -= 1;
+                    None
+                }
+                None => None,
+            }
+        });
+        if let Some((_, commits, mut then)) = stop {
+            if commits {
+                let _ = crate::storage::store::Store::write(&mut self.0, key, write);
+            }
+            then();
+            panic!("the process ends at a store write");
+        }
+        crate::storage::store::Store::write(&mut self.0, key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        crate::storage::store::Store::namespace(&self.0)
+    }
+}
+
+thread_local! {
+    /// While this holds a list, a stage whose bring-up ends short of `Live` runs the cold fallback on what the
+    /// bring-up returned, with a client of the stage's store, before the custody's teardown, and appends the
+    /// fallback's answer with the owner's open reason.
+    pub(crate) static FALLEN: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
 /// The serving clock of a [`Stage`]'s owner, which reads the rounds' time.
 pub(crate) type ServingClock = Box<dyn crate::storage::ServingClock>;
 
@@ -427,6 +488,53 @@ pub(crate) fn staged_by<R>(
 /// [`staged_by`] whose volume clock repeats `reading` from bring-up until a test queues another reading. `body`
 /// receives the `Live` stage if bring-up reaches `Live`; otherwise it receives the [`Short`] pair.
 fn staged_reading_by<R>(
+    held: (Control, crate::failover::evidence::Pair, bool),
+    volume: (Shared, Media),
+    made: (fn() -> Storage<TestPlatform>, u64, Reading),
+    recover: impl for<'a> FnOnce(
+        Reserving,
+        &'a BufferArena<TestPlatform>,
+        &'a dyn crate::storage::ServingClock,
+        ServingClock,
+    ) -> crate::host::Tenure<'a, TestPlatform, Reserving>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    staged_reading_reached(None, held, volume, made, recover, body)
+}
+
+/// A tenure of this host over a device one host reaches: the single-reach fresh sequence where the store's shard
+/// record stands at `E = 0`, and the single-reach restart above it, over the storage `make` builds. The driver
+/// states the record's reach and no reservation capacity, and the bring-up writes its label through a client of
+/// `store`. `body` receives the `Live` stage if bring-up reaches `Live`; otherwise it receives the [`Short`] pair.
+pub(crate) fn staged_single<R>(
+    (store, media): (Shared, Media),
+    make: fn() -> Storage<TestPlatform>,
+    body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
+) -> R {
+    let (_, own, reach) = crate::host::recover_reach_tests::single_role(&store);
+    let recovered = store.clone();
+    staged_reading_reached(
+        Some(reach),
+        (shared_table(Vec::new()), own, false),
+        (store, media),
+        (make, 0, TRUSTED),
+        move |disk, arena, _, serving| match crate::host::recover_reach_tests::recovered_serving(
+            &recovered, disk, arena, serving,
+        ) {
+            Recovery::Tenure(tenure) => *tenure,
+            Recovery::Ended(ended) => {
+                panic!("the sequence ended {:?} {:?}", ended.exit, ended.refusal)
+            }
+            Recovery::Waits => panic!("the role waits"),
+        },
+        body,
+    )
+}
+
+/// [`staged_reading_by`] over a device of `single` reach where one is given: the driver then states that reach for
+/// `own` and advertises no reservation capacity, and the bring-up takes a renewal over a client of the store.
+fn staged_reading_reached<R>(
+    single: Option<crate::failover::records::Reach>,
     (registry, own, driving): (Control, crate::failover::evidence::Pair, bool),
     (store, media): (Shared, Media),
     (make, ahead_us, reading): (fn() -> Storage<TestPlatform>, u64, Reading),
@@ -439,6 +547,22 @@ fn staged_reading_by<R>(
     body: impl for<'w> FnOnce(Result<Stage<'w>, Short>) -> R,
 ) -> R {
     let (disk, control) = host_over(&registry, &media, own);
+    let disk = match single {
+        Some(reach) => {
+            control.state_single_reach(own, reach);
+            disk.single_reach_driver()
+        }
+        None => disk,
+    };
+    let stopping = || {
+        crate::storage::store::Client::open(
+            Stopping(store.clone()),
+            crate::storage::store::sim::MemLog::default(),
+        )
+        .expect("a client of the stage's store")
+    };
+    let mut records = single.map(|_| stopping());
+    let mut renewal = records.as_mut().map(crate::host::renewal::Renewal::new);
     let arena = arena_with(16, 9);
     // A fresh acquisition's Register and Acquire complete only while the fencer's clock ticks the device.
     let fencing_clock: Box<dyn crate::storage::ServingClock> = if driving {
@@ -503,14 +627,35 @@ fn staged_reading_by<R>(
             },
             endpoint,
             &mut budget,
-            None,
+            renewal.as_mut(),
             || rounds.round(),
             super::tests::unread(&crate::host::link::Link::default()),
         )
     });
     let owner = match owner {
         Ok(owner) => owner,
-        Err(unbrought) => {
+        Err(mut unbrought) => {
+            FALLEN.with(|fallen| {
+                if let Some(answers) = fallen.borrow_mut().as_mut() {
+                    let reason = match &unbrought.custody {
+                        super::Custody::Owner(owner) => owner.open_reason().to_string(),
+                        super::Custody::Driver { .. } | super::Custody::Volume { .. } => {
+                            "no owner".to_owned()
+                        }
+                    };
+                    let answer = crate::host::fallback::fall_back(
+                        &HostGate::qualified(),
+                        &mut unbrought,
+                        &mut stopping(),
+                        &mut { crate::failover::report::RecoveryStatus::NO_ATTEMPT },
+                    );
+                    let answer = match answer {
+                        crate::host::fallback::Fallback::Dropped(_) => "Dropped".to_owned(),
+                        other => format!("{other:?}"),
+                    };
+                    answers.push(format!("{answer} after {reason}"));
+                }
+            });
             let Unbrought { exit, custody, .. } = *unbrought;
             let (_, outcome) = custody_reading(&custody);
             eprintln!("the bring-up ended {exit:?} with {outcome:?}");

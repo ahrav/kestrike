@@ -401,6 +401,9 @@ pub(crate) struct Reserving {
     pending: VecDeque<(CommandToken, ReservationCommand, DmaRange)>,
     /// Set once the inner device proved its stop; every later reservation submit refuses `DeviceGone`.
     stopped: bool,
+    /// Set for a driver of a device one host reaches: it advertises no reservation capacity, and its gate pass
+    /// reaches the simulated device, which admits medium commands from then on.
+    single: bool,
 }
 
 /// `inner` with an empty registrant table, and the handle on it.
@@ -468,10 +471,20 @@ pub(crate) fn reserving_as(
         limits: limits(),
         pending: VecDeque::new(),
         stopped: false,
+        single: false,
     }
 }
 
 impl Reserving {
+    /// The same driver over a device that states single reach: it reports no reservation limits and hands each gate
+    /// pass to the simulated device.
+    pub(crate) fn single_reach_driver(self) -> Self {
+        Self {
+            single: true,
+            ..self
+        }
+    }
+
     /// The double checks Reports against the same `limits` it advertises.
     pub(crate) fn with_limits(self, limits: ReservationLimits) -> Self {
         Self { limits, ..self }
@@ -641,16 +654,20 @@ unsafe impl Disk for Reserving {
         unsafe { self.inner.submit_write(token, device, memory) }
     }
 
-    fn admit_medium(&mut self, _gate: &super::Fenced) {
+    fn admit_medium(&mut self, gate: &super::Fenced) {
         let mut registry = self.registry.borrow_mut();
         let logged = registry.log.len();
         let after_medium = registry.medium > 0;
         registry.admissions.push((logged, after_medium));
         assert!(!registry.admission_panics, "the scripted admission panics");
+        drop(registry);
+        if self.single {
+            self.inner.admit_medium(gate);
+        }
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
-        Some(self.limits)
+        (!self.single).then_some(self.limits)
     }
 
     fn single_reach(&self) -> Option<super::super::device::SingleReach<'_>> {

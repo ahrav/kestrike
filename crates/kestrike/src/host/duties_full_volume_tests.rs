@@ -266,13 +266,17 @@ fn second_tenure(
     let volume = (copied_store(&left.store), copied_media(&left.media));
     let next = pressed(press, || {
         made(full.make, || {
+            let acquire = match SINGLE.get() {
+                Some(_) => Start::Single,
+                None => Start::Owner,
+            };
             tenure(
                 volume,
                 &belief,
                 &mut choices,
                 &mut fills,
                 shape,
-                &Start::Owner,
+                &acquire,
                 None,
             )
         })
@@ -289,7 +293,13 @@ fn second_tenure(
     if !(next.acked.iter()).any(|mutation| matches!(mutation, Mutation::Fill(..))) {
         marks.push("SECOND: the second tenure acknowledged no FILL".to_owned());
     }
-    match pressed(press, || restart_made(&next.store, &next.media, full.quiet)) {
+    let reopened = pressed(press, || match SINGLE.get() {
+        Some(_) => made(full.quiet, || {
+            restart_over(&next.store, &next.media, false, &Start::Single)
+        }),
+        None => restart_made(&next.store, &next.media, full.quiet),
+    });
+    match reopened {
         Opened::Live { served, .. } => {
             let fit = fits(&after, None, &served);
             marks.extend(fit.marks.into_iter().map(|mark| format!("SECOND {mark}")));
@@ -317,22 +327,39 @@ fn full_sweep(
     });
     let mut choices = Choices::of(seed);
     let mut fills = 0;
-    let (mut base, mut held, acquire) = if sealed {
+    let single = SINGLE.get();
+    let (mut base, mut held, acquire) = if sealed || single.is_some() {
         let blank = crate::storage::device::sim::media(crate::storage::volume_fixture::MEDIA);
-        let store = crate::host::duties::capture_tests::fresh_store();
+        let (store, start) = match single {
+            Some(attached) => (
+                single_reach_tests::single_store(single_reach_tests::reach_of(attached)),
+                Start::Single,
+            ),
+            None => (
+                crate::host::duties::capture_tests::fresh_store(),
+                Start::Fresh,
+            ),
+        };
         let volume = (store, blank);
-        let first = tenure(
-            volume,
-            &Held::new(),
-            &mut choices,
-            &mut fills,
-            shape,
-            &Start::Fresh,
-            None,
-        )
+        let first = pressed(full.press, || {
+            made(full.make, || {
+                tenure(
+                    volume,
+                    &Held::new(),
+                    &mut choices,
+                    &mut fills,
+                    shape,
+                    &start,
+                    None,
+                )
+            })
+        })
         .map_err(|failure| format!("the fresh tenure: {failure}"))?;
         let held = state_after(&Held::new(), &first.acked, first.acked.len());
-        let table = Start::Table(first.table.0, first.table.1);
+        let table = match single {
+            Some(_) => Start::Single,
+            None => Start::Table(first.table.0, first.table.1),
+        };
         ((first.store, first.media), held, table)
     } else {
         (warm_volume_certified(0), warm_objects(), Start::Owner)
@@ -355,6 +382,11 @@ fn full_sweep(
                 })
             })
         }
+        Start::Single => pressed(full.press, || {
+            made(full.quiet, || {
+                restart_over(&left.store, &left.media, false, &Start::Single)
+            })
+        }),
     };
     let run = |base: &(Shared, Media),
                held: &Held,
@@ -771,6 +803,29 @@ fn a_cut_at_every_round_of_a_tenure_that_evicts_over_a_sealed_metadata_area_rest
     let tally = full_sweep(HEADROOM, 1, 2, 4, (false, true, shaped(HEADROOM))).unwrap();
     unmarked_full(&tally);
     pressed_through(&tally);
+}
+
+#[test]
+fn a_cut_at_every_round_of_a_single_reach_tenure_that_evicts_restarts_on_objects_that_read() {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            SINGLE.set(None);
+        }
+    }
+    for (attached, sealed) in [(false, true), (true, false)] {
+        let _cleared = Cleared;
+        SINGLE.set(Some(attached));
+        let tally = full_sweep(HEADROOM, 1, 2, 2, (true, sealed, shaped(HEADROOM))).unwrap();
+        unmarked_full(&tally);
+        pressed_through(&tally);
+        assert_eq!(
+            tally.seconds > 0,
+            !sealed,
+            "{}: second tenures",
+            tally.whole
+        );
+    }
 }
 
 #[test]

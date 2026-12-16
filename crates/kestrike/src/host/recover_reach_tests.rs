@@ -172,6 +172,66 @@ where
     )
 }
 
+/// The role the store's shard record gives this host, the pair that role issues as, and the record's reach.
+pub(crate) fn single_role(
+    store: &Shared,
+) -> (
+    Role,
+    crate::failover::evidence::Pair,
+    crate::failover::records::Reach,
+) {
+    let (role, _, record) = survey(&mut client(store), shard(), inputs().holder()).unwrap();
+    (role, role_pair(role, store), record.reach)
+}
+
+/// The single-reach recovery of this host over `disk`, which states single reach for the pair of
+/// [`single_role`], under the tenure's serving clock `serving`: the fresh sequence at `E = 0` and the restart
+/// above it. The host-local source holds the local record for a restart and none for a fresh sequence, and no hold
+/// of an earlier incarnation.
+pub(crate) fn recovered_serving<'a, D: crate::storage::Disk>(
+    store: &Shared,
+    disk: D,
+    arena: &'a BufferArena<TestPlatform>,
+    serving: Box<dyn crate::storage::ServingClock>,
+) -> Recovery<'a, TestPlatform, D> {
+    let inputs = inputs();
+    let (role, _, record) = survey(&mut client(store), shard(), inputs.holder()).unwrap();
+    let own = role_pair(role, store);
+    let log = fresh_tests::Log::default();
+    let mut local = local_for(role, store, &log);
+    let connect = super::fencer::Admitted(move |_| Ok((disk, own, compared())));
+    let gate = HostGate::qualified();
+    let fencer = single_fencer(
+        &gate,
+        &mapped_at(record.reach),
+        (connect, admitted()),
+        arena,
+    )
+    .expect("the record's reach is single");
+    let mut sequence = crate::storage::store::Client::open(
+        crate::host::serve::loop_tests::Stopping(store.clone()),
+        crate::storage::store::sim::MemLog::default(),
+    )
+    .expect("a client of the store");
+    recover(
+        &gate,
+        (role, Reached::of(&record, execution_bytes())),
+        (&inputs, &[]),
+        Sources {
+            client: &mut sequence,
+            local: &mut local,
+            plane: &mut fresh_tests::plane(),
+            refusals: &mut Refusals::default(),
+        },
+        fencer,
+        serving,
+        (
+            &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
+            0,
+        ),
+    )
+}
+
 pub(crate) fn tenure<'a>(
     recovery: Recovery<'a, TestPlatform, SimDisk>,
 ) -> Tenure<'a, TestPlatform, SimDisk> {
