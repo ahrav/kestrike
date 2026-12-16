@@ -42,7 +42,7 @@ enum Held {
 
 impl HostGate {
     /// Public visibility makes `#[cfg(test)]` the access boundary for the external `compile_fail` doctest on
-    /// [`HostGate`]. Removing the attribute lets the constructor call compile, which fails the doctest.
+    /// [`HostGate`].
     #[cfg(test)]
     pub fn qualified() -> Self {
         Self(Held::Fixture)

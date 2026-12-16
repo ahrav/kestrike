@@ -10,7 +10,7 @@
 //!   attach.
 //! - SHAPE-BEFORE-ATTACH: [`bring_up`] calls `HostGate::admit` on the storage, the arena, the driver and the table
 //!   depth before [`Volume::attach`]. A refusal yields [`Exit::Fault`] and returns the driver in
-//!   [`Custody::Driver`], with the storage unattached.
+//!   [`Custody::Driver`].
 //! - CUSTODY-RETURNS: a bring-up that ends short of `Live` returns the transport and the value that holds the
 //!   driver, in [`Custody`], so the caller can stop the driver.
 //! - HOST-LOSS-KEEPS-VOLUME: a bring-up that ends short of `Live` requests a flip only where the tenure's authority
@@ -610,8 +610,7 @@ fn short_of_live(authority: &AuthorityReport, metadata: MetadataOutcome, target:
 pub const SINGLE_REACH_FOREIGN: &str =
     "serve: a single-reach tenure found a foreign format and requests no flip";
 
-/// The bring-up's steps before the owner's first poll: the attach over the tenure's arena, the facade and its
-/// registration, the owner's start and the coverage fencing's install. Returns the owner unpolled; [`turn_up`]
+/// Returns the owner unpolled; [`turn_up`]
 /// judges an end short of `Live` by the `(g, owner, E)` of the owner's tenure. A storage whose facade is already
 /// issued refuses before the attach, and a refused attach leaves the storage's facade unissued.
 ///
