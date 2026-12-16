@@ -53,12 +53,23 @@ pub(crate) fn private_read(path: &Path, bound: usize, owner: u32) -> std::io::Re
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times the calling test thread has asked [`private_read_in`] for the `assignment` file. It is a
+    /// count alone: nothing the reader returns depends on it.
+    pub(super) static ASSIGNMENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn private_read_in(
     directory: &HeldDirectory,
     name: &str,
     bound: usize,
     owner: u32,
 ) -> std::io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if name == ASSIGNMENT_NAME {
+        ASSIGNMENT_READS.set(ASSIGNMENT_READS.get() + 1);
+    }
     Mappings::read_bytes_in(directory, OsStr::new(name), bound as u64, |meta| {
         meta.mode() & 0o777 == 0o600 && meta.uid() == owner
     })
@@ -226,7 +237,8 @@ pub(super) fn volatile(path: &Path) -> std::io::Result<bool> {
     Ok(false)
 }
 
-pub(super) fn named_volatile(path: &Path) -> bool {
+/// Whether `path`, as written, starts with all path components of a volatile root. It looks nothing up.
+pub(crate) fn named_volatile(path: &Path) -> bool {
     over_roots(|roots| roots.iter().any(|root| path.starts_with(root)))
 }
 
@@ -492,6 +504,37 @@ impl OwnerLock {
         .map_err(|_| AdmissionError::Assignment(assignment::AssignmentError::Length))?;
         let assignment = assignment::verify(&bytes, &key).map_err(AdmissionError::Assignment)?;
         Ok((owner, assignment))
+    }
+    /// The host's verified assignment: the `host.key` and `assignment` files of the held state directory, read
+    /// behind the directory check, the assignment's tag verified under the host key. It writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// `StateDirectory`, `HostKey` and `Assignment` for the state directory, host key and assignment.
+    /// `Assignment(Length)` also stands for an assignment file that cannot be read as a private regular file of
+    /// the directory's owner, an absent one among them.
+    pub fn verified_assignment(&self) -> Result<AuthenticatedAssignment, AdmissionError> {
+        self.assignment().map(|(_, assignment)| assignment)
+    }
+    /// The lock's verified assignment with the binding of instance, volume and attachment that the admission
+    /// checks admit for it, confirming the instance through `metadata`: the binding [`FreshRecords`] takes. It
+    /// writes nothing. The pair comes from one read and one verification of the assignment, so the binding is of
+    /// the assignment returned beside it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`verified_assignment`](Self::verified_assignment); `Instance` for a host whose instance or
+    /// boot ID cannot be read, an instance `metadata` does not confirm and an assignment that names another
+    /// instance; `Volume` for a mappings file that cannot be read or holds no NVMe mapping and `Binding` for one
+    /// that is not of this instance and boot; and the admission checks' errors.
+    pub fn admitted_binding(
+        &self,
+        host: &Host,
+        metadata: &dyn Metadata,
+    ) -> Result<(AuthenticatedAssignment, Binding), AdmissionError> {
+        let (_, assignment) = self.assignment()?;
+        let (binding, _) = self.binding(host, metadata, &assignment)?;
+        Ok((assignment, binding))
     }
     /// Prepares the authority a connect uses, confirming the instance through `metadata`: the admission checks, then the existing local record, which must be present, valid and bound to the assignment's instance, volume and attachment. It writes nothing.
     ///

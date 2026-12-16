@@ -17,7 +17,7 @@ use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
-use super::measure::marked;
+use super::measure::{MODEL, PAIR, Unlocated, marked};
 use super::owner::{Refused, mount_root};
 use super::record::Binding;
 use super::tools::sha256_of;
@@ -155,11 +155,39 @@ impl Host {
             .map_err(|error| format!("{error:?}"))
     }
 
+    pub(crate) fn untyped_identity(&self) -> Option<(&'static str, (u16, u16))> {
+        None
+    }
+
+    pub(crate) fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        self.0
+            .resolve(&DeviceRequest::ebs(serial))
+            .map(Resolved)
+            .map_err(unlocated)
+    }
+
     fn shown(&self, serial: &str) -> Result<Option<Resolved>, IdentityError> {
         match self.0.resolve(&DeviceRequest::ebs(serial)) {
             Err(IdentityError::NotFound) => Ok(None),
             found => found.map(|controller| Some(Resolved(controller))),
         }
+    }
+}
+
+fn unlocated(error: IdentityError) -> Unlocated {
+    let unread = match &error {
+        IdentityError::Attribute(name) => Some(*name),
+        IdentityError::KindModel { read: None, .. } => Some(MODEL),
+        IdentityError::KindPci { read: None, .. } => Some(PAIR),
+        _ => None,
+    };
+    Unlocated {
+        answer: format!("{error:?}"),
+        absent: matches!(
+            error,
+            IdentityError::NotFound | IdentityError::Namespaces(0)
+        ),
+        unread: unread.map(str::to_owned),
     }
 }
 
@@ -765,11 +793,53 @@ pub(crate) fn exercise_serial(state: &Path) -> Result<Option<String>, String> {
     mappings_serial(state, exercised)
 }
 
-pub(crate) fn standing_whole(state: &Path) -> Result<(), String> {
-    match Mappings::read_regular(&bind::mappings_path(state)) {
-        Ok(mappings) => standing(&mappings, Ok(())).map(drop),
-        Err(_) => Ok(()),
+fn parsed(text: &str) -> Result<Mappings, MappingsError> {
+    Mappings::parsed(text)
+}
+
+const EBS_PCI: &str = "1d0f:8061";
+const NO_VOLUME_ID: &str = "no-volume-id";
+
+fn format_4_of(text: &str) -> Option<String> {
+    let format = text.lines().find(|line| *line == "format=3")?;
+    let version = format.as_ptr().addr() - text.as_ptr().addr() + "format=".len();
+    let mut restated = String::new();
+    if text.lines().any(|line| line.starts_with("nvme.")) {
+        let volume = (text.lines()).find_map(|line| line.strip_prefix("nvme.volume="));
+        let serial = volume.and_then(serial_of);
+        let serial = serial.as_deref().unwrap_or(NO_VOLUME_ID);
+        restated = format!("nvme.kind=ebs\nnvme.serial={serial}\nnvme.pci={EBS_PCI}\n");
     }
+    // The conversion preserves the original line endings, including a bare final CR and trailing blank lines.
+    restated.push_str(&text[..version]);
+    restated.push('4');
+    restated.push_str(&text[version + 1..]);
+    Some(restated)
+}
+
+fn restated(text: &str) -> Result<Option<Mappings>, String> {
+    Ok(format_4_of(text).and_then(|text| parsed(&text).ok()))
+}
+
+fn read_whole(path: &Path) -> Result<Option<Mappings>, String> {
+    let Ok(bytes) = Mappings::read_bytes(path, FORMAT_3_BYTES, |_| true) else {
+        return Ok(None);
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(None);
+    };
+    match parsed(&text) {
+        Err(MappingsError::Version) => restated(&text),
+        read => Ok(read.ok()),
+    }
+}
+
+pub(crate) fn stop_serial(state: &Path) -> Result<Option<String>, String> {
+    let Some(mappings) = read_whole(&bind::mappings_path(state))? else {
+        return Ok(None);
+    };
+    let (recorded, _) = standing(&mappings, Ok(()))?;
+    Ok(Some(recorded.serial().to_owned()))
 }
 
 pub(crate) fn read_bytes(
