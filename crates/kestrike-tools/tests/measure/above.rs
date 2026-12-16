@@ -63,10 +63,16 @@ pub(crate) fn spelled<'t>(text: &'t str, entry: &Entry) -> &'t str {
     }
 }
 
-/// `inside` returns the token at `at` and the tokens inside it.
+/// `inside` returns the token at `at` and the tokens inside it. Only a group holds further
+/// tokens, so only a group pays for the search of its end.
 fn inside(entries: &[Entry], at: usize) -> &[Entry] {
     let end = entries[at].range().end;
-    &entries[at..entries.partition_point(|entry| entry.range().start < end)]
+    match entries[at].kind() {
+        Kind::Group { .. } => {
+            &entries[at..entries.partition_point(|entry| entry.range().start < end)]
+        }
+        _ => &entries[at..=at],
+    }
 }
 
 /// `run` yields, for each token of `entries`, the place of the group that holds it and the token's
