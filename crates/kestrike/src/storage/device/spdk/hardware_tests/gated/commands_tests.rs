@@ -2078,6 +2078,58 @@ fn the_owner_command_hands_its_tenure_the_stream_its_unit_names() {
     );
 }
 
+#[test]
+fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_it_cannot() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_it_cannot",
+        std::time::Duration::from_secs(120),
+        || {
+            use super::super::cell::binding::Binder;
+            use super::super::cell::exercise::Exercise;
+            use super::instants::{Armed, Given, Instant};
+            let mut cycle = custody::Cycle::new();
+            cycle.started(1);
+            let exercise = Exercise::read(&cycle.var()).unwrap();
+            let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
+            let (_, shape) = exercise.loaded().unwrap();
+            let stream = |rounds: u64| Given {
+                instant: Some(Instant::Streaming),
+                rounds,
+                ..Given::default()
+            };
+            // Another start's record stands at the armed name, so this owner cannot confirm its own.
+            let (state, base) = (cycle.state.clone(), exercise.base.clone());
+            assert_eq!(Armed::lodged(&state, &base, 1, &stream(3)), Ok(()));
+            let log = custody::Log::default();
+            let made = cycle.kind(&log)(Binder::new(cycle.host.clone(), state.clone()), None);
+            let binder = made.unwrap();
+            let records = cycle.records(&cycle.host.0);
+            let loaded = ("vol0123456789abcdef", digest.as_str());
+            let crash = stream(2);
+            let served = super::commands::served(
+                &exercise,
+                (1, loaded, &shape),
+                &*binder,
+                (&records, &crash),
+            );
+            assert_eq!(
+                (served, log.borrow().len()),
+                (2, 0),
+                "the owner ends ahead of its first custody step"
+            );
+            let open = super::super::cell::exercise::record_name("open", 1);
+            assert!(!state.join(open).exists(), "no open record stands");
+            let standing = Armed::read(&state, &base, 1).unwrap().unwrap();
+            assert_eq!(standing.rounds, Some(3), "the entry that stood stays");
+            // No accepted open stands without its armed record, so the next start takes the stream again.
+            assert_eq!(
+                super::commands::ahead_of_launch(&exercise, &digest, &crash),
+                Ok(())
+            );
+        },
+    );
+}
+
 fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Host) {
     let mut cycle = custody::Cycle::new();
     let caller = (super::super::cell::commands::own_euid(), (0, host));
@@ -2668,6 +2720,7 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "carried(exercise, loaded.1, crash)",
         "let (base, of) = (&exercise.base, (ordinal, exercise.keys));",
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
+        "Armed::lodged(&base.state, base, ordinal, crash)",
         "let watching = instants::watching(watch);",
         "commands::owned(&exercise.base, ordinal, |lock| {",
         "drop(watching);",
@@ -2791,6 +2844,15 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
     cycle.started(4);
     opened(&cycle, 4, Opened::Cold);
     assert_eq!(super::commands::armed(&exercise(&cycle), &held), 0);
+    let read_back = super::instants::Armed::read(&cycle.state, &cycle.base(), 4);
+    let read_back = read_back
+        .unwrap()
+        .expect("the armed record of the held instant");
+    assert_eq!(
+        (read_back.instant, read_back.rounds, read_back.pace_ms),
+        (Instant::PayloadWrite, None, None),
+        "a held instant's armed record reads back with no stream"
+    );
     let behind_held = [true, true, false, false];
     assert_eq!(
         admitted(&cycle),
