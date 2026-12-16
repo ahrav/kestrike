@@ -647,7 +647,10 @@ pub enum Incarnated<S, L, Z, T> {
 /// Its `Ok` is the caller's proof for every device of the custody it was handed, the transport beside the disk
 /// side: the driver parks on that word and checks no device itself.
 /// Where it returns an error no park follows, the incarnation issues no later device command, and the result
-/// carries the error; the custody stays as the closure left it. `park` returns once a view period passed, as
+/// carries the error; the custody stays as the closure left it. The stop's error returns behind the lane's end,
+/// which waits for the one store call in flight; the periods' store deadline bounds that call, and the driver
+/// adds no bound of its own. A stop closure that unwinds takes the custody it was handed with it: the driver
+/// cannot return what the closure's frame held. `park` returns once a view period passed, as
 /// [`wait`] takes it, and no later than the agent's staleness bound ([`STALE_US`](super::agent::STALE_US)): the
 /// parked status is published again before each period, so a longer period would let it age out of the host's
 /// reports. `opened` runs inside an unwind boundary: a report of a refused open that unwinds is
