@@ -3315,6 +3315,11 @@
      "sha256": null
     },
     {
+     "path": "crates/kestrike/src/failover/zone_loop/actuate.rs",
+     "symbol": "pub fn actuate",
+     "sha256": null
+    },
+    {
      "path": "crates/kestrike/src/failover/planned/request.rs",
      "symbol": "pub fn admit",
      "sha256": null
