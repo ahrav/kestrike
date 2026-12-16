@@ -13,7 +13,7 @@ use super::tenure_tests::{Dir, RECORDS, plan, shape};
 use crate::storage::device::sim::{Capture, Fault, SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::Rig;
-use crate::storage::{DeviceStatus, EXTENT_PAYLOAD, IO_UNIT};
+use crate::storage::{DeviceStatus, EXTENT_PAYLOAD, IO_UNIT, MetadataOutcome};
 
 const SEED: u64 = 6;
 
@@ -268,6 +268,124 @@ fn a_block_write_that_fails_past_its_retries_cuts_the_run_that_returned() {
     assert_eq!((ended.exit(), ended.cut, ended.ran), (1, Some(cut), None));
 }
 
+/// Behind a run that returned, the frame reads the volume only once each sealed block's write has ended and the volume's writer has counted that end. A run returns on the poll that delivers the end of its last block's write, with the capture mutex held over that poll so the writer does not count the end: the log still reads the block unwritten and the metadata open. Where that write was the one whose failure passes the retries, the frame's steps count it, the metadata ends and the frame exits 1 with no run value; where the write succeeded, the frame's steps count it written and the frame exits 0 with the run's value.
+#[test]
+fn the_frame_reads_the_volume_behind_the_end_of_the_last_block_write() {
+    let plan = &plan(RECORDS);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    // Fails each write of the one sealed block, the first `counted` of them with the writer free to count the failure, and returns on the poll that delivers the end of the next write, failed where `fails` and uncounted. With no such next write the run returns once the metadata has ended. Returns the frame's exit and cut, the log as the run last read it, and the writes failed.
+    let failing = |counted: u32, fails: bool| {
+        let dir = Dir::new();
+        let mut rig = Sim::new(&arena, plan.shape.bytes);
+        let mut failed = 0;
+        let ended = tenured(
+            &mut rig,
+            None,
+            dir.path(),
+            plan,
+            &mut || Ok(()),
+            |rig, tenure| {
+                let (control, storage) = (rig.control().unwrap().clone(), tenure.volume.storage());
+                let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+                assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
+                drop(ops);
+                storage.with_suffix(|log| log.seal_cut()).unwrap();
+                let mut out = Vec::with_capacity(16);
+                for _ in 0..4096 {
+                    if tenure.volume.metadata_outcome() != MetadataOutcome::Open {
+                        break;
+                    }
+                    if let Some(&write) = control.ready(Stage::Execute).first() {
+                        let last = failed == counted;
+                        if fails || !last {
+                            failed += 1;
+                            control.fault(write, Fault::Status(DeviceStatus::Kernel(-5)));
+                        }
+                        if last {
+                            let capture = storage.pool().capture_membership_lock().unwrap();
+                            for _ in 0..64 {
+                                rig.step(&mut tenure.volume, &mut out);
+                                out.clear();
+                                if tenure.volume.journal_settled() {
+                                    break;
+                                }
+                            }
+                            drop(capture);
+                            assert!(tenure.volume.journal_settled(), "the write ended");
+                            break;
+                        }
+                    }
+                    rig.step(&mut tenure.volume, &mut out);
+                    out.clear();
+                }
+                Ok(logged(storage))
+            },
+        );
+        let exit = ended.exit();
+        (exit, ended.cut.map(|cut| cut.what), ended.ran, failed)
+    };
+    let ended_metadata = Some("volume lost false, metadata MetadataFailed".to_owned());
+    let (exit, cut, ran, failures) = failing(u32::MAX, true);
+    assert_eq!((exit, cut, ran), (1, ended_metadata.clone(), None));
+    assert!(failures >= 1, "{failures}");
+
+    let (exit, cut, ran, again) = failing(failures - 1, true);
+    assert_eq!((exit, cut, ran), (1, ended_metadata, None));
+    assert_eq!(again, failures, "the last failure stood uncounted");
+
+    let (exit, cut, ran, none) = failing(0, false);
+    let unwritten = Some(Some(read(1, 1, 0)));
+    assert_eq!((exit, cut, ran, none), (0, None, unwritten, 0));
+}
+
+/// A log that was opened and reads closed ends a published fill with `Error`, refuses the fills behind it, and cuts the frame behind a run that returned. A fill is published in the first half of a settle; the capture mutex is then poisoned, which closes the log and drops its open block with the fill's record; the second half of that settle reads the fill `Error` where the cell's rule would acknowledge it on a settled journal cell.
+#[test]
+fn a_log_that_closes_behind_a_fills_publication_ends_the_fill_and_the_frame() {
+    let (dir, plan) = (Dir::new(), &plan(RECORDS));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        plan,
+        &mut || Ok(()),
+        |rig, tenure| {
+            let storage = tenure.volume.storage();
+            let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+            assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
+            let mut ended = Vec::new();
+            assert_eq!(ops.start(7, fill(2, 1)), None);
+            for _ in 0..4096 {
+                ops.poll();
+                ops.published(&mut ended);
+                if ops.logged().is_some_and(|log| log.records == 2) {
+                    break;
+                }
+                ops.acknowledged(&mut ended);
+            }
+            assert_eq!(
+                (ops.logged(), ended.as_slice()),
+                (Some(read(2, 0, 0)), &[][..])
+            );
+            storage.pool().capture_membership_lock().unwrap().poison();
+            ops.acknowledged(&mut ended);
+            assert_eq!(ended, [(7, Outcome::Error)]);
+            assert_eq!(sent(&mut ops, &[fill(4, 1)]), [Outcome::Refused]);
+            assert_eq!(
+                sent(&mut ops, &[get(0), get(4)]),
+                [Outcome::Hit, Outcome::Miss]
+            );
+            Ok(())
+        },
+    );
+    let closed = Cut::new("suffix: the log does not read open behind the run");
+    assert_eq!(
+        (ended.exit(), ended.cut, ended.ran),
+        (1, Some(closed), None)
+    );
+}
+
 /// With the log open, a hit hands back the bytes of the pattern of the version last filled, in both classes, and a get whose bytes are another seed's pattern reads `Error`.
 #[test]
 fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
@@ -304,7 +422,7 @@ fn fresh(nth: u64) -> Request {
     fill(2 * nth, 1)
 }
 
-/// A class above one extent takes its sequence arena from the plan's payload: under one journal block its fill is acknowledged on a volume where the cell's layout leaves under one extent of payload and the cell counts no arena.
+/// A class above one extent takes its sequence arena from the plan's payload: in a tenure whose plan asks one journal block its fill is acknowledged on a volume where the cell's layout leaves under one extent of payload and the cell counts no arena.
 #[test]
 fn a_class_above_one_extent_is_filled_where_the_cells_layout_counts_no_arena() {
     let mut shape = shape();
@@ -316,7 +434,7 @@ fn a_class_above_one_extent_is_filled_where_the_cells_layout_counts_no_arena() {
     });
 }
 
-/// A tenure planned for a count of fill records acknowledges that many fills of new keys, and the volume's own writer writes each block the log seals to the block's unit of the layout's journal region. The log's open block is not written, and a shut writes nothing more.
+/// A tenure planned for a count of fill records acknowledges that many fills of new keys, and the volume's own writer writes each block the log seals to the block's unit of the layout's journal region, whose block count is the layout's and at or above the count the plan asked. The log's open block is not written, and a shut writes nothing more.
 #[test]
 fn the_volumes_writer_writes_each_block_the_log_seals() {
     const FILLS: u64 = 120;
@@ -359,7 +477,7 @@ fn the_volumes_writer_writes_each_block_the_log_seals() {
     );
 }
 
-/// A fill that the log refuses for want of a journal block reads `Refused`, appends no record and changes no membership: a new key still misses, and a member keeps the version it held. The tenure still shuts.
+/// A fill that the log refuses once its journal is used reads `Refused`, appends no record and changes no membership: a new key still misses, and a member keeps the version it held. The plan asks one journal block and the layout's rounding gives the journal [`Planned::journal`] blocks, the count the case holds the refusal to. The tenure still shuts.
 #[test]
 fn a_fill_the_log_refuses_reads_refused_and_changes_no_membership() {
     let shape = wide();
@@ -371,7 +489,7 @@ fn a_fill_the_log_refuses_reads_refused_and_changes_no_membership() {
             (0..shape.keys).find(|&nth| sent(&mut ops, &[fresh(nth)]) != [Outcome::Acked]);
         let refused = refused.expect("the log's blocks run out ahead of the pool's slots");
         let full = ops.logged().expect("the log is open");
-        // The log holds its last block open or sealed it, so the refusal is the log's and no refusal of the pool's.
+        // The log holds the last of the journal's blocks open or sealed it, so the refusal is the log's and no refusal of the pool's.
         assert!(full.sealed + 1 >= plan.journal(), "{full:?}");
         assert_eq!(full.records, refused, "a record for each acknowledged fill");
 

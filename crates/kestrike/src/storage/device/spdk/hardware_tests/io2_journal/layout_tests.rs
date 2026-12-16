@@ -46,7 +46,7 @@ fn the_bounds_reserve_the_whole_journal_in_one_step() {
     assert_eq!(working, (1, 64));
 }
 
-/// For a shape whose widest class fills four extents, the four extent words of its entry counted here from the class's bytes: at each sampled count, `blocks` is at or above the larger of the block counts the product's packer fills with that many REPLACE records of that entry under the two block encodings, and above that larger count by no more than one block and a tenth of the count, rounded down. A count of none takes one block, and a count whose bytes pass `u64` is refused.
+/// For a shape whose widest class fills four extents, the four extent words of its entry counted here from the class's bytes: at each sampled count, `blocks` is at or above the larger of the block counts the product's packer fills with that many REPLACE records of that entry under the two block encodings, and above that larger count by no more than one block and a tenth of the count, rounded down. For a class of 103 extents, four REPLACE records fill one block of the wider encoding and pass into a second of the narrower, and `blocks` counts the two: a count by the wider encoding's room alone would plan one. A count of none takes one block, and a count whose bytes pass `u64` is refused.
 #[test]
 fn the_blocks_of_a_count_hold_that_many_replace_records_as_the_product_packs_them() {
     let mut shape = shape();
@@ -67,6 +67,18 @@ fn the_blocks_of_a_count_hold_that_many_replace_records_as_the_product_packs_the
     }
     assert_eq!(blocks(&shape, 0), Ok(1));
     assert!(blocks(&shape, u64::MAX).is_err());
+
+    (shape.classes[1].metadata, shape.classes[1].body) = (0, 103 * EXTENT_PAYLOAD as usize);
+    let entry = wide(0, 8, 103);
+    let replace = Record::Replace {
+        old: identity_of(&entry),
+        cause: Cause::Evict,
+        new: entry,
+    };
+    let four = vec![replace; 4];
+    let encodings = (packed(0, &four).len(), packed_sectored(0, &four).len());
+    assert_eq!(encodings, (1, 2), "the wider and the narrower encoding");
+    assert_eq!(blocks(&shape, 4), Ok(2));
 }
 
 /// At the sizes of the workload of the binder's kind `ebs`, which the kind `io2` shares, and at the request rate of `ebs`, a tenure of the population and of both spans' misses is planned with journal blocks for the load's records and both spans': 600,000 objects on 64 GiB, and 18,000 misses a span, the mean count at 1,200 requests a second over 300 s with a miss share of 0.05. The kind `io2` takes its rate from a workload file of its own, which this case reads no line of. The plan is admitted, its prefix holds the cell's slots and the journal where the cell's layout holds 33 blocks, and its payload is the volume less that prefix.
