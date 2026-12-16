@@ -2781,7 +2781,9 @@ The successor's device reads no
 unit of a checkpoint slot but those of the named checkpoint. The
 control clears the script for the held write, which lands behind the fence
 and fails O1, a second control drops the deposed tenure's suffix from the
-takeover's write and fails at the first of those readings, and a sibling with
+takeover's write and requires the history to fail at the comparison with the
+descriptor saved before the window, before the successor attaches or the
+history reads the omitted count, and a sibling with
 no deposed command in the window passes. The
 history runs under three pinned roots, which draw the invalidated object and
 the rounds between the window's commands; its class is a simulation result.
