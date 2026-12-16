@@ -207,9 +207,14 @@ checks of the runner's names, of the `tests` list, of the `cases` map and of
 the `blocked` map, over parsed values, to rows recorded from the judge, and
 require the committed entry of each control an obligation record of the Quint
 job cites to equal the text that `control_text` of the receipt verifier gave
-for that control when the rows were recorded. `verify-receipts admit`
-requires the control's violation text to equal its `control_text` at the
-time it runs.
+for that control when the rows were recorded. The rows that the member
+`written` of `crates/kestrike-tools/src/judge_quint/registry_recorded.json`
+lists were written by hand: for each of them the cases require the row's
+`control_text` to equal the committed entry and what `outcome` of
+`crates/kestrike-tools/src/judge_quint/registry.rs` gives for the row's case,
+and the row's `shard` to be the shard in which `shard_cases` of that file
+selects the case. `verify-receipts admit` requires the control's violation
+text to equal its `control_text` at the time it runs.
 
 A count is exact and belongs to the tool pins: a tool bump or a model edit
 updates the counts in the same change. The judge compares the count the
