@@ -2266,9 +2266,56 @@ fn listened(call: libc::c_long) -> OwnedFd {
     listener(&mut filter)
 }
 
+const STATUS_ROOM: usize = 4096;
+
+fn thread_status() -> io::Result<String> {
+    let mut status = fs::File::open("/proc/thread-self/status")?;
+    let (mut text, mut room) = (Vec::new(), [0_u8; STATUS_ROOM]);
+    loop {
+        match status.read(&mut room) {
+            Ok(0) => return String::from_utf8(text).map_err(io::Error::other),
+            Ok(read) => text.extend(room.iter().take(read)),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// The test filter returns `EPERM` when the low 32 bits of the `read`
+/// count differ from [`STATUS_ROOM`].
+#[test]
+fn the_threads_status_is_read_in_pieces_of_one_size() {
+    let id = "child::tests::the_threads_status_is_read_in_pieces_of_one_size";
+    run(id, DEADLINE, || {
+        let before = filters();
+        let refusal = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        let room = u32::try_from(STATUS_ROOM).unwrap();
+        answered_unless(libc::SYS_read, 2, room, refusal);
+        let mut byte = [0_u8];
+        let other = fs::File::open("/proc/thread-self/status")
+            .and_then(|mut status| status.read(&mut byte))
+            .map_err(|error| error.raw_os_error());
+        assert_eq!(
+            other,
+            Err(Some(libc::EPERM)),
+            "premise: the filter fails a read that asks for one byte"
+        );
+        let counted = thread_status().map(|status| {
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix("Seccomp_filters:"))
+                .and_then(|counted| counted.trim().parse().ok())
+        });
+        assert_eq!(
+            counted.map_err(|error| error.raw_os_error()),
+            Ok(Some(before + 1)),
+            "a read of the thread's status asked for another count than {STATUS_ROOM} bytes"
+        );
+    });
+}
+
 fn filters() -> usize {
-    let status = fs::read_to_string("/proc/thread-self/status")
-        .expect("premise: `/proc` shows the thread's status");
+    let status = thread_status().expect("premise: `/proc` shows the thread's status");
     let counted = status
         .lines()
         .find_map(|line| line.strip_prefix("Seccomp_filters:"));
@@ -2498,8 +2545,7 @@ fn a_launchs_program_starts_with_its_launchers_mask_and_the_launcher_keeps_it() 
         // The program keeps each signal the case's process ignores but
         // `SIGPIPE`, and ignores glibc's two reserved signals, 32 and 33,
         // as glibc's spawn makes its child do.
-        let status = fs::read_to_string("/proc/thread-self/status")
-            .expect("premise: `/proc` shows the thread's status");
+        let status = thread_status().expect("premise: `/proc` shows the thread's status");
         let own = status
             .lines()
             .find_map(|line| line.strip_prefix("SigIgn:\t"))
@@ -3177,8 +3223,7 @@ const MASK_WITH_A_FORMER_SET: [Arg; 2] = [
 ];
 
 fn status_word(name: &str) -> u64 {
-    let status = fs::read_to_string("/proc/thread-self/status")
-        .expect("premise: `/proc` shows the thread's status");
+    let status = thread_status().expect("premise: `/proc` shows the thread's status");
     let word = status
         .lines()
         .find_map(|line| line.strip_prefix(name)?.strip_prefix(":\t"))

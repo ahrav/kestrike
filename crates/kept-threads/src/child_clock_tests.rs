@@ -675,7 +675,20 @@ fn a_launch_whose_clock_read_fails_behind_another_thread_id_reads_the_report_no_
     });
 }
 
-fn completes_the_bytes_it_holds(id: &'static str, polls: bool) {
+/// `Broken` selects which calls of a launch fail after the launch has
+/// read the first two bytes of the thread ID.
+#[derive(Clone, Copy)]
+struct Broken {
+    /// The call the listener fails, with its error number: the launching
+    /// thread's second poll, or its first read of two bytes. With `None`,
+    /// the listener continues each poll and answers that read with the
+    /// thread ID's other two bytes.
+    call: Option<(libc::c_long, libc::c_int)>,
+    clock: bool,
+    late: bool,
+}
+
+fn completes_the_bytes_it_holds(id: &'static str, broken: Broken) {
     run(id, DEADLINE, move || {
         let before = (open_descriptors(), signals_sent(), unreaped());
         let this = caller().cast_unsigned();
@@ -695,6 +708,16 @@ fn completes_the_bytes_it_holds(id: &'static str, polls: bool) {
         ]);
         let answers = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
         let counted = Arc::clone(&answers);
+        let (bound, hold) = if broken.late {
+            (Duration::from_millis(500), Duration::from_secs(1))
+        } else {
+            (DEADLINE, Duration::ZERO)
+        };
+        let failing = |call: libc::c_long| match broken.call {
+            Some((failed, errno)) if failed == call => Some(errno),
+            _ => None,
+        };
+        let (poll, read) = (failing(libc::SYS_ppoll), failing(libc::SYS_read));
         let mut told = [0_u8; size_of::<libc::pid_t>()];
         let mut polled = 0;
         let attended = attending_after(id, filter, move |notice| {
@@ -703,10 +726,12 @@ fn completes_the_bytes_it_holds(id: &'static str, polls: bool) {
             }
             if libc::c_long::from(notice.data.nr) == libc::SYS_ppoll {
                 polled += 1;
-                return Ok(if polls && polled == 2 {
-                    failure(libc::EPERM)
-                } else {
-                    continued()
+                return Ok(match poll {
+                    Some(errno) if polled == 2 => {
+                        std::thread::sleep(hold);
+                        failure(errno)
+                    }
+                    _ => continued(),
                 });
             }
             let [frames, suffixes] = &*counted;
@@ -724,14 +749,24 @@ fn completes_the_bytes_it_holds(id: &'static str, polls: bool) {
                 if usize::try_from(taken) != Ok(whole) {
                     return Err(format!("the report gave {taken} bytes of a thread ID"));
                 }
+                let unheld = told.map(|byte| !byte);
                 // SAFETY: the case's thread stays in its `read` until the
                 // answer, and the call's second argument addresses four
-                // bytes in its frame.
-                unsafe { room.copy_from_nonoverlapping(told.as_ptr(), first) };
+                // bytes in its frame. The two bytes after the first two
+                // get the complement of the thread ID's bytes there.
+                unsafe {
+                    room.copy_from_nonoverlapping(unheld.as_ptr(), whole);
+                    room.copy_from_nonoverlapping(told.as_ptr(), first);
+                }
                 return Ok(value(i64::try_from(first).unwrap()));
             }
-            if suffixes.fetch_add(1, Ordering::SeqCst) > 0 {
-                return Ok(continued());
+            match (suffixes.fetch_add(1, Ordering::SeqCst), read) {
+                (0, Some(errno)) => {
+                    std::thread::sleep(hold);
+                    return Ok(failure(errno));
+                }
+                (0, None) | (1, Some(_)) => {}
+                _ => return Ok(continued()),
             }
             // SAFETY: the case's thread stays in its `read` until the
             // answer, and the call's second argument addresses the two
@@ -742,34 +777,56 @@ fn completes_the_bytes_it_holds(id: &'static str, polls: bool) {
         let (input, writer) = io::pipe().expect("premise: the case makes a pipe");
         let mut launch = Launch::of("cat");
         launch.stdin(input);
-        let passes = if polls { usize::MAX } else { 2 };
-        let (launched, clock) =
-            refusing(armed(passes, true), move || launch.spawn_within(DEADLINE));
+        let passes = match broken {
+            Broken { clock: false, .. } => usize::MAX,
+            Broken { call: None, .. } => 2,
+            Broken {
+                call: Some((libc::SYS_ppoll, _)),
+                ..
+            } => 4,
+            Broken { call: Some(_), .. } => 5,
+        };
+        let (launched, clock) = refusing(armed(passes, true), move || launch.spawn_within(bound));
         drop(writer);
         assert_eq!(
-            matches!(clock, Clock::Armed { .. }),
-            polls,
-            "premise: the clock read behind the thread ID's first read fails, or none: {clock:?}"
+            clock == taken(true),
+            broken.clock,
+            "premise: one clock read of the launch fails behind its creation, or none: {clock:?}"
         );
         let Err(error) = launched else {
             panic!("a launch returned a child behind a thread ID's read that failed");
         };
         let told = error.to_string();
-        let cause = if polls {
-            io::Error::from_raw_os_error(libc::EPERM).to_string()
-        } else {
-            UNREAD_CLOCK.to_owned()
+        let (kind, cause) = match broken.call {
+            None => (io::ErrorKind::PermissionDenied, UNREAD_CLOCK.to_owned()),
+            Some((call, errno)) => {
+                let refused = io::Error::from_raw_os_error(errno);
+                let name = if call == libc::SYS_ppoll {
+                    "poll"
+                } else {
+                    "read"
+                };
+                match broken.late {
+                    true => (
+                        io::ErrorKind::TimedOut,
+                        format!("the report's {name} failed past the deadline: {refused}"),
+                    ),
+                    false => (refused.kind(), refused.to_string()),
+                }
+            }
         };
         let failed = format!("and the read of its child's thread ID failed: {cause}");
         assert!(
-            error.kind() == io::ErrorKind::PermissionDenied && told.ends_with(&failed),
-            "{told}"
+            error.kind() == kind && told.ends_with(&failed),
+            "the launch ends the thread ID's read with another error than the first call that \
+             failed in it gives: {told}"
         );
         assert_eq!(attended.ended(), Ok(()));
         assert_eq!(
             answers.each_ref().map(|count| count.load(Ordering::SeqCst)),
-            [1, 1],
-            "the launch reads a whole thread ID once and then the two bytes it lacks once"
+            [1, if read.is_some() { 2 } else { 1 }],
+            "the launch reads a whole thread ID once, and the two bytes it lacks once behind \
+             each read of them that failed"
         );
         assert_eq!(
             (open_descriptors(), signals_sent(), unreaped()),
@@ -791,7 +848,11 @@ fn a_launch_whose_clock_read_fails_inside_a_thread_id_completes_the_bytes_it_hol
     completes_the_bytes_it_holds(
         "child::tests::clock::\
          a_launch_whose_clock_read_fails_inside_a_thread_id_completes_the_bytes_it_holds",
-        false,
+        Broken {
+            call: None,
+            clock: true,
+            late: false,
+        },
     );
 }
 
@@ -800,7 +861,82 @@ fn a_launch_whose_poll_fails_inside_a_thread_id_completes_the_bytes_it_holds() {
     completes_the_bytes_it_holds(
         "child::tests::clock::\
          a_launch_whose_poll_fails_inside_a_thread_id_completes_the_bytes_it_holds",
-        true,
+        Broken {
+            call: Some((libc::SYS_ppoll, libc::EPERM)),
+            clock: false,
+            late: false,
+        },
+    );
+}
+
+#[test]
+fn a_launch_whose_read_fails_inside_a_thread_id_completes_the_bytes_it_holds() {
+    completes_the_bytes_it_holds(
+        "child::tests::clock::\
+         a_launch_whose_read_fails_inside_a_thread_id_completes_the_bytes_it_holds",
+        Broken {
+            call: Some((libc::SYS_read, libc::EIO)),
+            clock: false,
+            late: false,
+        },
+    );
+}
+
+/// The listener fails the launch's second poll with `EINTR`, and the
+/// clock read after that poll fails.
+#[test]
+fn a_launch_whose_poll_and_clock_read_fail_together_inside_a_thread_id_completes_the_bytes_it_holds()
+ {
+    completes_the_bytes_it_holds(
+        "child::tests::clock::\
+         a_launch_whose_poll_and_clock_read_fail_together_inside_a_thread_id_completes_the_bytes_it_holds",
+        Broken {
+            call: Some((libc::SYS_ppoll, libc::EINTR)),
+            clock: true,
+            late: false,
+        },
+    );
+}
+
+/// The listener fails the launch's first read of two bytes with `EINTR`,
+/// and the clock read after that read fails.
+#[test]
+fn a_launch_whose_read_and_clock_read_fail_together_inside_a_thread_id_completes_the_bytes_it_holds()
+ {
+    completes_the_bytes_it_holds(
+        "child::tests::clock::\
+         a_launch_whose_read_and_clock_read_fail_together_inside_a_thread_id_completes_the_bytes_it_holds",
+        Broken {
+            call: Some((libc::SYS_read, libc::EINTR)),
+            clock: true,
+            late: false,
+        },
+    );
+}
+
+#[test]
+fn a_launch_whose_poll_fails_past_its_deadline_inside_a_thread_id_completes_the_bytes_it_holds() {
+    completes_the_bytes_it_holds(
+        "child::tests::clock::\
+         a_launch_whose_poll_fails_past_its_deadline_inside_a_thread_id_completes_the_bytes_it_holds",
+        Broken {
+            call: Some((libc::SYS_ppoll, libc::ENOMEM)),
+            clock: false,
+            late: true,
+        },
+    );
+}
+
+#[test]
+fn a_launch_whose_read_fails_past_its_deadline_inside_a_thread_id_completes_the_bytes_it_holds() {
+    completes_the_bytes_it_holds(
+        "child::tests::clock::\
+         a_launch_whose_read_fails_past_its_deadline_inside_a_thread_id_completes_the_bytes_it_holds",
+        Broken {
+            call: Some((libc::SYS_read, libc::EIO)),
+            clock: false,
+            late: true,
+        },
     );
 }
 
@@ -1087,7 +1223,7 @@ fn a_launch_that_kills_its_child_past_its_deadline_behind_failed_clock_reads_wai
 /// and requires that read to be the one answered. It returns the launch's
 /// result once the launch has left the descriptors, the signal count and
 /// the list of unreaped children as they were.
-fn first_read(answer: Answer) -> io::Result<()> {
+fn first_read(answer: Answer, bound: Duration) -> io::Result<()> {
     let before = (open_descriptors(), signals_sent(), unreaped());
     let (input, held) = io::pipe().expect("premise: the case makes a pipe");
     let mut launch = Launch::of("/bin/sh");
@@ -1098,7 +1234,7 @@ fn first_read(answer: Answer) -> io::Result<()> {
         lasting: false,
         answer,
     };
-    let (launched, clock) = refusing(scripted, move || launch.spawn_within(DEADLINE));
+    let (launched, clock) = refusing(scripted, move || launch.spawn_within(bound));
     drop(held);
     assert_eq!(
         clock,
@@ -1152,7 +1288,7 @@ fn a_launch_refuses_each_answer_of_its_first_clock_read_that_is_no_reading() {
             (writes(Some(7), Some(-1)), invalid(&unwritten(7, -1))),
         ];
         for (answer, expected) in rows {
-            let Err(error) = first_read(answer) else {
+            let Err(error) = first_read(answer, DEADLINE) else {
                 panic!("a launch took {answer:?} as a reading of its clock");
             };
             let told = format!("the launch's read of the monotonic clock failed: {expected}");
@@ -1169,23 +1305,20 @@ fn a_launch_refuses_each_answer_of_its_first_clock_read_that_is_no_reading() {
         // SAFETY: `now` provides writable storage for one `timespec`
         // throughout the `clock_gettime` call.
         let read = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
-        assert!(
-            read == 0 && now.tv_sec > libc::time_t::try_from(DEADLINE.as_secs()).unwrap(),
-            "premise: the clock reads more than the launch's bound: {}",
-            now.tv_sec
-        );
+        assert_eq!(read, 0, "premise: the case reads its clock");
         for nanos in [0, 999_999_999] {
-            let launched = first_read(writes(Some(now.tv_sec), Some(nanos)));
+            let launched = first_read(writes(Some(now.tv_sec), Some(nanos)), DEADLINE);
             assert!(
                 launched.is_ok(),
                 "a launch refused a reading of {nanos} nanoseconds: {launched:?}"
             );
         }
-        let early = first_read(writes(Some(0), Some(0))).map_err(|error| error.kind());
+        let early = first_read(writes(Some(0), Some(0)), Duration::ZERO);
         assert_eq!(
-            early,
+            early.map_err(|error| error.kind()),
             Err(io::ErrorKind::TimedOut),
-            "a launch whose first reading is the clock's origin ends at its deadline"
+            "a launch of bound zero whose first reading is the clock's origin ends at its \
+             deadline, which that reading is"
         );
     });
 }
