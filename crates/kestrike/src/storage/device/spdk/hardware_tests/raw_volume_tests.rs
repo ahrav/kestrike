@@ -285,18 +285,22 @@ fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form()
         "the greatest count, rate and span"
     );
     // `Tape::of` hands the reader the 2^25 rows a part holds: a section of one row more inside the plan's second
-    // is refused, and one of exactly as many is taken up to its first missing row.
+    // is refused, and one of exactly as many is taken, up to its first missing row. The reader reserves the
+    // rows a section keeps, 768 MiB here that no row is written into; on a host that grants no such
+    // reservation the section is taken all the same and refused for its memory.
     let most = PART_ROWS_MAX as u64;
     assert_eq!(
         Tape::of(&opening(most + 1, most + 1), &plan()).unwrap_err(),
         over(PART_ROWS_MAX)
     );
-    assert_eq!(Tape::of(&opening(most, most), &plan()).unwrap_err(), first);
-    assert_eq!(
-        Tape::of(&opening(most + 1, most), &plan()).unwrap_err(),
-        first,
-        "a row beyond the plan's second is not kept"
-    );
+    let unreserved = "no memory for the 33554432 rows of the tape's section open";
+    for (rows, kept) in [
+        (most, "as many rows as a part holds"),
+        (most + 1, "a row beyond the plan's second is not kept"),
+    ] {
+        let taken = Tape::of(&opening(rows, most), &plan()).unwrap_err();
+        assert!(taken == first || taken == unreserved, "{kept}: {taken}");
+    }
     let unheld = TAPE_TEXT.replacen("\"rows\":4}", "\"rows\":18446744073709551615}", 1);
     assert_eq!(
         Tape::read(&unheld, 1_000_000, 8).unwrap_err(),
@@ -979,6 +983,49 @@ fn scripted_sized(
     drop(probe);
     assert_eq!(disk.geometry().queue_depth, 8);
     (arena, disk)
+}
+
+/// Removes what a case made in its scratch directory, each entry by its name: the files and links of `files`,
+/// then the directories of `dirs`, which stand in the order of their removal, a directory behind what it held.
+/// An entry the case did not make stays, with whatever it holds.
+///
+/// # Errors
+///
+/// The first removal that fails, as that of a directory which holds an entry the case did not name.
+fn cleared(files: &[&std::path::Path], dirs: &[&std::path::Path]) -> std::io::Result<()> {
+    for file in files {
+        std::fs::remove_file(file)?;
+    }
+    for dir in dirs {
+        std::fs::remove_dir(dir)?;
+    }
+    Ok(())
+}
+
+/// The cases remove what they made by name and nothing else. A directory that holds an entry the case did not
+/// name is not removed and the removal says so, and that entry and what it holds stay as they were.
+#[test]
+fn a_case_removes_the_entries_it_made_and_leaves_any_other() {
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "raw-volume-cleared", 0o700);
+    let made = dir.join("volume.samples");
+    std::fs::write(&made, "made").unwrap();
+    let other = dir.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let kept = other.join("kept");
+    std::fs::write(&kept, "kept").unwrap();
+    let refused = cleared(&[&made], &[&dir]).unwrap_err();
+    assert_eq!(
+        refused.kind(),
+        std::io::ErrorKind::DirectoryNotEmpty,
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "kept");
+    assert!(
+        made.symlink_metadata().is_err(),
+        "the case's own file is removed"
+    );
+    cleared(&[&kept], &[&other, &dir]).unwrap();
+    assert!(dir.symlink_metadata().is_err());
 }
 
 /// Each submit the scripted driver took: its direction, first block and block count.
@@ -1807,7 +1854,7 @@ fn the_run_flushes_each_part_ahead_of_the_next_part_s_begin() {
     );
     std::io::Write::flush(&mut settled).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"a part's lines\n");
-    std::fs::remove_dir_all(&dir).unwrap();
+    cleared(&[&path], &[&dir]).unwrap();
 }
 
 /// The header's `facts` hold, ahead of the tape's digest that ends them, the SHA-256 of the plan's text as the
@@ -2046,7 +2093,7 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
         "{{\"part\":\"write\",\"end_us\":{}}}\n",
         written[4].end_us
     )));
-    std::fs::remove_dir_all(&dir).unwrap();
+    cleared(&[&samples], &[&dir]).unwrap();
 }
 
 /// The rig submits a range only in its form, and judges it ahead of the clock's read and of the first command, so
@@ -2416,7 +2463,8 @@ fn the_samples_path_is_absolute_below_private_directories_and_holds_no_entry() {
         0o700,
         "the case's own directory stays closed to other users"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    let link = dir.join("link.samples");
+    cleared(&[&held, &link], &[&inner, &shared, &dir]).unwrap();
 }
 
 /// The samples file is created for its owner alone and only where no entry stands: a second creation and a link
@@ -2435,7 +2483,7 @@ fn the_samples_file_is_created_new_and_the_commit_is_forty_hexadecimal_digits() 
     std::os::unix::fs::symlink(&target, &link).unwrap();
     assert!(created(&link).is_err(), "a link is refused");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
-    std::fs::remove_dir_all(&dir).unwrap();
+    cleared(&[&path, &target, &link], &[&dir]).unwrap();
     assert!(hexadecimal(COMMIT, 40));
     for other in [
         "",
