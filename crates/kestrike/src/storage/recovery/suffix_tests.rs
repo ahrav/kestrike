@@ -1701,3 +1701,28 @@ fn forty_one_small_records_fill_one_atomic_block_and_two_sealed_blocks_and_a_one
     assert_eq!(atomic.append(0, &records[40]), Ok(position(0, 0)));
     refused(&mut sealed, 0, &records[40], SuffixRefusal::Queue);
 }
+
+/// A replay from the floor reads no block below it, so a log opens only at a suffix that starts at or above the
+/// floor it is given; below it the log is placed with admission closed.
+#[test]
+fn a_log_whose_suffix_starts_below_its_floor_is_placed_with_admission_closed() {
+    let crc = (Crc32c::detect(), shard());
+    let own = Suffix {
+        session: SESSION,
+        start: 7,
+        certified: 7,
+        end: 17,
+    };
+    for (floor, opens) in [(8, false), (7, true), (6, true)] {
+        let mut log = SuffixLog::default();
+        let opened = log.open(crc, (LIMITS, &layout(10)), own, floor);
+        assert_eq!((opened, log.is_open()), (opens, opens), "floor {floor}");
+        let appended = log.append(0, &insert(0, 0));
+        if opens {
+            assert!(appended.is_ok(), "floor {floor}: {appended:?}");
+        } else {
+            assert_eq!(appended, Err(SuffixRefusal::Closed), "floor {floor}");
+            assert_eq!((log.head(), log.durable()), (7, 7), "floor {floor}");
+        }
+    }
+}
