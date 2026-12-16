@@ -1132,18 +1132,15 @@ impl Process {
     /// Opens a process descriptor for the gate `child` as [`Process::open`]
     /// does. Where the open fails, cleanup closes the gate's standard
     /// input and attempts to send SIGKILL through `child`. Cleanup polls
-    /// even if `child.kill()` fails. After a poll finds the gate running,
-    /// cleanup stops if `bound` has elapsed; otherwise it requests a sleep
-    /// of `min(poll, remaining)`. The caller holds SIGCHLD at its default
+    /// at `poll` intervals for up to `bound` ([`reaped_within`]) even if
+    /// `child.kill()` fails. The caller holds SIGCHLD at its default
     /// disposition ([`child_exits`]), so the unreaped gate's PID names it
     /// at the signal.
     ///
     /// # Errors
     ///
-    /// `Refused.error` preserves the [`Process::open`] error.
-    /// `Refused.reaped` is false when cleanup finds `bound` elapsed after
-    /// `try_wait()` returns `Ok(None)`, or when `try_wait()` reports an
-    /// error other than `ECHILD`. The caller then retains `child` for
+    /// `Refused.error` preserves the [`Process::open`] error. If
+    /// `Refused.reaped` is false, the caller retains `child` for
     /// [`reap_ended`].
     pub(crate) fn open_or_reap(
         proc: &kept_threads::descriptor::Proc,
@@ -1157,10 +1154,7 @@ impl Process {
         };
         drop(child.stdin.take());
         let _ = child.kill();
-        let reaped = match reap_within(child, bound, poll) {
-            Ok(status) => status.is_some(),
-            Err(waited) => waited.raw_os_error() == Some(libc::ECHILD),
-        };
+        let reaped = reaped_within(child, bound, poll);
         Err(Refused { error, reaped })
     }
 
