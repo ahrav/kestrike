@@ -4,12 +4,14 @@
 //! record into the second tree's state directory.
 
 use std::fs;
+use std::path::Path;
 
-use super::binder::{BindError, mappings_path};
+use super::binder::{BindError, BindRequest, Binder, mappings_path};
 use super::binder_tests::{
     ALLOWLISTED, bind_eni, bind_volume, new_binder, observed, untouched, with_secondary,
 };
-use super::fixture::{BDF, BOOT, ENI_BDF, Fixture, INSTANCE, VOLUME};
+use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, Fixture, INSTANCE, VOLUME};
+use super::kind::DeviceRequest;
 use super::lock::OwnerLock;
 use super::mappings::{Mappings, MappingsError};
 use crate::failover::admission::AdmissionError;
@@ -253,4 +255,60 @@ fn the_owner_s_preparation_refuses_a_record_of_an_earlier_boot_and_admits_the_ke
     };
     rebound.write(&mappings_path(&setup.state)).unwrap();
     assert_eq!(prepare(&setup).unwrap().into_record(), record());
+}
+
+/// `bind_beside` binds `volume` under `binder` beside the other owner's state directory `other`.
+fn bind_beside(
+    binder: &Binder<FakeKernel>,
+    volume: &str,
+    other: &Path,
+) -> Result<Mappings, BindError> {
+    let manifest = Fixture::manifest_of(&binder.host);
+    binder.bind(&BindRequest {
+        device: Some(DeviceRequest::ebs(volume)),
+        eni: None,
+        posture: ALLOWLISTED,
+        wc: &manifest,
+        others: &[other.to_owned()],
+    })
+}
+
+#[test]
+fn another_owner_s_record_of_an_earlier_boot_refuses_a_bind_of_the_address_it_names_until_that_owner_binds_again()
+ {
+    const MOVED: &str = "0000:00:1e.0";
+    const BESIDE: &str = "vol-0bbbbbbbbbbbbbbbbb";
+    let earlier = Fixture::new(4096);
+    let recorded = bind_volume(&new_binder(&earlier), VOLUME, ALLOWLISTED).unwrap();
+    let later = Fixture::new(4096);
+    boot_behind(&earlier, &later);
+    fs::remove_file(mappings_path(&later.state_dir())).unwrap();
+    later.controller("nvme2", MOVED, "vol0bbbbbbbbbbbbbbbbb", 4096);
+    // The other owner's record of the earlier boot names the address that holds the second volume in this boot.
+    let other = later.root.join("other-owner");
+    fs::create_dir(&other).unwrap();
+    let mut stale = recorded.clone();
+    stale.nvme.as_mut().unwrap().bdf = MOVED.to_owned();
+    stale.write(&mappings_path(&other)).unwrap();
+    let own = new_binder(&later);
+    let beside = Binder {
+        host: later.host.clone(),
+        kernel: FakeKernel::new(&later.host),
+        state_dir: other.clone(),
+    };
+    assert!(
+        matches!(
+            bind_beside(&own, BESIDE, &other),
+            Err(BindError::OtherOwner { ref bdf, ref state_dir }) if bdf == MOVED && *state_dir == other
+        ),
+        "the other owner's record of the earlier boot names the requested address"
+    );
+    assert!(untouched(&own));
+    let rebound = bind_beside(&beside, VOLUME, &later.state_dir()).unwrap();
+    assert_eq!(
+        (rebound.boot.as_str(), rebound.nvme.unwrap().bdf.as_str()),
+        (LATER_BOOT, BDF)
+    );
+    let bound = bind_beside(&own, BESIDE, &other).unwrap();
+    assert_eq!(bound.nvme.unwrap().bdf, MOVED);
 }
