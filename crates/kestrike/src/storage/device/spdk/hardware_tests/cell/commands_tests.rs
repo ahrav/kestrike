@@ -16505,4 +16505,11 @@ fn judged_under_refuses_a_gated_scene_with_the_event_successor_or_a_peer_ahead_o
         "with no event and no peer the same owner is judged: {result}"
     );
     assert_eq!(mem.asked, KEYS as usize, "the judge reads each key");
+    mem.held.insert(0, 99);
+    let (result, _) = judge(&own, &open, plain, &mut mem).unwrap();
+    assert_eq!(
+        (&result["ok"], &result["reason_code"]),
+        (&Value::Bool(false), &Value::from("check:1")),
+        "bytes of no issued version stay a hit of version 0: {result}"
+    );
 }
