@@ -740,9 +740,9 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     /// # Panics
     ///
     /// Ahead of the clock's read and of the first command: when `len` is no positive multiple of the device's
-    /// block, when the range takes more commands than the 255 a row counts, and when the queue has no
-    /// [`room`](Self::room) for it. Behind them: when a command is outside the driver's form or the driver
-    /// refuses a command it has a free entry for.
+    /// block, when the range takes more commands than the 255 a row counts, when `class` is above the 255 a row
+    /// names, and when the queue has no [`room`](Self::room) for the range. Behind them: when a command is
+    /// outside the driver's form or the driver refuses a command it has a free entry for.
     fn submit(
         &mut self,
         write: bool,
@@ -758,6 +758,9 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
         );
         let Ok(left) = u8::try_from(len.div_ceil(transfer)) else {
             panic!("a range of {len} bytes takes more commands than the 255 a row counts")
+        };
+        let Ok(class) = u8::try_from(class) else {
+            panic!("the class {class} is above the 255 a row names")
         };
         assert!(
             self.room(len),
@@ -805,7 +808,7 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             start_us,
             span_us: 0,
             left,
-            class: class as u8,
+            class,
             write,
             failed: false,
         });

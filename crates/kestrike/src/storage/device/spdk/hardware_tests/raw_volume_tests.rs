@@ -969,19 +969,33 @@ fn scripted_sized(
     max_transfer: u32,
     sectors: u64,
 ) -> (BufferArena<TestPlatform>, ScriptedDisk) {
+    scripted_queued(case, max_transfer, sectors, 8)
+}
+
+/// A [`scripted`] volume of `sectors` blocks of 512 bytes whose queue holds `queue` commands, with the arena of
+/// as many buffers.
+fn scripted_queued(
+    case: &str,
+    max_transfer: u32,
+    sectors: u64,
+    queue: u32,
+) -> (BufferArena<TestPlatform>, ScriptedDisk) {
     SCRIPT.take();
-    let arena = arena(TestPlatform::heap(4096), 8);
+    let arena = arena(TestPlatform::heap(4096), queue);
+    // A native queue of twice the commands and of 256 entries at least, the fixture's own, leaves the driver
+    // an entry for each command asked for.
     let limits = NamespaceFacts {
         max_transfer,
         sectors,
+        max_queue_size: (2 * queue).max(256),
         ..facts()
     };
     let address = format!("scripted:raw-volume-{case}-{max_transfer}");
-    let mut disk = SpdkDisk::<Scripted>::scripted(&address, limits.limits(8).unwrap());
+    let mut disk = SpdkDisk::<Scripted>::scripted(&address, limits.limits(queue).unwrap());
     let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
     disk.mark_verified(probe.range(4096).unwrap());
     drop(probe);
-    assert_eq!(disk.geometry().queue_depth, 8);
+    assert_eq!(disk.geometry().queue_depth, queue);
     (arena, disk)
 }
 
@@ -2096,53 +2110,102 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
     cleared(&[&samples], &[&dir]).unwrap();
 }
 
+/// The sentence by which the rig refuses the range of `len` bytes of the class `class`: it ends the case ahead of
+/// the clock's read, with no submit recorded, no row opened and no queue entry taken.
+fn refused_range(rig: &mut Rig<'_, '_, ScriptedDisk>, class: usize, len: u32) -> String {
+    let (base, free) = (submitted().len(), rig.free.len());
+    let clock = || -> u64 { panic!("the clock is read for a range outside the form") };
+    let submit = std::panic::AssertUnwindSafe(|| rig.submit(false, class, 0, len, &clock));
+    let ended = std::panic::catch_unwind(submit).unwrap_err();
+    assert_eq!(submitted().len(), base, "a range of {len} bytes");
+    assert_eq!((rig.rows.len(), rig.live, rig.free.len()), (0, 0, free));
+    *ended.downcast::<String>().unwrap()
+}
+
 /// The rig submits a range only in its form, and judges it ahead of the clock's read and of the first command, so
 /// a range outside it opens no row and leaves no command outstanding: a length of no byte, a length that is no
 /// multiple of the device's block, here 512 bytes on a shape of 4,096-byte blocks, a range of 256 commands, one
-/// more than a row counts, and a range of nine commands on a queue with eight free entries.
+/// more than a row counts, a class above the 255 a row names, and a range of nine commands on a queue with eight
+/// free entries.
 #[test]
 fn a_range_outside_the_rig_s_form_is_refused_ahead_of_its_first_command() {
     let (arena, mut disk) = scripted("formed", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
-    let refused = |rig: &mut Rig<'_, '_, ScriptedDisk>, len: u32| {
-        let base = submitted().len();
-        let clock = || -> u64 { panic!("the clock is read for a range outside the form") };
-        let submit = std::panic::AssertUnwindSafe(|| rig.submit(false, 0, 0, len, &clock));
-        let ended = std::panic::catch_unwind(submit).unwrap_err();
-        assert_eq!(submitted().len(), base, "a range of {len} bytes");
-        assert_eq!((rig.rows.len(), rig.live, rig.free.len()), (0, 0, 8));
-        *ended.downcast::<String>().unwrap()
-    };
     assert_eq!(
-        refused(&mut rig, 0),
+        refused_range(&mut rig, 0, 0),
         "a range of 0 bytes is no positive multiple of the device's 512-byte block"
+    );
+    assert_eq!(
+        refused_range(&mut rig, 256, 512),
+        "the class 256 is above the 255 a row names"
     );
     rig.shape.sector = 4096;
     assert_eq!(
-        refused(&mut rig, 512),
+        refused_range(&mut rig, 0, 512),
         "a range of 512 bytes is no positive multiple of the device's 4096-byte block"
     );
     assert_eq!(
-        refused(&mut rig, 4096 + 512),
+        refused_range(&mut rig, 0, 4096 + 512),
         "a range of 4608 bytes is no positive multiple of the device's 4096-byte block"
     );
     rig.shape.transfer = 4096;
     assert_eq!(
-        refused(&mut rig, 256 * 4096),
+        refused_range(&mut rig, 0, 256 * 4096),
         "a range of 1048576 bytes takes more commands than the 255 a row counts"
     );
     assert_eq!(
-        refused(&mut rig, 9 * 4096),
+        refused_range(&mut rig, 0, 9 * 4096),
         "the queue has no free entry for each command of a range of 36864 bytes"
     );
-    // A range in the form is taken: eight commands of one block each, on the eight free entries.
+    // A range in the form is taken: eight commands of one block each, on the eight free entries, of the last
+    // class a row names.
     let clock = stepped();
-    rig.submit(false, 0, 0, 8 * 4096, &clock);
-    assert_eq!((rig.rows[0].left, rig.live, rig.free.len()), (8, 1, 0));
+    rig.submit(false, 255, 0, 8 * 4096, &clock);
+    assert_eq!(
+        (
+            rig.rows[0].left,
+            rig.rows[0].class,
+            rig.live,
+            rig.free.len()
+        ),
+        (8, 255, 1, 0)
+    );
     while rig.live > 0 {
         rig.poll(clock(), &clock);
     }
     assert!(idle());
+}
+
+/// A row counts each of its commands and stays in flight until the last of them completed. On a queue of 264
+/// entries at a transfer of one unit, a range of 256 commands is refused although the queue has an entry for
+/// each, and a read of 255 commands is taken: the picks return one completion each, the row counts one command
+/// fewer behind each, and it ends at the 255th.
+#[test]
+fn a_row_of_255_commands_ends_at_its_last_completion() {
+    let (arena, mut disk) = scripted_queued("counted", 4096, VOLUME / 512, 264);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    assert_eq!((rig.shape.transfer, rig.free.len()), (4096, 264));
+    assert_eq!(
+        refused_range(&mut rig, 0, 256 * 4096),
+        "a range of 1048576 bytes takes more commands than the 255 a row counts"
+    );
+    SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(1, 255)));
+    let clock = stepped();
+    rig.submit(false, 0, 0, 255 * 4096, &clock);
+    assert_eq!((rig.rows[0].left, rig.live, rig.free.len()), (255, 1, 9));
+    for done in 1..=255usize {
+        rig.poll(clock(), &clock);
+        let row = rig.rows[0];
+        assert_eq!(usize::from(row.left), 255 - done, "behind pick {done}");
+        assert_eq!(
+            (rig.live, rig.free.len()),
+            (usize::from(done < 255), 9 + done),
+            "behind pick {done}"
+        );
+    }
+    // The clock's first read is the row's start, and the 255th read behind it its end.
+    assert_eq!((rig.rows[0].start_us, rig.rows[0].span_us), (0, 510_000));
+    assert!(idle() && SCRIPT.with_borrow(|script| script.finished.is_empty()));
 }
 
 /// A part begins on a rig with no command outstanding: the rows' storage is emptied for the part's rows, and a
