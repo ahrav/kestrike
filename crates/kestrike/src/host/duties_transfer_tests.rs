@@ -4711,12 +4711,12 @@ fn held_invalidate_cell(
             ));
         }
         // With no INVALIDATE admitted the key's object stays resident, so a served key would show no excluder.
-        if left.removed.is_none() {
-            return Err(
-                "no INVALIDATE was admitted: no turn of the fills-stopped stage found the drain's capture pass \
-                 under way"
-                    .to_owned(),
-            );
+        if !matches!(left.removed, Some(Ok(_))) {
+            let removed = left.removed;
+            return Err(format!(
+                "no INVALIDATE was admitted: the admission read {removed:?}, the owner's refusal, or None where no \
+                 turn of the fills-stopped stage found the drain's capture pass under way"
+            ));
         }
         let after = succeeded(&left, excluding);
         Ok((left, after))
