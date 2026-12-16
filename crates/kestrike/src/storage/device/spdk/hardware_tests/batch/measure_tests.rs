@@ -289,11 +289,14 @@ fn ordered(text: &str, calls: &[&str]) {
     );
 }
 
-/// The frame starts an SPDK environment, so its text is held. `tenures` and `driven` are, token for token, the cell's functions of those names but for the bench they hand to `run` and for one named difference of `tenures`: behind the admission of `held_dir`, its state path is that of `binding::held_state` over the lock, where the cell's is the path `held_dir` returns, so the custody mark of `custody_begun` and of `closed` goes by the directory the lock holds. Every call of the standing frame stands in its order: the limit, the bound environment, the held directory, the custody mark, the store's recovery, the arena, the unwind guard, the run, the startup reports and the I/O report, the custody of an unproven stop, the store's advance, the finish and the close. The bench is the cell's member for member, over the owner lock itself and an empty queue of drawn sessions in place of the cell's sessions.
+/// The frame starts an SPDK environment, so its text is held. `tenures` and `driven` are, token for token, the cell's functions of those names but for the bench they hand to `run`, for the path by which `driven` names the cell's `Deferred`, which this module imports, and for one named difference of `tenures`: behind the admission of `held_dir`, its state path is that of `binding::held_state` over the lock, where the cell's is the path `held_dir` returns, so the custody mark of `custody_begun` and of `closed` goes by the directory the lock holds. Every call of the standing frame stands in its order: the limit, the bound environment, the held directory, the custody mark, the store's recovery, the arena, the unwind guard, the scope of the deferred lines, which opens behind the guard and is dropped ahead of it, the run, the startup reports and the I/O report, the custody of an unproven stop, the store's advance, the finish and the close. The bench is the cell's member for member, over the owner lock itself and an empty queue of drawn sessions in place of the cell's sessions.
 #[test]
 fn the_frame_makes_the_standing_frame_s_calls_in_their_order_around_its_own_bench() {
     let end = "\n}\n";
-    let named = |text: String| text.replace("&mutBound<", "&mutRigs<");
+    let named = |text: String| {
+        let bench = text.replace("&mutBound<", "&mutRigs<");
+        bench.replace("super::said::Deferred::", "Deferred::")
+    };
     let standing = named(body(STANDING, "\npub(crate) fn tenures<T>(", end));
     let tenures = body(OWN, "\npub(super) fn tenures<T>(", end);
     let (admitted, held) = ("Ok(held)=>held,", "Ok(_)=>binding::held_state(&lock),");
@@ -312,6 +315,8 @@ fn the_frame_makes_the_standing_frame_s_calls_in_their_order_around_its_own_benc
     };
     let standing = split(named(body(STANDING, "\nfn driven<T>(", end)));
     let driven = body(OWN, "\nfn driven<T>(", end);
+    let import = "use super::super::cell::said::{Deferred,";
+    assert!(OWN.contains(import), "the cell's `Deferred`");
     let own = split(driven.clone());
     assert_eq!((&own.0, &own.2), (&standing.0, &standing.2));
     let sessions = "Bound{sessions:Sessions::new(&mutlock),";
@@ -343,10 +348,12 @@ fn the_frame_makes_the_standing_frame_s_calls_in_their_order_around_its_own_benc
             "recover_held_store(&held)",
             "arena(of.shape,TestPlatform::linux())",
             "letguard=AbortOnUnwind;",
+            "letunwound=Deferred::begin();",
             "letmutbench=Rigs{",
             "letran=run(&mutbench);",
             "reported(&mutbench.started);",
             "*io=bench.io.take();",
+            "drop(unwound);",
             "drop(guard);",
             "std::mem::forget((env,arena));",
             "*custody=Some(lock);",

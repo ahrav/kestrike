@@ -24,7 +24,7 @@ use super::super::cell::owner::{
     Cut, OpenRecord, Refused, cpus, recover_held_store, recover_store, startable,
 };
 use super::super::cell::phases;
-use super::super::cell::said::{entered, said};
+use super::super::cell::said::{Deferred, entered, said};
 use super::super::cell::samples::Samples;
 use super::super::cell::tools::{Printed, children_awaited, limits_as_errors};
 use super::given::{Given, USAGE, given, held_inputs};
@@ -153,7 +153,7 @@ pub(super) fn tenures<T>(
     closed(of.state, of.boot, early, driven)
 }
 
-/// `driven` makes the calls of the cell's `driven` in their order around `run`, which takes the [`Rigs`] of the bound volume in place of the cell's bench. A store that an earlier process left aside is put back first, `run` draws directly behind its zeroing, and behind the run the store is advanced past the last session an open took. `driven` returns the tenure's owner lock, or moves it into `custody` where a driver's stop is unproven.
+/// `driven` makes the calls of the cell's `driven` in their order around `run`, which takes the [`Rigs`] of the bound volume in place of the cell's bench. A store that an earlier process left aside is put back first, `run` draws directly behind its zeroing, and behind the run the store is advanced past the last session an open took. The bench stands inside a [`Deferred`] scope behind the unwind guard: where a check unwinds there, the scope's drop writes the lines `said` queued, and the guard's drop then aborts the process. `driven` returns the tenure's owner lock, or moves it into `custody` where a driver's stop is unproven.
 fn driven<T>(
     of: &Tenures<'_>,
     io: &mut Option<serde_json::Value>,
@@ -177,6 +177,7 @@ fn driven<T>(
         Err(refused) => return (Some(lock), unset(refused.code, env)),
     };
     let guard = AbortOnUnwind;
+    let unwound = Deferred::begin();
     let mut bench = Rigs {
         lock: &mut lock,
         env: &env,
@@ -196,6 +197,7 @@ fn driven<T>(
     *io = bench.io.take();
     let idle = !bench.unstopped;
     drop(bench);
+    drop(unwound);
     drop(guard);
     if !idle {
         // A driver whose stop is unproven may still reach the arena, so the environment stays unfinished and the arena mapped until the process ends.
