@@ -15,9 +15,6 @@
 //! environment finish or arena release error of a run that recorded no
 //! failure. A stop that stays unproven keeps the process parked with its
 //! mappings and outstanding commands held.
-//! An unregistration, a detach or an environment finish that ends at or
-//! past the teardown's deadline of 30 seconds keeps the process parked too,
-//! with no exit status.
 //!
 //! The state directory must be a 0700 directory of the running user under
 //! ancestors only root or that user can write, outside `/run` and
