@@ -328,14 +328,21 @@ fn a_tools_module_whose_file_name_holds_target_arch_lists_its_test_on_both_archi
         &[
             ("src/tools/target_arch_probe.rs", "#[test]\nfn holds() {}\n"),
             (
+                "src/tools/target_arch_kit/mod.rs",
+                "#[test]\nfn holds() {}\n",
+            ),
+            (
                 "src/tools/gated.rs",
                 "#[cfg(target_arch = \"x86_64\")]\n#[test]\nfn only_x86() {}\n",
             ),
             ("tests/target_arch_cases.rs", "#[test]\nfn holds() {}\n"),
+            ("tests/target_arch_group/mod.rs", "#[test]\nfn holds() {}\n"),
         ],
     );
     let cases = libtest_root(top, "kestrike-tools", "tools").unwrap();
     let declared = "#[path = \"target_arch_cases.rs\"]\nmod target_arch_cases;";
+    assert!(cases.text().contains(declared), "{}", cases.text());
+    let declared = "#[path = \"target_arch_group/mod.rs\"]\nmod target_arch_group;";
     assert!(cases.text().contains(declared), "{}", cases.text());
     for arch in Arch::LANE {
         for (target, test, module) in [
@@ -344,7 +351,13 @@ fn a_tools_module_whose_file_name_holds_target_arch_lists_its_test_on_both_archi
                 "tools::target_arch_probe::holds",
                 "tools::target_arch_probe",
             ),
+            (
+                "kestrike_tools",
+                "tools::target_arch_kit::holds",
+                "tools::target_arch_kit",
+            ),
             ("tools", "target_arch_cases::holds", "target_arch_cases"),
+            ("tools", "target_arch_group::holds", "target_arch_group"),
         ] {
             let root = libtest_root(top, "kestrike-tools", target).unwrap();
             let listing = root.lane().lane_listing(&[test], &[module], &[], arch);
