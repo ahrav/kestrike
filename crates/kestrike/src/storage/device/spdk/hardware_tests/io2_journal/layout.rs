@@ -10,6 +10,7 @@ use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
 use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::device::BlockWrite;
+use crate::storage::layout::ObjectGeometry;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::delta::{PART_HEADER, room_under};
 use crate::storage::{
@@ -88,6 +89,23 @@ impl Planned {
     /// The layout's journal blocks: the most blocks the tenure's log writes.
     pub(crate) fn journal(&self) -> u64 {
         delta_blocks(&self.layout)
+    }
+
+    /// The payload units the tenure's volume offers to objects, and the units an object of each class of the shape takes: the cell's count of a workload's room, over this plan's payload.
+    pub(crate) fn room(&self) -> Result<(u64, Vec<u64>), String> {
+        let (config, _) = self.configs()?;
+        let payload = config.geometry().payload_units();
+        let offered = payload.saturating_sub(config.volume().reserve_units);
+        let record = config.record();
+        let charge = |class: &super::super::cell::ops::Class| {
+            let geometry = ObjectGeometry::new(class.staged() as u64, &record);
+            geometry.map(|geometry| geometry.total_units())
+        };
+        let charges = (self.shape.classes.iter().map(charge)).collect::<Option<Vec<_>>>();
+        Ok((
+            offered,
+            charges.ok_or("classes: a record past the object limit")?,
+        ))
     }
 
     /// The storage and index configurations of the tenure's cold open: the cell's cold plan of the shape, with the volume's metadata units and its payload taken from this plan's layout, and its sequence arena counted over that payload.
