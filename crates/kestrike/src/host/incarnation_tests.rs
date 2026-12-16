@@ -1771,3 +1771,29 @@ fn a_park_publishes_its_parked_status_again_before_each_period() {
     let periods = ran.events.iter().filter(|event| **event == "park").count();
     assert_eq!((periods, taken.get()), (2, 2), "{:?}", ran.events);
 }
+
+/// A role read of a park that unwinds ends the park through its one end, [`Rerun::Unwound`], and leaves through
+/// no unwind of the incarnation. The park's first period rewrites the shard record and makes the log's write
+/// unwind, so the next role read raises the watermark in a log that unwinds.
+#[test]
+fn a_park_whose_later_role_read_unwinds_ends_unwound() {
+    let (world, link) = (World::warm(false), Link::default());
+    let log = MemLog::default();
+    let (unwinding, store) = (log.clone(), world.store.clone());
+    let mut rewritten = move || {
+        rewrite(&store, |record| record);
+        unwinding.unwind.set(true);
+    };
+    let drive = Drive {
+        exit: Some(Exit::Retired),
+        log,
+        park: &mut rewritten,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert_eq!(ending.exit, Exit::Retired);
+    assert_eq!(ending.left, Some(Exit::Rerun(Rerun::Unwound)));
+    let periods = ran.events.iter().filter(|event| **event == "park").count();
+    assert_eq!(periods, 1, "{:?}", ran.events);
+}

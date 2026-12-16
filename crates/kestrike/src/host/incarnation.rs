@@ -106,8 +106,9 @@ pub enum Begun<'a, P: Platform, D: Disk> {
         role: Role,
     },
     /// The incarnation ended ahead of a tenure: the `Starting` status went unpublished ([`UNANNOUNCED`]), the
-    /// role read failed ([`Rerun::Records`]) or unwound ([`Rerun::Unwound`]), the record's reach is none the
-    /// reserving fencer serves, or [`recover`] ended.
+    /// role read failed ([`Rerun::Records`]) or unwound ([`Rerun::Unwound`]), the volume read returned another
+    /// volume's record ([`MISREAD`]), the record's reach is none the reserving fencer serves, or [`recover`]
+    /// ended.
     Ended(Box<Unbegun<'a, D>>),
     /// The records name this host standby or name it in no role. No sequence ran and no device was touched.
     Waits(Role),
@@ -122,7 +123,8 @@ pub struct Unbegun<'a, D: Disk> {
     pub refusal: Option<RecoveryRefusal>,
     /// What the sequence's fencer released.
     pub device: Release<'a, D>,
-    /// The [`held_status`] of a restart held behind a bump of unknown reply, where its hand-over failed on every
+    /// The [`held_status`] of a restart held behind its bump, whether the bump's reply is unknown or the bump was
+    /// refused as unsent, where its hand-over failed on every
     /// try.
     pub unpublished: Option<Box<Status>>,
 }
@@ -130,8 +132,10 @@ pub struct Unbegun<'a, D: Disk> {
 /// Publishes the incarnation's `Starting` status, reads its role and runs the sequence of a restart, fresh or
 /// retired role through a fencer over `device`. `now_us` is the owner's turn clock: its first reading dates the
 /// incarnation's start in `recovery`, and with [`Announce::taken_us`] above zero the later ones bound the wait
-/// for the agent's take. A restart that [`recover`] ends held behind a bump of unknown reply hands its
-/// [`held_status`] over to the link's cell, dated at one more reading.
+/// for the agent's take, which ends on that bound only as the clock's readings advance. A restart that
+/// [`recover`] ends held behind its bump, whether the bump's reply is unknown or the bump was refused as unsent,
+/// hands its [`held_status`] over to the link's cell, dated at one more reading, or at the start where that
+/// reading unwinds. An end that carries no held status reads the clock no further.
 ///
 /// The role read's records select the sequence as [`recover`] states; `execution` is the execution a record of
 /// single reach is judged against. The fencer is the reserving one ([`Fencer::new`]), which states the limits
@@ -302,7 +306,8 @@ pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// Ends a bring-up that stopped short of `Live`: calls [`fall_back`] once inside an unwind boundary, hands the
 /// final status that is left unpublished over to `cell` in up to `tries` tries, and releases the custody down to
 /// its driver, an owner through [`teardown`] and a volume through its close, each bounded by `patience_us` on
-/// `now_us`. A fallback that unwinds ends [`Rerun::Unwound`] and hands nothing over.
+/// `now_us`: a drain ends on that bound only as the readings of `now_us` advance inside the call, so a clock that
+/// stands still never ends one. A fallback that unwinds ends [`Rerun::Unwound`] and hands nothing over.
 ///
 /// The cause is the one the bring-up returned ([`Unbrought::cause`]), or else the exit of a fault or of a custody
 /// that holds the bare driver, the metadata outcome of a volume in custody, and the open reason of an owner in
@@ -418,7 +423,9 @@ pub struct Serving {
     pub roll: Option<Deadline>,
     /// The key planned requests are sealed under and the cap of each requested exit (`Duties::requesting`).
     pub requests: Option<(RequestKey, Deadline)>,
-    /// The status period of the tenure's publications to the incarnation's link (`Duties::linked`).
+    /// The status period of the tenure's publications to the incarnation's link (`Duties::linked`). The link
+    /// builder also drains the link's inbox, so the request intake and the peers' read times depend on it, and
+    /// without it the agent sees the `Starting` status alone for the whole tenure.
     pub status_us: Option<u64>,
 }
 
@@ -528,7 +535,8 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     pub record: &'r mut dyn std::io::Write,
     /// Takes the line of a bring-up held on a clock refusal, as [`Handover::sink`] states.
     pub sink: &'r mut dyn std::io::Write,
-    /// The drain bound of each teardown, in microseconds of the turn clock.
+    /// The drain bound of each teardown, in microseconds of the turn clock. A drain ends on it only as that
+    /// clock's readings advance.
     pub patience_us: u64,
 }
 
@@ -559,7 +567,7 @@ pub struct Ending<S, L, Z, T> {
     /// The incarnation's one exit (ONE-EXIT).
     pub exit: Exit,
     /// How the park behind an exit that parks ended: [`Rerun::RoleChanged`], [`Rerun::Records`], [`Exit::Stopped`],
-    /// or [`Rerun::Unwound`] where its first role read unwound. `None` where the incarnation did not park.
+    /// or [`Rerun::Unwound`] where a role read of the park unwound. `None` where the incarnation did not park.
     pub left: Option<Exit>,
     pub open: Opening,
     /// The class of the sequence's own refusal, as the volume's recovery status took it ([`Ended::refusal`]);
@@ -625,7 +633,9 @@ pub enum Incarnated<S, L, Z, T> {
 /// once on each path that took a custody, ahead of the lane's end and of a park, and on no path that took none.
 /// Where it returns an error no park follows, the incarnation issues no later device command, and the result
 /// carries the error; the custody stays as the closure left it. `park` returns once a view period passed, as
-/// [`wait`] takes it. `opened` runs inside an unwind boundary: a report of a refused open that unwinds is
+/// [`wait`] takes it, and no later than the agent's staleness bound ([`STALE_US`](super::agent::STALE_US)): the
+/// parked status is published again before each period, so a longer period would let it age out of the host's
+/// reports. `opened` runs inside an unwind boundary: a report of a refused open that unwinds is
 /// discarded, and a report of an accepted open that unwinds ends the tenure [`Rerun::Unwound`] before it serves,
 /// through the owner's teardown, the caller's stop and the lane's end. `stop` and `park` run outside every unwind
 /// boundary of the incarnation: an unwind of either leaves through `incarnate`.
@@ -930,11 +940,12 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
 /// Holds a process whose incarnation ended through an exit that parks: publishes `status`, its parked status,
 /// to `cell` as the park begins and again before each period, since that status exempts the process from the
 /// agent's silence rule and the agent reads it for no longer than its staleness bound; reads the role the records
-/// name for the host as the park begins; and waits in [`wait`] until that role changes or `stop` is set. A `stop`
+/// name for the host as the park begins; and waits in [`wait`], which keeps the park on the role it began in and
+/// on a retired role and leaves on every other role, or when `stop` is set. A `stop`
 /// that is set as the park begins ends it ahead of its first role read. The park issues role reads alone. A role
 /// read that fails on a withdrawn client ends it [`Rerun::Records`], one that fails on a usable client is read
-/// again a period later, and a first role read that unwinds ends it [`Rerun::Unwound`]. Returns how the park
-/// ended and whether the cell took the parked status.
+/// again a period later, and a role read that unwinds, the first or a later one, ends it [`Rerun::Unwound`].
+/// Returns how the park ended and whether the cell took the parked status.
 fn parked<S: Store, L: WatermarkLog>(
     gate: &HostGate,
     (inputs, cell, status): (&Inputs, &StatusCell, Status),
