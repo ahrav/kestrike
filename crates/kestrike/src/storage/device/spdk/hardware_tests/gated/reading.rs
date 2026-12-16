@@ -25,7 +25,7 @@ use std::io;
 use std::mem::ManuallyDrop;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -261,6 +261,16 @@ impl Observed {
 /// the piece's bytes with its digest. A short read counts as a piece the device does not hold. The reads end at
 /// the first unit the medium gives no read of.
 pub(crate) fn observed(medium: &mut dyn Medium, settled: &[Settled]) -> Observed {
+    watched(medium, settled, &mut |_| ())
+}
+
+/// `watched` is [`observed`], and hands `seen` what the reads have observed behind each piece, ahead of the
+/// next read. A caller that stops waiting for the reads keeps what they had observed by then.
+fn watched(
+    medium: &mut dyn Medium,
+    settled: &[Settled],
+    seen: &mut dyn FnMut(&Observed),
+) -> Observed {
     let mut observed = Observed::default();
     let mut unit = Box::new([0_u8; PIECE]);
     for piece in settled {
@@ -282,6 +292,7 @@ pub(crate) fn observed(medium: &mut dyn Medium, settled: &[Settled]) -> Observed
                 given: given as u32,
             });
         }
+        seen(&observed);
     }
     observed
 }
@@ -622,23 +633,34 @@ impl Medium for Node {
     }
 }
 
-/// `within` runs `work` on a thread of its own and waits `bound` for its answer, so a read the device holds
-/// leaves the caller's thread free. A thread that has not answered by then is left to end by itself.
+/// How a start waits for the answer of its reading's thread: `None` where the wait ended with no answer.
+/// [`timed`] on a cell.
+pub(crate) type Wait =
+    Arc<dyn Fn(&mpsc::Receiver<Observed>, Duration) -> Option<Observed> + Send + Sync>;
+
+/// `timed` waits `bound` of the clock for the answer.
+pub(crate) fn timed(answer: &mpsc::Receiver<Observed>, bound: Duration) -> Option<Observed> {
+    answer.recv_timeout(bound).ok()
+}
+
+/// `within` runs `work` on a thread of its own and has `wait` wait `bound` for its answer, so a read the device
+/// holds leaves the caller's thread free. A thread that has not answered by then is left to end by itself.
 ///
 /// # Errors
 ///
 /// The reason, for a thread that did not start and for one that gave no answer inside `bound`: its work
 /// outlasted the bound or ended with none.
-fn within<T: Send + 'static>(
-    work: impl FnOnce() -> T + Send + 'static,
+fn within(
+    work: impl FnOnce() -> Observed + Send + 'static,
     bound: Duration,
-) -> Result<T, String> {
+    wait: &Wait,
+) -> Result<Observed, String> {
     let (answers, answer) = mpsc::sync_channel(1);
     let thread = std::thread::Builder::new().name("cell-reading".to_owned());
     thread
         .spawn(move || drop(answers.send(work())))
         .map_err(|error| format!("the reading's thread: {:?}", error.kind()))?;
-    answer.recv_timeout(bound).map_err(|_| {
+    wait(&answer, bound).ok_or_else(|| {
         let bound = bound.as_millis();
         format!("the node's reads gave no answer inside {bound} ms")
     })
@@ -653,13 +675,16 @@ pub(crate) struct Prebind {
     /// The longest the start waits for the node's reads.
     pub(crate) bound: Duration,
     pub(crate) open: Open,
+    pub(crate) wait: Wait,
 }
 
 impl Prebind {
     /// `read` makes the start's reading through the kernel's block node of the volume `serial` and replaces the
     /// report in `dir`. The reader is the start whose record stands last in `dir`: a start publishes its own
     /// record ahead of its bind. A node that does not open, is another device's, refuses a read or gives no
-    /// answer inside the bound leaves a report that states the reason; nothing here ends the start.
+    /// answer inside the bound leaves a report that states the reason; nothing here ends the start. The
+    /// report of a wait that ended with no answer keeps what the reads had observed by then, a piece that
+    /// read short or with other bytes among it: the bound ends the wait and erases no observation.
     pub(crate) fn read(&self, host: &Host, dir: &Path, serial: &str) {
         let Some(ordinal) = last_start(dir).ok().filter(|ordinal| *ordinal > 0) else {
             told(format_args!(
@@ -673,14 +698,24 @@ impl Prebind {
             ordinal,
         };
         let (host, namespace, serial) = (host.clone(), self.namespace.clone(), serial.to_owned());
-        let (open, bound) = (Arc::clone(&self.open), self.bound);
+        let (open, bound, wait) = (Arc::clone(&self.open), self.bound, Arc::clone(&self.wait));
         let read = move |settled: &[Settled]| {
             let settled = settled.to_vec();
+            let seen = Arc::new(Mutex::new(Observed::default()));
+            let noted = Arc::clone(&seen);
             let reading = move || match node(&host, &namespace, &serial, open) {
-                Ok(mut node) => observed(&mut node, &settled),
+                Ok(mut node) => watched(&mut node, &settled, &mut |so_far| {
+                    *noted.lock().unwrap_or_else(PoisonError::into_inner) = so_far.clone();
+                }),
                 Err(why) => Observed::unread(why),
             };
-            within(reading, bound).unwrap_or_else(Observed::unread)
+            within(reading, bound, &wait).unwrap_or_else(|why| {
+                let by_then = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+                Observed {
+                    unread: Some(why),
+                    ..by_then
+                }
+            })
         };
         told_of(&taken(dir, &by, Road::Kernel, read));
     }

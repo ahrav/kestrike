@@ -106,6 +106,7 @@ pub(crate) fn worded(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, Str
                 namespace: namespace.ok_or("the device's name")?.to_owned(),
                 bound: Duration::from_secs(reader.limit_s()?) / READING_SHARE,
                 open: Arc::new(reading::direct),
+                wait: Arc::new(reading::timed),
             })
         }
         Armed::Nothing | Armed::First(_) => None,

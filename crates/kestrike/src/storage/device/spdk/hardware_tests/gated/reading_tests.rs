@@ -34,7 +34,7 @@ use super::owner::{Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use super::reading::{
     Driven, Failed, Found, Medium, Observed, Open, Prebind, READING, Report, Road, Settled, Start,
-    UNREAD, UNSTORED, observed, replayed, standing, taken,
+    UNREAD, UNSTORED, Wait, observed, owed, replayed, standing, taken, timed,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{Fault as DeviceFault, SimControl};
@@ -886,6 +886,7 @@ fn prebind(host: &Host, medium: &[u8], fault: Fault) -> Prebind {
         namespace: NODE.to_owned(),
         bound,
         open,
+        wait: Arc::new(timed),
     }
 }
 
@@ -1113,6 +1114,136 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
     let whole = standing(&state).unwrap().expect("the start's report");
     assert_eq!(whole.fact(&start(2), Some((1, 1))), None);
     assert!(!owes(), "a whole reading owes nothing");
+}
+
+/// What the node's double does with the read of the second of its two pieces.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Second {
+    /// The read is refused.
+    Refused,
+    /// The read stays outstanding until the case lets it go, past the end of the start's wait.
+    Outstanding,
+}
+
+/// `two_pieces` is a start's reading of two pieces through a double of the kernel's node over `medium`, whose
+/// read of the second piece does as `second` says. For an outstanding read the start's wait is a seam of the
+/// case: it ends, with no answer, once the reads have observed the first piece and the second read is
+/// outstanding. The returned sender lets that read go; it then reads whole.
+fn two_pieces(host: &Host, medium: &[u8], second: Second) -> (Prebind, mpsc::Sender<()>) {
+    let (reached, outstanding) = mpsc::channel::<()>();
+    let (release, released) = mpsc::channel::<()>();
+    let medium = Arc::new(medium.to_vec());
+    let held = Mutex::new(Some((reached, released)));
+    let open: Open = Arc::new(move |_: &Path| {
+        let medium = Arc::clone(&medium);
+        let (reached, released) = held.lock().unwrap().take().expect("one open");
+        Ok(Found {
+            rdev: libc::makedev(259, 1),
+            block: true,
+            read: Box::new(move |into, start| {
+                if start == UNIT && second == Second::Refused {
+                    return Err(io::Error::from_raw_os_error(libc::EBADE));
+                }
+                if start == UNIT {
+                    reached.send(()).unwrap();
+                    let _ = released.recv();
+                }
+                let from = start as usize;
+                into.copy_from_slice(&medium[from..from + into.len()]);
+                Ok(into.len())
+            }),
+        })
+    });
+    let outstanding = Mutex::new(outstanding);
+    let wait: Wait = match second {
+        Second::Refused => Arc::new(timed),
+        Second::Outstanding => Arc::new(move |_, _| {
+            outstanding.lock().unwrap().recv().unwrap();
+            None
+        }),
+    };
+    let prebind = Prebind {
+        open,
+        wait,
+        ..prebind(host, &[], Fault::None)
+    };
+    (prebind, release)
+}
+
+/// The end of a start's wait erases nothing its reads observed. The node's double reads two pieces, the first
+/// with other bytes than its write's. Whether the second read is refused or stays outstanding past the wait's
+/// end, the report keeps the first piece as failed, the check reads `check:completed-write`, and the start's
+/// owner owes no reading through its driver, so no whole second reading takes the failure's place; the read
+/// let go behind the wait's end, which then reads whole, changes no report. The control: with the first piece
+/// read back whole, the same wait's end leaves the reading owed, and a whole reading through the second road
+/// then passes the check.
+#[test]
+fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_the_wait_s_end() {
+    let bytes = [piece(3), piece(4)].concat();
+    let lines = [write(0, 0, &bytes), completed(0, true)];
+    let mut other = bytes.clone();
+    other[0] ^= 1;
+    let failed = Failed {
+        write: 0,
+        start: 0,
+        len: PIECE as u32,
+        given: PIECE as u32,
+    };
+    let rows = [
+        (
+            Second::Refused,
+            &other,
+            Some(UNSTORED),
+            "the piece at byte 4096: Uncategorized errno",
+        ),
+        (
+            Second::Outstanding,
+            &other,
+            Some(UNSTORED),
+            "gave no answer inside",
+        ),
+        (
+            Second::Outstanding,
+            &bytes,
+            Some(UNREAD),
+            "gave no answer inside",
+        ),
+    ];
+    for (second, medium, fact, why) in rows {
+        let scratch = Scratch::new();
+        let (host, state) = (hosted(&scratch), scratch.path().join("state"));
+        std::fs::create_dir(&state).unwrap();
+        started(&state, 2);
+        std::fs::write(state.join(WRITES), record(&lines)).unwrap();
+        let lost = fact == Some(UNSTORED);
+        let (reading, release) = two_pieces(&host, medium, second);
+        reading.read(&host, &state, SERIAL);
+        let report = standing(&state).unwrap().expect("the start's report");
+        let read = (report.road, report.settled, report.observed.read);
+        assert_eq!(read, (Road::Kernel, 2, 1), "{second:?}, {lost}");
+        let stated = report.observed.unread.as_deref().expect("the reason");
+        assert!(stated.contains(why), "{second:?}, {lost}: {stated}");
+        let kept = lost.then(|| failed.clone());
+        assert_eq!(report.observed.failed, kept, "{second:?}, {lost}");
+        assert_eq!(report.fact(&start(2), Some((1, 2))), fact, "{second:?}");
+        let (result, _) = checked(&state, None, &passing_cell());
+        assert_eq!(verdict(&result), (false, fact.unwrap()), "{second:?}");
+        let owes = matches!(
+            recorded(&base(&state), 2, Armed::Later(HELD, 1)),
+            Ok(Arming::Owed(_))
+        );
+        assert_eq!(owes, !lost, "a failed piece owes no second reading");
+        drop(release);
+        if lost {
+            assert_eq!(standing(&state), Ok(Some(report)), "{second:?}");
+            continue;
+        }
+        let whole = |settled: &[Settled]| observed(&mut Stored::of(&bytes), settled);
+        let second_road = taken(&state, &start(2), Road::Attach, whole).unwrap();
+        assert_eq!(second_road.fact(&start(2), Some((1, 2))), None);
+        let (result, _) = checked(&state, None, &passing_cell());
+        assert_eq!(verdict(&result), (true, "Warm"), "the whole fallback");
+    }
 }
 
 /// A start's kind builds the reading for a start that finds its cycle's record, and for no other. With no
