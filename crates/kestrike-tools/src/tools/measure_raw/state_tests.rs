@@ -4,7 +4,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::*;
-use crate::paths::tests::Scratch;
+use crate::paths::tests::{Scratch, held_beneath};
+use crate::process::{self, POLL};
+
+const LOCKED: &str = "is locked: another run holds it until it ends";
+
+/// The longest wait of `unlocked` for the last copy of a locking descriptor to close.
+const PATIENT: Duration = Duration::from_secs(30);
 
 fn directory(scratch: &Scratch, name: &str, mode: u32) -> PathBuf {
     let path = scratch.0.join(name);
@@ -52,6 +58,26 @@ fn refused(path: &Path) -> String {
     State::admitted(path, &free)
         .err()
         .expect("the path is refused")
+}
+
+/// `unlocked` calls `admit` until its answer is other than the refusal of a locked directory,
+/// for `PATIENT` at most, and returns that answer, or the refusal at `PATIENT`.
+///
+/// The kernel holds a directory's lock until the last descriptor of the locking open closes.
+/// A child process that another case of this test process starts holds a copy of every
+/// descriptor of the process from its fork to its `execve` or its end, so the lock of a
+/// dropped `State` stands until each such child has closed its copy.
+fn unlocked<T>(mut admit: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut locked = None;
+    let step = || match admit() {
+        Err(reason) if reason.ends_with(LOCKED) => {
+            locked = Some(reason);
+            Ok(None)
+        }
+        answer => Ok(Some(answer)),
+    };
+    let answer = process::polled(PATIENT, POLL, &|| false, step).expect("the step gives no error");
+    answer.unwrap_or_else(|| Err(locked.expect("the last answer read the directory as locked")))
 }
 
 #[test]
@@ -114,14 +140,18 @@ fn a_second_admission_of_one_directory_is_refused_while_the_first_stands() {
     let path = directory(&scratch, "state", 0o700);
     let first = State::admitted(&path, &free).expect("the directory is admitted");
     let reason = refused(&path);
-    assert!(
-        reason.ends_with("is locked: another run holds it until it ends"),
-        "{reason}"
-    );
+    assert!(reason.ends_with(LOCKED), "{reason}");
     assert!(names(&path).is_empty());
+    assert_eq!(
+        held_beneath(&path),
+        1,
+        "the state holds one descriptor of its directory"
+    );
     drop(first);
-    assert!(
-        State::admitted(&path, &free).is_ok(),
+    assert_eq!(held_beneath(&path), 0, "the dropped state holds none");
+    assert_eq!(
+        unlocked(|| State::admitted(&path, &free)).map(drop),
+        Ok(()),
         "the lock ends with its holder"
     );
 }
@@ -565,15 +595,21 @@ fn an_admission_moves_one_probe_with_the_rename_of_a_removal_and_leaves_no_entry
                 false => Ok(()),
             }
         };
-        let reason = State::admitted_by(&path, &go, &seen)
+        let reason = unlocked(|| State::admitted_by(&path, &go, &seen))
             .err()
             .expect("an admission left at its bound is refused");
         assert!(reason.ends_with("left at its bound"), "{allowed}: {reason}");
         assert!(moves.borrow().is_empty(), "{allowed}: a rename started");
         assert!(names(&path).is_empty(), "{allowed}: {:?}", names(&path));
+        assert_eq!(
+            held_beneath(&path),
+            0,
+            "{allowed}: a refused admission holds no descriptor of the directory"
+        );
     }
-    assert!(
-        State::admitted(&path, &free).is_ok(),
+    assert_eq!(
+        unlocked(|| State::admitted(&path, &free)).map(drop),
+        Ok(()),
         "a refused admission leaves the directory unlocked and empty"
     );
 }
@@ -602,7 +638,7 @@ fn a_directory_that_refuses_the_rename_of_a_removal_is_refused_with_no_entry_lef
 
     let behind =
         |held: &File, from: &str, to: &str| renamed(held, from, to).and_then(|()| Err(invalid()));
-    let reason = State::admitted_by(&path, &free, &behind)
+    let reason = unlocked(|| State::admitted_by(&path, &free, &behind))
         .err()
         .expect("a rename that reports an error refuses the directory");
     assert_eq!(reason, refused);
@@ -616,7 +652,7 @@ fn a_directory_that_refuses_the_rename_of_a_removal_is_refused_with_no_entry_lef
         fs::write(path.join(to), b"another writer's\n")?;
         renamed(held, from, to)
     };
-    let reason = State::admitted_by(&path, &free, &taken)
+    let reason = unlocked(|| State::admitted_by(&path, &free, &taken))
         .err()
         .expect("a probe name that holds an entry refuses the directory");
     let exists = io::Error::from_raw_os_error(libc::EEXIST);

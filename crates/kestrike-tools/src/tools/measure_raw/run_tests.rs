@@ -521,13 +521,37 @@ fn a_step_with_no_second_or_too_few_left_at_its_start_is_refused_with_no_start()
 fn a_write_whose_watch_refuses_between_two_writes_leaves_the_rest_unwritten() {
     let (mut reader, writer) = io::pipe().expect("a pipe opens");
     let mut out = File::from(OwnedFd::from(writer));
-    let cutoff = Instant::now() + Duration::from_millis(100);
-    let written = within(cutoff, &|| false, None, move |watch| {
-        let first = written(&mut out, b"first\n", watch);
-        std::thread::sleep(Duration::from_millis(300));
-        (first, written(&mut out, b"second\n", watch))
+    // The stop holds once the first write has returned, and the worker starts its second write
+    // once the case has sent its word, behind the return of `within`.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (told, heard) = std::sync::mpsc::channel();
+    let (word, returned) = std::sync::mpsc::channel::<()>();
+    let wrote = Arc::new(AtomicBool::new(false));
+    let first_returned = Arc::clone(&wrote);
+    let (far, patient) = (
+        Instant::now() + Duration::from_secs(600),
+        Duration::from_secs(30),
+    );
+    let stop = || wrote.load(Ordering::Acquire);
+    let written = within(far, &stop, None, move |watch| {
+        let text = |answer: io::Result<()>| answer.map_err(|error| error.to_string());
+        let first = text(written(&mut out, b"first\n", watch));
+        first_returned.store(true, Ordering::Release);
+        let second = returned
+            .recv_timeout(patient)
+            .map(|()| text(written(&mut out, b"second\n", watch)));
+        let _ = told.send((first, second));
     });
-    assert!(matches!(written, Err(Unfinished::Late)), "{written:?}");
+    assert!(matches!(written, Err(Unfinished::Stopped)), "{written:?}");
+    word.send(()).expect("the worker waits for the word");
+    let (first, second) = heard.recv_timeout(patient).expect("the worker answers");
+    assert_eq!(first, Ok(()));
+    assert_eq!(
+        second,
+        Ok(Err(
+            "the command left the call at its bound, ahead of the call's next step".to_owned()
+        ))
+    );
     let mut read = Vec::new();
     reader.read_to_end(&mut read).expect("the pipe reads");
     assert_eq!(read, b"first\n");
