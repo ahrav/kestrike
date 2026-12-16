@@ -1468,43 +1468,53 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
     assert!(!owes(), "a whole reading owes nothing");
 }
 
-/// What the node's double does with the read of the second of its two pieces.
+/// What the node's double does with the read of the second of its three pieces, and how the start's wait ends.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Second {
     /// The read is refused.
     Refused,
     /// The read stays outstanding until the case lets it go, past the end of the start's wait.
     Outstanding,
+    /// Every read is given whole, and the start's wait ends with no answer once the reads have ended.
+    Late,
 }
 
-/// `two_pieces` is a start's reading of two pieces through a double of the kernel's node over `medium`, whose
-/// read of the second piece does as `second` says. For an outstanding read the start's wait is a seam of the
-/// case: it ends, with no answer, once the reads have observed the first piece and the second read is
-/// outstanding. The returned sender lets that read go; it then reads whole. The returned receiver reads as
-/// disconnected once the reading's thread has ended its reads and let the node go.
-fn two_pieces(
-    host: &Host,
-    medium: &[u8],
-    second: Second,
-) -> (Prebind, mpsc::Sender<()>, mpsc::Receiver<()>) {
+/// What a case holds of a node's double: the sender that lets the outstanding read go, the receiver that reads
+/// as disconnected once the reading's thread has ended its reads and let the node go, and the starts of the
+/// reads the node was asked for.
+struct Asked {
+    release: mpsc::Sender<()>,
+    ended: mpsc::Receiver<()>,
+    starts: Arc<Mutex<Vec<u64>>>,
+}
+
+/// `three_pieces` is a start's reading of three pieces through a double of the kernel's node over `medium`,
+/// whose read of the second piece does as `second` says. For an outstanding read the start's wait is a seam of
+/// the case: it ends, with no answer, once the reads have observed the first piece and the second read is
+/// outstanding; that read, let go, reads whole. For a late answer the wait ends, with no answer, once the
+/// reading's thread has let the node go, which stands behind its last observation and ahead of its answer.
+fn three_pieces(host: &Host, medium: &[u8], second: Second) -> (Prebind, Asked) {
     let (reached, outstanding) = mpsc::channel::<()>();
     let (release, released) = mpsc::channel::<()>();
     let (reading, ended) = mpsc::channel::<()>();
-    let medium = Arc::new(medium.to_vec());
-    let held = Mutex::new(Some((reached, released, reading)));
+    let (going, gone) = mpsc::channel::<()>();
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let (medium, asked) = (Arc::new(medium.to_vec()), Arc::clone(&starts));
+    let held = Mutex::new(Some((reached, released, reading, going)));
     let open: Open = Arc::new(move |_: &Path| {
-        let medium = Arc::clone(&medium);
-        let (reached, released, reading) = held.lock().unwrap().take().expect("one open");
+        let (medium, asked) = (Arc::clone(&medium), Arc::clone(&asked));
+        let (reached, released, reading, going) = held.lock().unwrap().take().expect("one open");
         Ok(Found {
             rdev: libc::makedev(259, 1),
             block: true,
             read: Box::new(move |into, start| {
-                // The reader holds this sender until the node is let go, behind the last read.
-                let _held_until_the_node_goes = &reading;
+                // The reader holds these senders until the node is let go, behind the last read.
+                let _held_until_the_node_goes = (&reading, &going);
+                asked.lock().unwrap().push(start);
                 if start == UNIT && second == Second::Refused {
                     return Err(io::Error::from_raw_os_error(libc::EBADE));
                 }
-                if start == UNIT {
+                if start == UNIT && second == Second::Outstanding {
                     reached.send(()).unwrap();
                     let _ = released.recv();
                 }
@@ -1514,11 +1524,15 @@ fn two_pieces(
             }),
         })
     });
-    let outstanding = Mutex::new(outstanding);
+    let (outstanding, gone) = (Mutex::new(outstanding), Mutex::new(gone));
     let wait: Wait = match second {
         Second::Refused => Arc::new(timed),
         Second::Outstanding => Arc::new(move |_, _| {
             outstanding.lock().unwrap().recv().unwrap();
+            None
+        }),
+        Second::Late => Arc::new(move |_, _| {
+            let _ = gone.lock().unwrap().recv();
             None
         }),
     };
@@ -1527,19 +1541,26 @@ fn two_pieces(
         wait,
         ..prebind(host, &[], Fault::None)
     };
-    (prebind, release, ended)
+    let asked = Asked {
+        release,
+        ended,
+        starts,
+    };
+    (prebind, asked)
 }
 
-/// The end of a start's wait erases nothing its reads observed. The node's double reads two pieces, the first
-/// with other bytes than its write's. Whether the second read is refused or stays outstanding past the wait's
-/// end, the report keeps the first piece as failed, the check reads `check:completed-write`, and the start's
-/// owner owes no reading through its driver, so no whole second reading takes the failure's place; the read
-/// let go behind the wait's end, which then reads whole, changes no report. The control: with the first piece
+/// The end of a start's wait erases nothing its reads observed, and ends the reads. The node's double reads
+/// three pieces, the first with other bytes than its write's. Whether the second read is refused or stays
+/// outstanding past the wait's end, the report keeps the first piece as failed, the check reads
+/// `check:completed-write`, and the start's owner owes no reading through its driver, so no whole second
+/// reading takes the failure's place; the read let go behind the wait's end, which then reads whole, changes no
+/// report and is the last: the node is asked for no third piece and let go. The control: with the first piece
 /// read back whole, the same wait's end leaves the reading owed, and a whole reading through the second road
-/// then passes the check.
+/// then passes the check. Reads that had observed every piece when the wait ended with no answer are a whole
+/// reading.
 #[test]
 fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_the_wait_s_end() {
-    let bytes = [piece(3), piece(4)].concat();
+    let bytes = [piece(3), piece(4), piece(5)].concat();
     let lines = [write(0, 0, &bytes), completed(0, true)];
     let mut other = bytes.clone();
     other[0] ^= 1;
@@ -1569,48 +1590,73 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
             "gave no answer inside",
         ),
     ];
-    for (second, medium, fact, why) in rows {
+    let laid = || {
         let scratch = Scratch::new();
         let (host, state) = (hosted(&scratch), scratch.path().join("state"));
         std::fs::create_dir(&state).unwrap();
         started(&state, 2);
         std::fs::write(state.join(WRITES), record(&lines)).unwrap();
+        (scratch, host, state)
+    };
+    let owes = |state: &Path| {
+        matches!(
+            recorded(&base(state), 2, Armed::Later(HELD, 1)),
+            Ok(Arming::Owed(_))
+        )
+    };
+    for (second, medium, fact, why) in rows {
+        let (_scratch, host, state) = laid();
         let lost = fact == Some(UNSTORED);
-        let (reading, release, ended) = two_pieces(&host, medium, second);
+        let (reading, asked) = three_pieces(&host, medium, second);
         reading.read(&host, &state, SERIAL);
         let report = standing(&state).unwrap().expect("the start's report");
         let read = (report.road, report.settled, report.observed.read);
-        assert_eq!(read, (Road::Kernel, 2, 1), "{second:?}, {lost}");
+        assert_eq!(read, (Road::Kernel, 3, 1), "{second:?}, {lost}");
         let stated = report.observed.unread.as_deref().expect("the reason");
         assert!(stated.contains(why), "{second:?}, {lost}: {stated}");
         let kept = lost.then(|| failed.clone());
         assert_eq!(report.observed.failed, kept, "{second:?}, {lost}");
-        assert_eq!(report.fact(&start(2), Some((1, 2))), fact, "{second:?}");
+        assert_eq!(report.fact(&start(2), Some((1, 3))), fact, "{second:?}");
         let (result, _) = checked(&state, None, &passing_cell());
         assert_eq!(verdict(&result), (false, fact.unwrap()), "{second:?}");
-        let owes = matches!(
-            recorded(&base(&state), 2, Armed::Later(HELD, 1)),
-            Ok(Arming::Owed(_))
-        );
-        assert_eq!(owes, !lost, "a failed piece owes no second reading");
-        drop(release);
+        assert_eq!(owes(&state), !lost, "a failed piece owes no second reading");
+        drop(asked.release);
         // The reading's thread ends its reads behind the read let go, and the report stands as it stood.
-        let ended = ended.recv_timeout(Duration::from_secs(20));
+        let ended = asked.ended.recv_timeout(Duration::from_secs(20));
         assert_eq!(
             ended,
             Err(mpsc::RecvTimeoutError::Disconnected),
             "{second:?}"
         );
         assert_eq!(standing(&state), Ok(Some(report)), "{second:?}, {lost}");
+        let starts = asked.starts.lock().unwrap().clone();
+        assert_eq!(
+            starts,
+            [0, UNIT],
+            "{second:?}, {lost}: no read behind the wait"
+        );
         if lost {
             continue;
         }
         let whole = |settled: &[Judged]| observed(&mut Stored::of(&bytes), settled);
         let second_road = taken(&state, &start(2), Road::Attach, whole).unwrap();
-        assert_eq!(second_road.fact(&start(2), Some((1, 2))), None);
+        assert_eq!(second_road.fact(&start(2), Some((1, 3))), None);
         let (result, _) = checked(&state, None, &passing_cell());
         assert_eq!(verdict(&result), (true, "Warm"), "the whole fallback");
     }
+    let (_scratch, host, state) = laid();
+    let (reading, asked) = three_pieces(&host, &bytes, Second::Late);
+    reading.read(&host, &state, SERIAL);
+    let report = standing(&state).unwrap().expect("the start's report");
+    let every = Observed {
+        read: 3,
+        failed: None,
+        unread: None,
+    };
+    assert_eq!(report.observed, every, "every piece was observed");
+    assert_eq!(report.fact(&start(2), Some((1, 3))), None);
+    assert!(!owes(&state), "a whole reading owes nothing");
+    assert_eq!(*asked.starts.lock().unwrap(), [0, UNIT, 2 * UNIT]);
 }
 
 /// A start's kind builds the reading for a start that finds its cycle's record, and for no other. With no

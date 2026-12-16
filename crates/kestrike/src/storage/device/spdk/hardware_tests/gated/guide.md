@@ -237,10 +237,18 @@ The reading takes one of two roads to the device, and its report states which:
 The start takes the first road. A reservation the first tenure left standing can refuse the kernel's read:
 every reservation of the cache is of the exclusive type, under which a registrant that does not hold has no
 access. Where the node does not open, is another device's, refuses a read or gives no answer in time, the
-start's report states the reason as `unread` and the start goes on; the reading never ends a `start`. The
+start's report states the reason as `unread` and the start goes on to its bind; the reading's outcome ends no
+`start`. The
 report keeps what the node's reads had observed by then, a piece that read short or with other bytes among
 it: the end of the start's wait erases no observation, and beside a failed piece the owner takes no second
-road. The owner of that start then finds its own start's report with no piece failed and something unread,
+road. Reads that had observed every piece when the wait ended are a whole reading. The end of the wait ends
+the reads: the reading opens no node and begins no read behind it. One read may still be with the node at
+that point, and nothing takes it back from the kernel; the node stays open until that read returns. The bind
+step's own check for users of the device then finds the namespace open in the start's process and refuses it
+as in use: a node that holds one read past a quarter of the limit is the one case in which a `start` ends
+behind its reading, by its bind's refusal, with the report stating the pieces unread.
+
+The owner of a start whose reading left something unread finds its own start's report with no piece failed,
 and takes the second road ahead of the cache's first command. A start that reuses a standing bind runs no
 bind step and reads nothing, and its owner then owes no reading.
 

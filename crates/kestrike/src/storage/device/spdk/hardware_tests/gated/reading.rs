@@ -369,15 +369,16 @@ impl Observed {
 /// they stood under it; the first of them that reads as other than it stood fails once another reads as other
 /// than the later write's. The reads end at the first unit the medium gives no read of.
 pub(crate) fn observed(medium: &mut dyn Medium, judged: &[Judged]) -> Observed {
-    watched(medium, judged, &mut |_| ())
+    watched(medium, judged, &mut |_| true)
 }
 
 /// `watched` is [`observed`], and hands `seen` what the reads have observed behind each piece, ahead of the
-/// next read. A caller that stops waiting for the reads keeps what they had observed by then.
+/// next read. `seen` returns whether the reads go on: a caller that stopped waiting for them keeps what they
+/// had observed by then, and they end there with no further read.
 fn watched(
     medium: &mut dyn Medium,
     judged: &[Judged],
-    seen: &mut dyn FnMut(&Observed),
+    seen: &mut dyn FnMut(&Observed) -> bool,
 ) -> Observed {
     let mut observed = Observed::default();
     let mut unit = Box::new([0_u8; PIECE]);
@@ -417,7 +418,9 @@ fn watched(
         if observed.failed.is_none() {
             observed.failed = failed;
         }
-        seen(&observed);
+        if !seen(&observed) {
+            break;
+        }
     }
     observed
 }
@@ -770,7 +773,8 @@ pub(crate) fn timed(answer: &mpsc::Receiver<Observed>, bound: Duration) -> Optio
 }
 
 /// `within` runs `work` on a thread of its own and has `wait` wait `bound` for its answer, so a read the device
-/// holds leaves the caller's thread free. A thread that has not answered by then is left to end by itself.
+/// holds leaves the caller's thread free. A thread that has not answered by then is left to end by itself; its
+/// caller tells its work that the wait has ended.
 ///
 /// # Errors
 ///
@@ -810,7 +814,11 @@ impl Prebind {
     /// record ahead of its bind. A node that does not open, is another device's, refuses a read or gives no
     /// answer inside the bound leaves a report that states the reason; nothing here ends the start. The
     /// report of a wait that ended with no answer keeps what the reads had observed by then, a piece that
-    /// read short or with other bytes among it: the bound ends the wait and erases no observation.
+    /// read short or with other bytes among it: the bound ends the wait and erases no observation. Reads that
+    /// had observed every piece by then are a whole reading. The end of the wait ends the reads: the reading's
+    /// thread opens no node and begins no read behind it, and lets the node go behind the one read it may
+    /// still hold, which nothing here can take back from the kernel. While that read holds the node open, the
+    /// binder's check for users of the device refuses the bind that follows.
     pub(crate) fn read(&self, host: &Host, dir: &Path, serial: &str) {
         let Some(ordinal) = last_start(dir).ok().filter(|ordinal| *ordinal > 0) else {
             told(format_args!(
@@ -826,20 +834,34 @@ impl Prebind {
         let (host, namespace, serial) = (host.clone(), self.namespace.clone(), serial.to_owned());
         let (open, bound, wait) = (Arc::clone(&self.open), self.bound, Arc::clone(&self.wait));
         let read = move |settled: &[Judged]| {
-            let settled = settled.to_vec();
-            let seen = Arc::new(Mutex::new(Observed::default()));
+            let (settled, count) = (settled.to_vec(), settled.len() as u64);
+            // What the reads have observed, and whether the start still waits for them.
+            let seen = Arc::new(Mutex::new((Observed::default(), true)));
             let noted = Arc::clone(&seen);
-            let reading = move || match node(&host, &namespace, &serial, open) {
-                Ok(mut node) => watched(&mut node, &settled, &mut |so_far| {
-                    *noted.lock().unwrap_or_else(PoisonError::into_inner) = so_far.clone();
-                }),
-                Err(why) => Observed::unread(why),
+            let reading = move || {
+                let waited = || noted.lock().unwrap_or_else(PoisonError::into_inner).1;
+                if !waited() {
+                    return Observed::default();
+                }
+                match node(&host, &namespace, &serial, open) {
+                    Ok(mut node) => watched(&mut node, &settled, &mut |so_far| {
+                        let mut seen = noted.lock().unwrap_or_else(PoisonError::into_inner);
+                        seen.0 = so_far.clone();
+                        seen.1
+                    }),
+                    Err(why) => Observed::unread(why),
+                }
             };
             within(reading, bound, &wait).unwrap_or_else(|why| {
-                let by_then = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
-                Observed {
-                    unread: Some(why),
-                    ..by_then
+                let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+                seen.1 = false;
+                let by_then = seen.0.clone();
+                match by_then.read == count {
+                    true => by_then,
+                    false => Observed {
+                        unread: Some(why),
+                        ..by_then
+                    },
                 }
             })
         };
