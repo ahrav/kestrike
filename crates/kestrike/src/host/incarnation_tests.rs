@@ -1013,7 +1013,9 @@ fn row(exit: Exit, again: bool) -> Row {
         ..Drive::plain()
     };
     let mut ran = incarnation(&world, &link, drive);
-    ran.events.dedup();
+    // The serving turns ahead of the one that ended the tenure count as one; no other event is collapsed.
+    ran.events
+        .dedup_by(|event, before| (*event, *before) == ("turn", "turn"));
     let ending = ran.ending.expect("a restart role runs its sequence");
     if again && exit.parks() {
         let (disk, _control) = world.driver();
@@ -2177,6 +2179,29 @@ fn a_park_waits_in_the_role_its_outcome_implies_and_judges_its_first_read_by_it(
             "{commit}"
         );
     }
+
+    // The bump of unknown reply did not commit, and a commit of the same bump lands inside the park's first
+    // period: the park's next read names the host for a restart, and the park leaves behind that one period.
+    let (world, link) = (World::fresh(), Link::default());
+    for _ in 0..5 {
+        world.store.schedule(Arm::Pass);
+    }
+    world.store.schedule(Arm::Timeout { commit: false });
+    let late = world.store.clone();
+    let mut lands = move || {
+        rewrite(&late, |record| ShardRecord {
+            attempts: 1,
+            ..record
+        });
+    };
+    let drive = Drive {
+        park: &mut lands,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a fresh role runs its sequence");
+    assert_eq!(ending.left, Some(Exit::Rerun(Rerun::RoleChanged)));
+    assert_eq!(ran.events, ["told", "stop", "park"]);
 
     let (world, link) = (World::fresh(), Link::default());
     let drive = Drive {
