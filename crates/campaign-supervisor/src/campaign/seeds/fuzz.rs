@@ -1152,8 +1152,7 @@ fn merging(worker: &Worker, root: &Path, memory: u64) -> Result<(), Error> {
     ];
     let mut command = archived(&worker.program, &worker.environment);
     command.args(bounded(root, memory, libfuzzer));
-    crate::sys::working_directory(&mut command, root);
-    crate::archive::output(command, SEEDS_WAIT)
+    crate::archive::output(command, Some(root), SEEDS_WAIT)
         .map(drop)
         .map_err(|failure| match failure {
             crate::archive::Unsuccessful::Ended(_) => Error::Rejected(format!(
@@ -1267,8 +1266,7 @@ impl Session<'_> {
         self.made("seeds")?;
         let mut command = archived(&self.worker.program, &self.worker.environment);
         command.arg("--seeds").arg("campaign").arg(&seeds);
-        crate::sys::working_directory(&mut command, &self.directory);
-        crate::archive::output(command, SEEDS_WAIT)
+        crate::archive::output(command, Some(&self.directory), SEEDS_WAIT)
             .map_err(|failure| Error::Held(format!("the worker's seeds: {failure}")))?;
         self.started.store(seconds_now(), Ordering::Relaxed);
         Ok(())
@@ -1345,8 +1343,8 @@ impl Session<'_> {
             .stderr(log);
         // The directory of its output file exists and lies in the root.
         let directory = job.log.parent().unwrap_or(&self.plan.root);
-        crate::sys::working_directory(&mut command, directory);
-        let mut child = crate::sys::spawn_leader(command).map_err(held)?;
+        let mut child = crate::sys::spawn_leader(command, Some(directory))
+            .map_err(|unstarted| held(unstarted.retained()))?;
         if let Err(error) = pen.admit(&child) {
             end(&child);
             let _ = child.wait();
