@@ -77,7 +77,7 @@
     "failover::detect::window_kani::verification::an_observed_window_with_a_healthy_heartbeat_neither_sets_nor_keeps_a_declared_suspicion": 7,
     "net::client_namespace_kani::verification::a_refusal_keeps_the_generation_and_the_census_and_exhaustion_refuses_first": 4,
     "failover::rollout_kani::verification::an_admission_keeps_the_flight_within_both_caps_and_every_owner_apart_from_its_standby": 10,
-    "host::supervise_kani::verification::every_sequence_of_six_events_keeps_the_rules_under_the_judge": 8,
+    "host::supervise_kani::verification::every_sequence_of_six_events_keeps_the_rules_under_the_judge": 10,
     "host::supervise_kani::verification::the_constructor_admits_exactly_a_sum_inside_the_grace_or_a_named_wait": 10
   },
   "families": {

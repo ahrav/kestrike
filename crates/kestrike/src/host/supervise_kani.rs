@@ -34,7 +34,9 @@
 mod verification {
     use crate::host::agent::RESTART_GRACE_US;
     use crate::host::link::Incarnation;
-    use crate::host::supervise::{Core, Event, Output, Policy, PolicyError, State, Terms, Wait};
+    use crate::host::supervise::{
+        BACKOFF_CAP_US, Core, Event, Output, Policy, PolicyError, State, Terms, Wait,
+    };
     use crate::host::supervise_rules::{Judge, LABELS, PHASES};
 
     /// The events of one sequence.
@@ -193,6 +195,11 @@ mod verification {
         // The end of an incarnation sent again behind the next start, which runs on to its own end and the
         // restart behind it.
         kani::cover!(outlived);
+        // A hand-over of four tries under a first backoff above the working cap: terms other than the working
+        // ones in the tries and in the backoff.
+        kani::cover!(tries == 4 && terms.backoff_us > BACKOFF_CAP_US);
+        // A restart from a core that was built behind a last incarnation.
+        kani::cover!(last.is_some() && starts == 2);
     }
 
     /// GRACE-SUM for every terms: the constructor answers as the rule written over the exact sum does, and an
