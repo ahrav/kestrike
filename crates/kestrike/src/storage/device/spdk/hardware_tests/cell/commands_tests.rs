@@ -13332,6 +13332,61 @@ fn a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_
     );
 }
 
+#[test]
+fn a_start_beside_a_held_lifecycle_lock_exits_2_ahead_of_its_listing_its_bind_and_any_record() {
+    use super::binding::{Binder, INSTANCE, Manifest};
+    let _quiet = super::binding::spawn_quiet();
+    let (scratch, mut vars) = launchable();
+    let (root, state) = (scratch.path(), scratch.path().join("state"));
+    vars.insert("KESTRIKE_CELL_LIMIT_S".to_owned(), "1".to_owned());
+    let host = super::measure_steps_tests::made_host(&root.join("host"), INSTANCE, BOOT);
+    let (admitted, _) = Record::sample().standing(Check::Current).unwrap();
+    planted(&host, "nvme1", admitted.bdf(), SERIAL, EBS);
+    on_driver(&host, admitted.bdf(), "nvme");
+    let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+    let exercise = Exercise::read(&var).unwrap();
+    let manifest = Manifest::read(&exercise.base.wc_manifest, euid()).unwrap();
+    let other = Record::sample().swapped(THIRD_SERIAL, REPLACED_AT);
+    let (other, _) = other.standing(Check::Current).unwrap();
+    let binds = std::cell::Cell::new(0_u32);
+    let misbound = || {
+        binds.set(binds.get() + 1);
+        Ok(Some(other.clone()))
+    };
+    let seams = Seams {
+        bind: Some(&misbound),
+        ..Seams::default()
+    };
+    let binder = Binder::new(host.clone(), exercise.base.state.clone());
+    let binder = Told(binder, Ok(None), Steps::default(), seams);
+    let clocks = ((Some(1), None, None), true);
+    let digest = loaded_digest();
+    let inputs = (&exercise, &manifest, digest.as_str());
+    let caller = (euid(), &host);
+    let held = state_held(&exercise.base.state, euid()).unwrap();
+    let launched = super::commands::launched;
+    let mut units = Marking(root, Vec::new());
+    let holder = lifecycle(&state).unwrap();
+    let before = written(&state);
+    let (returned, ended) = std::sync::mpsc::channel::<()>();
+    let beside = std::thread::scope(|scope| {
+        let kept = scope.spawn(move || {
+            let ended = ended.recv_timeout(std::time::Duration::from_secs(30));
+            drop(holder);
+            ended.is_ok()
+        });
+        let exit = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+        returned.send(()).unwrap();
+        (exit, kept.join().unwrap())
+    });
+    let refused = (beside, binds.get(), root.join("held").exists());
+    assert_eq!(refused, ((2, true), 0, false), "beside a held lock");
+    assert_eq!(written(&state), before, "beside a held lock: no record");
+    let exit = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+    let reached = (exit, binds.get(), root.join("held").exists());
+    assert_eq!(reached, (1, 1, true), "the same start with the lock free");
+}
+
 /// A decoy `ended` file and an empty file renamed over `err`, both made after the child exits, leave the case's result unchanged.
 #[test]
 fn a_digest_case_reads_its_child_s_result_from_its_captured_output_and_the_descriptor_it_made() {
