@@ -6173,8 +6173,9 @@ impl Given {
     /// The load a slot reader of the test decodes for the reader session `reader` from `prefix`, the medium's
     /// bytes, of what `self` names: one unit a read, as the attach reads, with the read `self.fault` names failed.
     /// The reader checks entries under the sibling module's limits with the entry cap of `self.layout`, which is
-    /// the attach's own cap. The table reads the suffix's first hole from this load, and for `attach-unreadable`
-    /// its verdict and the entries of its final set. For a failed block read that hole gives the block: its cause is
+    /// the attach's own cap. The table reads the suffix's first hole from this load, and its verdict and the entries
+    /// of its final set for `attach-unreadable` and for `header-session` and `attach-stale-write`, whose slot keeps
+    /// no whole entry behind a guard that passed. For a failed block read that hole gives the block: its cause is
     /// this reader's own failed read, and the attach's evidence of the cause is its report's unread-marker and
     /// missed-block counts.
     fn decoded(&self, storage: &Storage<TestPlatform>, reader: u64, prefix: &[u8]) -> SlotLoad {
@@ -6361,7 +6362,8 @@ const CASES: [Case; 26] = [
             class: |shown| {
                 let first = header_of(shown, 0);
                 let foreign = matches!(first, Some(HeaderMismatch::ForeignSession { .. }));
-                foreign && shown.warm.failed_units == 3
+                let passed = shown.read == Some((Ok(()), false, 3));
+                foreign && shown.warm.failed_units == 3 && passed
             },
         }),
     },
@@ -6633,7 +6635,9 @@ const CASES: [Case; 26] = [
             },
             shows: (STALE, [0, 50, 3, 3], Form::Drop),
             class: |shown| {
-                shown.warm.failed_units == 2 && shown.warm.cause == Some(LoadCause::Saved)
+                let saved = shown.warm.cause == Some(LoadCause::Saved);
+                let passed = shown.read == Some((Ok(()), false, 3));
+                shown.warm.failed_units == 2 && saved && passed
             },
         }),
     },
