@@ -162,8 +162,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// Publishes the ending status of a turn that ended the tenure behind the duties' own turn: the caller's work
-    /// behind [`Duties::turn`] returned an exit, or left the owner in a state that names one
-    /// ([`serve::ended`](super::super::serve::ended)). The status is built whatever the period, from the owner as
+    /// behind [`Duties::turn`] returned an exit, left the owner in a state that names one
+    /// ([`serve::ended`](super::super::serve::ended)), or read its stop request set. The status is built whatever
+    /// the period, from the owner as
     /// that work left it, and it becomes the tenure's [`Duties::ending_status`]; where the held cell refuses it,
     /// it waits for [`Duties::take_unpublished`], so both describe that one snapshot. A turn the duties themselves
     /// ended holds its ending status already: this call then publishes nothing and reads no clock, as it does

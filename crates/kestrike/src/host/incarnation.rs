@@ -15,7 +15,9 @@
 //!   parked status. With no served tenure it publishes nothing behind its `Starting` status, so the agent's
 //!   silence rule reads the host as it reads a process that holds no tenure; the one exception is a request to
 //!   retire that a fresh acquisition or a bring-up short of `Live` ended with, which publishes a parked status
-//!   with the exit's label and no entry.
+//!   with the exit's label and no entry. A park reads the role through the store client: an exit that parks
+//!   behind a lane whose end unwound has no client left and runs no park, which the result shows as an exit
+//!   that parks beside no park's end and no client.
 //! - FALLBACK-PAIRED: a bring-up that ends short of `Live` reaches [`settle`], which calls [`fall_back`] exactly
 //!   once, inside an unwind boundary, ahead of the hand-over and of the custody's release.
 //! - FOUR-BUILDERS: serving duties come from [`Duties::new`] and each of the builders `capturing`, `rolling`,
@@ -652,7 +654,10 @@ pub struct Ending<S, L, Z, T> {
     /// The incarnation's one exit (ONE-EXIT).
     pub exit: Exit,
     /// How the park behind an exit that parks ended: [`Rerun::RoleChanged`], [`Rerun::Records`], [`Exit::Stopped`],
-    /// or [`Rerun::Unwound`] where a role read of the park unwound. `None` where the incarnation did not park.
+    /// or [`Rerun::Unwound`] where a role read of the park unwound. `None` where the incarnation did not park:
+    /// its exit does not park, its stop was not proven, or its exit parks and the lane's end lost the store
+    /// client ([`Ending::client`] reads `None`), so no role could be read. That last end publishes no parked
+    /// status, and its caller reruns the process as it does behind a park that ended [`Rerun::Records`].
     pub left: Option<Exit>,
     pub open: Opening,
     /// The class of the sequence's own refusal, as the volume's recovery status took it ([`Ended::refusal`]);
@@ -718,7 +723,9 @@ pub enum Incarnated<S, L, Z, T> {
 /// between the two the turn's exit is the duties', or else the hook's, behind the exit the owner's state names
 /// and ahead of the stop flag, as [`turn`] orders them. A turn the hook ended, by its exit or by the state it
 /// left the owner in, publishes its ending status behind the hook ([`Duties::end_turn`]), so a park behind it
-/// carries that turn's entry; a tenure that ends on the stop flag alone keeps the turn's own last status.
+/// carries that turn's entry. A serving turn reads the stop request once, behind the hook: a turn that reads it
+/// set publishes its ending status too and ends the tenure [`Exit::Stopped`], so a status the held cell refused
+/// on that turn comes back unpublished, and a request set behind that read ends the tenure one turn later.
 /// `stop` is the caller's proven stop of the custody the incarnation leaves (STOP-BEFORE-WAIT): it runs exactly
 /// once on each path that took a custody or that parks, ahead of the lane's end and of a park, and on no path
 /// that took none and does not park. A path that parks with no custody of a disk hands the stop its transport
@@ -964,26 +971,24 @@ where
                 parking: Some(Parking::Restart),
             };
         }
+        // The serving loop reads the stop request as each turn read it behind its hook, so the turn that ends
+        // the tenure on the request is the turn that published its ending status. A request set behind that
+        // read ends the tenure one turn later.
+        let stops = AtomicBool::new(false);
         let turns = |owner: &mut Owner<'s, 'a, 'm, P, D, T>, now| {
             let duty = duties.turn(owner, now);
             let hooked = hook(owner, &duties, now);
             // A turn that the hook ended, by its exit or by the state it left the owner in, publishes its
-            // ending status from the owner as the hook left it. A turn the duties ended published theirs, and a
-            // turn that ends on the stop flag alone keeps the turn's own last status: `Stopped` does not park.
-            if duty.is_none() && (hooked.is_some() || ended(owner).is_some()) {
+            // ending status from the owner as the hook left it, and so does a turn that reads the stop request
+            // set. A turn the duties ended published theirs.
+            let stop = stopping.load(Ordering::Acquire);
+            if duty.is_none() && (stop || hooked.is_some() || ended(owner).is_some()) {
                 duties.end_turn(owner, now);
             }
+            stops.store(stop, Ordering::Release);
             duty.or(hooked)
         };
-        let served = serve(
-            gate,
-            owner,
-            stopping,
-            &mut now_us,
-            turns,
-            record,
-            patience_us,
-        );
+        let served = serve(gate, owner, &stops, &mut now_us, turns, record, patience_us);
         let (exit, held) = match served {
             Served::Ended { exit, shutdown } => (exit, Held::shut(*shutdown)),
             Served::Kept { ending, kept } => (ending, Held::Owner(kept)),
