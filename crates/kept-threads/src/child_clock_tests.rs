@@ -9,17 +9,21 @@ use std::sync::OnceLock;
 use super::*;
 
 /// The result an armed read returns in place of the clock's.
+///
+/// A `clock_gettime` caller that checks only for -1 treats every other
+/// result as success and may read a record it passed uninitialized, so an
+/// armed read writes both time words wherever its result is not -1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
-    /// The read returns `result` with `errno` set and writes no time word.
+    /// When `result` is -1, the read leaves the caller's record unchanged.
+    /// Every other `result` comes with [`NO_READING`] in the record.
     Fails {
         result: libc::c_int,
         errno: libc::c_int,
     },
-    /// The read returns 0 and writes each time word that is `Some`.
     Writes {
-        seconds: Option<libc::time_t>,
-        nanos: Option<libc::c_long>,
+        seconds: libc::time_t,
+        nanos: libc::c_long,
     },
 }
 
@@ -28,33 +32,40 @@ const DENIED: Answer = Answer::Fails {
     errno: libc::EPERM,
 };
 
+/// [`Answer::Fails`] writes this record beside every `result` other than
+/// -1.
+const NO_READING: libc::timespec = libc::timespec {
+    tv_sec: -1,
+    tv_nsec: -1,
+};
+
 impl Answer {
     /// # Safety
     ///
     /// `time` is valid for the write of one `timespec`.
     unsafe fn given(self, time: *mut libc::timespec) -> libc::c_int {
-        match self {
+        let (result, written) = match self {
             Self::Fails { result, errno } => {
                 // SAFETY: `__errno_location` returns the address of the
                 // calling thread's `errno`, which lives as long as the
                 // thread.
                 unsafe { *libc::__errno_location() = errno };
-                result
+                (result, (result != -1).then_some(NO_READING))
             }
             Self::Writes { seconds, nanos } => {
-                if let Some(seconds) = seconds {
-                    // SAFETY: the caller guarantees that `time` is valid
-                    // for this write.
-                    unsafe { (*time).tv_sec = seconds };
-                }
-                if let Some(nanos) = nanos {
-                    // SAFETY: the caller guarantees that `time` is valid
-                    // for this write.
-                    unsafe { (*time).tv_nsec = nanos };
-                }
-                0
+                let read = libc::timespec {
+                    tv_sec: seconds,
+                    tv_nsec: nanos,
+                };
+                (0, Some(read))
             }
+        };
+        if let Some(written) = written {
+            // SAFETY: the caller guarantees that `time` is valid for this
+            // write.
+            unsafe { time.write(written) };
         }
+        result
     }
 }
 
@@ -291,6 +302,88 @@ fn a_refusal_ends_with_its_act_and_restores_the_state_around_it() {
         let (read, left) = refusing(outer, || (reads(), reads(), reads()));
         assert_eq!((read, left), ((true, false, true), taken(false)));
         assert_eq!(CLOCK.get(), Clock::Read);
+    });
+}
+
+/// `answered` arms `answer` for the calling thread's next
+/// `CLOCK_MONOTONIC` read.
+fn answered(
+    answer: Answer,
+    held: (libc::time_t, libc::c_long),
+) -> (libc::c_int, (libc::time_t, libc::c_long)) {
+    let mut time = libc::timespec {
+        tv_sec: held.0,
+        tv_nsec: held.1,
+    };
+    let scripted = Clock::Armed {
+        passes: 0,
+        created: false,
+        lasting: false,
+        answer,
+    };
+    let (result, clock) = refusing(scripted, || {
+        // SAFETY: `time` provides writable storage for one `timespec`
+        // throughout the `clock_gettime` call.
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut time) }
+    });
+    assert_eq!(
+        clock,
+        taken(false),
+        "premise: the case's read returns {answer:?}"
+    );
+    (result, (time.tv_sec, time.tv_nsec))
+}
+
+#[test]
+fn an_armed_read_writes_both_time_words_wherever_its_result_is_not_minus_one() {
+    let id = "child::tests::clock::\
+              an_armed_read_writes_both_time_words_wherever_its_result_is_not_minus_one";
+    run(id, DEADLINE, || {
+        let fails = |result, errno| Answer::Fails { result, errno };
+        let writes = |seconds, nanos| Answer::Writes { seconds, nanos };
+        let no_reading = Some((NO_READING.tv_sec, NO_READING.tv_nsec));
+        let rows = [
+            (fails(-1, libc::EPERM), -1, None),
+            (fails(-1, 0), -1, None),
+            (fails(0, 0), 0, no_reading),
+            (fails(-2, libc::EPERM), -2, no_reading),
+            (fails(5, 0), 5, no_reading),
+            (fails(libc::c_int::MIN, 0), libc::c_int::MIN, no_reading),
+            (fails(libc::c_int::MAX, 0), libc::c_int::MAX, no_reading),
+            (writes(0, 0), 0, Some((0, 0))),
+            (writes(7, 999_999_999), 0, Some((7, 999_999_999))),
+            (writes(-1, -1), 0, Some((-1, -1))),
+            (
+                writes(libc::time_t::MIN, libc::c_long::MAX),
+                0,
+                Some((libc::time_t::MIN, libc::c_long::MAX)),
+            ),
+            (
+                writes(libc::time_t::MAX, libc::c_long::MIN),
+                0,
+                Some((libc::time_t::MAX, libc::c_long::MIN)),
+            ),
+        ];
+        // The two records differ in both words, so a word the read leaves
+        // differs from the written word in one of them.
+        let records = [
+            (libc::time_t::MIN, libc::c_long::MIN),
+            (libc::time_t::MAX, libc::c_long::MAX),
+        ];
+        for (answer, result, written) in rows {
+            assert_eq!(
+                written.is_some(),
+                result != -1,
+                "premise: the row of {answer:?} names a written record for a result other than -1 alone"
+            );
+            for held in records {
+                assert_eq!(
+                    answered(answer, held),
+                    (result, written.unwrap_or(held)),
+                    "{answer:?}, read into a record of {held:?}"
+                );
+            }
+        }
     });
 }
 
@@ -1262,7 +1355,7 @@ fn a_launch_refuses_each_answer_of_its_first_clock_read_that_is_no_reading() {
         let fails = |result, errno| Answer::Fails { result, errno };
         let writes = |seconds, nanos| Answer::Writes { seconds, nanos };
         let undecoded = "a call returned a negative result outside the kernel's error numbers";
-        let unwritten = |seconds: i64, nanos: i64| {
+        let left = |seconds: i64, nanos: i64| {
             format!("`clock_gettime` returned 0 and left its time words at {seconds} and {nanos}")
         };
         let numbered = |errno| io::Error::from_raw_os_error(errno);
@@ -1277,15 +1370,11 @@ fn a_launch_refuses_each_answer_of_its_first_clock_read_that_is_no_reading() {
                 fails(5, 0),
                 invalid("`clock_gettime` returned 5, and its one success result is 0"),
             ),
-            (writes(None, None), invalid(&unwritten(-1, -1))),
-            (writes(Some(7), None), invalid(&unwritten(7, -1))),
-            (writes(None, Some(7)), invalid(&unwritten(-1, 7))),
-            (writes(Some(-7), Some(0)), invalid(&unwritten(-7, 0))),
-            (
-                writes(Some(7), Some(1_000_000_000)),
-                invalid(&unwritten(7, 1_000_000_000)),
-            ),
-            (writes(Some(7), Some(-1)), invalid(&unwritten(7, -1))),
+            (writes(-1, -1), invalid(&left(-1, -1))),
+            (writes(-1, 7), invalid(&left(-1, 7))),
+            (writes(-7, 0), invalid(&left(-7, 0))),
+            (writes(7, 1_000_000_000), invalid(&left(7, 1_000_000_000))),
+            (writes(7, -1), invalid(&left(7, -1))),
         ];
         for (answer, expected) in rows {
             let Err(error) = first_read(answer, DEADLINE) else {
@@ -1307,13 +1396,13 @@ fn a_launch_refuses_each_answer_of_its_first_clock_read_that_is_no_reading() {
         let read = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
         assert_eq!(read, 0, "premise: the case reads its clock");
         for nanos in [0, 999_999_999] {
-            let launched = first_read(writes(Some(now.tv_sec), Some(nanos)), DEADLINE);
+            let launched = first_read(writes(now.tv_sec, nanos), DEADLINE);
             assert!(
                 launched.is_ok(),
                 "a launch refused a reading of {nanos} nanoseconds: {launched:?}"
             );
         }
-        let early = first_read(writes(Some(0), Some(0)), Duration::ZERO);
+        let early = first_read(writes(0, 0), Duration::ZERO);
         assert_eq!(
             early.map_err(|error| error.kind()),
             Err(io::ErrorKind::TimedOut),

@@ -1258,15 +1258,18 @@ fn failed_past(call: &str, error: &io::Error) -> io::Error {
 
 /// A reading of `CLOCK_MONOTONIC`, as the time since the clock's origin.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Moment(Duration);
+pub(super) struct Moment(Duration);
 
 impl Moment {
+    /// An unwritten `tv_sec` or `tv_nsec` retains the sentinel `-1`, which
+    /// [`Moment::read`] refuses.
+    pub(super) const UNREAD: libc::timespec = libc::timespec {
+        tv_sec: -1,
+        tv_nsec: -1,
+    };
+
     fn now() -> io::Result<Self> {
-        // An unwritten `tv_sec` or `tv_nsec` retains the sentinel `-1`.
-        let mut time = libc::timespec {
-            tv_sec: -1,
-            tv_nsec: -1,
-        };
+        let mut time = Self::UNREAD;
         // SAFETY: `time` provides writable storage for one `timespec`
         // throughout the `clock_gettime` call.
         let result = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut time) };
@@ -1284,7 +1287,7 @@ impl Moment {
     ///
     /// `read` returns the error of [`zero`] for the [`decoded`] `result`.
     /// After [`zero`] succeeds, `read` returns `InvalidData` if `tv_sec` is negative or `tv_nsec` lies outside `0..1_000_000_000`.
-    fn read(result: libc::c_int, time: &libc::timespec) -> io::Result<Self> {
+    pub(super) fn read(result: libc::c_int, time: &libc::timespec) -> io::Result<Self> {
         zero("clock_gettime", decoded(libc::c_long::from(result)))?;
         match (u64::try_from(time.tv_sec), u32::try_from(time.tv_nsec)) {
             (Ok(seconds), Ok(nanos)) if nanos < 1_000_000_000 => {

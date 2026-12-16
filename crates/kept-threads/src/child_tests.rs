@@ -15,7 +15,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::launch::{CREATING, UNWRITTEN, Word, Written, piped, raw, send, status, waits};
+use super::launch::{CREATING, Moment, UNWRITTEN, Word, Written, piped, raw, send, status, waits};
 use super::{
     CUT, DRAINS, ExactChild, GRACE, KEPT_BYTES, Launch, Launched, Outcome, UNREAPED, credited,
     entered, enters, is_child, reap_unreaped, report, run, signals_sent,
@@ -2065,6 +2065,37 @@ fn only_an_exit_record_takes_a_kept_child_out_of_the_list() {
         assert!(
             !ended(libc::SIGCHLD, code),
             "a `SIGCHLD` record with the code {code} takes a kept child out"
+        );
+    }
+}
+
+#[test]
+fn a_clock_record_with_a_word_a_read_of_result_0_left_is_no_reading() {
+    let unread = Moment::UNREAD;
+    let records = [
+        unread,
+        libc::timespec {
+            tv_sec: 7,
+            ..unread
+        },
+        libc::timespec {
+            tv_nsec: 7,
+            ..unread
+        },
+    ];
+    for record in records {
+        let words = (record.tv_sec, record.tv_nsec);
+        let Err(error) = Moment::read(0, &record) else {
+            panic!("a record of {words:?} behind a result of 0 is taken as a reading");
+        };
+        let told = format!(
+            "`clock_gettime` returned 0 and left its time words at {} and {}",
+            words.0, words.1
+        );
+        assert_eq!(
+            (error.kind(), error.to_string()),
+            (io::ErrorKind::InvalidData, told),
+            "{words:?}"
         );
     }
 }
