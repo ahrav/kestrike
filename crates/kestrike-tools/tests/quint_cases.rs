@@ -90,24 +90,32 @@ fn pair(row: &Value) -> (&str, &str) {
     }
 }
 
+fn added() -> Vec<String> {
+    let document = include_str!("../src/quint_check/added_cases.json");
+    let Ok(Value::Object(document)) = json::parse_unique(document) else {
+        panic!("the added cases are a JSON object");
+    };
+    let Some(Value::Array(cases)) = document.get("cases") else {
+        panic!("the added cases hold an array of cases");
+    };
+    cases
+        .iter()
+        .map(|case| match case {
+            Value::Object(case) => text(case.get("name").expect("an added case's name")).to_owned(),
+            other => panic!("an added case is an object: {other:?}"),
+        })
+        .collect()
+}
+
 #[test]
 fn the_listing_holds_the_frozen_listing_row_by_row() {
-    let listing = cases(&tree(), &[]);
-    assert_eq!(listing.status.code(), Some(0), "{listing:?}");
-    assert!(listing.stderr.is_empty(), "{listing:?}");
-    let text = std::str::from_utf8(&listing.stdout).expect("the listing is text");
-    let Ok(Value::Array(listed)) = json::parse_unique(text) else {
-        panic!("the listing is an array");
-    };
+    let listed = without_added(listed(&cases(&tree(), &[])));
     let recorded = rows("rows");
-    assert_eq!(recorded.len(), 2608);
+    assert_eq!(recorded.len(), 2607);
     assert_eq!(listed.len(), recorded.len());
     for (case, row) in listed.iter().zip(&recorded) {
         let (name, digest) = pair(row);
-        let Value::Object(members) = case else {
-            panic!("{name}: a listed case is an object");
-        };
-        assert_eq!(members.get("name").map(self::text), Some(name));
+        assert_eq!(text(member(case, "name")), name);
         let actual = format!("sha256:{}", hexdigest(json::text(case).as_bytes()));
         assert_eq!(actual, digest, "{name}");
     }
@@ -180,13 +188,33 @@ fn member<'a>(case: &'a Value, name: &str) -> &'a Value {
     }
 }
 
+fn without_added(listed: Vec<Value>) -> Vec<Value> {
+    let mut added = added();
+    added.sort_unstable();
+    let (mut found, mut recorded) = (Vec::new(), Vec::new());
+    for case in listed {
+        let name = text(member(&case, "name"));
+        if added
+            .binary_search_by(|held| held.as_str().cmp(name))
+            .is_ok()
+        {
+            found.push(name.to_owned());
+        } else {
+            recorded.push(case);
+        }
+    }
+    found.sort_unstable();
+    assert_eq!(found, added);
+    recorded
+}
+
 /// `cases --fields` lists every case of the frozen listing in its order, each with empty inputs
 /// and a null module. `cases --case NAME` pairs list the named cases alone, in the runner's order,
 /// each as the frozen listing records it.
 #[test]
 fn the_fields_and_the_named_cases_hold_the_frozen_listing_s_cases() {
     let recorded = rows("rows");
-    let fields = listed(&cases(&tree(), &["--fields"]));
+    let fields = without_added(listed(&cases(&tree(), &["--fields"])));
     assert_eq!(fields.len(), recorded.len());
     for (case, row) in fields.iter().zip(&recorded) {
         let (name, _) = pair(row);
@@ -223,7 +251,7 @@ fn a_listing_reads_the_input_texts_of_the_cases_it_holds_alone() {
     let top = copied("tenure.qnt");
     let place = top.0.to_str().expect("the scratch path is text");
     let sentence = "{top}/quint/tenure.qnt: No such file or directory (os error 2)\n";
-    let fields = listed(&cases(&top.0, &["--fields"]));
+    let fields = without_added(listed(&cases(&top.0, &["--fields"])));
     assert_eq!(fields.len(), rows("rows").len());
     let tenure = fields
         .iter()

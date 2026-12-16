@@ -474,9 +474,21 @@ fn unequal<'c>(entries: &Value, controls: &'c [Value]) -> Vec<&'c str> {
         .collect()
 }
 
-/// Each control that an obligation record of the Quint job cites has one recorded row. The tree's
-/// registry states for that control the text the row recorded from the receipt verifier's
-/// `control_text`, which equals [`outcome`] for the case built from the row's `case` field.
+fn sharded(name: &str, built: &super::RunnerCases<'_>, shard: &Value) {
+    let shard = match shard {
+        Value::Integer(shard) => shard.to_string().parse().expect("a shard of u64"),
+        other => panic!("a shard, not {other:?}"),
+    };
+    let selected = shard_cases(built, shard).expect("the stated shard selects the case");
+    assert_eq!(selected.len(), 1, "{name}");
+    assert!(shard_cases(built, 1 - shard).is_err(), "{name}");
+}
+
+/// Each cited Quint control appears in exactly one source: the recorded controls or
+/// `added_cases.json`. For recorded controls, the registry outcome matches both the row's
+/// `control_text` and [`outcome`] for the case built from the row's `case` field. For added
+/// controls, the registry outcome matches both the row's `outcome` and [`outcome`] for the
+/// runner's case of that name.
 #[test]
 fn each_cited_control_entry_is_its_control_text() {
     let obligations = tree_json("verification/obligations.json");
@@ -492,8 +504,19 @@ fn each_cited_control_entry_is_its_control_text() {
         .iter()
         .map(|control| text(get(control, "test")))
         .collect();
-    assert_eq!(cited, recorded);
     assert_eq!(controls.len(), recorded.len());
+    let added = json::parse_unique(include_str!("../quint_check/added_cases.json"))
+        .expect("the added cases are JSON");
+    let added: Vec<&Value> = array(get(&added, "cases"))
+        .iter()
+        .filter(|case| cited.contains(text(get(case, "name"))))
+        .collect();
+    let stated: BTreeSet<&str> = added.iter().map(|case| text(get(case, "name"))).collect();
+    assert!(recorded.is_disjoint(&stated), "{stated:?}");
+    assert_eq!(
+        cited,
+        recorded.union(&stated).copied().collect::<BTreeSet<_>>()
+    );
     let registry = tree_json("verification/quint/expected.json");
     let entries = get(&registry, "cases");
     assert_eq!(unequal(entries, controls), Vec::<&str>::new());
@@ -517,13 +540,22 @@ fn each_cited_control_entry_is_its_control_text() {
         assert_eq!(built_case.fields().name, name);
         assert_eq!(outcome(built_case), text(get(control, "outcome")), "{name}");
         assert_eq!(outcome(built_case), text(stated), "{name}");
-        let shard = match get(control, "shard") {
-            Value::Integer(shard) => shard.to_string().parse().expect("a shard of u64"),
-            other => panic!("a shard, not {other:?}"),
-        };
-        let selected = shard_cases(&built, shard).expect("the recorded shard selects the case");
-        assert_eq!(selected.len(), 1, "{name}");
-        assert!(shard_cases(&built, 1 - shard).is_err(), "{name}");
+        sharded(name, &built, get(control, "shard"));
+    }
+    let runner = super::roster(&top()).expect("the runner lists its cases");
+    for control in added {
+        let name = text(get(control, "name"));
+        let stated = get(control, "outcome");
+        assert_eq!(get(get(entries, name), "outcome"), stated, "{name}");
+        let declared: Vec<Case> = runner
+            .iter()
+            .filter(|case| case.fields().name == name)
+            .cloned()
+            .collect();
+        assert_eq!(declared.len(), 1, "{name}");
+        let built = runner_cases(&declared).expect("one case has a unique name");
+        assert_eq!(outcome(&built.as_slice()[0]), text(stated), "{name}");
+        sharded(name, &built, get(control, "shard"));
     }
 }
 

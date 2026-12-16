@@ -579,8 +579,10 @@ fn sixteen_fields(row: &Value) -> bool {
     row.len() == FIELDS.len() && FIELDS.iter().all(|key| row.get(key).is_some())
 }
 
-/// Compares the recording with the family's cases, argv and input texts read under `top`. The
-/// returned notice lists the checks `compare` skips while the model blob differs.
+/// Compares the recording with the family's cases, argv and input texts read under `top`.
+/// `compare` subtracts the family's entries in `added_cases.json` from its case set before
+/// comparing the remaining cases. The returned notice lists the checks `compare` skips while the
+/// model blob differs.
 pub(super) fn compare(document: &str, name: &str, top: &Path) -> Result<Compared, String> {
     let entry = DISPATCH
         .family_checks(&forms::safety(name).map_err(|e| e.to_string())?)
@@ -625,11 +627,11 @@ pub(super) fn compare(document: &str, name: &str, top: &Path) -> Result<Compared
         return Err("a case row holds other members than the sixteen fields".into());
     }
     let recorded: Vec<CaseFields> = cases.iter().map(fields).collect();
-    if !recorded
+    let declared = listed
         .iter()
-        .filter(held)
-        .eq(listed.iter().map(Case::fields).filter(held))
-    {
+        .map(Case::fields)
+        .filter(|f| !names_tests::added(&f.name));
+    if !recorded.iter().filter(held).eq(declared.filter(held)) {
         return Err("the cases differ from the recorded rows".into());
     }
     if inputs.len() != recorded.len() {
