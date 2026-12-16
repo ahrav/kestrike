@@ -4592,16 +4592,19 @@ struct Succeeded {
     /// from; `None` when the owner keeps no such read or its record names no checkpoint.
     checkpoint: Option<crate::failover::records::NamedCheckpoint>,
     /// The simulated device's capture from the successor's restart to `Live`, read at the stage's entry: the layout
-    /// the warm load read under, whether the capture overflowed, and the prefix units of the layout's checkpoint
-    /// slots that its read commands touch, each once, ascending; `None` for an attach that began no warm read.
+    /// the warm load read under, whether the capture overflowed, and the prefix units that its read commands
+    /// overlapping the layout's checkpoint-slot area touch, each once, ascending, those outside the area included;
+    /// `None` for an attach that began no warm read.
     slot_reads: Option<(crate::failover::records::Layout, bool, Vec<u64>)>,
     /// The successor's recovery report, whose warm part counts the load's failed and unread slot units and the
     /// entries it installed and omitted.
     recovery: crate::storage::RecoveryReport,
 }
 
-/// The prefix units of `layout`'s checkpoint slots that the read commands captured in `capture` touch, each once,
-/// ascending.
+/// The prefix units that the read commands captured in `capture` touch where a read overlaps the area of `layout`'s
+/// checkpoint slots, each once, ascending. A read that overlaps the area reports every unit it touches, those ahead
+/// of the area's first unit or behind its last included, so a read that runs out of the area shows; a read that
+/// lies wholly outside the area reports none.
 fn slot_units_read(
     capture: &crate::storage::device::sim::Capture,
     layout: &crate::failover::records::Layout,
@@ -4622,8 +4625,8 @@ fn slot_units_read(
     };
     let mut units: Vec<u64> = (capture.events.iter())
         .filter_map(read)
+        .filter(|read| read.start < area.end && area.start < read.end)
         .flatten()
-        .filter(|unit| area.contains(unit))
         .collect();
     units.sort_unstable();
     units.dedup();
@@ -4889,4 +4892,35 @@ fn an_answer_of_missing_that_surfaced_bytes_fails_the_judge_by_the_count_of_its_
             "object {INVALIDATED}: answered missing after 2 bytes"
         ))
     );
+}
+
+/// The successor's slot reading keeps a read that overlaps the checkpoint-slot area whole. A read that starts on the
+/// area's last unit and runs one unit past it reports both units, so a load that read behind the slots shows in the
+/// reading; a read that lies wholly behind the area and a write inside it report nothing.
+#[test]
+fn a_slot_read_that_runs_past_the_slot_area_reports_every_unit_it_touches() {
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    use crate::storage::device::sim::{Capture, Captured};
+    use crate::storage::device::{CommandToken, DeviceRange, Operation};
+    let layout = crate::storage::warm_sim::layout();
+    let unit = crate::storage::IO_UNIT as u64;
+    let end = FIRST_SLOT_UNIT + u64::from(layout.slots) * u64::from(layout.slot_units);
+    let submitted = |ordinal, operation, first: u64, units: u32| Captured::Submitted {
+        token: CommandToken::from_raw(ordinal),
+        operation,
+        device: DeviceRange::new(first * unit, units * unit as u32)
+            .expect("a range of whole units"),
+        host: 0,
+        ordinal,
+    };
+    let capture = Capture {
+        events: vec![
+            submitted(0, Operation::Read, end - 1, 2),
+            submitted(1, Operation::Read, end + 1, 1),
+            submitted(2, Operation::Write, end - 2, 1),
+        ],
+        overflow: false,
+        accepted: 3,
+    };
+    assert_eq!(slot_units_read(&capture, &layout), [end - 1, end]);
 }
