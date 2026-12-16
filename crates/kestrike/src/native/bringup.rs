@@ -36,6 +36,12 @@
 //!   supervisor is the caller's: the port and the
 //!   watchdog ask it to contain, and what containment does is the caller's
 //!   to decide.
+//! - A release makes no stop of a port that reaches it stopped, so it
+//!   writes no register of a stopped port's function. It takes the proof
+//!   such a port holds. A stopped port that holds no proof, as where the
+//!   body took it, holds the release at [`ReleaseStage::PortStop`] as
+//!   unproven: the release calls no stop of it, releases no pool, undoes
+//!   nothing and unmaps nothing.
 //! - A caller lease that remains registered after the caller's stop holds
 //!   the release at [`ReleaseStage::CallerStop`]: the port's stop stage,
 //!   every pool's release and the undo do not run, and a started port stops
@@ -278,7 +284,7 @@ pub enum Cause<E> {
     /// The port's stop gave no proof. Where the stop stayed unproven, the
     /// port keeps its lease and asked its supervisor to contain. Where the
     /// body took the proof of the port it handed back, the port holds no
-    /// lease and nothing was asked.
+    /// lease, the release called no stop of it and nothing was asked.
     Unproven,
     /// A pool came back from its release with this report. `outstanding` is
     /// the count its release gate read when it came back: payload
@@ -457,7 +463,7 @@ pub enum Returned<'b, 'e> {
     /// [`Port::stop`], with its stop proof still its own: the release takes
     /// a stopped port's proof as it stands and stops a running port. A port
     /// whose proof the body took holds the release at
-    /// [`ReleaseStage::PortStop`].
+    /// [`ReleaseStage::PortStop`], and the release makes no stop of it.
     Port(EnaPort<'e>),
 }
 
@@ -1216,9 +1222,12 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         let port = match port {
             None => None,
             Some((mut port, _)) => {
-                // A stopped port gives the proof it holds: a repeated stop writes the function's configuration again, and a failed write would lose the proven stop.
+                // A stopped port gives the proof it holds: a repeated stop writes the function's configuration again, and a failed write would lose the proven stop. A stopped port that holds no proof, as where the body took it, is not stopped again either: the release holds here, with no proof to release the pools and the registration behind.
                 let mut stopped = match port.stop_proof() {
                     Some(proof) => proof,
+                    None if port.is_stopped() => {
+                        return Err((ReleaseStage::PortStop, Cause::Unproven));
+                    }
                     None => self
                         .stages
                         .stop_port(&mut port)

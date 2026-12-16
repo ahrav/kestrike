@@ -1924,7 +1924,8 @@ fn a_port_the_body_stopped_releases_from_its_own_proof() {
 /// The stop proof of a port the body hands back stays the port's: a body
 /// that takes it leaves the release's stop without one, so the release
 /// holds at the port's stop with every pool, the registration and the arena
-/// held, and nothing asks for containment, since the stop was proven.
+/// held, and nothing asks for containment, since the stop was proven. The
+/// release calls no stop of the stopped port.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1944,8 +1945,7 @@ fn a_body_that_takes_the_port_s_proof_holds_the_release_at_the_port_s_stop() {
         ran: vec![ReleaseStage::CallerStop],
     };
     assert_eq!(ended.release, Err(held));
-    let called = [ReleaseStage::CallerStop, ReleaseStage::PortStop];
-    assert_eq!(downs(&log), called);
+    assert_eq!(downs(&log), [ReleaseStage::CallerStop]);
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
 }

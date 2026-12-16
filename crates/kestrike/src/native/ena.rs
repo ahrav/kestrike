@@ -717,6 +717,13 @@ impl<'e> EnaPort<'e> {
             .flatten()
     }
 
+    /// Whether a stop of the port was proven and nothing started it since:
+    /// bus mastering is off. The port stays so behind
+    /// [`Self::stop_proof`], which takes its lease and gives the proof once.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.state == State::Stopped
+    }
+
     /// Unregisters the reset callback and closes the port after its registration was undone.
     ///
     /// # Errors
