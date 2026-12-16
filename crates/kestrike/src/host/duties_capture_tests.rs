@@ -174,14 +174,14 @@ fn served_after_restart_on(
 }
 
 /// GETs of `keys` in order, each sent once the client's session is active and the GET before it ended.
-struct GetRun<'k> {
+pub(super) struct GetRun<'k> {
     keys: &'k [u8],
     sent: Option<(u8, RequestId, Vec<u8>)>,
-    done: Vec<(u8, Fetched, Vec<u8>)>,
+    pub(super) done: Vec<(u8, Fetched, Vec<u8>)>,
 }
 
 impl<'k> GetRun<'k> {
-    fn new(keys: &'k [u8]) -> Self {
+    pub(super) fn new(keys: &'k [u8]) -> Self {
         Self {
             keys,
             sent: None,
@@ -191,7 +191,7 @@ impl<'k> GetRun<'k> {
 
     /// One round of the stage's script: sends the next GET or collects the one in flight, and reads true once every
     /// GET ended.
-    fn turn(&mut self, rounds: &Rounds<'_>) -> bool {
+    pub(super) fn turn(&mut self, rounds: &Rounds<'_>) -> bool {
         let active = rounds.client.borrow().state() == SessionState::Active;
         if active && self.sent.is_none() && self.done.len() < self.keys.len() {
             let n = self.keys[self.done.len()];
