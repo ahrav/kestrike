@@ -422,9 +422,11 @@ fn an_invalid_configuration_calls_no_step_and_leaves_the_latch_clear() {
 
 /// A reservation holds the latch ahead of the initialization it admits.
 /// While it lives, a second reservation and an entrant without one are
-/// refused before any step. Dropped unspent, or handed to an initialization
-/// whose configuration is refused, it clears the latch. An initialization
-/// past its configuration checks spends it, and the latch then stays set.
+/// refused before any step. Dropped unspent, it clears the latch. An
+/// initialization whose configuration is refused leaves it in its holder's
+/// slot with the latch set, and the holder's drop then clears the latch. An
+/// initialization past its configuration checks takes it out of the slot
+/// and spends it, and the latch then stays set.
 #[test]
 fn a_reservation_holds_the_latch_until_it_is_spent_or_dropped() {
     let latch = Arc::new(AtomicBool::new(false));
@@ -446,21 +448,32 @@ fn a_reservation_holds_the_latch_until_it_is_spent_or_dropped() {
         core: sys::RTE_MAX_LCORE,
         ..config(&[])
     };
-    let reserved = Reservation::of(&latch).unwrap();
-    let refused = Environment::initialize_with(&invalid, &mut script, Some(reserved));
+    let mut reserved = Reservation::of(&latch);
+    assert!(reserved.is_some());
+    let refused = Environment::initialize_with(&invalid, &mut script, Some(&mut reserved));
     assert_eq!(refused.err(), Some(EnvError::Config));
     assert!(
         script.steps.is_empty(),
         "a refused configuration calls no step"
     );
     assert!(
+        reserved.is_some() && latch.load(Ordering::Acquire),
+        "a refused configuration leaves the reservation with its holder and the latch set"
+    );
+    drop(reserved);
+    assert!(
         !latch.load(Ordering::Acquire),
-        "a refused configuration leaves the environment unspent"
+        "the holder's drop leaves the environment unspent"
     );
 
-    let reserved = Reservation::of(&latch).unwrap();
-    let started = Environment::initialize_with(&config(&[]), &mut script, Some(reserved));
+    let mut reserved = Reservation::of(&latch);
+    assert!(reserved.is_some());
+    let started = Environment::initialize_with(&config(&[]), &mut script, Some(&mut reserved));
     assert!(started.is_ok(), "{started:?}");
+    assert!(
+        reserved.is_none(),
+        "the initialization took the reservation"
+    );
     assert_eq!(script.steps, THROUGH_CORE);
     assert!(latch.load(Ordering::Acquire), "a spent reservation latches");
     assert!(Reservation::of(&latch).is_none());

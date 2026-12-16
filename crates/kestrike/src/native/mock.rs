@@ -122,7 +122,13 @@ pub(super) fn unarmed_pool(
     kind: PoolKind,
     role: Role,
 ) -> MockPool {
-    // SAFETY: the arena is leaked, so it and its backing outlive the state and every handle made through it. The mbufs are written here, so a test calls this ahead of the first buffer it takes of the kind.
+    let pool = arena.pools().pool(kind);
+    assert_eq!(
+        pool.free_count(),
+        arena.config().pool(kind).count,
+        "every buffer of the kind is free"
+    );
+    // SAFETY: the arena is leaked, so it and its backing outlive the state and every handle made through it. The assertion above shows every buffer of the kind free, so no handle of one is out and no reference into the kind's bytes is live while the mbufs are written.
     unsafe { unarmed_pool_over(arena, kind, role) }
 }
 

@@ -57,7 +57,9 @@
 //!     translations, routes, batch arrays and boxed registration callbacks,
 //!     the addressing's source table and header templates, and the peers'
 //!     station table. The wire stage of [`bring_up`] charges the boxed
-//!     station slice. Each
+//!     station slice, behind its allocation: the stations stage builds the
+//!     table ahead of the wire's peer limit and of that charge, so a start
+//!     that either refuses has allocated the table and drops it. Each other
 //!     constructor charges its state to a
 //!     copy of the caller's [`EngineBudget`](crate::storage::EngineBudget)
 //!     before it allocates, claims a pool kind or creates a native pool, and
