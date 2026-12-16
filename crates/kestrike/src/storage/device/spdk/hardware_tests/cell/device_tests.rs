@@ -1904,6 +1904,76 @@ fn a_linked_ancestor_retargeted_behind_the_admission_leaves_the_run_in_the_lock_
 }
 
 #[test]
+fn a_directory_that_takes_the_state_path_behind_the_admission_keeps_its_owner_file_through_the_opens()
+ {
+    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+        return;
+    }
+    for swap in [
+        "ahead of the load's open",
+        "behind the load's open",
+        "ahead of the refill",
+    ] {
+        let (plan, ours) = (plan(), BuildScratch::new());
+        let (locked, aside) = (ours.path().join("state"), ours.path().join("aside"));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&locked)
+            .unwrap();
+        let stored = ours.with_state(|held| stored_at(&locked, held));
+        let (mut lock, _) = stored.unwrap();
+        let held = super::binding::held_state(&lock);
+        let theirs = locked.join(state::OWNER);
+        let (armed, swapped) = (Cell::new(false), Cell::new(false));
+        let retarget = || {
+            std::fs::rename(&locked, &aside).unwrap();
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&locked)
+                .unwrap();
+            std::fs::write(&theirs, "another owner file\n").unwrap();
+            swapped.set(true);
+        };
+        let arm = || armed.set(true);
+        let tape = Tape::parse(TAPE).unwrap();
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let (now, left) = (Cell::new(FIRST_US), Cell::new(None));
+        let mut bench = Stored::new(&arena, &plan, &mut lock, &held, (&now, &left));
+        bench.sim.media.borrow_mut()[..bench.prefix].fill(MARKER);
+        let (media, prefix) = (Rc::clone(&bench.sim.media), bench.prefix);
+        bench.retarget = Some(match swap {
+            "ahead of the load's open" => (1, &retarget),
+            "behind the load's open" => (1, &arm),
+            _ => (3, &retarget),
+        });
+        let mut tick = ticking(&now, &left);
+        let formatted = || {
+            let read = media.try_borrow().ok();
+            read.is_some_and(|media| media[..prefix].iter().any(|&byte| byte != 0))
+        };
+        let clock = || {
+            if armed.get() && !swapped.get() && formatted() {
+                retarget();
+            }
+            tick()
+        };
+        let ran = five_phases(&mut bench, &locked, &plan, &tape, clock);
+        assert!(swapped.get(), "premise: the path was re-pointed {swap}");
+        let kept = std::fs::read_to_string(&theirs).ok();
+        let other = Some("another owner file\n");
+        assert_eq!(kept.as_deref(), other, "re-pointed {swap}");
+        let names = [state::OWNER];
+        assert_eq!(listed(&locked), names, "the directory at the path, {swap}");
+        let read: Vec<bool> = ran.opens.iter().map(|open| open.owner_file).collect();
+        let expected: &[bool] = match swap {
+            "ahead of the refill" => &[false, true, false],
+            _ => &[false, true],
+        };
+        assert_eq!(read, expected, "each open reads the held directory, {swap}");
+    }
+}
+
+#[test]
 fn the_tenure_reads_its_stop_mark_in_the_directory_its_lock_holds() {
     let _quiet = super::binding::spawn_quiet();
     let (scratch, links) = (Scratch::new(), Scratch::new());

@@ -458,7 +458,8 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             commanded,
             command: None,
         };
-        let (shape, dir) = (&self.plan.shape, &self.dir);
+        let shape = &self.plan.shape;
+        let dir = self.held.as_deref().unwrap_or(&self.dir);
         let (record, tenure) = open(rig, dir, shape, storages, &mut gate);
         let command = gate.command;
         let refused = match &record.reason {
