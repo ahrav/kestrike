@@ -538,8 +538,11 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
     let spelled = edited(&spelled, "client.1", None) + "client.01=012@10.0.0.12:4101\n";
     assert_eq!(parse(&spelled), parse(VALID));
     // A line is cut at its first `=`, so a value keeps each later one.
-    let cut = parse(&with("state", "/var/lib/kestrike/owner=1")).unwrap();
-    assert_eq!(cut.state, PathBuf::from("/var/lib/kestrike/owner=1"));
+    let cut = parse(&with("state", "/var/lib/kestrike/owner=1"));
+    assert_eq!(
+        cut.map(|config| config.state),
+        Ok(PathBuf::from("/var/lib/kestrike/owner=1"))
+    );
     // The key file's path and the hugepage directory are held to an absolute path alone: the rule on `/run`,
     // on `/var/run` and on a `..` component is the state directory's.
     let keys = "/run/credentials/../keys/owner-1.keys";
@@ -548,14 +551,14 @@ fn a_valid_file_loads_into_the_values_the_constructors_accepted() {
         "hugepages",
         Some("/var/run/../hugepages"),
     );
-    let elsewhere = parse(&elsewhere).unwrap();
     assert_eq!(
-        (elsewhere.keys, elsewhere.hugepages),
-        (PathBuf::from(keys), PathBuf::from("/var/run/../hugepages"))
+        parse(&elsewhere).map(|config| (config.keys, config.hugepages)),
+        Ok((PathBuf::from(keys), PathBuf::from("/var/run/../hugepages")))
     );
     // The grant is kept as written, in its order and with a principal listed twice: the refusal of such a
     // grant is the grant's own load's, which the key source runs.
-    assert_eq!(parse(&with("put", "12;11;12")).unwrap().put, [12, 11, 12]);
+    let listed = parse(&with("put", "12;11;12"));
+    assert_eq!(listed.map(|config| config.put), Ok(vec![12, 11, 12]));
 }
 
 /// Each number is read into the whole width of its type. The widest value a constructor takes loads, and so
