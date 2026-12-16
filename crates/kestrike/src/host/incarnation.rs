@@ -521,7 +521,9 @@ pub struct Serving {
     pub requests: Option<(RequestKey, Deadline)>,
     /// The status period of the tenure's publications to the incarnation's link (`Duties::linked`). The link
     /// builder also drains the link's inbox, so the request intake and the peers' read times depend on it, and
-    /// without it the agent sees the `Starting` status alone for the whole tenure.
+    /// without it the agent sees the `Starting` status alone for the whole tenure. Duties with no link have no
+    /// ending status either: a park behind such a tenure publishes the `Starting` status as parked, with the
+    /// exit's label and no entry or target.
     pub status_us: Option<u64>,
 }
 
@@ -1122,7 +1124,9 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
     store: Kept<'l, S, L, P>,
     /// The status a park behind this end publishes as its parked status: the status of the turn that ended a
     /// served tenure, or the `Starting` status for a request to retire of a fresh acquisition or of a bring-up
-    /// short of `Live`. `None` for every other end with no served tenure, whose park publishes nothing.
+    /// short of `Live`, and for a served tenure whose duties hold no status link. A linked tenure that ended
+    /// ahead of its first recorded view has an ending status with no entry. `None` for every other end with no
+    /// served tenure, whose park publishes nothing.
     parks_on: Option<Status>,
     /// The role a park behind this end waits in. `None` for the ends ahead of a role read, whose exits do not
     /// park.
