@@ -1499,7 +1499,7 @@ fn selected(text: &str) -> Vec<(Option<String>, Form, bool)> {
             let rules = if item.form.is_ok() { "()=>{};" } else { "" };
             assert_eq!(item.rules, rules);
             let leads = !(item.after_module || item.after_test);
-            (item.module, item.form, leads)
+            (item.module.as_deref().map(str::to_owned), item.form, leads)
         })
         .collect()
 }
@@ -2069,7 +2069,12 @@ fn a_mod_line_above_the_root_s_unit_test_under_another_attribute_keeps_no_test_o
 #[test]
 fn a_module_file_with_an_inner_cfg_above_the_root_s_unit_test_keeps_no_test_of_net() {
     let unread = "crates/kestrike/src/net/mod.rs declares the module client above its unit_test! under attributes outside the forms this check reads";
-    let rows = ["#![cfg(any())]\n", "# /* a */ ! [cfg(any())]\n"];
+    let rows = [
+        "#![cfg(any())]\n",
+        "# /* a */ ! [cfg(any())]\n",
+        "#\u{b}![cfg(any())]\n",
+        "#\u{85}\u{200e}![cfg(any())]\n",
+    ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for inner in rows {
         let scratch = Top::new();
@@ -3714,4 +3719,331 @@ fn a_catalog_record_of_the_wrong_shape_is_refused_where_no_target_names_a_catalo
     });
     let refused = "malformed catalog record 0 with id 'lacking': needs the fields ['id', 'property', 'transition', 'invariant', 'job', 'tests', 'controls', 'reference']";
     assert_eq!(shown(&problems(&scratch.scratch.0)), [refused]);
+}
+
+/// A macro call that stands as an item above a `unit_test!` can expand to a test, which takes the
+/// `unit_test!` in scope above the definition. A macro's definition and a call inside an
+/// expression emit no item there.
+#[test]
+fn a_macro_call_above_a_unit_test_is_a_test_ahead_of_it() {
+    const ITEM: &str = "macro_rules! unit_test { () => {}; }";
+    let rows = [
+        ("unit_test! {\n    #[test]\n    fn early() {}\n}\n", false),
+        ("emits_a_test!();\n", false),
+        ("crate::emits_a_test! { early }\n", false),
+        ("::kestrike::emits_a_test![early];\n", false),
+        ("fn helper() {}\nemits_a_test!();\n", false),
+        ("#[cfg(test)]\nemits_a_test!();\n", false),
+        ("/// A line.\nemits_a_test!();\n", false),
+        ("macro_rules! emits_a_test { () => {}; }\n", true),
+        ("const EARLY: &str = concat!(\"a\", \"b\");\n", true),
+        ("static EARLY: usize = 1 + size!(u8);\n", true),
+        ("fn helper() {\n    emits_a_test!();\n}\n", true),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (above, leads) in rows {
+        found.push((above, selected(&format!("{above}{ITEM}"))));
+        expected.push((above, vec![(None, Ok(super::Build::Ordinary), leads)]));
+        let inside = format!("#[cfg(test)]\nmod tests {{\n{above}{ITEM}\n}}");
+        found.push((above, selected(&inside)));
+        let module = Some("tests".to_owned());
+        expected.push((above, vec![(module, Ok(super::Build::Ordinary), leads)]));
+    }
+    assert_eq!(found, expected);
+}
+
+/// A keeper of `net/client.rs` behind a call of the root's `unit_test!` keeps no test: the call's
+/// test builds in `net_unit`.
+#[test]
+fn a_keeper_of_net_client_behind_a_macro_call_is_a_problem_and_keeps_no_test() {
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let behind = format!(
+        "the unit_test! of crates/kestrike/src/net/client.rs{}",
+        super::BEHIND
+    );
+    let rows = [
+        "unit_test! {\n    #[test]\n    fn early() {}\n}\n",
+        "emits_a_test!();\n",
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for call in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("client.rs"), &kept, &format!("{call}{kept}"));
+        let loaded = scratch.loaded();
+        found.push((call, net_rules(&loaded)));
+        let cited = [vec![behind.clone()], client_moved(&loaded)].concat();
+        expected.push((call, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+/// An inner `macro_use` carries a scope's `unit_test!` into the scope around it, where the
+/// modules declared behind it would hand their tests to it.
+#[test]
+fn a_unit_test_under_an_inner_macro_use_is_refused_by_its_form() {
+    use super::OTHER_ATTRIBUTE;
+    const ITEM: &str = "macro_rules! unit_test { () => {}; }";
+    let rows = [
+        (format!("#![macro_use]\n{ITEM}"), None),
+        (format!("#![r#macro_use]\n{ITEM}"), None),
+        (format!("# /* a */ ! [macro_use]\n{ITEM}"), None),
+        (
+            format!("#[cfg(test)]\nmod tests {{\n    #![macro_use]\n    {ITEM}\n}}"),
+            Some("tests".to_owned()),
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (text, module) in rows {
+        found.push((text.clone(), selected(&text)));
+        expected.push((text, vec![(module, Err(OTHER_ATTRIBUTE), true)]));
+    }
+    assert_eq!(found, expected);
+}
+
+/// An inner `macro_use` at the top of `net/client.rs` refuses its keeper, and one at the top of
+/// `net/mod.rs` refuses the root's `unit_test!`, which is then the one problem of each rule.
+#[test]
+fn an_inner_macro_use_on_a_keeper_file_or_on_the_root_of_net_is_a_problem() {
+    let words = super::OTHER_ATTRIBUTE;
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let client = net.join("client.rs");
+    let source = fs::read_to_string(&client).expect("the source reads");
+    fs::write(&client, format!("#![macro_use]\n{source}")).expect("the file is written");
+    let loaded = scratch.loaded();
+    let keeper = format!("the unit_test! of crates/kestrike/src/net/client.rs{words}");
+    let cited = [vec![keeper], client_moved(&loaded)].concat();
+    assert_eq!(net_rules(&loaded), (cited, vec![CLIENT_PLANT.to_owned()]));
+
+    let scratch = Top::new();
+    let net = with_net(&scratch);
+    let root = net.join("mod.rs");
+    let source = fs::read_to_string(&root).expect("the source reads");
+    fs::write(&root, format!("#![macro_use]\n{source}")).expect("the file is written");
+    let problem = format!("the unit_test! of crates/kestrike/src/net/mod.rs{words}");
+    assert_eq!(
+        net_rules(&scratch.loaded()),
+        (vec![problem.clone()], vec![problem])
+    );
+}
+
+/// A macro call below the root's `unit_test!` can declare again a module that a line above it
+/// keeps in the library's target, where the both-sides refusal reads no line.
+#[test]
+fn a_macro_call_below_the_root_s_unit_test_of_net_is_a_problem() {
+    let rows = [
+        ("emit! {\n    #[cfg(any())]\n    mod client;\n}\n", "emit"),
+        ("crate::emit!(client);\n", "emit"),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (call, name) in rows {
+        let scratch = Top::new();
+        above_the_root(&scratch, "mod client;\n", true);
+        let root = scratch.scratch.0.join("crates/kestrike/src/net/mod.rs");
+        let source = fs::read_to_string(&root).expect("the source reads");
+        fs::write(&root, format!("{source}{call}")).expect("the file is written");
+        found.push((call, net_rules(&scratch.loaded())));
+        let problem = format!(
+            "crates/kestrike/src/net/mod.rs calls the macro {name} below its unit_test!, which can declare a module this check does not read"
+        );
+        expected.push((call, (vec![problem], Vec::new())));
+    }
+    assert_eq!(found, expected);
+}
+
+/// The compiler compares module names in Normalization Form C, so `cafe\u{301}` above the root's
+/// `unit_test!` and `caf\u{e9}` below it are one module. The check compares text, and stops at a
+/// module name outside ASCII in the root and in a file on a keeper's chain.
+#[test]
+fn a_module_name_outside_ascii_is_the_fault_of_each_rule() {
+    let root = format!("#[cfg(test)]\n{UNIT_TEST}");
+    let above = format!("#[cfg(test)]\nmod cafe\u{301};\n{root}");
+    let rows = [
+        ("mod.rs", root.clone(), above, "cafe\u{301}"),
+        (
+            "mod.rs",
+            "\nmod client;\n".to_owned(),
+            "\nmod client;\n#[cfg(any())]\nmod caf\u{e9};\n".to_owned(),
+            "caf\u{e9}",
+        ),
+        (
+            "mod.rs",
+            "\nmod client;\n".to_owned(),
+            "\nmod client;\nmod inner {\n    mod \u{212a}ind;\n}\n".to_owned(),
+            "\u{212a}ind",
+        ),
+        (
+            "client.rs",
+            "pub mod route;\n".to_owned(),
+            "pub mod route;\nmod caf\u{e9} {}\n".to_owned(),
+            "caf\u{e9}",
+        ),
+    ];
+    let mut found = Vec::new();
+    for (file, from, to, name) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        let path = net.join(file);
+        replace_in(&path, &from, &to);
+        fs::create_dir(net.join("client")).expect("the directory is made");
+        fs::write(net.join("client/kept.rs"), KEEPER).expect("the file is written");
+        let source = fs::read_to_string(&path).expect("the source reads");
+        let (head, _) = source
+            .split_once(&format!("mod {name}"))
+            .expect("the source holds the item");
+        let expected = format!(
+            "unexpected {}: line {}: the module name {name} holds a character outside ASCII, and this check compares no normalized names",
+            path.display(),
+            1 + head.matches('\n').count()
+        );
+        let rules: [super::Rule; 2] = [super::net_unit_cited, super::plant_targets];
+        let loaded = scratch.loaded();
+        for read in rules {
+            let fault = read(&loaded)
+                .err()
+                .map(|error| shown(&[super::problem_of(&error)]).join(""));
+            found.push((file, name, fault == Some(expected.clone()), fault));
+        }
+    }
+    assert!(found.iter().all(|(_, _, same, _)| *same), "{found:#?}");
+}
+
+/// An inline module that declares `mod r#mod;` gives its directory's `mod.rs` to the module
+/// `r#mod`, and the files beside it to the modules that file declares. A keeper in either keeps
+/// no test and is a problem.
+#[test]
+fn a_keeper_in_the_directory_of_an_inline_module_that_declares_mod_r_mod_is_a_problem() {
+    let kept = format!("#[cfg(test)]\n{KEEPER}");
+    let rows = [
+        ("client/inner/mod.rs", "inner"),
+        ("client/inner/kept.rs", "kept"),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, name) in rows {
+        let scratch = Top::new();
+        let net = with_net(&scratch);
+        replace_in(&net.join("client.rs"), &kept, "");
+        replace_in(
+            &net.join("client.rs"),
+            "pub mod route;\n",
+            "pub mod route;\n#[cfg(test)]\nmod inner {\n    mod r#mod;\n}\n",
+        );
+        fs::create_dir_all(net.join("client/inner")).expect("the directory is made");
+        fs::write(net.join("client/inner/mod.rs"), "mod kept;\n").expect("the file is written");
+        let source = format!("{kept}#[test]\nfn a_case() {{}}\n");
+        fs::write(net.join(file), source).expect("the file is written");
+        let loaded = scratch.loaded();
+        found.push((file, net_rules(&loaded)));
+        let problem = format!(
+            "crates/kestrike/src/net/client.rs declares the keeper {name} in the directory of an inline module that declares mod r#mod, whose file this check does not follow"
+        );
+        let cited = [vec![problem], client_moved(&loaded)].concat();
+        expected.push((file, (cited, vec![CLIENT_PLANT.to_owned()])));
+    }
+    assert_eq!(found, expected);
+}
+
+const NO_KEEPER_TEST: &str =
+    ", which is no test of a module that keeps its tests in the library's target";
+
+fn barrier_caller(scratch: &Top, caller: &str) -> Vec<String> {
+    scratch.edit("verification/barriers/expected.json", |barriers| {
+        push_name(barriers, &["callers"], caller);
+    });
+    rule(scratch, super::storage_unit_cited)
+}
+
+/// A barrier caller is a test where its `fn` stands under an attribute whose path names `test`,
+/// also with `r#` on a segment. The compiler refuses `#[test()]`, and an attribute with arguments
+/// is no path alone.
+#[test]
+fn a_barrier_caller_s_test_attribute_is_read_from_its_tokens() {
+    const KEEPER: &str = "storage::barrier_tests::";
+    let rows = [
+        ("#[r#test]", true),
+        ("# [ r#test ]", true),
+        ("#[::core::prelude::v1::r#test]", true),
+        ("#[r#core::prelude::v1::test]", true),
+        ("#[test()]", false),
+        ("#[test = \"a value\"]", false),
+        ("#[tokio::test(flavor = \"current_thread\")]", false),
+        ("#[cfg_attr(test, test)]", false),
+        ("#[attest]", false),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (attribute, test) in rows {
+        let scratch = Top::new();
+        own_copy(&scratch, "verification/barriers");
+        let storage = with_storage(&scratch);
+        let path = storage.join("barrier_tests.rs");
+        let source = fs::read_to_string(&path).expect("the keeper reads");
+        fs::write(&path, format!("{source}{attribute}\nfn a_case() {{}}\n"))
+            .expect("the keeper is written");
+        let caller = format!("{KEEPER}a_case");
+        found.push((attribute, barrier_caller(&scratch, &caller)));
+        let problem = format!(
+            "verification/barriers/expected.json names the caller '{caller}'{NO_KEEPER_TEST}"
+        );
+        expected.push((attribute, if test { Vec::new() } else { vec![problem] }));
+    }
+    assert_eq!(found, expected);
+}
+
+/// Where a keeper's file holds two `mod` items of the name its prefix ends in, their attributes
+/// decide which one builds. The check evaluates none, so a caller in either is no test: a
+/// disabled `mod r#tests` ahead of the live `mod tests` is not read in its place.
+#[test]
+fn a_barrier_caller_in_a_keeper_module_declared_twice_is_no_test() {
+    let rows = [
+        (
+            "#[cfg(any())]\nmod r#tests {\n    #[test]\n    fn a_case_of_the_twin() {}\n}\n",
+            "storage::gate::tests::a_case_of_the_twin",
+        ),
+        (
+            "#[cfg(any())]\nmod tests;\n",
+            "storage::gate::tests::gate_is_exclusive_and_reopens_on_release",
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (twin, caller) in rows {
+        let scratch = Top::new();
+        own_copy(&scratch, "verification/barriers");
+        let storage = with_storage(&scratch);
+        let live = "#[cfg(test)]\nmod tests {";
+        replace_in(&storage.join("gate.rs"), live, &format!("{twin}{live}"));
+        found.push((twin, barrier_caller(&scratch, caller)));
+        let problem = format!(
+            "verification/barriers/expected.json names the caller '{caller}'{NO_KEEPER_TEST}"
+        );
+        expected.push((twin, vec![problem]));
+    }
+    assert_eq!(found, expected);
+}
+
+/// An inner `cfg` at the top of the file that declares a storage keeper decides whether the
+/// keeper's module builds, so each keeper that file declares is a problem.
+#[test]
+fn a_storage_keeper_declared_by_a_file_with_an_inner_cfg_is_a_problem() {
+    let rows = ["#![cfg(any())]\n", "#\u{b}![cfg_attr(test, cfg(any()))]\n"];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for inner in rows {
+        let scratch = Top::new();
+        let storage = with_storage(&scratch);
+        let parent = storage.join("portable/mod.rs");
+        let source = fs::read_to_string(&parent).expect("the source reads");
+        fs::write(&parent, format!("{inner}{source}")).expect("the file is written");
+        found.push((inner, rule(&scratch, super::storage_unit_cited)));
+        let problems: Vec<String> = ["segment_v2_barrier_tests", "segment_v2_tests"]
+            .iter()
+            .map(|name| {
+                format!(
+                    "crates/kestrike/src/storage/portable/mod.rs declares the keeper {name}{}",
+                    super::UNREAD_LINE
+                )
+            })
+            .collect();
+        expected.push((inner, problems));
+    }
+    assert_eq!(found, expected);
 }
