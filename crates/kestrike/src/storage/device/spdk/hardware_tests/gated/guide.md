@@ -309,6 +309,7 @@ removal fails as well, and `check` then judges it.
 | --- | --- |
 | `record`, `form`, `run`, `cycle`, `authority`, `coverage` | `cell-reading`, 1, the run and the cycle, `gated`, `store` |
 | `ordinal` | the start that read |
+| `started` | the SHA-256 of that start's own start record, which states its boot and its clock readings; null where the record did not read |
 | `road` | `kernel` or `attach` |
 | `writer` | the start whose tenure `cell-writes` states; null where the record did not replay |
 | `writes` | the SHA-256 of the bytes of `cell-writes` as the reading read them, a torn last line among them; null where the record did not replay |
@@ -347,7 +348,7 @@ the case prints `ok` false with that fact as `reason_code`:
 
 | Code | The fact that fails |
 | --- | --- |
-| `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or another instant than the check's words name; or neither road gave a read of a piece the reading must read |
+| `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start, or does not state the digest of the start record that stands for its start, as a report that another start of the same ordinal left does not; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or another instant than the check's words name, or a writer that left no start record or no tenure record; or neither road gave a read of a piece the reading must read |
 | `check:completed-write` | a settled piece read short or with other bytes than the record admits for it, or a judged unit read as a mix of its two writes' pieces |
 
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed

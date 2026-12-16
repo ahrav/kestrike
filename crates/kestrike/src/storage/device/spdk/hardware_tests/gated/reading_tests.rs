@@ -34,7 +34,8 @@ use super::owner::{Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use super::reading::{
     Driven, Failed, Found, Judged, Medium, Observed, Open, Prebind, READING, Report, Road, Settled,
-    Start, UNREAD, UNSTORED, Wait, compared, direct, observed, replayed, standing, taken, timed,
+    Start, UNREAD, UNSTORED, Wait, compared, direct, launched, observed, replayed, standing, taken,
+    timed,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::ROOT_UNITS;
@@ -472,6 +473,7 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
     let unread = unread.map(str::to_owned);
     Report {
         by: start(2),
+        started: Some(launch(2)),
         road: Road::Kernel,
         writer: Some(1),
         writes: Some(sha256_of(&nine_pieces())),
@@ -566,6 +568,7 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
     let record = sha256_of(&nine_pieces());
     let members = json!({
         "record": "cell-reading", "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2,
+        "started": launch(2),
         "authority": "gated", "coverage": "store", "road": "kernel", "writer": 1, "writes": record,
         "settled": 9, "unjudged": 0, "whole": [], "by_piece": [], "read": 9, "failed": null,
         "unread": null,
@@ -633,6 +636,27 @@ fn base(state: &Path) -> Base {
 fn started(state: &Path, ordinal: u64) {
     let record = start_record(&base(state), ordinal, SECOND_BOOT, (1, None, None), true);
     state::publish(state, &record_name("start", ordinal), record.as_bytes()).unwrap();
+}
+
+/// The digest of the start record that [`started`] publishes for the start `ordinal`, in any directory: the
+/// record states the run, the cycle, the ordinal, the boot and the clock readings.
+fn launch(ordinal: u64) -> String {
+    let record = start_record(
+        &base(Path::new("/")),
+        ordinal,
+        SECOND_BOOT,
+        (1, None, None),
+        true,
+    );
+    sha256_of(record.as_bytes())
+}
+
+/// Publishes the records the start `ordinal` leaves of a tenure it entered: its start record and its tenure
+/// record, which a later command holds the writes record's writer to.
+fn tenured(state: &Path, ordinal: u64) {
+    started(state, ordinal);
+    let entered = tenure_record(&base(state), ordinal);
+    state::publish(state, &record_name("tenure", ordinal), entered.as_bytes()).unwrap();
 }
 
 /// The words of a gated command over `state` with the held instant, under `arm` or with no arm's word.
@@ -729,6 +753,7 @@ fn nine_pieces() -> Vec<u8> {
 fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never_passes() {
     let scratch = Scratch::new();
     let dir = scratch.path();
+    tenured(dir, 1);
     started(dir, 2);
     std::fs::write(dir.join(WRITES), nine_pieces()).unwrap();
     let cell = passing_cell();
@@ -758,6 +783,23 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     let (result, tags) = checked(dir, None, &cell);
     assert_eq!(verdict(&result), (true, "Warm"), "the whole report");
     assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG]);
+    // A report is one start's own: beside a start record of the same ordinal that another start left, the
+    // whole report reads `check:reading`.
+    let another = start_record(&base(dir), 2, SECOND_BOOT, (2, None, None), true);
+    state::publish(dir, &record_name("start", 2), another.as_bytes()).unwrap();
+    reads(
+        "a report of another start of the same ordinal",
+        UNREAD,
+        true,
+    );
+    started(dir, 2);
+    // The check admits the record as a start does: of a writer that left its start record and its tenure
+    // record. Without the writer's tenure record the whole report reads `check:reading`.
+    std::fs::remove_file(dir.join(record_name("tenure", 1))).unwrap();
+    reads("a record whose writer left no tenure record", UNREAD, true);
+    tenured(dir, 1);
+    let (result, _) = checked(dir, None, &cell);
+    assert_eq!(verdict(&result), (true, "Warm"), "the whole report again");
     let cycleless = |name: &str| match name {
         "KESTRIKE_CELL_CYCLE" => None,
         name => words(dir, None)(name),
@@ -893,6 +935,7 @@ fn a_record_replays_inside_its_bounds_and_one_that_settles_no_piece_passes_with_
     let unread = |_: &[Judged]| -> Observed { panic!("no piece is read") };
     let laid = |bytes: Option<Vec<u8>>, reader: u64| {
         let scratch = Scratch::new();
+        tenured(scratch.path(), 1);
         started(scratch.path(), reader);
         if let Some(bytes) = bytes {
             std::fs::write(scratch.path().join(WRITES), bytes).unwrap();
@@ -971,6 +1014,7 @@ fn a_record_replays_inside_its_bounds_and_one_that_settles_no_piece_passes_with_
 fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_leaves_none() {
     let scratch = Scratch::new();
     let dir = scratch.path().to_path_buf();
+    tenured(&dir, 1);
     started(&dir, 2);
     let bytes = piece(3);
     let lines = [write(0, 0, &bytes), completed(0, true)];
@@ -1150,6 +1194,7 @@ fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_eit
     ];
     let laid = |lines: &[Value]| {
         let scratch = Scratch::new();
+        tenured(scratch.path(), 1);
         started(scratch.path(), 2);
         std::fs::write(scratch.path().join(WRITES), record(lines)).unwrap();
         scratch
@@ -1190,6 +1235,7 @@ fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_eit
 fn a_write_with_no_recorded_terminal_is_compared_whole_only_where_the_profile_qualifies_it() {
     let laid = |lines: &[Value]| {
         let scratch = Scratch::new();
+        tenured(scratch.path(), 1);
         started(scratch.path(), 2);
         std::fs::write(scratch.path().join(WRITES), record(lines)).unwrap();
         scratch
@@ -1428,7 +1474,7 @@ const OLD: u8 = 0xa5;
 /// the tenure's record settles, with the tenure's adapter, whose reservations the next tenure finds standing.
 fn interrupted<'a>(setup: &Setup, rig: &mut Sim<'a>) -> (Vec<Judged>, Doubled) {
     rig.media.borrow_mut()[PAYLOAD..].fill(OLD);
-    started(&setup.state, 1);
+    tenured(&setup.state, 1);
     let writes = Writes::begin(&setup.state, &header(1)).unwrap();
     let mut recording = Recording::new(Doubled::new(), writes);
     let first = killed(setup, rig, &mut recording, false);
@@ -1606,6 +1652,7 @@ fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
     let (whole, by_piece) = compared(settled);
     Report {
         by: start(2),
+        started: launched(dir, 2),
         road,
         writer: Some(1),
         writes: Some(sha256_of(&record)),
@@ -1938,6 +1985,7 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
         let scratch = Scratch::new();
         let (host, state) = (hosted(&scratch), scratch.path().join("state"));
         std::fs::create_dir(&state).unwrap();
+        tenured(&state, 1);
         started(&state, 2);
         std::fs::write(state.join(WRITES), record(&lines)).unwrap();
         (scratch, host, state)

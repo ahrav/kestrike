@@ -47,7 +47,7 @@ use super::super::AbortOnUnwind;
 use super::super::cell::binding::Host;
 use super::super::cell::cap::Capped;
 use super::super::cell::commands::told;
-use super::super::cell::exercise::{entered, last_start};
+use super::super::cell::exercise::{entered, last_start, record_name};
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{node_serial, read_label, shown_attribute};
 use super::super::cell::owner::{CellRig, Refused};
@@ -508,7 +508,8 @@ pub(crate) struct Start {
     pub(crate) ordinal: u64,
 }
 
-/// The reading's report, the one line of `cell-reading`: the start that read and its road, the start whose
+/// The reading's report, the one line of `cell-reading`: the start that read, with the SHA-256 of that start's
+/// own start record (`started`), and its road, the start whose
 /// tenure the replayed record states with the SHA-256 of that record's bytes as the reading read them, the
 /// count of the pieces that record has the reading read (`settled`: the settled pieces, and those of a judged
 /// unit that no completed write stands under), the count of the pieces under a write of the record that the
@@ -519,6 +520,7 @@ pub(crate) struct Start {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Report {
     pub(crate) by: Start,
+    pub(crate) started: Option<String>,
     pub(crate) road: Road,
     pub(crate) writer: Option<u64>,
     pub(crate) writes: Option<String>,
@@ -546,6 +548,7 @@ impl Report {
             "run": self.by.run,
             "cycle": self.by.cycle,
             "ordinal": self.by.ordinal,
+            "started": self.started,
             "authority": authority,
             "coverage": coverage,
             "road": self.road.word(),
@@ -583,11 +586,16 @@ impl Report {
         };
         let (writer, unread, road) = (&value["writer"], &value["unread"], value["road"].as_str()?);
         let writes = &value["writes"];
+        let started = &value["started"];
         let report = Self {
             by: Start {
                 run: value["run"].as_str()?.to_owned(),
                 cycle: whole(&value["cycle"])?,
                 ordinal: whole(&value["ordinal"])?,
+            },
+            started: match started.is_null() {
+                true => None,
+                false => Some(digest(started)?),
             },
             road: (Road::ALL.into_iter()).find(|known| known.word() == road)?,
             writer: match writer.is_null() {
@@ -736,6 +744,15 @@ pub(crate) fn record(dir: &Path, by: &Start) -> Result<Replay, String> {
     })
 }
 
+/// `launched` is the SHA-256 of the start record of the start `ordinal` in `dir`. That record states the
+/// start's boot and its clock readings, so its digest is one start's own, whatever ordinal another start of
+/// the directory drew: a report states it for the start that read, and the check holds it to the record that
+/// stands. `None` where the record does not read.
+pub(crate) fn launched(dir: &Path, ordinal: u64) -> Option<String> {
+    let record = state::read(dir, &record_name("start", ordinal)).ok()??;
+    Some(sha256_of(record.as_bytes()))
+}
+
 /// `taken` makes one reading for the start `by`: it replays the writes record of `dir`, has `read` read the
 /// pieces the record has it read, and replaces the report in one synced act, the cell's publish, which syncs
 /// the report's file ahead of its rename and the directory behind it. A record with no such piece asks `read`
@@ -768,6 +785,7 @@ pub(crate) fn taken(
     let (writer, writes) = stated.unzip();
     let report = Report {
         by: by.clone(),
+        started: launched(dir, by.ordinal),
         road,
         writer,
         writes,

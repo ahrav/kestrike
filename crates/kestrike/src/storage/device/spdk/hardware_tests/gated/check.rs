@@ -14,10 +14,11 @@ use serde_json::{Value, json};
 use super::super::cell::binding::Host;
 use super::super::cell::commands::{self, Var, answering, own_euid, remote, told};
 use super::super::cell::exercise::last_start;
-use super::super::cell::inputs::Reader;
+use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::{clock_us, tagged};
 use super::super::cell::tools::Printed;
-use super::commands::{named, usage};
+use super::commands::{named, usage, written};
+use super::hold::Armed;
 use super::instant::Instant;
 use super::reading::{self, Start, UNREAD};
 
@@ -70,8 +71,8 @@ pub(crate) fn judged(
 
 /// What a check under an instant reads of the cycle's reading.
 pub(crate) enum Read {
-    /// No report of a reading stands, or the words that name the state directory, the run and the cycle do
-    /// not read.
+    /// No report of a reading stands, the entry at its name does not read or is no report's line, or the
+    /// words that name the state directory, the run and the cycle do not read.
     Missing,
     /// The report that stands: its line, and the first fact of it that fails, or none.
     Stands {
@@ -91,10 +92,12 @@ impl Read {
 
 /// `read` reads the reading for the start the cell's check judged: the last start of the state directory the
 /// words of `var` name, of their run and cycle. It replays the writes record beside the report, so the report
-/// is held to the start and the count of pieces the record states. A record that is not, by the digest of its
-/// bytes, the one the report states it replayed counts as one that does not replay, and so does a record
-/// whose header states another instant than `instant`, the one the check's words name: a start under those
-/// words refuses it, so its reading is none of the instant the check is asked to judge.
+/// is held to the start and the count of pieces the record states. The record counts as one that does not
+/// replay where the check does not admit it as the cycle's second start does, or where the report is not of
+/// it: a record whose header states another instant than `instant`, the one the check's words name, or whose
+/// writer left no start record or no tenure record; one that is not, by the digest of its bytes, the record
+/// the report states it replayed; and a report that does not state the digest of the start record that
+/// stands for its start, which another start of the same ordinal would have left.
 fn read(var: Var<'_>, instant: Instant) -> Read {
     let reader = Reader(var);
     let checked = reader.path("STATE").ok().and_then(|dir| {
@@ -111,10 +114,21 @@ fn read(var: Var<'_>, instant: Instant) -> Read {
     let Ok(Some(report)) = reading::standing(&dir) else {
         return Read::Missing;
     };
+    let base = Base {
+        run: by.run.clone(),
+        cycle: by.cycle,
+        ..super::authority::based(dir.clone())
+    };
+    let launch = reading::launched(&dir, by.ordinal);
     let declared = reading::record(&dir, &by)
         .ok()
         .filter(|replay| {
-            replay.header.instant == instant && report.writes.as_ref() == Some(&replay.sha256)
+            let writer = Armed::Later(instant, replay.header.ordinal);
+            replay.header.instant == instant
+                && written(writer, &base).is_ok()
+                && report.writes.as_ref() == Some(&replay.sha256)
+                && launch.is_some()
+                && report.started == launch
         })
         .map(|replay| (replay.header.ordinal, replay.judged.len() as u64));
     Read::Stands {
