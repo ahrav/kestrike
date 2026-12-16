@@ -5687,24 +5687,15 @@ fn a_canary_between_basic_and_full_evidence_waits_past_the_progress_bound_and_ha
 fn a_rollback_proceeds_while_a_restart_of_the_release_before_it_still_reports_its_fault() {
     let (mut world, mut gate) = second_restart_between_basic_and_full_evidence(1_000_000);
     world.entry(5).hold = Some(crate::failover::report::Hold::Held);
+    let held = (ShardState::Protected, Some(Blocker::RestartHeld));
+    world.states.insert(shard(5), held);
     let halted = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
         (halted.state, halted.reason),
         (State::Halted, Some(Reason::RestartRefused))
     );
     world.later(1);
-    let rollback = Command::Rollback {
-        release: release(3, OLD),
-        authorization: Authorization {
-            wave: Wave {
-                zone: ZONE,
-                color: A,
-            },
-            target: OLD,
-            until_us: u64::MAX,
-        },
-    };
-    let cleared = tick(&mut gate, &mut world, vec![rollback]);
+    let cleared = tick(&mut gate, &mut world, vec![rollback_to_old(3)]);
     assert_eq!(cleared.decisions, [Decision::Accepted]);
     assert_eq!(
         (cleared.state, admitted_pairs(&cleared), gate.halt()),
@@ -5717,6 +5708,93 @@ fn a_rollback_proceeds_while_a_restart_of_the_release_before_it_still_reports_it
         (later.state, later.reason, gate.halt()),
         (State::Verifying, Some(Reason::Canary), None)
     );
+}
+
+fn rollback_to_old(id: u64) -> Command {
+    Command::Rollback {
+        release: release(id, OLD),
+        authorization: Authorization {
+            wave: Wave {
+                zone: ZONE,
+                color: A,
+            },
+            target: OLD,
+            until_us: u64::MAX,
+        },
+    }
+}
+
+#[test]
+fn a_rollback_on_the_tick_that_completes_a_restart_of_the_release_before_it_latches_no_halt_for_it()
+{
+    for rolled in [false, true] {
+        let (mut world, mut gate) = second_restart_between_basic_and_full_evidence(1_000_000);
+        let held = (ShardState::Protected, Some(Blocker::RestartHeld));
+        world.states.insert(shard(5), held);
+        let halted = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (halted.state, halted.reason),
+            (State::Halted, Some(Reason::RestartRefused)),
+            "a held restart on the shard of release 1's restart at basic evidence"
+        );
+        assert_eq!(gate.watchable().collect::<Vec<_>>(), [shard(5)]);
+        world.later(1);
+        let record = world.records.get_mut(&shard(5)).unwrap();
+        let session = session_of(record.generation.get() as u32, record.attempts * 2);
+        record.checkpoint = Some(NamedCheckpoint {
+            session,
+            ..NamedCheckpoint::default()
+        });
+        if !rolled {
+            let completed = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(completed.state, State::Halted);
+            assert_eq!(
+                gate.watchable().next(),
+                None,
+                "the tick's grading reads the restart's full evidence"
+            );
+            continue;
+        }
+        let cleared = tick(&mut gate, &mut world, vec![rollback_to_old(3)]);
+        assert_eq!(cleared.decisions, [Decision::Accepted]);
+        assert_eq!(
+            (cleared.state, admitted_pairs(&cleared), gate.halt()),
+            (State::Admitting, vec![(2, 2)], None),
+            "the install ends release 1's restart, so its shard's blocker halts nothing under release 3"
+        );
+    }
+}
+
+#[test]
+fn a_resume_on_the_tick_that_abandons_the_halting_action_finds_its_shard_s_blocker_cleared() {
+    let abandon = Command::Abandon { id: operation(7) };
+    for commands in [
+        vec![abandon.clone(), Command::Resume],
+        vec![Command::Resume, abandon],
+    ] {
+        let mut world = World::new();
+        let mut gate = gate();
+        let command = handoff(&world, 1, 7);
+        let first = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(admitted_pairs(&first), [(1, 1)]);
+        world.later(1);
+        let held = (ShardState::Protected, Some(Blocker::RestartHeld));
+        world.states.insert(shard(1), held);
+        let halted = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (halted.state, halted.reason),
+            (State::Halted, Some(Reason::RestartRefused)),
+            "a held restart on the shard of the unreleased transfer"
+        );
+        world.later(1);
+        let cleared = tick(&mut gate, &mut world, commands);
+        assert_eq!(cleared.decisions, [Decision::Accepted, Decision::Accepted]);
+        assert_eq!(
+            (cleared.state, cleared.reason, gate.halt()),
+            (State::Idle, Some(Reason::NoWave), None),
+            "the abandon ends the transfer's watch, so its shard's blocker halts nothing behind the resume"
+        );
+    }
 }
 
 #[test]

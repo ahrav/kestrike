@@ -1246,12 +1246,13 @@ enum Head {
 /// A recorded owner as a rebuild stages it: the owner's tenure, and whether the baseline is kept.
 type Baseline = ((Host, ShardGeneration, u32), bool);
 
-/// [`Gate::begin`] snapshots the gate's engagement and the shard of each watched row before grading. The halt
-/// check uses the snapshot to account for blockers and owner changes even when grading completes the watched row.
+/// [`Gate::begin`] snapshots the gate's engagement and the identity of each watched row before grading. The halt
+/// check counts a snapshot row while it stands unverified or verified ([`Gate::acted`]), so it reads blockers and
+/// owner changes against a row that grading completes.
 #[derive(Debug, Clone, Default)]
 struct Began {
     engaged: bool,
-    watched: Vec<Shard>,
+    watched: Vec<ExitOperation>,
 }
 
 /// One standing move outside the gate: its identity and its evidence, as [`Moving::read_us`] states it.
@@ -2224,15 +2225,22 @@ impl Gate {
         self.began = Began::default();
         let engaged = self.engaged();
         let watched = (self.watched(observation))
-            .map(|admitted| admitted.action.shard.0)
+            .map(|admitted| admitted.action.id)
             .collect();
         self.began = Began { engaged, watched };
     }
 
     /// Whether the tick watches a row on `shard`, before its grading or after it.
     fn acted(&self, observation: &Observation<'_>, shard: Shard) -> bool {
-        self.began.watched.contains(&shard)
-            || (self.watched(observation)).any(|admitted| admitted.action.shard.0 == shard)
+        let on = |admitted: &Admitted| admitted.action.shard.0 == shard;
+        let began = |admitted: &Admitted| {
+            matches!(
+                admitted.progress,
+                Progress::Unverified | Progress::Verified { .. }
+            ) && self.began.watched.contains(&admitted.action.id)
+        };
+        (self.actions.iter()).any(|admitted| on(admitted) && began(admitted))
+            || self.watched(observation).any(on)
     }
 
     /// When `wave` is `None`, a recovered member keeps the gate engaged, as does an admitted action with a
