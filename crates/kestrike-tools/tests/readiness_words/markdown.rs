@@ -220,11 +220,6 @@ enum Begins {
     Quote,
 }
 
-/// `begins` returns the kind of `line` where it ends the paragraph above it: a quote mark, a
-/// heading of one to six `#` ahead of white space or the line's end, three or more `*`, `-` or
-/// `_` among white space alone, or a list item with content behind a bullet or behind a number of
-/// value 1. A line of `=` under a paragraph ends it as a heading, and continues it where the
-/// paragraph runs on from a quote or a list item without their marks, so it ends none here.
 fn begins(line: &str) -> Option<Begins> {
     let rest = line.trim_start_matches(' ');
     if line.len() - rest.len() > 3 || rest.starts_with('\t') {
