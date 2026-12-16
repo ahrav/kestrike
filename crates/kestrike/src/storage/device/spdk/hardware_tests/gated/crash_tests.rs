@@ -2009,6 +2009,58 @@ fn a_reuse_exits_2_ahead_of_its_connection_where_a_ledger_row_stands_under_a_ses
     );
 }
 
+#[test]
+fn a_reuse_with_no_pattern_record_exits_1_behind_an_ended_owner_or_a_refused_open_and_2_while_served()
+ {
+    use super::super::cell::exercise::open_record;
+    use super::super::cell::owner::OpenRecord;
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let reuse = || reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, served, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| reuse());
+    assert_eq!(
+        (first.open, &first.stopped),
+        (Opened::Cold, &Stopped::Clean),
+        "{first:?}"
+    );
+    assert_eq!(
+        served, 2,
+        "a reuse behind a serving owner refuses a cycle that no fill gave a pattern record"
+    );
+    cycle.ended(1);
+    assert_eq!(
+        reuse(),
+        1,
+        "the end of the last start's owner is told ahead of the absent pattern record"
+    );
+    cycle.started(2, &given);
+    let refused = OpenRecord {
+        open: Opened::Refused,
+        reason_code: "Unloadable".to_owned(),
+        reason: None,
+        stop: None,
+        generation: None,
+        session: None,
+        owner_file: false,
+        fallback: false,
+        unproven: false,
+        cut: None,
+    };
+    let text = open_record(cycle.base(), 2, &refused);
+    state::publish(dir, &record_name("open", 2), text.as_bytes()).unwrap();
+    assert_eq!(
+        reuse(),
+        1,
+        "a refused open of the last start is told ahead of the absent pattern record"
+    );
+    let left = ["reuse", "ask"].map(|kind| state::read(dir, &record_name(kind, 2)).unwrap());
+    assert_eq!(left, [None, None], "and the reuse asks and records nothing");
+}
+
 const SESSION: u64 = (1 << 32) | 2;
 /// A stream of one act and one refilled key, for the cases whose start was armed with no stream.
 const ONE: Stream = Stream {

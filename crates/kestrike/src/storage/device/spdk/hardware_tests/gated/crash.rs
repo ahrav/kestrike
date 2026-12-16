@@ -738,32 +738,11 @@ pub(crate) fn reusing<C: Call>(
         let (pattern, _) = exercise.shaped(&workload)?;
         let (last, opening) = last_open(exercise, &workload)?;
         clean(dir, last, &opening, base)?;
-        if !commands::patterned(exercise, &workload)?.1 {
-            return Err(
-                "the cycle holds no pattern record: reuse refills what a fill wrote".to_owned(),
-            );
-        }
+        let (_, stands) = commands::patterned(exercise, &workload)?;
         let interrupted = Interrupted::read(dir, base, last)?;
-        let ledger = Book::open(dir, &exercise.header())?;
-        if let Some((ledger, _)) = &ledger
-            && !follows(&pattern, ledger)
-        {
-            return Err(
-                "the ledger's rows are not the pattern's acts and refills of them".to_owned(),
-            );
-        }
-        // Before connecting, reuse requires every ledger line's session to be at or below the opening session.
-        if let (Some((ledger, _)), Some(session)) = (&ledger, opening.session)
-            && let Some(line) = ledger.lines.iter().find(|line| line.session > session)
-        {
-            return Err(format!(
-                "the ledger holds a row under session {}, above session {session} of start {last}'s open",
-                line.session
-            ));
-        }
-        Ok((pattern, last, opening, interrupted, ledger))
+        Ok((pattern, last, opening, interrupted, stands))
     });
-    let (pattern, last, opening, interrupted, ledger) = match taken {
+    let (pattern, last, opening, interrupted, stands) = match taken {
         Ok(taken) => taken,
         Err(why) => return usage(&why),
     };
@@ -780,6 +759,35 @@ pub(crate) fn reusing<C: Call>(
         }
         Err(why) => return failed(&why),
     }
+    let ledger = match stands {
+        true => Book::open(dir, &exercise.header()),
+        false => {
+            Err("the cycle holds no pattern record: reuse refills what a fill wrote".to_owned())
+        }
+    };
+    let ledger = ledger.and_then(|ledger| {
+        if let Some((ledger, _)) = &ledger
+            && !follows(&pattern, ledger)
+        {
+            return Err(
+                "the ledger's rows are not the pattern's acts and refills of them".to_owned(),
+            );
+        }
+        // Before connecting, reuse requires every ledger line's session to be at or below the opening session.
+        if let Some((ledger, _)) = &ledger
+            && let Some(line) = ledger.lines.iter().find(|line| line.session > session)
+        {
+            return Err(format!(
+                "the ledger holds a row under session {}, above session {session} of start {last}'s open",
+                line.session
+            ));
+        }
+        Ok(ledger)
+    });
+    let ledger = match ledger {
+        Ok(ledger) => ledger,
+        Err(why) => return usage(&why),
+    };
     let Some((ledger, mut book)) = ledger else {
         return failed("the cycle holds no ledger: reuse refills what a fill wrote");
     };
