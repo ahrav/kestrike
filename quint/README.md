@@ -3934,9 +3934,12 @@ both ranges from `none` to `submitted`, the replay requires two new write
 commands, the model's `order` to read range 1, then range 0, and the
 header's command, at the lower device offset, to be accepted last, and it
 attributes each command to its range; another DATA must start no write
-command. From then on the replay requires the completion of each
-attributed command to stay undelivered while the model's range is
-`submitted` and to be delivered once it is not. At the model's `sbegin` the
+command. After every step the replay requires each range's recorded state
+to equal the one the device's capture gives the range's command: `none`
+while the replay has attributed no command to the range, `submitted` while
+the command's completion is undelivered, `written` once the device
+delivered a completion that succeeded for the command's whole length, and
+`failed` once it delivered any other completion. At the model's `sbegin` the
 replay sends the successor's BEGIN, PREPARE and DATA from peer 0 and
 requires a nonzero allocation other than the first upload's, the replies
 READY 1 and ACK 1 to peer 0 and one write command; the model's event
@@ -3973,7 +3976,13 @@ trace with an empty recipe as a seeded one; the cases
 `a_directory_binds_or_is_refused_at_its_first_fault` hold each committed
 trace's recipe to its declaration. Controls: drivers that drop a device
 fault, an invalidation or a write hold and a trace whose two ranges
-exchange their recorded states each fail the replay; a reply, a base, a
+exchange their recorded states each fail the replay; a driver that drops
+the device fault of a draining upload, whose terminal the owner answers
+with no reply, fails at the failed range's state; a range recorded as
+`failed` in the state that publishes the upload, as `none` in that state,
+as `written` where its command ended in a device error, or as `written` or
+`failed` in an upload that submitted no write fails at that state; a
+reply, a base, a
 stage, a range, a visibility or an action label altered at one state fails
 at that state, a `ws`, `stage`, `succ` or `published` outside the model's
 values fails by its field at its state, a first state whose `published` is
@@ -5252,7 +5261,10 @@ steps of the model's own `step` under pinned seeds, which together reach
 set. Each trace names the model's sha256. Controls: a driver that releases
 at a stamp equal to the certified era, one that skips the second visit and
 one that skips the unpin each fail at the step they change, and a trace
-with a raised certified era fails at its state. The replay is evidence for
+with a raised certified era fails at its state. A state's label is its
+event's action or the wrapper `step` gives that action, compared
+case-sensitively: a state relabelled `RETIRE`, `someRetire` or `somePIN`
+fails at that state. The replay is evidence for
 exactly the schedules these traces record.
 
 ## Receive window model
@@ -5532,7 +5544,10 @@ and every choice of `step` with each outcome; the test asserts that set.
 Each trace names the model's sha256. Controls: a driver that keeps a guard
 past its exit, one that keeps a dropped lease and one that skips the
 certification call that completes a pass each fail at the step they
-change, and a trace with a raised certified era fails at its state. The
+change, and a trace with a raised certified era fails at its state. A
+state's label is its event's action or the wrapper `step` gives that
+action, compared case-sensitively: a state relabelled `RETIRE`,
+`someRetire` or `someENTER` fails at that state. The
 replay is evidence for exactly the schedules these traces record.
 
 ## Extent allocator model
@@ -5642,15 +5657,26 @@ recorded as `NotHeld` goes to the allocator, and the replay compares the
 allocator's refusal with the recorded outcome. The model's `held` set and
 `misplaced` history stay inside the model. Together the traces reach
 `init` and every outcome of both actions; the test asserts that set. The
-replay refuses a trace of another model text, one whose `states` is no
-array, or one that holds no state or whose state count differs from its
-recorded steps plus one, before any state replays. It refuses there as well
+replay refuses a trace of another model text, one whose `states` or
+`recipe` is no array, or one that holds no state or whose state count
+differs from its recorded steps plus one, before any state replays. It
+refuses there as well
 a number in a form the writer does not produce: an object that holds
 `#bigint` beside another member or with another text than a `u64`'s, and a
-plain JSON number outside `u64`. It fails a trace whose first state is
+plain JSON number outside `u64`. The replay reads from a trace's recipe
+which run the trace records: an empty recipe marks a trace of the model's
+own `step`, which labels a reservation `someReserve` and a return
+`someRelease`, the wrappers that draw their arguments, and a nonempty
+recipe marks a directed run, which labels them `reserve` and `release`. It
+fails a state that carries the other run's label for its event's action,
+and a state whose label is neither of that action's two; the comparison
+is case-sensitive. The
+model's draw bounds apply to every reservation and return of a trace of
+the model's own `step` and to no state of a directed run. It fails a trace
+whose first state is
 another action than `init`, a step whose recorded length does not fit a
-locator's `u32`, a reservation or a return of the model's own `step` whose
-length is none of 1, 2 and 3, a return of the model's own `step` whose
+locator's `u32`, in a trace of the model's own `step` a reservation or a
+return whose length is none of 1, 2 and 3 and a return whose
 start lies outside 0 to 8, a return whose start and length overflow or lie
 outside a locator's limits, and a return recorded as other than `NotHeld`
 that names no extent the replay holds, each before its call, and it fails
@@ -5663,7 +5689,15 @@ allocator's refusal of its length, and an outcome, a start, the indexed
 runs, the drop count, the free units or an action label altered at one
 state fails at that state. A reservation or a return of the model's own
 `step` outside its draw, a return that spans two reservations and a second
-return of an extent already returned each fail at their state. One further
+return of an extent already returned each fail at their state. In a trace
+of the model's own `step`, a return relabelled `release` with a start of
+9, a reservation relabelled `reserve` with a length of 4 and a reservation
+relabelled `someRESERVE` each fail at their state by the label; in a
+directed run, a reservation relabelled `someReserve` and a return
+relabelled `someRelease` do; a directed run whose recipe is emptied and a
+trace of the model's own `step` whose recipe is given an entry each fail
+at their first step by the label; and a trace whose recipe is missing,
+null or a string fails before any state replays. One further
 case appends four states to `fullIndexDrop`, each with the event, free
 units, indexed runs and drop count the model gives: two reservations of
 two units that take the indexed runs, a reservation of one unit that takes
@@ -6742,7 +6776,10 @@ and every choice of `step` with each outcome; the test asserts that set.
 Each trace names the model's sha256. Controls: a driver that looks up the
 other key, one that keeps a dropped lease and one that skips a removal
 each fail at the step they change, and a trace with a raised certified
-era fails at its state. The replay is evidence for exactly the schedules
+era fails at its state. A state's label is its event's action or the
+wrapper `step` gives that action, compared case-sensitively: a state
+relabelled `CERTIFY`, `someCertify` or `someLOOKUP` fails at that state.
+The replay is evidence for exactly the schedules
 these traces record.
 
 ## Escrow model (family escrow)
@@ -8637,7 +8674,10 @@ asserts that set.
 Each trace names the model's sha256. Controls: a driver that enters
 without arming the close, one that exits a guard the model leaks and one
 that keeps a dropped registration each fail at the step they change, and
-a trace with a raised interval count fails at its state. The replay is
+a trace with a raised interval count fails at its state. A state's label
+is its event's action or the wrapper `step` gives that action, compared
+case-sensitively: a state relabelled `REGISTER`, `someRegister` or
+`someINTERVAL` fails at that state. The replay is
 evidence for exactly the schedules these traces record.
 
 ## Marklog model
