@@ -14,7 +14,7 @@ use std::sync::LazyLock;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::quint_check::{Outcome, WITHIN, ended, observed, scratch, tool, tree};
+use crate::quint_check::{Outcome, WITHIN, ended, head_read, observed, scratch, tool, tree};
 use crate::restart::{bounded, executable, waitable};
 
 const FROZEN: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
@@ -261,7 +261,10 @@ fn install_cargo(root: &Path, name: &str, script: &str, command: &mut Command) {
 fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome {
     let directory = scratch(text(member(record, "quint")));
     let root = &directory.0;
-    executable(&root.join("bin/git"), text(member(record, "git")));
+    executable(
+        &root.join("bin/git"),
+        &head_read(text(member(record, "git"))),
+    );
     executable(
         &root.join("bin/python3"),
         "#!/bin/sh\necho 'unexpected Python bridge' >&2\nexit 99\n",

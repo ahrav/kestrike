@@ -955,7 +955,7 @@ fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_s
         commands,
         "\npub(crate) fn owner_by(",
         &[
-            "let (word, _, mut shape) = exercise.kinded(&workload)?;",
+            "let (word, _, shape) = exercise.kinded(&workload, Some(pair))?;",
             "let binder = kind(binder(&exercise.base), Some(&word))?;",
             "let serial = identity_serial(&exercise.base.state, &exercise.base)?;",
             "let serial = serial_named(serial, binder.recorded_serial()?)?;",
@@ -4765,16 +4765,10 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
             "let lock = OwnerLock::acquire(&self.state_dir)",
             "\n    }\n",
         ),
-        &[
-            (
-                "OwnerLock::acquire(&self.state_dir)",
-                "OwnerLock::acquire(self.state_dir())",
-            ),
-            (
-                "self.release_under(lock,serial,whole)",
-                "self.release_under(lock,serial,whole,left)",
-            ),
-        ],
+        &[(
+            "OwnerLock::acquire(&self.state_dir)",
+            "OwnerLock::acquire(self.state_dir())",
+        )],
     );
     let ours = "let lock = OwnerLock::acquire(self.state_dir())";
     assert_eq!(between(kinds, ours, "\n    }\n"), locked);
@@ -4783,7 +4777,7 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
         &[
             ("pub(crate)fnrelease_under(", "fnreleased_within("),
             (
-                "whole:Option<&Recorded>,)->Result<Recorded,String>{",
+                "whole:Option<&Recorded>,left:Left<'_>,)->Result<Recorded,String>{",
                 "whole:Option<&Recorded>,(kernel,left,ahead):(implKernel,Left<'_>,Ahead<'_>),)->Result<Recorded,String>{",
             ),
             (
@@ -4801,7 +4795,7 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
                 "!Resolved(live).sits_at(&admitted)",
             ),
             (
-                "Restoring::of(&self.host,&admitted)",
+                "Restoring::of(&self.host,&admitted,left)",
                 "Restoring::of(self,&admitted,kernel,left).ending(ahead)",
             ),
             (
