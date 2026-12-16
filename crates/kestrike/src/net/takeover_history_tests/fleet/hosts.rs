@@ -1774,6 +1774,8 @@ pub(crate) const OTHER_ZONE: &str =
     "a zone loss changed another zone's shard record, volume record, census or tenure";
 pub(crate) const DEPOSED_SERVED: &str = "a deposed host served after its zone returned";
 pub(crate) const NO_BUMP: &str = "a returning owner restarted without an attempt bump";
+pub(crate) const UNROWED: &str =
+    "a zone restart, a lost volume or a stalled volume names a shard that holds no shard row";
 pub(crate) const COLD_RETURN: &str = "a returning owner did not serve its retained set warm";
 pub(crate) const HANDED_OFF: &str = "witness handoff-committed missing";
 pub(crate) const TARGET_SERVED: &str = "witness target-lineage-served missing";
@@ -1816,8 +1818,8 @@ pub(crate) fn zone_outcome(report: &super::Report) -> Option<super::Verdict> {
         let rows = report.shards.iter();
         let named = |row: &super::ShardReport| row.placement.shard.get() == shard;
         let Some(row) = rows.into_iter().position(named) else {
-            let at = format!("shard {shard} host {host}");
-            return Some(Verdict::Fail(NO_BUMP, at));
+            let at = format!("a zone restart of shard {shard} host {host}");
+            return Some(Verdict::Fail(UNROWED, at));
         };
         let recoveries = &report.shards[row].recoveries;
         let at = recoveries.iter().rposition(|r| r.tenure == tenure);
@@ -2740,6 +2742,10 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let displaced = match scenario {
         Scenario::Replace(cell) if cell.strands() => match volumes.lost.first() {
             Some(&shard) => {
+                if shard_row(report, shard).is_none() {
+                    let at = format!("a lost volume of shard {shard}");
+                    return Err(Verdict::Fail(UNROWED, at));
+                }
                 let Some(versions) = filed(shard) else {
                     let at = format!("shard {shard} holds no single history");
                     return Err(Verdict::Fail(DISPLACED_STRANDED, at));
@@ -2766,8 +2772,8 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
     let mut stalled_rows = Vec::with_capacity(volumes.stalled.len());
     for &shard in &volumes.stalled {
         let Some(row) = shard_row(report, shard) else {
-            let at = format!("shard {shard} names no shard row");
-            return Err(Verdict::Fail(VOLUME_STALLED, at));
+            let at = format!("a stalled volume of shard {shard}");
+            return Err(Verdict::Fail(UNROWED, at));
         };
         stalled_rows.push(row);
     }

@@ -5849,12 +5849,13 @@ fn a_restart_over_a_replacement_whose_tenure_published_loads_that_checkpoint_war
         Some(owed),
         "the returning shard's capture row at another shard's number"
     );
-    // A restart row that names no shard of the report reads no shard's row: it fails as a restart with no bump.
+    // `zone_outcome` returns `UNROWED` for a restart shard number outside `1..=report.shards.len() as u32`.
     for stray in [0, report.shards.len() as u32 + 1] {
         let mut unplaced = report.clone();
         unplaced.zones.restarts[0].0 = stray;
-        let no_bump = Verdict::Fail(hosts::NO_BUMP, format!("shard {stray} host {H0}"));
-        assert_eq!(hosts::zone_outcome(&unplaced), Some(no_bump));
+        let at = format!("a zone restart of shard {stray} host {H0}");
+        let unrowed = Verdict::Fail(hosts::UNROWED, at);
+        assert_eq!(hosts::zone_outcome(&unplaced), Some(unrowed));
     }
 }
 

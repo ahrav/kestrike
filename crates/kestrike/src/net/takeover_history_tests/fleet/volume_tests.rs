@@ -887,7 +887,7 @@ fn altered(report: &Report, edit: impl FnOnce(&mut Report)) -> Verdict {
 
 /// `zones.restarts`, `volumes.lost` and `volumes.stalled` use one-based shard IDs to reference `report.shards`.
 #[test]
-fn a_shard_id_that_names_no_row_fails_the_rule_that_reads_the_row() {
+fn a_shard_id_that_names_no_row_fails_the_unrowed_rule_from_each_log_that_names_it() {
     let zone = passing(&Config::zone_loss(1));
     let host = zone.zones.restarts[0].1;
     let landed = ReplaceCell {
@@ -898,21 +898,23 @@ fn a_shard_id_that_names_no_row_fails_the_rule_that_reads_the_row() {
     assert_eq!(flipped.volumes.lost.len(), 1);
     let brief = passing(&Config::impaired_brief(1));
     assert_eq!(brief.volumes.stalled.len(), 1);
+    let (mut judged, mut unrowed) = (Vec::new(), Vec::new());
     for id in [0, zone.shards.len() as u32 + 1] {
-        let restarted = altered(&zone, |r| r.zones.restarts[0].0 = id);
-        let at = format!("shard {id} host {host}");
-        assert_eq!(restarted, Verdict::Fail(hosts::NO_BUMP, at));
+        judged.push(altered(&zone, |r| r.zones.restarts[0].0 = id));
+        unrowed.push(format!("a zone restart of shard {id} host {host}"));
     }
     for id in [0, flipped.shards.len() as u32 + 1] {
-        let lost = altered(&flipped, |r| r.volumes.lost[0] = id);
-        let at = format!("shard {id} holds no single history");
-        assert_eq!(lost, Verdict::Fail(hosts::DISPLACED_STRANDED, at));
+        judged.push(altered(&flipped, |r| r.volumes.lost[0] = id));
+        unrowed.push(format!("a lost volume of shard {id}"));
     }
     for id in [0, brief.shards.len() as u32 + 1] {
-        let stalled = altered(&brief, |r| r.volumes.stalled[0] = id);
-        let at = format!("shard {id} names no shard row");
-        assert_eq!(stalled, Verdict::Fail(hosts::VOLUME_STALLED, at));
+        judged.push(altered(&brief, |r| r.volumes.stalled[0] = id));
+        unrowed.push(format!("a stalled volume of shard {id}"));
     }
+    let unrowed: Vec<Verdict> = (unrowed.into_iter())
+        .map(|at| Verdict::Fail(hosts::UNROWED, at))
+        .collect();
+    assert_eq!(judged, unrowed);
     let handoff = passing(&Config::handoff(1));
     let served = [(true, hosts::HANDED_OFF), (true, hosts::TARGET_SERVED)];
     assert_eq!(hosts::handed_off(&handoff), served);
