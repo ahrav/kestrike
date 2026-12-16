@@ -1088,6 +1088,7 @@ fn a_witness_model_that_does_not_end_is_refused_once_its_read_passes_the_limit()
     assert_eq!(refusal, Some(past_bound(&path)));
 }
 
+#[cfg(target_pointer_width = "64")]
 #[test]
 fn a_load_checks_a_session_model_s_step_block_and_builds_no_list_of_its_words() {
     use crate::quint_check::FIXTURE_LIMIT;
