@@ -829,9 +829,6 @@ fn a_store_step_under_another_layout_than_the_attach_bound_sends_no_request_and_
         certified: 4,
         end: 9,
     };
-    // One block is durable past the certified end, and the head stands within the margin of the reserved end, so
-    // a certification and an extension are due. The step asks for `wider` blocks past the head, which the log caps
-    // at its capacity: the floor's 4 and the delta region of the layout it opened over.
     let bounds = SuffixBounds {
         limits: SUFFIX_LIMITS,
         step: wider,
