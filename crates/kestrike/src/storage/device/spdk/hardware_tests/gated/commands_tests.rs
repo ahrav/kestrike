@@ -1691,7 +1691,7 @@ mod custody {
     pub(super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
 
     /// `Watched::admitted` returns the callback's `Err` as its refusal and calls `admitted_volume` only on `Ok(())`.
-    pub(super) type Admitting = std::rc::Rc<dyn Fn() -> Result<(), Refused>>;
+    pub(super) type Admitting = Box<dyn Fn() -> Result<(), Refused>>;
 
     pub(super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 
@@ -1909,7 +1909,7 @@ mod custody {
                 Ok(Box::new(Watched {
                     binder: Binder::new(host.clone(), state.clone()),
                     log: log.clone(),
-                    admitting: std::rc::Rc::new(|| Ok(())),
+                    admitting: Box::new(|| Ok(())),
                 }))
             }
         }
@@ -2163,35 +2163,32 @@ struct HeldServing {
     quiet: bool,
     /// Whether the SIGTERM guard lived when the first held line reached the reader.
     guarded: Option<bool>,
-    /// `exit` holds `"unwound"` if the serving unwinds and `None` if the serving remains unfinished at the limit.
-    exit: Option<String>,
-    /// `released` is true only if the serving's thread joined and `Serving::try_installed()` then succeeded.
+    exit: String,
     released: bool,
 }
 
+type Served = std::thread::JoinHandle<(String, custody::Cycle)>;
+
 const HELD_PARSES: usize = 120;
 
-/// `read_serving` polls `reached` for up to `STALL`, then reads the stream one write at a time and stops at the first empty read after `owner` finishes or `LIMIT` elapses.
 fn read_serving(
-    owner: std::thread::JoinHandle<(String, custody::Cycle)>,
+    owner: Served,
     reader: &std::fs::File,
     reached: impl Fn() -> bool,
-) -> (HeldServing, Vec<u8>, Option<custody::Cycle>) {
+    (stall, limit): (Duration, Duration),
+) -> Result<(HeldServing, Vec<u8>, custody::Cycle), Served> {
     use std::time::Instant;
 
     use crate::net::serving::Serving;
-    const STALL: Duration = Duration::from_secs(20);
-    const LIMIT: Duration = Duration::from_secs(60);
     let began = Instant::now();
-    while !reached() && began.elapsed() < STALL {
+    while !reached() && began.elapsed() < stall {
         std::thread::sleep(Duration::from_millis(5));
     }
     let quiet = reached();
     let (mut text, mut guarded) = (Vec::new(), None);
     let began = Instant::now();
-    // Each read frees space in the pipe for the serving's next write.
     loop {
-        let over = owner.is_finished() || began.elapsed() >= LIMIT;
+        let finished = owner.is_finished();
         match packet(reader) {
             Some(write) => {
                 if guarded.is_none() && write.starts_with(b"[") {
@@ -2200,18 +2197,22 @@ fn read_serving(
                 }
                 text.extend(write);
             }
-            None if over => break,
+            None if finished => break,
+            None if began.elapsed() >= limit => return Err(owner),
             None => {}
         }
     }
-    let (exit, cycle) = (owner.is_finished().then(|| owner.join().ok()).flatten()).unzip();
+    let (exit, cycle) = match owner.join() {
+        Ok(joined) => joined,
+        Err(panic) => std::panic::resume_unwind(panic),
+    };
     let held = HeldServing {
         quiet,
         guarded,
-        released: exit.is_some() && Serving::try_installed().is_ok(),
         exit,
+        released: Serving::try_installed().is_ok(),
     };
-    (held, text, cycle)
+    Ok((held, text, cycle))
 }
 
 fn held_owner(unwinds: bool) -> (HeldServing, String, Option<String>) {
@@ -2220,6 +2221,8 @@ fn held_owner(unwinds: bool) -> (HeldServing, String, Option<String>) {
     use super::super::cell::binding::Binder;
     use super::super::cell::exercise::{Exercise, record_name};
     use super::super::cell::owner::Refused;
+    const STALL: Duration = Duration::from_secs(20);
+    const LIMIT: Duration = Duration::from_secs(60);
     let mut cycle = custody::Cycle::new();
     cycle.started(1);
     let exercise = Exercise::read(&cycle.var()).unwrap();
@@ -2246,7 +2249,7 @@ fn held_owner(unwinds: bool) -> (HeldServing, String, Option<String>) {
         let binder = custody::Watched {
             binder: Binder::new(cycle.host.clone(), cycle.state.clone()),
             log: custody::Log::default(),
-            admitting: Rc::new(admitting),
+            admitting: Box::new(admitting),
         };
         let records = cycle.records(&cycle.host.0);
         let given = (1, (serial.serial.as_str(), digest.as_str()), &shape);
@@ -2261,10 +2264,14 @@ fn held_owner(unwinds: bool) -> (HeldServing, String, Option<String>) {
     std::panic::set_hook(Box::new(|_| {}));
     let seen = crate::exact_child::on_standard_error(writer.as_fd(), || {
         let reached = || logged.load(Ordering::Acquire) && (unwinds || ended().is_some());
-        read_serving(std::thread::spawn(owner), &reader, reached)
+        read_serving(std::thread::spawn(owner), &reader, reached, (STALL, LIMIT))
     });
     std::panic::set_hook(hook);
-    let (held, text, cycle) = seen.expect("the stream's reader returns");
+    let read = seen.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    let (held, text, cycle) = read.unwrap_or_else(|owner| {
+        std::mem::forget(owner);
+        panic!("the serving with unwinds = {unwinds} stayed unfinished at the reader's limit")
+    });
     let end = ended();
     drop(cycle);
     (held, String::from_utf8(text).unwrap(), end)
@@ -2283,7 +2290,7 @@ fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm
         let whole = |exit: &str| HeldServing {
             quiet: true,
             guarded: Some(true),
-            exit: Some(exit.to_owned()),
+            exit: exit.to_owned(),
             released: true,
         };
         assert_eq!(
@@ -2323,6 +2330,25 @@ fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm
             );
         }
     });
+}
+
+#[test]
+fn the_stream_s_reader_returns_a_serving_thread_that_is_live_at_its_limit() {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let cycle = custody::Cycle::new();
+    let owner = std::thread::spawn(move || {
+        let _ = held.recv_timeout(Duration::from_secs(60));
+        ("released".to_owned(), cycle)
+    });
+    let [reader, _writer] = one_write_pipe();
+    let limits = (Duration::ZERO, Duration::from_millis(50));
+    let Err(owner) = read_serving(owner, &reader, || true, limits) else {
+        panic!("the reader joined a serving thread that was live at its limit");
+    };
+    assert!(!owner.is_finished(), "the returned thread is live");
+    drop(release);
+    let (exit, _cycle) = owner.join().unwrap();
+    assert_eq!(exit, "released");
 }
 
 struct Lingering {
