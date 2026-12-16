@@ -38,13 +38,6 @@
 //! run and hold the device behind a printed verdict. The attach and the
 //! stop each run under a deadline of 30 seconds, and the teardown (the
 //! unregistration, the detach and the environment finish) under a third.
-//! An attach, a stop or a teardown that outlives its deadline keeps the
-//! process parked with no exit status and with the custody it holds at that
-//! point. An attach that expires ahead of the device lock's acquisition
-//! parks without the lock, and so does a teardown that expires behind a
-//! detach that ended on time. A parked thread makes at most one attempt at
-//! a notice on standard error, and a standard error that refuses the notice
-//! drops it.
 
 use std::env::VarError;
 use std::path::Path;

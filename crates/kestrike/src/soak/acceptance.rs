@@ -4,10 +4,6 @@
 //! teardown watchdog. The mode returns a judgment only where each of the three ended inside its deadline. A native
 //! call that has not returned when its deadline passes, and a phase that returns past it, end in the watchdog
 //! supervisor's containment, which parks the process with the custody it still holds.
-//!
-//! The mode blocks `SIGXFSZ` on its owner thread ahead of its owner lock, its first native call and its first thread
-//! start. The environment's threads, the watchdog workers and the output thread inherit the block, so a write past
-//! the file size limit on any of them fails with `EFBIG` and the process keeps its custody.
 
 use std::fmt::Display;
 use std::io::Write;
@@ -96,12 +92,6 @@ fn behind(error: String, cleanup: Result<(), String>) -> String {
 }
 
 /// The calling thread serves as the acceptance mode's owner thread.
-///
-/// The mode first blocks `SIGXFSZ` on the calling thread and leaves it blocked. Each thread started from the
-/// calling thread afterwards inherits the block: the environment's threads, the watchdog workers and the output
-/// thread. A write past the file size limit on one of those threads, a line of the native layer's log on standard
-/// error included, fails with `EFBIG`; the signal's default action would end the process with the controller
-/// attached. A thread the process started elsewhere keeps its own mask.
 ///
 /// # Errors
 ///

@@ -117,9 +117,12 @@ the device acceptance record, so no hold stands on that record's refusal.
   has ended once its process exits: with status 0 behind a record that accepts every supply, 1 behind a refused
   attach or supply, and 2 behind an error (`device_acceptance` in `soak/acceptance.rs`). The attach, the stop and
   the teardown each run under a deadline of 30 seconds, and one that outlives its deadline keeps the process
-  parked with no exit status and with the custody it holds at that point, which can be the device lock and the
-  attached controller. A parked thread makes at most one attempt at a notice on standard error, a line that ends
-  `custody stays held until the host is contained` (`hold` in `storage/device/spdk/connect.rs`), and a standard
+  parked with no exit status and with the custody its owner thread holds where it stops, which can be the
+  device lock and the attached controller. The watchdog thread writes its notice at the expiry, and the owner
+  thread stops at its next check of the deadline or stays inside a native call that does not return, so a
+  notice does not show the device lock free. A parked thread makes at most one attempt at a notice on standard
+  error, a line that ends `custody stays held until the host is contained`
+  (`hold` in `storage/device/spdk/connect.rs`), and a standard
   error that refuses the notice drops it, so a missing notice shows no exit. While the process behind a printed
   record has not exited, read the device as held by that process: what ends a parked process reads
   `TBD - BLOCKS EXECUTION`, since no step names the host's containment; escalate to `{escalation_owner}` with
