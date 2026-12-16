@@ -211,15 +211,19 @@ fn less(count: &str, taken: &str) -> String {
 /// Writes at `path` an end record of the start `run` of `word` with the
 /// three counts `counts`, in order, `held` as the release's outcome and
 /// `ok` as its verdict, which a reader takes only where the record's other
-/// pairs give the same.
-/// `share` records zero pages for each parsed entry in `first`, or `unread` if any nonempty entry fails to parse.
+/// pairs give the same. The start's words name 2 MiB pages and back the
+/// arena with one: the count behind the arena's stage is `first` less that
+/// page, `unread` where `first` holds no free page of that size, and the
+/// environment's stage takes none, so `share` records zero pages for each
+/// page size of that count, or `unread` with it.
 fn end_record(path: &Path, (word, run): (&str, &str), counts: [&str; 3], held: &str, ok: bool) {
     let [first, second, third] = counts;
     let ready = word == "serve";
     let failed = if ready { "none" } else { "Stations" };
-    let (share, stayed) = (less(first, first), less(first, third));
+    let arena = lowered(first).unwrap_or_else(|| "unread".to_owned());
+    let (share, stayed) = (less(&arena, &arena), less(first, third));
     let text = format!(
-        "format=1\nword={word}\nrun={run}\nready={ready}\nfailed={failed}\nheld={held}\nfirst={first}\narena={first}\nenvironment={first}\nshare={share}\nsecond={second}\nthird={third}\nstayed={stayed}\nok={ok}\n"
+        "format=1\nword={word}\nrun={run}\nready={ready}\nfailed={failed}\nheld={held}\npage=2048kB\nbacking=1\nfirst={first}\narena={arena}\nenvironment={arena}\nshare={share}\nsecond={second}\nthird={third}\nstayed={stayed}\nok={ok}\n"
     );
     written(path, &text);
 }
@@ -322,22 +326,23 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// `count` with one page fewer on its first page size that has one;
-/// `None` for a count with no free page and for a host that shows no page
-/// size.
+/// `count` with one page fewer of the 2048 kB size, the pages an end
+/// record of [`end_record`] backs its arena with; `None` for a count that
+/// holds no free page of that size.
 fn lowered(count: &str) -> Option<String> {
     let mut lowered = None;
     let pairs = count
         .split(',')
         .filter(|pair| !pair.is_empty())
         .map(|pair| {
-            let (size, pages) = pair.split_once("kB:").unwrap();
-            let pages: u64 = pages.parse().unwrap();
-            if pages > 0 && lowered.is_none() {
-                lowered = Some(());
-                return format!("{size}kB:{}", pages - 1);
+            let pages = pair.strip_prefix("2048kB:");
+            match pages.and_then(|pages| pages.parse::<u64>().ok()) {
+                Some(pages) if pages > 0 => {
+                    lowered = Some(());
+                    format!("2048kB:{}", pages - 1)
+                }
+                _ => pair.to_owned(),
             }
-            pair.to_owned()
         });
     let pairs = pairs.collect::<Vec<_>>().join(",");
     lowered.map(|()| pairs)
@@ -345,10 +350,11 @@ fn lowered(count: &str) -> Option<String> {
 
 /// `check` exits 0 with one `RESULT` line. Over a state directory with no
 /// end record `ok` is false. Over the record of a served start whose first
-/// count is the host's, whose second is lower and whose release ran to its
-/// end it is true; where this host has no free hugepage, so that no second
-/// count can be lower, the same record reads a start that did not meet its
-/// rule. A first count that differs from the host's makes it false with
+/// count is the host's, whose arena's stage took the one page its words
+/// back, whose second count is lower and whose release ran to its end it
+/// is true; where this host has no free hugepage of 2 MiB, so that no
+/// arena's stage can have taken one, the same record reads a start that
+/// did not meet its rule. A first count that differs from the host's makes it false with
 /// its reason. A host that shows no readable count answers every record
 /// with `check:count`, and a state directory that is absent or that
 /// another user can write answers `check:state`.

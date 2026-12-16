@@ -28,14 +28,17 @@
 //!   size the start uses, and an `nr_hugepages` that does not change in
 //!   that time), since a surplus page leaves the free count where it was.
 //!   The arena maps its hugepages first, so the arena count (free pages after `Stage::Arena`) minus the environment count (free pages after `Stage::Environment`) is the drop across the environment's stage, which the rule takes for the environment's share: the most the environment can keep to the process's exit, and no measurement of the pages that stay.
+//!   The arena's stage maps the validated configuration's backing and populates every page of it, in pages of the words' size, so the first count less the arena count is the backing pages for that size and nothing for every other size; the end record holds the size as `page` and the pages as `backing`.
+//!   No count stands between the view's drop and the arena's release, so which pages return ahead of the final unmap and which at it is subtraction over these counts and no reading.
 //!   The rule cannot tell a page the environment keeps from another stage's page within that share.
 //!   The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 //!   The level equals the first count minus the environment's share.
 //!   After process exit, `check` compares the host's count with the first count.
 //!   The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
-//! - STATUS: `serve` ends at 0 only where it reported ready, the release ran to its end, the third count is at or above the level and the second count is lower than the level.
+//! - STATUS: `serve` ends at 0 only where it reported ready, the release ran to its end, the arena count is the first count less the arena's backing pages, the third count is at or above the level and the second count is lower than the level.
+//!   The backing pages are an equality and no bound: an arena's stage that takes no page of the words' size, another number of them or a page of another size fails the start, and so does a host on which a page of the arena comes from the pool's surplus, which leaves the free count where it was, or on which another process takes or returns a page of that size across the arena's stage.
 //!   For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count and the second count, which is read with the arena still mapped; a count above its bound is a failed read and ends the start at 1.
-//!   `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the second count is below the level, and the third count is at or above the level.
+//!   `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the arena count is the first count less the arena's backing pages, the second count is below the level, and the third count is at or above the level.
 //!   `stop` runs its words for every command line it takes and ends at 0
 //!   only where they ended at 0, a whole ready record stood ahead of them
 //!   and no end record did, and the end record behind them reads a
@@ -69,7 +72,8 @@
 //!   reader takes only a record the writer can have made: a regular file
 //!   that root or the process's user owns and no other user can write,
 //!   each key once, each count as the writer spells it, and a verdict
-//!   that agrees with the record's own facts. An end record's verdict is
+//!   that agrees with the record's own facts, its page size and backing
+//!   pages among them. An end record's verdict is
 //!   its last pair, so a record cut short holds none and reads as no
 //!   record. No step judges the stages' times, which are for the record's
 //!   reader. The mappings file is held to the same rule of owner and
@@ -152,6 +156,9 @@ const TOLD: Duration = Duration::from_secs(2);
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// How long a waiting start pauses between two tries of that lock.
 const LOCK_TURN: Duration = Duration::from_millis(10);
+/// The record value of an arena's backing where the words give the arena no
+/// valid configuration.
+const UNBACKED: &str = "none";
 
 /// The words a start takes.
 pub(crate) const START_WORDS: [&str; 15] = [
@@ -254,6 +261,15 @@ pub(crate) struct Start {
 }
 
 impl Start {
+    /// The pages of the words' size that the arena's stage maps: the
+    /// validated configuration's backing length over the page's bytes, which
+    /// divide it. `None` for words that give the arena no valid
+    /// configuration, which the bring-up refuses ahead of every stage.
+    pub(crate) fn backing(&self) -> Option<u64> {
+        let arena = self.config().arena.validate().ok()?;
+        u64::try_from(arena.backing_len() / arena.hugepage().bytes()).ok()
+    }
+
     /// The dataplane's configuration. The receive ring's bound is the count
     /// of the packet receive pool, zero where the words name none.
     pub(crate) fn config(&self) -> DataplaneConfig<'_> {
@@ -522,6 +538,32 @@ fn remainder(count: Option<&Free>, taken: Option<&Free>) -> String {
     counted(remainder.as_ref())
 }
 
+/// `page`'s size in kB, the key a count holds that size's pool under.
+fn kilobytes(page: HugepageSize) -> u64 {
+    match page {
+        HugepageSize::TwoMiB => 2048,
+        HugepageSize::OneGiB => 1_048_576,
+    }
+}
+
+/// The page size a record value `<size>kB` holds; `None` for a size the
+/// words cannot name and for one spelled another way.
+fn page_of(value: &str) -> Option<HugepageSize> {
+    let sizes = [HugepageSize::TwoMiB, HugepageSize::OneGiB];
+    let spelled = |page: &HugepageSize| format!("{}kB", kilobytes(*page)) == value;
+    sizes.into_iter().find(spelled)
+}
+
+/// The backing a record value holds: `Some(None)` for [`UNBACKED`], and
+/// `None` for a count of pages spelled another way than the writer's.
+fn backing_of(value: &str) -> Option<Option<u64>> {
+    if value == UNBACKED {
+        return Some(None);
+    }
+    let pages = number::<u64>(value).filter(|pages| pages.to_string() == value);
+    pages.map(Some)
+}
+
 /// One state record: `key=value` pairs whose values hold no space, so the
 /// record's line on standard output and its file hold the same pairs.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -605,6 +647,11 @@ pub(crate) struct End {
     failed: String,
     /// The release stage that held, `none` for a release that ran to its end.
     held: String,
+    /// The page size the start's words name.
+    page: HugepageSize,
+    /// The pages of that size the validated configuration backs the arena
+    /// with; `None` for words that give the arena no valid configuration.
+    backing: Option<u64>,
     first: Option<Free>,
     /// `None` marks a start that ended before the arena count was read; `Some(None)` marks an unreadable arena count.
     arena: Option<Option<Free>>,
@@ -621,6 +668,7 @@ impl End {
     /// fails, and `None` for a start that met it. A served start reported
     /// ready with no stage refused, a failed start failed at its stations;
     /// `unmet` reports a held release before checking the counts.
+    /// The arena count equals the first count less the arena's backing pages, of the words' page size alone.
     /// The level equals the first count minus the environment's share.
     /// The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
     /// The third count must be at or above the level and the second count lower than the level.
@@ -660,8 +708,24 @@ impl End {
             return Some("the counts name other page sizes");
         }
         // The first count bounds both the arena count and the third count; the arena count bounds the environment count.
-        if above(arena, first) {
+        // The sizes are the first count's, so the difference is `None` only where the arena count is above the first.
+        let Some(taken) = less(first, arena) else {
             return Some("the count behind the arena's stage is above the first");
+        };
+        // COUNTS: the arena's stage maps its backing and nothing else, in pages of the words' size, so the free pages of that size fall by the backing pages across it and no other size's count moves. An equality: a surplus page, another user's page and a page of another size each fail it.
+        let size = kilobytes(self.page);
+        if self.backing.is_none() || taken.get(&size) != self.backing.as_ref() {
+            return Some(
+                "the count behind the arena's stage is not the first less the arena's backing pages",
+            );
+        }
+        if taken
+            .iter()
+            .any(|(other, pages)| *other != size && *pages != 0)
+        {
+            return Some(
+                "the count behind the arena's stage differs from the first in a page size the words do not name",
+            );
         }
         // When `share` is `Some`, its value is at most `arena`, and `arena` is at most `first`, so `less(first, &share)` returns `Some`.
         let share = less(arena, environment);
@@ -712,6 +776,12 @@ impl End {
             .with("ready", self.ready)
             .with("failed", &self.failed)
             .with("held", &self.held)
+            .with("page", format_args!("{}kB", kilobytes(self.page)))
+            .with(
+                "backing",
+                self.backing
+                    .map_or(UNBACKED.to_owned(), |pages| pages.to_string()),
+            )
             .with("first", counted(self.first.as_ref()))
             .with("arena", asked(&self.arena))
             .with("environment", asked(&self.environment))
@@ -726,9 +796,9 @@ impl End {
 
     /// The end record of `state`, where it is whole and its verdict agrees
     /// with its facts: a record that names a start as ok whose own counts,
-    /// release or stage say otherwise, or the reverse, is none the writer
-    /// made, and neither is one whose last pair is not its verdict or that
-    /// names no run.
+    /// backing pages, release or stage say otherwise, or the reverse, is
+    /// none the writer made, and neither is one whose last pair is not its
+    /// verdict, that names no run or that holds no page size or no backing.
     fn read(state: &HeldDirectory) -> Option<Self> {
         let (pairs, last) = Record::read(state, END)?;
         let text = |key: &str| pairs.get(key).map(String::as_str);
@@ -742,6 +812,8 @@ impl End {
             ready: text("ready")?.parse().ok()?,
             failed: text("failed")?.to_owned(),
             held: text("held")?.to_owned(),
+            page: page_of(text("page")?)?,
+            backing: backing_of(text("backing")?)?,
             first: count_of(text("first")?)?,
             arena: asked("arena")?,
             environment: asked("environment")?,
@@ -952,6 +1024,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         ready: body.as_ref().is_ok_and(|ready| *ready),
         failed: body.as_ref().err().map_or("none".to_owned(), unstarted),
         held: release.as_ref().err().map_or("none".to_owned(), held),
+        page: words.page,
+        backing: words.backing(),
         first,
         arena: probe.arena,
         environment: probe.environment,

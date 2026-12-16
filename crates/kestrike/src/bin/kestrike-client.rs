@@ -68,6 +68,8 @@
 //! SIGTERM, releases the dataplane in order, reads the free hugepages a
 //! third time, publishes the `end` record and prints its `END` line. It
 //! exits 0 only where it reported ready, the release ran to its end, the
+//! count behind the arena's stage is the first count less the arena's
+//! backing pages, the
 //! third count is at or above the level and the second count is lower than the level. A notify socket
 //! that is no absolute path and no `@` name, or that takes no datagram
 //! within two seconds, leaves ready unreported: the start releases and
@@ -77,6 +79,8 @@
 //! A start reads the free hugepages once after its arena is mapped and once after the storage environment starts; the drop between those two reads is the environment's share: the most the environment can keep to the process's exit, and no measurement of the pages that stay, so the rule cannot tell a page the environment keeps from another stage's page within that share.
 //! The environment retains its pages until process exit, so the third count is measured while those pages are still allocated.
 //! For each page size, the first count bounds the arena count and the third count, and the arena count bounds the environment count and the second count, which is read with the arena still mapped; a count above its bound is a failed read and ends the start at 1.
+//! The arena's backing pages are the page-rounded bytes of the `--pool` words over the bytes of the `--page` size. The arena's stage maps and populates exactly those, so for the `--page` size the first count less the arena count equals the backing pages, and for every other page size the arena count equals the first count. This is an equality and no bound: a start whose arena's stage took no page of that size, another number of them or a page of another size ends at 1 and says so, and so does a start on a host where a page of the arena comes from the pool's surplus, which leaves the free count where it was, or on which another process takes or returns a page of that size across the arena's stage.
+//! No count is read between the receive view's drop and the arena's release, so which of the returned pages come back ahead of the arena's unmap and which at it is subtraction over the counts and no reading.
 //!
 //! `stop` runs the words behind `--` as the service manager's stop of the
 //! unit, whatever the records read, so a unit that is still coming up gets
@@ -92,7 +96,7 @@
 //! start that met its rule then exits 1.
 //!
 //! `start-fail` is a start whose peer has no recorded next hop, and its second count is read where the release begins.
-//! `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the second count is below the level, and the third count is at or above the level.
+//! `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the count behind the arena's stage is the first count less the arena's backing pages, the second count is below the level, and the third count is at or above the level.
 //! Its status of 0 holds its pages to the level alone: the environment's
 //! share comes back when the process exits, which a `check` behind that
 //! exit shows and no other step does.
@@ -126,7 +130,8 @@
 //! host's count is unreadable), `check:record` (no whole `end` record),
 //! `check:first` (the record holds no first count), `check:unequal` (the
 //! host's count differs from the first), `check:release` (the release
-//! held), `check:start` (the start did not meet its own rule). It exits 0
+//! held), `check:start` (the start did not meet its own rule, the arena's
+//! backing pages among its facts). It exits 0
 //! once the line is printed.
 //!
 //! Every step exits 2 for words it refuses, with the usage line, before any
@@ -155,13 +160,17 @@
 //! so neither is the time from the process's start to `READY=1`.
 //! The `end` record holds `format`, `word`, `run`, `ready` (whether ready
 //! was reported), `failed` (the stage that refused, `none`, or
-//! `unstarted`), `held` (the release stage that held, or `none`), `first`,
+//! `unstarted`), `held` (the release stage that held, or `none`), `page`
+//! (the `--page` size, `2048kB` or `1048576kB`), `backing` (the pages of
+//! that size the `--pool` words back the arena with, or `none` where the
+//! words give the arena no valid configuration), `first`,
 //! `arena`, `environment`, `share`, `second`, `third`, `stayed`, the stages' times again and, last, `ok`. A step that reads
 //! a record takes only one the program can have written: a regular file
 //! that root or the step's user owns and no other user can write, each key once,
 //! each count spelled as above, and an `ok` that agrees with the record's
 //! other pairs and, in an `end` record, stands last, so a record cut short
-//! reads as none. No step judges the stages' times: they are for the
+//! reads as none. An `end` record without `page` or `backing`, or whose
+//! `ok` is not what those two pairs and its counts give, reads as none too. No step judges the stages' times: they are for the
 //! reader of the record.
 //! The end record holds the environment's share as `share` and the first count less the third count as `stayed`, the pages still allocated after the release.
 //!
@@ -195,7 +204,9 @@
 //! first read and the `check`, and on a host whose pools hold and allow no
 //! surplus page (`surplus_hugepages` and `nr_overcommit_hugepages` of 0 for
 //! each page size the start uses, and an `nr_hugepages` that does not
-//! change in that time).
+//! change in that time). A start on a host that does not meet this for the
+//! `--page` size across its arena's stage ends at 1, by the equality on the
+//! arena's backing pages.
 
 use std::process::ExitCode;
 

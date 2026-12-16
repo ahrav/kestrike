@@ -1,6 +1,7 @@
 //! The program's steps over scripted stages and a scripted count reader:
 //! the words, the three counts with the place each is read at and the
-//! status each step ends at, the two records, the check's line, and, each
+//! status each step ends at, the arena's backing pages the count behind the
+//! arena's stage is held to, the two records, the check's line, and, each
 //! in a process of its own, the service manager's ready and stop reaching a
 //! served start. Two cases run a start through the process's own admission,
 //! over directories with no mappings file, for its wait for the state
@@ -55,11 +56,41 @@ fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(&std::env::temp_dir(), &format!("hosted-{name}"), 0o700)
 }
 
+/// The pools of the bring-up cases' configuration, which back the arena
+/// with one page of 2 MiB.
+const POOLS: [&str; 3] = [
+    "read-response:8x16384",
+    "packet-receive:8x16384",
+    "packet-header:8x4096",
+];
+/// The pools a client host's unit is started with, as the command-line
+/// cases' words give them: 1,024 receive buffers of 16,384 bytes and 512
+/// header buffers of 4,096 bytes, which back the arena with nine pages of
+/// 2 MiB.
+const UNIT_POOLS: [&str; 2] = ["packet-receive:1024x16384", "packet-header:512x4096"];
+/// Pools that back the arena with nine pages of 2 MiB, as the unit's do,
+/// over the packet pools of the bring-up cases' configuration, which the
+/// scripted stages hold their ring's bound and their mocks to: 1,024
+/// response buffers of 16,384 bytes are eight pages, and the packet pools
+/// behind them reach into a ninth.
+const NINE_PAGES: [&str; 3] = [
+    "read-response:1024x16384",
+    "packet-receive:8x16384",
+    "packet-header:8x4096",
+];
+/// The budget of the unit's words, which covers a backing of nine pages.
+const UNIT_BUDGET: (&str, &str) = ("--engine-bytes", "67108864");
+
 /// The words of `step` for the client `state` addresses and `peer`, with
 /// the size words of the bring-up cases' configuration.
 fn words(step: &str, state: &Path, peer: &str) -> Vec<OsString> {
+    words_over(step, state, peer, &POOLS)
+}
+
+/// [`words`] with `pools` as the arena's pools.
+fn words_over(step: &str, state: &Path, peer: &str, pools: &[&str]) -> Vec<OsString> {
     let state = state.to_str().unwrap();
-    let words = [
+    let head = [
         step,
         "--state",
         state,
@@ -67,12 +98,8 @@ fn words(step: &str, state: &Path, peer: &str) -> Vec<OsString> {
         "/var/lib/kestrike/client/mappings",
         "--peer",
         peer,
-        "--pool",
-        "read-response:8x16384",
-        "--pool",
-        "packet-receive:8x16384",
-        "--pool",
-        "packet-header:8x4096",
+    ];
+    let sizes = [
         "--page",
         "2M",
         "--node",
@@ -96,7 +123,9 @@ fn words(step: &str, state: &Path, peer: &str) -> Vec<OsString> {
         "--no-iommu",
         "refused",
     ];
-    words.map(OsString::from).to_vec()
+    let pools = pools.iter().flat_map(|pool| ["--pool", *pool]);
+    let words = head.into_iter().chain(pools).chain(sizes);
+    words.map(OsString::from).collect()
 }
 
 fn start_of(step: &str, state: &Path, peer: &str) -> (Kind, Start) {
@@ -105,7 +134,18 @@ fn start_of(step: &str, state: &Path, peer: &str) -> (Kind, Start) {
 
 /// [`start_of`] with the value of each word of `changed` replaced.
 fn start_with(step: &str, state: &Path, peer: &str, changed: &[(&str, &str)]) -> (Kind, Start) {
-    let mut words = words(step, state, peer);
+    start_over(step, state, peer, &POOLS, changed)
+}
+
+/// [`start_with`] with `pools` as the arena's pools.
+fn start_over(
+    step: &str,
+    state: &Path,
+    peer: &str,
+    pools: &[&str],
+    changed: &[(&str, &str)],
+) -> (Kind, Start) {
+    let mut words = words_over(step, state, peer, pools);
     for (name, value) in changed {
         let at = words.iter().position(|word| word == name).unwrap();
         words[at + 1] = value.into();
@@ -125,8 +165,11 @@ fn free(pages: u64) -> Option<Free> {
     Some(Free::from([(2048, pages), (1_048_576, 0)]))
 }
 
+/// The counts of a start whose arena's stage takes the one page the cases'
+/// arena backs and whose environment's stage takes none, around `first`,
+/// `second` and `third`.
 fn no_share(first: Option<Free>, second: Option<Free>, third: Option<Free>) -> [Option<Free>; 5] {
-    [first, free(8), free(8), second, third]
+    [first, free(9), free(9), second, third]
 }
 
 const SERVED_READS: [(usize, usize); 5] = [(0, 0), (1, 0), (2, 0), (UPS, 0), (UPS, DOWNS)];
@@ -518,6 +561,8 @@ fn a_serve_that_comes_up_and_stops_records_its_three_counts_and_ends_at_zero() {
         "ready",
         "failed",
         "held",
+        "page",
+        "backing",
         "first",
         "arena",
         "environment",
@@ -555,9 +600,11 @@ fn a_serve_that_comes_up_and_stops_records_its_three_counts_and_ends_at_zero() {
     assert_eq!(read("first"), value(&ready, "first"));
     assert_eq!(read("second"), value(&ready, "second"));
     let around = ["arena", "environment", "share", "stayed"].map(read);
-    let eight = "2048kB:8,1048576kB:0";
+    let nine = "2048kB:9,1048576kB:0";
     let none = "2048kB:0,1048576kB:0";
-    assert_eq!(around, [eight, eight, none, none]);
+    assert_eq!(around, [nine, nine, none, none]);
+    // The cases' pools back the arena with one page of the words' size, which the arena's stage took.
+    assert_eq!(["page", "backing"].map(read), ["2048kB", "1"]);
     let _ = std::fs::remove_dir_all(&state);
 }
 
@@ -682,7 +729,7 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
         (
             UNROUTED,
             environment,
-            &[free(10), free(8), free(10)],
+            &[free(10), free(9), free(10)],
             "Environment",
             "unasked",
         ),
@@ -722,7 +769,7 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
         assert_eq!(facts, [failed, second, "false"], "{peer} {fail:?}");
         if fail == environment {
             let around = ["arena", "environment", "share"].map(|key| value(&end, key));
-            let expected = ["2048kB:8,1048576kB:0", "unasked", "unasked"];
+            let expected = ["2048kB:9,1048576kB:0", "unasked", "unasked"];
             assert_eq!(around, expected, "the arena count alone");
         }
         let _ = std::fs::remove_dir_all(&state);
@@ -799,11 +846,24 @@ fn a_stage_whose_charge_passes_the_words_budget_refuses_the_start() {
     let _ = std::fs::remove_dir_all(&state);
 }
 
-/// `ONE_PAGE_SHARE` models a one-page environment share: `third` remains one 2 MiB page below `first`.
+/// The counts of a start whose arena's stage takes nine pages of 2 MiB and
+/// whose environment's stage takes one, which stays out to the process's
+/// exit: `third` is that one page below `first`.
 const ONE_PAGE_SHARE: [u64; 5] = [1024, 1015, 1014, 1013, 1023];
 
+/// One start of `step` over pools that back nine pages, reading `counts`, with what it said of its rule.
 /// The optional reason contains the suffix of the last line beginning with `the start ended otherwise than at 0: `.
 fn run_heard(step: &str, state: &Path, counts: &[Option<Free>]) -> (Shown, Option<String>) {
+    run_heard_over(step, state, &NINE_PAGES, counts)
+}
+
+/// [`run_heard`] with `pools` as the arena's pools, under the unit's budget.
+fn run_heard_over(
+    step: &str,
+    state: &Path,
+    pools: &[&str],
+    counts: &[Option<Free>],
+) -> (Shown, Option<String>) {
     let peer = if step == "serve" { ROUTED } else { UNROUTED };
     let heard = Rc::new(std::cell::RefCell::new(None));
     let listener = Rc::clone(&heard);
@@ -812,13 +872,15 @@ fn run_heard(step: &str, state: &Path, counts: &[Option<Free>]) -> (Shown, Optio
             *listener.borrow_mut() = Some(reason.to_owned());
         }
     })));
-    let shown = run_start(step, state, peer, (None, None), counts, true);
+    let (kind, start) = start_over(step, state, peer, pools, &[UNIT_BUDGET]);
+    let shown = run_in(kind, &start, &held(state), (None, None), counts, true);
     super::hosted::HEARD.set(None);
     let reason = heard.borrow_mut().take();
     (shown, reason)
 }
 
 /// `serve` and `start-fail` end at 0 when `third` equals `first` minus `share`, including when `share` is zero.
+/// The pools back the arena with nine pages, which the arena's stage takes, and the end record holds the page size and the nine.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -827,6 +889,8 @@ fn run_heard(step: &str, state: &Path, counts: &[Option<Free>]) -> (Shown, Optio
 fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
     let (one, none) = ("2048kB:1,1048576kB:0", "2048kB:0,1048576kB:0");
     let keys = [
+        "page",
+        "backing",
         "first",
         "arena",
         "environment",
@@ -843,6 +907,8 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
         assert_eq!(shown.reported, step == "serve", "{step}");
         let end = record(&state, "end");
         let expected = [
+            "2048kB",
+            "9",
             "2048kB:1024,1048576kB:0",
             "2048kB:1015,1048576kB:0",
             "2048kB:1014,1048576kB:0",
@@ -863,6 +929,164 @@ fn a_start_that_leaves_only_the_environment_s_share_out_ends_at_zero() {
         let facts = ["share", "stayed", "ok"].map(|key| value(&end, key));
         assert_eq!(facts, [none, none, "true"], "{step}");
         let _ = std::fs::remove_dir_all(&state);
+    }
+}
+
+/// The size words a client host's unit is started with back the arena with
+/// nine pages of 2 MiB: 1,024 receive buffers of 16,384 bytes and 512
+/// header buffers of 4,096 bytes are 18,874,368 bytes, and 18,874,368 over
+/// 2,097,152 is 9 with nothing left. The pools the scripted starts read a
+/// nine-page drop over back nine pages too. The cases' own pools
+/// back one page, the same pools on 1 GiB pages one page of that size, and
+/// words that give the arena no valid configuration back none.
+#[test]
+fn a_client_unit_s_size_words_back_the_arena_with_nine_pages_of_two_mebibytes() {
+    let state = Path::new("/var/lib/kestrike/client/state");
+    let sizes = [
+        "--page",
+        "2M",
+        "--node",
+        "0",
+        "--reserve",
+        "600",
+        "--descriptors",
+        "256",
+        "--batch",
+        "8",
+        "--port",
+        "9000",
+        "--hugepage-dir",
+        "/dev/hugepages",
+        "--engine-bytes",
+        "67108864",
+        "--recovery-ms",
+        "30000",
+        "--teardown-ms",
+        "60000",
+        "--no-iommu",
+        "allowed",
+    ];
+    let head = ["serve", "--state", "/var/lib/kestrike/client/state"];
+    let mappings = ["--mappings", "/var/lib/kestrike/client/mappings"];
+    let peer = ["--peer", "10.0.2.7:7000"];
+    let pools = UNIT_POOLS.iter().flat_map(|pool| ["--pool", *pool]);
+    let words = head.into_iter().chain(mappings).chain(peer);
+    let words = words.chain(pools).chain(sizes).map(OsString::from);
+    let Ok(Step::Start(_, start)) = parse(words) else {
+        panic!("the unit's words name a start");
+    };
+    let arena = start.config().arena.validate().expect("a valid arena");
+    assert_eq!(1024 * 16_384 + 512 * 4096, 18_874_368);
+    assert_eq!(arena.backing_len(), 18_874_368);
+    assert_eq!(arena.hugepage().bytes(), 2_097_152);
+    assert_eq!(18_874_368 % 2_097_152, 0);
+    assert_eq!(start.backing(), Some(9));
+
+    let nine = start_over("serve", state, ROUTED, &NINE_PAGES, &[]).1;
+    assert_eq!(nine.backing(), Some(9));
+    assert_eq!(start_of("serve", state, ROUTED).1.backing(), Some(1));
+    let large = start_with("serve", state, ROUTED, &[("--page", "1G")]).1;
+    assert_eq!(large.backing(), Some(1), "one page of 1 GiB");
+    // A pool with no buffer is no valid configuration.
+    let empty = start_over("serve", state, ROUTED, &["packet-receive:0x16384"], &[]).1;
+    assert_eq!(empty.backing(), None);
+}
+
+/// The start's own status holds the arena's stage to the pages the words
+/// back the arena with, as an equality: a `serve` and a `start-fail` whose
+/// arena's stage took no page of the words' size, one page more or one
+/// fewer than the backing pages, or a page of another size in their place
+/// or beside them, end at 1 and say which fact failed. Every other fact of
+/// each row meets the rule, and the same counts with the backing pages'
+/// drop end at 0.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_arena_s_stage_did_not_take_its_backing_pages_ends_at_one() {
+    let backing =
+        "the count behind the arena's stage is not the first less the arena's backing pages";
+    let other = "the count behind the arena's stage differs from the first in a page size the words do not name";
+    // A count of free 2 MiB pages and of free 1 GiB pages.
+    let both = |small: u64, large: u64| Some(Free::from([(2048, small), (1_048_576, large)]));
+    // Each set of pools with the pages of 2 MiB it backs the arena with.
+    let (nine, cases) = ((&NINE_PAGES[..], "9"), (&POOLS[..], "1"));
+    let met = [
+        (nine, ONE_PAGE_SHARE.map(free)),
+        (cases, no_share(free(10), free(6), free(10))),
+        // A page size the words do not name whose count stays where it was.
+        (
+            nine,
+            [
+                both(1024, 4),
+                both(1015, 4),
+                both(1014, 4),
+                both(1013, 4),
+                both(1023, 4),
+            ],
+        ),
+    ];
+    let unmet = [
+        // Nine pages backed: none, ten and eight.
+        (nine, [1024, 1024, 1023, 1022, 1023].map(free), backing),
+        (nine, [1024, 1014, 1013, 1012, 1023].map(free), backing),
+        (nine, [1024, 1016, 1015, 1014, 1023].map(free), backing),
+        // One page of 1 GiB in the nine pages' place.
+        (
+            nine,
+            [
+                both(1024, 4),
+                both(1024, 3),
+                both(1023, 3),
+                both(1022, 3),
+                both(1023, 4),
+            ],
+            backing,
+        ),
+        // The nine pages, and one page of 1 GiB beside them.
+        (
+            nine,
+            [
+                both(1024, 4),
+                both(1015, 3),
+                both(1014, 3),
+                both(1013, 3),
+                both(1023, 4),
+            ],
+            other,
+        ),
+        // The cases' pools back one page: nine, two and none.
+        (cases, ONE_PAGE_SHARE.map(free), backing),
+        (
+            cases,
+            [free(10), free(8), free(8), free(6), free(10)],
+            backing,
+        ),
+        (
+            cases,
+            [free(10), free(10), free(10), free(6), free(10)],
+            backing,
+        ),
+    ];
+    for step in ["serve", "start-fail"] {
+        for ((pools, _), counts) in &met {
+            let state = scratch("backing-met");
+            let (shown, heard) = run_heard_over(step, &state, pools, counts);
+            assert!(shown.ok, "{step} {counts:?}: {heard:?}");
+            let _ = std::fs::remove_dir_all(&state);
+        }
+        for ((pools, pages), counts, reason) in &unmet {
+            let state = scratch("backing-unmet");
+            let (shown, heard) = run_heard_over(step, &state, pools, counts);
+            assert!(!shown.ok, "{step} {counts:?}");
+            assert_eq!(heard.as_deref(), Some(*reason), "{step} {counts:?}");
+            let end = record(&state, "end");
+            let facts = ["held", "page", "backing", "ok"].map(|key| value(&end, key));
+            let expected = ["none", "2048kB", pages, "false"];
+            assert_eq!(facts, expected, "{step} {counts:?}");
+            let _ = std::fs::remove_dir_all(&state);
+        }
     }
 }
 
@@ -992,7 +1216,8 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
 
     // The record is read ahead of the host's count: a start that ends between the two is judged by the count read behind it, never a count read ahead of it. Here the count's reader plants a later start's record, which the check must not pair with that count.
     let whole = std::fs::read_to_string(served.join("end")).unwrap();
-    let later = whole.replace("kB:10,", "kB:9,");
+    // The later start's counts stand one page below this one's, the count behind its arena's stage among them.
+    let later = whole.replace("kB:9,", "kB:8,").replace("kB:10,", "kB:9,");
     assert_ne!(later, whole);
     let mut out = Vec::new();
     let mut count = || {
@@ -1055,10 +1280,37 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
             "no count of the pages that stayed",
             other("stayed=2048kB:0,1048576kB:0\n", ""),
         ),
-        ("no arena count", other("arena=2048kB:8,1048576kB:0\n", "")),
+        ("no arena count", other("arena=2048kB:9,1048576kB:0\n", "")),
         (
             "an environment count that is no count",
-            other("environment=2048kB:8,", "environment=some,"),
+            other("environment=2048kB:9,", "environment=some,"),
+        ),
+        // The two pairs of the arena's backing, held against the record's counts: the first count less the arena count is one page of 2 MiB.
+        (
+            "backing pages the first count and the arena count do not give",
+            other("backing=1\n", "backing=2\n"),
+        ),
+        (
+            "a page size the first count and the arena count do not give",
+            other("page=2048kB\n", "page=1048576kB\n"),
+        ),
+        (
+            "no backing behind a start that came up",
+            other("backing=1\n", "backing=none\n"),
+        ),
+        ("no page size", other("page=2048kB\n", "")),
+        ("no backing pages", other("backing=1\n", "")),
+        (
+            "a page size the words cannot name",
+            other("page=2048kB\n", "page=64kB\n"),
+        ),
+        (
+            "a page size spelled another way",
+            other("page=2048kB\n", "page=2M\n"),
+        ),
+        (
+            "backing pages spelled another way",
+            other("backing=1\n", "backing=01\n"),
         ),
     ];
     for (what, text) in unmade {
@@ -1097,10 +1349,15 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
         };
         assert_eq!(line(&served, free(10)), expected, "mode {mode:o}");
     }
-    // The same served start naming a refused stage, with the verdict its facts give: a whole record of a start that did not meet its rule.
+    // The same served start naming a refused stage, with the verdict its facts give: a whole record of a start that did not meet its rule. So is the record whose backing pages or page size its counts do not give, once its verdict says so.
     let refused = other("failed=none", "failed=Stations").replace("ok=true", "ok=false");
-    std::fs::write(served.join("end"), refused).unwrap();
-    assert_eq!(line(&served, free(10)), result(false, "\"check:start\""));
+    let more = other("backing=1\n", "backing=2\n").replace("ok=true", "ok=false");
+    let large = other("page=2048kB\n", "page=1048576kB\n").replace("ok=true", "ok=false");
+    for unmet in [refused, more, large] {
+        std::fs::write(served.join("end"), &unmet).unwrap();
+        let line = line(&served, free(10));
+        assert_eq!(line, result(false, "\"check:start\""), "{unmet}");
+    }
     let _ = std::fs::remove_dir_all(&served);
 
     // A start whose third count fell short inside the process, and the host's count equal to the first behind its exit.
@@ -1116,7 +1373,9 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     // The start's own rule passes with one page of the environment's share allocated; `check` passes only when the host's count equals the first count.
     for (step, peer) in [("serve", ROUTED), ("start-fail", UNROUTED)] {
         let counts = ONE_PAGE_SHARE.map(free);
-        let shared = start("check-share", step, peer, None, &counts, true);
+        let shared = scratch("check-share");
+        let (kind, words) = start_over(step, &shared, peer, &NINE_PAGES, &[UNIT_BUDGET]);
+        run_in(kind, &words, &held(&shared), (None, None), &counts, true);
         assert_eq!(value(&record(&shared, "end"), "ok"), "true", "{step}");
         assert_eq!(line(&shared, free(1024)), result(true, "null"), "{step}");
         let short = line(&shared, free(1023));
@@ -1140,12 +1399,15 @@ fn check_prints_ok_only_for_an_equal_count_and_a_complete_release() {
     assert_eq!(line(&unread, free(10)), result(false, "\"check:first\""));
     let _ = std::fs::remove_dir_all(&unread);
 
-    // A release that ran to its end behind a start that did not meet its rule.
+    // A release that ran to its end behind a start that did not meet its rule. The last row's arena's stage took no page of the pools' one, which `check` holds through the start's rule and under no code of its own.
     let flat = no_share(free(10), free(10), free(10));
+    let untaken = [free(10), free(10), free(10), free(6), free(10)];
     for (step, peer, counts, ready) in [
         ("serve", ROUTED, &three, false),
         ("serve", ROUTED, &flat, true),
         ("start-fail", ROUTED, &three, true),
+        ("serve", ROUTED, &untaken, true),
+        ("start-fail", UNROUTED, &untaken, true),
     ] {
         let unmet = start("check-unmet", step, peer, None, counts, ready);
         let line = line(&unmet, free(10));
