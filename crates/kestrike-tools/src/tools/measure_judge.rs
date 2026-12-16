@@ -263,7 +263,10 @@ first descriptor open from the first read to the second; requires that --output 
 it made, which fio truncates and writes, refuses it empty, syncs it and its directory and reads it
 under its 16 MiB bound through the descriptor of its create; and writes the receipt whole, syncs
 it and its directory and exits 0. --job and --output stand with ./ ahead of them or as absolute
-paths, and --device, --fio, --job and --output are UTF-8. The mount list is read twice, ahead of
+paths, and --device, --fio, --job and --output are UTF-8. --fio names an ELF executable or a script
+with a #! line that names an interpreter, as the kernel starts them: fio-run reads up to the first
+256 bytes of the file ahead of its creates, and any other file is refused ahead of the start. The
+mount list is read twice, ahead of
 the creates: a procfs mounted behind those reads is not seen, nor a name that names another file in
 fio through a file system of another type. On kernels before 5.8 a mount removed during one read
 can hide the next row, and two equal reads narrow that and do not close it, so fio-run refuses
@@ -851,6 +854,53 @@ pub fn launch(program: &str, arguments: &[String]) -> Result<Command, String> {
     Ok(command)
 }
 
+const ELF: &[u8] = b"\x7fELF";
+const SCRIPT: &[u8] = b"#!";
+const LINE_MAX: usize = 256;
+
+fn interpreted(head: &[u8]) -> bool {
+    let Some(rest) = head.strip_prefix(SCRIPT) else {
+        return false;
+    };
+    let ended = rest.iter().position(|byte| *byte == b'\n');
+    let line = &rest[..ended.unwrap_or(rest.len())];
+    let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+    let Some(name) = line.iter().position(|byte| !blank(byte)) else {
+        return false;
+    };
+    let cut = ended.is_none() && head.len() == LINE_MAX;
+    !cut || line[name..].iter().any(|byte| blank(byte) || *byte == 0)
+}
+
+pub fn kernel_form(program: &Path) -> Result<(), String> {
+    let named = |reason: String| format!("--fio {program:?}: {reason}");
+    let unread = |error: io::Error| named(error.to_string());
+    let regular = |meta: fs::Metadata| match meta.is_file() {
+        true => Ok(()),
+        false => Err(named("the name is of no regular file".to_owned())),
+    };
+    regular(fs::metadata(program).map_err(unread)?)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK | O_NOCTTY)
+        .open(program)
+        .map_err(unread)?;
+    regular(file.metadata().map_err(unread)?)?;
+    let mut head = Vec::with_capacity(LINE_MAX);
+    file.take(LINE_MAX as u64)
+        .read_to_end(&mut head)
+        .map_err(unread)?;
+    if head.starts_with(ELF) || interpreted(&head) {
+        return Ok(());
+    }
+    Err(named(match head.starts_with(SCRIPT) {
+        true => format!(
+            "the file's \"#!\" line names no interpreter whole in its first {LINE_MAX} bytes"
+        ),
+        false => "the file opens with neither the ELF magic nor \"#!\"".to_owned(),
+    }))
+}
+
 fn prescribed(arguments: &[String], word: &str, span: u128) -> bool {
     let [fio, _, _, _, output, job] = arguments else {
         return false;
@@ -940,6 +990,7 @@ pub fn collected<L: Read, K: Read, T: Read>(
     ))?;
     let arguments = invocation(program, &word, span(&workload), output, job);
     let mut started = launch(program, &arguments[1..])?;
+    kernel_form(&run.fio)?;
     let mut part = run.receipt.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);

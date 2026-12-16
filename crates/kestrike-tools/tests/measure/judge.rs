@@ -964,7 +964,10 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     writes, refuses it empty, syncs it and its directory and reads it under its 16 MiB bound \
     through the descriptor of its create; and writes the receipt whole, syncs it and its \
     directory and exits 0. --job and --output stand with ./ ahead of them or as absolute paths, \
-    and --device, --fio, --job and --output are UTF-8. The mount list is read twice, ahead of \
+    and --device, --fio, --job and --output are UTF-8. --fio names an ELF executable or a \
+    script with a #! line that names an interpreter, as the kernel starts them: fio-run reads \
+    up to the first 256 bytes of the file ahead of its creates, and any other file is refused \
+    ahead of the start. The mount list is read twice, ahead of \
     the creates: a procfs mounted behind those reads is not seen, nor a name that names another \
     file in fio through a file system of another type. On kernels before 5.8 a mount removed \
     during one read can hide the next row, and two equal reads narrow that and do not close it, \
@@ -2374,6 +2377,107 @@ fn an_output_whose_earlier_section_inherited_another_file_meets_no_targets_file(
 }
 
 #[test]
+fn fio_run_refuses_an_executable_text_file_with_no_interpreter_line_and_writes_no_receipt() {
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let device = scratch.sparse("a.img", SPAN);
+    let body = STAND_IN
+        .strip_prefix("#!/bin/sh\n")
+        .expect("the stand-in opens with its interpreter line");
+    let script = stand_in(&dir);
+    let neither = "the file opens with neither the ELF magic nor \"#!\"";
+    let unnamed = "the file's \"#!\" line names no interpreter whole in its first 256 bytes";
+    for (name, first, reason) in [("text", "", neither), ("bare", "#!\n", unnamed)] {
+        let fio = dir.join(format!("{name}-fio"));
+        crate::stand_in::executable(&fio, &format!("{first}{body}"));
+        let fio = fio.to_str().expect("UTF-8");
+        let report = named_output(&device);
+        scratch.file(&format!("{name}.json.report"), report.as_bytes());
+        let run = collected(&dir, fio, &device, name);
+        assert_eq!(run.status.code(), Some(1), "{name}: {}", stderr(&run));
+        assert!(run.stdout.is_empty(), "{name}");
+        let refusal = format!("--fio {fio:?}: {reason}");
+        assert!(stderr(&run).contains(&refusal), "{name}: {}", stderr(&run));
+        unmade(&dir, name);
+    }
+    let report = named_output(&device);
+    scratch.file("script.json.report", report.as_bytes());
+    let run = collected(&dir, &script, &device, "script");
+    let shown = stderr(&run);
+    assert_eq!(run.status.code(), Some(0), "the same body: {shown}");
+    bound(&dir, &script, &device, "script");
+}
+
+#[test]
+fn a_fio_is_taken_where_it_opens_with_the_elf_magic_or_a_line_that_names_an_interpreter() {
+    use kestrike_tools::tools::measure_judge::kernel_form;
+    let scratch = Scratch::new();
+    let dir = scratch.0.clone();
+    let neither = "the file opens with neither the ELF magic nor \"#!\"";
+    let unnamed = "the file's \"#!\" line names no interpreter whole in its first 256 bytes";
+    let long = |name: usize, behind: &str| format!("#!/{}{behind}", "a".repeat(name));
+    let blanks = format!("#!{}/bin/sh\n", " ".repeat(254));
+    let heads: [(&str, Vec<u8>, Option<&str>); 25] = [
+        ("elf", b"\x7fELF".to_vec(), None),
+        ("elf-longer", b"\x7fELF\x02\x01\x01".to_vec(), None),
+        ("script", b"#!/bin/sh\n".to_vec(), None),
+        ("script-unended", b"#!/bin/sh".to_vec(), None),
+        ("script-blanks", b"#! \t /bin/sh -e\n".to_vec(), None),
+        ("script-one-byte", b"#!a".to_vec(), None),
+        ("line-of-256", long(252, "\n").into_bytes(), None),
+        (
+            "cut-behind-a-blank",
+            long(100, " -e ").repeat(4).into_bytes(),
+            None,
+        ),
+        ("unended-of-255", long(252, "").into_bytes(), None),
+        ("bare", b"#!".to_vec(), Some(unnamed)),
+        ("bare-line", b"#!\n/bin/sh\n".to_vec(), Some(unnamed)),
+        ("blank-line", b"#! \t \n/bin/sh\n".to_vec(), Some(unnamed)),
+        ("blanks-alone", b"#! \t ".to_vec(), Some(unnamed)),
+        ("blanks-to-the-bound", blanks.into_bytes(), Some(unnamed)),
+        ("unended-of-256", long(253, "").into_bytes(), Some(unnamed)),
+        ("cut-name", long(254, "").into_bytes(), Some(unnamed)),
+        ("cut-long-name", long(400, "\n").into_bytes(), Some(unnamed)),
+        ("empty", Vec::new(), Some(neither)),
+        ("hash", b"#".to_vec(), Some(neither)),
+        ("elf-short", b"\x7fEL".to_vec(), Some(neither)),
+        ("elf-case", b"\x7fELf".to_vec(), Some(neither)),
+        ("elf-behind", b"ELF\x7f".to_vec(), Some(neither)),
+        ("blank-first", b" #!/bin/sh\n".to_vec(), Some(neither)),
+        ("line-first", b"\n#!/bin/sh\n".to_vec(), Some(neither)),
+        ("words", b"echo ran\nexit 0\n".to_vec(), Some(neither)),
+    ];
+    for (name, head, refusal) in heads {
+        let file = scratch.file(&format!("{name}.head"), &head);
+        let expected = match refusal {
+            None => Ok(()),
+            Some(reason) => Err(format!("--fio {file:?}: {reason}")),
+        };
+        assert_eq!(kernel_form(Path::new(&file)), expected, "{name}");
+    }
+    let absent = dir.join("no-fio");
+    let refusal = kernel_form(&absent).expect_err("an absent file is refused");
+    assert!(refusal.contains("No such file or directory"), "{refusal}");
+    assert_eq!(
+        kernel_form(&dir),
+        Err(format!("--fio {dir:?}: the name is of no regular file")),
+        "a directory"
+    );
+    let pipe = super::fifo(&dir, "pipe-fio");
+    let (sent, taken) = std::sync::mpsc::channel();
+    let named = pipe.clone();
+    std::thread::spawn(move || sent.send(kernel_form(&named)));
+    let refusal = taken
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("a FIFO with no writer is refused within five seconds");
+    assert_eq!(
+        refusal,
+        Err(format!("--fio {pipe:?}: the name is of no regular file"))
+    );
+}
+
+#[test]
 fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     let scratch = Scratch::new();
     let dir = scratch.0.clone();
@@ -2403,8 +2507,9 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     no_receipt(
         "unstarted",
         &collected(&dir, &unstarted, &device, "unstarted"),
-        "fio ended with exit status: 127",
+        "No such file or directory",
     );
+    unmade(&dir, "unstarted");
     let assigned = dir.join("a=b").to_str().expect("UTF-8").to_owned();
     no_receipt(
         "assigned",
