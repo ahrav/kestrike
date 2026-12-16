@@ -173,6 +173,15 @@ pub(super) fn step_duties_on<'w, S: crate::storage::store::Store>(
     policy: Option<CapturePolicy>,
     step_us: u64,
 ) -> Duties<'w, S, MemLog, TestPlatform> {
+    step_duties_bounded(stage, store, policy, (step_us, wide()))
+}
+
+pub(super) fn step_duties_bounded<'w, S: crate::storage::store::Store>(
+    stage: &Stage<'w>,
+    store: S,
+    policy: Option<CapturePolicy>,
+    (step_us, bounds): (u64, SuffixBounds),
+) -> Duties<'w, S, MemLog, TestPlatform> {
     let client = Client::open(store, MemLog::default()).unwrap();
     let duties = Duties::new(
         (
@@ -182,7 +191,7 @@ pub(super) fn step_duties_on<'w, S: crate::storage::store::Store>(
         Lane::inline(client, stage.storage),
         records(),
         None,
-        wide(),
+        bounds,
         super::tests::periods().with_step(NonZeroU64::new(step_us).unwrap()),
     );
     match policy {
