@@ -193,16 +193,29 @@ fn shown(root: &Path, id: u32) -> io::Result<Shown> {
     }
 }
 
-fn gone_within(root: &Path, mark: &str, patience: Duration) -> bool {
+fn shown_within(root: &Path, mark: &str, patience: Duration, any_of: &[Shown]) -> bool {
     let id = recorded(root, mark).expect("the stand-in recorded its process");
     let begun = Instant::now();
     loop {
         match shown(root, id).expect("the process's record reads") {
-            Shown::Gone => return true,
+            seen if any_of.contains(&seen) => return true,
             _ if begun.elapsed() >= patience => return false,
             _ => std::thread::sleep(Duration::from_millis(50)),
         }
     }
+}
+
+/// `gone_within` holds once the process is reaped. A process of the run that ends while the
+/// command lives is reaped by its parent or, behind that parent's exit, by the command.
+fn gone_within(root: &Path, mark: &str, patience: Duration) -> bool {
+    shown_within(root, mark, patience, &[Shown::Gone])
+}
+
+/// `ended_within` holds once the process has exited, reaped or not. A process that outlives the
+/// command becomes the child of a parent outside it, the command's nearest ancestor subreaper
+/// or the init of its PID namespace, and that parent reaps the process at a time of its own.
+fn ended_within(root: &Path, mark: &str, patience: Duration) -> bool {
+    shown_within(root, mark, patience, &[Shown::Gone, Shown::Unreaped])
 }
 
 fn ended(root: &Path, id: u32) -> io::Result<()> {
@@ -1197,11 +1210,10 @@ fn a_process_that_outlives_the_wait_behind_a_signal_refuses_the_run_and_gets_no_
         "the command sent no signal to a process it holds no descriptor for"
     );
     ended(&cell.root, id).expect("the case ends the process it made");
-    assert!(gone_within(
-        &cell.root,
-        "orphan-1.pid",
-        Duration::from_secs(10)
-    ));
+    assert!(
+        ended_within(&cell.root, "orphan-1.pid", Duration::from_secs(10)),
+        "the process the case ended still runs"
+    );
 }
 
 #[test]
