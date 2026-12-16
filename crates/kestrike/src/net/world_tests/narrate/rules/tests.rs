@@ -178,6 +178,7 @@ fn opaque_constant_headers_block_remote_rule_credit() {
         "< const RULE_TEXT: &str",
         "[tag] const RULE_TEXT: &str",
         "const RULE_TEXT",
+        "'const RULE_TEXT",
     ] {
         let parent = format!(
             "wrap! {{ {header} = \"hidden\"; }}\nfn raise() {{ Failure::Violation(0, RULE_TEXT); }}"
@@ -563,6 +564,18 @@ fn macro_constants_reach_the_scopes_that_invoke_a_macro() {
             "7:1: a macro's input declares the rule constant",
         ),
         (
+            "fn caller() {\ninstall!(RULE_TEXT);\nmod inner {\nemit!(tag);\npub fn raise() -> Failure {\nFailure::Violation(0, RULE_TEXT)\n}\n}\n}",
+            "5:1: opaque emit can declare rule constant RULE_TEXT",
+        ),
+        (
+            "fn caller() {\ninstall!(RULE_TEXT);\nmod inner {\nimpl Kind {\nemit!(tag);\npub fn raise() -> Failure {\nFailure::Violation(0, RULE_TEXT)\n}\n}\n}\n}",
+            "6:1: opaque emit can declare rule constant RULE_TEXT",
+        ),
+        (
+            "fn caller() {\ninstall!(RULE_TEXT);\nmod inner {\ntrait Kind {\nemit!(tag);\nfn raise() -> Failure {\nFailure::Violation(0, RULE_TEXT)\n}\n}\n}\n}",
+            "6:1: opaque emit can declare rule constant RULE_TEXT",
+        ),
+        (
             "fn caller() {\nmacro_rules! hide { () => { const rule: &str = \"hidden\"; }; }\nfn inner(rule: &str) {\n{\nhide!();\nViolation { rule };\n}\n}\ninner(\"old\");\n}",
             "7:13: a macro's input declares the rule constant",
         ),
@@ -616,6 +629,33 @@ fn twin_inline_modules_keep_a_macro_constant_in_the_ranking() {
         let report = ast_scan(&source);
         assert!(report.rules.is_empty(), "{first}: {report:?}");
         assert_eq!(report.failures, failures, "{first}");
+    }
+}
+
+#[test]
+fn a_gated_constant_of_an_inline_module_beside_a_macro_declaration_fails_the_scan() {
+    for (declaration, place) in [
+        (
+            "#[cfg(not(unix))] wrap! { const RULE_TEXT: &str = \"hidden\"; }",
+            "4:33",
+        ),
+        (
+            "#[cfg(not(unix))] wrap!(Kind, const RULE_TEXT: &str = \"hidden\");",
+            "4:19",
+        ),
+    ] {
+        let source = format!(
+            "fn first() {{\nmod inner {{\n#[cfg(unix)] const RULE_TEXT: &str = \"unix\";\n{declaration}\nfn run() {{\nFailure::Violation(0, RULE_TEXT);\n}}\n}}\n}}"
+        );
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{declaration}: {report:?}");
+        assert_eq!(
+            report.failures,
+            [format!(
+                "fixture.rs:{place}: opaque wrap can declare rule constant RULE_TEXT"
+            )],
+            "{declaration}"
+        );
     }
 }
 
@@ -743,6 +783,59 @@ fn an_out_of_line_module_under_a_block_macro_fails_the_scan() {
         report.failures,
         ["inner.rs:3:13: an enclosing block's macro can declare constants of this module"]
     );
+    let decoy = "mod unrelated { pub mod inner { pub const RULE_TEXT: &str = \"decoy\"; } }\nfn caller() {\nmacro_rules! expose { () => { pub use crate::SOURCE as RULE_TEXT; }; }\n#[path = \"child.rs\"]\nmod inner;\nViolation { rule: inner::RULE_TEXT };\n}";
+    let report = ast_fixture(&[("lib.rs", decoy), ("child.rs", "expose!();")], false).scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(
+        report.failures,
+        ["lib.rs:6:13: an enclosing block's macro can declare constants of this module"]
+    );
+    let parent = "pub const RULE_TEXT: &str = \"decoy\";\nfn caller() {\nmacro_rules! declare { () => { pub fn marker() {} }; }\n#[path = \"child.rs\"]\nmod inner;\nViolation { rule: inner::RULE_TEXT };\n}";
+    let child = "declare!();\npub const RULE_TEXT: &str = \"actual\";";
+    let report = ast_fixture(
+        &[
+            ("lib.rs", "pub mod inner;"),
+            ("inner.rs", parent),
+            ("child.rs", child),
+        ],
+        false,
+    )
+    .scan();
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert_eq!(
+        report.failures,
+        ["child.rs:2:11: an enclosing block's macro can declare constants of this module"]
+    );
+}
+
+#[test]
+fn a_rule_path_through_a_block_import_or_macro_name_fails_the_scan() {
+    let modules = "mod chosen { pub const RULE_TEXT: &str = \"decoy\"; }\nmod real { pub const RULE_TEXT: &str = \"actual\"; }";
+    for (body, place) in [
+        (
+            "{\nuse crate::real as chosen;\nlet _ = Violation { rule: chosen::RULE_TEXT };\n}",
+            "6:21",
+        ),
+        (
+            "macro_rules! choose { () => { use crate::real as chosen; }; }\n{\nchoose!();\nlet _ = Violation { rule: chosen::RULE_TEXT };\n}",
+            "7:21",
+        ),
+    ] {
+        let source = format!("{modules}\nfn run() {{\n{body}\n}}");
+        let report = ast_scan(&source);
+        assert!(report.rules.is_empty(), "{body}: {report:?}");
+        assert_eq!(
+            report.failures,
+            [format!(
+                "fixture.rs:{place}: a block item can rebind the module of the rule path"
+            )],
+            "{body}"
+        );
+    }
+    let source = format!(
+        "{modules}\nfn run() {{\nlet chosen = 0;\nlet _ = Violation {{ rule: chosen::RULE_TEXT }};\n}}"
+    );
+    assert_ast_rules(ast_scan(&source), &["decoy"]);
 }
 
 #[test]
@@ -768,6 +861,22 @@ fn a_block_import_named_for_a_module_helper_fails_the_scan() {
         ),
         (
             "use crate::provider::other as send;\ntake(send);",
+            &["fixture.rs:6:6: send used other than as a call"][..],
+        ),
+        (
+            "let send = |_: &'static str| {};\n{\nuse crate::fixture::send;\nsend(\"missing\");\n}",
+            &["fixture.rs:7:21: send used other than as a call"][..],
+        ),
+        (
+            "let send = 0;\n{\nuse crate::fixture::send;\nsend(\"missing\");\n}",
+            &["fixture.rs:7:21: send used other than as a call"][..],
+        ),
+        (
+            "#[cfg(not(unix))] const send: fn(&'static str) = ignore;\nsend(\"uncataloged\");",
+            &["fixture.rs:6:1: send may name a gated block constant"][..],
+        ),
+        (
+            "#[cfg(not(unix))] const send: fn(&'static str) = ignore;\ntake(send);",
             &["fixture.rs:6:6: send used other than as a call"][..],
         ),
     ] {
@@ -1907,6 +2016,22 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
             "send can be reassigned",
         ),
         (
+            r#"fn run() { #[cfg(unix)] let rule = "unix"; #[cfg(not(unix))] let rule = "other"; Violation { rule }; }"#,
+            "a configuration attribute can remove the rule binding",
+        ),
+        (
+            r#"fn run() { wrap! { const rule: &str = "hidden"; } #[cfg(unix)] let rule = "old"; Violation { rule }; }"#,
+            "a configuration attribute can remove the rule binding",
+        ),
+        (
+            r#"fn run() { let rule = "old"; { #[cfg(unix)] let rule = "new"; Violation { rule }; } }"#,
+            "a configuration attribute can remove the rule binding",
+        ),
+        (
+            r#"fn run() { let mut send: fn(&'static str) = |rule| Violation { rule }; { #[cfg(not(unix))] const send: () = (); send("actual"); send = |_| {}; } send("stale"); }"#,
+            "send can be reassigned",
+        ),
+        (
             r#"macro_rules! set { ($place:ident) => { $place = replace() }; }
                mod provider { pub type send = u32; }
                fn run() { let mut send = |rule| Violation { rule }; { use crate::provider::send; let _ = set!(send); } send("old"); }"#,
@@ -2004,6 +2129,7 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
         r#"fn run() { let rule = "kept"; let p = &raw const rule; let ref view = rule; if let ref r = rule {} match rule { ref r => {} } Violation { rule }; }"#,
         r#"fn run() { show!(rule); let rule = "kept"; let other = 0; show!(other); Violation { rule }; }"#,
         r#"fn run() { let rule = "kept"; let text = format!("{}", rule); Violation { rule }; }"#,
+        r#"fn run() { let rule = "kept"; #[cfg(unix)] let other = "else"; Violation { rule }; }"#,
         r#"fn run(found: Option<&str>) { let rule = "kept"; match found { _ if let Some(rule) = found => {} _ => { Violation { rule }; } } Violation { rule }; }"#,
         r#"macro_rules! rebind { ($p:ident) => { let $p = "new"; }; }
            fn run() { let rule = "kept"; #[cfg(any())] rebind!(rule); Violation { rule }; }"#,
@@ -2152,6 +2278,13 @@ fn forwarded_rules_resolve_each_returned_value() {
         failed(&scanned, "the forwarded function returns no rule"),
         "{:?}",
         scanned.failures
+    );
+    let source = "fn binding_rule() -> Option<&'static str> { Some(\"decoy\") }\npub fn check() {\nmacro_rules! choose { () => { use self::provider::rule; }; }\nchoose!();\nlet _ = Violation { rule };\n}";
+    let scanned = ast_fixture(&[("net/world_tests/cluster.rs", source)], false).scan();
+    assert!(scanned.rules.is_empty(), "{scanned:?}");
+    assert_eq!(
+        scanned.failures,
+        ["net/world_tests/cluster.rs:5:21: a macro's input declares the rule constant"]
     );
 }
 

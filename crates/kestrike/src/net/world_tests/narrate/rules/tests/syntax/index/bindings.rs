@@ -214,13 +214,17 @@ impl Index {
                 {
                     return match binding {
                         Binding::Rule(bound, _) => Value::Binding(Arc::clone(bound)),
-                        Binding::Undetermined(None) => {
+                        Binding::Undetermined(_, Doubt::Gated) => Value::Unknown(CONDITIONAL),
+                        Binding::Undetermined(None, Doubt::Import) => {
                             Value::Unknown("unsupported named rule source")
                         }
-                        Binding::Callable(..) | Binding::Undetermined(Some(_)) => {
+                        Binding::Callable(..) | Binding::Undetermined(Some(_), Doubt::Import) => {
                             Value::Unknown("a callable is not a rule")
                         }
                     };
+                }
+                if expr.path.leading_colon.is_none() && parts.len() > 1 && self.rebound(&parts[0]) {
+                    return Value::Unknown(QUALIFIER);
                 }
                 if rule_name(name) {
                     Value::Constant(parts)

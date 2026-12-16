@@ -93,7 +93,7 @@ struct Call {
     method: bool,
     local: Option<usize>,
     shadowed: bool,
-    undetermined: bool,
+    undetermined: Option<&'static str>,
 }
 
 /// One fact of a source file that rule attribution reads.

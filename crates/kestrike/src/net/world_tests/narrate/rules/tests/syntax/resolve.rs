@@ -328,20 +328,41 @@ impl<'a> Solver<'a> {
         }
         matches.sort_unstable_by_key(|(rank, _)| *rank);
         let here = (0, false);
-        let selected_here = matches.first().is_some_and(|(rank, _)| *rank == here)
+        // An opaque macro in the same inline module can declare the rule constant's name even
+        // when `here` has a unique match.
+        let beside = hidden.iter().any(|(other, at, _)| {
+            *other == file
+                && !at.inline.is_empty()
+                && self.corpus.group(*other, &at.inline) == group
+        });
+        let selected_here = !beside
+            && matches.first().is_some_and(|(rank, _)| *rank == here)
             && matches.get(1).is_none_or(|(rank, _)| *rank != here);
-        if !selected_here && !(hidden.is_empty() && guarded.is_empty()) {
-            for (other, at, macro_name) in hidden {
-                self.error(
-                    other,
-                    at,
-                    &format!("opaque {macro_name} can declare rule constant {name}"),
-                );
+        let relative = path.len() > 1 && !matches!(path[0].as_str(), "crate" | "self" | "super");
+        let blocked = !selected_here && !hidden.is_empty();
+        if blocked || !guarded.is_empty() && (relative || !selected_here) {
+            if blocked {
+                for (other, at, macro_name) in hidden {
+                    self.error(
+                        other,
+                        at,
+                        &format!("opaque {macro_name} can declare rule constant {name}"),
+                    );
+                }
             }
             for (other, at) in guarded {
                 self.error(other, at, GUARDED);
             }
             return;
+        }
+        let guards = &self.corpus.guarded;
+        if guarded.is_empty()
+            && path.len() > 1
+            && guards
+                .iter()
+                .any(|module| path_group_matches(&group, path, module))
+        {
+            return self.error(file, site, GUARDED);
         }
         match matches.as_slice() {
             [] => self.error(file, site, &format!("no string constant {name}")),
@@ -445,8 +466,8 @@ impl<'a> Solver<'a> {
             match event {
                 Event::Call(call) if !call.shadowed && is_target(&call.path, call.local) => {
                     let name = &function.name;
-                    if call.undetermined {
-                        self.error(file, site, &format!("{name} may name a block import"));
+                    if let Some(item) = call.undetermined {
+                        self.error(file, site, &format!("{name} may name {item}"));
                         continue;
                     }
                     if function.method != call.method {
