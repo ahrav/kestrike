@@ -26,6 +26,7 @@ const SERVER_CHANGED: i32 = 22;
 const LOCAL_TWIN_REFUSED: i32 = 23;
 const SERVED_AS_FOREIGN: i32 = 24;
 const ROOT_READ: i32 = 25;
+const SERVER_DETACHED: i32 = 26;
 const NO_NAMESPACE: i32 = 30;
 const NO_FUSE: i32 = 31;
 const NO_TMPFS: i32 = 32;
@@ -63,6 +64,10 @@ const READS: [u32; 11] = [
 const SERVED: [&[u8]; 3] = [b"base", b"home", b"state"];
 
 const IN_HEADER: usize = 40;
+
+/// The server threads' handles. The forked copy ends with `_exit` while its server may still wait in a device
+/// read, so each handle stays here unjoined and undropped.
+static SERVERS: kept_threads::Kept<()> = kept_threads::Kept::new();
 
 fn word(bytes: &[u8], at: usize) -> u32 {
     u32::from_ne_bytes(bytes[at..at + 4].try_into().unwrap())
@@ -231,7 +236,13 @@ fn under_fuse(root: &Path, case: Case) -> i32 {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let served = Arc::clone(&seen);
     let unread_root = matches!(case, Case::UnreadMount);
-    std::thread::spawn(move || serve(device, &served, unread_root));
+    let detached = kept_threads::detaches::detaches();
+    SERVERS.keep([std::thread::spawn(move || {
+        serve(device, &served, unread_root)
+    })]);
+    if kept_threads::detaches::detaches() != detached {
+        return SERVER_DETACHED;
+    }
     let mut path = root.as_os_str().as_bytes().to_vec();
     path.push(0);
     // SAFETY: `path` is NUL-terminated and outlives the call.
@@ -324,8 +335,15 @@ fn expect_refused(case: Case) {
         ACCEPTED => panic!("a directory under the FUSE mount was accepted"),
         REFUSED_ELSEWHERE => panic!("the refusal names another level than the FUSE mount's"),
         SERVER_CHANGED => panic!("the FUSE server received a request that changes an entry"),
+        SERVER_DETACHED => panic!("the FUSE server's thread handle dropped unjoined"),
         code => panic!("the copy exited {code}"),
     }
+}
+
+/// The FUSE cases' check of their server's handle reads this executable's count of detached threads.
+#[test]
+fn the_library_test_executable_counts_the_threads_a_test_thread_detaches() {
+    kept_threads::detaches::assert_counts_a_thread();
 }
 
 #[test]

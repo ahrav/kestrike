@@ -31,6 +31,10 @@ fn dir_at(parent: &Path, name: &str, mode: u32) -> PathBuf {
     dir
 }
 
+fn read_overflow() -> Option<String> {
+    fs::read_to_string(OVERFLOW_UID).ok()
+}
+
 fn listed(dir: &Path) -> Vec<std::ffi::OsString> {
     fs::read_dir(dir)
         .unwrap()
@@ -39,8 +43,8 @@ fn listed(dir: &Path) -> Vec<std::ffi::OsString> {
 }
 
 /// A mode-`0o777` base permits writes by other accounts: [`checked`] refuses
-/// it and [`select`] returns the home fallback that `prepare_state_dir`
-/// checks. Selection leaves the refused base empty.
+/// it and [`select`] returns the home fallback that its own walk makes and
+/// judges. Selection leaves the refused base empty.
 #[test]
 fn a_scratch_base_another_account_can_write_falls_back_before_anything_is_made_in_it() {
     let home = PathBuf::from(std::env::var_os("HOME").expect("premise: HOME is set"));
@@ -204,6 +208,126 @@ fn a_scratch_owner_that_the_overflow_id_aliases_is_refused_before_any_base_is_re
         .expect_err("an owner that the overflow ID aliases is refused");
     assert!(refusal.contains(OVERFLOW_UID), "{refusal}");
     assert!(listed(&stand_in).is_empty(), "the refusal prepared nothing");
+}
+
+/// [`select_on`] judges the owner by the one overflow reading it is given. An owner equal to the kernel's own
+/// overflow user ID, given a reading of another ID, reaches the walk of the temporary base and is refused at a
+/// level of it, where a second reading of [`OVERFLOW_UID`] would refuse it as an aliased owner and send the
+/// selection to the fallback. A reading that aliases the owner refuses the selection before its type reader
+/// runs, and neither selection makes anything.
+#[test]
+fn the_selection_judges_the_owner_by_one_overflow_reading_and_reads_no_type_behind_an_owner_refusal()
+ {
+    let kernel: u32 = read_overflow()
+        .expect("premise: the kernel's overflow user ID reads")
+        .trim_end()
+        .parse()
+        .expect("premise: the overflow user ID is a number");
+    let own = Own(own_dir(&private_home_base(), "scratch-one-read", 0o700));
+    let open = dir_at(&own.0, "open", 0o777);
+    let stand_in = dir_at(&own.0, "home", 0o700);
+    let other = kernel.wrapping_add(1).max(1);
+    let walked = select_on(
+        &open,
+        Some(&stand_in),
+        kernel,
+        Some(&format!("{other}\n")),
+        &type_of,
+    )
+    .expect_err("the effective user's levels refuse another owner");
+    assert!(
+        walked.starts_with("scratch base ") && !walked.contains(OVERFLOW_UID),
+        "the temporary base's walk refuses at one of its levels: {walked}"
+    );
+    let never = |_: BorrowedFd<'_>| -> std::io::Result<Magic> {
+        panic!("the type reader ran behind an owner refusal")
+    };
+    let aliased = select_on(
+        &open,
+        Some(&stand_in),
+        euid(),
+        Some(&format!("{}\n", euid())),
+        &never,
+    )
+    .expect_err("an owner that the reading aliases is refused");
+    assert!(
+        aliased.starts_with("scratch owner ") && aliased.contains(OVERFLOW_UID),
+        "the owner refusal itself: {aliased}"
+    );
+    assert!(
+        listed(&stand_in).is_empty() && listed(&open).is_empty(),
+        "neither selection makes anything"
+    );
+}
+
+/// The fallback's walk admits private directories alone: a sticky directory that root owns passes [`checked`] as
+/// a temporary base and refuses the fallback at itself with nothing made below it. A link on the fallback's path
+/// is judged by its own descriptor: a link whose own inode reads as FUSE refuses the fallback at the link, and its
+/// target stays empty.
+#[test]
+fn the_fallback_walk_refuses_a_sticky_level_and_a_link_whose_own_descriptor_reads_a_served_type() {
+    let Some(sticky) = ["/tmp", "/var/tmp", "/dev/shm"]
+        .into_iter()
+        .map(Path::new)
+        .find(|dir| {
+            fs::symlink_metadata(dir).is_ok_and(|meta| {
+                meta.is_dir() && meta.uid() == 0 && meta.mode() & 0o1002 == 0o1002
+            }) && checked(dir, euid()).as_deref() == Ok(*dir)
+        })
+    else {
+        return not_run(
+            "this host has no sticky, world-writable directory that root owns and checked accepts",
+        );
+    };
+    let own = Own(own_dir(&private_home_base(), "scratch-private-walk", 0o700));
+    let open = dir_at(&own.0, "open", 0o777);
+    let below_sticky = Own(own_dir(sticky, "scratch-sticky-home", 0o700));
+    let refusal = select_on(
+        &open,
+        Some(&below_sticky.0),
+        euid(),
+        read_overflow().as_deref(),
+        &type_of,
+    )
+    .expect_err("a fallback below a sticky directory is refused");
+    assert!(
+        refusal.ends_with(&format!(" refused at {}", sticky.display())),
+        "the refusal names the sticky directory: {refusal}"
+    );
+    assert!(
+        listed(&below_sticky.0).is_empty(),
+        "nothing is made below the sticky directory"
+    );
+    let target = dir_at(&own.0, "target", 0o700);
+    let link = own.0.join("link");
+    symlink(&target, &link).unwrap();
+    let refusal = select_on(
+        &open,
+        Some(&link),
+        euid(),
+        read_overflow().as_deref(),
+        &reports_at(&link, libc::FUSE_SUPER_MAGIC),
+    )
+    .expect_err("a link whose own descriptor reads as FUSE is refused");
+    assert!(
+        refusal.ends_with(&format!(" refused at {}", link.display())),
+        "the refusal names the link: {refusal}"
+    );
+    assert!(
+        listed(&target).is_empty() && listed(&open).is_empty(),
+        "nothing is made in the link's target or the refused base"
+    );
+    assert_eq!(
+        select_on(
+            &open,
+            Some(&link),
+            euid(),
+            read_overflow().as_deref(),
+            &type_of
+        ),
+        Ok(target.join(HOME_BASE)),
+        "the control: a private link of the effective user's leads the walk to its target"
+    );
 }
 
 fn private_home_base() -> PathBuf {
@@ -370,6 +494,7 @@ fn a_home_fallback_on_a_fuse_type_is_refused() {
         &open,
         Some(&stand_in),
         euid(),
+        read_overflow().as_deref(),
         &reports_at(&stand_in, libc::FUSE_SUPER_MAGIC),
     )
     .expect_err("a fallback on a FUSE type is refused before anything is made in it");
@@ -389,8 +514,14 @@ fn a_home_fallback_on_a_fuse_type_is_refused() {
             type_of(file)
         }
     };
-    let refusal = select_on(&open, Some(&stand_in), euid(), &fuse_once_made)
-        .expect_err("a FUSE type at the prepared fallback is refused");
+    let refusal = select_on(
+        &open,
+        Some(&stand_in),
+        euid(),
+        read_overflow().as_deref(),
+        &fuse_once_made,
+    )
+    .expect_err("a FUSE type at the prepared fallback is refused");
     assert!(
         !refusal.contains('\n') && refusal.ends_with(&*made.to_string_lossy()),
         "one line names the prepared fallback: {refusal}"
@@ -415,6 +546,7 @@ fn a_fallback_with_a_missing_level_before_a_parent_step_is_refused_before_anythi
         &open,
         Some(&home),
         euid(),
+        read_overflow().as_deref(),
         &reports_at(&served, libc::FUSE_SUPER_MAGIC),
     )
     .expect_err("a fallback through a missing level and `..` is refused");
@@ -454,7 +586,13 @@ fn a_fallback_link_retargeted_during_the_walk_leaves_the_new_target_untouched() 
         }
     };
     assert_eq!(
-        select_on(&open, Some(&link), euid(), &retargets),
+        select_on(
+            &open,
+            Some(&link),
+            euid(),
+            read_overflow().as_deref(),
+            &retargets
+        ),
         Ok(first.join(HOME_BASE)),
         "the walk makes the fallback in the target it read"
     );

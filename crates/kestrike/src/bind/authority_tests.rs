@@ -4504,6 +4504,65 @@ fn the_directory_check_judges_the_mode_of_the_directory_the_lock_holds() {
     assert_eq!(checked, Err(AdmissionError::StateDirectory));
 }
 
+thread_local! {
+    /// The descriptor number of the held directory and the answer [`held_reads`] gives for it.
+    static HELD_TYPE: std::cell::Cell<Option<(i32, Result<super::local_fs::Magic, i32>)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn held_reads(file: std::os::fd::BorrowedFd<'_>) -> std::io::Result<super::local_fs::Magic> {
+    use std::os::fd::AsRawFd;
+    match HELD_TYPE.get() {
+        Some((held, answer)) if held == file.as_raw_fd() => {
+            answer.map_err(std::io::Error::from_raw_os_error)
+        }
+        _ => super::local_fs::type_of(file),
+    }
+}
+
+/// [`held_reads`] substitutes `FUSE_SUPER_MAGIC` or `EIO` only for the lock's directory descriptor, and each
+/// path-component descriptor gets its file system type from `local_fs::type_of`. `check_authority_directory`
+/// returns `Err(AdmissionError::StateDirectory)` for either substitution.
+#[test]
+fn the_directory_check_refuses_a_held_directory_whose_own_descriptor_reads_a_served_or_unread_type()
+{
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let held = setup
+        .lock
+        .directory()
+        .anchored()
+        .file_name()
+        .and_then(|number| number.to_str()?.parse::<i32>().ok())
+        .expect("premise: the held directory's descriptor number");
+    let checked = |answer: Option<Result<super::local_fs::Magic, i32>>| {
+        HELD_TYPE.set(answer.map(|answer| (held, answer)));
+        super::binder::STAND_IN_TYPE.set(Some(held_reads));
+        let checked = (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        );
+        super::binder::STAND_IN_TYPE.set(None);
+        HELD_TYPE.set(None);
+        checked
+    };
+    let refused = Err(AdmissionError::StateDirectory);
+    assert_eq!(
+        [
+            checked(None),
+            checked(Some(Ok(libc::FUSE_SUPER_MAGIC))),
+            checked(Some(Err(libc::EIO)))
+        ],
+        [
+            (Ok(owner), Ok(owner)),
+            (Ok(owner), refused),
+            (Ok(owner), refused)
+        ],
+        "(the path's rule, the held directory's check) with the held descriptor read as its own type, as FUSE, \
+         and as a failed read"
+    );
+}
+
 #[test]
 fn the_authority_rule_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user_id() {
     let setup = Setup::new();

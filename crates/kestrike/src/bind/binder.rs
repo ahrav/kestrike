@@ -351,7 +351,9 @@ thread_local! {
 #[cfg(test)]
 pub(super) type TypeReader = fn(BorrowedFd<'_>) -> io::Result<local_fs::Magic>;
 
-fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Magic> {
+/// `file_system_type` reads the type of the file system that holds `held`'s object with `fstatfs`; on a test
+/// thread with [`STAND_IN_TYPE`] set, the stand-in answers in its place.
+pub(super) fn file_system_type(held: BorrowedFd<'_>) -> io::Result<local_fs::Magic> {
     #[cfg(test)]
     if let Some(stand_in) = STAND_IN_TYPE.get() {
         return stand_in(held);

@@ -1,8 +1,14 @@
 //! KERNEL-LOCAL: [`local`] accepts only tmpfs, ext2/3/4, XFS, Btrfs, F2FS,
-//! bcachefs and overlayfs. For these types, `fstat` reports the owner and
+//! bcachefs and overlayfs. For the first six, `fstat` reports the owner and
 //! mode of the kernel's own inode. A FUSE file system takes each entry's
 //! owner and mode from the daemon that serves it, and a network file system
 //! from its server.
+//!
+//! An overlay reports the owner and mode of the layer that backs each entry,
+//! served layers included, and only an account privileged in the mount
+//! namespace that holds the overlay can mount one there. A 9P2000.L mount
+//! reports the `f_type` its server answers, and mounting 9P takes
+//! `CAP_SYS_ADMIN` in the initial user namespace.
 
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
