@@ -2848,12 +2848,14 @@ from PREFIX as spelled, `build-inputs.txt` ends with the line `prefix PREFIX res
 `/usr/local`, adds no line to any file.
 
 Ahead of the word `prefix`, `build` refuses an environment that sets `CONFIG_PREFIX`, `CONFIG_LIBDIR`,
-`bindir`, `libdir` or `includedir`, or that gives `DESTDIR`, `prefix`, `MAKEFLAGS` or `GNUMAKEFLAGS` a
-value. At the pinned SPDK commit `mk/spdk.common.mk` installs under `$(DESTDIR)`, takes `prefix` in
-place of the configured prefix and assigns `bindir`, `libdir` and `includedir` with `?=`, as
-`configure` writes `CONFIG_PREFIX` and `CONFIG_LIBDIR` into `mk/config.mk`, and make takes variables
-and options from `MAKEFLAGS` and `GNUMAKEFLAGS`, so each of the nine can move `make install` away from
-the path the build then measures and records.
+`bindir`, `libdir` or `includedir`, or that gives `DESTDIR`, `prefix`, `MAKEFLAGS`, `GNUMAKEFLAGS` or
+`MAKEFILES` a value. At the pinned SPDK commit `mk/spdk.common.mk` installs under `$(DESTDIR)`, which
+it assigns with `?=`, takes `prefix` in place of the configured prefix and assigns `bindir`, `libdir`
+and `includedir` with `?=`, as `configure` writes `CONFIG_PREFIX` and `CONFIG_LIBDIR` into
+`mk/config.mk`. Make takes variables and options from `MAKEFLAGS` and `GNUMAKEFLAGS`, and it reads the
+makefiles that `MAKEFILES` names ahead of every other, where an assignment of one of those seven
+variables stands. So each of the ten can move `make install` away from the path the build then
+measures and records.
 
 The word judges one reading of the file system: an entry made under PREFIX between the word and the
 install is outside it. `access` answers for the real user and group. The byte list holds for the

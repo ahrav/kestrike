@@ -148,7 +148,7 @@ publish() {
 
 destinations() {
   local name
-  for name in DESTDIR MAKEFLAGS GNUMAKEFLAGS prefix; do
+  for name in DESTDIR MAKEFLAGS GNUMAKEFLAGS MAKEFILES prefix; do
     [ -z "${!name:-}" ] || die "the environment sets $name, which can move the installation away from PREFIX; unset it"
   done
   for name in CONFIG_PREFIX CONFIG_LIBDIR bindir libdir includedir; do
