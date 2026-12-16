@@ -119,12 +119,14 @@ pub(crate) type Timing<'t> = (
 );
 
 /// `answer` publishes an ask for the owner of the start `at` names and waits for the record that states it, one
-/// `pause` of `WATCH` between two reads.
+/// `pause` of `WATCH` between two reads. It reads the clock behind each read of the record, and takes a record
+/// only where that reading lies inside the limit: an answer first read behind the limit is refused as one that
+/// never came is.
 ///
 /// # Errors
 ///
 /// `answer` returns [`instants::ask`]'s error, the refusal of the owner's record, and an error where no record
-/// states the ask ahead of `limit_us`.
+/// that states the ask is read ahead of `limit_us`.
 /// `answer` returns an error that names both sessions when a record states the ask under a session other than
 /// `session`, the session of the start's open record.
 fn answer(
@@ -136,7 +138,9 @@ fn answer(
     let (dir, base, ordinal) = at;
     let number = instants::ask(dir, base, ordinal)?;
     loop {
-        match Record::read(dir, base, ordinal)? {
+        let record = Record::read(dir, base, ordinal)?;
+        let ahead = inside(clock(), limit_us);
+        match record {
             Some(record) if record.ask == Some(number) && record.session != session => {
                 return Err(format!(
                     "the record of start {ordinal} answers ask {number} under session {}, and the open record \
@@ -144,8 +148,8 @@ fn answer(
                     record.session
                 ));
             }
-            Some(record) if record.ask == Some(number) => return Ok(record),
-            _ if !inside(clock(), limit_us) => {
+            Some(record) if ahead && record.ask == Some(number) => return Ok(record),
+            _ if !ahead => {
                 return Err(format!(
                     "the owner of start {ordinal} stated no record for ask {number} inside the limit"
                 ));
@@ -350,8 +354,9 @@ pub(super) fn streamed<C: Call>(
 }
 
 /// `settled` asks for the owner's record, at most once in `ASK_AGAIN`, until it counts each of the `acked` acts
-/// as owed. It waits by its `pause` alone: one of `ASK_AGAIN` between two asks, beside those of [`answer`].
-/// `settled` retries only if the clock still reads below `limit_us` after `pause(ASK_AGAIN)`.
+/// as owed. It waits by its `pause` alone: one between two asks, of `ASK_AGAIN` or of the time left to the limit
+/// where that is shorter, beside those of [`answer`].
+/// `settled` retries only if the clock still reads below `limit_us` after that pause.
 pub(super) fn settled(
     at: At<'_>,
     (acked, session): (u64, u64),
@@ -363,9 +368,10 @@ pub(super) fn settled(
         if (record.acked, record.owed) == (acked, acked) {
             return Ok(());
         }
-        let mut ahead = inside(clock(), limit_us);
-        if ahead {
-            pause(ASK_AGAIN);
+        let left = clock().and_then(|now| limit_us.checked_sub(now));
+        let mut ahead = left.is_some_and(|left| left > 0);
+        if let Some(left) = left.filter(|_| ahead) {
+            pause(ASK_AGAIN.min(Duration::from_micros(left)));
             ahead = inside(clock(), limit_us);
         }
         if !ahead {

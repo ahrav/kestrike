@@ -897,16 +897,24 @@ impl Watch {
 
     /// Each acknowledgment takes the journal end of its turn: the head, and one block past it where the open
     /// block holds a record. The act's journal record lies below that end, whether its block is sealed or open.
-    /// Where the turn's try of the capture mutex fails, the acknowledgment takes the end of the first later turn
-    /// whose try succeeds, which is no earlier an end.
+    /// Where the turn's try of the capture mutex fails, the acknowledgment takes the end of the first later try
+    /// that succeeds, which is no earlier an end: the try of a later turn, or the try of a publisher of the
+    /// owner's record on this turn, as [`Watch::sampled`] takes it.
     fn acknowledged(&mut self, turn: &Turn<'_>) {
         let acked = usize::try_from(turn.acts.acked).unwrap_or(usize::MAX);
         if self.ends.len() >= acked {
             return;
         }
         if let Ok(end) = turn.storage.with_suffix(|log| end(log)) {
-            self.ends.resize(acked, end);
+            late(&mut self.ends, turn.acts.acked, end);
         }
+    }
+
+    /// `sampled` reads the journal for a publisher of the owner's record, as [`sampled`] reads it over the
+    /// watch's ends and the turn's count of acknowledged acts: a record's `owed` is counted over every act its
+    /// turn counts as acknowledged, also where the acknowledgment's own try found the capture mutex held.
+    fn sampled(&mut self, turn: &Turn<'_>) -> Option<(Journal, bool)> {
+        sampled(turn.storage, &mut self.ends, turn.acts.acked)
     }
 
     /// `hold` publishes the record and parks at the end of the first turn of an armed watch on which the
@@ -933,7 +941,7 @@ impl Watch {
         if outstanding.of_kind(instant).is_none_or(|count| count == 0) {
             return false;
         }
-        let Some((journal, pending)) = journal(turn.storage) else {
+        let Some((journal, pending)) = self.sampled(turn) else {
             return false;
         };
         let write_outstanding = journal.persisted < journal.head && !pending;
@@ -974,7 +982,7 @@ impl Watch {
         let Some(number) = (ask.map(|ask| ask.ask)).filter(|number| *number > self.answered) else {
             return;
         };
-        let Some((journal, _)) = journal(turn.storage) else {
+        let Some((journal, _)) = self.sampled(turn) else {
             return;
         };
         if self.published(turn, Cause::Asked(number), journal) {
@@ -1093,19 +1101,36 @@ pub(super) fn owed(ends: &[u64], persisted: u64) -> u64 {
     ends.iter().filter(|end| **end <= persisted).count() as u64
 }
 
-/// `journal` reads the journal's words, and whether the log reads a block as pending (a sealed block waits for its
+/// `late` gives each of the `acked` acknowledgments that has no end in `ends` yet `end`, a journal end read on
+/// the acknowledgment's turn or behind it.
+pub(super) fn late(ends: &mut Vec<u64>, acked: u64, end: u64) {
+    let acked = usize::try_from(acked).unwrap_or(usize::MAX);
+    if ends.len() < acked {
+        ends.resize(acked, end);
+    }
+}
+
+/// `sampled` reads the journal's words, and whether the log reads a block as pending (a sealed block waits for its
 /// write and no block's write is outstanding), under one try of the
-/// capture mutex. `None` where the try finds the mutex held or the storage closed.
-fn journal(storage: &Storage<TestPlatform>) -> Option<(Journal, bool)> {
+/// capture mutex, and under that same try gives each of the `acked` acknowledgments that has no end in `ends`
+/// yet the journal's end, as [`late`] does. `None`, with `ends` as they were, where the try finds the mutex held
+/// or the storage closed.
+pub(super) fn sampled(
+    storage: &Storage<TestPlatform>,
+    ends: &mut Vec<u64>,
+    acked: u64,
+) -> Option<(Journal, bool)> {
     let read = storage.with_suffix(|log| {
         let words = Journal {
             certified: log.recorded().certified,
             persisted: log.durable(),
             head: log.head(),
         };
-        (words, log.pending())
+        (words, log.pending(), end(log))
     });
-    read.ok()
+    let (words, pending, end) = read.ok()?;
+    late(ends, acked, end);
+    Some((words, pending))
 }
 
 /// Whether every byte of `range` lies inside one of `sorted`, ranges in the order of their starts.

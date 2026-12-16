@@ -1802,6 +1802,92 @@ fn carried(dir: &Path, kind: &str, (from, to): (u64, u64)) {
 }
 
 #[test]
+fn a_fourth_start_given_a_held_instant_or_streaming_is_held_to_the_start_directly_ahead_of_it() {
+    for (instant, clean) in [
+        (Instant::PayloadWrite, true),
+        (Instant::PayloadWrite, false),
+        (Instant::Streaming, true),
+        (Instant::Streaming, false),
+    ] {
+        let row = format!("{}, start 3 stopped cleanly: {clean}", instant.word());
+        // Each start of the cycle is given the same instant and the same stream.
+        let given = Given {
+            instant: Some(instant),
+            rounds: 2,
+            pace_ms: 1,
+        };
+        let cycle = Cycle::new();
+        let exercise = &cycle.exercise;
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        // Start 1 is killed at its instant, and start 2 stops cleanly: the cycle holds an older interruption.
+        let (_, ((exit, out), _), _) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+                driven(exercise, &given, kill)
+            });
+        assert_eq!(exit, 0, "{row}: {out}");
+        assert!(
+            out.ends_with(&format!("\nINSTANT {}\n", instant.word())),
+            "{row}: the fill of start 1 relayed its instant: {out}"
+        );
+        let second = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &second);
+        let (second, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| ());
+        assert_eq!(
+            (second.open, &second.stopped),
+            (Opened::Warm, &Stopped::Clean),
+            "{row}: {second:?}"
+        );
+        cycle.ended(2);
+        // Start 3, the start directly ahead of the judged one, stops cleanly in the one arm and is killed in
+        // the other.
+        let third = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &third);
+        let (third, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |kill| {
+            kill.store(!clean, Ordering::Release);
+        });
+        assert_eq!(third.open, Opened::Warm, "{row}: {third:?}");
+        if clean {
+            assert_eq!(third.stopped, Stopped::Clean, "{row}: {third:?}");
+            cycle.ended(3);
+        }
+        let fourth = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &fourth);
+        let (fourth, (exit, out), parks) =
+            tenure(&cycle, (&mut rig, &mut doubled), (4, &given), |_| {
+                check(exercise)
+            });
+        assert_eq!((fourth.open, parks), (Opened::Warm, 0), "{row}: {fourth:?}");
+        let report = cycle.report(4);
+        let why = report["no_result"].as_str().unwrap_or_default();
+        match clean {
+            true => {
+                assert_eq!(
+                    (exit, out.as_str(), report.get("interrupted")),
+                    (1, "", None),
+                    "{row}: the interruption of start 1 is none of start 4's: {report}"
+                );
+                assert!(
+                    why.contains("stands behind no interrupted start"),
+                    "{row}: {report}"
+                );
+            }
+            false => {
+                assert_eq!(
+                    report["interrupted"], 3,
+                    "{row}: start 4 is judged behind the start directly ahead of it: {report}"
+                );
+                assert!(
+                    !why.contains("stands behind no interrupted start"),
+                    "{row}: {report}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn the_interruptions_of_a_distant_last_start_are_read_from_the_open_records_that_stand() {
     // Scanning every ordinal through `1 << 40` would exceed the child's 120-second timeout.
     crate::exact_child::run(
@@ -3452,6 +3538,98 @@ fn a_fill_with_no_instant_publishes_no_ask_behind_its_limit() {
         ask.contains("\"ask\":1"),
         "the ask that stands is the one published ahead of the limit: {ask}"
     );
+}
+
+#[test]
+fn a_fill_with_no_instant_takes_an_answer_first_read_inside_its_limit_and_refuses_one_first_read_behind_it()
+ {
+    for behind in [false, true] {
+        let cycle = Cycle::new();
+        let (dir, name) = (cycle.dir(), record_name("instant", 1));
+        let mut record = held_record(super::instants::ASKED, (0, 0), &[]);
+        record.ask = Some(1);
+        let limit_us = cycle.base().limit_s * 1_000_000;
+        let now = Cell::new(0);
+        let mut clock = || {
+            now.set(now.get() + 1);
+            Some(now.get())
+        };
+        // The answer to ask 1 is published in the fill's first pause between two reads of the record. Behind
+        // that pause the clock reads inside the limit in the one arm and past it in the other, so the fill's
+        // first read of the answer lies inside the limit or behind it.
+        let mut pauses = Vec::new();
+        let mut pause = |wait: Duration| {
+            if pauses.is_empty() {
+                state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+                now.set(now.get() + if behind { limit_us } else { 0 });
+            }
+            pauses.push(wait);
+        };
+        let at = (dir, cycle.base(), 1);
+        let settled = settled(at, (4, SESSION), (&mut clock, &mut pause));
+        assert_eq!(
+            pauses,
+            [Duration::from_millis(10)],
+            "one pause between two reads"
+        );
+        match behind {
+            false => assert_eq!(
+                settled,
+                Ok(()),
+                "an answer first read inside the limit is taken"
+            ),
+            true => {
+                let late = settled.expect_err("an answer first read behind the limit");
+                assert!(
+                    late.contains("stated no record for ask 1 inside the limit"),
+                    "an answer first read behind the limit is refused as one that never came is: {late}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_fill_with_no_instant_pauses_no_longer_than_the_time_left_ahead_of_its_next_ask() {
+    let cycle = Cycle::new();
+    let (dir, name) = (cycle.dir(), record_name("instant", 1));
+    let mut record = held_record(super::instants::ASKED, (0, 0), &[]);
+    (record.ask, record.owed) = (Some(1), 3);
+    state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+    // An ask is numbered above the answer that stands, so the fill's first ask is numbered 2, and the record that
+    // answers it is published in the fill's first pause between two reads.
+    record.ask = Some(2);
+    let limit_us = cycle.base().limit_s * 1_000_000;
+    let left = Duration::from_millis(30);
+    let now = Cell::new(0);
+    let mut clock = || {
+        now.set(now.get() + 1);
+        Some(now.get())
+    };
+    let mut pauses = Vec::new();
+    let mut pause = |wait: Duration| {
+        match pauses.len() {
+            // The window began at the clock's first reading, 1; two further readings follow this pause ahead
+            // of the pause between two asks, which then begins `left` ahead of the limit.
+            0 => {
+                state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+                now.set(1 + limit_us - left.as_micros() as u64 - 2);
+            }
+            _ => now.set(now.get() + wait.as_micros() as u64),
+        }
+        pauses.push(wait);
+    };
+    let at = (dir, cycle.base(), 1);
+    let late = settled(at, (4, SESSION), (&mut clock, &mut pause))
+        .expect_err("a record that counts 3 of 4 acts as owed at the limit");
+    assert!(late.contains("counts 3 of 4"), "{late}");
+    assert_eq!(
+        pauses,
+        [Duration::from_millis(10), left],
+        "the pause ahead of the next ask is the time left to the limit, which is shorter than 100 ms"
+    );
+    let ask = state::read(dir, &record_name("ask", 1)).unwrap().unwrap();
+    assert!(ask.contains("\"ask\":2"), "no ask behind the limit: {ask}");
 }
 
 /// The cycle's units as a `kill` meets them: the live units, and whether each ends once it takes the signal.

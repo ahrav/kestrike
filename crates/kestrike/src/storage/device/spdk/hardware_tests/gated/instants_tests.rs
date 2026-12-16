@@ -1876,3 +1876,101 @@ fn a_tenure_behind_an_earlier_start_counts_the_recorded_ranges_under_its_own_res
         "a start behind an earlier start holds at no payload write"
     );
 }
+
+#[test]
+fn a_publisher_s_sample_gives_each_acknowledgment_with_no_end_yet_the_journal_end_of_its_own_try() {
+    use super::instants::{late, owed, sampled};
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
+    let storage = crate::storage::owner_fixture::storage(8);
+    let appended = storage.with_suffix(|log| {
+        let opened = opened(log);
+        log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+        opened
+    });
+    assert_eq!(appended.ok(), Some(true));
+    // Two acts are acknowledged and neither has an end yet: each acknowledgment's own try found the mutex held.
+    let mut ends = Vec::new();
+    let (unwritten, pending) = sampled(&storage, &mut ends, 2).expect("the try succeeds");
+    assert_eq!(
+        (
+            unwritten.persisted,
+            unwritten.head,
+            pending,
+            ends.as_slice()
+        ),
+        (0, 0, false, &[1, 1][..]),
+        "each late acknowledgment takes the end of the publisher's own try, one block past the head"
+    );
+    assert_eq!(
+        owed(&ends, unwritten.persisted),
+        0,
+        "the open block is unwritten"
+    );
+    let written = storage.with_suffix(|log| {
+        log.seal_cut();
+        let (lsn, _) = take(log).expect("a sealed block");
+        log.written(lsn);
+    });
+    assert_eq!(written.ok(), Some(()));
+    // One act took its end on its own turn, and two more were acknowledged behind it with no end.
+    let mut ends = vec![1];
+    let (journal, _) = sampled(&storage, &mut ends, 3).expect("the try succeeds");
+    assert_eq!(
+        (journal.persisted, journal.head, ends.as_slice()),
+        (1, 1, &[1, 1, 1][..])
+    );
+    assert_eq!(
+        owed(&ends, journal.persisted),
+        3,
+        "the record counts every act its turn counts as acknowledged, as the sample of a loss does"
+    );
+    // A sample whose try finds the mutex held reads nothing and gives no acknowledgment an end.
+    let mut short = vec![1];
+    let held = storage.with_suffix(|_| sampled(&storage, &mut short, 3));
+    assert_eq!((held.ok(), short.as_slice()), (Some(None), &[1][..]));
+    // An end that stands is kept as it is, and no end is taken away.
+    let mut kept = vec![0, 0, 0];
+    late(&mut kept, 2, 9);
+    assert_eq!(kept, [0, 0, 0]);
+    late(&mut kept, 4, 9);
+    assert_eq!(kept, [0, 0, 0, 9]);
+}
+
+#[test]
+fn each_publisher_of_the_owner_s_record_reads_the_journal_through_the_one_sample() {
+    let source = include_str!("instants.rs");
+    // The body of one method of the watch, up to the line that closes it.
+    let body = |method: &str| {
+        let (_, behind) = source.split_once(method).expect("the method");
+        let (body, _) = behind.split_once("\n    }\n").expect("the method's end");
+        body
+    };
+    for publisher in [
+        "    fn hold(&mut self, turn: &Turn<'_>) -> bool {",
+        "    fn asked(&mut self, turn: &Turn<'_>) {",
+    ] {
+        let body = body(publisher);
+        assert_eq!(
+            (
+                body.matches("self.sampled(turn)").count(),
+                body.matches("self.published(turn, ").count()
+            ),
+            (1, 1),
+            "{publisher}: one sample ahead of the one publication"
+        );
+        let (ahead, _) = body.split_once("self.published(turn, ").unwrap();
+        assert!(ahead.contains("self.sampled(turn)"), "{publisher}");
+    }
+    assert_eq!(
+        source.matches(".with_suffix(").count(),
+        2,
+        "the journal is read under a try of the acknowledgment's own and under the publishers' sample"
+    );
+    let sample = body("    fn sampled(&mut self, turn: &Turn<'_>) -> Option<(Journal, bool)> {");
+    assert!(
+        sample.contains("sampled(turn.storage, &mut self.ends, turn.acts.acked)"),
+        "the sample gives the turn's acknowledged acts their ends: {sample}"
+    );
+}
