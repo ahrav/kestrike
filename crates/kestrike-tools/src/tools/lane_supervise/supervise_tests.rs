@@ -1124,7 +1124,11 @@ const BOUND: Duration = Duration::from_secs(5);
 
 const STALL: Duration = Duration::from_secs(90);
 
-const PROMPT: Duration = Duration::from_secs(60);
+/// A run that waits the full `GRACE` takes at least `PROMPT`.
+const PROMPT: Duration = Duration::from_secs(30);
+
+const _: () =
+    assert!(PROMPT.as_nanos() <= super::GRACE.as_nanos() && PROMPT.as_nanos() < STALL.as_nanos());
 
 /// `STALL` exceeds `PROMPT`, so a run that waits for the scripted write fails the timing
 /// assertion.

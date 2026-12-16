@@ -2935,8 +2935,8 @@ from the pass. No case ran under either mount. No case holds a member that outla
 kernel took: the unit case of that end scripts the pass. A command
 that SIGKILL does not end inside 10 seconds stays unreaped, and the tool says so and exits 125. A tool that
 SIGKILL ends leaves its command running. No case holds a thread of an end file's call in the kernel:
-the unit cases of the bounds script a create, a write and a close that sleep past a bound of 200
-milliseconds.
+the unit cases of the bounds script a create, a write and a close that sleep past a bound of 5
+seconds.
 
 The cases of `crates/kestrike-tools/tests/lane_supervise.rs` run the built binary over the host's `bash`
 and `sleep`; two of them take 30 seconds each, the length of the grace. The lane's cases start the
