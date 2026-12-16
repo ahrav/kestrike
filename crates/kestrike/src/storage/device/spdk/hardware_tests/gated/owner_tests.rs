@@ -3747,6 +3747,33 @@ fn the_recovery_starts_at_its_entry_reading_and_the_next_reading_finds_the_drive
     assert_eq!(seen[..3], [0, 0, 1], "{seen:?}");
 }
 
+/// A waiting role takes no reading of the turn clock behind the recovery's entry reading: with a clock that
+/// answers the preflight's reading and the entry reading and fails from the next one on, a host the records name
+/// in no owner role still ends as a role that waits, with no driver and with its stop flag clear.
+#[test]
+fn a_waiting_role_whose_clock_fails_behind_the_entry_reading_still_waits_with_its_stop_clear() {
+    let setup = owner_setup();
+    seeded_for(&setup, |record| record.owner = Host::new(2).unwrap(), true);
+    let reads = Cell::new(0_u32);
+    let ticks = || {
+        reads.set(reads.get() + 1);
+        (reads.get() <= 2).then(boot_ticks).flatten()
+    };
+    let stop = AtomicBool::new(false);
+    let run = Run {
+        ticks_ns: &ticks,
+        stop: Some(&stop),
+        ..Run::of(1)
+    };
+    let waits = refused_with_no_driver(&setup, run, "Recovery::Waits");
+    assert_eq!(waits.reason, None, "{waits:?}");
+    assert!(
+        !stop.load(Ordering::Acquire),
+        "no failed reading raised the stop"
+    );
+    assert_eq!(reads.get(), 2, "the entry reading is the last one taken");
+}
+
 #[test]
 fn a_clock_that_fails_at_the_reading_the_duties_are_built_at_starts_no_lane_and_runs_no_turn() {
     let arena = shape().arena(TestPlatform::heap(4096));
