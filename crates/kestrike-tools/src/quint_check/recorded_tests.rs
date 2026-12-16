@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 
 use super::case_tests::{array, fields, object, text};
-use super::dispatch::DETECT_WITNESS_REPLAY;
+use super::dispatch::{DETECT_WITNESS_REPLAY, WitnessModel};
 use super::names_tests;
 use super::{
     Case, CaseFields, Command, DISPATCH, Dispatch, Family, InputTexts, RUN_TABLE, Refusal, Traces,
@@ -107,8 +107,31 @@ pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
     (found != id).then_some(found)
 }
 
+/// When `tree` equals the recorded model minus its final line feed, the first copy recreates the model.
+/// The extra space gives the second copy a blob ID distinct from `recorded`.
+pub(super) fn changed_copy(tree: &str, recorded: &str) -> String {
+    let differs = |copy: &String| blob_id::<sha1::Sha1>(copy.as_bytes()) != recorded;
+    let copies = [format!("{tree}\n"), format!("{tree} \n")];
+    let changed = copies.into_iter().find(differs);
+    changed.expect("two texts of different lengths have different blobs")
+}
+
+#[test]
+fn a_changed_copy_of_a_model_that_lost_its_last_line_feed_differs_from_the_recorded_blob() {
+    let recorded = "module made {\n}\n";
+    let id = blob_id::<sha1::Sha1>(recorded.as_bytes());
+    assert_eq!(changed_copy(recorded, &id), "module made {\n}\n\n");
+    let cut = recorded.strip_suffix('\n').unwrap();
+    assert_eq!(changed_copy(cut, &id), "module made {\n} \n");
+    for tree in [recorded, cut, ""] {
+        let copy = changed_copy(tree, &id);
+        assert_ne!(blob_id::<sha1::Sha1>(copy.as_bytes()), id, "{tree:?}");
+        assert!(copy.starts_with(tree) && copy != tree, "{tree:?}");
+    }
+}
+
 /// The frozen rows store a null `trace` for this many reach twins of the suffix family.
-pub(super) const SHORT_REACH_TWINS: usize = 21;
+pub(super) const SHORT_REACH_TWINS: usize = 26;
 
 fn exact_reach_twin(fields: &CaseFields) -> bool {
     fields.family == "suffix"
@@ -1008,7 +1031,7 @@ pub(super) fn retired(document: &str, name: &str, count: usize) {
     let witnessed = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     let mut models: Vec<&str> = witnessed.chain([own.as_str()]).collect();
     models.sort_unstable();
     models.dedup();
@@ -1210,11 +1233,14 @@ fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alo
                 .contains(&name)
                 .then(|| format!("{name}.qnt")),
         };
-        let model = family.module.witness_model.map(String::from);
+        let model = family
+            .module
+            .witness_model
+            .map(|model| model.file.to_owned());
         assert_eq!(model, wanted, "{name}");
     }
     for &(name, family) in DISPATCH.0 {
-        if let Some(file) = family.module.witness_model
+        if let Some(WitnessModel { file, .. }) = family.module.witness_model
             && !MODELS.iter().any(|(model, ..)| *model == name)
         {
             fs::copy(tree().join(file), dir.0.join(file)).unwrap();
@@ -1340,7 +1366,7 @@ fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
     let witnessed = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     let mut files: Vec<&str> = witnessed.chain(own.iter().map(String::as_str)).collect();
     files.sort_unstable();
     files.dedup();
@@ -1381,7 +1407,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("saturation", include_str!("saturation_recorded.json"), 26),
         ("settle", include_str!("settle_recorded.json"), 37),
         ("watchdog", include_str!("watchdog_recorded.json"), 24),
-        ("watermark", include_str!("watermark_recorded.json"), 56),
+        ("watermark", include_str!("watermark_recorded.json"), 133),
         ("window", include_str!("window_recorded.json"), 63),
     ];
     let named = documents.iter().map(|(name, ..)| *name);
@@ -1422,7 +1448,7 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
     let documents = [
         ("report", include_str!("report_recorded.json"), 56),
         ("saturation", include_str!("saturation_recorded.json"), 26),
-        ("watermark", include_str!("watermark_recorded.json"), 56),
+        ("watermark", include_str!("watermark_recorded.json"), 133),
         ("window", include_str!("window_recorded.json"), 63),
     ];
     let dir = Scratch::new("retired-report-module");
@@ -1431,7 +1457,7 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
     let witnessed = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     let own = documents.map(|(name, ..)| format!("{name}.qnt"));
     let mut models: Vec<&str> = witnessed.chain(own.iter().map(String::as_str)).collect();
     models.sort_unstable();
@@ -1465,9 +1491,8 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
             compare(&other, name, &dir.0).unwrap_err(),
             format!("{module} is blob {frozen}, recorded {id}")
         );
-        let mut edited = fs::OpenOptions::new().append(true).open(&model).unwrap();
-        edited.write_all(b"\n").unwrap();
-        drop(edited);
+        let tree = fs::read_to_string(&model).unwrap();
+        fs::write(&model, changed_copy(&tree, recorded(&model_path))).unwrap();
         let drifted = compare(document, name, &dir.0).unwrap();
         assert_eq!((drifted.rows, drifted.same), (rows, false), "{name}");
     }
@@ -1640,7 +1665,7 @@ fn a_row_recorded_with_null_texts_rejects_inputs_and_a_different_refusal() {
     let models = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     for file in models {
         fs::copy(tree().join(file), quint.join(file)).unwrap();
     }
