@@ -256,9 +256,11 @@ from the other pieces it read.
 A record replays for a reading only where the device can hold no later tenure's writes: its header states an
 earlier start than the reading's, at most 64 starts back, and no start between the two entered a tenure. A
 tenure record of such a start that is not the run's and cycle's refuses the replay as well. A record in which
-the shorter last piece of a write that the device took, or may have taken with no failure stated, lands on a
-longer settled piece
-does not replay either, since no digest would hold that piece's remaining bytes.
+the shorter last piece of a write that the device took, or may have taken with no failure stated, lies over a
+longer settled piece at the record's end
+does not replay either, since no digest holds that piece's remaining bytes; a later write that completes
+whole over the piece settles it again. A whole line of more than 1 MiB refuses the record ahead of its
+decode: the wrapper writes no line near that length.
 
 The reading takes one of two roads to the device, and its report states which:
 
@@ -316,7 +318,7 @@ removal fails as well, and `check` then judges it.
 | `by_piece` | the numbers of the unresolved writes that the reading compared at each settled piece alone: a write the profile does not qualify, and one that shares a piece with another unresolved write. Such a range is the application's verdict on its bytes and no trial of a write unit |
 | `read` | the count of those pieces the road gave a read of |
 | `failed` | null, or the first piece that read short or as no image the record admits: `write` (the number of the completed write over the piece, or of the later write where none stands under it), `start` and `len` (bytes on the device) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes). For a unit that read as a mix it is the first piece that read as other than it stood |
-| `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table; a shorter piece lands on a settled one; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read |
+| `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table or passes 1 MiB; a shorter piece lands on a settled one; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read |
 
 A record that settles no piece is read by neither road and leaves a report whose `settled` is 0. The check
 passes such a report: the record states no completed write to judge.

@@ -314,6 +314,36 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
         (Vec::new(), 1),
         "a shorter write that failed opens the piece"
     );
+    // A shorter piece over a longer settled one refuses the replay only while no digest holds the piece's
+    // remaining bytes. A later write that completes whole over the piece settles it again; a second shorter
+    // one and a whole one with no recorded terminal do not.
+    let covered = [&shorter[..], &[write(2, 0, &piece(9)), completed(2, true)]].concat();
+    let (_, judged, _) = replayed(&record(&covered)).unwrap();
+    assert_eq!(
+        judged,
+        [settled_as(2, 0, &piece(9))],
+        "a whole write over it"
+    );
+    let again = [&shorter[..], &[write(2, 0, &[2; 512]), completed(2, true)]].concat();
+    let unresolved = [&shorter[..], &[write(2, 0, &piece(9))]].concat();
+    for (what, lines) in [
+        ("a second shorter write", again),
+        ("a whole write with no terminal", unresolved),
+    ] {
+        let refused = replayed(&record(&lines)).unwrap_err();
+        assert!(
+            refused.contains("a shorter piece over a settled one"),
+            "{what}: {refused}"
+        );
+    }
+    // A whole line past the bound of one line is refused ahead of its decode, by its length.
+    let mut oversized = record(&whole);
+    oversized.extend_from_slice(format!("[{}0]\n", "0,".repeat(600_000)).as_bytes());
+    let refused = replayed(&oversized).unwrap_err();
+    assert!(
+        refused.contains(&format!("line 4 of {WRITES} passes")),
+        "{refused}"
+    );
     let longer = [
         write(0, 0, &[1; 512]),
         completed(0, true),

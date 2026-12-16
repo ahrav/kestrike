@@ -75,6 +75,10 @@ pub(crate) const UNSTORED: &str = "check:completed-write";
 const FORM: u64 = 1;
 /// The most bytes of the writes record a reading replays.
 const RECORD_LIMIT: usize = 256 << 20;
+/// The most bytes of one whole line of the writes record, held ahead of the line's decode. It is far past the
+/// longest line the wrapper writes, a write's with one digest for each piece of the largest transfer a driver
+/// takes, and a write whose line would pass it does not replay.
+const LINE_LIMIT: usize = 1 << 20;
 
 /// One piece of a write as the record states it: `len` bytes at `start`, of the SHA-256 `sha256`, from the
 /// write numbered `write`.
@@ -223,6 +227,12 @@ fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
 struct Stood {
     settled: Option<Settled>,
     later: Vec<Settled>,
+    /// The most bytes a completed write settled at the piece since the piece was last open.
+    extent: u32,
+    /// Whether the shorter last piece of a write that the device took, or may have taken with no failure
+    /// stated, lies over a longer settled piece, whose remaining bytes no digest holds. A write that completes
+    /// whole over the piece at its full extent clears it.
+    unheld: bool,
 }
 
 impl Stood {
@@ -252,8 +262,9 @@ impl Stood {
 /// judged at each settled piece alone. A piece under writes of the record that no completed write stands
 /// under, outside such a unit, is unjudged too.
 ///
-/// `None` where the shorter last piece of a write that the device took, or may have taken with no failure
-/// stated, lands on a longer settled piece, whose remaining bytes no digest would hold.
+/// `None` where, at the record's end, the shorter last piece of a write that the device took, or may have
+/// taken with no failure stated, lies over a longer settled piece, whose remaining bytes no digest holds. A
+/// later write that completes whole over such a piece settles it again.
 fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64)> {
     let mut pieces: BTreeMap<u64, Stood> = BTreeMap::new();
     for (number, write) in writes.iter().enumerate() {
@@ -273,20 +284,24 @@ fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64)> {
                 sha256: sha256.clone(),
             };
             let stood = pieces.entry(piece.start).or_default();
-            let under = stood.settled.as_ref();
-            let shorter = under.is_some_and(|under| under.len > piece.len);
+            let shorter = piece.len < stood.extent;
             match write.fate {
-                Fate::Flying | Fate::Completed(true) if shorter => return None,
                 Fate::Completed(true) => {
                     *stood = Stood {
+                        extent: stood.extent.max(piece.len),
+                        unheld: shorter,
                         settled: Some(piece),
                         later: Vec::new(),
                     }
                 }
+                Fate::Flying if shorter => stood.unheld = true,
                 _ if both && !shorter => stood.later.push(piece),
                 _ => *stood = Stood::default(),
             }
         }
+    }
+    if pieces.values().any(|stood| stood.unheld) {
+        return None;
     }
     let (mut shared, mut over) = (BTreeSet::new(), BTreeSet::new());
     for stood in pieces.values() {
@@ -338,6 +353,10 @@ pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Judged>, u64), Stri
         let Some(line) = line.strip_suffix(b"\n") else {
             break;
         };
+        if line.len() > LINE_LIMIT {
+            let line = at + 2;
+            return Err(format!("line {line} of {WRITES} passes {LINE_LIMIT} bytes"));
+        }
         // The wrapper writes each line as the one text of its value, so a whole line that is not that text,
         // one that states a member twice among them, is none of its lines.
         let stated = (serde_json::from_slice::<Value>(line).ok())
