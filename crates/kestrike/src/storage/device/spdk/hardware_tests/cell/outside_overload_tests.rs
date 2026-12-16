@@ -135,6 +135,7 @@ struct Tally {
     refused: Vec<Request>,
     longest: Option<Sample>,
     spans_us: Vec<u64>,
+    span_bytes: Vec<u64>,
 }
 
 impl Tally {
@@ -146,6 +147,7 @@ impl Tally {
         self.most_late_us = (self.most_late_us).max(sample.start_us - sample.intended_us);
         let span = |sample: &Sample| sample.end_us - sample.start_us;
         self.spans_us.push(span(&sample));
+        self.span_bytes.push(sample.bytes);
         if self
             .longest
             .is_none_or(|longest| span(&longest) < span(&sample))
@@ -745,14 +747,18 @@ fn closed_load(
     closed_rows(&named, &rows, slots, order)
 }
 
-fn closed_rows(name: &str, rows: &[Row], slots: usize, (keep_order, jitter): (bool, u64)) -> Spans {
+fn shape_for(rows: &[Row]) -> Shape {
     let classes = ebs_classes();
-    let fills_of = rows.len() as u64;
     let held: u64 = (rows.iter())
         .map(|row| charged(&classes[row.request.class]))
         .sum();
     let mean = classes.iter().map(charged).sum::<u64>() / classes.len() as u64;
-    let shape = shaped(classes, fills_of + 1, held / mean + 1, 4096);
+    shaped(classes, rows.len() as u64 + 1, held / mean + 1, 4096)
+}
+
+fn closed_rows(name: &str, rows: &[Row], slots: usize, (keep_order, jitter): (bool, u64)) -> Spans {
+    let fills_of = rows.len() as u64;
+    let shape = shape_for(rows);
     with_owner(&shape, None, |watched| {
         watched.ops.keep_order = keep_order;
         watched.jitter = (jitter > 1).then(|| (SplitMix64::new(SEED), jitter));
@@ -833,5 +839,58 @@ fn outside_flood_times_the_fills_of_a_tapes_load_in_both_orders() {
             let name = format!("tape-load seed={seed}");
             closed_rows(&name, rows, SEALED_CONCURRENCY as usize, order);
         }
+    }
+}
+
+/// `OUTSIDE_FLOOD_TAPE` names a tape that `measure-tape` wrote; the case fills the first rows of its load section and runs the first rows of its saturation section, each key folded onto those residents, in a closed loop.
+#[test]
+fn outside_flood_times_the_gets_of_a_tapes_saturation() {
+    const RESIDENTS: usize = 20_000;
+    const GETS: usize = 60_000;
+    const LARGE: u64 = 241_011;
+    let Some(path) = std::env::var_os("OUTSIDE_FLOOD_TAPE") else {
+        return;
+    };
+    let text = std::fs::read_to_string(&path).expect("the tape's text");
+    let tape = super::tape::Tape::parse(&text).expect("a tape");
+    let load = &tape.load()[..RESIDENTS];
+    let folded = tape.saturation()[..GETS].iter().map(|taped| {
+        let key = taped.request.key % RESIDENTS as u64;
+        row(Op::Get, (key, 1), load[key as usize].request.class, None)
+    });
+    let gets: Vec<Row> = folded.collect();
+    for (slots, jitter) in [(8usize, 1u64), (8, 3), (64, 1), (64, 3)] {
+        with_owner(&shape_for(load), None, |watched| {
+            watched.jitter = (jitter > 1).then(|| (SplitMix64::new(SEED), jitter));
+            let filled = loaded(watched, "saturation-load", load, false, 8);
+            assert_eq!(
+                filled.tally.count(Op::Fill, Outcome::Acked),
+                RESIDENTS as u64
+            );
+            let read = loaded(watched, "saturation-gets", &gets, false, slots);
+            let spans = read.tally.spans_us.iter().zip(&read.tally.span_bytes);
+            let polls: Vec<(bool, u64)> = spans
+                .map(|(span_us, bytes)| (*bytes == LARGE, span_us / TICK_US))
+                .collect();
+            let longest = |large: bool| {
+                let of = polls.iter().filter(|(is, _)| *is == large);
+                of.map(|(_, polls)| *polls).max().unwrap_or(0)
+            };
+            let past = |bound: u64| polls.iter().filter(|(_, polls)| *polls > bound).count();
+            println!(
+                "FLOOD case=saturation seed={} slots={slots} most_command_ticks={jitter} gets={GETS} hits={} refused={} polls={} longest_large_get_polls={} longest_other_get_polls={} gets_past_64_polls={} gets_past_512_polls={} most_in_flight={} most_outstanding={} causes={}",
+                tape.header().seed,
+                read.tally.count(Op::Get, Outcome::Hit),
+                read.tally.count(Op::Get, Outcome::Refused),
+                read.polls,
+                longest(true),
+                longest(false),
+                past(64),
+                past(512),
+                watched.most_in_flight,
+                watched.most_outstanding,
+                watched.causes(),
+            );
+        });
     }
 }
