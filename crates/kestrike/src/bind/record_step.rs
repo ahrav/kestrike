@@ -1,6 +1,5 @@
-//! The filesystem steps of a mappings record's write and removal, each a
-//! point at which a test may script an outcome. Outside tests, each step
-//! invokes its filesystem call directly.
+//! Tests can script individual filesystem calls in mappings record and
+//! single-reach hold operations.
 //!
 //! A scripted outcome governs one occurrence of its step on the calling
 //! thread: an errno fails the step before the call takes effect, an
@@ -13,12 +12,28 @@
 use std::fs::File;
 use std::io::{self, Write};
 
-/// One filesystem call of [`Mappings::write`](super::Mappings::write) or
-/// [`Mappings::discard`](super::Mappings::discard). The write unlinks a
+/// Each `RecordStep` identifies one filesystem call in a mappings record
+/// write or removal or a single-reach hold probe, removal, or exclusive
+/// create.
+///
+/// A mappings record's write ([`Mappings::write`](super::Mappings::write),
+/// [`Mappings::write_bytes_in`](super::Mappings::write_bytes_in)) unlinks a
 /// stale temporary file, best effort, creates the temporary file
 /// exclusively, writes it, syncs it, renames it onto the record's path, and
-/// opens and syncs the directory holding that path. The removal unlinks the
-/// record, then opens and syncs its directory.
+/// opens and syncs the directory holding that path. Its removal
+/// ([`Mappings::remove_in`](super::Mappings::remove_in),
+/// [`Mappings::discard_in`](super::Mappings::discard_in)) unlinks the record,
+/// then opens and syncs its directory.
+///
+/// Any entry at the hold's name counts as a standing hold. A probe that finds
+/// no entry opens and syncs the directory before the hold reads as absent.
+/// The hold's removal probes the name, then opens the directory, unlinks the
+/// entry and syncs the directory. If a removal step fails after the first
+/// probe, the removal probes the hold's name again and writes the hold back:
+/// through a record write when the name is absent, and through the exclusive
+/// create when the probe fails. After the exclusive create, the hold's
+/// operation writes and syncs the hold file, then opens and syncs its
+/// directory.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
@@ -63,10 +78,10 @@ pub(crate) enum Scripted {
 pub(crate) struct Script {
     pub(crate) outcomes: Vec<(RecordStep, Scripted)>,
     pub(crate) reached: Vec<(RecordStep, Option<Scripted>)>,
-    /// `observe` runs as each step is reached, before the step takes its
-    /// outcome, while `SCRIPT` is borrowed. Tests can inspect or modify the
-    /// file system in `observe`. A record write or removal from `observe`
-    /// panics when the nested step borrows `SCRIPT` again.
+    /// `scripted` calls `observe` before selecting each step's outcome. The
+    /// callback may read or change the filesystem directly, as another actor
+    /// would at that moment. A call inside it that reaches a `RecordStep` on
+    /// this thread panics, since the script is borrowed.
     pub(crate) observe: Box<dyn FnMut(RecordStep)>,
 }
 

@@ -151,6 +151,31 @@ fn a_bound_with_fewer_than_two_cpus_below_it_refuses_the_run_and_its_closure_sta
     assert_eq!(refused, Err(premise));
     let ran = ran.into_inner();
     assert!(!ran, "the refused run's closure ran");
+
+    let bound = usize::try_from(spdk_sys::RTE_MAX_LCORE).unwrap();
+    let lowest = low_cpus(&permitted, bound);
+    assert!(
+        !lowest.is_empty(),
+        "the row needs one permitted CPU below the driver's lcore bound {bound}: {permitted:?}"
+    );
+    let lone = CpuSet::from_cpus(&lowest[..1]).unwrap();
+    let ran = std::sync::atomic::AtomicBool::new(false);
+    let one = || {
+        lone.apply_current().unwrap();
+        let held = CpuSet::current().unwrap();
+        let run = || ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        (held, on_two_low_cpus(run))
+    };
+    let (held, refused) = std::thread::scope(|scope| scope.spawn(one).join().unwrap());
+    assert_eq!(held, lone, "the thread's mask holds one low CPU");
+    let premise = format!(
+        "the case needs two permitted CPUs below the driver's lcore bound {bound}: {lone:?} holds {:?}",
+        &lowest[..1]
+    );
+    assert_eq!(refused, Err(premise), "the helper on one low CPU");
+    let ran = ran.into_inner();
+    assert!(!ran, "the closure the helper refused ran");
+    assert_eq!(CpuSet::current().unwrap(), permitted, "the starter's mask");
 }
 
 pub(crate) fn inputs(state: &Path) -> Inputs {
@@ -1825,8 +1850,9 @@ fn a_refused_input_is_named_before_any_effect() {
     let (upward, kept) = (upward.to_str().unwrap(), kept.to_str().unwrap());
     let absent = absent.to_str().unwrap();
     let classed = [("CLASS", "candidate"), ("TARGETS", absent)];
-    let pairs: [(&[(&str, &str)], _, _); 6] = [
+    let pairs: [(&[(&str, &str)], _, _); 7] = [
         (&[], ("STATE", upward), ("TOP", kept)),
+        (&[], ("STATE", upward), ("WC_MANIFEST", kept)),
         (&[], ("TOP", kept), ("WORKLOAD", absent)),
         (&[], ("SEED", "9"), ("BYTES", "2147483648")),
         (&[], ("SHAPE", absent), ("TOOLS", absent)),
@@ -1860,6 +1886,15 @@ fn a_refused_input_is_named_before_any_effect() {
         inside.extend(walked[at..].iter().map(|name| (*name, kept)));
         assert_eq!(first_of(&inside), named(first));
     }
+    let (last, ahead) = walked.split_last().unwrap();
+    let variable = |name: &str| format!("KESTRIKE_CELL_{name}");
+    let ahead: Vec<String> = ahead.iter().map(|name| variable(name)).collect();
+    let listing = format!("in the order {} and {},", ahead.join(", "), variable(last));
+    let unwrapped = USAGE.replace('\n', " ");
+    assert_eq!(unwrapped.matches(&listing).count(), 1, "{listing}");
+    let upward_clause = "KESTRIKE_CELL_STATE the state directory, an absolute path with no .. component (a path with one is refused by the variable's name):";
+    let stated = super::inputs_tests::usage_words();
+    assert_eq!(stated.matches(upward_clause).count(), 1);
     let crowded = WORKLOAD
         .replace(
             r#""population_objects":8"#,
@@ -2376,6 +2411,11 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     at(stretch, merge);
     assert!(stretch.ends_with("\n        ended"));
     assert_eq!(stretch.matches("ended").count(), 2);
+    let behind = &stretch[stretch.find("run.stretch(").unwrap()..];
+    assert!(
+        !behind.contains('?') && !behind.contains("return"),
+        "{behind}"
+    );
     let measure = include_str!("measure.rs");
     let body_of = |signature: &str| {
         let body = &measure[at(measure, signature)..];
@@ -2421,6 +2461,33 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
     let unbound = Err("bind: Posture".to_owned());
     let end = ended((&inputs, "made"), unbound, released(), judge, provenance());
     assert_eq!(end.record.get("io"), Some(&serde_json::Value::Null));
+}
+
+/// On a `limit` cut inside a stretch, `ended` preserves `Provenance::io` in the record, skips the judge, and returns exit code 1.
+#[test]
+fn a_run_cut_inside_a_stretch_keeps_its_io_in_the_record() {
+    let storage = plan().shape.storage(false).unwrap();
+    let arena = plan().shape.arena(TestPlatform::heap(4096));
+    let limits = super::device::limits().unwrap().commands();
+    let io = io_shape(&storage, &arena, TABLE_DEPTH, limits);
+    let scratch = Scratch::new();
+    let short = Plan {
+        limit_us: super::phases_tests::FIRST_US + 1_000_000,
+        ..plan()
+    };
+    let (ran, _) = ran(&short, &scratch);
+    assert_eq!(ran.cut.as_ref().map(|cut| cut.what.as_str()), Some("limit"));
+    assert_eq!(ran.opens.len(), 1);
+    let state = Scratch::new();
+    let inputs = inputs(state.path());
+    let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+    let attached = Provenance {
+        io: Some(io.clone()),
+        ..provenance()
+    };
+    let end = ended((&inputs, "made"), Ok(&ran), released(), unstarted, attached);
+    assert_eq!((end.exit, &end.record["cut"]), (1, &"limit".into()));
+    assert_eq!(end.record["io"], io);
 }
 
 #[test]
@@ -3049,6 +3116,25 @@ fn thread_cpu() -> std::time::Duration {
     std::time::Duration::new(spent.tv_sec as u64, spent.tv_nsec as u32)
 }
 
+/// The case checks the order in the source of `generated`, since `std::hint::black_box` provides only a best-effort optimization barrier.
+#[test]
+fn the_generator_sets_its_pattern_up_ahead_of_the_span_it_times() {
+    let measure = include_str!("measure.rs");
+    let from = measure.find("\npub(crate) fn generated(").unwrap();
+    let body = &measure[from..];
+    let body = &body[..body.find("\n}\n").unwrap()];
+    let at = |line: &str| {
+        assert_eq!(body.matches(line).count(), 1, "{line}");
+        body.find(line).unwrap()
+    };
+    let pattern = at("    let mut pattern = std::hint::black_box(Pattern::new(seed, 0, 1));\n");
+    let first = at("    let Some(first) = clock().filter(|&at| at < limit_us) else {\n");
+    let last = at("    let last = clock().filter(|&at| at < limit_us);\n");
+    assert!(pattern < first && first < last, "{pattern} {first} {last}");
+    let ahead = "between two readings of the clock; the compare's pattern is set up ahead of the first of them.";
+    assert_eq!(super::inputs_tests::usage_words().matches(ahead).count(), 1);
+}
+
 #[test]
 fn the_generator_spends_the_processor_time_of_its_pattern_s_compare_between_its_two_readings() {
     use super::measure::{generated, generator};
@@ -3524,11 +3610,26 @@ fn a_whole_run_whose_counts_hold_a_hit_reported_from_the_draining_state_starts_n
     let inputs = inputs(scratch.path());
     let mut ran = whole(&scratch);
     assert!(ran.cut.is_none() && ran.samples.whole());
+    let none = super::ops::Drained::default();
     let two = super::ops::Drained { hit: 2, other: 1 };
+    let five = super::ops::Drained { hit: 5, other: 0 };
     ran.drained = vec![
-        ("steady", super::ops::Drained::default()),
-        ("saturation", two),
+        ("load", none),
+        ("steady", two),
+        ("saturation", five),
+        ("restart", none),
+        ("refill", none),
     ];
+    let (sealing, stored) = published(scratch.path(), ran.samples.text(), None);
+    assert!(sealing.is_some() && stored.is_some());
+    let mut ran = shed(ran);
+    assert!(ran.samples.text().is_empty());
+    let names: Vec<&str> = ran.drained.iter().map(|&(phase, _)| phase).collect();
+    assert_eq!(
+        names,
+        super::phases::PHASES,
+        "the shed run's counts stand in the order the phases ran"
+    );
     let started = std::cell::Cell::new(false);
     let judge = || {
         started.set(true);
@@ -3538,8 +3639,16 @@ fn a_whole_run_whose_counts_hold_a_hit_reported_from_the_draining_state_starts_n
     assert_eq!((end.exit, end.measures.len(), started.get()), (1, 0, false));
     assert_eq!(
         end.record["cut"],
-        "saturation: 2 of its hits reported from the draining state"
+        "steady: 2 of its hits reported from the draining state"
     );
+    let counted = serde_json::json!({
+        "load": {"hit": 0, "other": 0},
+        "steady": {"hit": 2, "other": 1},
+        "saturation": {"hit": 5, "other": 0},
+        "restart": {"hit": 0, "other": 0},
+        "refill": {"hit": 0, "other": 0},
+    });
+    assert_eq!(end.record["gets_reported_from_draining"], counted);
     assert_eq!(
         (&end.record["exit"], &end.record["measures"]),
         (&1.into(), &0.into())

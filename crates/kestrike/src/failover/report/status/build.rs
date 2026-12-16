@@ -8,8 +8,11 @@
 //!   in progress, held or exhausted is `Cold`. Then a lost owner reads `Fresh`; then, while the owner's report is fresh,
 //!   a held restart's diagnostic entry in that report (`observe::held_entry`) is `Blocked`, whatever verdict short of
 //!   lost the owner has, and otherwise its entry decides: held or parked, a held tenure, or an unloadable metadata
-//!   outcome is `Blocked`; serving is `Served`; withdrawn, closed or closing is `Withdrawn`; every other state is
-//!   `Recovering`. Every other shard reads `Silent`.
+//!   outcome is `Blocked`; a serving entry with no `refusal` is `Served`; withdrawn, closed or closing is
+//!   `Withdrawn`; every other entry is `Recovering`. Every other shard reads `Silent`.
+//! - SERVED-ADMITS-READS: a shard counts as `Served` only where its owner's entry reads serving and its
+//!   [`VolumeEntry::refusal`] is `None`. A serving entry that carries a refusal reads `Blocked` under the held,
+//!   parked and unloadable rules and `Recovering` otherwise, so its shard takes an exception row.
 //! - STALE-SERVING: an entry of a fresh report, one whose last advance lies within the fresh window, that reads
 //!   serving for a shard at a tenure below the shard record's `(g, 2E)` is stale once per host and shard, and counts
 //!   once it has been observed stale for longer than the fresh window, so a predecessor's last report from before a
@@ -165,7 +168,7 @@ fn tenure(record: &ShardRecord) -> Option<Tenure> {
     Some((record.generation, epoch))
 }
 
-/// The class the owner's accepted entry gives its shard.
+/// The class the owner's accepted entry gives its shard (SERVED-ADMITS-READS).
 fn entry_class(entry: &VolumeEntry) -> Class {
     if matches!(entry.phase, Some(Phase::Held | Phase::Parked))
         || entry.hold == Some(Hold::Held)
@@ -174,10 +177,11 @@ fn entry_class(entry: &VolumeEntry) -> Class {
         return Class::Blocked;
     }
     match (entry.serving, entry.phase) {
-        (Some(State::Serving), _) => Class::Served,
+        (Some(State::Serving), _) | (None, Some(Phase::Serving)) if entry.refusal.is_none() => {
+            Class::Served
+        }
         (Some(State::Withdrawn | State::Closed), _)
         | (None, Some(Phase::Withdrawn | Phase::Closing)) => Class::Withdrawn,
-        (None, Some(Phase::Serving)) => Class::Served,
         _ => Class::Recovering,
     }
 }
