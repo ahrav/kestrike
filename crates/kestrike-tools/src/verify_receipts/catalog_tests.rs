@@ -873,7 +873,7 @@ const ROOTED_SOURCES: [(&str, &str); 13] = [
     ),
     (
         "crates/kit/Cargo.toml",
-        "[package]\nname = \"kit\"\nautotests = false\n\n[[test]]\nname = \"cases\"\npath = \"tests/cases.rs\"\n\n[[test]]\n  name='nested'\n  path = 'tests/nested/main.rs' # its root\n",
+        "[package]\nname = \"kit\"\nautotests\t=\tfalse\n\n[[test]]\nname = \"cases\"\npath = \"tests/cases.rs\"\n\n[[test]]\n  name='nested'\n  path = 'tests/nested/main.rs' # its root\n",
     ),
     (
         "crates/kit/tests/cases.rs",

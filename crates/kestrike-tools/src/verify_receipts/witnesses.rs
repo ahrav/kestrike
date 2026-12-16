@@ -248,8 +248,10 @@ pub fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, Fault> 
             name = found;
         } else if let Some(found) = assigned(line, "path") {
             path = Some(found.unwrap_or(line));
-        } else if table == "[package]" && line.replace(' ', "").starts_with("autotests=false") {
-            automatic = false;
+        } else if table == "[package]" {
+            let spaced = |letter: &char| !letter.is_whitespace();
+            let set: String = line.chars().filter(spaced).collect();
+            automatic &= !set.starts_with("autotests=false");
         }
     }
     if TREE_TARGET
