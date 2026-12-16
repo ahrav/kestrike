@@ -7,6 +7,13 @@ pub const RUN_MAX_BYTES: usize = 64;
 pub const CLASSES_MAX: usize = 64;
 /// A class's metadata and body stand in one buffer, so a size is bounded.
 pub const SIZE_MAX_BYTES: u64 = 1 << 32;
+/// The buffer of a class holds up to twice [`SIZE_MAX_BYTES`], rounded up to a word of eight
+/// bytes. A `usize` of 64 bits holds that sum and a narrower one does not, so the driver's files
+/// compile for a 64-bit target alone.
+const _: () = assert!(
+    usize::BITS >= 64,
+    "the driver compiles for 64-bit targets alone"
+);
 pub const CONCURRENCY_MAX: u64 = 1024;
 pub const DURATION_MAX_S: u64 = 86_400;
 

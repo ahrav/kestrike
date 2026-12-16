@@ -17,14 +17,13 @@ mod steady {
 
     impl<C: Client, W: Write> Run<'_, C, W> {
         /// The planted break: the next request starts when the one before it has ended.
-        pub(super) fn steady<'t>(
+        pub(super) fn steady(
             &mut self,
-            requests: &'t [Request],
+            requests: &[Request],
             _begin_us: u64,
             rows: &mut Vec<Option<Row>>,
-        ) -> Result<Vec<&'t Request>, Stop> {
-            self.closed(Phase::Steady, 1, |at, _| requests.get(at), rows)?;
-            Ok(Vec::new())
+        ) -> Result<(), Stop> {
+            self.closed(Phase::Steady, 1, |at, _| requests.get(at), rows)
         }
     }
 }
