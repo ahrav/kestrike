@@ -153,7 +153,7 @@ mod on_files {
     use crate::tools::measure_raw_pair::command::{USAGE, decided, judged, ran, recorded, stored};
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
-        COMMIT, WORKLOAD, plan_text, samples, workload,
+        COMMIT, WORKLOAD, plan_text, samples, tape_sha256, workload,
     };
     use crate::tools::measure_raw_pair::raw::{Opened, Which};
 
@@ -524,10 +524,15 @@ mod on_files {
             planned(plan_text(4, 1)),
             planned(plan_text(4, 1).replace("raw_flush false", "raw_flush true")),
         ];
+        let tapes = [tape_sha256(&workload(), 3), tape_sha256(&asked, 3)];
         let renamed = |which| {
             let text = samples(which, 3).replacen(workload().sha256(), asked.sha256(), 1);
-            assert!(text.contains(&plans[0]), "the fixture's plan");
-            text.replacen(&plans[0], &plans[1], 1)
+            assert!(
+                text.contains(&plans[0]) && text.contains(&tapes[0]),
+                "the fixture's plan and tape"
+            );
+            let text = text.replacen(&plans[0], &plans[1], 1);
+            text.replacen(&tapes[0], &tapes[1], 1)
         };
         let mut flush = with(0, "flush.json", &flushed);
         flush[1] = scratch.0.join("flush-volume.samples");
@@ -620,6 +625,51 @@ mod on_files {
             let (status, out, err) = run(&stale);
             assert_eq!((status, out.as_str()), (1, ""), "{which:?}");
             let sentence = "line 1: was run by another plan than the workload's";
+            assert_eq!(
+                err,
+                format!("measure-raw-pair: {:?}: {sentence}\n", stale[at])
+            );
+            assert!(!record.exists(), "no record for a refused file");
+        }
+        let (status, out, _) = run(&paths);
+        assert_eq!((status, out), (0, printed()));
+        assert!(record.exists(), "the record of the pair that is taken");
+    }
+
+    /// Two files that were run by the tape of the workload and their seed give the seven lines and the record.
+    /// A file whose header names the digest of another tape, here the workload's tape of its other seed, ends
+    /// the command at status 1 at its header, for the volume's file and for the wire's with the other file in
+    /// order: no line stands on standard output and no record is created. The file's rows follow the tape of
+    /// its seed, so the digest alone tells it.
+    #[test]
+    fn lines_ends_at_a_file_that_was_run_by_another_tape() {
+        let (scratch, paths) = planted("raw-pair-tapes");
+        let (taped, other) = (tape_sha256(&workload(), 3), tape_sha256(&workload(), 5));
+        assert_ne!(taped, other, "two seeds give two tapes");
+        let record = scratch.0.join("record.json");
+        let run = |paths: &[PathBuf; 3]| {
+            let (mut out, mut err) = (String::new(), Vec::new());
+            let outcome = decided("linux", "aarch64", &lines(paths, Some(&record)));
+            let written = |text: &str| {
+                out.push_str(text);
+                Ok(())
+            };
+            let status = ran(outcome, written, &mut err);
+            (status, out, String::from_utf8(err).expect("UTF-8"))
+        };
+        for (at, which) in [(1, Which::Volume), (2, Which::Wire)] {
+            let text = samples(which, 3);
+            let header = text.lines().next().expect("the header");
+            assert!(
+                header.contains(&taped),
+                "the tape of the workload and the seed"
+            );
+            let mut stale = paths.clone();
+            stale[at] = scratch.0.join(format!("stale-{at}.samples"));
+            fs::write(&stale[at], text.replacen(&taped, &other, 1)).unwrap();
+            let (status, out, err) = run(&stale);
+            assert_eq!((status, out.as_str()), (1, ""), "{which:?}");
+            let sentence = "line 1: was run by another tape than the one of its workload and seed";
             assert_eq!(
                 err,
                 format!("measure-raw-pair: {:?}: {sentence}\n", stale[at])

@@ -31,11 +31,13 @@ plan prints the figures of the workload file that the raw cases of the cache cra
 line each: object_bytes, metadata_bytes, population_objects, volume_gib, concurrency, steady_s, saturation_s
 and raw_flush, each name and its values separated by single spaces.
 lines reads the raw samples file of the volume and of the wire, builds the tape of their seed again from the
-workload file, in memory, and refuses a file unless: each of its lines is one value of the form, with its
+workload file, in memory and whole, about 30 bytes for each row of the tape, since the tape's digest is
+taken of all of it, and refuses a file unless: each of its lines is one value of the form, with its
 members in the form's order and no white space around it; its header names the workload's kind, its digest,
 one of its seeds and a commit of 40 lowercase hexadecimal digits; both headers name one seed and one commit;
-its facts follow the derivation and end with the SHA-256 of the plan that plan prints for the workload, so a
-file that a raw case ran by another plan is refused; the workload asks for no flush, which the raw volume
+its facts follow the derivation and end with the SHA-256 of the plan that plan prints for the workload and
+the SHA-256 of the tape of the workload and the header's seed, so a file that a raw case ran by another
+plan or by another tape is refused; the workload asks for no flush, which the raw volume
 case refuses; its open part holds the open section's first rate * steady_s rows with their offsets,
 operations and classes; its rate parts hold the depths 1 and concurrency, span saturation_s or longer, hold
 their section's classes in order and hold no more rows in flight than their depth; the rows of a part stand
