@@ -274,6 +274,21 @@ fn each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_ta
     );
 }
 
+fn tools_package(top: &Path, files: &[(&str, &str)]) {
+    let package = top.join("crates/kestrike-tools");
+    let include = |file: &str| format!("include!(concat!(env!(\"OUT_DIR\"), \"/{file}\"));\n");
+    written(
+        &package,
+        &[
+            ("Cargo.toml", "[package]\n"),
+            ("src/lib.rs", "pub mod tools;\n"),
+            ("src/tools/mod.rs", &include("tools.rs")),
+            ("tests/tools.rs", &include("cases.rs")),
+        ],
+    );
+    written(&package, files);
+}
+
 /// A tools package below a directory whose name holds a quote, a backslash, a combining mark
 /// and the word `target_arch`: the lane's reader lists a tool's test of the library and a case's
 /// test of `tools` on both lane architectures. The roots it reads declare each module from the
@@ -282,28 +297,13 @@ fn each_lane_architecture_lists_the_controls_of_a_required_list_on_each_tools_ta
 fn a_tools_package_lists_its_tests_on_both_architectures_wherever_its_checkout_stands() {
     let scratch = Scratch::new("lane-listing-placed");
     let top = scratch.0.join("a\"b\\c\u{301} target_arch");
-    let include = |file: &str| format!("include!(concat!(env!(\"OUT_DIR\"), \"/{file}\"));\n");
-    let (tools, cases) = (include("tools.rs"), include("cases.rs"));
-    written(
+    tools_package(
         &top,
         &[
-            ("crates/kestrike-tools/Cargo.toml", "[package]\n"),
-            ("crates/kestrike-tools/src/lib.rs", "pub mod tools;\n"),
-            ("crates/kestrike-tools/src/tools/mod.rs", &tools),
-            (
-                "crates/kestrike-tools/src/tools/beta/mod.rs",
-                "#[cfg(test)]\nmod tests;\n",
-            ),
-            (
-                "crates/kestrike-tools/src/tools/beta/tests.rs",
-                "#[test]\nfn holds() {}\n",
-            ),
-            ("crates/kestrike-tools/tests/tools.rs", &cases),
-            ("crates/kestrike-tools/tests/grouped/mod.rs", "mod inner;\n"),
-            (
-                "crates/kestrike-tools/tests/grouped/inner.rs",
-                "#[test]\nfn holds() {}\n",
-            ),
+            ("src/tools/beta/mod.rs", "#[cfg(test)]\nmod tests;\n"),
+            ("src/tools/beta/tests.rs", "#[test]\nfn holds() {}\n"),
+            ("tests/grouped/mod.rs", "mod inner;\n"),
+            ("tests/grouped/inner.rs", "#[test]\nfn holds() {}\n"),
         ],
     );
     for arch in Arch::LANE {
@@ -315,6 +315,90 @@ fn a_tools_package_lists_its_tests_on_both_architectures_wherever_its_checkout_s
             let listing = root.lane().lane_listing(&[test], &[module], &[], arch);
             let listing = listing.unwrap();
             assert_eq!(listing, [test], "{target} on {}", arch.name());
+        }
+    }
+}
+
+#[test]
+fn a_tools_module_whose_file_name_holds_target_arch_lists_its_test_on_both_architectures() {
+    let scratch = Scratch::new("lane-listing-named");
+    let top = &scratch.0;
+    tools_package(
+        top,
+        &[
+            ("src/tools/target_arch_probe.rs", "#[test]\nfn holds() {}\n"),
+            (
+                "src/tools/gated.rs",
+                "#[cfg(target_arch = \"x86_64\")]\n#[test]\nfn only_x86() {}\n",
+            ),
+            ("tests/target_arch_cases.rs", "#[test]\nfn holds() {}\n"),
+        ],
+    );
+    let cases = libtest_root(top, "kestrike-tools", "tools").unwrap();
+    let declared = "#[path = \"target_arch_cases.rs\"]\nmod target_arch_cases;";
+    assert!(cases.text().contains(declared), "{}", cases.text());
+    for arch in Arch::LANE {
+        for (target, test, module) in [
+            (
+                "kestrike_tools",
+                "tools::target_arch_probe::holds",
+                "tools::target_arch_probe",
+            ),
+            ("tools", "target_arch_cases::holds", "target_arch_cases"),
+        ] {
+            let root = libtest_root(top, "kestrike-tools", target).unwrap();
+            let listing = root.lane().lane_listing(&[test], &[module], &[], arch);
+            let listing = listing.unwrap();
+            assert_eq!(listing, [test], "{target} on {}", arch.name());
+        }
+    }
+    let library = libtest_root(top, "kestrike-tools", "kestrike_tools").unwrap();
+    let gated = |arch| {
+        let listing = library
+            .lane()
+            .lane_listing(&[], &["tools::gated"], &[], arch);
+        listing.unwrap()
+    };
+    assert_eq!(gated(Arch::X86_64), ["tools::gated::only_x86"]);
+    assert_eq!(gated(Arch::Aarch64), Vec::<String>::new());
+}
+
+/// Rust reads on through a lone carriage return inside a line comment, so `hidden` is comment
+/// text in the tool's file and in the case's file.
+#[test]
+fn a_tools_module_file_with_a_lone_carriage_return_is_refused_beside_a_clean_one_that_lists() {
+    let scratch = Scratch::new("lane-listing-lone-return");
+    let commented = "// note\r#[test]\rfn hidden() {}\n";
+    tools_package(
+        &scratch.0,
+        &[
+            ("src/tools/noted.rs", commented),
+            ("src/tools/clean.rs", "#[test]\nfn holds() {}\n"),
+            ("tests/noted_case.rs", commented),
+            ("tests/clean_case.rs", "#[test]\nfn holds() {}\n"),
+        ],
+    );
+    for (target, noted, file, clean) in [
+        (
+            "kestrike_tools",
+            "tools::noted",
+            "src/tools/noted.rs",
+            "tools::clean",
+        ),
+        ("tools", "noted_case", "tests/noted_case.rs", "clean_case"),
+    ] {
+        let root = libtest_root(&scratch.0, "kestrike-tools", target).unwrap();
+        let lane = root.lane();
+        for arch in Arch::LANE {
+            let fault = lane.lane_witness(noted, arch).unwrap_err();
+            assert_eq!(fault.class(), "OSError", "{fault}");
+            let reason = fault.reason().to_str().unwrap();
+            let words = "line 1: a carriage return with no line feed behind it";
+            assert!(reason.starts_with(words), "{fault}");
+            assert!(reason.contains(file), "{fault}");
+            let listing = lane.lane_listing(&[], &[clean], &[], arch);
+            let listing = listing.unwrap();
+            assert_eq!(listing, [format!("{clean}::holds")], "{target}");
         }
     }
 }
