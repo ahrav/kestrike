@@ -847,12 +847,17 @@ struct RemovalDraw {
     service: u64,
     /// The sectors of the removal's block that the damage changes, one bit a sector, at least one.
     sectors: u8,
+    /// The certified end the harness gives the tenure's suffix in the store record, from 0 to the LSN of the
+    /// removal's block. Every object published ahead of the removal takes one block of the suffix, so that LSN is
+    /// their count, and at that end the removal's block is the first block at the certified end.
+    certified: u64,
 }
 
 impl RemovalDraw {
     /// The draw of `root`: one to five bystanders split at a drawn place around the entry, the objects as a walk
     /// from a drawn one among the 50 whose keys the fixture's index places, a body length of 1 to 200 bytes, up to
-    /// three ticks and two further service drains, and a nonempty set of the block's eight sectors.
+    /// three ticks and two further service drains, a nonempty set of the block's eight sectors, and a certified
+    /// end from 0 to the count of the bystanders and the entry.
     fn of(root: u64) -> Self {
         let mut rng = super::super::super::seeded::SplitMix64::new(root);
         let bystanders = 1 + rng.below(5) as usize;
@@ -872,6 +877,7 @@ impl RemovalDraw {
             idle: rng.below(4),
             service: rng.below(3),
             sectors: 1 + rng.below(255) as u8,
+            certified: rng.below(bystanders as u64 + 2),
         }
     }
 
@@ -910,8 +916,9 @@ struct RemovalSeen {
     damage: u32,
     tails: u32,
     installed: u64,
-    /// The LSN of the removal's block, and the LSN to which the load read the tenure's suffix whole: its first
-    /// hole, or its recorded end where it has none; `None` when the load did not end open or raised no such end.
+    /// The LSN of the removal's block, and the certified end the load raised for the tenure's suffix, which is the
+    /// LSN to which it read the suffix whole: its first hole, or its recorded end where it has none; `None` when
+    /// the load did not end open or raised no end, as where the store record's certified end stands at that LSN.
     r: u64,
     whole: Option<u64>,
     /// What the lookups of the entry's key and of each bystander's gave, the bystanders in publication order;
@@ -931,7 +938,7 @@ struct RemovalSeen {
 ///
 /// 1. A tenure over an open suffix publishes the bystanders and the entry, then publishes one capture pass through
 ///    the store double, whose record names from then on that pass's checkpoint, its cut and the tenure's suffix
-///    with the certified end the harness gave it.
+///    with the certified end the harness gave it, which the root draws from 0 to `r`.
 /// 2. The entry is removed as `removal` says. The log's head `r` is read first, so the removal's record lands in
 ///    block `r`.
 /// 3. The tenure ticks until the durable prefix passes `r`.
@@ -980,7 +987,7 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     let suffix = Suffix {
         session,
         start: 0,
-        certified: 0,
+        certified: draw.certified,
         end: 16,
     };
     let records = shard_store_with(named(), false, 4, (0, &[suffix]));
@@ -1044,6 +1051,12 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
     assert!(
         idle,
         "premise (step 2): the log is idle ahead of the removal, so the removal's record lands in block r"
+    );
+    assert_eq!(
+        r,
+        draw.bystanders().count() as u64 + 1,
+        "premise (step 2): each object published ahead of the removal took one block of the suffix, so the \
+         certified ends a root draws reach r"
     );
     match removal {
         Removal::EvictedRefilled => {
@@ -1226,12 +1239,17 @@ fn judge_removal(seen: &RemovalSeen) {
     use Removal::{EvictedRefilled, Replaced, ReplacedRefilled};
     let draw = &seen.draw;
     let intact = seen.at_rest == Intact;
-    let hole = Some(seen.r + u64::from(intact));
+    // The load read the suffix whole to its first hole and raises the certified end to it. Where the drawn
+    // certified end is r itself, a hole at r raises none, and any other first hole of a replay from r lies above r
+    // and raises one.
+    let end = seen.r + u64::from(intact);
+    let hole = (end > draw.certified).then_some(end);
     assert_eq!(
         (seen.outcome, seen.damage, seen.tails, seen.whole),
         (MetadataOutcome::Open, 0, 1, hole),
         "the load ends open and reports no suffix damage and one tail, which behind the damage is block r, the \
-         first hole of the suffix, and behind the intact block the block after it: {seen:?}"
+         first hole of the suffix, and behind the intact block the block after it, and it raises the certified \
+         end to that hole unless the store record's stands there: {seen:?}"
     );
     let entry = key(draw.entry);
     let own = bytes(&entry, &draw.body(draw.entry));
@@ -1299,7 +1317,8 @@ const REMOVAL_SWEEP_ROOTS: u64 = 500;
 /// The roots the seeded test pins. Root 33538 draws the entry published first with a one-byte body, no tick and no
 /// further service drain, and damage in sectors behind the block's header. Root 7897 draws the entry published last
 /// with a 196-byte body and damage in the header's sector alone. Root 3857 draws the entry between five
-/// bystanders, three ticks, two further service drains and damage in all eight sectors.
+/// bystanders, three ticks, two further service drains and damage in all eight sectors. The first two draw the
+/// certified end 1, below their removal's blocks 2 and 3, and root 3857 draws 6, the LSN of its removal's block.
 const REMOVAL_ROOTS: [u64; 3] = [33538, 7897, 3857];
 
 /// Runs the damaged-removal history under each of `roots` with the medium changed as `at_rest` says, each removal
@@ -1326,12 +1345,14 @@ fn removals_hold(at_rest: AtRest, roots: impl IntoIterator<Item = u64>) {
 /// A removal's durable block, above the certified end, is damaged at rest after the removed entry's slot returned:
 /// the entry is evicted or replaced, its record's block persists, slot service returns its unit, a fill of another
 /// key takes the unit in two of the three removals, the tenure is lost, and the block then fails its header check
-/// or its chunk checksum. Under each of 500 roots the successor's load ends open and takes the block for the
-/// unflushed tail with no suffix damage, so the tombstone is lost and the load restores the entry. A read of the
-/// entry's key then delivers nothing that is not the entry's own published bytes: over the refill's record it ends
-/// in the header's key refusal with no byte, and where nothing took the unit it completes with the entry's bytes.
-/// Every bystander serves its own bytes. The load installs the bystanders and that one restored entry, and a
-/// replacement's new entry is lost with the damaged block.
+/// or its chunk checksum. The root draws the store record's certified end from 0 to the block's LSN, so the block
+/// lies above the certified blocks in every run and is the first block at the certified end in some. Under each
+/// of 500 roots the successor's load ends open and takes the block for the unflushed tail with no suffix damage,
+/// so the tombstone is lost and the load restores the entry. A read of the entry's key then delivers nothing that
+/// is not the entry's own published bytes: over the refill's record it ends in the header's key refusal with no
+/// byte, and where nothing took the unit it completes with the entry's bytes. Every bystander serves its own
+/// bytes. The load installs the bystanders and that one restored entry, and a replacement's new entry is lost with
+/// the damaged block.
 #[test]
 fn a_durable_remove_block_damaged_above_the_certified_end_after_its_slot_returned_is_read_as_the_tail_and_no_hit_serves_another_identitys_bytes()
  {
@@ -1353,17 +1374,23 @@ fn the_damaged_remove_block_history_and_its_sibling_hold_under_their_pinned_root
     let shapes = REMOVAL_ROOTS.map(|root| {
         let draw = RemovalDraw::of(root);
         let around = (draw.before.len(), draw.after.len());
-        (around, draw.len, (draw.idle, draw.service), draw.sectors)
+        (
+            around,
+            draw.len,
+            (draw.idle, draw.service),
+            draw.sectors,
+            draw.certified,
+        )
     });
     assert_eq!(
         shapes,
         [
-            ((0, 1), 1, (0, 0), 0b0010_1110),
-            ((2, 0), 196, (1, 2), 1),
-            ((1, 4), 172, (3, 2), 0xff)
+            ((0, 1), 1, (0, 0), 0b0010_1110, 1),
+            ((2, 0), 196, (1, 2), 1, 1),
+            ((1, 4), 172, (3, 2), 0xff, 6)
         ],
         "premise: the pinned roots draw the bystanders ahead of the entry and behind it, the body length, the \
-         ticks and further service drains, and the damaged sectors they were pinned for"
+         ticks and further service drains, the damaged sectors and the certified end they were pinned for"
     );
     removals_hold(AtRest::Damaged, REMOVAL_ROOTS);
     removals_hold(AtRest::Intact, REMOVAL_ROOTS);
