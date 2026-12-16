@@ -709,18 +709,30 @@ fn a_block_import_named_for_a_module_helper_fails_the_scan() {
     let send = "fn send(rule: &str) { Failure::Violation(0, rule); } macro_rules! wrap { ($($t:tt)*) => {}; } mod provider { pub type other = u32; }";
     let fixture =
         |block: &str| format!("{send}\npub fn run() {{\nsend(\"kept\");\n{{\n{block}\n}}\n}}");
-    for block in [
-        "use crate::provider::other as send;\nsend(\"hidden call\");",
-        "use crate::provider::other as send;\nwrap! { const send: u8 = 0; }\nsend(\"hidden call\");",
-        "use crate::provider::other as send;\n{\nwrap! { const send: u8 = 0; }\nsend(\"hidden call\");\n}",
+    for (block, failures) in [
+        (
+            "use crate::provider::other as send;\nsend(\"hidden call\");",
+            &["fixture.rs:6:1: send may name a block import"][..],
+        ),
+        (
+            "use crate::provider::other as send;\nlet _: send = 0;\nwrap! { const send: u8 = 0; }\nsend(\"hidden call\");",
+            &[
+                "fixture.rs:4:1: opaque block macro can call helper send",
+                "fixture.rs:8:1: send may name a block import",
+            ][..],
+        ),
+        (
+            "use crate::provider::other as send;\n{\nwrap! { const send: u8 = 0; }\nsend(\"hidden call\");\n}",
+            &["fixture.rs:6:1: opaque block macro can call helper send"][..],
+        ),
+        (
+            "use crate::provider::other as send;\ntake(send);",
+            &["fixture.rs:6:6: send used other than as a call"][..],
+        ),
     ] {
         let report = ast_scan(&fixture(block));
         assert_eq!(report.rules, [String::from("kept")].into(), "{block}");
-        assert_eq!(
-            report.failures,
-            ["fixture.rs:5:31: opaque block import can call helper send"],
-            "{block}"
-        );
+        assert_eq!(report.failures, failures, "{block}");
     }
     for (block, rules) in [
         (

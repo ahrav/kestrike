@@ -68,8 +68,9 @@ fn item_attrs(item: &Item) -> &[Attribute] {
 enum Binding {
     Rule(Arc<Bound>, bool),
     Callable(usize, Callee),
-    /// The index identifies the candidate local callable.
-    Undetermined(usize),
+    /// A block import binds the name, and the import can stand outside the value namespace.
+    /// The index identifies the local callable that the name can still read.
+    Undetermined(Option<usize>),
 }
 
 enum Callee {
@@ -652,12 +653,17 @@ impl<'ast> Visit<'ast> for Index {
         {
             self.push(expr.span(), Event::HistoryName(word.clone()));
         }
-        if parts.len() != 1 || self.lookup(&parts[0]).is_none() {
-            self.push(expr.span(), Event::Reference(parts, None));
-        } else if let Some(Binding::Callable(id, _) | Binding::Undetermined(id)) =
-            self.lookup(&parts[0])
-        {
-            self.push(expr.span(), Event::Reference(parts, Some(*id)));
+        let local = match self.lookup(&parts[0]) {
+            Some(&Binding::Callable(id, _) | &Binding::Undetermined(Some(id)))
+                if parts.len() == 1 =>
+            {
+                Some(Some(id))
+            }
+            Some(Binding::Rule(..)) if parts.len() == 1 => None,
+            _ => Some(None),
+        };
+        if let Some(local) = local {
+            self.push(expr.span(), Event::Reference(parts, local));
         }
         visit::visit_expr_path(self, expr);
     }
@@ -686,7 +692,7 @@ impl<'ast> Visit<'ast> for Index {
                 };
                 let (local, undetermined) = match binding {
                     Some(Binding::Callable(id, _)) => (Some(*id), false),
-                    Some(Binding::Undetermined(id)) => (Some(*id), true),
+                    Some(Binding::Undetermined(id)) => (*id, true),
                     _ => (None, false),
                 };
                 let generic = callee.qself.is_some()
@@ -695,7 +701,7 @@ impl<'ast> Visit<'ast> for Index {
                         .segments
                         .iter()
                         .any(|seg| !seg.arguments.is_empty());
-                let shadowed = binding.is_some() && local.is_none();
+                let shadowed = matches!(binding, Some(Binding::Rule(..)));
                 if path.last().is_some_and(|last| last == "Some") {
                     self.return_value(callee.span(), &call.args);
                 }
@@ -854,9 +860,11 @@ impl<'ast> Visit<'ast> for Index {
         let mut unbound = BTreeSet::new();
         for name in declared.iter().chain(&defined) {
             match self.lookup(name) {
-                Some(&Binding::Callable(id, _) | &Binding::Undetermined(id)) => hidden.push(id),
+                Some(&Binding::Callable(id, _) | &Binding::Undetermined(Some(id))) => {
+                    hidden.push(id)
+                }
                 Some(Binding::Rule(..)) => {}
-                None => {
+                Some(Binding::Undetermined(None)) | None => {
                     unbound.insert(name.clone());
                 }
             }
@@ -1177,24 +1185,10 @@ impl Index {
             return;
         }
         match self.lookup(&key) {
-            Some(Binding::Callable(id, _) | Binding::Undetermined(id)) => {
-                let id = *id;
-                self.bind(ident, Binding::Undetermined(id));
-            }
-            enclosing => {
-                // The binding below hides the block's calls of this name. An import confined to
-                // other namespaces leaves a same-named module helper callable if one exists.
-                if enclosing.is_none() {
-                    let event = Event::Opaque {
-                        name: "block import".to_owned(),
-                        words: BTreeSet::from([key]),
-                        constants: BTreeSet::new(),
-                        sink: false,
-                    };
-                    self.push(ident.span(), event);
-                }
-                self.unavailable(ident)
-            }
+            Some(&Binding::Callable(id, _)) => self.bind(ident, Binding::Undetermined(Some(id))),
+            Some(&Binding::Undetermined(id)) => self.bind(ident, Binding::Undetermined(id)),
+            Some(Binding::Rule(..)) => self.unavailable(ident),
+            None => self.bind(ident, Binding::Undetermined(None)),
         }
     }
 
@@ -1321,9 +1315,9 @@ impl Index {
     }
 
     fn bound_closure(&self, name: &str) -> Option<(usize, bool)> {
-        let id = match self.lookup(name)? {
-            &Binding::Callable(id, Callee::Closure { mutable }) => return Some((id, mutable)),
-            &Binding::Undetermined(id) => id,
+        let id = match *self.lookup(name)? {
+            Binding::Callable(id, Callee::Closure { mutable }) => return Some((id, mutable)),
+            Binding::Undetermined(Some(id)) => id,
             _ => return None,
         };
         self.scopes
@@ -1350,7 +1344,11 @@ impl Index {
         let mut names: Vec<String> = token_names(tokens)
             .into_iter()
             .filter(|name| {
-                rule_name(name) || matches!(self.lookup(name), Some(Binding::Rule(_, true)))
+                rule_name(name)
+                    || matches!(
+                        self.lookup(name),
+                        Some(Binding::Rule(_, true) | Binding::Undetermined(None))
+                    )
             })
             .collect();
         names.extend(header_names(tokens));
@@ -1408,9 +1406,9 @@ impl Index {
     fn mark_named(&mut self, stream: &TokenStream) {
         for name in token_names(stream) {
             match self.lookup(&name) {
-                Some(Binding::Rule(_, true)) | None => {}
+                Some(Binding::Rule(_, true) | Binding::Undetermined(None)) | None => {}
                 Some(Binding::Rule(bound, false)) => bound.changed.store(true, Relaxed),
-                Some(&Binding::Callable(id, _) | &Binding::Undetermined(id)) => {
+                Some(&Binding::Callable(id, _) | &Binding::Undetermined(Some(id))) => {
                     self.mark_reassigned(id)
                 }
             }
