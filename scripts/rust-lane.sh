@@ -234,7 +234,7 @@ on_signal() {
     return
   fi
   trap '' TERM INT
-  if [ -z "$QUINT_UNCHECKED" ]; then
+  if [ -z "${QUINT_UNCHECKED-}" ]; then
     [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt" 2>/dev/null || true
     printf '143\n' > "$EVIDENCE/exit.txt"
   fi
@@ -318,7 +318,7 @@ quint_refused() {
 
 fail() {
   local unwritten
-  [ -z "$QUINT_UNCHECKED" ] || quint_refused "$1"
+  [ -z "${QUINT_UNCHECKED-}" ] || quint_refused "$1"
   echo "::error::$1"
   # `command -p` uses the system's standard search path, independent of the caller's `PATH`, and `set +h` keeps
   # each lookup off the command hash, which Bash 5.1 reads ahead of the standard path.
