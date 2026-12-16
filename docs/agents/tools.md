@@ -291,8 +291,8 @@ Linux 6.9. Three cases of the failure line need Linux 6.4, where a pipe takes a 
 `RWF_NOWAIT`: `a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sigkill`,
 `a_failed_start_whose_descriptor_2_has_no_reader_ends_by_sigkill`, for its row of a pipe with a
 reader, and `the_line_is_written_whole_where_descriptor_2_takes_it_at_once_and_left_out_elsewhere`,
-for its rows of a pipe. The row of a socket with a peer in the second and the row of a socket with
-room in the third need Linux 6.5, where a socket takes one. The third's row of a named FIFO requires
+for its rows of a pipe. The row of a socket with a peer in the second and the rows of a socket with
+room and of a full socket in the third need Linux 6.5, where a socket takes one. The third's row of a named FIFO requires
 a kernel that answers
 `RWF_NOWAIT` on a named FIFO with `EOPNOTSUPP`, as Linux 6.12 does. A character device on
 descriptor 2 other than the null device, a terminal included, takes no failure line, and no more
