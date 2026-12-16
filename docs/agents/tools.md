@@ -2502,7 +2502,10 @@ supervisor, and the batch pool, as the command of `reach-measure hold` in a copr
 lines at each of its three starts and with no function: the coprocess gives the tool the read end of a stop pipe as descriptor 3 and the
 write end of a status pipe as descriptor 4, the script moves its own two ends to descriptors of its
 own, and it waits in `builtin read` on the status end, with `IFS` empty, for the tool's answer, the
-first line there that is not empty. The script sets `TMOUT` empty at its entry, so an inherited
+first line there that is not empty. Each coprocess unsets `MAKEFLAGS`, `MFLAGS` and
+`CARGO_MAKEFLAGS` ahead of the tool's launcher, whose build inherits descriptors 3 and 4: a
+jobserver client of that build then reads no flag that names those two numbers as a jobserver's
+ends. The script sets `TMOUT` empty at its entry, so an inherited
 `TMOUT` ends no `read` of that wait, also where the tool's launcher takes longer than it to start
 the tool. The
 tool checks that both descriptors are pipe ends of the right side, refuses an `O_PATH` descriptor and
@@ -2543,13 +2546,18 @@ the tool read and could not open a descriptor on stays with it for the next try.
 the number of the signal that stopped the start, also where the child had ended
 ahead of that SIGKILL, and 125 where the start does not return within 10
 seconds or where a failed wait on the start, with no stop requested, cut it, whatever the child's
-status. Without `--group`, a child that reads as running when the start returns it has run
-`execve`, and where the SIGKILL that the tool then sends it ends it the answer is 125, as for the
-SIGKILL at 60 seconds below. At the first stop behind
+status. Without `--group` the answer is 125 as well where a SIGKILL of the tool ended the child,
+the one through its descriptor during the start or the one that the tool sends a child that reads
+as running when the start returns it, as for the SIGKILL at 60 seconds below: the child reports its
+process ID ahead of `execve`, so the SIGKILL during the start can end a child that runs its
+command. At the first stop behind
 the start the tool sends the child one stop signal and SIGCONT, so a child that job control stopped
 takes the stop signal, and sends it SIGKILL through its descriptor, and with `--group` to its group,
 where it runs 60 seconds behind them; a child that stays unreaped 10 seconds behind that SIGKILL
-gets 125 and no reap. Behind the end that the process descriptor reports, the tool reaps the child
+gets 125 and no reap. The 60 seconds and the 10 seconds are deadlines on the monotonic clock, which
+runs on while a job-control stop holds the tool: the tool's wait on the process descriptor behind
+the stop signal wakes each second and reads that clock, so a tool that resumes past a deadline acts
+on it within one second. Behind the end that the process descriptor reports, the tool reaps the child
 within 10 seconds and writes 125 where no status comes in that time, as where a tracer holds the
 child's end. A child that another SIGKILL ended behind a SIGKILL of the tool that failed reads 128
 plus the stop signal. Without `--group`, a child that this SIGKILL ended reads 125 as well, since what it started, such as the supervisor's command in its own session, may run on. The stop
@@ -2557,8 +2565,12 @@ signal is the first of SIGTERM, SIGHUP and SIGINT that the tool did not inherit 
 command leads a process group of its own, which takes the stop signal and SIGCONT, and the group
 takes both again at the command's end, ahead of the reap. The tool keeps the ended leader unreaped
 then, so the group's ID names that group alone, and scans `/proc` for a running member of the group
-every 0.1 seconds: the group takes SIGKILL where a member runs 60 seconds behind that second stop
-signal, and the tool writes 125 where a member runs 10 seconds behind the SIGKILL, else its answer
+every 0.1 seconds. A scan can miss a process that a member started behind the scan's listing of
+`/proc`, so the group takes SIGKILL behind the first scan that finds no running member, and at the
+latest where a member runs 60 seconds behind that second stop signal. A process that SIGKILL ends
+starts no other, so a scan behind that SIGKILL that finds no running member shows the group's end.
+The tool writes 125 where a member runs 10 seconds behind the SIGKILL or where the SIGKILL was not
+sent, else its answer
 by the command's own status, so that answer comes behind the end of every member;
 `timeout --foreground` leaves each batch worker in that group. A scan counts only where the last
 entry at `/proc` of the tool's mount table is a procfs whose `hidepid` option, where it has one,
@@ -2606,7 +2618,8 @@ supervisor's grace of 30 seconds and its reap of 10 seconds, or with 125 where t
 with 125. A second signal behind the trap's first command changes neither the stop nor the status. A SIGHUP, SIGINT or SIGTERM to the
 group reaches the supervisor, the tool and the tool's launcher as well, members of that group; where it ends
 that launcher ahead of its `exec` of the tool, during its build among them, no command starts and the
-script ends with the signal's code. Bash starts a coprocess
+script ends with the signal's code once the last process of that build has ended: the build
+inherits the status end as its descriptor 4, and the trap reads the status end to its end. Bash starts a coprocess
 with SIGQUIT ignored while job control is off, so the coprocess sets SIGQUIT to ignored
 (`trap "" QUIT`) and replaces its subshell with the tool's launcher through `exec`; the tool, its
 command and the build each launcher makes take SIGINT as the script inherited it and ignore SIGQUIT.
@@ -2632,7 +2645,9 @@ script's read of the status pipe, whose write end is the tool's descriptor 4, wh
 marks close-on-exec and its command does not inherit: where the tool ended with no answer behind
 the start of its command, as a SIGKILL of the tool leaves it, the pipe ends with the tool, and a
 signal to the script ends the script with that
-signal's code, where 125 would say that the command may run; and a second signal that Bash reads
+signal's code, where 125 would say that the command may run; ahead of the launcher's `exec` of the
+tool, the launcher's build holds the status end as well, so the script's read and a trap's read
+last until the last process of that build has ended, also where a SIGKILL ended the launcher alone; and a second signal that Bash reads
 ahead of the first trap's first command runs its own trap first, so the script ends with the tool's
 answer to that signal. The exit trap, which
 stands from the creation of the answer's directory to its removal, sets the three signals to `:`, a
@@ -2656,7 +2671,7 @@ where it fails. The script reads the file's lines with `mapfile` in its own shel
 wait for under its traps, and an answer file that cannot be read, is empty or holds more than one
 line ends the script with 125 and
 `measure.sh: the answer file of campaign-executable cannot be read or is empty`, ahead of `STATE`
-and `SCRATCH`. Behind a start that ends inside the bound the supervisor clears what is
+and `SCRATCH`, also where standard error refuses that line. Behind a start that ends inside the bound the supervisor clears what is
 left of the start's group and the script goes on with the start's status. The script ends with 125
 where the supervisor started no command, did not read the start's exit or left a member of the group
 running; a `TOOL_SECONDS` above the limits the supervisor admits ends that way with the supervisor's
