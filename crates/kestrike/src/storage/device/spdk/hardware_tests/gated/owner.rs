@@ -117,6 +117,7 @@ type Domain = Box<dyn FnMut(Option<DomainReport>)>;
 
 thread_local! {
     pub(super) static WRITER_REFUSED: Cell<bool> = const { Cell::new(false) };
+    pub(super) static WIRE_REFUSED: Cell<bool> = const { Cell::new(false) };
     pub(super) static LANE_ENDS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(super) static DOMAIN: RefCell<Option<Domain>> = const { RefCell::new(None) };
     pub(super) static SERVICING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
@@ -1503,7 +1504,6 @@ where
                 unstarted.set(Some("capture clock".to_owned()));
                 return Err(io::ErrorKind::Other.into());
             };
-            sampled.set(Some(read));
             let spawned = match WRITER_REFUSED.with(|refused| refused.replace(false)) {
                 true => Err(io::Error::from(io::ErrorKind::WouldBlock)),
                 false => std::thread::Builder::new()
@@ -1511,16 +1511,28 @@ where
                     .spawn_scoped(threads, writer)
                     .map(drop),
             };
-            if let Err(error) = spawned {
-                let why = format!("open record writer {:?}", error.kind());
+            let writer =
+                (spawned.err()).map(|error| format!("open record writer {:?}", error.kind()));
+            let wire = match WIRE_REFUSED.with(|refused| refused.replace(false)) {
+                true => Err("the client's wire is refused".to_owned()),
+                false => Wire::new(
+                    (&memory, &pool),
+                    (near, net),
+                    shard,
+                    (gated.seed, &gated.shape.classes),
+                ),
+            };
+            let fault = match (&writer, &wire) {
+                (_, Err(why)) | (Some(why), Ok(_)) => Some(why.clone()),
+                (None, Ok(_)) => None,
+            };
+            if let Some(why) = writer {
                 *write.borrow_mut() = Write::Done(Err(why));
             }
-            let wire = Wire::new(
-                (&memory, &pool),
-                (near, net),
-                shard,
-                (gated.seed, &gated.shape.classes),
-            );
+            if let Some(fault) = fault {
+                unstarted.set(Some(fault));
+                return Err(io::ErrorKind::Other.into());
+            }
             *serving.borrow_mut() = Some(wire.map(|wire| Serving {
                 wire,
                 server: None,
@@ -1529,6 +1541,7 @@ where
                 drained: false,
                 cut: None,
             }));
+            sampled.set(Some(read));
             CpuSet::current().and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus))
         };
         let gates = (&gate, StandbyGate::qualified());
@@ -1625,11 +1638,20 @@ where
     };
     if let Opening::Refused(cause) = outcome {
         let exit = unstarted.take().map_or(exit, Exit::Fault);
-        return Err(clocked(refused(
+        let ending = refused(
             (&exit, cause, class),
             (barred.borrow_mut().take(), released),
             (fallback, unpublished, handed.get()),
-        )));
+        );
+        let Write::Done(Err(why)) = write else {
+            return Err(clocked(ending));
+        };
+        let (code, reason) = refusal(Some(Err(why)), &exit);
+        return Err(clocked(Ending {
+            code,
+            reason,
+            ..ending
+        }));
     }
     let Some((open, fresh, session)) = accepted.get() else {
         return Err(clocked(Ending::behind(exit_code(&exit), released)));

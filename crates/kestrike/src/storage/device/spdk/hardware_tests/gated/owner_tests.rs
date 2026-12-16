@@ -4477,6 +4477,66 @@ fn a_refused_writer_thread_ends_serving_at_its_first_turn_with_the_driver_stoppe
 }
 
 #[test]
+fn a_writer_or_a_wire_that_fails_at_the_lane_s_start_starts_no_store_lane() {
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let lanes = Rc::new(Cell::new(0_u32));
+    let ended = Rc::clone(&lanes);
+    super::owner::LANE_ENDS.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || ended.set(ended.get() + 1)));
+    });
+    let writer = "open record writer WouldBlock";
+    let wire = "the client's wire is refused";
+    let both = format!("{writer}; Fault(\"{wire}\")");
+    for (no_writer, no_wire, reason) in [
+        (true, false, writer),
+        (false, true, wire),
+        (true, true, both.as_str()),
+    ] {
+        let setup = owner_setup();
+        let (mut rig, drivers) = rig(&arena);
+        let _writer = no_writer.then(|| Flag::set(&super::owner::WRITER_REFUSED));
+        let _wire = no_wire.then(|| Flag::set(&super::owner::WIRE_REFUSED));
+        let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+        assert_eq!(
+            (
+                tenured.open,
+                tenured.code.as_str(),
+                tenured.reason.as_deref(),
+                &tenured.stopped
+            ),
+            (
+                Opened::Refused,
+                "Exit::Fault",
+                Some(reason),
+                &Stopped::Clean
+            ),
+            "{tenured:?}"
+        );
+        assert_eq!(
+            lanes.get(),
+            0,
+            "{reason}: store lanes that ended, so started, behind the failed start"
+        );
+        assert_eq!(
+            (drivers.get(), rig.stops, rig.contained),
+            (1, 1, 0),
+            "{reason}"
+        );
+        assert_eq!(record(&setup, "cell-open.1")["open"], "refused", "{reason}");
+        assert!(shard_record(&setup).checkpoint.is_none(), "{reason}");
+    }
+    let setup = owner_setup();
+    let (mut rig, _) = rig(&arena);
+    let served = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
+    assert_eq!(
+        (served.open, lanes.get()),
+        (Opened::Cold, 1),
+        "premise: a tenure whose writer and wire start ends the one store lane it started"
+    );
+}
+
+#[test]
 fn the_driver_goes_back_to_the_rig_ahead_of_the_store_lane_s_end() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
