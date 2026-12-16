@@ -45,6 +45,8 @@
 //!   volume. A census slot at the record's target that names such a host keeps its in-flight unit, and
 //!   `Zone::enroll` withholds the step for that census slot. Under SLOT-HOST, such a host with no live attach that
 //!   displaces a live named standby holds no in-flight unit while the hold stands.
+//!   `Zone::crowded` defers the capacity end while the current entry host reports a device-failure hold on the
+//!   shard's active volume.
 //! - HOST-SHARE: `Zone::admit` takes new starts in queue order and checks each host's limits and attachment
 //!   headroom against the census plus the reservations it admitted before. A host's displaced designations and the
 //!   tick's unread shards count toward its `standbys_per_host_max` for a reservation that raises the sum of its
@@ -174,14 +176,29 @@
 //!   replacement's attach event owes one attachment slot (ATTACH-DEBT) and holds a role until the flip makes that
 //!   host the owner.
 //!   A created replacement whose surveyed record reads `Retired` or `Deleted` (`retired`) keeps its step and its
-//!   host, and the step raises `Foreign` (VERIFY-BEFORE-NAMING in `zone_loop::replace`). The role count of
+//!   host, and the step attaches, names and flips nothing. It raises `Foreign` where it reaches its read of that
+//!   record (VERIFY-BEFORE-NAMING in `zone_loop::replace`). Ahead of that read it goes to the abandon where the
+//!   volume reads lost on a complete loss run (ABANDON-ENTRY) and where the loop keeps the entry of its own
+//!   abandon of that receipt attempt, which goes on to the receipt's write (ABANDON-OWED). The role count of
 //!   `Zone::new`, the `picked` tally and the deploy phase's designations (DESIGNATING in `zone_loop::deploy`)
 //!   each count a replacement only while its record reads short of retired.
 //!   A step whose receipt's layout the create step refuses ahead of its spend (CREATE-AFTER-ISSUE in
 //!   `zone_loop::replace`) raises its alarm with no write and no call.
-//! - ATTACH-DEBT: a created replacement whose record holds its attach event owes that event's host one attachment
-//!   slot. The loop keeps each debt in memory under the replacement's volume (`Debts`), so a host is charged once
-//!   for a volume.
+//! - ATTACH-DEBT: a created replacement owes its attach host one attachment slot when its record holds the attach
+//!   event or when this loop's attach record write for that host may have committed. The loop keeps each debt in
+//!   memory under the replacement's volume (`Debts`), so the loop charges each host once per volume.
+//!   A debt starts on the write's host at the write's time when the attach record write of
+//!   `ZoneLoop::record_replacement` returns `Ok` or an error that `may_hold` in `zone_loop::replace` accepts
+//!   (`Debts::wrote`); `Debts::owe` keeps the later of two debt starts for the same volume and host.
+//!   If a write follows a debt that charged the same host for the same volume at survey time, the write marks its
+//!   own new debt (`Debt::retried`).
+//!   A survey starts a debt where it reads a pending receipt whose created volume's record
+//!   `reconcile::unused` admits under the host of its one attach event, while `Debts` holds no entry of that
+//!   volume for that host (`Debts::observe`). A survey reads a listed shard's receipt after reading its shard record,
+//!   active volume and named spare, and the restart read covers the shards the directory omits (Restart).
+//!   One attach record starts one debt:
+//!   `Debts` keeps an ended debt's entry while a survey still reads records that start that debt (`recorded`),
+//!   or leaves the shard's records unread.
 //!   Count: `Zone::headroom` and `Zone::attachable` add the debts that charge a host to the census reservations
 //!   and the plan's own charges where they read the attachment gauge: `Zone::attachable` for every host, the
 //!   shard's owner included, and `Zone::headroom` for a candidate whose attach reads `Attach::Open`.
@@ -215,8 +232,25 @@
 //!   Restart: a new loop holds no debt until a survey reads the records that start one, and a survey reads the
 //!   records of the shards its directory lists. For the shards the directory omits, the loop makes the restart
 //!   read (`ZoneLoop::recall`): one pass on each survey of its first `debt_max_us` whose observation the store
-//!   answered (`Observation::answered`) and whose volume listing the survey read.
+//!   answered (`Observation::answered`) and whose volume listing the survey read. A pass reads the record of each
+//!   due volume. Among volumes missing from the surveyed shard records, `ZoneLoop::due` selects listed volumes
+//!   whose rows state a layout and volumes an earlier survey left unread. A volume record selects the shard it
+//!   names when `reconcile::unused` admits the record under the host of the volume's one attach event. The pass
+//!   reads an omitted shard's records once and uses that read for every volume in the pass that selects it.
+//!   The loop owes the read from its start until a survey reads a volume listing, then at each survey that
+//!   leaves a due volume unread without a loop debt entry for that volume, for at most `debt_max_us` after the
+//!   loop's first survey.
 //!   While the read is owed, every host owes every slot (`Debts::unread`, `Zone::owing`).
+//!   A due volume stays due until a survey reads it, whatever a later listing states for it (`Memory::unread`):
+//!   a volume whose record fails to read or decode, each due volume of a survey that makes no pass, each volume
+//!   due on the last listing if the survey reads no listing, and a volume whose attach record write by this loop
+//!   returns an error that `may_hold` or `changed` in `zone_loop::replace` accepts.
+//!   The survey reads a listed shard's records before the pass reads a volume that selects the shard, so the
+//!   pass rereads the shard's receipt (`ZoneLoop::surveyed`). A receipt that names the volume as created, or a
+//!   failed receipt read, counts the shard's records as unread for that volume, as do a failed survey read of a
+//!   listed shard's records and a failed pass read of an omitted shard's. While the selected shard's records are
+//!   unread, the pass starts the volume's debt from the volume's record alone, on the host of its one attach
+//!   event, and the survey retains the debt entry (`Debts::name`).
 //!   `Debts::recall` ends a debt of an omitted shard whose pending receipt names another volume, or none.
 //!   `ZoneLoop::recall` dates each debt it starts to the loop's first survey, so the debt bound counts from
 //!   restart.
@@ -860,7 +894,7 @@ impl<'a> Zone<'a> {
     }
 
     /// `owing_beside` counts the slots other volumes' debts charge `host`, or every slot while the restart read
-    /// is owed.
+    /// is owed. `placed`'s own debt already accounts for its attachment on the host `Debts::retry` names.
     fn owing_beside(&self, host: Host, placed: Option<VolumeId>) -> u64 {
         let max_us = self.bounds.config().debt_max_us;
         let retry = |volume| self.debts.retry(volume, self.now_us, max_us);
@@ -1624,6 +1658,9 @@ impl<'a> Zone<'a> {
     /// drops that attach's pair. The exits are the owner's drop of an ended entry's pair and a higher pair cap, each
     /// of which lets that host enroll, and the loss or end of that host's attach, after which the entry goes to a
     /// host `choose` accepts with a live, enrolled attach.
+    ///
+    /// `crowded` defers the capacity end while the current entry host reports a device-failure hold on the shard's
+    /// active volume.
     fn crowded(
         &self,
         records: &ShardRecords,

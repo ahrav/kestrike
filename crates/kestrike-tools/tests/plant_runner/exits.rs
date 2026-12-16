@@ -1009,12 +1009,43 @@ fn ended(child: &mut std::process::Child, what: &str) -> std::process::ExitStatu
     }
 }
 
+/// `unread` waits at most 20 s until the FIFO at `pipe` has no open read end: an open for writing
+/// that waits for nothing is refused with `ENXIO` exactly then. A descriptor the case has dropped
+/// stays open in each child that another test thread has forked, until that child's `execve`. Past
+/// the bound, or on another error of the open, it kills and reaps the tool and fails.
+fn unread(pipe: &std::path::Path, child: &mut std::process::Child) {
+    use std::os::unix::fs::OpenOptionsExt;
+    const BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+    let end = std::time::Instant::now() + BOUND;
+    loop {
+        let failed = match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(pipe)
+        {
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => return,
+            Ok(_) => None,
+            Err(error) => Some(error),
+        };
+        if failed.is_some() || std::time::Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "{} keeps a reader for {BOUND:?}, or its open for writing fails: {failed:?}",
+                pipe.display()
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// A standard error that refuses the first progress line ends the run after its cleanup: exit 4, each
 /// plant's worktree removed and unlisted, and no score. The line is that of `p-stale`, whose patch
 /// does not apply; `p-miss`, whose patch applies, waits for its proof, and the run starts no proof
-/// rerun and no `campaign` call after the refused line. The case closes its end of the pipe once the
-/// run holds its first apply check, which follows the work line, so the line it reads is in the pipe
-/// and the write that is refused is a progress line's.
+/// rerun and no `campaign` call after the refused line. Standard error is a FIFO the case holds open
+/// at both ends until the run holds its first apply check, which follows the work line, so the pipe
+/// holds that line alone. The case then closes its descriptor and opens the gate once the FIFO has
+/// no reader, so the write that is refused is the first progress line's.
 #[test]
 fn a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup() {
     let mut fx = Fixture::new();
@@ -1027,13 +1058,19 @@ fn a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup() {
             gate.display()
         ),
     );
+    let (pipe, mut held) = fifo(&fx);
     let env = fx.environment(&[(name, path.as_str())]);
     let args = fx.args(&["p-miss", "p-stale"], &[], None);
     let repo = fx.repo.clone();
     let mut child = fx
         .command(&args, &env, &repo)
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
+        .stderr(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&pipe)
+                .expect("the FIFO opens for the tool's writes"),
+        )
         .spawn()
         .expect("the tool starts");
     marked(&mut child, &arrived, &|| true);
@@ -1041,22 +1078,34 @@ fn a_progress_line_that_cannot_be_written_ends_the_run_after_its_cleanup() {
         fx.work.join("plants/p-miss/tree").exists(),
         "the run holds its first apply check, with that plant's worktree added"
     );
-    let mut err = std::io::BufReader::new(child.stderr.take().expect("a pipe"));
-    let mut line = String::new();
-    std::io::BufRead::read_line(&mut err, &mut line).expect("the work line reads");
-    assert!(line.starts_with("work: "), "{line}");
-    drop(err);
+    let written = drained(&mut held);
+    assert_eq!(
+        String::from_utf8_lossy(&written),
+        format!("work: {}\n", fx.work.display()),
+        "the pipe holds the work line alone"
+    );
+    drop(held);
+    unread(&pipe, &mut child);
     std::fs::write(&gate, "").expect("the gate opens");
     let status = ended(&mut child, "the tool ends after the refused line");
-    assert_eq!(status.code(), Some(4));
+    let (proofs, calls) = (fx.proof_log(), fx.calls(&[]));
+    assert_eq!(
+        status.code(),
+        Some(4),
+        "{status:?}, with the proof reruns {proofs:?} and the `campaign` calls {calls:?}"
+    );
     let listed = fx.git(&["worktree", "list", "--porcelain"]);
     for plant in ["p-miss", "p-stale"] {
-        assert!(!fx.work.join("plants").join(plant).join("tree").exists());
+        let tree = fx.work.join("plants").join(plant).join("tree");
+        assert!(!tree.exists(), "{} stands after the run", tree.display());
         assert!(!listed.contains(plant), "{listed}");
     }
-    assert!(fx.proof_log().is_empty(), "no proof reran after the line");
-    assert!(fx.calls(&[]).is_empty(), "no `campaign` call followed");
-    assert!(!fx.score.exists());
+    assert!(
+        proofs.is_empty(),
+        "a proof reran after the line: {proofs:?}"
+    );
+    assert!(calls.is_empty(), "a `campaign` call followed: {calls:?}");
+    assert!(!fx.score.exists(), "the run wrote {}", fx.score.display());
 }
 
 /// `filled` writes `x` bytes to the FIFO at `path` through a descriptor of its own that waits for no
