@@ -6062,3 +6062,76 @@ fn a_pending_publication_whose_deadline_has_passed_at_second_0_leaves_the_captur
         );
     }
 }
+
+fn covered_around_an_expiry_end_of_another_label(ended: bool) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    let mut first = s.begin_publish(K, A, BODY, None);
+    first.set_version(1);
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let mut retry = s.begin_publish(K, A, BODY, None);
+    retry.set_version(2);
+    s.close_custody(retry, timed_out);
+    let mut other = s.begin_publish(K, B, BODY, Some(10));
+    other.set_version(3);
+    s.close(other, Some(Outcome::Acknowledged));
+    let mut cover = s.begin_invalidate(K);
+    cover.set_covers(Cover::Range { lo: 2, hi: 3 });
+    if ended {
+        s.ended(K, B, VisibilityCause::Expiry);
+    }
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    s.close(cover, Some(Outcome::Acknowledged));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    (s.finish(), hit)
+}
+
+/// The key model accepts a visibility end by expiry ahead of its label's deadline only once the label is
+/// covered or removed, so a cover that alone excuses such an end of another label takes effect before it.
+#[test]
+fn a_cover_that_an_expiry_end_of_another_label_orders_ahead_of_the_hit_leaves_it_unexplained() {
+    let around = |ended: bool| {
+        let (served, hit) = covered_around_an_expiry_end_of_another_label(ended);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let retry = (rows.iter())
+            .rfind(|row| row.kind == ActionKind::Publish && row.label == Some(A))
+            .expect("the cold tenure's retry");
+        let other = (rows.iter())
+            .find(|row| row.kind == ActionKind::Publish && row.label == Some(B))
+            .expect("the publication of the other label");
+        let cover = (rows.iter())
+            .find(|row| row.kind == ActionKind::Invalidate)
+            .expect("the cover");
+        let lookup = (rows.iter())
+            .find(|row| row.kind == ActionKind::Lookup && row.op == hit)
+            .expect("the hit");
+        let end = (rows.iter()).find(|row| row.kind == ActionKind::VisibilityEnded);
+        assert!(retry.pending_effect() && retry.version == Some(2));
+        assert_eq!(other.outcome, Some(Outcome::Acknowledged));
+        assert_eq!((other.version, other.deadline), (Some(3), Some(10)));
+        assert_eq!((log.tag(retry), log.tag(other)), (T1_SECOND, T1_SECOND));
+        assert_eq!(cover.outcome, Some(Outcome::Acknowledged));
+        assert_eq!(cover.covers, Some(Cover::Range { lo: 2, hi: 3 }));
+        assert_eq!((log.domain(cover), lookup.sample()), (T1_SECOND, Some(1)));
+        assert!(other.responded < cover.invoked && cover.invoked < lookup.invoked);
+        assert!(lookup.invoked < cover.responded && cover.responded < lookup.responded);
+        assert_eq!(end.is_some(), ended);
+        if let Some(end) = end {
+            assert_eq!(end.cause, Some(VisibilityCause::Expiry));
+            assert_eq!((end.key(), end.label), (Some(K), Some(B)));
+            assert!(end.records_event() && log.tag(end) == T1_SECOND);
+            assert!(cover.invoked < end.responded && end.responded < lookup.invoked);
+        }
+        (served, hit)
+    };
+    let (covered, hit) = around(true);
+    assert!(revived_at(&covered, hit), "{:?}", check(&covered));
+    let unordered = check(&around(false).0);
+    assert!(matches!(unordered, Verdict::Pass(_)), "{unordered:?}");
+}

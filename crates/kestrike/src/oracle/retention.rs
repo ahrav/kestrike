@@ -843,7 +843,8 @@ impl Member<'_> {
     /// Whether acknowledged `invalidation` covers `publication`, landed in
     /// `landing`, before `bound`, a row of tenure `at`, in every legal order.
     /// The invalidation takes effect before `bound` when it lands below `at`,
-    /// or in `at` where [`precedes`] orders it before `bound`. A cover that
+    /// or in `at` where it takes effect before `bound` in every legal order
+    /// ([`Member::ahead`]). A cover that
     /// names the publication's version then counts in any order against the
     /// publication. An unversioned invalidation then counts when it takes
     /// effect after the publication: above `landing`, or in `landing` where
@@ -868,7 +869,7 @@ impl Member<'_> {
                     && fill.responded < invalidation.invoked
             })
         };
-        (landed < at || (landed == at && ordered(invalidation, bound)))
+        (landed < at || (landed == at && self.ahead(invalidation, bound, landed)))
             && match invalidation.covers {
                 Some(cover) => cover.contains(publication.version),
                 None => {
@@ -877,6 +878,62 @@ impl Member<'_> {
                             && (ordered(publication, invalidation) || filled_before()))
                 }
             }
+    }
+
+    /// Whether acknowledged `invalidation`, landed in `tenure`, takes effect
+    /// before `bound` in every legal order. [`precedes`] orders the two
+    /// rows, or it orders before `bound` a visibility end by expiry of
+    /// another label of the key, recorded in `tenure`, that follows
+    /// `invalidation` in every legal order ([`Member::excused_by`]): the
+    /// key model accepts a visibility end by expiry ahead of its label's
+    /// deadline once an invalidation covers the label.
+    fn ahead(&self, invalidation: &Row, bound: &Row, tenure: Tenure) -> bool {
+        let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
+        ordered(invalidation, bound)
+            || self.live.iter().any(|ended| {
+                ended.kind == ActionKind::VisibilityEnded
+                    && ended.cause == Some(VisibilityCause::Expiry)
+                    && ended.records_event()
+                    && ended.key() == invalidation.key()
+                    && ended.label != self.entry.label
+                    && self.log.tag(ended) == tenure
+                    && ordered(ended, bound)
+                    && self.excused_by(ended, invalidation, tenure)
+            })
+    }
+
+    /// Whether `ended`, a visibility end by expiry recorded in `tenure`,
+    /// follows acknowledged `invalidation` in every legal order. Each
+    /// publication of the end's label that may take hold lands in `tenure`,
+    /// carries a version `invalidation` names, and outlives `ended` when
+    /// only rows other than `invalidation` witness ([`Member::outlives`]).
+    fn excused_by(&self, ended: &Row, invalidation: &Row, tenure: Tenure) -> bool {
+        let mut publications = (self.live.iter().copied())
+            .filter(|publication| {
+                matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
+                    && publication.key() == ended.key()
+                    && publication.label == ended.label
+                    && segments(self.live, publication, self.log).is_some()
+            })
+            .peekable();
+        publications.peek().is_some()
+            && publications.all(|publication| {
+                let other = Member {
+                    rows: self.rows,
+                    live: self.live,
+                    log: self.log,
+                    entry: publication,
+                    dropper: self.dropper,
+                    dropped: self.dropped,
+                    hit: self.hit,
+                    serving: self.serving,
+                    carried: Default::default(),
+                };
+                segments(self.live, publication, self.log) == Some((tenure, tenure))
+                    && (invalidation.covers)
+                        .is_some_and(|cover| cover.contains(publication.version))
+                    && other.outlives(ended, publication, tenure, Some(invalidation))
+            })
     }
 
     /// Whether the sample of `row`, an effect with an unrecorded target,
@@ -960,8 +1017,15 @@ impl Member<'_> {
     /// excused. The key
     /// model accepts a visibility
     /// end of a label that such a removal or cover already took out,
-    /// whatever the label's deadline.
-    fn outlives(&self, ended: &Row, publication: &Row, tenure: Tenure) -> bool {
+    /// whatever the label's deadline. When `apart` identifies a row, only
+    /// other rows can witness expiry, removal, or coverage.
+    fn outlives(
+        &self,
+        ended: &Row,
+        publication: &Row,
+        tenure: Tenure,
+        apart: Option<&Row>,
+    ) -> bool {
         let admits = |row: &Row| match self.log.place(row) {
             Place::In(placed) => placed == tenure,
             Place::AtLeast(floor) => {
@@ -997,6 +1061,7 @@ impl Member<'_> {
                 };
             (sampled || removed || covering)
                 && !std::ptr::eq(*row, ended)
+                && !apart.is_some_and(|apart| std::ptr::eq(*row, apart))
                 && !precedes(self.live, ended, row, tenure, self.log)
         })
     }
@@ -1035,7 +1100,7 @@ impl Member<'_> {
             }
             (ActionKind::VisibilityEnded, _) => {
                 used.cause == Some(VisibilityCause::Expiry)
-                    && self.outlives(used, publication, tenure)
+                    && self.outlives(used, publication, tenure, None)
             }
             _ => false,
         };
