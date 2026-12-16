@@ -351,16 +351,27 @@ fn the_lane_sets_the_variable_on_the_run_outside_the_hold_alone_and_places_that_
 fn each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body() {
     for case in cases() {
         let (module, name) = case.rsplit_once("::").expect("a case is a path");
-        let file = format!("crates/kestrike/src/{}.rs", module.replace("::", "/"));
+        let file = format!("crates/kestrike/src/{}.rs", source_file(module));
         let source =
             fs::read_to_string(top().join(&file)).unwrap_or_else(|error| panic!("{file}: {error}"));
         let head = format!("\n#[test]\nfn {name}() {{\n    run_body(\n        \"{case}\",\n");
         assert_eq!(source.matches(&head).count(), 1, "{case}");
         assert!(
-            source.contains("libc::mount(") || source.contains("mounted("),
+            source.contains("libc::mount(")
+                || source.contains("mounted(")
+                || source.contains("mount_code("),
             "{case}"
         );
     }
+}
+
+/// The file of `module` below `crates/kestrike/src`, without `.rs`: a module `tests` stands in the file
+/// `<parent>_tests.rs` beside its parent's, as the crate's `#[path]` attributes place it.
+pub(crate) fn source_file(module: &str) -> String {
+    module.strip_suffix("::tests").map_or_else(
+        || module.replace("::", "/"),
+        |parent| format!("{}_tests", parent.replace("::", "/")),
+    )
 }
 
 #[test]

@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::bind::fixture::Live;
+use crate::bind::configfs_pin_tests::in_a_copy_by;
+use crate::bind::fixture::{Live, run_body};
 use crate::failover::records::Record;
 use crate::storage::store::Tracked;
 
@@ -1790,41 +1791,43 @@ fn remove_mount_root(root: &Path) {
 /// A dedicated child isolates the fork from the test runner.
 #[test]
 fn a_store_directory_on_another_mount_than_the_state_directory_is_refused() {
-    use crate::bind::configfs_pin_tests::in_a_copy_by;
-    let id = "soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused";
-    crate::bind::fixture::run_body(id, MOUNT_DEADLINE, || {
-        let until = Instant::now() + (MOUNT_DEADLINE - MOUNT_STOP);
-        let code = |outcome: Result<(), i32>| outcome.err().unwrap_or(0);
-        let mounts = mount_root("mounts");
-        let other = in_a_copy_by(until, || code(stores_on_other_mounts(&mounts)));
-        let made = fs::symlink_metadata(mounts.join("state").join(STORE_DIR))
-            .map(|meta| meta.is_dir())
-            .map_err(|error| error.kind());
-        remove_mount_root(&mounts);
-        let split = mount_root("split-view");
-        let behind = in_a_copy_by(until, || {
-            code(stores_behind_a_bind_of_the_state_directory_over_itself(
-                &split,
-            ))
-        });
-        remove_mount_root(&split);
-        let skips = [
-            skipped("the copy with mounts at the store's path", other),
-            skipped("the copy behind a bind of the state directory", behind),
-        ];
-        if other == 0 {
-            assert_eq!(
-                made,
-                Ok(true),
-                "the store directory the same-mount call made stands in the state directory"
-            );
-        }
-        if skips.contains(&true) {
-            crate::bind::fixture::not_run(
-                "this host refuses a mount in a user and mount namespace",
-            );
-        }
-    });
+    run_body(
+        "soak::store::tests::a_store_directory_on_another_mount_than_the_state_directory_is_refused",
+        MOUNT_DEADLINE,
+        || {
+            let until = Instant::now() + (MOUNT_DEADLINE - MOUNT_STOP);
+            let code = |outcome: Result<(), i32>| outcome.err().unwrap_or(0);
+            let mounts = mount_root("mounts");
+            let other = in_a_copy_by(until, || code(stores_on_other_mounts(&mounts)));
+            let made = fs::symlink_metadata(mounts.join("state").join(STORE_DIR))
+                .map(|meta| meta.is_dir())
+                .map_err(|error| error.kind());
+            remove_mount_root(&mounts);
+            let split = mount_root("split-view");
+            let behind = in_a_copy_by(until, || {
+                code(stores_behind_a_bind_of_the_state_directory_over_itself(
+                    &split,
+                ))
+            });
+            remove_mount_root(&split);
+            let skips = [
+                skipped("the copy with mounts at the store's path", other),
+                skipped("the copy behind a bind of the state directory", behind),
+            ];
+            if other == 0 {
+                assert_eq!(
+                    made,
+                    Ok(true),
+                    "the store directory the same-mount call made stands in the state directory"
+                );
+            }
+            if skips.contains(&true) {
+                crate::bind::fixture::not_run(
+                    "this host refuses a mount in a user and mount namespace",
+                );
+            }
+        },
+    );
 }
 
 #[test]
