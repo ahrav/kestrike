@@ -62,6 +62,9 @@ struct Flood {
     lends_slots: bool,
     /// The first turn and the count of the turns in which the device completes no command.
     stall: Option<(u64, u64)>,
+    /// The turn at which client 0 starts a GET of the key it uploads; ten turns later it starts a GET of the
+    /// scene's resident object. Each waits 100 ms.
+    probes_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +92,9 @@ struct Seen {
     exact: bool,
     /// A second upload of client 0, begun once the flood stopped, published.
     recovered: bool,
+    /// Client 0's GET of the key under upload and its GET of the resident object: each one's outcome, or its
+    /// refusal at the client, and the turns it took.
+    probes: Vec<String>,
     /// The PUT core's counts over those turns: consume passes that waited for a write command, write commands
     /// submitted, and PUTs published, timed out and cancelled.
     put: [u64; 5],
@@ -196,6 +202,10 @@ fn declined(scene: &Scene<'_, '_>) -> u64 {
     scene.owner.report().dropped_by[DropReason::Declined as usize]
 }
 
+/// One GET of client 0 beside the flood: its label, the turn it started, its handle or its refusal at the
+/// client, and its outcome with the turns it took.
+type Probe = (&'static str, u64, Result<RequestId, String>, Option<String>);
+
 /// The flooding peer's frames of one turn, handed to its link.
 struct Frames {
     at: u64,
@@ -298,9 +308,35 @@ fn run(flood: Flood) -> Seen {
             (_, Some(get)) => scene.clients[0].outcome(get).is_some(),
             (None, None) => true,
         };
-        while !decided(&scene) && turns < cap {
+        let mut probes: Vec<Probe> = Vec::new();
+        let mut outcome_turn = None;
+        loop {
+            if outcome_turn.is_none() && decided(&scene) {
+                outcome_turn = Some(turns);
+            }
+            let probing = flood.probes_at.is_some_and(|first| {
+                turns <= first + 10
+                    || probes
+                        .iter()
+                        .any(|probe| probe.2.is_ok() && probe.3.is_none())
+            });
+            if (outcome_turn.is_some() && !probing) || turns >= cap {
+                break;
+            }
             if let Some(put) = put {
                 next = supply(&mut scene, put, &object, next);
+            }
+            for (label, name, at_turn) in [("uploading", NAME, 0), ("resident", 1, 10)] {
+                if flood.probes_at.map(|first| first + at_turn) == Some(turns) {
+                    let key = super::owner_tests::key(name);
+                    let started = scene.clients[0].get(key, 0, 1 << 20, now(&scene), 100_000);
+                    probes.push((
+                        label,
+                        turns,
+                        started.map_err(|refused| format!("{refused:?}")),
+                        None,
+                    ));
+                }
             }
             if flood.cancels_at == Some(turns) {
                 let stop = scene.frame(FLOODER, Kind::PutCancel, at, FLOOD_NAME, cancel(serial));
@@ -318,6 +354,15 @@ fn run(flood: Flood) -> Seen {
             if let Some(get) = get {
                 while let Some(fragment) = scene.clients[0].take(get) {
                     bytes.extend_from_slice(fragment.bytes());
+                }
+            }
+            for (_, started, id, ended) in &mut probes {
+                let Ok(id) = id else { continue };
+                while scene.clients[0].take(*id).is_some() {}
+                if ended.is_none()
+                    && let Some(outcome) = scene.clients[0].outcome(*id)
+                {
+                    *ended = Some(format!("{outcome:?} in {} turns", turns + 1 - *started));
                 }
             }
             let copied = scene.owner.put_turn_copy_bytes();
@@ -342,6 +387,19 @@ fn run(flood: Flood) -> Seen {
         let upload = put.and_then(|put| scene.clients[0].put_outcome(put));
         let read = get.and_then(|get| scene.clients[0].outcome(get));
         let declined = declined(&scene) - declined_before;
+        let probes = probes
+            .into_iter()
+            .map(|(label, _, id, ended)| {
+                if let Ok(id) = id {
+                    assert!(scene.clients[0].retire(id), "the probe {label} ended");
+                }
+                match (id, ended) {
+                    (Err(refused), _) => format!("{label}: refused {refused}"),
+                    (Ok(_), Some(ended)) => format!("{label}: {ended}"),
+                    (Ok(_), None) => format!("{label}: undecided"),
+                }
+            })
+            .collect();
         let mut put_counts = put_counts(&scene);
         for (count, before) in put_counts.iter_mut().zip(put_before) {
             *count -= before;
@@ -360,7 +418,7 @@ fn run(flood: Flood) -> Seen {
         seen = Some(Seen {
             upload,
             read,
-            turns,
+            turns: outcome_turn.unwrap_or(turns),
             resends_sent: frames.resends_sent,
             declined,
             debited,
@@ -370,6 +428,7 @@ fn run(flood: Flood) -> Seen {
             answers,
             exact,
             recovered,
+            probes,
             put: put_counts,
         });
     });
@@ -392,6 +451,7 @@ fn resends(copy_bytes: usize, batch: u32, resends_a_turn: usize, kept: Kept) -> 
         flood_wait_ms: 1_000,
         lends_slots: false,
         stall: None,
+        probes_at: None,
     }
 }
 
@@ -432,6 +492,9 @@ fn row(label: &str, flood: Flood) -> Seen {
         );
         if flood.stall.is_some() {
             println!("debits {label} {:?}", seen.first_debits);
+        }
+        if flood.probes_at.is_some() {
+            println!("probes {label} {:?}", seen.probes);
         }
     }
     seen
@@ -493,6 +556,16 @@ fn outside_flood_resends_against_the_copy_budget() {
         row("stalled", stalled);
     }
     let stopping = resends(3 * FRAGMENT, 8, 3, Kept::Held);
+    for resends_a_turn in [0, 2, 3] {
+        row(
+            "probed",
+            Flood {
+                resends_a_turn,
+                probes_at: Some(50),
+                ..stopping
+            },
+        );
+    }
     for flood_wait_ms in [1_000, 30_000] {
         row(
             "long",
@@ -786,4 +859,42 @@ fn outside_flood_admission_order_against_the_copy_budget() {
             );
         }
     }
+}
+
+/// While the resends stop client 0's upload, its GET of the key under upload parks behind the fill and ends
+/// `TimedOut` at the GET's own deadline of 100 ms. Its GET of the scene's resident object, started ten turns
+/// later, is refused `RequestPressure`: the upload and the parked GET hold the peer's two request records. With
+/// no resend both GETs complete.
+#[test]
+fn the_stopped_uploads_peer_has_its_get_parked_and_its_next_get_refused() {
+    let probed = |resends_a_turn: usize| {
+        run(Flood {
+            resends_a_turn,
+            probes_at: Some(50),
+            ..resends(3 * FRAGMENT, 8, 3, Kept::Held)
+        })
+    };
+    assert_eq!(
+        OWNER.peer_requests, 2,
+        "premise: a peer holds two request records"
+    );
+    let alone = probed(0);
+    assert_eq!(
+        alone.probes,
+        [
+            "uploading: Complete in 10 turns",
+            "resident: Complete in 4 turns"
+        ],
+        "{alone:?}"
+    );
+    let stopped = probed(3);
+    assert_eq!(stopped.upload, Some(UploadOutcome::Unknown), "{stopped:?}");
+    assert_eq!(
+        stopped.probes,
+        [
+            "uploading: Failed(TimedOut) in 1001 turns",
+            "resident: Pressure(RequestPressure) in 2 turns"
+        ],
+        "{stopped:?}"
+    );
 }
