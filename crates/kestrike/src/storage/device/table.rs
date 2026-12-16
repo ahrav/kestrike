@@ -180,6 +180,9 @@ pub struct PollReport {
     pub delivered: usize,
     /// Completions that matched no accepted or detached command in this poll.
     pub stale: usize,
+    pub limit: usize,
+    /// [`Disk::drained`] as the driver reports it when this poll's `pick_completions` returns; `false` when the poll skips `pick_completions`.
+    pub drained: bool,
 }
 
 /// Why a quiesce is or is not proven.
@@ -1285,6 +1288,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             return PollReport {
                 delivered,
                 stale: 0,
+                limit: 0,
+                drained: false,
             };
         }
         let spare = out.capacity() - out.len();
@@ -1293,6 +1298,8 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             return PollReport {
                 delivered: 0,
                 stale: 0,
+                limit: 0,
+                drained: false,
             };
         }
         // The sink holds entries only after a pick that found completions, so a poll after an empty one reads the sink's length and leaves it as it is.
@@ -1303,31 +1310,35 @@ impl<'a, D: Disk> CommandTable<'a, D> {
         let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.disk
                 .pick_completions(&mut CompletionSink::new(&mut self.scratch, limit));
+            let drained = self.disk.drained();
             // The poll's one query of the driver's loss runs inside the pick's unwind boundary. A table that recorded its loss answers from the record.
-            !recorded && self.disk.lost()
+            (drained, !recorded && self.disk.lost())
         }));
-        // Only a table whose admission has left `Open` can have `gone` set. A poll that finds no loss leaves the record unchanged. The table records a loss if the pick or the loss query unwinds.
-        if !matches!(picked, Ok(false)) {
+        // Only a table whose admission has left `Open` can have `gone` set. A poll that finds no loss leaves the record unchanged. The table records a loss if the pick, its `drained` read or the loss query unwinds.
+        if !matches!(picked, Ok((_, false))) {
             self.record_loss();
         }
-        let report = if self.scratch.is_empty() {
-            PollReport {
-                delivered: 0,
-                stale: 0,
-            }
+        let drained = matches!(picked, Ok((true, _)));
+        let (delivered, stale) = if self.scratch.is_empty() {
+            (0, 0)
         } else {
             self.deliver(out)
         };
         if let Err(payload) = picked {
             std::panic::resume_unwind(payload);
         }
-        report
+        PollReport {
+            delivered,
+            stale,
+            limit,
+            drained,
+        }
     }
 
     /// Delivers each picked completion as a terminal, counting the stale ones.
     /// Out of line so a poll that picked nothing stays a short straight path.
     #[inline(never)]
-    fn deliver(&mut self, out: &mut Vec<Terminal<'a>>) -> PollReport {
+    fn deliver(&mut self, out: &mut Vec<Terminal<'a>>) -> (usize, usize) {
         let (mut delivered, mut stale) = (0, 0);
         for index in 0..self.scratch.len() {
             let completion = self.scratch[index];
@@ -1338,7 +1349,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
             }
         }
         self.stale += stale as u64;
-        PollReport { delivered, stale }
+        (delivered, stale)
     }
 
     fn complete(&mut self, completion: Completion, out: &mut Vec<Terminal<'a>>) -> bool {

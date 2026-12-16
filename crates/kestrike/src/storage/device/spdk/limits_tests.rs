@@ -1,6 +1,6 @@
 //! Namespace and qpair facts against the driver's effective limits.
 
-use super::limits::{LimitsError, MAX_COMMAND, NamespaceFacts};
+use super::limits::{LimitsError, MAX_COMMAND, NamespaceFacts, completion_cap};
 
 fn facts(sector_size: u32) -> NamespaceFacts {
     NamespaceFacts {
@@ -95,6 +95,21 @@ fn unusable_namespaces_refuse_in_order() {
     let mut tiny = facts(512);
     tiny.sectors = 7;
     assert_eq!(tiny.limits(8), Err(LimitsError::ZeroCapacity));
+}
+
+#[test]
+fn the_completion_cap_is_a_quarter_of_the_entries_between_1_and_128() {
+    for (entries, cap) in [
+        (1, 1),
+        (7, 1),
+        (8, 2),
+        (256, 64),
+        (511, 127),
+        (512, 128),
+        (4096, 128),
+    ] {
+        assert_eq!(completion_cap(entries), cap, "{entries} entries");
+    }
 }
 
 /// The tracker count follows the qpair's completion headroom at both clamps.
