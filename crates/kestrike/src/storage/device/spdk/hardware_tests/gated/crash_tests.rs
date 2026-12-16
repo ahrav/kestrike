@@ -2640,6 +2640,19 @@ fn a_check_whose_report_names_another_ordinal_cycle_or_run_behind_the_standing_c
 }
 
 #[test]
+fn a_check_exits_2_for_a_start_history_it_cannot_read_ahead_of_the_standing_check() {
+    let cycle = Cycle::new();
+    std::fs::write(cycle.dir().join("cell-start.x"), b"").unwrap();
+    let (exit, out) = check(&cycle.exercise);
+    assert_eq!(
+        (exit, out.as_str()),
+        (2, ""),
+        "an entry under the start records' prefix that names no ordinal is a usage error, as the standing \
+         check reads it"
+    );
+}
+
+#[test]
 fn a_fill_with_no_instant_fails_at_its_limit_where_no_record_answers_its_ask() {
     let cycle = Cycle::new();
     let mut record = held_record(super::instants::ASKED, (0, 0), &[]);

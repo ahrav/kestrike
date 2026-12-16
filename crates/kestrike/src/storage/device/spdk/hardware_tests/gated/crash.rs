@@ -1410,7 +1410,7 @@ pub(crate) fn checking<C: Call>(
     exercise.base.state = commands::pinned(&held);
     let start = match last_start(&exercise.base.state) {
         Ok(start) => start,
-        Err(error) => return failed(&format!("the start history: {:?}", error.kind())),
+        Err(error) => return usage(&format!("the state directory: {:?}", error.kind())),
     };
     let reads = RefCell::new(Reads::default());
     let tapped = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
