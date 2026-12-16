@@ -185,6 +185,11 @@ fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
             let no_text = std::ffi::OsStr::from_bytes(b"notes\xff");
             std::fs::hard_link(&file, inputs.state().join(no_text)).unwrap();
             assert!(given(&inputs.var()).is_ok(), "{name} {short}: no text");
+            // The twin of the name that is no text: one that starts as this module's records do is kept by its bytes.
+            let kept_bytes = std::ffi::OsStr::from_bytes(b"cell-batch.\xff");
+            std::fs::hard_link(&file, inputs.state().join(kept_bytes)).unwrap();
+            let refused = given(&inputs.var()).map(drop);
+            assert_eq!(refused.err(), named(short), "{name}: a kept name, no text");
         }
     }
 }
@@ -682,6 +687,92 @@ fn an_input_at_a_free_name_of_the_state_directory_passes_both_gates() {
             let (_lock, held) = locked(&inputs);
             assert_eq!(held_inputs(&read, &held), Ok(()), "{short} {through}");
         }
+    }
+}
+
+/// A parent component in an input's own path is walked by the held directory's parent, and the route is judged by the entries it reaches. An input spelled below a directory beside it and back passes both gates. An input spelled below a free directory of the state directory and back to a kept name there, where a hard link of it stands, is refused at both, as the kept name's own spelling is.
+#[test]
+fn an_input_spelled_with_a_parent_component_is_judged_by_the_route_it_walks() {
+    for index in 0..2 {
+        let inputs = Inputs::new("ebs");
+        let (short, path) = input(&inputs, index);
+        let read = given(&inputs.var()).unwrap();
+        let (_lock, held) = locked(&inputs);
+        let (state, beside) = (inputs.state(), inputs.dir().join("beside"));
+        for made in [&beside, &state.join("notes")] {
+            std::fs::create_dir(made).unwrap();
+        }
+        let back = beside.join("..").join(path.file_name().unwrap());
+        assert_eq!(second(&read, &held, short, &back), Ok(()), "{short}");
+        let inputs = inputs.with(short, &back);
+        assert_eq!(first(&inputs), Ok(()), "{short}: given");
+        std::fs::hard_link(&path, state.join("cell-record")).unwrap();
+        let kept = state.join("notes").join("..").join("cell-record");
+        let again = second(&read, &held, short, &kept);
+        assert_eq!(again, refusal(short), "{short}: back to a kept name");
+        let inputs = inputs.with(short, &kept);
+        assert_eq!(first(&inputs), refusal(short), "{short}: given");
+    }
+}
+
+/// A directory that is renamed onto the state path with an input in it is the one the second gate reads. The state directory is yet to be made at the first gate, which takes an input at the name `cell-record` of another directory, since no state directory keeps that name yet. That directory then takes the state path. The second gate refuses the input, whose path is gone, and refuses it as well where a link at the directory's old name leads to the state directory: the route then takes a kept name there.
+#[test]
+fn a_directory_renamed_onto_the_state_path_with_an_input_in_it_is_refused_at_the_second_gate() {
+    for index in 0..2 {
+        for linked in [false, true] {
+            let inputs = Inputs::new("ebs");
+            let (short, plain) = input(&inputs, index);
+            let made = inputs.dir().join("made");
+            std::fs::create_dir(&made).unwrap();
+            let path = made.join("cell-record");
+            std::fs::rename(&plain, &path).unwrap();
+            let inputs = inputs.with(short, &path);
+            assert!(!inputs.state().exists(), "premise: no state directory");
+            let read = given(&inputs.var()).expect("the first gate");
+            std::fs::rename(&made, inputs.state()).unwrap();
+            if linked {
+                std::os::unix::fs::symlink(inputs.state(), &made).unwrap();
+            }
+            let (_lock, held) = locked(&inputs);
+            let again = held_inputs(&read, &held);
+            assert_eq!(again, refusal(short), "{short}: a link left: {linked}");
+            assert_eq!(first(&inputs), refusal(short), "{short}: a fresh given");
+        }
+    }
+}
+
+/// A kept directory that another directory replaces inside the listing refuses the state directory at both gates. Once the listing has taken the soak store's entry, the store is moved aside and another directory stands at its name, so the directory the listing would descend is not the entry it reserved: each gate refuses the state directory under its variable, as one that cannot be listed.
+#[test]
+fn a_kept_directory_replaced_inside_the_listing_refuses_the_state_directory_at_both_gates() {
+    let inputs = Inputs::new("ebs");
+    let read = given(&inputs.var()).unwrap();
+    let (_lock, held) = locked(&inputs);
+    let (state, aside) = (inputs.state(), inputs.dir().join("aside"));
+    let store = state.join("soak-store");
+    let unlisted = format!(
+        "KESTRIKE_CELL_STATE: the state directory {}: it cannot be listed: InvalidData",
+        state.display()
+    );
+    for gate in ["the first gate", "the second gate"] {
+        std::fs::create_dir(&store).unwrap();
+        let (from, to) = (store.clone(), aside.clone());
+        let replaced = move |listed: &OsStr| {
+            if listed == "soak-store" && !to.exists() {
+                std::fs::rename(&from, &to).unwrap();
+                std::fs::create_dir(&from).unwrap();
+            }
+        };
+        kept::LISTED.set(Some(Box::new(replaced)));
+        let said = match gate {
+            "the first gate" => first(&inputs),
+            _ => held_inputs(&read, &held),
+        };
+        kept::LISTED.set(None);
+        assert_eq!(said, Err(unlisted.clone()), "{gate}");
+        for left in [&store, &aside] {
+            std::fs::remove_dir(left).unwrap();
+        }
+        assert_eq!(held_inputs(&read, &held), Ok(()), "{gate}: no store");
     }
 }
 

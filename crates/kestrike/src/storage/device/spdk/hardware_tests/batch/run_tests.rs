@@ -10,11 +10,13 @@ use super::super::cell::binding::{self, OwnerLock};
 use super::super::cell::device::Sessions;
 use super::super::cell::ops::{Class, Local, Op, Outcome, Request, content};
 use super::super::cell::owner::{
-    Cut, OpenRecord, Opened, OwnerFile, Shape, Storages, admit_store, clean_stop, open,
+    CellRig, Cut, OpenRecord, Opened, OwnerFile, Refused, Shape, Storages, admit_store, clean_stop,
+    open,
 };
 use super::super::cell::pattern::Pattern;
 use super::super::cell::phases::{Plan, five_phases};
 use super::super::cell::samples::FILE_LIMIT;
+use super::super::cell::shape::Planner;
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tape::Tape;
@@ -26,7 +28,10 @@ use super::run::{Bench, Ran, Runner, Stretch, held_form, refused, sent, served};
 use super::sums::Room;
 use crate::storage::device::sim::{Captured, Media, SimControl};
 use crate::storage::owner_fixture::TestPlatform;
-use crate::storage::{Crc32c, DeviceRange, Operation};
+use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
+use crate::storage::{
+    BufferArena, Crc32c, DeviceRange, Operation, ReadEvent, ServingAuthority, Storage,
+};
 
 /// A state directory of the case's own, removed with its entries when the case ends. Its path is absolute whatever the temporary directory's is, as the owner's zeroing and open ask of a state directory.
 pub(super) struct Scratch(PathBuf);
@@ -1141,7 +1146,121 @@ fn a_limit_that_passes_cuts_the_run() {
     );
 }
 
-/// A stop that fails cuts the run. Where the owner's stop behind `WORK` ends its driver with a refusal, both lines stand beside the cut, for each row. Where the clean stop of a row `hit` ends its driver with a refusal, the run is cut ahead of the hit stretch, with one open and no line. A cut request holds the stop that failed behind it, and the lines received beside that cut are `BATCH` alone, for a cut fill of row `fill` and for a cut get of row `hit`.
+/// The simulated rig with one driver stop that ends unproven: the rig stops each driver, and the stop of count `at`, counted from 1, is then answered with an unproven cut, as the stop of a driver that may still reach the arena is. Every other call goes on to the rig, which is its own bench.
+struct Unproven<'a> {
+    sim: Sim<'a>,
+    stops: u32,
+    at: u32,
+}
+
+impl<'a> Rig<'a> for Unproven<'a> {
+    type Disk = <Sim<'a> as Rig<'a>>::Disk;
+
+    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.sim.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        self.sim.step(volume, out);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.sim.read_failure()
+    }
+
+    fn fault(
+        &mut self,
+        volume: RigVolume<'_, 'a, Self::Disk>,
+        captured: crate::storage::warm_cycle::Captured,
+    ) {
+        self.sim.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.sim.close(volume);
+    }
+}
+
+impl<'a> CellRig<'a> for Unproven<'a> {
+    fn arena(&self) -> &'a BufferArena<TestPlatform> {
+        self.sim.arena()
+    }
+
+    fn serial(&self) -> &str {
+        self.sim.serial()
+    }
+
+    fn cap(&self) -> u64 {
+        self.sim.cap()
+    }
+
+    fn scope(&self) -> (&str, u64) {
+        self.sim.scope()
+    }
+
+    fn planner(&self) -> Planner {
+        self.sim.planner()
+    }
+
+    fn authority(&mut self) -> Result<ServingAuthority, Refused> {
+        self.sim.authority()
+    }
+
+    fn records(&mut self) -> Option<&mut binding::Records> {
+        self.sim.records()
+    }
+
+    fn try_attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        self.sim.try_attach(storage, authority)
+    }
+
+    fn driver(&mut self) -> Result<Self::Disk, Refused> {
+        self.sim.driver()
+    }
+
+    fn device_dir(&self) -> Result<&Path, Refused> {
+        self.sim.device_dir()
+    }
+
+    fn service(&mut self) {
+        self.sim.service();
+    }
+
+    fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
+        self.stops += 1;
+        let stopped = self.sim.stop_driver(disk);
+        match self.stops == self.at {
+            true => Err(Cut::unproven("stop-driver")),
+            false => stopped,
+        }
+    }
+}
+
+impl<'a> Bench<'a> for Unproven<'a> {
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        run: &mut Runner<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        run.stretch(self, stretch)
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
+        Ok(())
+    }
+}
+
+/// A stop that fails cuts the run. Where the owner's stop behind `WORK` ends its driver with a refusal, both lines stand beside the cut, for each row. Where the clean stop of a row `hit` ends its driver with a refusal, the run is cut ahead of the hit stretch, with one open and no line. A cut request holds the stop that failed behind it, and the lines received beside that cut are `BATCH` alone, for a cut fill of row `fill` and for a cut get of row `hit`. A stop that ends unproven keeps that in the run's cut: where the stop behind `WORK` ends so, the cut is the unproven one beside both lines, and where it ends so behind a cut fill, the joined cut is unproven. A stop that the rig refuses outright is no unproven one.
 #[test]
 fn a_stop_that_fails_cuts_the_run() {
     let unstopped = |batch: &Batch, stop| {
@@ -1177,6 +1296,28 @@ fn a_stop_that_fails_cuts_the_run() {
     let batch_alone = |lines: &[String], text: &str| {
         lines.len() == 1 && text.starts_with("\nBATCH ") && !text.contains("WORK")
     };
+    let unproven = |batch: &Batch| {
+        let scratch = Scratch::new();
+        let arena = batch.shape.arena(TestPlatform::heap(4096));
+        let mut bench = Unproven {
+            sim: Sim::shaped(&arena, &batch.shape),
+            stops: 0,
+            at: 2,
+        };
+        let mut out = Vec::new();
+        let ran = sent(&mut bench, scratch.path(), batch, ticking(), &mut out);
+        assert!(!bench.sim.attached(), "the run left a driver standing");
+        ran
+    };
+    let ran = unproven(&fill);
+    let kept = Some(Cut::unproven("stop-driver"));
+    assert_eq!(ran.cut, kept, "a stop that ends unproven behind WORK");
+    assert_eq!(ran.lines.len(), 2, "both lines beside it");
+    let joined = unproven(&small).cut.expect("a cut");
+    assert!(
+        joined.unproven && joined.what.ends_with(" refused; stop stop-driver"),
+        "an unproven stop behind a cut fill: {joined:?}"
+    );
     assert!(
         batch_alone(&unfilled.ran.lines, &unfilled.text),
         "the lines received beside a cut fill and a failed stop: {}",
