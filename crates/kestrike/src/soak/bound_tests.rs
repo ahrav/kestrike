@@ -1484,7 +1484,7 @@ fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the
             },
         };
         let file = setup.state.join("mappings");
-        let ((), (nvme, _, opened, _)) = receipted(&host, &mut setup.lock, |_| {
+        let ((), _, (nvme, _, opened, _)) = receipted(&host, &mut setup.lock, |_| {
             let mut mappings = crate::bind::Mappings::read_regular(&file).unwrap();
             mappings.nvme = Some(changed.clone());
             mappings.write(&file).unwrap();
@@ -1542,7 +1542,7 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     let host = setup.host().clone();
     mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
     let state = setup.state.clone();
-    let (stored, (_, reach, ..)) = receipted(&host, &mut setup.lock, |locked| {
+    let (stored, _, (_, reach, ..)) = receipted(&host, &mut setup.lock, |locked| {
         assert_eq!(locked.state_dir(), state);
         Ok(store_files(&state))
     })
@@ -1570,4 +1570,67 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
     assert!(called, "a mappings error follows the receipt's callback");
     assert!(ended.unwrap_err().starts_with("mappings: "));
     assert_eq!(store_files(&setup.state), before);
+}
+
+#[test]
+fn the_first_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_session() {
+    use super::bound::{begun, receipted};
+    use super::policy::tests::mapped;
+    use super::run_line::run_line;
+    use crate::bind::authority_tests::Setup;
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    let written = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
+    let (instance, boot) = host.instance_and_boot().unwrap();
+    let (receipt, recorded, (nvme, reach, opened, _)) =
+        receipted(&host, &mut setup.lock, |_| Ok(Vec::new())).unwrap();
+    assert_eq!(
+        (recorded.instance.as_str(), recorded.boot.as_str()),
+        (instance.as_str(), boot.as_str())
+    );
+    assert_eq!(nvme, written);
+    let session = opened.session.get();
+    let run = Duration::from_secs(60);
+    let first = run_line(&SMOKE, run, &recorded, &nvme, reach, session);
+    let receipt = begun(receipt, &first).unwrap();
+    let text = String::from_utf8(receipt).unwrap();
+    assert_eq!(
+        text,
+        format!("{first}\n"),
+        "the receipt holds one whole line"
+    );
+    for member in [
+        "\"seed\": 1, \"seconds\": 60,".to_owned(),
+        format!("\"volume\": \"{}\"", written.volume),
+        format!("\"serial\": \"{}\"", written.serial),
+        format!("\"instance\": \"{instance}\""),
+        format!("\"boot\": \"{boot}\""),
+        format!("\"tenure_session\": {session}}}}}"),
+    ] {
+        assert!(text.contains(&member), "{member}: {text}");
+    }
+}
+
+#[test]
+fn a_receipt_that_refuses_its_first_line_returns_the_write_s_or_the_flush_s_error() {
+    use super::bound::begun;
+    struct Refusing {
+        writes: bool,
+    }
+    impl std::io::Write for Refusing {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            match self.writes {
+                true => Ok(bytes.len()),
+                false => Err(std::io::Error::from_raw_os_error(libc::ENOSPC)),
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(libc::EIO))
+        }
+    }
+    for (writes, code) in [(false, libc::ENOSPC), (true, libc::EIO)] {
+        let refused = begun(Refusing { writes }, "the first line").err();
+        let expected = format!("receipt: {}", std::io::Error::from_raw_os_error(code));
+        assert_eq!(refused, Some(expected), "writes: {writes}");
+    }
 }

@@ -46,6 +46,9 @@ mod monitor_tests;
 #[cfg(test)]
 mod reach_tests;
 mod receipt;
+mod run_line;
+#[cfg(test)]
+mod run_line_tests;
 #[cfg(test)]
 mod scripted;
 mod store;

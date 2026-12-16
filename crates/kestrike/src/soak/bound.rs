@@ -4,6 +4,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use super::run_line::{RecordedHost, run_line};
 use super::store::Opened;
 use super::{Closed, Ended, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
@@ -478,7 +479,17 @@ pub fn soak_bound<W: Write>(
         operator_serving(|name| std::env::var(name).map_err(|_| OperatorInputError::Missing(name)))
             .map_err(|error| format!("serving inputs: {error}"))?;
     let mut lock = owner_lock(mappings)?;
-    let (receipt, (nvme, reach, opened, claim)) = receipted(&Host::system(), &mut lock, receipt)?;
+    let (receipt, host, (nvme, reach, opened, claim)) =
+        receipted(&Host::system(), &mut lock, receipt)?;
+    let first = run_line(
+        &config,
+        bound.run,
+        &host,
+        &nvme,
+        reach,
+        opened.session.get(),
+    );
+    let receipt = begun(receipt, &first)?;
     let Opened {
         session,
         mut client,
@@ -570,7 +581,7 @@ pub(super) fn receipted<W>(
     host: &Host,
     lock: &mut OwnerLock,
     receipt: impl FnOnce(&OwnerLock) -> Result<W, String>,
-) -> Result<(W, StoreOpened), String> {
+) -> Result<(W, RecordedHost, StoreOpened), String> {
     let read = lock
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"));
@@ -582,8 +593,21 @@ pub(super) fn receipted<W>(
             .map_err(|refused| refused.to_string())?;
     }
     let receipt = receipt(lock)?;
-    let Recorded { nvme, .. } = current(host, read?)?;
-    Ok((receipt, store_opened(host, lock, nvme)?))
+    let Recorded {
+        instance,
+        boot,
+        nvme,
+    } = current(host, read?)?;
+    let opened = store_opened(host, lock, nvme)?;
+    Ok((receipt, RecordedHost { instance, boot }, opened))
+}
+
+/// A write or flush error of `first` returns `receipt: <error>`.
+pub(super) fn begun<W: Write>(mut receipt: W, first: &str) -> Result<W, String> {
+    writeln!(receipt, "{first}")
+        .and_then(|()| receipt.flush())
+        .map_err(|error| format!("receipt: {error}"))?;
+    Ok(receipt)
 }
 
 pub(super) fn store_opened(
