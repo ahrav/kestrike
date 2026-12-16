@@ -1330,30 +1330,97 @@ fn an_admission_is_refused_where_the_directory_its_lock_holds_states_another_run
     assert!(before.0.len() >= 5 && !before.1.is_empty());
 }
 
-/// The window the hold closes, through the cell's own admission: the admission's probe, which runs behind the lock's acquisition and ahead of the identity's read, parks the state directory and puts another private directory at its name. The directory the lock holds states another run and holds an earlier run's files. Over the start commit's cell the admission reads and claims the identity by the directory's name, in the directory now at it, and admits the run; the hold then reads the other run's record through the lock and refuses. Over this tree's cell the admission itself reads through the lock and refuses. Over both the run is refused, and the directory the lock holds, where the retirement would act, keeps every entry and byte.
+/// The window the hold closes, through the cell's own admission: the admission's probe, which runs behind the lock's acquisition and ahead of the identity's read, parks the state directory and puts another private directory at its name. The directory the lock holds states another run and holds an earlier run's files. An admission that reads and claims the identity by the directory's name admits the run in the directory now at the name, and the hold then reads the other run's record through the lock and refuses: the start commit's cell admits so, and each cell does for a base that carries a launch, whose admission goes by the name its start holds. Over this tree's cell a base with no launch is refused by the admission itself, which reads through the lock. In each the run is refused, and the directory the lock holds, where the retirement would act, keeps every entry and byte.
 #[test]
 fn a_state_directory_replaced_inside_the_admission_is_refused_with_the_locked_one_as_it_stood() {
-    let (state, other, park) = (Dir::new(), Dir::new(), Dir::new());
-    let inputs = inputs(state.path(), false);
-    let (base, user) = (inputs.base(), owner(state.path()));
-    of_another_run(state.path(), &inputs);
-    let moved = park.path().join("held");
-    let pair = Restored::of(state.path(), other.path(), &moved);
-    let mut before = None;
-    let admitted = admitted_held(&base, user, |_| {
-        before = Some(entries(state.path()));
-        pair.swap();
-        Ok(probed(&inputs))
-    });
-    let after = entries(&moved);
-    let refusal = admitted.map(|_| ()).expect_err("a refusal");
-    drop(pair);
-    let cell = "the state directory is of another run, cycle, size or device";
-    assert!(
-        refusal == IDENTITY_ELSEWHERE || refusal.ends_with(cell),
-        "{refusal}"
+    use super::super::cell::inputs::{Base, Launch};
+    for launched in [false, true] {
+        let (state, other, park) = (Dir::new(), Dir::new(), Dir::new());
+        let inputs = inputs(state.path(), false);
+        let user = owner(state.path());
+        let numbers = AdmittedDir::at(state.path()).unwrap().identity().unwrap();
+        let launch = launched.then(|| Launch {
+            id: "0".repeat(32),
+            state: numbers,
+        });
+        let base = Base {
+            launch,
+            ..inputs.base()
+        };
+        of_another_run(state.path(), &inputs);
+        let moved = park.path().join("held");
+        let pair = Restored::of(state.path(), other.path(), &moved);
+        let mut before = None;
+        let admitted = admitted_held(&base, user, |_| {
+            before = Some(entries(state.path()));
+            pair.swap();
+            Ok(probed(&inputs))
+        });
+        let after = entries(&moved);
+        let refusal = admitted.map(|_| ()).expect_err("a refusal");
+        drop(pair);
+        let cell = "the state directory is of another run, cycle, size or device";
+        match launched {
+            true => assert_eq!(refusal, IDENTITY_ELSEWHERE, "the hold alone refuses"),
+            false => assert!(
+                refusal == IDENTITY_ELSEWHERE || refusal.ends_with(cell),
+                "{refusal}"
+            ),
+        }
+        assert_eq!(Some(after), before, "the directory the lock holds");
+    }
+}
+
+/// The driver reaches the cell's admission through the guard and the two holds alone, by its source: the cell's admission is called in `admitted_held`, `admitted_held` under the guard in `AdmittedDir::admitting`, `admitting` in `entered`, and the driver enters by `entered`. No device-free case can run the driver, so its text is held.
+#[test]
+fn the_driver_reaches_the_cell_s_admission_through_the_guard_and_the_holds_alone() {
+    let source = include_str!("measure.rs");
+    let calls = |call: &str| source.matches(call).count();
+    assert_eq!(calls(" admit("), 1, "the cell's admission");
+    assert_eq!(calls("= admit(base, owner, probe)?;\n    let line = "), 1);
+    assert_eq!(calls(" admitted_held("), 2, "its definition and one call");
+    assert_eq!(
+        calls("= admitted_held(base, owner, probe)?;\n        match "),
+        1
     );
-    assert_eq!(Some(after), before, "the directory the lock holds");
+    assert_eq!(calls(".admitting("), 1);
+    assert_eq!(
+        calls("AdmittedDir::at(&base.state)?.admitting(base, owner, probe)\n}"),
+        1
+    );
+    let driver = source.split("\nfn measured(").nth(1).expect("the driver");
+    let driver = driver.split("\n}\n").next().unwrap();
+    assert_eq!(driver.matches("= entered(&inputs.base(), 0, ").count(), 1);
+    assert_eq!(
+        driver.matches("admit").count(),
+        driver.matches("admitted").count()
+    );
+}
+
+/// A run publishes under the lock it ends with only where none of the names it retired stands, whichever way it came by the lock: a lock in custody was taken again behind the bind's release, as the lock taken again behind a tenure was. An entry at the record's, the samples' or the capture samples' name leaves a run that retired them no lock to publish under; a run whose retirement was refused publishes under it, and so does a run under a mappings record alone, which under a lock in custody is its own bind.
+#[test]
+fn a_run_publishes_under_no_lock_where_a_name_it_retired_stands() {
+    use super::super::cell::binding::mappings_path;
+    use super::super::cell::record::{RECORD, SAMPLES};
+    use super::measure::publishing;
+    let state = Dir::new();
+    let lock = OwnerLock::acquire(state.path()).unwrap();
+    assert!(publishing(Some(&lock), true).is_some(), "a clean directory");
+    assert!(publishing(None, true).is_none() && publishing(None, false).is_none());
+    for name in [RECORD, SAMPLES, CAPTURE_SAMPLES] {
+        let named = state.path().join(name);
+        std::fs::write(&named, "another run's\n").unwrap();
+        let before = entries(state.path());
+        assert!(publishing(Some(&lock), true).is_none(), "{name}");
+        assert!(
+            publishing(Some(&lock), false).is_some(),
+            "unretired: {name}"
+        );
+        assert_eq!(entries(state.path()), before, "{name}");
+        std::fs::remove_file(&named).unwrap();
+    }
+    std::fs::write(mappings_path(state.path()), "the run's own bind\n").unwrap();
+    assert!(publishing(Some(&lock), true).is_some(), "a mappings record");
 }
 
 /// A run that names a step gate is refused by the variable's name, whatever the variable holds, and a run that names none is not.
