@@ -494,6 +494,28 @@ fn an_outcome_reads_the_same_with_a_reset_that_ends_in_si() {
     }
 }
 
+/// libtest colors the word `bench` alone, so its reset stands between that word and the colon.
+#[test]
+fn a_colored_benchmark_record_is_an_outcome() {
+    let xterm = "\u{1b}[36mbench\u{1b}(B\u{1b}[m:          10.00 ns/iter (+/- 1.00)";
+    let screen =
+        "\u{1b}[36mbench\u{1b}[m\u{f}:       1,234.50 ns/iter (+/- 12.25) = 512 MB/s <2.000s>";
+    let near = "\u{1b}[36mbench\u{1b}(B\u{1b}[m trace hash differs";
+    let rows = [
+        framed(&format!("test {TEST} ... {xterm}")),
+        framed(&format!("test {TEST} ... {screen}")),
+        (
+            format!("test {TEST} ... {EXPECT}{xterm}\n"),
+            format!("\0{EXPECT}\0\n"),
+        ),
+        (format!("test {TEST} ... {near}\n"), format!("\0{near}\n")),
+    ];
+    for (output, expected) in rows {
+        let found = unframed(output.as_bytes(), &Text::from(TEST));
+        assert_eq!(found, Text::from(expected), "{output:?}");
+    }
+}
+
 /// libtest heads its list of the tests that ran past their time limit with
 /// `failures (time limit exceeded):`.
 #[test]

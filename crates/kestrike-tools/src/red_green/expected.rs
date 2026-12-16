@@ -66,8 +66,16 @@ pub const FRAMING: [&str; 10] = [
     r"\s*found non-string value: .*",
 ];
 
-/// `RAN` matches libtest outcomes for executed tests and benchmarks.
-const RAN: &str = r"ok|FAILED( \(time limit exceeded\))?|bench: +[0-9][0-9,]*\.[0-9]{2} ns/iter \(\+/- [0-9][0-9,]*\.[0-9]{2}\)( = [0-9]+ MB/s)?";
+/// `ran` is the pattern of libtest's outcomes for executed tests and benchmarks. libtest colors the
+/// word `bench` alone, so the sequences of [`STYLED`] stand between that word and its colon.
+fn ran() -> String {
+    [
+        r"ok|FAILED( \(time limit exceeded\))?|bench",
+        STYLED,
+        r": +[0-9][0-9,]*\.[0-9]{2} ns/iter \(\+/- [0-9][0-9,]*\.[0-9]{2}\)( = [0-9]+ MB/s)?",
+    ]
+    .concat()
+}
 
 /// `IGNORED` matches libtest's ignored-test outcome, including any reason from `#[ignore]`.
 const IGNORED: &str = r"ignored(, (?u:.*))?";
@@ -116,13 +124,16 @@ static UNNAMED: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// `RECORDED` matches a complete libtest outcome, including any `--report-time` suffix.
-static RECORDED: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&[&format!("{STYLED}({RAN}|{IGNORED}){STYLED}{TIMED}{STYLED}")]));
+static RECORDED: LazyLock<Regex> = LazyLock::new(|| {
+    let ran = ran();
+    compiled(&[&format!("{STYLED}({ran}|{IGNORED}){STYLED}{TIMED}{STYLED}")])
+});
 
-/// `APPENDED` finds an outcome of [`RAN`], including any `--report-time` suffix, at the end of a
+/// `APPENDED` finds an outcome of [`ran`], including any `--report-time` suffix, at the end of a
 /// text.
 static APPENDED: LazyLock<Regex> = LazyLock::new(|| {
-    classes::compiled_bytes(&format!("(?s-u){STYLED}(?:{RAN}){STYLED}{TIMED}{STYLED}$"))
+    let ran = ran();
+    classes::compiled_bytes(&format!("(?s-u){STYLED}(?:{ran}){STYLED}{TIMED}{STYLED}$"))
 });
 
 /// `body` returns `line` less one final CR.
