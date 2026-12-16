@@ -4862,7 +4862,7 @@ fn a_directly_attached_disk_is_requested_by_its_stated_serial_under_kind_hdd() {
     let bound = local.bound_as(Ok(record.0.clone()));
     assert_eq!(bound.map_err(|unbound| unbound.why), Ok(written));
 
-    record.write(&cell.state);
+    record.write(&cell.held());
     let (bound, current) = local.held(&lock, record.pair()).unwrap().unwrap();
     assert!(current);
     let parts = (
@@ -5125,7 +5125,7 @@ fn a_controller_of_another_kind_s_identity_row_is_refused_with_both_kinds_named(
 
     let sample = Record::direct();
     let cell = Planted::new(&sample, DIRECT_SERIAL, INSTANCE_STORAGE);
-    sample.approved_on(&cell.host).write(&cell.state);
+    sample.approved_on(&cell.host).write(&cell.held());
     let attribute = on_driver(&cell.host, BDF, "nvme");
     let local = cell.local(direct());
     let stood = || {
@@ -5147,7 +5147,7 @@ fn a_release_hands_a_directly_attached_disk_back_under_its_stated_serial() {
     let sample = Record::direct();
     let cell = Planted::new(&sample, DIRECT_SERIAL, DIRECT_DISK);
     let record = sample.approved_on(&cell.host);
-    record.write(&cell.state);
+    record.write(&cell.held());
     let attribute = on_driver(&cell.host, BDF, "nvme");
     let device = || {
         let attribute = std::fs::read_to_string(&attribute).unwrap();
@@ -5183,17 +5183,17 @@ fn a_stop_of_a_directly_attached_disk_takes_its_kind_from_the_stated_variable() 
     let another = |part: &str| Some(format!("the mappings file records another {part}"));
     let cycle = Cycle::of("hdd", &DIRECT_PAIRS, DIRECT_SERIAL);
     assert_eq!(stopped(&cycle, &["WORKLOAD"]), None, "no record");
-    Record::direct().write(&cycle.state);
+    Record::direct().write(&cycle.held());
     assert_eq!(stopped(&cycle, &["WORKLOAD"]), None, "the disk's record");
     let unkind = stopped(&cycle, &["WORKLOAD", KIND]);
     assert_eq!(unkind, another("kind"), "an unset kind selects nvme");
     let of_nvme = changed(&Record::direct(), |nvme| nvme.kind = DeviceKind::Nvme);
-    of_nvme.write(&cycle.state);
+    of_nvme.write(&cycle.held());
     assert_eq!(stopped(&cycle, &["WORKLOAD"]), another("kind"));
     let paired = changed(&Record::direct(), |nvme| nvme.pci = (0x1d0f, 0xcd01));
-    paired.write(&cycle.state);
+    paired.write(&cycle.held());
     assert_eq!(stopped(&cycle, &["WORKLOAD"]), another("PCI pair"));
-    Record::st1().write(&cycle.state);
+    Record::st1().write(&cycle.held());
     let volume = another("cache name or volume ID");
     assert_eq!(stopped(&cycle, &["WORKLOAD"]), volume);
     let other = Cycle::of("hdd", &DIRECT_PAIRS, SPARE_SERIAL);
@@ -5395,7 +5395,7 @@ fn an_st1_owner_s_unit_unsets_each_read_name_its_launch_hands_no_value_of_and_th
     let [_, serial_name, kind_name] = &names;
     for (row, pairs, (record, serial, identity), volume_alone, (set, unset)) in rows {
         let cell = Planted::new(&record, serial, identity);
-        record.write(&cell.state);
+        record.write(&cell.held());
         let mut vars = variables(&cell.state);
         vars.extend(full(pairs));
         let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
@@ -5489,7 +5489,7 @@ fn an_exercised_cell_whose_root_names_another_directory_writes_its_record_into_t
 #[test]
 fn the_exercise_s_read_admits_a_direct_disk_s_record_where_its_stated_serial_is_its_cache_name_s() {
     let cell = Exercised::of(DIRECT_SERIAL);
-    Record::direct().write(cell.state());
+    Record::direct().write(&cell.held());
     let other = "the mappings file records a serial of another volume ID";
     assert_eq!(cell.read("a stated serial"), refused_as(other));
 
@@ -5508,7 +5508,7 @@ fn the_exercise_s_read_admits_a_direct_disk_s_record_where_its_stated_serial_is_
     let record = changed(&Record::direct(), |nvme| nvme.serial = named.clone());
     assert_eq!(stated.other_part(record.0.nvme.as_ref().unwrap()), None);
     let cell = Exercised::of(&named);
-    record.write(cell.state());
+    record.write(&cell.held());
     assert_eq!(cell.read("the cache name's serial"), read_as(&named));
 }
 
@@ -5532,7 +5532,7 @@ fn a_misbound_record_of_a_directly_attached_disk_is_released_by_its_stated_seria
         let sample = Record::direct();
         let cell = Planted::new(&sample, DIRECT_SERIAL, DIRECT_DISK);
         let wrote = sample.approved_on(&cell.host);
-        wrote.write(&cell.state);
+        wrote.write(&cell.held());
         let attribute = on_driver(&cell.host, BDF, "nvme");
         let local = cell.local(stated());
         let stood = || {
@@ -5593,7 +5593,7 @@ fn a_stop_with_no_record_of_this_boot_refuses_a_stated_serial_on_another_kind_s_
         }
         let other_kind = identity == Some(DIRECT_DISK);
         for (record, plant, current) in records {
-            plant(&cycle.state);
+            plant(&cycle.held());
             let what = format!("{shown} beside {record}");
             let refusal = (other_kind && !current).then(|| named.clone());
             assert_eq!(cycle.unstopped(&["WORKLOAD"]), refusal, "{what}");
