@@ -12,6 +12,13 @@ pub(super) fn key(path: &syn::Path, expected: &str) -> bool {
         .is_some_and(|ident| ident.unraw() == expected)
 }
 
+/// A `cfg` or `cfg_attr` attribute makes the node's presence depend on the build.
+pub(super) fn conditional(attrs: &[Attribute]) -> bool {
+    attrs
+        .iter()
+        .any(|attr| key(attr.path(), "cfg") || key(attr.path(), "cfg_attr"))
+}
+
 fn predicate(input: ParseStream<'_>) -> syn::Result<Meta> {
     if input.peek(syn::LitBool) {
         let lit = input.parse::<syn::LitBool>()?;

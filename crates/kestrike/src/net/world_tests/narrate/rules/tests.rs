@@ -329,6 +329,18 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
         ("wrap! { fn inner() {} }", Some("own")),
         ("show!(OTHER_TEXT);", Some("own")),
         (
+            "#[cfg(not(unix))] const RULE_TEXT: &str = \"other\"; #[cfg(unix)] declare!(RULE_TEXT);",
+            None,
+        ),
+        (
+            "#[cfg_attr(unix, cfg(any()))] const RULE_TEXT: &str = \"other\"; #[cfg(unix)] declare!(RULE_TEXT);",
+            None,
+        ),
+        (
+            "const RULE_TEXT: &str = \"inner\"; #[cfg(unix)] show!(RULE_TEXT);",
+            Some("inner"),
+        ),
+        (
             "#[cfg(any())] macro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }",
             Some("own"),
         ),

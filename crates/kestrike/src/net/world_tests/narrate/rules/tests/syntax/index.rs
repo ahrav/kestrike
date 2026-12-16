@@ -752,10 +752,14 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_block(&mut self, block: &'ast Block) {
         self.scopes.push(BTreeMap::new());
         let trait_items = std::mem::replace(&mut self.is_trait_impl, false);
+        let mut gated = BTreeSet::new();
         // Items bind before macros are read, since a block's items are in scope for the whole block.
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Item(Item::Const(item)) if self.active(&item.attrs) => {
+                    if config::conditional(&item.attrs) {
+                        gated.insert(name(&item.ident));
+                    }
                     let value = if self.macro_names.is_empty() && !self.macro_defines(&item.ident) {
                         literal(&item.expr).map_or(
                             Value::Unknown("unsupported local constant initializer"),
@@ -838,9 +842,14 @@ impl<'ast> Visit<'ast> for Index {
         }
         let unknown = || Binding::item(Value::Unknown(MACRO_CONSTANT));
         if let Some(scope) = self.scopes.last_mut() {
-            // Rust reports E0428 when an invocation's expansion redeclares an item in the same block.
+            // Redeclaring an unconditional constant produces E0428. A `cfg` can remove a gated
+            // constant, so the expansion may supply the binding instead.
             for constant in &declared {
-                scope.entry(constant.clone()).or_insert_with(unknown);
+                if gated.contains(constant) {
+                    scope.insert(constant.clone(), unknown());
+                } else {
+                    scope.entry(constant.clone()).or_insert_with(unknown);
+                }
             }
             // A definition's body expands at each call site, nested blocks and functions included.
             for constant in &defined {
