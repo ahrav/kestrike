@@ -4558,6 +4558,62 @@ fn a_retired_volume_the_shard_record_still_names_ends_retired_ahead_of_the_sizin
 }
 
 #[test]
+fn a_host_the_records_name_owner_behind_the_preflight_s_role_read_is_barred_at_the_connect() {
+    let one_tenure = crate::storage::page_coverage::page_len(PATTERN.invalidations as usize);
+    let cap = std::num::NonZeroU32::new(one_tenure as u32).unwrap();
+    let twin = owner_setup();
+    seeded_for(&twin, |record| record.page_cap = cap, true);
+    refused_with_no_driver(&twin, Run::of(1), "sizing-pages");
+    let shard_file = |setup: &Setup| setup.state.join(crate::soak::STORE_DIR).join("shard-1");
+    let (owned, host) = (
+        std::fs::read(shard_file(&twin)).unwrap(),
+        shard_record(&twin).owner,
+    );
+
+    let setup = owner_setup();
+    let elsewhere = |record: &mut ShardRecord| {
+        record.owner = Host::new(2).unwrap();
+        record.page_cap = cap;
+    };
+    seeded_for(&setup, elsewhere, true);
+    assert_ne!(shard_record(&setup).owner, host, "premise");
+    let ours = shard_file(&setup);
+    let rewrites = Rc::new(Cell::new(0_u32));
+    let rewritten = Rc::clone(&rewrites);
+    super::owner::PREPARED.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            std::fs::write(&ours, &owned).unwrap();
+            rewritten.set(rewritten.get() + 1);
+        }));
+    });
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    super::owner::PREPARED.with(|hook| drop(hook.borrow_mut().take()));
+    assert_eq!(
+        rewrites.get(),
+        1,
+        "premise: the records named this host owner between the tenure's two role reads"
+    );
+    assert_eq!(
+        (drivers.get(), rig.stops, rig.contained),
+        (0, 0, 0),
+        "driver starts, stops and containments over records the sizing refuses for an owner: {tenured:?}"
+    );
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "role", &Stopped::Clean),
+        "{tenured:?}"
+    );
+    let record = shard_record(&setup);
+    assert_eq!(
+        (record.owner, record.attempts),
+        (host, 1),
+        "the bar stands at the connect, behind the fresh sequence's bump"
+    );
+}
+
+#[test]
 fn a_failed_record_write_keeps_its_reason_beside_another_serving_exit_and_beside_a_failed_clock() {
     use crate::host::{Exit, Rerun};
     let write = || Some(Err("open record Other".to_owned()));

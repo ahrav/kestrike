@@ -121,6 +121,8 @@ thread_local! {
     pub(super) static DOMAIN: RefCell<Option<Domain>> = const { RefCell::new(None) };
     pub(super) static SERVICING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(super) static UNBROUGHT: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// A tenure runs the hook after `prepared` returns `Ok`.
+    pub(super) static PREPARED: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
     /// this thread.
     pub(super) static HANDED: Cell<Option<crate::host::link::Status>> = const { Cell::new(None) };
@@ -1198,6 +1200,11 @@ where
         seeded,
         storage,
     } = prepared(&gated, scope, &sized, (bounds, limits, arena))?;
+    PREPARED.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook();
+        }
+    });
     let rig = RefCell::new(rig);
     let inside = RefCell::new(inside);
     let unplanned = TestPlatform::heap(4096);
@@ -1226,11 +1233,17 @@ where
     let principals = &crate::net::owner_tests::PRINCIPALS[..1];
     let barred: RefCell<Option<Ending>> = RefCell::new(None);
     let (pair, lock) = (gated.pair, gated.local.lock);
+    // `prepared` uses the role it reads to select sizing checks.
+    let sized_as_owner = matches!(role, Role::Fresh | Role::Restart);
     let connect = || {
         let issued = inside.borrow().issued(&**rig.borrow(), pair);
         let barring = match LocalSource::local(lock).map(|record| record.pair()) {
             Err(error) => Some(Ending::named("local")(format!("{error:?}"))),
             Ok(held) if held != pair || issued != pair => Some(Ending::clean("pair")),
+            Ok(_) if !sized_as_owner => {
+                let why = "the role read ahead of the sizing named no owner".to_owned();
+                Some(Ending::named("role")(why))
+            }
             Ok(_) => None,
         };
         if let Some(barring) = barring {
