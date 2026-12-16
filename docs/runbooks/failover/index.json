@@ -2229,6 +2229,7 @@
     "chain-at-cap",
     "first-hit-slow",
     "load-refused",
+    "load-refused-clock",
     "owner-attach-ended",
     "publication-stuck",
     "replacement-exhausted",
@@ -3311,6 +3312,11 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/deploy.rs",
      "symbol": "pub fn command",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/actuate.rs",
+     "symbol": "pub fn actuate",
      "sha256": null
     },
     {

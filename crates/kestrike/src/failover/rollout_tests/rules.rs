@@ -2489,6 +2489,7 @@ pub(super) fn logged(world: &World, id: u8, at: u32) -> Action {
         id: operation(id),
         host: record.owner,
         shard: (record.shard, record.generation, record.attempts),
+        volume: record.active,
         kind: ActionKind::Restart {
             release: 1,
             digest: NEW,
@@ -4309,12 +4310,9 @@ fn a_rebuilt_row_under_a_retry_identity_that_names_another_shard_replaces_nothin
     }
 }
 
-/// A logged row under an action's retry identity is that action's retry only with a retry count of 1 and the
-/// action's kind. With a row of count 2, and with a transfer of the restarted shard, the rebuilt gate keeps the
-/// action unreleased beside the row in either log order, and once the action's backoff has passed it holds
-/// `Resumed` and admits no retry under the identity the row holds.
 #[test]
-fn a_rebuilt_row_under_a_retry_identity_with_another_retry_count_or_kind_replaces_nothing() {
+fn a_rebuilt_row_under_a_retry_identity_replaces_nothing_with_another_count_or_kind_and_is_refused_on_another_volume()
+ {
     let (world, action, retry) = retried();
     let target = world.records[&shard(1)].standby.unwrap();
     assert_ne!(target, action.host);
@@ -4323,6 +4321,28 @@ fn a_rebuilt_row_under_a_retry_identity_with_another_retry_count_or_kind_replace
         kind: ActionKind::Transfer { target },
         ..retry
     };
+    let rebound = Action {
+        volume: volume("vol-0f"),
+        ..retry
+    };
+    assert_ne!(rebound.volume, action.volume);
+    for row in [
+        rebound,
+        Action {
+            retry: 2,
+            ..rebound
+        },
+    ] {
+        for log in [[action, row], [row, action]] {
+            let mut restarted = Gate::new(bounds());
+            let refused = restarted.rebuild(log, [], world.now_us);
+            assert_eq!(refused, Err(RebuildError::Volume(row.id)), "{row:?}");
+        }
+        let mut alone = Gate::new(bounds());
+        assert_eq!(alone.rebuild([row], [], world.now_us), Ok(()), "{row:?}");
+        let unreleased: Vec<_> = alone.unreleased().map(|action| action.id).collect();
+        assert_eq!(unreleased, [row.id]);
+    }
     for row in [second, transfer] {
         for log in [[action, row], [row, action]] {
             let mut world = world.clone();

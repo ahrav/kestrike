@@ -10,7 +10,8 @@ use kestrike_tools::json::{self, Object, Value};
 
 use super::super::judges::now;
 use super::super::limits::{
-    AddressSpace, Observation, Room, compare, eligible, environment, image, listed_locales, whole,
+    AddressSpace, Observation, Room, compare, eligible, environment, image, listed_locales,
+    readelf, whole,
 };
 use super::super::support::{COMMIT, Document, PYTHON, document, object, text_of};
 use super::{CASES, NAME, TEMPLATE, listed, row};
@@ -81,13 +82,7 @@ fn loader_refusal(doc: &Document, observed: &Observation, input: &Object, start:
     }
     let binary = env!("CARGO_BIN_EXE_kestrike-tools");
     let failed_mapping = |seen: &Observation| {
-        let dynamic = std::process::Command::new("readelf")
-            .args(["-dW", binary])
-            .env("LC_ALL", "C")
-            .output()
-            .expect("read the dynamic section");
-        assert!(dynamic.status.success(), "{dynamic:?}");
-        let listing = String::from_utf8(dynamic.stdout).expect("readelf writes text");
+        let listing = readelf("-dW");
         listing.lines().filter(|line| line.contains("(NEEDED)"))
             .filter_map(|line| line.split_once("Shared library: [")?.1.strip_suffix(']'))
             .any(|library| {

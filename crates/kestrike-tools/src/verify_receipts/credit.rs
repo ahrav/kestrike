@@ -17,10 +17,10 @@ use super::envelope::{
     Executed, console_gaps, evidence_text, filled, get, iterated, namespace_ids,
     qualification_gaps, shown,
 };
-use super::evidence::read_once;
+use super::evidence::{opened, read_once};
 use super::fault::Fault;
 use super::peak::peak_gap;
-use super::shared::{READ_LIMIT, spelled};
+use super::shared::READ_LIMIT;
 use super::values::{items, key, member, members, said};
 use super::workspace::{contract_passed, raw_gaps};
 use crate::json::{Integer, Object, Text, Value};
@@ -30,6 +30,8 @@ use crate::{python, tla_check};
 
 /// The evidence a Quint receipt binds where it binds the shard record of a join.
 const QUINT_JOIN: [&str; 3] = ["report.json", "pins.txt", "quint-shards.json"];
+
+const UNBOUND_CONSOLE: &str = "run.txt is missing or differs from the digest the receipt binds";
 
 /// `CheckerAnswers` supplies a checker judge's answers to [`credit`]. Each method returns a
 /// [`Fault`] where the judge refuses or a source it needs cannot be read, and `credit` returns
@@ -210,19 +212,49 @@ pub fn blocked_lines(withheld: &Object) -> Result<Vec<Text>, Fault> {
     Ok(lines)
 }
 
-/// `bound` holds where `path` names a regular file, with no link at its last name, whose bytes
-/// `read_once` reads within [`READ_LIMIT`] and whose SHA-256 is the text `digest`.
-fn bound(path: &Path, digest: &Value) -> bool {
-    read_once(&spelled(path), READ_LIMIT)
-        .is_ok_and(|bytes| is_text(digest, &python::hexdigest(&bytes)))
+/// `bound` returns `Some(bytes)` when `read_once` reads a regular file at `name` below `holder`
+/// within [`READ_LIMIT`] and the SHA-256 hex digest of the bytes is the text `digest`. Otherwise,
+/// `bound` returns `None`, including when a component of `name` is a symbolic link.
+fn bound(holder: &Path, name: &OsStr, digest: &Value) -> Option<Vec<u8>> {
+    read_once(holder, name, READ_LIMIT)
+        .ok()
+        .filter(|bytes| is_text(digest, &python::hexdigest(bytes)))
+}
+
+/// `Read` is the outcome of [`input_refusals`] for an evidence file that a later rule judges.
+enum Read {
+    /// `Unnamed` represents a missing digest entry for the file's name in `inputs`.
+    Unnamed,
+    /// [`input_refusals`] refused the file as changed or missing.
+    Refused,
+    /// `Bound` retains the bytes [`bound`] verified against the digest.
+    Bound(Vec<u8>),
+}
+
+/// `Judged` retains read outcomes for `pins.txt` and, when `console` is true, `run.txt` in the
+/// lane's evidence directory.
+struct Judged {
+    pins: Read,
+    console: Read,
 }
 
 /// `input_refusals` refuses, as `unbound-input`, each name of `required` that `inputs` lacks,
 /// then each name of `inputs` that is no input of the lane or whose file differs from its
 /// digest. A name is no input of the lane where it is absolute, holds a `..` component, or
 /// holds a `/` and is neither a committed name nor a required one. A committed name and a name
-/// with a `/` stand below the lane's `top`, and every other name in its evidence directory.
-fn input_refusals(lane: &Lane<'_>, inputs: &Object, required: &[&Text], refusals: &mut Refusals) {
+/// with a `/` stand below the lane's `top`, and every other name in its evidence directory. A
+/// name with a symbolic link at one of its components is refused as a file that differs.
+fn input_refusals(
+    lane: &Lane<'_>,
+    inputs: &Object,
+    required: &[&Text],
+    console: bool,
+    refusals: &mut Refusals,
+) -> Judged {
+    let mut judged = Judged {
+        pins: Read::Unnamed,
+        console: Read::Unnamed,
+    };
     for name in required {
         if inputs.get_text(name).is_none() {
             refusals.refuse(
@@ -254,16 +286,23 @@ fn input_refusals(lane: &Lane<'_>, inputs: &Object, required: &[&Text], refusals
         } else {
             lane.evidence
         };
-        let held = name
-            .to_os()
-            .is_some_and(|name| bound(&holder.join(name), digest));
-        if !held {
+        let read = name.to_os().and_then(|name| bound(holder, &name, digest));
+        if read.is_none() {
             refusals.refuse(
                 "unbound-input",
                 text!(name, " changed since the receipt or is missing"),
             );
         }
+        let kept = match name.to_str() {
+            Some("pins.txt") => &mut judged.pins,
+            Some("run.txt") if console => &mut judged.console,
+            _ => continue,
+        };
+        if !committed {
+            *kept = read.map_or(Read::Refused, Read::Bound);
+        }
     }
+    judged
 }
 
 const COMPLETIONS: [Completion; 8] = [
@@ -378,16 +417,12 @@ fn selection_refusals(
     Ok(())
 }
 
-/// `provenance_gap` returns a gap reason under either condition: `tool.provenance` is missing
-/// or Python-falsy, or it differs from the lines obtained by stripping `evidence/pins.txt`
-/// before splitting it into lines. If that file is missing, Python-truthy provenance yields
-/// `Ok(None)`.
-///
-/// # Errors
-///
-/// `provenance_gap` returns an `AttributeError` fault for a Python-truthy non-object `tool` and
-/// propagates faults from [`evidence_text`] for `pins.txt`.
-fn provenance_gap(receipt: &Object, evidence: &Path) -> Result<Option<&'static str>, Fault> {
+/// `provenance_gap` uses the same `pins.txt` bytes that [`input_refusals`] verified.
+fn provenance_gap(
+    receipt: &Object,
+    evidence: &Path,
+    pins: Read,
+) -> Result<Option<&'static str>, Fault> {
     let tool = match receipt.get("tool") {
         Some(tool) if python::truthy(tool) => Some(members(tool)?),
         _ => None,
@@ -400,8 +435,13 @@ fn provenance_gap(receipt: &Object, evidence: &Path) -> Result<Option<&'static s
             "the receipt names no tool provenance; the lane wrote no pins",
         ));
     };
-    let Some(pins) = evidence_text(evidence, "pins.txt")? else {
-        return Ok(None);
+    let pins = match pins {
+        Read::Bound(bytes) => evidence_text(evidence, "pins.txt", bytes)?,
+        Read::Refused => return Ok(None),
+        Read::Unnamed => {
+            let stands = opened(evidence, "pins.txt")?.is_some();
+            return Ok(stands.then_some("the receipt binds no digest of the lane's pins.txt"));
+        }
     };
     let lines = Text::from(pins).strip().splitlines();
     let lines = Value::Array(lines.into_iter().map(Value::String).collect());
@@ -557,6 +597,11 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 /// `credit` refuses an input as changed if `read_once` cannot read its file within
 /// [`READ_LIMIT`].
 ///
+/// The caller keeps every other writer out of the trees of `lane.evidence` and `lane.top` during
+/// the call. `credit` reads each bound input, and [`qualification_gaps`] the install record, by
+/// a walk that holds each directory of the name open, and a directory that a writer renames
+/// during the read keeps resolving its entries at its new place.
+///
 /// # Errors
 ///
 /// `credit` returns the faults of `answers` and of each rule it calls, and a fault for a
@@ -631,7 +676,7 @@ pub fn credit<'a>(
     };
     let files = if completed { files } else { &[] };
     let required: Vec<&Text> = lane.committed.iter().chain(files).collect();
-    input_refusals(lane, bound, &required, &mut refusals);
+    let judged = input_refusals(lane, bound, &required, job == "qemu", &mut refusals);
     if completed || violation {
         selection_refusals(lane, receipt, completed, &mut refusals)?;
     } else {
@@ -645,7 +690,7 @@ pub fn credit<'a>(
         let reason = text!("FAILED outcomes ", said(get(held, "failed")));
         refusals.refuse("raw-failed", reason);
     }
-    if let Some(reason) = provenance_gap(held, lane.evidence)? {
+    if let Some(reason) = provenance_gap(held, lane.evidence, judged.pins)? {
         refusals.refuse("missing-provenance", reason);
     }
     if !filled(held, "executions") {
@@ -672,7 +717,15 @@ pub fn credit<'a>(
     }
     if job == "qemu" {
         let ids = namespace_ids(inventory)?;
-        for reason in console_gaps(receipt, lane.evidence, &ids)? {
+        let gaps = match judged.console {
+            Read::Unnamed => console_gaps(receipt, "", &ids)?,
+            Read::Refused => vec![Text::from(UNBOUND_CONSOLE)],
+            Read::Bound(bytes) => {
+                let console = evidence_text(lane.evidence, "run.txt", bytes)?;
+                console_gaps(receipt, &console, &ids)?
+            }
+        };
+        for reason in gaps {
             refusals.refuse("unqualified", text!("guest console: ", reason));
         }
     }

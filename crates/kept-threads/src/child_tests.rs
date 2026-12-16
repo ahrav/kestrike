@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -953,8 +953,7 @@ fn a_start_succeeds_where_the_null_signal_is_refused() {
     run(id, DEADLINE, || {
         let stalled = control("stall");
         refuses_signal_zero();
-        let probed =
-            send(descriptor(&stalled).as_raw_fd(), 0).map_err(|error| error.raw_os_error());
+        let probed = send(descriptor(&stalled).as_fd(), 0).map_err(|error| error.raw_os_error());
         assert_eq!(
             probed,
             Err(Some(libc::EPERM)),
@@ -1168,6 +1167,50 @@ fn a_start_fails_where_its_first_wait_is_refused() {
     );
 }
 
+/// A listener holds the start's first wait until the child has exited and
+/// answers it with `EPERM`. The handoff's wait runs in the kernel and
+/// reaps the child.
+#[test]
+fn a_start_whose_first_wait_fails_reaps_an_exited_child_at_its_handoff() {
+    let id = "child::tests::a_start_whose_first_wait_fails_reaps_an_exited_child_at_its_handoff";
+    run(id, DEADLINE, || {
+        let polled = u64::try_from(libc::WEXITED | libc::WNOHANG).unwrap();
+        let mut polls = 0;
+        let attended = attending(id, listened(libc::SYS_waitid), move |notice| {
+            if notice.data.args[3] != polled {
+                return Ok(continued());
+            }
+            polls += 1;
+            if polls > 1 {
+                return Ok(continued());
+            }
+            let record = format!("/proc/self/fdinfo/{}", notice.data.args[1]);
+            let record = fs::read_to_string(record)
+                .map_err(|error| format!("the waited descriptor's record is unread: {error}"))?;
+            let pid = record
+                .lines()
+                .find_map(|line| line.strip_prefix("Pid:"))
+                .and_then(|pid| pid.trim().parse().ok())
+                .ok_or_else(|| format!("the waited descriptor names no process: {record}"))?;
+            exits(pid);
+            Ok(failure(libc::EPERM))
+        });
+        let before = (open_descriptors(), signals_sent());
+        let started = ExactChild::spawn(CONTROL, &[(SCENARIO, "pass")]);
+        let after = (open_descriptors(), signals_sent());
+        let Err(error) = started else {
+            panic!("a start whose first wait fails returns a supervisor");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{error}");
+        let text = error.to_string();
+        assert!(text.starts_with("make the first wait for child "), "{text}");
+        assert_eq!(attended.ended(), Ok(()));
+        assert_eq!(after, before, "{text}");
+        assert_eq!(unreaped(), 0, "the handoff's wait reaped the child");
+        assert!(childless(), "the start leaves its child unreaped: {text}");
+    });
+}
+
 fn placed_at_zero(held: RawFd) {
     // SAFETY: `dup2` takes both descriptors by value. It makes descriptor
     // 0 a duplicate of `held`, which stays open across the call.
@@ -1264,7 +1307,7 @@ fn a_cleanup_behind_a_refused_kill_returns_inside_its_bound() {
 
         let (child, release) = held_as("chatter");
         let pid = child.id();
-        let probed = send(descriptor(&child).as_raw_fd(), 0).map_err(|error| error.raw_os_error());
+        let probed = send(descriptor(&child).as_fd(), 0).map_err(|error| error.raw_os_error());
         assert_eq!(
             probed,
             Err(Some(libc::EPERM)),
@@ -1418,21 +1461,14 @@ fn a_cleanup_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_pro
 
         let (child, release) = held_child();
         let pid = child.id();
-        let probed = send(descriptor(&child).as_raw_fd(), libc::SIGKILL);
+        let probed = send(descriptor(&child).as_fd(), libc::SIGKILL);
         assert_eq!(
             probed.map_err(|error| error.raw_os_error()),
             Err(Some(libc::ESRCH)),
             "premise: the filter answers a `SIGKILL` through the descriptor with `ESRCH`"
         );
-        let (sent, began) = (signals_sent(), Instant::now());
-        let outcome = child.finish(began);
-        let took = began.elapsed();
-        let told = format!("{outcome:?}");
-        assert!(
-            matches!(outcome, Outcome::Unreaped { .. }),
-            "{}",
-            told.lines().next().unwrap_or_default()
-        );
+        let sent = signals_sent();
+        let took = Cleanup::Finish.ends(child);
         assert!(took >= GRACE && took < GRACE + DRAINS + slack, "{took:?}");
         assert_eq!(signals_sent() - sent, 1);
         stands(pid);
@@ -1450,9 +1486,7 @@ fn a_cleanup_keeps_the_child_that_stands_behind_a_kill_answered_with_no_such_pro
 
         let (child, release) = held_child();
         let pid = child.id();
-        let began = Instant::now();
-        drop(child);
-        let took = began.elapsed();
+        let took = Cleanup::Drop.ends(child);
         assert!(took >= GRACE && took < GRACE + slack, "{took:?}");
         stands(pid);
         reaped_behind_its_release(pid, release);
@@ -2108,7 +2142,7 @@ fn an_exit_record_gives_the_status_a_wait_by_process_id_gives() {
 fn a_descriptor_signals_and_waits_for_its_child_until_the_kernel_releases_it() {
     let child = control("stall");
     let kept = descriptor(&child).try_clone().unwrap();
-    send(kept.as_raw_fd(), 0).unwrap();
+    send(kept.as_fd(), 0).unwrap();
     waits(kept.as_raw_fd()).unwrap();
     let own = opens(libc::pid_t::try_from(std::process::id()).unwrap());
     let own = RawFd::try_from(own).unwrap();
@@ -2120,7 +2154,7 @@ fn a_descriptor_signals_and_waits_for_its_child_until_the_kernel_releases_it() {
     // SAFETY: `own` is the new descriptor that the `pidfd_open` above
     // returned, and this value alone owns it.
     let own = unsafe { OwnedFd::from_raw_fd(own) };
-    send(own.as_raw_fd(), 0).unwrap();
+    send(own.as_fd(), 0).unwrap();
     let no_child = waits(own.as_raw_fd()).unwrap_err();
     assert_eq!(no_child.raw_os_error(), Some(libc::ECHILD), "{no_child}");
     let outcome = child.kill();
@@ -2134,7 +2168,7 @@ fn a_descriptor_signals_and_waits_for_its_child_until_the_kernel_releases_it() {
         ),
         "{outcome:?}"
     );
-    let released = send(kept.as_raw_fd(), 0).unwrap_err();
+    let released = send(kept.as_fd(), 0).unwrap_err();
     assert_eq!(released.raw_os_error(), Some(libc::ESRCH), "{released}");
     let reaped = waits(kept.as_raw_fd()).unwrap_err();
     assert_eq!(reaped.raw_os_error(), Some(libc::ECHILD), "{reaped}");
@@ -4350,8 +4384,7 @@ fn misnamed_start(id: &'static str, refused_poll: bool, identity: Identity) {
         // wrote for the creation and that the refused start left unowned,
         // and this value alone owns it.
         let written = unsafe { OwnedFd::from_raw_fd(written) };
-        send(written.as_raw_fd(), libc::SIGKILL)
-            .expect("premise: the case kills the created child");
+        send(written.as_fd(), libc::SIGKILL).expect("premise: the case kills the created child");
         let mut left = Unreaped {
             case: id,
             pid: created,
@@ -4571,15 +4604,8 @@ fn a_finish_whose_waits_behind_an_accepted_kill_write_nothing_keeps_its_child() 
                 Ok(if empty { value(0) } else { continued() })
             },
         );
-        let (sent, began) = (signals_sent(), Instant::now());
-        let outcome = stalled.finish(began);
-        let took = began.elapsed();
-        let told = format!("{outcome:?}");
-        assert!(
-            matches!(outcome, Outcome::Unreaped { .. }),
-            "{}",
-            told.lines().next().unwrap_or_default()
-        );
+        let sent = signals_sent();
+        let took = Cleanup::Finish.ends(stalled);
         assert!(took < GRACE + Duration::from_secs(2), "{took:?}");
         assert!(
             killed.load(Ordering::SeqCst),
@@ -4604,10 +4630,45 @@ fn a_finish_whose_waits_behind_an_accepted_kill_write_nothing_keeps_its_child() 
     });
 }
 
-#[test]
-fn a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it() {
-    let id = "child::tests::a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it";
-    run(id, DEADLINE, || {
+/// `Cleanup` selects the call that ends a case's supervisor.
+enum Cleanup {
+    Finish,
+    Drop,
+}
+
+impl Cleanup {
+    /// `ends` returns the time spent ending `child`'s supervisor. For
+    /// `Cleanup::Finish`, it also checks that `finish` returned
+    /// [`Outcome::Unreaped`].
+    fn ends(self, child: ExactChild) -> Duration {
+        let began = Instant::now();
+        match self {
+            Self::Finish => {
+                let outcome = child.finish(began);
+                let took = began.elapsed();
+                let told = format!("{outcome:?}");
+                assert!(
+                    matches!(outcome, Outcome::Unreaped { .. }),
+                    "{}",
+                    told.lines().next().unwrap_or_default()
+                );
+                took
+            }
+            Self::Drop => {
+                drop(child);
+                began.elapsed()
+            }
+        }
+    }
+}
+
+/// The listener replies 0 to the cleanup's `SIGKILL` while the child keeps
+/// running, and holds the next wait for `hold`. The first wait can outlast
+/// [`GRACE`] because the cleanup checks the deadline after the wait
+/// returns. The cleanup leaves the running child in `UNREAPED`, and a
+/// later sweep reaps the child after it exits.
+fn stands_past_the_grace(id: &'static str, cleanup: Cleanup, hold: Duration) {
+    run(id, DEADLINE, move || {
         let mut child = ExactChild::spawn_through(held, CONTROL, &[(SCENARIO, "silent")])
             .unwrap_or_else(|error| panic!("premise: the case starts a held child: {error}"));
         let release = HELD.take().expect("the start made the child's pipe");
@@ -4616,9 +4677,10 @@ fn a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it
             std::iter::from_fn(|| child.next_report(until)).find(|line| line == "silencing");
         assert!(silencing.is_some(), "premise: the child closes its pipes");
         let (pid, number) = (child.id(), descriptor(&child).as_raw_fd());
-        let hold = GRACE + Duration::from_millis(500);
         let kill = u64::try_from(libc::SIGKILL).unwrap();
-        let (mut killed, mut waited) = (false, false);
+        let waits = Arc::new(AtomicUsize::new(0));
+        let waited = Arc::clone(&waits);
+        let mut killed = false;
         let attended = attending(
             id,
             listener(&mut on_the_descriptor(number)),
@@ -4627,24 +4689,23 @@ fn a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it
                     killed |= notice.data.args[1] == kill;
                     return Ok(if killed { value(0) } else { continued() });
                 }
-                if killed && !std::mem::replace(&mut waited, true) {
+                if killed && waited.fetch_add(1, Ordering::SeqCst) == 0 {
                     std::thread::sleep(hold);
                 }
                 Ok(continued())
             },
         );
-        let (sent, began) = (signals_sent(), Instant::now());
-        let outcome = child.finish(began);
-        let took = began.elapsed();
-        let told = format!("{outcome:?}");
+        let sent = signals_sent();
+        let took = cleanup.ends(child);
+        let waits = waits.load(Ordering::SeqCst);
+        let least = hold.max(GRACE);
         assert!(
-            matches!(outcome, Outcome::Unreaped { .. }),
-            "{}",
-            told.lines().next().unwrap_or_default()
+            took >= least && took < least + Duration::from_secs(2),
+            "{took:?}"
         );
         assert!(
-            took >= hold && took < GRACE + Duration::from_secs(2),
-            "{took:?}"
+            if hold > GRACE { waits == 1 } else { waits > 1 },
+            "the cleanup made {waits} waits behind its kill"
         );
         assert_eq!(signals_sent() - sent, 1);
         let listed = UNREAPED.lock().unwrap().first().map(Launched::id);
@@ -4666,13 +4727,51 @@ fn a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it
 }
 
 #[test]
-fn a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
-    let id =
-        "child::tests::a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child";
-    run(id, DEADLINE, || {
+fn a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it() {
+    stands_past_the_grace(
+        "child::tests::a_finish_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it",
+        Cleanup::Finish,
+        GRACE + Duration::from_millis(500),
+    );
+}
+
+#[test]
+fn a_drop_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it() {
+    stands_past_the_grace(
+        "child::tests::a_drop_whose_accepted_kill_leaves_its_child_running_past_the_grace_keeps_it",
+        Cleanup::Drop,
+        GRACE + Duration::from_millis(500),
+    );
+}
+
+#[test]
+fn a_finish_polls_through_the_grace_for_the_child_its_accepted_kill_leaves_running() {
+    stands_past_the_grace(
+        "child::tests::a_finish_polls_through_the_grace_for_the_child_its_accepted_kill_leaves_running",
+        Cleanup::Finish,
+        Duration::ZERO,
+    );
+}
+
+#[test]
+fn a_drop_polls_through_the_grace_for_the_child_its_accepted_kill_leaves_running() {
+    stands_past_the_grace(
+        "child::tests::a_drop_polls_through_the_grace_for_the_child_its_accepted_kill_leaves_running",
+        Cleanup::Drop,
+        Duration::ZERO,
+    );
+}
+
+/// The listener passes the cleanup's `SIGKILL` to the kernel and fails the
+/// next wait with `EIO`. The cleanup returns within [`GRACE`] and leaves
+/// the child in `UNREAPED` for later reaping.
+fn fails_its_first_wait(id: &'static str, cleanup: Cleanup) {
+    run(id, DEADLINE, move || {
         let stalled = control("stall");
         let (pid, number) = (stalled.id(), descriptor(&stalled).as_raw_fd());
-        let (mut killed, mut failed) = (false, false);
+        let waits = Arc::new(AtomicUsize::new(0));
+        let waited = Arc::clone(&waits);
+        let mut killed = false;
         let attended = attending(
             id,
             listener(&mut on_the_descriptor(number)),
@@ -4681,20 +4780,20 @@ fn a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
                     killed = true;
                     return Ok(continued());
                 }
-                if killed && !std::mem::replace(&mut failed, true) {
+                if killed && waited.fetch_add(1, Ordering::SeqCst) == 0 {
                     std::thread::sleep(Duration::from_millis(200));
                     return Ok(failure(libc::EIO));
                 }
                 Ok(continued())
             },
         );
-        let (sent, began) = (signals_sent(), Instant::now());
-        let outcome = stalled.finish(began);
-        let told = format!("{outcome:?}");
-        assert!(
-            matches!(outcome, Outcome::Unreaped { .. }),
-            "{}",
-            told.lines().next().unwrap_or_default()
+        let sent = signals_sent();
+        let took = cleanup.ends(stalled);
+        assert!(took < GRACE, "{took:?}");
+        assert_eq!(
+            waits.load(Ordering::SeqCst),
+            1,
+            "the cleanup waited again behind its failed wait"
         );
         assert_eq!(signals_sent() - sent, 1);
         let listed = UNREAPED
@@ -4703,6 +4802,7 @@ fn a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
             .first()
             .map(|kept| (kept.id(), kept.descriptor().as_raw_fd()));
         assert_eq!((unreaped(), listed), (1, Some((pid, number))));
+        exits(pid);
         reap_unreaped(None);
         assert_eq!(attended.ended(), Ok(()));
         assert_eq!(
@@ -4711,6 +4811,22 @@ fn a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
             "a later sweep leaves child {pid}"
         );
     });
+}
+
+#[test]
+fn a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
+    fails_its_first_wait(
+        "child::tests::a_finish_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child",
+        Cleanup::Finish,
+    );
+}
+
+#[test]
+fn a_drop_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child() {
+    fails_its_first_wait(
+        "child::tests::a_drop_whose_first_wait_behind_an_accepted_kill_fails_keeps_its_child",
+        Cleanup::Drop,
+    );
 }
 
 #[test]
@@ -4756,15 +4872,8 @@ fn a_finish_waits_no_more_once_its_sleep_behind_an_accepted_kill_ends_past_the_g
             }
             Ok(continued())
         });
-        let (sent, began) = (signals_sent(), Instant::now());
-        let outcome = child.finish(began);
-        let took = began.elapsed();
-        let told = format!("{outcome:?}");
-        assert!(
-            matches!(outcome, Outcome::Unreaped { .. }),
-            "{}",
-            told.lines().next().unwrap_or_default()
-        );
+        let sent = signals_sent();
+        let took = Cleanup::Finish.ends(child);
         assert_eq!(
             waits.load(Ordering::SeqCst),
             1,
@@ -5003,14 +5112,17 @@ fn a_launchers_call_that_returns_a_value_below_the_error_numbers_fails_with_its_
         let created = Launch::of("true").spawn();
         assert_eq!(created.map(|_| ()).map_err(told), Err(undecoded.clone()));
         stale();
-        assert_eq!(send(0, 0).map_err(told), Err(undecoded.clone()));
+        // SAFETY: The child must keep descriptor 0 open for the lifetime of
+        // `input`.
+        let input = unsafe { BorrowedFd::borrow_raw(0) };
+        assert_eq!(send(input, 0).map_err(told), Err(undecoded.clone()));
         piping.store(true, Ordering::SeqCst);
         stale();
         let piped = piped(&mut Vec::new());
         assert_eq!(piped.map(|_| ()).map_err(told), Err(undecoded));
         stale();
         assert_eq!(
-            send(0, libc::SIGUSR1).map_err(|error| error.raw_os_error()),
+            send(input, libc::SIGUSR1).map_err(|error| error.raw_os_error()),
             Err(Some(4095)),
             "a call that fails with the kernel's highest error number"
         );
@@ -6268,7 +6380,7 @@ fn unreported(id: &'static str, unset: bool) {
         // `execve`, so the released write can succeed and the child can
         // execute `cat`, which exits at the end of its input. The
         // `SIGKILL` can reach a child that has already exited.
-        let _ = send(written.as_raw_fd(), libc::SIGKILL);
+        let _ = send(written.as_fd(), libc::SIGKILL);
         let mut left = Unreaped {
             case: id,
             pid: created,
