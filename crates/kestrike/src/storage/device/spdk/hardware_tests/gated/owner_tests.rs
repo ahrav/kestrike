@@ -1338,14 +1338,19 @@ fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
             watched.store(true, Ordering::Release);
         }
     }));
-    let (client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    // The publisher's client reads and replaces the bound volume's record alone, which holds no watermark
+    // entry: the shard record and its checkpoint stay the owner's to write.
+    let binding = crate::failover::fresh::tests::local_record()
+        .binding()
+        .clone();
+    let volume = VolumeId::new(&binding.volume).unwrap();
+    let (client, _) = crate::soak::gated_client(&setup.lock).unwrap();
     let client = std::sync::Mutex::new(client);
     let (entered, held_out) = (AtomicBool::new(false), AtomicBool::new(false));
     let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
         if names_a_publish(name, bytes) && !entered.swap(true, Ordering::AcqRel) {
             let mut client = client.lock().unwrap();
-            let active = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
-            let read = client.read_volume(active.value().active).unwrap();
+            let read = client.read_volume(volume).unwrap();
             let modified = VolumeRecord {
                 modification: Some(Modification::InProgress),
                 ..read.value().clone()

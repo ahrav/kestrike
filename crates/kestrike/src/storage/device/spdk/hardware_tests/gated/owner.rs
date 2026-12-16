@@ -131,8 +131,9 @@ thread_local! {
     /// `HANDED` holds the final status the gated owner last took from its link's cell behind a completed hand-over on
     /// this thread.
     pub(super) static HANDED: Cell<Option<crate::host::link::Status>> = const { Cell::new(None) };
-    /// For the gated owner's last incarnation on this thread, `PARKED` pairs the park's exit (`None` if the
-    /// incarnation ran no park) with the status in the link's cell when the incarnation returned.
+    /// For the gated owner's last incarnation on this thread that ended, `PARKED` pairs the park's exit (`None`
+    /// if the incarnation ran no park) with the status in the link's cell when the incarnation returned. An
+    /// incarnation that waits, and a tenure that ends ahead of its incarnation, leave it as it was.
     pub(super) static PARKED: Cell<Option<(Option<Exit>, Option<Status>)>> = const { Cell::new(None) };
 }
 
