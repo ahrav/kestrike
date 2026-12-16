@@ -75,7 +75,8 @@ pub(super) struct Plant {
     /// available.
     pub(super) link: Option<Link>,
     pub(super) seen: Option<Rc<RefCell<Vec<Seen>>>>,
-    /// Once raised, the wire's next poll fails, as a poll does whose transport failed.
+    /// Once raised, the wire's next poll fails, as a poll does whose transport failed. Every poll of the wire
+    /// reads it, so the plant costs the path of a hit and of a fill one load and one branch on each poll.
     pub(super) broken: Rc<Cell<bool>>,
 }
 

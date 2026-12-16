@@ -2380,6 +2380,7 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         };
         let unnumbered = answered(&|answer| answer.ask = Some(0));
         let fewer = answered(&|answer| (answer.acked, answer.owed) = (sent - 1, sent - 1));
+        let other = answered(&|answer| answer.acked = sent + 1);
         let named = record_name("instant", 1);
         state::publish(dir, &named, line(&answer).as_bytes()).unwrap();
         let refused = |change: &dyn Fn(&mut Lost)| {
@@ -2399,7 +2400,7 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         std::fs::remove_file(dir.join(record_name("armed", 1))).unwrap();
         let unarmed = (check(exercise), report());
         let cut = [
-            unnumbered, fewer, foreign, worded, unpaired, unread, absent, unarmed,
+            unnumbered, fewer, other, foreign, worded, unpaired, unread, absent, unarmed,
         ];
         (whole, changed, failing, passing, asked, cut)
     });
@@ -2453,6 +2454,7 @@ fn a_cycle_of_a_device_loss_records_it_relays_it_and_is_judged_behind_the_restar
         "a loss record that states no count leaves the rule the count of the owner's last answer"
     );
     let whys = [
+        "states a count of owed acts",
         "states a count of owed acts",
         "states a count of owed acts",
         "cell-loss.1 names another session than the open of its start",
@@ -2629,8 +2631,10 @@ fn a_restart_given_loss_behind_three_starts_is_held_to_its_own_predecessor_and_t
 }
 
 #[test]
-fn a_loss_record_takes_its_name_from_another_writer_s_entry_and_a_refused_write_leaves_that_entry_unrelayed()
+fn a_loss_record_takes_its_name_from_another_writer_s_entry_and_one_of_another_session_that_a_refused_write_leaves_is_not_relayed()
  {
+    // Another writer's record that names the session of the start's accepted open cannot be told from the
+    // owner's: the cases plant one of another session, which `loss` refuses for its session alone.
     let given = loss();
     let name = record_name("loss", 1);
     let staging = format!("{name}.tmp");
@@ -2858,6 +2862,16 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         (1, none.clone()),
         "a loss record whose start has no accepted open prints no LOSS"
     );
+    // An open that the start's owner refused, as the cell's own writer of a refusal renders it.
+    let refusal = commands::refusal("record");
+    let refused_open = super::super::cell::exercise::open_record(base, 1, &refusal);
+    state::publish(dir, &record_name("open", 1), refused_open.as_bytes()).unwrap();
+    assert_eq!(
+        lost(base, ended(), (&mut clock_us, 60), FIRST_BOOT),
+        (1, none.clone()),
+        "a loss record whose start's open was refused prints no LOSS"
+    );
+    std::fs::remove_file(dir.join(record_name("open", 1))).unwrap();
     std::fs::remove_file(dir.join(&name)).unwrap();
     let session = opened_by_its_owner(&cycle, 1, &loss());
     assert_eq!(
@@ -2907,15 +2921,23 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
         (0, vec![relayed.clone(), unmarked.clone(), left.clone()]),
         "a record read inside the limit and an ended unit, with no mark standing and a release that failed"
     );
-    // A start record that the standing stop refuses under its lock is a wait that failed, behind the release.
+    // A start record that the standing stop would refuse under its lock is refused ahead of the watch.
     let started = std::fs::read(dir.join(record_name("start", 1))).unwrap();
     state::publish(dir, &record_name("start", 1), b"{}\n").unwrap();
     assert_eq!(
         lost(base, ended(), (&mut clock_us, 60), FIRST_BOOT),
-        (1, vec![relayed.clone(), unmarked.clone(), left.clone()]),
-        "a start record that the standing stop refuses: exit 1 behind all three lines"
+        (2, none.clone()),
+        "a record of the last start that is refused: exit 2 with no line"
     );
     state::publish(dir, &record_name("start", 1), &started).unwrap();
+    // A start history that the standing stop refuses under its lock is a wait that failed, behind the release.
+    state::publish(dir, &record_name("open", 2), b"{}\n").unwrap();
+    assert_eq!(
+        lost(base, ended(), (&mut clock_us, 60), FIRST_BOOT),
+        (1, vec![relayed.clone(), unmarked.clone(), left.clone()]),
+        "an open record above the last start: exit 1 behind all three lines"
+    );
+    std::fs::remove_file(dir.join(record_name("open", 2))).unwrap();
     // An armed record that is refused ahead of the watch.
     let armed_as = std::fs::read(dir.join(record_name("armed", 1))).unwrap();
     state::publish(dir, &record_name("armed", 1), b"{}\n").unwrap();
@@ -3012,7 +3034,7 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
     let later = start_record(base, 2, FIRST_BOOT, (2_000_000, None, None), true);
     let readings = Cell::new(0);
     // The later start is published behind the record's read, at the watch's reading of its clock, and the
-    // cycle's device identity cannot be read: `loss` hands nothing to the standing stop's run.
+    // cycle's device identity cannot be read: the check under the stop's lock stands ahead of that read too.
     let mut behind_the_record = || {
         readings.set(readings.get() + 1);
         if readings.get() == 2 {
@@ -3024,7 +3046,7 @@ fn loss_exits_0_behind_a_record_and_an_ended_unit_and_1_with_no_line_at_its_limi
     assert_eq!(
         lost(base, Unlisted, (&mut behind_the_record, 60), FIRST_BOOT),
         (1, vec![relayed.clone()]),
-        "a later start beside an identity that cannot be read gets no wait of the standing stop's run"
+        "a later start beside an identity that cannot be read gets no wait for a unit's end"
     );
     state::publish(dir, identity, &held).unwrap();
     std::fs::remove_file(dir.join(record_name("start", 2))).unwrap();

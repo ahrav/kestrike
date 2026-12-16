@@ -46,7 +46,7 @@ use super::super::cell::commands::{
 use super::super::cell::device::no_iommu_allowed;
 use super::super::cell::exercise::{
     Exercise, clean, end_status, identity_serial, in_host_time, last_start, opening as opened,
-    ordinals, record_name, reserved,
+    ordinals, record_name, reserved, started,
 };
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, Ledger, Line};
@@ -1111,7 +1111,10 @@ fn judged(
 /// check's `result` names it.
 ///
 /// `interrupted` holds every interrupted start of the cycle, oldest first, and is not empty; its last start is
-/// the one the judged start stands behind, whose instant and reuse [`unreached`] judges. The cycle is no result
+/// the cycle's latest interruption, whose instant and reuse [`unreached`] judges. For a judged start that was
+/// given `loss`, [`judged`] has held that start to be the one the judged start stands behind itself; for a
+/// judged start that was given another instant or none it can be an older interruption, where the start the
+/// judged one stands behind stopped cleanly. The cycle is no result
 /// where `unreached` names a reason; where an interrupted session, whichever of the cycle's, holds ledger rows
 /// and no record states what it owes ([`Interrupted::owed`]): its owner left no record, or, for a start that was
 /// armed with `loss`, its loss record states no count and no answer of its owner to an ask states it; where an
@@ -1582,27 +1585,24 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
 /// the start history reads as the standing stop admits it, and it failed otherwise, with the wait's own words.
 ///
 /// It exits 2, ahead of its watch, where the scan of the start history's names fails or finds no start, where
-/// the last start was not armed with `loss` and where that start's armed record is refused. It exits 1 with no
+/// the last start was not armed with `loss`, where that start's armed record is refused and where its start
+/// record is refused as the standing stop reads it (`started` of the cell). It exits 1 with no
 /// line where no loss record stands inside the limit, where the record is refused, and where the stored open of
 /// the record's start is refused, is absent, was not accepted or names another session than the record, so that
 /// `loss` relays no record that `check` refuses for its open. It exits 0 where its own two lines, `LOSS` and
 /// `MARK`, are printed, the wait succeeded, the stop reached its release, which prints `RELEASE`, and the start
 /// whose record is printed is still the cycle's last under the stop's lock, read ahead of the wait. It exits 1
 /// otherwise, with each reason told: a later start, which gets no wait, no `MARK` and no release; a wait that
-/// failed, also on a start record that the standing stop refuses under its lock, behind the release and so
-/// behind all three lines; a stop that ended ahead of its release; or one of its own two lines unprinted. A mark
+/// failed, also on a start history that the standing stop refuses under its lock, a record above the last start
+/// among them, which it reads behind the release and so behind all three lines; a stop that ended ahead of its
+/// release; or one of its own two lines unprinted. A mark
 /// that stands and what the release answers leave exit 0 as it is: behind a device that is gone the driver's
 /// stop is unproven, so the owner parts with its mark standing and the release is refused.
 ///
-/// Where the cycle's device identity cannot be read, `loss_run` reads the start history once more, exits 1
-/// where a later start stands, and else hands the rest to the standing stop's run (`commands::stop_run`) and
-/// exits as that run does, behind its `LOSS` line and never 0. That run exits 2 where its own read of the
-/// identity under its lock fails too and its wait shows no unit that it ended; and 1 beside a custody mark that
-/// stands and where its lock or its wait fails, as for a unit that stays live to the limit. Where that run reads
-/// the identity after all, it runs its wait and its release, which prints `MARK` and `RELEASE`, and `loss_run`
-/// exits at least 1. On this path the read of the start history stands outside the stop's lock, which the
-/// standing run takes itself: a start that begins between that read and the lock gets the standing run's wait
-/// and, where that run reads the identity, the `MARK` line and the release.
+/// It reads the cycle's device identity under the stop's lock, behind its read of the last start. Where that
+/// identity is refused, `loss_run` names no device: behind its `LOSS` line it runs the stop's wait, prints no
+/// `MARK` and calls no release, and exits as the standing stop's run does where it cannot name the device: 2, or
+/// 1 where the wait failed or a custody mark stands (`commands::custody_exit`).
 pub(crate) fn loss_run<U: Units>(
     base: &Base,
     units: U,
@@ -1621,6 +1621,10 @@ pub(crate) fn loss_run<U: Units>(
         }
         Err(why) => return usage(&why),
     };
+    // The record of the start whose loss this command relays, as the standing stop reads it under its lock.
+    if let Err(why) = started(dir, last, base) {
+        return usage(&format!("the record of start {last}: {why}"));
+    }
     let record = match awaited((dir, base, last), &mut *clock, limit_s) {
         Ok(Some(record)) => record,
         Ok(None) => {
@@ -1671,31 +1675,45 @@ pub(crate) fn loss_run<U: Units>(
         release(serial, limit)
     };
     let mut waiting = Waiting(units);
-    // A later start gets no wait, no mark and no release of this command.
-    let unsuperseded = || match last_start(dir) {
-        Ok(later) if later == last => Ok(()),
-        Ok(later) => Err(format!(
-            "start {later} stands behind start {last}, whose loss record is printed"
-        )),
-        Err(error) => Err(format!("the start history: {:?}", error.kind())),
-    };
-    let Ok(serial) = identity_serial(dir, base) else {
-        // Ahead of the hand-over and outside the stop's lock, which the standing run takes itself.
-        if let Err(why) = unsuperseded() {
-            return failed(&why);
-        }
-        // The standing stop words this refusal; an exit 0 of it would be of a cycle this read refused.
-        return commands::stop_run(base, &mut waiting, clock, releasing, custody).max(1);
-    };
+    // The refusal of the cycle's device identity, where the read under the stop's lock refuses it.
+    let unidentified = RefCell::new(None);
     let waited = {
         let _said = Deferred::begin();
         commands::alone(base, &mut waiting, clock).and_then(|(_cycle, before)| {
-            // Under the lifecycle lock and ahead of the wait.
-            unsuperseded()?;
-            let release = |limit: u64| releasing(&serial, limit);
-            commands::stopped(base, &mut waiting, (&mut *clock, before), release).map(drop)
+            // Under the lifecycle lock and ahead of the wait: a later start gets no wait, no mark and no
+            // release of this command.
+            match last_start(dir) {
+                Ok(later) if later == last => {}
+                Ok(later) => {
+                    return Err(format!(
+                        "start {later} stands behind start {last}, whose loss record is printed"
+                    ));
+                }
+                Err(error) => return Err(format!("the start history: {:?}", error.kind())),
+            }
+            match identity_serial(dir, base) {
+                Ok(serial) => {
+                    let release = |limit: u64| releasing(&serial, limit);
+                    commands::stopped(base, &mut waiting, (&mut *clock, before), release).map(drop)
+                }
+                Err(reason) => {
+                    // No device to name: the stop's wait runs, with no mark printed and no release called.
+                    *unidentified.borrow_mut() = Some(reason);
+                    let unreleased = |_: u64| false;
+                    commands::stopped(base, &mut waiting, (&mut *clock, before), unreleased)
+                        .map(drop)
+                }
+            }
         })
     };
+    if let Some(reason) = unidentified.into_inner() {
+        let exit = match waited {
+            Ok(()) => usage(&reason),
+            Err(why) => failed(&format!("{reason}; {why}")),
+        };
+        let (boot, no_iommu) = custody;
+        return commands::custody_exit(exit, dir, boot, no_iommu);
+    }
     let unprinted = !lined || marking.get() == Some(false);
     let unreleased = waited.is_ok() && marking.get().is_none();
     let cuts = [
