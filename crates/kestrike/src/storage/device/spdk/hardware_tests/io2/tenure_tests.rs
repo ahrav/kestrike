@@ -16,7 +16,9 @@ use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tape::Tape;
 use super::pass::{Flight, GAP_S, pace_us};
-use super::tenure::{Arm, Captured, SHARE_PERCENT, Spanned, Stand, Stretch, captured, held_form};
+use super::tenure::{
+    Arm, Captured, OWNED, SHARE_PERCENT, Spanned, Stand, Stretch, captured, held_form,
+};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, ReadEvent, ServingAuthority, Storage};
@@ -82,8 +84,8 @@ pub(super) fn plan() -> Plan {
 
 /// The simulated rig is its own stand: both stretches run over it, and it makes each session at the open that takes it.
 impl<'a> Stand<'a> for Sim<'a> {
-    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
-        Ok(dir.to_owned())
+    fn lock(&self) -> Option<&OwnerLock> {
+        None
     }
 
     fn over<C: FnMut() -> Option<u64>>(
@@ -197,8 +199,8 @@ impl<'a> CellRig<'a> for Hooked<'a, '_> {
 }
 
 impl<'a> Stand<'a> for Hooked<'a, '_> {
-    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
-        Ok(dir.to_owned())
+    fn lock(&self) -> Option<&OwnerLock> {
+        None
     }
 
     fn over<C: FnMut() -> Option<u64>>(
@@ -518,6 +520,77 @@ fn a_get_that_misses_cuts_its_capture_span_ahead_of_the_fill_and_stops_the_tenur
     );
 }
 
+/// A tape whose rows the plan's classes or its own load do not carry starts no tenure. A load row of a class the plan lacks, a steady get below the population of another class than its key was loaded with, a saturation get of such a class, and a tape and a plan of no population are each cut with `tape` ahead of the zeroing. A steady get of another class at a key the tenure does not play fits, and the tenure runs uncut. Spans whose sum passes the clock are cut with `a span past the clock`, ahead of the zeroing too.
+#[test]
+fn a_tape_of_other_classes_and_spans_past_the_clock_cut_the_capture_tenure_ahead_of_its_zeroing() {
+    let run = |plan: &Plan, text: &str| {
+        let (tape, dir) = (Tape::parse(text).unwrap(), Dir::new());
+        let arena = plan.shape.arena(TestPlatform::heap(4096));
+        let mut sim = Sim::shaped(&arena, &plan.shape);
+        let mut now = FIRST_US;
+        let ran = captured(&mut sim, dir.path(), plan, &tape, || {
+            now += STEP_US;
+            Some(now)
+        });
+        (ran, sim.stops)
+    };
+    let unstarted = |what: &str, (ran, stops): (Captured, u32), cut: &str| {
+        let found = ran.cut.as_ref().map(|cut| cut.what.as_str());
+        assert_eq!((found, stops), (Some(cut), 0), "{what}");
+        assert!(
+            ran.open.is_none() && ran.spans.is_empty() && !ran.stands(),
+            "{what}"
+        );
+    };
+    let unfit = [
+        (
+            "a load row of a class the plan lacks",
+            "[null,\"fill\",3,1,1]",
+            "[null,\"fill\",3,2,1]",
+        ),
+        (
+            "a steady get of another class than its key's",
+            "[0,\"get\",4,1,1]",
+            "[0,\"get\",4,0,1]",
+        ),
+        (
+            "a saturation get of another class than its key's",
+            "[null,\"get\",2,1,1]",
+            "[null,\"get\",2,0,1]",
+        ),
+    ];
+    for (what, row, other) in unfit {
+        assert_eq!(TAPE.matches(row).count(), 1, "premise: {what}");
+        unstarted(what, run(&plan(), &TAPE.replace(row, other)), "tape");
+    }
+    let (header, rest) = TAPE.split_once('\n').unwrap();
+    let open = &rest[rest.find("{\"section\":\"open\"").unwrap()..];
+    let open = &open[..open.find("{\"section\":\"saturation\"").unwrap()];
+    let empty = format!(
+        "{header}\n{{\"section\":\"load\",\"rows\":0}}\n{open}{{\"section\":\"saturation\",\"rows\":0}}\n"
+    );
+    let unpopulated = Plan {
+        population: 0,
+        ..plan()
+    };
+    unstarted("no population", run(&unpopulated, &empty), "tape");
+
+    let unplayed = ("[333333,\"get\",8,1,1]", "[333333,\"get\",8,0,1]");
+    assert_eq!(TAPE.matches(unplayed.0).count(), 1, "premise");
+    let (ran, stops) = run(&plan(), &TAPE.replace(unplayed.0, unplayed.1));
+    assert_eq!(
+        (ran.cut, stops),
+        (None, 2),
+        "a key the tenure does not play"
+    );
+
+    let long = Plan {
+        saturation_s: u64::MAX / 1_000_000,
+        ..plan()
+    };
+    unstarted("spans", run(&long, TAPE), "a span past the clock");
+}
+
 /// A plan and a tape of two workloads start no tenure: a plan of another rate than the tape's, of another population than the tape's load, or with more steady rows than the tape's open section holds is cut with `tape` ahead of the zeroing.
 #[test]
 fn a_plan_the_tape_does_not_fit_cuts_the_capture_tenure_ahead_of_its_zeroing() {
@@ -684,8 +757,8 @@ struct Drawn<'a> {
 }
 
 impl<'a> Stand<'a> for Drawn<'a> {
-    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
-        Ok(dir.to_owned())
+    fn lock(&self) -> Option<&OwnerLock> {
+        None
     }
 
     fn over<C: FnMut() -> Option<u64>>(
@@ -741,6 +814,53 @@ fn the_capture_tenure_draws_its_session_between_its_zeroing_and_its_open() {
     assert!(ran.open.is_none());
 }
 
+/// A stand over a simulated rig whose draw leaves an owner file in `dir`, which no draw of the cell does.
+struct Planting<'a> {
+    sim: Sim<'a>,
+    dir: PathBuf,
+}
+
+impl<'a> Stand<'a> for Planting<'a> {
+    fn lock(&self) -> Option<&OwnerLock> {
+        None
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        arm: &mut Arm<'_, C>,
+        stretch: Stretch,
+    ) -> Result<(), Cut> {
+        arm.stretch(&mut self.sim, stretch)
+    }
+
+    fn draw(&mut self) -> Result<(), Cut> {
+        std::fs::write(self.dir.join(state::OWNER), "an owner file\n").unwrap();
+        Ok(())
+    }
+}
+
+/// The capture tenure opens cold behind its zeroing or not at all: an owner file that stands in its directory at the open, here one its stand's draw left, cuts the tenure at the open's admission. The open takes no session and attaches no driver, and the owner file stays as it stood.
+#[test]
+fn an_owner_file_at_the_open_cuts_the_capture_tenure_ahead_of_its_attach() {
+    let (plan, dir) = (plan(), Dir::new());
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut stand = Planting {
+        sim: Sim::shaped(&arena, &plan.shape),
+        dir: dir.path().to_owned(),
+    };
+    let ran = clocked(&mut stand, &plan, dir.path(), &Cell::new(FIRST_US));
+    assert_eq!(ran.cut, Some(Cut::new(OWNED)));
+    let open = ran.open.as_ref().unwrap();
+    assert_eq!(
+        (open.open, open.owner_file, open.session),
+        (Opened::Refused, true, None)
+    );
+    assert_eq!(stand.sim.stops, 1, "the zeroing's driver alone");
+    let kept = std::fs::read_to_string(dir.path().join(state::OWNER));
+    assert_eq!(kept.ok().as_deref(), Some("an owner file\n"));
+    assert!(!ran.stands() && ran.spans.is_empty());
+}
+
 /// A stand over a simulated rig that admits `held` for whatever directory it is given.
 struct Elsewhere<'a> {
     sim: Sim<'a>,
@@ -748,6 +868,10 @@ struct Elsewhere<'a> {
 }
 
 impl<'a> Stand<'a> for Elsewhere<'a> {
+    fn lock(&self) -> Option<&OwnerLock> {
+        None
+    }
+
     fn admits(&self, _: &Path) -> Result<PathBuf, Cut> {
         Ok(self.held.clone())
     }
@@ -841,18 +965,29 @@ pub(super) fn furnished(dir: &Path, word: &str) {
     }
 }
 
-/// A stand over a simulated rig that holds the owner lock of its state directory, as the stand over a bound volume does. It admits by `admit`. Its draw refuses, as the cell's draw does, a state path that leads to another directory than the one the lock holds, and runs `behind` at the end of a draw that passed.
+/// Puts an entry that is no record of a store into the soak store of `dir`, so the cell's admission of that store refuses it.
+pub(super) fn spoiled(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let entry = dir.join(crate::soak::STORE_DIR).join("not-a-record");
+    std::fs::write(&entry, "no record\n").unwrap();
+    std::fs::set_permissions(entry, PermissionsExt::from_mode(0o600)).unwrap();
+}
+
+/// The cell's refusal of a soak store that [`spoiled`] made.
+pub(super) const SPOILED: &str = "soak-store holds not-a-record, which is no record of the store";
+
+/// A stand over a simulated rig that holds the owner lock of its state directory, as the stand over a bound volume does, and names each stretch and each draw it is asked for in `calls`. It states its lock and no directory: asked for one it would give the name, as a stand with no lock does. Its draw refuses, as the cell's draw does, a state path that leads to another directory than the one the lock holds, and runs `behind` at the end of a draw that passed.
 struct Locked<'a, 'l> {
     sim: Sim<'a>,
     lock: &'l OwnerLock,
     named: &'l Path,
-    admit: &'l dyn Fn(&Path) -> Result<PathBuf, Cut>,
     behind: Option<&'l dyn Fn()>,
+    calls: Vec<&'static str>,
 }
 
 impl<'a> Stand<'a> for Locked<'a, '_> {
-    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
-        (self.admit)(dir)
+    fn lock(&self) -> Option<&OwnerLock> {
+        Some(self.lock)
     }
 
     fn over<C: FnMut() -> Option<u64>>(
@@ -860,10 +995,15 @@ impl<'a> Stand<'a> for Locked<'a, '_> {
         arm: &mut Arm<'_, C>,
         stretch: Stretch,
     ) -> Result<(), Cut> {
+        self.calls.push(match stretch {
+            Stretch::Zero => "zero",
+            Stretch::Serve => "serve",
+        });
         arm.stretch(&mut self.sim, stretch)
     }
 
     fn draw(&mut self) -> Result<(), Cut> {
+        self.calls.push("draw");
         binding::state_held(Some(self.lock), self.named).map_err(Cut::new)?;
         if let Some(behind) = self.behind.take() {
             behind();
@@ -872,9 +1012,10 @@ impl<'a> Stand<'a> for Locked<'a, '_> {
     }
 }
 
-/// Where another directory takes the state directory's path: at one clock reading of the tenure, counted from 1, or at the end of the tenure's draw.
+/// Where another directory takes the state directory's path: ahead of the tenure, at one clock reading of the tenure, counted from 1, or at the end of the tenure's draw.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Swap {
+    Ahead,
     Reading(u32),
     Drawn,
 }
@@ -882,6 +1023,8 @@ pub(super) enum Swap {
 /// What a tenure with a swap left.
 pub(super) struct Swapped {
     pub(super) ran: Captured,
+    /// The stretches and the draws the tenure asked its stand for, in order.
+    pub(super) calls: Vec<&'static str>,
     /// The simulated rig's count of stopped drivers.
     pub(super) stops: u32,
     /// Whether the held directory's owner file stood at the swap.
@@ -892,30 +1035,63 @@ pub(super) struct Swapped {
     pub(super) held: (Vec<String>, Vec<String>),
 }
 
-/// Runs the capture tenure over a simulated stand that holds `lock`, the owner lock of the state directory `dir`, and admits by `admit`. At `at` the state directory is renamed aside and another private directory, furnished as a cell's, is renamed to its path; behind the tenure both directories go back under their own names.
-pub(super) fn swapped(
-    dir: &Dir,
-    lock: &OwnerLock,
-    admit: &dyn Fn(&Path) -> Result<PathBuf, Cut>,
-    at: Swap,
-) -> Swapped {
-    let (plan, other) = (plan(), Dir::new());
+/// A swap of two directories that its drop undoes, on a return and on an unwind: the directory at `dir` goes back to `other`, and the one parked at `moved` back to `dir`. A pair that was never swapped stays as it stands. `moved` is a name in a directory of the case's own, on the file system of the other two.
+pub(super) struct Restored<'p> {
+    pub(super) dir: &'p Path,
+    pub(super) other: &'p Path,
+    pub(super) moved: &'p Path,
+}
+
+impl Restored<'_> {
+    /// Parks the directory at `dir` at `moved` and puts `other` at `dir`.
+    pub(super) fn swap(&self) {
+        std::fs::rename(self.dir, self.moved).unwrap();
+        std::fs::rename(self.other, self.dir).unwrap();
+    }
+}
+
+impl Drop for Restored<'_> {
+    fn drop(&mut self) {
+        if !self.moved.exists() {
+            return;
+        }
+        let back = std::fs::rename(self.dir, self.other)
+            .and_then(|()| std::fs::rename(self.moved, self.dir));
+        if !std::thread::panicking() {
+            back.unwrap();
+        }
+    }
+}
+
+/// Runs the capture tenure over a simulated stand that holds `lock`, the owner lock of the state directory `dir`. At `at` the state directory is parked in a directory of this call's own and another private directory is renamed to its path: one furnished as a cell's, and with `spoil` one whose soak store the cell's admission refuses. Behind the tenure, and on an unwind, both directories go back under their own names.
+pub(super) fn swapped(dir: &Dir, lock: &OwnerLock, at: Swap, spoil: bool) -> Swapped {
+    let (plan, other, park) = (plan(), Dir::new(), Dir::new());
     furnished(other.path(), "another cell");
+    if spoil {
+        spoiled(other.path());
+    }
     let before = (entries(other.path()), names(dir.path()));
-    let moved = PathBuf::from(format!("{}.moved", dir.path().display()));
+    let moved = park.path().join("held");
+    let pair = Restored {
+        dir: dir.path(),
+        other: other.path(),
+        moved: &moved,
+    };
     let owner_at_swap = Cell::new(false);
     let swap = || {
         owner_at_swap.set(dir.path().join(state::OWNER).exists());
-        std::fs::rename(dir.path(), &moved).unwrap();
-        std::fs::rename(other.path(), dir.path()).unwrap();
+        pair.swap();
     };
+    if at == Swap::Ahead {
+        swap();
+    }
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut stand = Locked {
         sim: Sim::shaped(&arena, &plan.shape),
         lock,
         named: dir.path(),
-        admit,
         behind: (at == Swap::Drawn).then_some(&swap as &dyn Fn()),
+        calls: Vec::new(),
     };
     let tape = Tape::parse(TAPE).unwrap();
     let (mut readings, mut now) = (0, FIRST_US);
@@ -927,13 +1103,13 @@ pub(super) fn swapped(
         now += STEP_US;
         Some(now)
     });
-    let stops = stand.sim.stops;
+    let (stops, calls) = (stand.sim.stops, std::mem::take(&mut stand.calls));
     assert!(moved.exists(), "premise: the swap ran");
     let behind = (entries(dir.path()), names(&moved));
-    std::fs::rename(dir.path(), other.path()).unwrap();
-    std::fs::rename(&moved, dir.path()).unwrap();
+    drop(pair);
     Swapped {
         ran,
+        calls,
         stops,
         owner_at_swap: owner_at_swap.get(),
         other: (before.0, behind.0),
@@ -948,24 +1124,15 @@ pub(super) fn zeroed(names: &[String]) -> Vec<String> {
     kept.cloned().collect()
 }
 
-/// Whether the cell's binding file stands in its start form, where the cell's `held_state` is the lock's state path and every act goes by name.
-pub(super) fn start_form() -> bool {
-    include_str!("../cell/binding.rs") == include_str!("../cell/binding_start.rs")
-}
-
-/// The zeroing acts in the directory its stand's owner lock holds. Another private directory that takes the state directory's path behind the admission keeps every entry and byte, whether it takes the path ahead of the zeroing's admission of the store, ahead of its retirement of the owner file, or behind that retirement and ahead of its driver and its removal of the store. The held directory is the one zeroed: its owner file and its store are gone. The draw behind the zeroing refuses the path, and no open follows.
+/// The zeroing acts in the directory its stand's owner lock holds, though the stand names no directory and would give the name if asked: the tenure takes the held form from the lock. Another private directory that takes the state directory's path behind the admission keeps every entry and byte, whether it takes the path ahead of the zeroing's admission of the store, ahead of its retirement of the owner file, or behind that retirement and ahead of its driver and its removal of the store. The held directory is the one zeroed: its owner file and its store are gone. The draw behind the zeroing refuses the path, and no open follows.
 #[test]
 fn a_directory_that_takes_the_path_at_the_zeroing_keeps_its_entries_and_the_held_one_is_zeroed() {
-    if start_form() {
-        return;
-    }
     let another = "the state directory's path names another directory than the locked one";
     for (reading, owner_stood) in [(1, true), (2, true), (3, false)] {
         let dir = Dir::new();
         furnished(dir.path(), "the locked cell");
         let lock = OwnerLock::acquire(dir.path()).unwrap();
-        let admit = |given: &Path| held_form(&lock, given);
-        let found = swapped(&dir, &lock, &admit, Swap::Reading(reading));
+        let found = swapped(&dir, &lock, Swap::Reading(reading), false);
         assert_eq!(found.owner_at_swap, owner_stood, "reading {reading}");
         let (before, behind) = &found.other;
         assert_eq!(
@@ -980,6 +1147,7 @@ fn a_directory_that_takes_the_path_at_the_zeroing_keeps_its_entries_and_the_held
         );
         assert_eq!(found.ran.cut, Some(Cut::new(another)), "reading {reading}");
         assert!(found.ran.open.is_none(), "reading {reading}");
+        assert_eq!(found.calls, ["zero", "draw"], "reading {reading}");
         assert_eq!(
             found.stops, 1,
             "reading {reading}: the zeroing ran to its stop"
@@ -987,18 +1155,45 @@ fn a_directory_that_takes_the_path_at_the_zeroing_keeps_its_entries_and_the_held
     }
 }
 
+/// The zeroing's admission of the store reads the store of the held directory, not the store at the name. With the store of the directory that takes the path one the cell's admission refuses, the zeroing admits the held directory's store and runs to its stop. With the held directory's store the refused one and a sound store in the directory that takes the path, the zeroing is cut by that refusal ahead of its driver, and neither directory loses an entry. Each swap falls at the tenure's first reading, ahead of the admission of the store.
+#[test]
+fn the_zeroing_admits_the_store_of_the_held_directory_and_not_the_store_at_its_name() {
+    let dir = Dir::new();
+    furnished(dir.path(), "the locked cell");
+    let lock = OwnerLock::acquire(dir.path()).unwrap();
+    let found = swapped(&dir, &lock, Swap::Reading(1), true);
+    assert!(found.owner_at_swap, "the swap fell ahead of the zeroing");
+    let (before, behind) = &found.other;
+    assert_eq!(behind, before, "the directory at the path");
+    let (before, behind) = &found.held;
+    assert_eq!(behind, &zeroed(before), "the held directory");
+    assert_eq!(
+        (found.calls.as_slice(), found.stops),
+        (&["zero", "draw"][..], 1)
+    );
+    drop(lock);
+
+    let dir = Dir::new();
+    furnished(dir.path(), "the locked cell");
+    spoiled(dir.path());
+    let lock = OwnerLock::acquire(dir.path()).unwrap();
+    let kept = entries(dir.path());
+    let found = swapped(&dir, &lock, Swap::Reading(1), false);
+    assert_eq!(found.ran.cut, Some(Cut::new(SPOILED)));
+    assert_eq!((found.calls.as_slice(), found.stops), (&["zero"][..], 0));
+    let (before, behind) = &found.other;
+    assert_eq!(behind, before, "the directory at the path");
+    assert_eq!(entries(dir.path()), kept, "the held directory");
+}
+
 /// The open acts in the directory its stand's owner lock holds. Another private directory that takes the state directory's path at the end of the draw, behind the zeroing and ahead of the open, keeps every entry and byte, its owner file among them: the open reads no owner file, since the held directory's went with the zeroing, and opens cold there. The tenure then runs uncut to its stop.
 #[test]
 fn a_directory_that_takes_the_path_ahead_of_the_open_keeps_its_owner_file_and_the_open_is_the_held_one_s()
  {
-    if start_form() {
-        return;
-    }
     let dir = Dir::new();
     furnished(dir.path(), "the locked cell");
     let lock = OwnerLock::acquire(dir.path()).unwrap();
-    let admit = |given: &Path| held_form(&lock, given);
-    let found = swapped(&dir, &lock, &admit, Swap::Drawn);
+    let found = swapped(&dir, &lock, Swap::Drawn, false);
     assert!(!found.owner_at_swap, "the zeroing ran ahead of the swap");
     let (before, behind) = &found.other;
     assert_eq!(behind, before, "the directory at the path");
@@ -1007,20 +1202,19 @@ fn a_directory_that_takes_the_path_ahead_of_the_open_keeps_its_owner_file_and_th
     assert_eq!(found.ran.cut, None);
     let open = found.ran.open.as_ref().unwrap();
     assert_eq!((open.open, open.owner_file), (Opened::Cold, false));
+    assert_eq!(found.calls, ["zero", "draw", "serve"]);
     assert_eq!(found.stops, 2, "the zeroing's stop and the tenure's");
 }
 
-/// The held form names the directory the lock holds through the lock's descriptor, closed by `.`, and refuses a directory the lock does not hold by the cell's words.
+/// The held form leads through the lock's descriptor, closed by `.`, to the directory the lock holds. It refuses a directory the lock does not hold, and a name that leads to another directory than the locked one, each by the cell's words; a tenure whose state directory's name leads to another directory ahead of its admission is cut there with no stretch and no draw, and both directories keep every entry.
 #[test]
 fn the_held_form_leads_through_the_lock_s_descriptor_to_the_directory_it_holds() {
     use std::os::unix::fs::MetadataExt;
     let (dir, other) = (Dir::new(), Dir::new());
+    furnished(dir.path(), "the locked cell");
     let lock = OwnerLock::acquire(dir.path()).unwrap();
     let elsewhere = Cut::new("state-directory: the owner lock holds another");
     assert_eq!(held_form(&lock, other.path()), Err(elsewhere));
-    if start_form() {
-        return;
-    }
     let held = held_form(&lock, dir.path()).unwrap();
     let descriptor = binding::held_state(&lock);
     assert_eq!(
@@ -1036,6 +1230,28 @@ fn the_held_form_leads_through_the_lock_s_descriptor_to_the_directory_it_holds()
         (meta.is_dir(), meta.dev(), meta.ino())
     };
     assert_eq!(identity(&held), identity(dir.path()));
+
+    let another =
+        Cut::new("the state directory's path names another directory than the locked one");
+    let kept = entries(dir.path());
+    let refused = {
+        let park = Dir::new();
+        let moved = park.path().join("held");
+        let pair = Restored {
+            dir: dir.path(),
+            other: other.path(),
+            moved: &moved,
+        };
+        pair.swap();
+        held_form(&lock, dir.path())
+    };
+    assert_eq!(refused, Err(another.clone()));
+    let found = swapped(&dir, &lock, Swap::Ahead, false);
+    assert_eq!(found.ran.cut, Some(another));
+    assert!(found.calls.is_empty() && found.stops == 0 && found.ran.open.is_none());
+    let (before, behind) = &found.other;
+    assert_eq!(behind, before, "the directory at the path");
+    assert_eq!(entries(dir.path()), kept, "the held directory");
 }
 
 /// A span holds where the pass stood in flight for 95 percent of it or more and released for none of it.

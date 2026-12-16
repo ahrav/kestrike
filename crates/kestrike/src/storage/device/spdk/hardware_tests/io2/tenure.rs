@@ -12,6 +12,7 @@ use super::super::cell::ops::{Local, Op, Ops, Outcome};
 use super::super::cell::owner::{CellRig, Cut, OpenRecord, Storages, Tenure, open, stop, zero};
 use super::super::cell::phases::Plan;
 use super::super::cell::samples::{Samples, unwritten};
+use super::super::cell::state::OWNER;
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::{Bounds, Ends, Mode, Row, Sample, forward, run};
 use super::pass::{Flight, GAP_S, Pass};
@@ -20,6 +21,9 @@ use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVol
 use crate::storage::{ReadEvent, ServingAuthority, Storage};
 
 const SECOND_US: u64 = 1_000_000;
+
+/// The cut of a capture tenure whose directory holds an owner file at its open.
+pub(crate) const OWNED: &str = "open: an owner file stands behind the capture tenure's zeroing";
 
 /// The share of a capture span, in percent, that the pass must stand in flight for the capture arm's lines. A working value.
 pub(crate) const SHARE_PERCENT: u64 = 95;
@@ -33,8 +37,13 @@ pub(crate) enum Stretch {
 
 /// What the capture tenure runs over: a rig for each stretch and the draw of the open's sessions between the two.
 pub(crate) trait Stand<'a> {
-    /// The directory the tenure zeroes and opens in, for the state directory `dir`. The zeroing and the open go by the path this returns and resolve it again at each of their steps: the zeroing at its admission of the store, its retirement of the owner file and its removal of the store, the open at its read and its retirement of the owner file. A stand that holds the state directory's owner lock returns [`held_form`] of that lock, so each of those steps acts in the directory the lock holds, whatever that directory's name leads to by then. A stand with no lock returns a name that leads to one directory through both stretches.
-    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut>;
+    /// The owner lock of the state directory, where this stand holds one. The tenure then zeroes and opens in [`held_form`] of that lock and does not ask [`admits`](Self::admits), so each step of the zeroing and the open acts in the directory the lock holds, whatever that directory's name leads to by then.
+    fn lock(&self) -> Option<&OwnerLock>;
+
+    /// The directory the tenure zeroes and opens in for the state directory `dir`, over a stand that holds no owner lock: `dir` itself unless the stand says otherwise. The zeroing and the open go by this name and resolve it again at each of their steps, so the stand keeps it leading to one directory through both stretches.
+    fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
+        Ok(dir.to_owned())
+    }
 
     /// Runs `stretch` of `arm` over a rig of this stand through [`Arm::stretch`].
     fn over<C: FnMut() -> Option<u64>>(
@@ -47,16 +56,28 @@ pub(crate) trait Stand<'a> {
     fn draw(&mut self) -> Result<(), Cut>;
 }
 
-/// The directory that a stand holding the owner lock `lock` admits for the state directory `dir`, in the held form: a path through the lock's own descriptor of that directory, closed by `.`.
+/// The directory of the owner lock `lock` for the state directory `dir`, in the held form: a path through the lock's own descriptor of that directory, closed by `.`.
 ///
-/// `dir` first passes the cell's admission for the lock, and its name must still lead to the directory the lock holds: a name that leads to another is refused with the cell's words and nothing changed. The path returned leads through the descriptor and not through the name, so every step that resolves it acts in the directory the lock holds, whatever takes that directory's name behind this call. Its closing `.` makes the directory itself the path's last component, so the owner's check of the entry at the path reads the directory and not the descriptor's link.
+/// `dir` first passes the cell's admission for the lock, and its name must still lead to the directory the lock holds: a name that leads to another is refused with the cell's words and nothing changed. The path returned leads through the descriptor and not through the name. The zeroing and the open resolve the path they are handed again at each of their steps: the zeroing at its admission of the store, its retirement of the owner file and its removal of the store, the open at its read and its retirement of the owner file. Through this path each of those steps acts in the directory the lock holds, whatever takes that directory's name behind this call. Its closing `.` makes the directory itself the path's last component, so the owner's check of the entry at the path reads the directory and not the descriptor's link.
 ///
-/// The path leads to that directory while `lock` lives, on a thread that holds the lock's descriptor at its number. Where the cell's `held_state` is the lock's state path, as in the binding file's start form, the directory admitted is that path, and the steps go by name as every act of that form does.
+/// The path leads to that directory while `lock` lives, on a thread that holds the lock's descriptor at its number. It rests on the cell's `held_state` being the path of that descriptor, as it is in the binding file of both trees this module builds on.
 pub(crate) fn held_form(lock: &OwnerLock, dir: &Path) -> Result<PathBuf, Cut> {
     let named = held_dir(lock, dir)?;
     binding::state_held(Some(lock), &named).map_err(Cut::new)?;
-    let held = binding::held_state(lock);
-    Ok(if held == named { named } else { held.join(".") })
+    Ok(held_path(lock))
+}
+
+/// The path of [`held_form`] with no admission of a name: the lock's own descriptor of its directory, closed by `.`. A caller that admits the name by another check of the cell, as a bench of the cell does, takes the directory by this.
+pub(crate) fn held_path(lock: &OwnerLock) -> PathBuf {
+    binding::held_state(lock).join(".")
+}
+
+/// The directory the tenure zeroes and opens in over `stand`, for the state directory `dir`: [`held_form`] of the stand's owner lock where it holds one, so that no stand with a lock goes by the name, and what the stand admits where it holds none.
+pub(crate) fn admitted<'a, S: Stand<'a>>(stand: &S, dir: &Path) -> Result<PathBuf, Cut> {
+    match stand.lock() {
+        Some(lock) => held_form(lock, dir),
+        None => stand.admits(dir),
+    }
 }
 
 /// One capture span as the tenure closed it.
@@ -227,13 +248,22 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         }
     }
 
+    /// Opens the tenure cold. The capture pass names no checkpoint slot, so its tenure is one behind a zeroing with no owner file: an entry at the owner file's name in the tenure's directory refuses the open at its admission, ahead of the open's session, its attach and its retirement of that entry, and the entry stays as it stood.
     fn opened<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
         storages: &'s Storages,
     ) -> Result<Tenure<'s, 'a, R::Disk>, Cut> {
         let (limit_us, clock) = (self.plan.limit_us, &mut self.clock);
-        let mut admit = || reading(clock, limit_us).map(|_| ());
+        let owner = self.dir.join(OWNER);
+        let mut admit = || {
+            reading(clock, limit_us)?;
+            match std::fs::symlink_metadata(&owner) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Ok(_) => Err(Cut::new(OWNED)),
+                Err(error) => Err(Cut::new(format!("{OWNED}: {:?}", error.kind()))),
+            }
+        };
         let (record, tenure) = open(rig, &self.dir, &self.plan.shape, storages, &mut admit);
         let refused = match &record.reason {
             Some(reason) => format!("open refused {} {reason}", record.reason_code),
@@ -313,8 +343,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
     ) -> Result<(), Cut> {
         let plan = self.plan;
         let layout = plan.shape.admitted().map_err(Cut::new)?;
-        let spans = (plan.steady_s.saturating_add(GAP_S)).saturating_add(plan.saturation_s);
-        let pass = RefCell::new(Pass::new(tenure.volume(), layout, after(0, spans)?)?);
+        let pass = RefCell::new(Pass::new(tenure.volume(), layout, outlast_us(plan)?)?);
         let ended = self.spans(rig, tenure, &pass);
         let pass = pass.into_inner();
         let left = &mut self.left;
@@ -332,9 +361,7 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
     ) -> Result<(), Cut> {
         let (tape, plan) = (self.tape, self.plan);
         let hits = |row: &&Row| row.request.key < plan.population;
-        let prefix = (usize::try_from(plan.rate.saturating_mul(plan.steady_s)).ok())
-            .and_then(|count| tape.open().get(..count))
-            .ok_or_else(|| Cut::new("tape"))?;
+        let prefix = steady_rows(plan, tape).ok_or_else(|| Cut::new("tape"))?;
         let mut steady: Vec<Row> = Vec::new();
         steady
             .try_reserve_exact(prefix.iter().filter(hits).count())
@@ -429,12 +456,33 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
     }
 }
 
-/// Whether `tape` is the tape of `plan`'s workload as far as the capture tenure plays it: the plan's rate, a load of the plan's population, and an open section that holds the steady rows the plan's rate and `steady_s` take.
+/// The microseconds the pass's units are to outlast: the capture `steady`, the gap and the capture `saturation`. A sum past the clock is a cut.
+fn outlast_us(plan: &Plan) -> Result<u64, Cut> {
+    let spans = (plan.steady_s.saturating_add(GAP_S)).saturating_add(plan.saturation_s);
+    after(0, spans)
+}
+
+/// The tape's steady rows: the first rows of its open section that the plan's rate and `steady_s` take, or `None` where the section holds fewer.
+fn steady_rows<'t>(plan: &Plan, tape: &'t Tape) -> Option<&'t [Row]> {
+    let rows = plan.rate.checked_mul(plan.steady_s)?;
+    tape.open().get(..usize::try_from(rows).ok()?)
+}
+
+/// Whether `tape` is the tape of `plan`'s workload as far as the capture tenure plays it: the plan's rate; a load of the plan's population, which is not empty, each row of a class the plan holds; an open section that holds the plan's steady rows; and every get the tenure plays, a steady row whose key lies below the population or a saturation row, of the class its key was loaded with. A steady row of a key at or past the population is not played, and an open section longer than the steady rows fits.
 fn fits(plan: &Plan, tape: &Tape) -> bool {
-    let steady = plan.rate.checked_mul(plan.steady_s);
-    tape.rate() == plan.rate
-        && tape.load().len() as u64 == plan.population
-        && steady.is_some_and(|rows| rows <= tape.open().len() as u64)
+    let load = tape.load();
+    let loaded = |row: &Row| {
+        let filled = usize::try_from(row.request.key).ok();
+        let filled = filled.and_then(|key| load.get(key));
+        filled.is_some_and(|filled| filled.request.class == row.request.class)
+    };
+    let played = |row: &&Row| row.request.key < plan.population;
+    plan.population > 0
+        && tape.rate() == plan.rate
+        && load.len() as u64 == plan.population
+        && (load.iter()).all(|row| row.request.class < plan.shape.classes.len())
+        && steady_rows(plan, tape).is_some_and(|rows| rows.iter().filter(played).all(loaded))
+        && tape.saturation().iter().all(loaded)
 }
 
 fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
@@ -444,13 +492,14 @@ fn ordered<'a, S: Stand<'a>, C: FnMut() -> Option<u64>>(
     if !fits(arm.plan, arm.tape) {
         return Err(Cut::new("tape"));
     }
-    arm.dir = stand.admits(&arm.dir)?;
+    outlast_us(arm.plan)?;
+    arm.dir = admitted(stand, &arm.dir)?;
     stand.over(arm, Stretch::Zero)?;
     stand.draw()?;
     stand.over(arm, Stretch::Serve)
 }
 
-/// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `plan` and `tape` are of one workload: a tape with another rate, a load of another count than the plan's population or an open section short of the plan's steady rows cuts the tenure with `tape` ahead of the stand's admission and the zeroing. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.
+/// `captured` runs the capture tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open, the load, the two capture spans, the pass's end and the stop. `plan` and `tape` are of one workload: a tape with another rate, a load of another count than the plan's population or of a class the plan lacks, an open section short of the plan's steady rows, or a get the tenure plays of another class than its key was loaded with cuts the tenure with `tape`, and spans whose sum passes the clock cut it with `a span past the clock`, each ahead of the stand's admission and the zeroing. `Captured.cut` names the step that ended the tenure early, or what ended the pass early where the tenure itself ran to its stop.
 pub(crate) fn captured<'a, S: Stand<'a>>(
     stand: &mut S,
     dir: &Path,
