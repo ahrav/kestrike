@@ -2288,9 +2288,9 @@ change the suffix did not record, a stage's unit writes and the journal lie
 outside the model and the replay.
 
 A driver that drops a `scan` or a `release` fails at that state, each of
-thirty-two recorded values changed alone fails its trace at the state it
-changes (among them an entry moved from the bound set to the live set and from
-the live set to the bound set, a side entry at `complete` replaced by the
+thirty-two edits to a recorded state, made alone, fails its trace at the state
+it changes (among them an entry moved from the bound set to the live set and
+from the live set to the bound set, a side entry at `complete` replaced by the
 state's live entry, an insertion step changed in a retiring, an emitted, a
 saved, a checkpoint and an admitted entry, a slot that the live and the
 retiring set both name, and a slot, a free unit and a key outside the

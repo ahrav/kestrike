@@ -783,11 +783,11 @@ fn a_driver_that_drops_a_scan_or_a_release_fails_at_that_state() {
     }
 }
 
-/// Each of thirty-two recorded values, changed alone, fails its trace at the state it changes, on the component
-/// the value belongs to: among them an entry moved from the bound set to the live set and from the live set to
+/// Each of thirty-two edits to a recorded state, made alone, fails its trace at the state it changes, on the
+/// component the row names: among them an entry moved from the bound set to the live set and from the live set to
 /// the bound set, a side entry at `complete` replaced by the state's live entry, an entry's insertion step in
-/// each set that holds one, a slot that two of the live, bound and retiring sets name, and a slot, a free unit
-/// and a key outside the model's.
+/// each set whose entries the replay compares, a slot that two of the live, bound and retiring sets name, and a
+/// slot, a free unit and a key outside the model's.
 #[test]
 fn an_altered_capture_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
