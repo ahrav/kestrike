@@ -212,6 +212,8 @@ pub(super) struct Run<'r> {
     pub(super) shape: Shape,
     pub(super) stop: Option<&'r AtomicBool>,
     pub(super) requested: Option<&'r AtomicBool>,
+    /// The live stop the tenure's `Gated` reads; the rig's `requested` flag where it is `None`.
+    pub(super) asked: Option<&'r dyn Fn() -> bool>,
     pub(super) local: Option<FreshRecords<'r>>,
     pub(super) stops_at_open: bool,
     pub(super) launch: Option<String>,
@@ -240,6 +242,7 @@ impl Run<'_> {
             shape: shape(),
             stop: None,
             requested: None,
+            asked: None,
             local: None,
             stops_at_open: true,
             launch: None,
@@ -261,6 +264,8 @@ where
     let (owned, asked) = (AtomicBool::new(run.stopped), AtomicBool::new(false));
     let stop = run.stop.unwrap_or(&owned);
     let requested = run.requested.unwrap_or(&asked);
+    let flagged = || requested.load(Ordering::Acquire);
+    let stop_asked = run.asked.unwrap_or(&flagged);
     let (done, fired) = (AtomicBool::new(false), AtomicBool::new(false));
     let opened = || {
         (run.opened)(setup);
@@ -297,6 +302,7 @@ where
                 keys: run.keys,
                 requested,
                 stop,
+                stop_asked,
                 limit_s: run.limit_s,
                 patience_us: run.patience_us,
                 opened: &opened,

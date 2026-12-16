@@ -37,6 +37,15 @@ pub(crate) struct Pattern {
     pub(crate) invalidations: u64,
 }
 
+impl Pattern {
+    /// `refilling` adds a stream's `refills` to the tenure's fills, so the layout and the storage hold them as
+    /// they hold the pattern's own. `None` where the count passes `u64`.
+    pub(crate) fn refilling(self, refills: u64) -> Option<Self> {
+        let fills = self.fills.checked_add(refills)?;
+        Some(Self { fills, ..self })
+    }
+}
+
 /// # Errors
 ///
 /// `sized` returns the first sizing error. Class sizing requires at least one class; each `metadata + body` sum must fit in `usize` and be at most `EXTENT_PAYLOAD`. The sum `pattern.fills + pattern.invalidations` must fit in `u64` and be at most `retired_slots(shape)`. The pool requires `max(shape.keys * EXTENTS, object_slots(shape)) <= CAPTURE_SLOTS`. Other errors include overflow in slot, entry-cap, or layout calculations, a `shape.bytes` off the unit, insufficient payload after the prefix, and a coverage page larger than `ITEM_LIMIT`.

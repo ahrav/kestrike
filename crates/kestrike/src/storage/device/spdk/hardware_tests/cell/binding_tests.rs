@@ -440,6 +440,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
+        ("binding_tests.rs".to_owned(), 1),
         ("owner_tests/reach.rs".to_owned(), 1),
         ("sim.rs".to_owned(), 1),
     ]
@@ -688,11 +689,16 @@ const INSTALL_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's single-reach forward and its test; `install` covers the install of a thread's seccomp filter; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`.
-const REPLACEMENTS: [(&str, &str, &str); 49] = [
+const REPLACEMENTS: [(&str, &str, &str); 52] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name the volume by its serial in each resolution and bind request.\n",
+    ),
+    (
+        ADAPTER,
+        "use super::measure::{MODEL, PAIR, Unlocated, marked};\n",
+        "use super::measure::{CONTROLLERS, MODEL_OR_PAIR, Unlocated, marked};\n",
     ),
     (
         ADAPTER,
@@ -724,8 +730,70 @@ const REPLACEMENTS: [(&str, &str, &str); 49] = [
     ),
     (
         ADAPTER,
+        concat!(
+            "    pub(crate) fn untyped_identity(&self) -> Option<(&'static str, (u16, u16))> {\n",
+            "        None\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {\n",
+            "        self.0\n",
+            "            .resolve(&DeviceRequest::ebs(serial))\n",
+            "            .map(Resolved)\n",
+            "            .map_err(unlocated)\n",
+            "    }\n",
+            "\n",
+        ),
+        concat!(
+            "    pub(crate) fn untyped_identity(&self) -> Option<(&'static str, (u16, u16))> {\n",
+            "        let expected = self.0.controller_identity();\n",
+            "        Some((expected.model, expected.pci))\n",
+            "    }\n",
+            "\n",
+            "    pub(crate) fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {\n",
+            "        self.0.resolve(serial).map(Resolved).map_err(|error| {\n",
+            "            let unread = match &error {\n",
+            "                IdentityError::NotFound => Some(CONTROLLERS),\n",
+            "                IdentityError::NotEbs => Some(MODEL_OR_PAIR),\n",
+            "                IdentityError::Attribute(name) => Some(*name),\n",
+            "                _ => None,\n",
+            "            };\n",
+            "            Unlocated {\n",
+            "                answer: format!(\"{error:?}\"),\n",
+            "                absent: matches!(error, IdentityError::Namespaces(0)),\n",
+            "                unread: unread.map(str::to_owned),\n",
+            "            }\n",
+            "        })\n",
+            "    }\n",
+            "\n",
+        ),
+    ),
+    (
+        ADAPTER,
         "        match self.0.resolve(&DeviceRequest::ebs(serial)) {\n",
         "        match self.0.resolve(serial) {\n",
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "fn unlocated(error: IdentityError) -> Unlocated {\n",
+            "    let unread = match &error {\n",
+            "        IdentityError::Attribute(name) => Some(*name),\n",
+            "        IdentityError::KindModel { read: None, .. } => Some(MODEL),\n",
+            "        IdentityError::KindPci { read: None, .. } => Some(PAIR),\n",
+            "        _ => None,\n",
+            "    };\n",
+            "    Unlocated {\n",
+            "        answer: format!(\"{error:?}\"),\n",
+            "        absent: matches!(\n",
+            "            error,\n",
+            "            IdentityError::NotFound | IdentityError::Namespaces(0)\n",
+            "        ),\n",
+            "        unread: unread.map(str::to_owned),\n",
+            "    }\n",
+            "}\n",
+            "\n",
+        ),
+        "",
     ),
     (
         ATTACH,
@@ -10625,49 +10693,39 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
 #[test]
 fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespace_alone() {
     let bound = Bound::on("nvme");
-    let at = returned(&bound.host, SERIAL, &bound.recorded).unwrap();
+    let at = returned(&bound.host, SERIAL, &bound.recorded, super::measure::NO_END);
+    let at = at.unwrap().unwrap();
     assert_eq!(
         (at.bdf(), at.namespace()),
         (bound.recorded.bdf(), "nvme1n1")
     );
     let elsewhere = moved(&bound.recorded, OTHER_BDF);
-    assert_eq!(returned(&bound.host, SERIAL, &elsewhere), None);
-    assert_eq!(returned(&bound.host, OTHER_SERIAL, &bound.recorded), None);
-    assert_eq!(returned(&bound.host, THIRD_SERIAL, &bound.recorded), None);
+    use super::measure::NO_END;
+    assert_eq!(
+        returned(&bound.host, SERIAL, &elsewhere, NO_END),
+        Err(format!(
+            "the serial resolved at {BDF} instead of {OTHER_BDF}"
+        ))
+    );
+    let other = returned(&bound.host, OTHER_SERIAL, &bound.recorded, NO_END);
+    assert_eq!(other, Ok(None));
+    let third = returned(&bound.host, THIRD_SERIAL, &bound.recorded, NO_END);
+    assert_eq!(third, Ok(None));
     let size = bound.host.sys().join("class/nvme/nvme1/nvme1n1/size");
     std::fs::write(size, "8\n").unwrap();
-    assert_eq!(returned(&bound.host, SERIAL, &bound.recorded), None);
+    assert_eq!(
+        returned(&bound.host, SERIAL, &bound.recorded, NO_END),
+        Ok(None)
+    );
     let source = include_str!("measure.rs");
-    let read = concat!(
-        "    let controller = returned(host, serial, whole)?;\n",
-        "    let (host, namespace) = (host.host().clone(), controller.namespace().to_owned());\n",
-        "    let (serial, whole) = (serial.to_owned(), whole.clone());\n",
-        "    Some(Box::new(move || {\n",
-        "        node_read(&host, &namespace, open, |rdev| {\n",
-        "            same_node(host.sys(), rdev, &serial, &whole)\n",
-        "        })\n",
-        "    }))\n",
-    );
-    assert_eq!(source.matches(read).count(), 1);
-    let opener = concat!(
-        "pub(crate) fn kernel_node(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<NodeRead> {\n",
-        "    kernel_node_by(host, serial, whole, Box::new(node_opened))\n",
-        "}\n",
-    );
-    assert_eq!(source.matches(opener).count(), 1);
-    let whole = concat!(
-        "pub(crate) fn kernel_read(host: &dyn Reads, serial: &str, whole: &Recorded) -> Option<String> {\n",
-        "    kernel_node(host, serial, whole)?()\n",
-        "}\n",
-    );
-    assert_eq!(source.matches(whole).count(), 1);
+
     let opened = &source[source.find("\nfn node_read(").unwrap()..];
     let opened = &opened[..opened.find("\n}\n").unwrap()];
     let steps = [
         "    let node = open(&host.dev().join(namespace))?;\n",
         "        || !same(node.rdev)\n    {\n        return None;\n    }\n",
         "    let block = buffer.get_mut(at..at.saturating_add(BLOCK))?;\n",
-        "    Some(read_label((node.first_block)(block)))",
+        "    ahead().then(|| read_label((node.first_block)(block)))",
     ];
     let at = steps.map(|step| opened.find(step));
     assert!(
@@ -10704,6 +10762,44 @@ fn the_kernel_read_takes_the_volume_at_the_released_record_s_address_and_namespa
     };
     assert!(shows(SERIAL), "the opened node shows the released serial");
     assert!(!shows(OTHER_SERIAL), "the opened node shows another volume");
+    let forms = [
+        (format!("{SERIAL}\n"), true),
+        (SERIAL.to_owned(), true),
+        (format!(" {SERIAL}\n"), false),
+        (format!("\t{SERIAL}\n"), false),
+        (format!("{SERIAL}\t\n"), false),
+        (format!("{SERIAL}\n\n"), false),
+    ];
+    let controller_serial = bound.host.sys().join("class/nvme/nvme1/serial");
+    for (form, same) in forms {
+        written(entry.join("device/serial"), &form);
+        written(controller_serial.clone(), &form);
+        let shown = super::measure::same_node(bound.host.sys(), rdev, SERIAL, &bound.recorded);
+        assert_eq!(shown, same, "{form:?}");
+        assert_eq!(
+            bound.host.resolved(SERIAL).is_ok(),
+            shown,
+            "resolver serial form {form:?}"
+        );
+    }
+}
+
+#[test]
+fn a_serial_at_another_address_refuses_the_recorded_node_wait_without_polling() {
+    use super::measure::{NO_END, ReleaseReadError, kernel_read, released_then};
+    let bound = Bound::on("nvme");
+    let elsewhere = moved(&bound.recorded, OTHER_BDF);
+    let why = format!("the serial resolved at {BDF} instead of {OTHER_BDF}");
+    let now = std::cell::Cell::new(0);
+    let result = released_then(
+        || Ok(elsewhere),
+        || 100,
+        |record| kernel_read(&bound.host, SERIAL, record, NO_END),
+        &mut || Some(now.replace(now.get() + 1)),
+        |_, _| panic!("another address is a final answer"),
+    );
+    assert_eq!(result, Err(ReleaseReadError::Resolution(why)));
+    assert_eq!(now.get(), 1, "the first answer ends the wait");
 }
 
 /// The recorded read opens the resolved namespace's name in the `dev` directory under the root that `Host::rooted` was given.
@@ -10716,10 +10812,330 @@ fn the_recorded_read_opens_the_namespace_in_the_planted_root_s_dev_directory() {
         opens.send(path.to_owned()).unwrap();
         None
     });
-    let read = kernel_node_by(&bound.host, SERIAL, &bound.recorded, open).unwrap();
-    assert_eq!(read(), None, "a path where no node opens");
+    let read = kernel_node_by(
+        &bound.host,
+        SERIAL,
+        &bound.recorded,
+        open,
+        super::measure::NO_END,
+    );
+    let read = read.unwrap().unwrap();
+    assert_eq!(
+        read(super::measure::NO_END),
+        None,
+        "a path where no node opens"
+    );
     let dev = bound.scratch.path().join("dev");
     assert_eq!(opened.try_iter().collect::<Vec<_>>(), [dev.join("nvme1n1")]);
+}
+
+#[test]
+fn a_node_read_whose_thread_first_runs_at_or_past_its_window_s_end_opens_no_node() {
+    use super::measure::{NO_END, Opener, ReadDeadline, kernel_node_by, read_started};
+    use super::tools::Reading;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    for (worker, opens) in [
+        (Some(6_001), 1),
+        (Some(9_999), 1),
+        (Some(10_000), 0),
+        (None, 0),
+    ] {
+        let bound = Bound::on("nvme");
+        let opened = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&opened);
+        let open: Opener = Box::new(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            None
+        });
+        let read = kernel_node_by(&bound.host, SERIAL, &bound.recorded, open, NO_END)
+            .unwrap()
+            .unwrap();
+        let started = Arc::new(AtomicBool::new(false));
+        let reading_clock = Arc::clone(&started);
+        let start = |reading: Reading| {
+            started.store(true, Ordering::Release);
+            reading();
+            Ok(())
+        };
+        let deadline = ReadDeadline {
+            end: 10_000,
+            clock: &|| Some(6_000),
+        };
+        let result = read_started(
+            read,
+            deadline,
+            start,
+            move || {
+                if reading_clock.load(Ordering::Acquire) {
+                    worker
+                } else {
+                    Some(0)
+                }
+            },
+            |_, _| Ok(true),
+        );
+        assert_eq!(opened.load(Ordering::SeqCst), opens, "worker {worker:?}");
+        assert_eq!(result.is_ok(), worker.is_some());
+    }
+}
+
+#[test]
+fn an_open_or_identity_check_that_uses_the_window_issues_no_block_read() {
+    use super::measure::{NO_END, OpenedNode, kernel_node_by, node_entry};
+    use std::cell::Cell;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let bound = Bound::on("nvme");
+    let sys = bound.host.sys();
+    let rdev = libc::makedev(259, 3);
+    let entry = node_entry(sys, rdev);
+    written(sys.join("block/nvme1n1/dev"), "259:3\n");
+    written(entry.join("device/serial"), &format!("{SERIAL}\n"));
+    written(entry.join("nsid"), &format!("{}\n", bound.recorded.nsid()));
+    written(
+        entry.join("size"),
+        &format!("{}\n", bound.recorded.capacity() / 512),
+    );
+    written(
+        entry.join("device/device/uevent"),
+        &format!("PCI_SLOT_NAME={}\n", bound.recorded.bdf()),
+    );
+    for (end_on, expected) in [(2, None), (7, None), (8, Some("ok"))] {
+        let blocks = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&blocks);
+        let open: super::measure::Opener = Box::new(move |_| {
+            Some(OpenedNode {
+                rdev,
+                block: true,
+                first_block: Box::new(move |block| {
+                    counted.fetch_add(1, Ordering::Relaxed);
+                    Ok(block.len())
+                }),
+            })
+        });
+        let read = kernel_node_by(&bound.host, SERIAL, &bound.recorded, open, NO_END)
+            .unwrap()
+            .unwrap();
+        let checked = Cell::new(0);
+        let answer = read(&|| {
+            checked.set(checked.get() + 1);
+            checked.get() < end_on
+        });
+        assert_eq!(answer.as_deref(), expected, "the end at gate {end_on}");
+        assert_eq!(
+            blocks.load(Ordering::Relaxed),
+            usize::from(expected.is_some())
+        );
+    }
+}
+
+#[test]
+fn a_second_resolution_starts_only_inside_the_window_and_certifies_its_own_attribute() {
+    use super::measure::{Unlocated, located_by};
+    use std::cell::Cell;
+    let reads = Cell::new(0);
+    let ahead = Cell::new(true);
+    let resolve = || {
+        let first = reads.replace(reads.get() + 1) == 0;
+        let name = if first { "size" } else { "nsid" };
+        Err(Unlocated::told(format!("Attribute(\"{name}\")")))
+    };
+    for (second_before_end, second_absent, expected_reads, expected_listing) in [
+        (false, false, 1, false),
+        (true, false, 2, false),
+        (true, true, 2, true),
+    ] {
+        reads.set(0);
+        ahead.set(true);
+        let observed = std::cell::RefCell::new(Vec::new());
+        let missing = |name: &str| {
+            observed.borrow_mut().push(name.to_owned());
+            if name == "size" {
+                ahead.set(second_before_end);
+                false
+            } else {
+                second_absent
+            }
+        };
+        let (_, listing) = located_by(resolve, missing, &|| ahead.get()).unwrap_err();
+        assert_eq!(reads.get(), expected_reads);
+        assert_eq!(listing, expected_listing);
+        assert_eq!(
+            observed.into_inner(),
+            if expected_reads == 1 {
+                vec!["size"]
+            } else {
+                vec!["size", "nsid"]
+            }
+        );
+    }
+}
+
+#[test]
+fn an_attribute_answer_at_the_window_s_end_remains_pending_without_a_listing_read() {
+    use super::measure::{Unlocated, located_by};
+    use std::cell::Cell;
+
+    let open = Cell::new(true);
+    let listings = Cell::new(0);
+    let resolve = || {
+        open.set(false);
+        Err(Unlocated::told("Attribute(\"nsid\")".to_owned()))
+    };
+    let missing = |_: &str| {
+        listings.set(listings.get() + 1);
+        true
+    };
+    let (answer, listing) = located_by(resolve, missing, &|| open.get()).unwrap_err();
+    assert!(listing, "the window ended before classification: {answer}");
+    assert_eq!(
+        answer,
+        "the read's window ended before checking the listing: Attribute(\"nsid\")"
+    );
+    assert_eq!(listings.get(), 0);
+}
+
+#[test]
+fn listing_evidence_requires_a_complete_scan_and_a_directory_held_beneath_sysfs() {
+    use super::measure::{NO_END, unlisted};
+    let bound = Bound::on("nvme");
+    let sys = bound.host.sys();
+    let controller = sys.join("class/nvme/nvme1");
+    let model = controller.join("model");
+    std::fs::remove_file(model).unwrap();
+    let missing = || unlisted(&bound.host, "model", BDF, NO_END);
+    assert!(missing(), "verified controller with missing model");
+    let other = sys.join("class/nvme/nvme99");
+    std::os::unix::fs::symlink("missing-controller", &other).unwrap();
+    assert!(
+        !missing(),
+        "a failed entry lookup makes the scan incomplete"
+    );
+    std::fs::remove_file(other).unwrap();
+    let outside = bound.scratch.path().join("outside-controller");
+    std::fs::rename(&controller, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, controller).unwrap();
+    assert!(
+        !missing(),
+        "an outside directory on the same mount is not listing evidence"
+    );
+}
+
+#[test]
+fn ebs_polls_an_unread_model_or_pair_and_admits_the_later_listing() {
+    use super::measure::NO_END;
+    for name in [
+        "class/nvme/nvme1/model",
+        "bus/pci/devices/0000:00:1f.0/vendor",
+    ] {
+        let bound = Bound::on("nvme");
+        let attribute = bound.host.sys().join(name);
+        let bytes = std::fs::read(&attribute).unwrap();
+        std::fs::remove_file(&attribute).unwrap();
+        let binder = bound.binder();
+        let read =
+            |source: &dyn super::measure::Reads| returned(source, SERIAL, &bound.recorded, NO_END);
+        assert_eq!(read(&bound.host), Ok(None), "{name}: missing");
+        assert_eq!(read(&binder), Ok(None), "{name}: binder");
+        std::fs::write(&attribute, bytes).unwrap();
+        assert!(read(&binder).is_ok_and(|at| at.is_some()), "{name}: listed");
+        std::fs::write(&attribute, "wrong\n").unwrap();
+        assert!(read(&binder).is_err(), "{name}: wrong");
+    }
+}
+
+super::binding::head_form! {
+    #[test]
+    fn the_gated_ebs_binder_preserves_the_unread_model_answer() {
+        use super::measure::{MODEL, Reads};
+        let bound = Bound::on("nvme");
+        let binder = bound.binder();
+        let model = binder.host().sys().join("class/nvme/nvme1/model");
+        std::fs::remove_file(model).unwrap();
+        let given = super::super::gated::instants::Given::default();
+        let gated = super::super::gated::commands::Cased(binder, given);
+        let unread = gated.located(SERIAL).unwrap_err();
+        assert_eq!(unread.unread.as_deref(), Some(MODEL));
+        assert!(!unread.absent);
+    }
+}
+
+#[test]
+fn the_kernel_read_polls_a_listing_answer_of_the_resolution_and_ends_at_one_that_stays() {
+    type Change = fn(&Bound);
+    fn class(bound: &Bound) -> PathBuf {
+        bound.host.sys().join("class/nvme")
+    }
+    fn aside(bound: &Bound, entry: &str) {
+        let kept = bound.host.sys().join("kept");
+        std::fs::rename(class(bound).join(entry), kept).unwrap();
+    }
+    let both: &[(&str, Option<&str>, Change)] = &[
+        ("the recorded device", None, |_| ()),
+        ("no controller of the serial", None, |bound| {
+            aside(bound, "nvme1");
+        }),
+        ("a controller with no namespace", None, |bound| {
+            aside(bound, "nvme1/nvme1n1");
+        }),
+        (
+            "a controller with two namespaces",
+            Some("Namespaces(2)"),
+            |bound| {
+                std::fs::create_dir(class(bound).join("nvme1/nvme1n2")).unwrap();
+            },
+        ),
+        (
+            "a second controller of the serial",
+            Some("Duplicate"),
+            |bound| planted(&bound.host, "nvme3", "0000:00:1d.0", SERIAL, EBS),
+        ),
+    ];
+    let start: &[(&str, Option<&str>, Change)] =
+        &[
+            ("a listing that cannot be read", Some("NotFound"), |bound| {
+                let class = class(bound);
+                std::fs::rename(&class, class.with_file_name("aside")).unwrap();
+                std::fs::write(&class, "").unwrap();
+            }),
+        ];
+    let head: &[(&str, Option<&str>, Change)] = &[
+        ("a namespace entry without its nsid", None, |bound| {
+            std::fs::remove_file(class(bound).join("nvme1/nvme1n1/nsid")).unwrap();
+        }),
+        (
+            "an nsid that its entry holds and that is malformed",
+            Some("Attribute(\"nsid\")"),
+            |bound| std::fs::write(class(bound).join("nvme1/nvme1n1/nsid"), "one\n").unwrap(),
+        ),
+        (
+            "a listing that cannot be read",
+            Some("Unverifiable(\"controllers\")"),
+            |bound| {
+                let class = class(bound);
+                std::fs::rename(&class, class.with_file_name("aside")).unwrap();
+                std::fs::write(&class, "").unwrap();
+            },
+        ),
+    ];
+    use super::measure::Unlocated;
+    assert!(Unlocated::told("Namespaces(0)".to_owned()).absent);
+    assert!(!Unlocated::told("Namespaces(1)".to_owned()).absent);
+    assert!(!Unlocated::told("Namespaces(2)".to_owned()).absent);
+    let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
+    let rows = both.iter().chain(if head_form { head } else { start });
+    for &(row, stays, change) in rows {
+        let bound = Bound::on("nvme");
+        change(&bound);
+        let read = returned(&bound.host, SERIAL, &bound.recorded, super::measure::NO_END);
+        let read = read.map(|at| at.is_some());
+        let ended = stays.map(|answer| format!("the serial's resolution answered {answer}"));
+        let polled = row != "the recorded device";
+        assert_eq!(read, ended.map_or(Ok(!polled), Err), "{row}");
+    }
 }
 
 fn kinds_named(tree: &[(String, String)]) -> Vec<(String, String)> {
