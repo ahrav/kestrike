@@ -4628,3 +4628,36 @@ fn block_types_and_block_globs_stand_nearer_than_the_module() {
         assert_ast_refusal(&ast_scan(source), ending);
     }
 }
+
+/// A file under `bin/` that no declaration owns is a binary's crate root,
+/// so its `crate::` path names none of the library's items. A forwarding
+/// entry names one function, so a second function it matches fails the
+/// scan.
+#[test]
+fn binary_roots_and_forwarding_entries_name_one_item() {
+    let library = ("lib.rs", "pub const RULE_TEXT: &str = \"library\";");
+    let tool = (
+        "bin/tool.rs",
+        "const RULE_TEXT: &str = \"tool\";\nfn main() { Failure::Violation(0, crate::RULE_TEXT); }",
+    );
+    assert_ast_refusal(
+        &ast_fixture(&[library, tool], false).scan(),
+        "no string constant RULE_TEXT",
+    );
+    let module = |rule: &str| {
+        format!(
+            "mod inner {{ pub fn binding_rule() -> Option<&'static str> {{ Some(\"{rule}\") }} pub fn check() {{ if let Some(rule) = binding_rule() {{ Failure::Violation(0, rule); }} }} }} inner::check();"
+        )
+    };
+    let source = format!(
+        "pub fn first() {{ {} }}\npub fn second() {{ {} }}",
+        module("cataloged"),
+        module("uncataloged")
+    );
+    let report = ast_fixture(&[("net/world_tests/cluster.rs", &source)], false).scan();
+    assert!(
+        report.failures.iter().any(|failure| failure
+            .ends_with("the forwarding entry for rule in check names more than one function")),
+        "{report:?}"
+    );
+}

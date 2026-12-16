@@ -117,7 +117,12 @@ impl Corpus {
                     .map(|other| chain_roots[&other.path].clone())
                     .collect();
                 set.insert(root);
-                set.retain(|root| matches!(root.as_str(), "lib.rs" | "main.rs" | "mod.rs"));
+                // A file under `bin/` that no declaration owns is the crate
+                // root of a binary target.
+                set.retain(|root| {
+                    matches!(root.as_str(), "lib.rs" | "main.rs" | "mod.rs")
+                        || root.starts_with("bin/")
+                });
                 set
             })
             .collect();
@@ -441,6 +446,8 @@ struct Solver<'a> {
     report: Report,
     pending: Vec<Helper>,
     helpers: BTreeSet<Helper>,
+    /// The file and function that each used [`FORWARDS`] entry names.
+    forward_sites: BTreeMap<usize, (usize, usize)>,
 }
 
 impl<'a> Solver<'a> {
@@ -450,6 +457,7 @@ impl<'a> Solver<'a> {
             report: Report::default(),
             pending: Vec::new(),
             helpers: BTreeSet::new(),
+            forward_sites: BTreeMap::new(),
         }
     }
 
@@ -760,9 +768,27 @@ impl<'a> Solver<'a> {
                 &format!("unresolved rule {name} in {}", function.name),
             );
         };
-        if !self.report.forwarded.insert(at) {
-            return;
+        // An entry names one function, so a second function of the name,
+        // as in a second block module, fails the scan.
+        match self.forward_sites.entry(at) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                if *entry.get() != (file, id) {
+                    self.error(
+                        file,
+                        site,
+                        &format!(
+                            "the forwarding entry for {name} in {} names more than one function",
+                            function.name
+                        ),
+                    );
+                }
+                return;
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert((file, id));
+            }
         }
+        self.report.forwarded.insert(at);
         if let Forward::Returns(target) = FORWARDS[at].3 {
             let mut found = source.functions.iter().filter(|function| {
                 function.name == target
