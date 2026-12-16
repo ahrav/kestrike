@@ -35,8 +35,12 @@
 //!   watchdog ask it to contain, and what containment does is the caller's
 //!   to decide.
 //! - A caller lease that remains registered after the caller's stop holds
-//!   the release at [`ReleaseStage::CallerStop`], before the port's stop,
-//!   every pool's release and the undo.
+//!   the release at [`ReleaseStage::CallerStop`]: the port's stop stage,
+//!   every pool's release and the undo do not run, and a started port stops
+//!   as its drop stops it, with its lease kept. A proof of the port's own
+//!   device that the caller's stage returns retires the port's lease and
+//!   none of the caller's. A lease that a caller's failed attach kept holds
+//!   the release at [`ReleaseStage::Undo`], ahead of the teardown watchdog.
 //! - One start per process: a start reserves the process's one environment
 //!   through the environment's own latch ahead of the arena's stage, so a
 //!   start in a process whose latch is set, by an earlier start's
@@ -73,7 +77,8 @@ use super::env::{EnvConfig, EnvError, Environment, Reservation, Unfinished};
 use super::mempool::{MempoolError, OpsReport, PacketMempool};
 use super::recovery::RecoveryWatch;
 use super::registration::{
-    ArenaRegistration, DeviceLease, DeviceStopped, RegistrationError, Retained, Unregistered,
+    ArenaRegistration, DeviceId, DeviceLease, DeviceStopped, RegistrationError, Retained,
+    Unregistered,
 };
 use super::watchdog::{Supervisor, Watchdog};
 use super::wire::{Station, Wire, WireError};
@@ -152,7 +157,8 @@ pub enum ReleaseStage {
     PortBack,
     /// The caller's stage gives its stop proof, which the registration takes.
     /// The stage completes when the registration counts no leased device
-    /// beside the port's.
+    /// beside the port's. A proof of the port's own device counts for the
+    /// port's lease alone.
     CallerStop,
     /// The port stops with its proof. A port that arrives stopped, by its
     /// body or by the burst's settle, gives the proof it holds and is not
@@ -162,6 +168,7 @@ pub enum ReleaseStage {
     HeaderPool,
     PayloadPool,
     /// The registration takes the port's proof and is undone under the teardown watchdog.
+    /// A lease that a caller's failed attach kept ends the release here, ahead of the watchdog.
     Undo,
     PortClose,
     CallerDetach,
@@ -243,9 +250,13 @@ impl<E> StartError<E> {
 pub enum Cause<E> {
     /// The caller's stage refused its stop proof or its detach.
     Caller(E),
-    /// The caller's stage holds this many leases of the registration behind
-    /// its stop, which gave no proof for them. The release ends ahead of
-    /// the port's stop, every pool's release and the undo.
+    /// The registration counts this many leases of the caller's stage that
+    /// no stop proof retired. Behind the caller's stop the release ends at
+    /// [`ReleaseStage::CallerStop`]: the port's stop stage, every pool's
+    /// release and the undo do not run, and a started port stops as its
+    /// drop stops it, with its lease kept. Behind a caller's attach that
+    /// failed with its lease kept, the release ends at
+    /// [`ReleaseStage::Undo`], ahead of the teardown watchdog.
     CallerUnstopped(u32),
     /// The port's stop gave no proof. Where the stop stayed unproven, the
     /// port keeps its lease and asked its supervisor to contain. Where the
@@ -333,7 +344,8 @@ pub trait CallerStage<P: Platform> {
     /// `registration`, and the release asks it for neither a stop proof nor
     /// a detach. A refused attach whose own rollback detach was refused
     /// leaves its lease counted on the registration, and the release then
-    /// holds at the undo.
+    /// holds at the undo with [`Cause::CallerUnstopped`], ahead of the
+    /// teardown watchdog.
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Self::Error>;
 
     /// Up, behind verify: checks the device over the verified registration.
@@ -349,8 +361,9 @@ pub trait CallerStage<P: Platform> {
 
     /// Down, ahead of the port's stop: stops the device and returns its stop
     /// proof for the registration, or `None` for a stage that leased nothing.
-    /// A stage that returns `None` while the registration still counts a
-    /// lease of its own ends the release here, with
+    /// A stage whose answer leaves a lease of its own counted on the
+    /// registration, `None` or a proof of another device of the
+    /// registration than its own, ends the release here, with
     /// [`Cause::CallerUnstopped`].
     ///
     /// # Errors
@@ -1024,6 +1037,8 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             }
         };
         caller.completed(Stage::PortAttach);
+        // The device the port's attach leased, kept here because a body may take the port's proof and its lease with it.
+        let leased = port.device_lease().map(DeviceLease::device);
         let (mut header, mut payload, mut receive) = (None, None, None);
         let peers;
         let stages = &mut *self.stages;
@@ -1105,36 +1120,44 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
             }
         };
         let pools = [receive, header, payload];
-        let release = self.descend(caller, registration, true, Some(port), pools);
+        let release = self.descend(caller, registration, true, Some((port, leased)), pools);
         (outcome, release.map(Some))
     }
 
     /// The release from the caller's stop proof through the caller's detach,
     /// for `registration` and whatever else exists: the caller's stage where
-    /// it `attached`, the port and its pools. Returns the teardown watchdog,
+    /// it `attached`, the port with the device its attach leased, and its
+    /// pools. Returns the teardown watchdog,
     /// armed ahead of the undo, which also covers the port's close, the
     /// caller's detach and the environment's finish: a stage the watchdog
-    /// expired ahead of does not run.
+    /// expired ahead of does not run. A lease of the caller's that no proof
+    /// retired ends the release ahead of that watchdog.
     fn descend<C: CallerStage<P>>(
         &mut self,
         caller: &mut C,
         mut registration: ArenaRegistration<'_>,
         attached: bool,
-        port: Option<EnaPort<'_>>,
+        port: Option<(EnaPort<'_>, Option<DeviceId>)>,
         pools: Pools<'_>,
     ) -> Result<Watchdog, Refused<C::Error>> {
+        // The registration counts the port's lease until a proof of the port's device reaches it.
+        let mut counted = port.as_ref().and_then(|(_, leased)| *leased);
         if attached {
             let stage = ReleaseStage::CallerStop;
             let proof = caller
                 .stop()
                 .map_err(|error| (stage, Cause::Caller(error)))?;
             if let Some(proof) = proof {
+                // A proof of the port's device retires the port's lease and none of the caller's.
+                if Some(proof.device()) == counted {
+                    counted = None;
+                }
                 registration
                     .device_stopped(proof)
                     .map_err(|error| (stage, Cause::Registration(error)))?;
             }
-            // An attached port accounts for one registered lease. Any remaining caller lease blocks stage completion.
-            let port = u32::from(port.is_some());
+            // Every lease the registration counts beside the port's is the caller's and has no proof.
+            let port = u32::from(counted.is_some());
             let unstopped = registration.devices().saturating_sub(port);
             if unstopped > 0 {
                 return Err((stage, Cause::CallerUnstopped(unstopped)));
@@ -1143,7 +1166,7 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
         }
         let port = match port {
             None => None,
-            Some(mut port) => {
+            Some((mut port, _)) => {
                 // A stopped port gives the proof it holds: a repeated stop writes the function's configuration again, and a failed write would lose the proven stop.
                 let mut stopped = match port.stop_proof() {
                     Some(proof) => proof,
@@ -1178,6 +1201,11 @@ impl<P: Platform, S: Stages<P>> Start<'_, P, S> {
                 Some(port)
             }
         };
+        // A caller's attach that failed with its lease kept leaves a device without a stop proof, which the undo refuses: the release holds ahead of the watchdog.
+        let kept = registration.devices();
+        if kept > 0 {
+            return Err((ReleaseStage::Undo, Cause::CallerUnstopped(kept)));
+        }
         let watchdog = self.watchdog(ReleaseStage::Undo)?;
         let undone = self
             .stages
