@@ -1562,6 +1562,38 @@ fn a_tunnel_s_source_inside_a_next_hop_is_not_the_route_s_preferred_source() {
     );
 }
 
+/// A `seg6local` block prints a `table` of its own, so the table a route
+/// with an `encap` block lists may be the block's and no table of the
+/// route. The kernel removes a main-table route of other devices with the
+/// address its own `src` names, so such a route whose `src` is the ENI's
+/// address refuses the bind in whatever table it lists: a multipath route
+/// of the main table that lists its `src` ahead of its next hops, one of
+/// which lists `table 7` in its block, and a route through a nexthop
+/// object whose block lists it. The controls bind: the multipath route
+/// with another device's address as its `src`, and a route with no block
+/// that lists table 7 as its own and stays when the ENI's address leaves.
+#[test]
+fn a_table_inside_an_encapsulation_is_not_the_table_of_a_route_whose_source_is_the_eni_s() {
+    let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 metric 5 \n");
+    let bound = |host: &str| released_beside(PRIMARY, &listed, &format!("{host} \n")).is_some();
+    let hops = "\\\tnexthop encap seg6local action End.T table 7 via 10.1.1.1 dev d1 weight 1 \\\tnexthop via 10.2.1.1 dev d2 weight 1";
+    let plain = "\\\tnexthop via 10.1.1.1 dev d1 weight 1 \\\tnexthop via 10.2.1.1 dev d2 weight 1";
+    assert_eq!(
+        [
+            bound(&format!("10.50.0.0/16 src 10.0.1.5 {hops}")),
+            bound(
+                "10.50.0.0/16 nhid 8  encap seg6local action End.T table 7 via 10.1.1.1 dev d1 src 10.0.1.5"
+            ),
+            bound(&format!("10.50.0.0/16 src 10.1.1.5 {hops}")),
+            bound(&format!("10.50.0.0/16 table 7 src 10.0.1.5 {plain}")),
+        ],
+        [false, false, true, true],
+        "(a next hop's block lists the table beside the route's own source at the ENI's address, a \
+         nexthop object's block lists it, the source is another device's address, the table is the \
+         route's own with no block)"
+    );
+}
+
 /// A route through a gateway binds only when release replays a route to the
 /// gateway first. The kernel takes a gateway that is one of the device's
 /// addresses, or that a unicast route of the device with no type of service

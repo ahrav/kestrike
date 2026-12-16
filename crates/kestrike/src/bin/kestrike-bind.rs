@@ -119,7 +119,9 @@
 //! tunnel encapsulation, beside which release could restore the ENI's
 //! route only behind it, in an order the record does not hold; a main-table one
 //! whose `src` is one of the ENI's addresses, which the kernel removes with
-//! the address; a multipath one with a next hop on the ENI; and one through
+//! the address, and one with a tunnel encapsulation and such a `src` in
+//! whatever table it lists, since the encapsulation's words can hold a
+//! `table` of their own; a multipath one with a next hop on the ENI; and one through
 //! a nexthop object, unless `ip` lists another device for the object, which
 //! it does for none when `net.ipv4.nexthop_compat_mode` is 0. A route whose
 //! tunnel encapsulation names a program, behind `in`, `out`, `xmit` or

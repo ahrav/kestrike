@@ -33,9 +33,11 @@
 //! or names none. A host route stays when the device leaves `ena`, and the
 //! capture passes over it. It refuses with `"routes"` for a route the bind
 //! would remove: a main-table route of any device whose `src` is one of the
-//! device's addresses, a multipath route with a next hop on the device, a
+//! device's addresses, and a route with an `encap` block and such a `src`
+//! in whatever table it lists, since a `seg6local` block prints a `table`
+//! of its own; a multipath route with a next hop on the device; a
 //! device-less route through a nexthop object unless the listing names
-//! another device for it, and any other route that names no device, which
+//! another device for it; and any other route that names no device, which
 //! is every route through a nexthop object on a host with
 //! `net.ipv4.nexthop_compat_mode` set to 0. `ip` prints the annotation of a
 //! program an `encap` block names, behind `in`, `out`, `xmit` or
@@ -1222,14 +1224,16 @@ impl Host {
         };
         let mut keys: Vec<_> = admitted.iter().map(RouteWords::key).collect();
         keys.sort_unstable();
-        // The kernel removes a main-table route with the address its `src` names, on whatever device.
+        // The kernel removes a main-table route with the address its `src` names, on whatever device. A
+        // route with an `encap` block lists the block's words beside its own, and a `seg6local` block
+        // prints a `table` of its own, so the table such a route lists may be no table of the route.
         let mut locals: Vec<&str> = addresses
             .iter()
             .filter_map(|address| address.split(['/', ' ']).next())
             .collect();
         locals.sort_unstable();
         let held = |host: &RouteWords| {
-            host.table.is_none()
+            (host.encap || host.table.is_none())
                 && host
                     .source
                     .is_some_and(|source| locals.binary_search(&source).is_ok())
