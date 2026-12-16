@@ -1098,6 +1098,37 @@ fn an_ipv6_seg6local_route_keeps_its_device_behind_a_table_named_as_a_word() {
     );
 }
 
+/// A multipath route of the complete IPv6 listing with a program's
+/// annotation refuses the capture: the annotation prints as it stands, and
+/// here its words `audit out` take the `dev` of a next hop on the device.
+/// A route of another device with that annotation and one next hop leaves
+/// the capture unchanged.
+#[test]
+fn an_ipv6_multipath_route_with_a_program_s_annotation_refuses_the_capture() {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fixture.file(
+        "proc/thread-self/net/if_inet6",
+        "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
+    );
+    let set = |output: &str| {
+        kernel.outputs.borrow_mut().insert(
+            "ip -6 -o route show table all".to_owned(),
+            Some(output.to_owned()),
+        );
+    };
+    let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
+    set("2001:db8:6::/64  encap bpf in audit out via fe80::1 dev d1 metric 1024 pref medium\n");
+    assert_eq!(fixture.host.net_state(&kernel, "ens6"), Ok(alone));
+    set(
+        "2001:db8:6::/64 metric 1024 pref medium \\\tnexthop encap bpf in audit out dev ens6 weight 1 \\\tnexthop via fe80::1 dev d1 weight 1\n",
+    );
+    assert_eq!(
+        fixture.host.net_state(&kernel, "ens6"),
+        Err(EniError::Unverifiable("routes"))
+    );
+}
+
 #[test]
 fn a_link_line_s_alias_group_and_queue_length_leave_the_captured_state_unchanged() {
     let fixture = Fixture::new(512);

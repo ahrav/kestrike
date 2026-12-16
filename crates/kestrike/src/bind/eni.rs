@@ -37,7 +37,15 @@
 //! device-less route through a nexthop object unless the listing names
 //! another device for it, and any other route that names no device, which
 //! is every route through a nexthop object on a host with
-//! `net.ipv4.nexthop_compat_mode` set to 0. It also refuses with `"routes"`
+//! `net.ipv4.nexthop_compat_mode` set to 0. `ip` prints the annotation of a
+//! program an `encap` block names as it stands, and one that holds spaces
+//! prints as words no reader can tell from the route's own, so the capture
+//! reads no attribute of such a route: it refuses with `"routes"` where the
+//! route is multipath, in either family, since a next hop's device may be
+//! lost among the annotation's words, and otherwise takes the route for a
+//! host route, whatever device it names, under every type of service and
+//! metric of its destination and with its `src` in whatever table it
+//! lists. It also refuses with `"routes"`
 //! for a device-less route of the main or local table, or of a table a
 //! policy rule reads before the main table, that the kernel's lookup of a
 //! recorded gateway returns, for a policy rule that ends that lookup before
@@ -1165,13 +1173,17 @@ impl Host {
             // in each next hop, and one through a nexthop object on a host that lists no device for an object.
             // The bind removes a multipath route whole with one next hop on the device, and a route that
             // names no device may be the device's. The listing by device holds each route that names the
-            // device. Each other route belongs to another device and stays, like a host route.
+            // device. Each other route belongs to another device and stays, like a host route. A route with
+            // a program's annotation is read by none of its attributes: its next hops may hold one on the
+            // device, and the device it names may be a word of the annotation.
             if complete {
                 let hop = route.hops.contains(&netdev);
                 match route.device {
-                    _ if hop => return Err(EniError::Unverifiable("routes")),
+                    _ if hop || (route.annotated && route.nexthops > 0) => {
+                        return Err(EniError::Unverifiable("routes"));
+                    }
                     None if route.hops.is_empty() => return Err(EniError::Unverifiable("routes")),
-                    Some(device) if device == netdev => {}
+                    Some(device) if device == netdev && !route.annotated => {}
                     _ => host_routes.push(route),
                 }
                 continue;
@@ -1209,14 +1221,15 @@ impl Host {
         };
         let mut keys: Vec<_> = admitted.iter().map(RouteWords::key).collect();
         keys.sort_unstable();
-        // The kernel removes a main-table route with the address its `src` names, on whatever device.
+        // The kernel removes a main-table route with the address its `src` names, on whatever device. The
+        // table a route with a program's annotation lists may be a word of the annotation.
         let mut locals: Vec<&str> = addresses
             .iter()
             .filter_map(|address| address.split(['/', ' ']).next())
             .collect();
         locals.sort_unstable();
         let held = |host: &RouteWords| {
-            host.table.is_none()
+            (host.annotated || host.table.is_none())
                 && host
                     .source
                     .is_some_and(|source| locals.binary_search(&source).is_ok())
@@ -1645,7 +1658,8 @@ fn priority(word: &str) -> bool {
 ///
 /// `Unverifiable("ip")` for output without the device's link line,
 /// `"routes"` for any other IPv6 route of the device, for a multipath route
-/// of the complete listing with a next hop on the device and for a route
+/// of the complete listing with a next hop on the device or with a
+/// program's annotation, and for a route
 /// there that names no device, and `"rules"` for a rule naming the device
 /// or its link-local address.
 fn ipv6_state<'o>(
@@ -1660,7 +1674,12 @@ fn ipv6_state<'o>(
     for line in complete.lines().filter(|line| !line.trim().is_empty()) {
         let words: Vec<&str> = line.split_whitespace().collect();
         let route = RouteWords::read(&words, false).ok_or(EniError::Unverifiable("routes"))?;
-        if route.hops.contains(&netdev) || (route.device.is_none() && route.hops.is_empty()) {
+        // A next hop on the device may be lost among the words of a program's annotation.
+        let hidden = route.annotated && route.nexthops > 0;
+        if route.hops.contains(&netdev)
+            || hidden
+            || (route.device.is_none() && route.hops.is_empty())
+        {
             return Err(EniError::Unverifiable("routes"));
         }
     }
@@ -1871,6 +1890,13 @@ struct RouteWords<'r> {
     /// read can mistake an encapsulation `tos` or a `seg6local` `table` for
     /// a route attribute.
     encap: bool,
+    /// Whether an `encap` block names a program, behind `in`, `out` or
+    /// `xmit`. `ip` prints a program's annotation as it stands, and one
+    /// that holds spaces prints as several words, of which the read takes
+    /// the first as the name: each word behind it may be the annotation's
+    /// and read as an attribute of the route, its device, table, metric and
+    /// source among them.
+    annotated: bool,
     /// The preferred source address, `src`.
     source: Option<&'r str>,
     /// Whether the route goes through a nexthop object, `nhid N`, and the
@@ -1973,6 +1999,9 @@ impl<'r> RouteWords<'r> {
     /// after `link_dev`, `oif`, `iif`, `vrftable`, `endpoint`, `in`, `out`
     /// and `xmit` as that word's name, of a device, a table or a program,
     /// whatever it spells, and returns `None` where the name is missing.
+    /// The name behind `in`, `out` and `xmit` is a program's annotation,
+    /// which may run on over further words, so the read marks such a route
+    /// ([`annotated`](Self::annotated)).
     fn read(listed: &[&'r str], strict: bool) -> Option<Self> {
         let mut words = listed.iter();
         let kind = listed.first().copied().filter(|word| {
@@ -2005,6 +2034,7 @@ impl<'r> RouteWords<'r> {
             scope: None,
             table: None,
             encap: false,
+            annotated: false,
             source: None,
             object: false,
             device: None,
@@ -2047,10 +2077,14 @@ impl<'r> RouteWords<'r> {
                 "encap" if !strict => route.encap = true,
                 // A word of an encapsulation block that takes a name, of a device, a table or a program,
                 // takes it whatever it spells, so that no name reads as an attribute of the route.
-                "link_dev" | "oif" | "iif" | "vrftable" | "endpoint" | "in" | "out" | "xmit"
-                    if !strict && route.encap =>
-                {
+                "link_dev" | "oif" | "iif" | "vrftable" | "endpoint" if !strict && route.encap => {
                     words.next()?;
+                }
+                // A program's annotation prints as it stands: its first word is taken here, and the
+                // words behind it may be the annotation's as well.
+                "in" | "out" | "xmit" if !strict && route.encap => {
+                    words.next()?;
+                    route.annotated = true;
                 }
                 "nhid" if !strict => {
                     words.next()?;
@@ -2169,13 +2203,15 @@ impl<'r> RouteWords<'r> {
     /// Whether a main-table `route replace` under `key` can write over this
     /// listed route. A route with an `encap` block matches under any type
     /// of service and table, because the block's options can stand in for
-    /// the route's own `tos` and `table` in the listing.
+    /// the route's own `tos` and `table` in the listing, and one with a
+    /// program's annotation under any metric as well, because the
+    /// annotation's words can stand in for the route's own `metric`.
     fn replaced_under(
         &self,
         (destination, tos, metric): (&str, Option<&str>, Option<&str>),
     ) -> bool {
         self.destination == destination
-            && self.metric == metric
+            && (self.annotated || self.metric == metric)
             && (self.encap || (self.table.is_none() && self.tos == tos))
     }
 

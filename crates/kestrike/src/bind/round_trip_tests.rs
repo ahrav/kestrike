@@ -1451,6 +1451,43 @@ fn a_table_s_or_a_program_s_name_in_a_seg6local_block_takes_no_word_of_its_route
     assert_eq!(batch, None, "{hop}");
 }
 
+/// `ip` prints the annotation of a program an `encap bpf` block names as
+/// it stands, and one that holds spaces prints as words the capture cannot
+/// tell from the route's own. The capture therefore reads no attribute of
+/// a route with a program. Each of these refuses the bind: a multipath
+/// route, here with a next hop on the ENI whose `dev` the annotation
+/// `audit out` takes; a route to a recorded route's destination, whatever
+/// metric the annotation `policy metric 7 hook.o` reads as; a route whose
+/// `src` is the ENI's address, whatever table the annotation
+/// `policy table 7 hook.o` reads as; and a route to a recorded destination
+/// that reads as the ENI's own behind the annotation
+/// `policy dev ens6 metric`, which takes the route's `dev`. The controls
+/// bind: a route with a program to another destination, one whose `src` is
+/// another device's address, and a route with a tunnel encapsulation and
+/// no program to the recorded destination under another metric.
+#[test]
+fn a_route_with_a_program_s_annotation_is_read_by_none_of_its_attributes() {
+    let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 \n");
+    let bound = |host: &str| released_beside(PRIMARY, &listed, &format!("{host} \n")).is_some();
+    let refused = [
+        "10.60.0.0/16 \\\tnexthop encap bpf in audit out dev ens6 weight 1 \\\tnexthop via 10.1.1.1 dev d1 weight 1",
+        "10.9.0.0/16  encap bpf in policy metric 7 hook.o via 10.1.1.1 dev d1",
+        "10.50.0.0/16  encap bpf in policy table 7 hook.o via 10.1.1.1 dev d1 src 10.0.1.5",
+        "10.9.0.0/16  encap bpf xmit policy dev ens6 metric dev d1 scope link",
+    ];
+    assert_eq!(
+        refused.map(bound),
+        [false; 4],
+        "(the next hop on the ENI, the metric, the table, the device) of {refused:#?}"
+    );
+    let admitted = [
+        "10.60.0.0/16  encap bpf in audit out via 10.1.1.1 dev d1",
+        "10.50.0.0/16  encap bpf in policy table 7 hook.o via 10.1.1.1 dev d1 src 10.1.1.5",
+        "10.9.0.0/16  encap mpls 100 via 10.1.1.1 dev d1 metric 7",
+    ];
+    assert_eq!(admitted.map(bound), [true; 3], "{admitted:#?}");
+}
+
 /// A route through a gateway binds only when release replays a route to the
 /// gateway first. The kernel takes a gateway that is one of the device's
 /// addresses, or that a unicast route of the device with no type of service
