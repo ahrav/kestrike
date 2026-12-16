@@ -1553,6 +1553,109 @@ fn the_header_digest_keeps_the_headers_the_compiler_names_under_the_physical_inc
     assert_eq!(String::from_utf8_lossy(&none.stderr), message);
 }
 
+/// `reached` returns the headers under the include root `includedir` that the host's `cc` names
+/// for `source` of `native/` under the install's flags, each by its path below that root. The
+/// compiler starts under `PATH`, `HOME` and `TMPDIR` alone, as the header digest's does, and a
+/// header it names under the root's physical path counts as one under the root.
+fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String> {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let generated = std::format!("-I{}", env!("SPDK_SYS_GENERATED"));
+    let kept = ["PATH", "HOME", "TMPDIR"]
+        .into_iter()
+        .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
+    let listed = Command::new("cc")
+        .env_clear()
+        .envs(kept)
+        .args(cflags)
+        .args(["-Inative", &generated, "-M", "-MT", "x"])
+        .arg(Path::new("native").join(source))
+        .current_dir(manifest)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&listed.stderr);
+    assert!(listed.status.success(), "{source}: {stderr}");
+    let physical = std::fs::canonicalize(includedir).unwrap();
+    let roots = [Path::new(includedir), physical.as_path()];
+    String::from_utf8(listed.stdout)
+        .unwrap()
+        .split(|byte: char| byte.is_whitespace() || byte == '\\')
+        .filter_map(|name| {
+            let below = roots
+                .iter()
+                .find_map(|root| Path::new(name).strip_prefix(root).ok())?;
+            Some(below.to_str().unwrap().to_string())
+        })
+        .collect()
+}
+
+/// The header digest covers the headers `native/bindings.h` reaches, and the C sources under
+/// `native/` compile against further headers of the install. `docs/agents/tools.md` names those
+/// as outside the digest: the names its paragraph holds are the ones the host's compiler gives
+/// for the C sources and not for `bindings.h`, under the flags of the host's install.
+#[test]
+fn the_guide_names_each_header_the_shim_reaches_outside_the_header_digest() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let modules = std::env::var_os("SPDK_PKG_CONFIG_PATH")
+        .unwrap_or_else(|| OsString::from("/usr/local/lib/pkgconfig"));
+    let asked = |words: &[&str]| {
+        let answered = Command::new("pkg-config")
+            .args(words)
+            .env("PKG_CONFIG_PATH", &modules)
+            .env("PKG_CONFIG_LIBDIR", &modules)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&answered.stderr);
+        assert!(answered.status.success(), "pkg-config {words:?}: {stderr}");
+        String::from_utf8(answered.stdout).unwrap()
+    };
+    let includedir = asked(&["--variable=includedir", "libdpdk"]);
+    let includedir = includedir.trim_end();
+    let cflags: Vec<String> = asked(&["--cflags", "libdpdk", "spdk_nvme", "spdk_env_dpdk"])
+        .split_whitespace()
+        .map(ToString::to_string)
+        .collect();
+    let digested = reached("bindings.h", includedir, &cflags);
+    assert!(
+        digested.contains("spdk/nvme.h"),
+        "the compiler names no header of bindings.h under {includedir}: {digested:?}"
+    );
+    let mut sources: Vec<String> = std::fs::read_dir(manifest.join("native"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".c"))
+        .collect();
+    sources.sort();
+    assert!(
+        sources.len() >= 6,
+        "native/ holds the C sources {sources:?}"
+    );
+    let outside: BTreeSet<String> = sources
+        .iter()
+        .flat_map(|source| reached(source, includedir, &cflags))
+        .filter(|header| !digested.contains(header))
+        .collect();
+    let guide = std::fs::read_to_string(manifest.join("../../docs/agents/tools.md")).unwrap();
+    let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
+    let opens = "headers of the install stand outside the digest:";
+    let closes = "changes no record's header digest.";
+    let stated = guide
+        .split_once(opens)
+        .and_then(|(_, rest)| rest.split_once(closes))
+        .map(|(paragraph, _)| paragraph)
+        .expect("the tools guide names the headers outside the header digest");
+    let stated: BTreeSet<String> = stated
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter(|name| name.ends_with(".h") && *name != "bindings.h")
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        stated, outside,
+        "the guide's set, and the headers the C sources under native/ reach outside the digest"
+    );
+}
+
 /// Both digest scripts produce the recorded answers when the caller sets `BASH_ENV` and `CPATH`.
 #[test]
 fn the_build_script_reads_the_digest_scripts_answers_under_its_caller_s_environment() {

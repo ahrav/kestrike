@@ -3254,9 +3254,15 @@ its shim and probe compiles under the same three, `KEPT` of `crates/spdk-sys/bui
 `CPATH` or `BASH_ENV`, and the shim compiles under the include path that digest was taken
 under: GCC searches
 `CPATH` ahead of a `-I` that names a system directory, as `/usr/local/include`. The digest covers
-the headers `native/bindings.h` includes. `native/registry.c` also includes the driver headers
-`bus_driver.h` and `bus_pci_driver.h`, which `bindings.h` does not reach and the digest does not
-cover. The digest script makes each relative entry of `PATH`, the empty one included, absolute
+the headers `native/bindings.h` reaches. Seven headers of the install stand outside the digest:
+the C sources under `native/` reach them and `bindings.h` does not. They are `bus_driver.h`,
+`bus_pci_driver.h`, `dev_driver.h`, `rte_bus_pci.h`, `rte_pci.h` and `rte_tailq.h`, which
+`native/registry.c` reaches, and `spdk/log.h`, which `native/shim.c` and `native/log.c` reach.
+A change to one of the seven changes no record's header digest. The digest's set stays as it is,
+since another set gives every install's record another digest.
+`select_tests::the_guide_names_each_header_the_shim_reaches_outside_the_header_digest` of
+`crates/spdk-sys` takes both sets from the host's compiler and install and holds this paragraph
+to their difference. The digest script makes each relative entry of `PATH`, the empty one included, absolute
 against its caller's working directory ahead of its `cd`, so its `cc` is the one the build
 script's own starts find from that directory. `regenerate.sh`
 unsets `CPATH`, `C_INCLUDE_PATH`, `CPLUS_INCLUDE_PATH`, `OBJC_INCLUDE_PATH`,
