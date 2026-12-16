@@ -4706,3 +4706,151 @@ fn kill_that_read_no_identity_holds_its_lifecycle_lock_through_the_wait_and_runs
          none: a signalled unit is a cut, and so is no unit under a custody mark of this boot"
     );
 }
+
+/// `kill` signals a listed unit only where the unit's environment states the state directory the kill holds, as
+/// the standing stop ends one. A unit of the cycle's names that states another directory, or none, takes no
+/// signal and cuts the kill.
+#[test]
+fn kill_signals_a_unit_launched_over_the_state_directory_it_holds_and_no_unit_of_another() {
+    let (cycle, other) = (Cycle::new(), Cycle::new());
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, here) = opened(dir);
+    let (_, elsewhere) = opened(other.dir());
+    let unstated = format!("KESTRIKE_CELL_STATE={}\n", dir.display());
+    let run = |environment: &str| {
+        let trailed = Cell::new(false);
+        let units = Trailed {
+            units: Signalled(vec![unit.clone()], true, environment.to_owned()),
+            signalled: false,
+            trail: || trailed.set(true),
+        };
+        let (releases, mut out) = (Cell::new(0_u32), Vec::new());
+        let release = |_: &str, _: u64, _: &mut Vec<u8>| {
+            releases.set(releases.get() + 1);
+            Ok(())
+        };
+        let custody = (Some(FIRST_BOOT), false);
+        let own = || Ok(release);
+        let exit = kill_run(base, &held, units, &mut clock_us, own, custody, &mut out);
+        let line = tagged(&String::from_utf8(out).unwrap(), "KILL");
+        (exit, trailed.get(), line.is_some(), releases.get())
+    };
+    assert_eq!(
+        [run(&here), run(&elsewhere), run(&unstated)],
+        [
+            (0, true, true, 1),
+            (1, false, false, 1),
+            (1, false, false, 1)
+        ],
+        "each row lists one live unit of the cycle's names. The first states the launch of a start over the \
+         held state directory: it takes the signal, a listing follows the signal and the kill exits 0. The \
+         second states the launch of a start over another state directory and the third states no launch: \
+         neither takes a signal, no listing follows one, and the kill is a cut behind the standing release"
+    );
+}
+
+/// While another command holds the lifecycle lock, `kill` waits as the standing stop does: it reads no kind,
+/// lists no unit and signals none. Each of those stands under the kill's own lock, and a kind that is refused
+/// there ends the kill with exit 2 ahead of its first listing.
+#[test]
+fn kill_behind_a_lifecycle_lock_that_another_command_frees_reads_its_kind_and_signals_under_its_own_lock()
+ {
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, launched) = opened(dir);
+    let run = |refused: bool| {
+        let other = RefCell::new(Some(commands::lifecycle(dir).unwrap()));
+        let (readings, steps) = (Cell::new(0_u32), RefCell::new(Vec::new()));
+        let step = |name: &'static str| {
+            let kept = other.borrow().is_some();
+            let busy = match commands::lifecycle(dir) {
+                Ok(_) => false,
+                Err(error) => {
+                    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+                    true
+                }
+            };
+            steps.borrow_mut().push((name, kept, busy));
+        };
+        let units = Trailed {
+            units: Signalled(vec![unit.clone()], true, launched.clone()),
+            signalled: true,
+            trail: || step("listing"),
+        };
+        let mut clock = || {
+            readings.set(readings.get() + 1);
+            if readings.get() == 4 {
+                other.borrow_mut().take();
+            }
+            clock_us()
+        };
+        let mut out = Vec::new();
+        let release = |_: &str, _: u64, _: &mut Vec<u8>| {
+            step("release");
+            Ok(())
+        };
+        let own = || {
+            step("kind");
+            match refused {
+                true => Err("the kind's standing record".to_owned()),
+                false => Ok(release),
+            }
+        };
+        let custody = (Some(FIRST_BOOT), false);
+        let exit = kill_run(base, &held, units, &mut clock, own, custody, &mut out);
+        let line = tagged(&String::from_utf8(out).unwrap(), "KILL");
+        (exit, line.is_some(), steps.into_inner())
+    };
+    let under = |name: &'static str| (name, false, true);
+    let whole = ["kind", "listing", "listing", "release"].map(under);
+    assert_eq!(
+        [run(false), run(true)],
+        [(0, true, whole.to_vec()), (2, false, vec![under("kind")])],
+        "another command holds the lifecycle lock until the clock's fourth reading, behind two tries of the \
+         kill that found it held. Each step is noted with whether that command still held its lock and \
+         whether a try of the lock as a start makes it found it held: the kind is read, each listing is \
+         made and the release runs with that command's lock freed and the kill's own held. The first row \
+         signals the unit and exits 0; the second row's kind is refused under the lock, and the kill exits \
+         2 with no listing and no line"
+    );
+}
+
+/// `kill` reads the identity record and the start history of the state directory it holds, whatever directory
+/// its base's state path names.
+#[test]
+fn kill_reads_the_records_of_the_state_directory_it_holds_where_its_state_path_names_another() {
+    let (cycle, other) = (Cycle::new(), Cycle::new());
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    std::fs::remove_file(other.dir().join(super::super::cell::record::IDENTITY)).unwrap();
+    let moved = Base {
+        state: other.dir().to_path_buf(),
+        ..base.clone()
+    };
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, launched) = opened(dir);
+    let units = Signalled(vec![unit], true, launched);
+    let (releases, mut out) = (Cell::new(0_u32), Vec::new());
+    let release = |_: &str, _: u64, _: &mut Vec<u8>| {
+        releases.set(releases.get() + 1);
+        Ok(())
+    };
+    let custody = (Some(FIRST_BOOT), false);
+    let own = || Ok(release);
+    let exit = kill_run(&moved, &held, units, &mut clock_us, own, custody, &mut out);
+    let line = tagged(&String::from_utf8(out).unwrap(), "KILL");
+    assert_eq!(
+        (exit, line.is_some(), releases.get()),
+        (0, true, 1),
+        "the base's state path names a directory with no identity record and no start record. The kill \
+         reads the identity and the start history of the directory it holds, signals the unit launched \
+         over that directory and releases the device once"
+    );
+}
