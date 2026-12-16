@@ -88,6 +88,16 @@ fn state(pid: u32) -> Option<u8> {
     record.get(close + 2).copied()
 }
 
+fn described(tool: u32, child: u32) -> bool {
+    let Ok(entries) = fs::read_dir(format!("/proc/{tool}/fdinfo")) else {
+        return false;
+    };
+    let line = format!("Pid:\t{child}");
+    entries.flatten().any(|entry| {
+        fs::read_to_string(entry.path()).is_ok_and(|text| text.lines().any(|read| read == line))
+    })
+}
+
 fn pipe() -> (OwnedFd, OwnedFd) {
     let (read, write) = io::pipe().expect("a pipe");
     (OwnedFd::from(read), OwnedFd::from(write))
@@ -789,6 +799,11 @@ fn a_tool_that_a_job_control_stop_holds_past_its_bound_sends_sigkill_at_its_resu
     ];
     let mut hold = Hold::started(&case, &words, false, Stdio::null());
     let child = case.written("pid");
+    let tool = hold.tool.id();
+    assert!(
+        within(PROMPT, || described(tool, child)),
+        "premise: the tool holds a process descriptor of the child {child}, so its start returned"
+    );
     let asked = Instant::now();
     hold.stop();
     assert!(
@@ -796,7 +811,6 @@ fn a_tool_that_a_job_control_stop_holds_past_its_bound_sends_sigkill_at_its_resu
         "premise: the child {child} takes the stop signal"
     );
     hold.signal(libc::SIGSTOP);
-    let tool = hold.tool.id();
     assert!(
         within(PROMPT, || state(tool) == Some(b'T')),
         "premise: the tool stops"
