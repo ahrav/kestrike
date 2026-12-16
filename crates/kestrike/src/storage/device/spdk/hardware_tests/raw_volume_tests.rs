@@ -54,8 +54,13 @@ const TAPE_TEXT: &str = r#"{"form":1,"kind":"io2","seed":1,"workload_sha256":"7c
 const MEMBERS: &str = r#""kind":"io2","seed":1,"workload_sha256":"7cd2d8c110261125ac8ec3a340dcc12fca6ec9ec5b0f0d93872228d0a3903759""#;
 /// The SHA-256 of [`PLAN_TEXT`], as `sha256sum` prints it for a file of those bytes.
 const PLAN_SHA256: &str = "e2771978a7d91a5909b8013f2eeda99e77858f5bd1736a5f5c7d5076721886b5";
+/// The SHA-256 of [`TAPE_TEXT`], as `sha256sum` prints it for a file of those bytes.
+const TAPE_SHA256: &str = "c63a6f01c8f64a43a8226291a541e6acb76567104b5ad7a9e98eda0b44177c3f";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const GIB: u64 = 1 << 30;
+/// The bytes of the cases' volume: the fixture plan's span of 1 GiB and one 4,096-byte unit above it, the least a
+/// device holds above a span the shape takes.
+const VOLUME: u64 = GIB + 4096;
 
 fn plan() -> Plan {
     Plan::read(PLAN_TEXT).unwrap()
@@ -161,6 +166,7 @@ fn the_plan_reads_its_eight_lines_and_refuses_another_form() {
 fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form() {
     let read = tape();
     assert_eq!(read.members, MEMBERS);
+    assert_eq!(read.sha256, TAPE_SHA256);
     assert_eq!(
         read.load,
         [row(0, 0, 2), row(0, 1, 1), row(0, 2, 1), row(0, 3, 0)]
@@ -184,6 +190,10 @@ fn the_tape_keeps_the_open_rows_below_the_steady_span_and_refuses_another_form()
         "the rows whose offset lies below half a second, which are as many as a part of four rows holds"
     );
     assert_eq!((half.load.len(), half.saturation.len()), (4, 4));
+    assert_eq!(
+        half.sha256, TAPE_SHA256,
+        "the digest is of the whole text, ahead of the cut"
+    );
     let none = Tape::read(TAPE_TEXT, 0, 0).unwrap();
     assert_eq!(
         (none.load.len(), none.open.len(), none.saturation.len()),
@@ -504,7 +514,7 @@ fn a_part_is_written_in_the_raw_samples_form_byte_for_byte() {
 
 fn geometry(max_transfer: u32, queue_depth: u32) -> DeviceGeometry {
     DeviceGeometry {
-        capacity: GIB,
+        capacity: VOLUME,
         max_transfer,
         block_size: 512,
         queue_depth,
@@ -685,6 +695,68 @@ fn the_shape_counts_the_large_object_s_commands_and_refuses_what_the_driver_cann
     assert!(Shape::of(&read, &unopened, geometry(256 << 10, 8)).is_ok());
 }
 
+/// EXTENT: the prefill writes every byte of the span, so the shape holds the span below the blocks a run must not
+/// write. A span of 95 GiB is taken and one of 96 GiB refused, on a device that holds both, and any greater count
+/// of GiB is refused by the same sentence. A span is taken where it leaves the device's last whole block and
+/// refused where it covers it. At a block of 4,096 bytes a device of the span and one block takes the span. At a
+/// block of 512 bytes the device layer counts a capacity in whole 4,096-byte units: a device of the span and one
+/// block holds no whole unit above the span and is refused as a device of the span is, and a device of the span
+/// and one unit takes it. A device below the span keeps its own sentence.
+#[test]
+fn a_span_above_95_gib_or_over_the_device_s_last_whole_block_is_refused() {
+    let rows = tape();
+    let shaped = |volume_gib: u64, capacity: u64, block_size: u32| {
+        let spanned = Plan {
+            volume_gib,
+            ..plan()
+        };
+        let device = DeviceGeometry {
+            capacity,
+            block_size,
+            ..geometry(256 << 10, 8)
+        };
+        Shape::of(&spanned, &rows, device).map(|shape| shape.span)
+    };
+    for block in [512, 4096] {
+        assert_eq!(shaped(95, 128 * GIB, block), Ok(95 * GIB));
+        for above in [96, 127, 128, 1 << 34, u64::MAX] {
+            assert_eq!(
+                shaped(above, 128 * GIB, block).unwrap_err(),
+                format!("the plan's span of {above} GiB is above the 95 GiB a run may prefill")
+            );
+        }
+        let covered = |gib: u64, capacity: u64| {
+            format!(
+                "the plan's span of {gib} GiB covers the last {block}-byte block of the device's {capacity} bytes"
+            )
+        };
+        for gib in [1, 95] {
+            let span = gib * GIB;
+            assert_eq!(
+                shaped(gib, span + 4096, block),
+                Ok(span),
+                "a device of the span and one unit, at a block of {block} bytes"
+            );
+            assert_eq!(shaped(gib, span, block).unwrap_err(), covered(gib, span));
+            assert_eq!(
+                shaped(gib, span - 4096, block).unwrap_err(),
+                format!(
+                    "the device holds {} bytes, fewer than the plan's {gib} GiB",
+                    span - 4096
+                )
+            );
+        }
+        // A capacity that ends inside a unit is validated down to its whole units, the span's own here.
+        for inside in [512, 4095] {
+            assert_eq!(
+                shaped(1, GIB + inside, block).unwrap_err(),
+                covered(1, GIB),
+                "{inside} bytes above the span"
+            );
+        }
+    }
+}
+
 /// ROWS: the case asks the driver for four commands an object of the concurrency and for 64 at least, and
 /// reserves for every part the most of the open section's rows, a rate part's 300,000 rows a second up to the
 /// 2^25 rows a part holds, and a queue's commands; above 111 seconds of a rate part the 2^25 rows are the bound,
@@ -751,10 +823,11 @@ fn witnessed(seen: &RefCell<Vec<(usize, usize)>>) -> impl Fn() -> u64 + '_ {
 /// The scripted driver of the cases.
 type ScriptedDisk = SpdkDisk<'static, Scripted>;
 
-/// A scripted volume of 1 GiB in 512-byte blocks whose largest transfer is `max_transfer` and whose queue holds
-/// eight commands, with the arena of its eight buffers. `case` names the volume's address, one for each case.
+/// A scripted volume of [`VOLUME`] bytes in 512-byte blocks, the plan's 1 GiB and eight blocks above it, whose
+/// largest transfer is `max_transfer` and whose queue holds eight commands, with the arena of its eight buffers.
+/// `case` names the volume's address, one for each case.
 fn scripted(case: &str, max_transfer: u32) -> (BufferArena<TestPlatform>, ScriptedDisk) {
-    scripted_sized(case, max_transfer, 1 << 21)
+    scripted_sized(case, max_transfer, VOLUME / 512)
 }
 
 /// A [`scripted`] volume of `sectors` blocks of 512 bytes.
@@ -813,21 +886,31 @@ fn rigged<'d, 'a>(
 
 /// Runs the fixture's tape by `plan` over the scripted driver, with a storage of `rows` rows.
 fn ran(
-    (disk, arena): (&mut ScriptedDisk, &BufferArena<TestPlatform>),
+    scripted: (&mut ScriptedDisk, &BufferArena<TestPlatform>),
     plan: &Plan,
     rows: usize,
     clock: &impl Fn() -> u64,
     out: &mut impl std::io::Write,
 ) -> Result<(), String> {
-    let tape = tape();
-    let shape = Shape::of(plan, &tape, disk.geometry()).unwrap();
+    ran_tape(scripted, (plan, &tape()), rows, clock, out)
+}
+
+/// Runs `tape` by `plan` over the scripted driver, with a storage of `rows` rows.
+fn ran_tape(
+    (disk, arena): (&mut ScriptedDisk, &BufferArena<TestPlatform>),
+    (plan, tape): (&Plan, &Tape),
+    rows: usize,
+    clock: &impl Fn() -> u64,
+    out: &mut impl std::io::Write,
+) -> Result<(), String> {
+    let shape = Shape::of(plan, tape, disk.geometry()).unwrap();
     assert!(
         idle(),
         "a run starts on a driver with no command outstanding"
     );
     let rows = reserved(rows).unwrap();
     // SAFETY: as for the rig of `rigged`, which lives inside the call.
-    unsafe { run(disk, arena, shape, (plan, &tape, COMMIT), rows, clock, out) }
+    unsafe { run(disk, arena, shape, (plan, tape, COMMIT), rows, clock, out) }
 }
 
 /// Runs the case over the [`scripted`] volume and returns the samples text with each submit.
@@ -905,7 +988,7 @@ fn the_case_submits_each_object_s_range_and_writes_every_part_over_the_scripted_
     for (transfer, large) in [(256u32 << 10, 1usize), (128 << 10, 2)] {
         let (text, submits) = scripted_run(transfer);
         let header = format!(
-            "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},\"plan_sha256\":\"{PLAN_SHA256}\"}}}}"
+            "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":{transfer},\"large_commands\":{large},\"plan_sha256\":\"{PLAN_SHA256}\",\"tape_sha256\":\"{TAPE_SHA256}\"}}}}"
         );
         assert_eq!(text.lines().next(), Some(header.as_str()));
         let blocks = transfer / 512;
@@ -1284,10 +1367,10 @@ impl std::io::Write for Short {
 #[test]
 fn a_samples_file_that_is_not_written_ends_the_run_with_no_command_outstanding() {
     let (arena, mut disk) = scripted("unwritten", 256 << 10);
-    // The header is over 200 bytes and under 400, the open part's eight rows take 400 more, and a rate part's
+    // The header is over 400 bytes and under 600, the open part's eight rows take 400 more, and a rate part's
     // rows over ten thousand: the three sinks refuse the header, the open part and the first rate part.
     let mut submits = Vec::new();
-    for room in [0, 400, 4000] {
+    for room in [0, 600, 4000] {
         let (base, mut out) = (submitted().len(), Short { room });
         let refused = ran((&mut disk, &arena), &plan(), 300_000, &stepped(), &mut out).unwrap_err();
         assert_eq!(refused, "the samples file is not written: the sink is full");
@@ -1302,27 +1385,37 @@ fn a_samples_file_that_is_not_written_ends_the_run_with_no_command_outstanding()
     assert!(submits[2] > 4204, "a rate part ran: {}", submits[2]);
 }
 
-/// The prefill writes the plan's span and nothing behind it. On a volume of 2 GiB the plan's 1 GiB is 5,461
-/// writes of the transfer of 192 KiB and one of the 64 KiB that end the span, in order.
+/// EXTENT: the prefill writes the plan's span and nothing above it. On the narrowest volume that takes the span,
+/// one unit above the plan's 1 GiB, and on a volume of 2 GiB, the span is 5,461 writes of the transfer of 192 KiB
+/// and one of the 64 KiB that end the span, in order, and no write reaches a block above the span, the volume's
+/// last whole block among them.
 #[test]
 fn the_prefill_writes_the_plan_s_span_alone_on_a_wider_volume() {
-    let (arena, mut disk) = scripted_sized("wider", 192 << 10, 1 << 22);
-    assert_eq!(disk.geometry().capacity, 2 * GIB);
-    let mut rig = rigged(&mut disk, &arena, 8);
-    assert_eq!((rig.shape.span, rig.shape.transfer), (GIB, 192 << 10));
-    let base = submitted().len();
-    rig.prefill(&stepped()).unwrap();
-    let writes = &submitted()[base..];
-    assert_eq!(writes.len(), 5462);
-    for (at, write) in writes[..5461].iter().enumerate() {
-        assert_eq!(*write, (true, at as u64 * 384, 384), "prefill write {at}");
+    for (case, sectors) in [("narrowest", VOLUME / 512), ("wider", 1 << 22)] {
+        let (arena, mut disk) = scripted_sized(case, 192 << 10, sectors);
+        assert_eq!(disk.geometry().capacity, sectors * 512);
+        let mut rig = rigged(&mut disk, &arena, 8);
+        assert_eq!((rig.shape.span, rig.shape.transfer), (GIB, 192 << 10));
+        let base = submitted().len();
+        rig.prefill(&stepped()).unwrap();
+        let writes = &submitted()[base..];
+        assert_eq!(writes.len(), 5462, "{case}");
+        for (at, write) in writes[..5461].iter().enumerate() {
+            assert_eq!(*write, (true, at as u64 * 384, 384), "prefill write {at}");
+        }
+        assert_eq!(
+            writes[5461],
+            (true, 2_097_024, 128),
+            "the last write ends at the span's last block"
+        );
+        let reached = writes.iter().map(|write| write.1 + u64::from(write.2));
+        assert_eq!(
+            reached.max(),
+            Some(GIB / 512),
+            "{case}: no block above the span is written"
+        );
+        assert!(idle());
     }
-    assert_eq!(
-        writes[5461],
-        (true, 2_097_024, 128),
-        "the last write ends at the span's last block"
-    );
-    assert!(idle());
 }
 
 /// A rate part keeps its depth in flight behind every completion, not on its first turn alone. The picks return
@@ -1500,10 +1593,59 @@ fn the_header_states_the_digest_of_the_plan_the_case_read() {
     let headers = [&plan(), &other].map(header);
     let stated = |digest: &str| {
         format!(
-            "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1,\"plan_sha256\":\"{digest}\"}}}}"
+            "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1,\"plan_sha256\":\"{digest}\",\"tape_sha256\":\"{TAPE_SHA256}\"}}}}"
         )
     };
     assert_eq!(headers, [stated(PLAN_SHA256), stated(other_sha256)]);
+}
+
+/// The header's `facts` end with the SHA-256 of the tape's text as the case read it, whole. A key sets the device
+/// offset of its read and no row of the samples file carries the key. A tape in which one open row reads key 1 in
+/// the place of key 2, a key of the same class, holds the fixture's operations, classes, offsets and counts; its
+/// run reads another range of the device and writes the fixture's rows byte for byte. Its header differs from the
+/// fixture's in that digest alone, and each digest is the one `sha256sum` prints for a file of the tape's bytes.
+#[test]
+fn the_header_states_the_digest_of_the_tape_the_case_read() {
+    let other_sha256 = "d08b7d54582beee51b708bce253b51c389703bfb08c1770d32e247a51c7c93bb";
+    let exchanged = TAPE_TEXT.replace("[250000,\"get\",2,1,1]", "[250000,\"get\",1,1,1]");
+    let other = Tape::of(&exchanged, &plan()).unwrap();
+    assert_eq!(
+        (tape().sha256.as_str(), other.sha256.as_str()),
+        (TAPE_SHA256, other_sha256)
+    );
+    assert_eq!(
+        (tape().open[2], other.open[2]),
+        (row(250_000, 2, 1), row(250_000, 1, 1))
+    );
+    let (arena, mut disk) = scripted("keys", 256 << 10);
+    let (mut texts, mut reads) = (Vec::new(), Vec::new());
+    for read in [&tape(), &other] {
+        let (base, mut out) = (submitted().len(), Vec::new());
+        let inputs = (&plan(), read);
+        ran_tape((&mut disk, &arena), inputs, 300_000, &stepped(), &mut out).unwrap();
+        // The prefill is 4,096 writes of 256 KiB, and the open part's third row is its third command.
+        reads.push(submitted()[base + 4096 + 2]);
+        texts.push(String::from_utf8(out).unwrap());
+    }
+    assert_eq!(
+        reads,
+        [(false, 1_987_352, 31), (false, 906_296, 31)],
+        "the range key 2 draws, and the range key 1 draws"
+    );
+    let stated = |digest: &str| {
+        format!(
+            "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1,\"plan_sha256\":\"{PLAN_SHA256}\",\"tape_sha256\":\"{digest}\"}}}}"
+        )
+    };
+    let split: Vec<(&str, &str)> = texts
+        .iter()
+        .map(|text| text.split_once('\n').unwrap())
+        .collect();
+    assert_eq!(
+        [split[0].0, split[1].0],
+        [stated(TAPE_SHA256), stated(other_sha256)]
+    );
+    assert_eq!(split[0].1, split[1].1, "no row carries its key");
 }
 
 /// The attach facts of the scripted volume with decodable Identify data of its own serial, block and capacity,
@@ -1601,7 +1743,7 @@ fn a_refusal_behind_the_attach_leaves_no_samples_file_and_no_command_outstanding
     assert_eq!(mode & 0o777, 0o600);
     let text = std::fs::read_to_string(&samples).unwrap();
     let header = format!(
-        "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1,\"plan_sha256\":\"{PLAN_SHA256}\"}}}}"
+        "{{\"raw\":\"volume\",{MEMBERS},\"built_from\":\"{COMMIT}\",\"facts\":{{\"sector_bytes\":512,\"transfer_bytes\":262144,\"large_commands\":1,\"plan_sha256\":\"{PLAN_SHA256}\",\"tape_sha256\":\"{TAPE_SHA256}\"}}}}"
     );
     assert_eq!(text.lines().next(), Some(header.as_str()));
     let written = parts(&text);
