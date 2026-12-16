@@ -950,9 +950,10 @@ where
             Err(_) => Err((unwound, Kept::Lost)),
             Ok(Err(error)) => Err((Exit::Fault(format!("lane {:?}", error.kind())), Kept::Lost)),
             Ok(Ok(lane)) => match contain(&mut now_us) {
-                Err(_) => Err((unwound, Kept::Lane(lane))),
+                Err(_) => Err((unwound, Kept::Lane(Box::new(lane)))),
                 Ok(_) if lane.outstanding() != 0 => {
-                    Err((Exit::Fault(OUTSTANDING.to_owned()), Kept::Lane(lane)))
+                    let fault = Exit::Fault(OUTSTANDING.to_owned());
+                    Err((fault, Kept::Lane(Box::new(lane))))
                 }
                 Ok(at) => {
                     let charged = (&mut *budget, at);
@@ -1104,7 +1105,7 @@ enum Kept<'l, S, L, P: Platform> {
     /// The tenure's duties hold the lane, whose end returns the client.
     Duties(Box<Duties<'l, S, L, P>>),
     /// A started lane no duties were built over, whose end returns the client.
-    Lane(Lane<'l, S, L, P>),
+    Lane(Box<Lane<'l, S, L, P>>),
     Lost,
 }
 
