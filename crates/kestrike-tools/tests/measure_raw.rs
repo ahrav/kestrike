@@ -376,14 +376,7 @@ impl Cell {
     }
 
     fn waited_for(&self, name: &str) {
-        let begun = Instant::now();
-        while !self.at(name).exists() {
-            assert!(
-                begun.elapsed() < Duration::from_secs(120),
-                "{name} did not appear"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        waited_until(&format!("{name} did not appear"), || self.at(name).exists());
     }
 
     fn state(&self) -> Vec<String> {
@@ -506,6 +499,24 @@ fn full_pipe() -> (File, OwnedFd) {
     }
     status_flags(&writer, libc::O_WRONLY);
     (File::from(OwnedFd::from(reader)), OwnedFd::from(writer))
+}
+
+fn waited_until(unmet: &str, holds: impl Fn() -> bool) {
+    let begun = Instant::now();
+    while !holds() {
+        assert!(begun.elapsed() < Duration::from_secs(120), "{unmet}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn writing(child: &Child) -> bool {
+    let held = PathBuf::from(format!("/proc/{}/fd", child.id()));
+    let output = fs::read_link(held.join("1")).expect("the command's standard output reads");
+    let mut entries = fs::read_dir(&held).expect("the command's descriptors list");
+    entries.any(|entry| {
+        let name = entry.expect("a descriptor's entry reads").file_name();
+        name != "1" && fs::read_link(held.join(name)).is_ok_and(|link| link == output)
+    })
 }
 
 fn signalled(child: &Child) {
@@ -1333,7 +1344,9 @@ fn a_standard_output_that_takes_no_byte_holds_the_lines_until_a_signal_ends_the_
     let cell = Cell::new();
     let (mut reader, writer) = full_pipe();
     let child = cell.started_with(Stdio::null(), Stdio::from(writer), Stdio::piped());
-    cell.waited_for("state/cell-record");
+    let unmet = "the command holds no second descriptor of its standard output, which it opens \
+                 for the write of the lines once cell-record is published";
+    waited_until(unmet, || writing(&child));
     signalled(&child);
     let run = crate::restart::bounded_started(child, Duration::from_secs(120));
     assert_eq!(run.status.code(), Some(1), "{}", stderr(&run));
