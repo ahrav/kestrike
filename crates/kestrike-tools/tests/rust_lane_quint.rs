@@ -1425,7 +1425,6 @@ fn a_run_and_a_join_end_at_an_evidence_directory_inside_a_git_directory() {
     }
 }
 
-/// Each arm supplies the `shards` directory that `join` requires.
 #[test]
 fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
     let lead = "a Quint join removes the earlier records under EVIDENCE, and";
@@ -1436,6 +1435,7 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
         ("other", "config.txt"),
         ("linked", "config.txt"),
         ("summary", "config.txt"),
+        ("unsharded", "config.txt"),
         ("ampersand", "exit.txt"),
         ("worktree", "report.json"),
         ("configured", "report.json"),
@@ -1457,7 +1457,9 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
             "ampersand" => root.join("r&d/held"),
             _ => root.join("held"),
         };
-        directory(&held.join("shards"), 0o700);
+        if arm != "unsharded" {
+            directory(&held.join("shards"), 0o700);
+        }
         for kept in JOIN_REMOVES.iter().chain(&JUDGE_WRITES) {
             written(&held.join(kept), "earlier\n");
         }
@@ -1548,7 +1550,7 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
         for kept in JOIN_REMOVES.iter().chain(&JUDGE_WRITES) {
             let edited = matches!(
                 arm,
-                "tracked" | "summary" | "ampersand" | "worktree" | "configured"
+                "tracked" | "summary" | "ampersand" | "worktree" | "configured" | "unsharded"
             );
             let bytes = if edited && *kept == name {
                 "edited\n"
