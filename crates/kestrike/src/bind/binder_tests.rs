@@ -5254,6 +5254,23 @@ fn an_index_word_counts_only_on_a_listing_with_one_line_led_by_the_index() {
     assert!(!held_elsewhere(&described, "if2", 2));
 }
 
+/// A word of the listing ends at ASCII whitespace alone, as `ip` ends it:
+/// the kernel admits a device name that holds U+2003, and a VLAN on such a
+/// device prints its name and its lower device as one word. Here the VLAN
+/// at index 4 is named `if2` on a lower device named `d`, U+2003 and `0`,
+/// so it holds the index word of the device at index 2. A split at every
+/// Unicode space would end the word at `if2@d`, which closes with no colon
+/// and names no device.
+#[test]
+fn an_index_word_counts_as_held_by_a_vlan_whose_lower_device_s_name_holds_other_whitespace() {
+    let spaced = LISTING_NONE.replace("4: d0.5@d0:", "4: if2@d\u{2003}0:");
+    assert_ne!(spaced, LISTING_NONE, "premise: the VLAN is renamed");
+    assert!(!held_elsewhere(LISTING_NONE, "if2", 2), "the control");
+    assert!(held_elsewhere(&spaced, "if2", 2));
+    // The VLAN's own line holds the word for no other device.
+    assert!(!held_elsewhere(&spaced, "if2", 4));
+}
+
 /// The VFIO no-IOMMU parameter is read at the fixed sysfs path
 /// `module/vfio/parameters/enable_unsafe_noiommu_mode`, and a missing entry
 /// is read as a kernel without the parameter, the unsafe mode off. A tmpfs
