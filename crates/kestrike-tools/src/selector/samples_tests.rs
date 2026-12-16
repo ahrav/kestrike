@@ -33,7 +33,7 @@ fn the_stored_rows_are_the_test_rows_less_the_two_derived_ones() {
     let Some(Value::Object(stored_rows)) = super::at(&SAMPLES, &["rows"]) else {
         panic!("the sample file holds its rows");
     };
-    assert_eq!(stored_rows.len(), 44);
+    assert_eq!(stored_rows.len(), 45);
     for id in DERIVED {
         assert!(stored(id).is_none(), "{id}");
     }
