@@ -39,6 +39,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -54,7 +55,7 @@ use super::binder_tests::{
 use super::eni::{Eni, EniError, NetState};
 use super::fixture::{
     BDF, ENI, ENI_BDF, ENS6_ADDRESS, FakeKernel, FakeMetadata, Fixture, VOLUME, output_quiet,
-    status_quiet, tmpfs_or_temp_dir,
+    status_quiet, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
 use super::kind::DeviceRequest;
@@ -414,7 +415,7 @@ const CASES: [Case; 35] = [
 fn witness(case: &Case) {
     let run = case.run;
     if let Run::Namespace(id) = run {
-        spawn_namespace(id, case.deadline);
+        spawn_namespace(id, case.deadline, &handed_base());
         return;
     }
     let (done, finished) = mpsc::channel();
@@ -785,8 +786,9 @@ pub(super) fn guest_namespace_campaign() {
         run(program, args);
     }
     println!("guest-binder: namespace tools ready");
+    let base = temp_base();
     for (id, deadline) in guest_namespace_cases() {
-        spawn_namespace(&id, deadline);
+        spawn_namespace(&id, deadline, &base);
         println!("guest-binder: namespace {id} passed");
     }
 }
@@ -903,6 +905,9 @@ fn the_guest_campaign_requires_each_namespace_tool() {
 /// user, network and mount namespaces, mapped to root inside.
 const UNSHARE: [&str; 4] = ["--user", "--map-root-user", "--net", "--mount"];
 
+/// [`NAMESPACE_BASE`] names the base directory for the namespace child's sysfs mount point.
+const NAMESPACE_BASE: &str = "KESTRIKE_NAMESPACE_BASE";
+
 /// The report a namespace child writes once its case's checks passed.
 fn passed(id: &str) -> String {
     format!("passed {id}")
@@ -910,8 +915,11 @@ fn passed(id: &str) -> String {
 
 /// Runs namespace case `id` in a fresh child under `unshare` [`UNSHARE`] and panics
 /// unless that child enters and passes it before `deadline`.
-fn spawn_namespace(id: &str, deadline: Duration) {
-    let outcome = ExactChild::spawn_under("unshare", &UNSHARE, id, &[])
+///
+/// The child mounts its sysfs under `base`, which it reads from [`NAMESPACE_BASE`].
+fn spawn_namespace(id: &str, deadline: Duration, base: &Path) {
+    let handed = encode_base(base);
+    let outcome = ExactChild::spawn_under("unshare", &UNSHARE, id, &[(NAMESPACE_BASE, &handed)])
         .unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"))
         .finish(Instant::now() + deadline);
     assert!(
@@ -921,11 +929,72 @@ fn spawn_namespace(id: &str, deadline: Duration) {
     );
 }
 
+fn encode_base(base: &Path) -> String {
+    base.as_os_str()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn decode_base(handed: Option<&std::ffi::OsStr>) -> Result<PathBuf, String> {
+    let text = handed
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|text| !text.is_empty() && text.len() % 2 == 0)
+        .filter(|text| {
+            text.bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+        .ok_or_else(|| format!("{NAMESPACE_BASE} holds no hexadecimal path: {handed:?}"))?;
+    let bytes: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect();
+    let base = PathBuf::from(std::ffi::OsString::from_vec(bytes));
+    if base.is_absolute() {
+        Ok(base)
+    } else {
+        Err(format!(
+            "{NAMESPACE_BASE} names a relative path: {}",
+            base.display()
+        ))
+    }
+}
+
+fn handed_base() -> PathBuf {
+    decode_base(std::env::var_os(NAMESPACE_BASE).as_deref())
+        .unwrap_or_else(|refusal| panic!("{refusal}"))
+}
+
+#[test]
+fn a_namespace_base_hand_off_keeps_the_path_s_bytes_and_refuses_a_malformed_one() {
+    let base = Path::new(std::ffi::OsStr::from_bytes(b"/scratch-\xff/base"));
+    assert_eq!(
+        decode_base(Some(encode_base(base).as_ref())),
+        Ok(base.to_owned())
+    );
+    for handed in [
+        None,
+        Some(""),
+        Some("2f6"),
+        Some("2F61"),
+        Some("2fzz"),
+        Some("61"),
+    ] {
+        let refusal = decode_base(handed.map(std::ffi::OsStr::new))
+            .expect_err("a malformed or relative hand-off is refused");
+        assert!(
+            !refusal.contains('\n') && refusal.contains(NAMESPACE_BASE),
+            "{refusal}"
+        );
+    }
+}
+
 /// Runs `body` as namespace case `id`: inside the child it mounts the
 /// namespace's sysfs and runs `body`; elsewhere it spawns that child.
 fn in_namespace(id: &str, body: fn(&Namespace)) {
     if !exact_child::is_child(id) {
-        spawn_namespace(id, NAMESPACE);
+        spawn_namespace(id, NAMESPACE, &temp_base());
         return;
     }
     exact_child::report(&exact_child::entered(id));
@@ -942,8 +1011,19 @@ struct Namespace {
 
 impl Namespace {
     fn enter() -> Self {
-        let sys = crate::scratch::own_dir(&std::env::temp_dir(), "bind-namespace-sys", 0o700);
-        run("mount", &["-t", "sysfs", "sysfs", sys.to_str().unwrap()]);
+        let sys = crate::scratch::own_dir(&handed_base(), "bind-namespace-sys", 0o700);
+        let mounted = output_quiet(
+            Command::new("mount")
+                .args(["-t", "sysfs", "sysfs"])
+                .arg(&sys),
+        )
+        .unwrap();
+        assert!(
+            mounted.status.success(),
+            "mount sysfs on {}: {}",
+            sys.display(),
+            String::from_utf8_lossy(&mounted.stderr)
+        );
         assert!(
             sys.join("class/net/lo").exists(),
             "the namespace's sysfs lists its own devices"
@@ -1751,6 +1831,6 @@ fn every_namespace_replay_case_is_witnessed() {
         witness_kind(true);
         exact_child::report(&passed(id));
     } else {
-        spawn_namespace(id, every_namespace());
+        spawn_namespace(id, every_namespace(), &temp_base());
     }
 }

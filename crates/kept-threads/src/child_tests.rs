@@ -6615,5 +6615,8 @@ fn a_sweep_keeps_the_child_whose_wait_returns_a_value_below_the_error_numbers() 
     });
 }
 
+#[cfg(all(target_env = "gnu", not(target_feature = "crt-static")))]
+#[path = "child_clock_tests.rs"]
+mod clock;
 #[path = "descriptor_tests.rs"]
 mod descriptor;
