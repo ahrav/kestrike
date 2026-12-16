@@ -17,7 +17,7 @@ use super::held_directory::{HeldDirectory, Place};
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), &format!("held-{name}"), 0o700)
+    crate::scratch::own_dir(&super::fixture::temp_base(), &format!("held-{name}"), 0o700)
 }
 
 #[test]
