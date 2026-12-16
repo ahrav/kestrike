@@ -386,7 +386,9 @@ and that start or one a signal ends there leaves `failure.txt` and
 `exit.txt` as they stand. Such an `EVIDENCE` holds a `..` step, is the
 checkout's top, or stands in a repository's Git directory: its physical path
 holds a step named `.git`, or stands at or under the Git directory or the
-common directory of a repository, which a linked work tree shares. The lane
+common directory of a repository, which a linked work tree shares. A lane
+whose own checkout is a work tree inside its bare repository runs with an
+`EVIDENCE` inside that checkout. The lane
 asks Git for both directories, with
 `git rev-parse --path-format=absolute --git-dir` and `--git-common-dir`, at
 `EVIDENCE` and at each directory above it that holds an entry `.git`, or
@@ -399,7 +401,9 @@ of Git 2.43 and later: run the lane with Git 2.43 or later. Under
 branches below that name, which the removal would unlink. A run and a shard
 end the same way at a file that a repository above `EVIDENCE` tracks
 anywhere under it, at a Git work tree under it and at an `EVIDENCE` that is
-a symbolic link. A join ends that way at a tracked path at or under one of
+a symbolic link. Each of the three ends as well at a repository above
+`EVIDENCE` that holds a commit and no index file, where Git lists no
+tracked entry. A join ends that way at a tracked path at or under one of
 the nine entries of `JOIN` that it removes or that its judge writes
 (`failure.txt`, `cargo-config.json`, `config.txt`, `credit.json`, `exit.txt`,
 `report.json`, `receipt.json`, `quint-shards.json` and `pins.txt`) and at a
