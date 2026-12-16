@@ -16319,8 +16319,17 @@ fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_
         "the fixture owner's successor"
     );
 
-    cell.exercise.event = Event::Plain;
     cell.exercise.peer = None;
+    for event in [Event::Replace, Event::Return, Event::Cut, Event::Plain] {
+        cell.exercise.event = event;
+        let read =
+            last_open(&cell.exercise, &workload).map(|(last, open)| (last, open.composition));
+        assert_eq!(
+            read,
+            Ok((1, Composition::Cache { named: Some(true) })),
+            "{event:?}: the gated owner takes an event that carries no peer"
+        );
+    }
     let (exit, out) = cell.check(&seen("b1", true), Some(&mut mem));
     assert_eq!(exit, 0, "{out}");
     let result = tagged(&out, "RESULT").unwrap();

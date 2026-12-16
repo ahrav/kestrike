@@ -1116,6 +1116,22 @@ fn the_reader_takes_a_successor_s_peer_variables_under_either_arm_and_the_gated_
             let fixture = one.supported_under(Composition::Fixture);
             assert_eq!(fixture, Ok(()), "{word}: {half}");
         }
+        for event in [Event::Plain, Event::Replace, Event::Return, Event::Cut] {
+            let admitted = super::super::cell::exercise::Exercise {
+                event,
+                peer: None,
+                ..exercise.clone()
+            };
+            for named in [None, Some(false), Some(true)] {
+                assert_eq!(
+                    admitted.supported_under(Composition::Cache { named }),
+                    Ok(()),
+                    "{word}: {event:?}, {named:?}"
+                );
+            }
+            let fixture = admitted.supported_under(Composition::Fixture);
+            assert_eq!(fixture, Ok(()), "{word}: {event:?}");
+        }
     }
 }
 
@@ -2375,6 +2391,17 @@ fn a_gated_start_given_the_event_successor_exits_2_ahead_of_its_launch() {
     let mut cycle = custody::Cycle::new();
     manifested(&cycle);
     assert_eq!(gated_started(&cycle, &host), (7, 1, 1), "no event");
+    for event in ["replace", "return", "cut"] {
+        cycle
+            .vars
+            .insert("KESTRIKE_CELL_EVENT".to_owned(), event.to_owned());
+        for arm in ["event", "control"] {
+            cycle
+                .vars
+                .insert("KESTRIKE_CELL_ARM".to_owned(), arm.to_owned());
+            assert_eq!(gated_started(&cycle, &host), (7, 1, 1), "{event}, {arm}");
+        }
+    }
     let peer = cycle.root.join("peer");
     for (name, value) in [
         ("EVENT", "successor".to_owned()),
