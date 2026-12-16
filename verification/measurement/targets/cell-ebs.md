@@ -2,7 +2,7 @@
 
 `targets-ebs.json` cites fifteen runs, and `verdict-ebs.md` counts five more. `runs-ebs.jsonl` holds one row for each of the twenty. This file states the cell the runs ran on, each fact with its source, and the meaning of each word that the targets file and a run's row use.
 
-The case `targets_record::the_committed_record_recomputes_the_sealed_rows_and_the_verdict` of the tools crate, under `crates/kestrike-tools/tests/targets_record/`, reads the four files. It holds each fact below whose source is a run's record to every row of `runs-ebs.jsonl`, and it fails where this file leaves out a word of the three lists below.
+The case `targets_record::the_committed_record_recomputes_the_sealed_rows_and_the_verdict` of the tools crate, under `crates/kestrike-tools/tests/targets_record/`, reads the four files. It holds each fact below whose source is a run's record to every row of `runs-ebs.jsonl`, it holds that file to the row count and the digest this file states, and it fails where this file leaves out a word of the three lists below.
 
 ## The cell
 
@@ -45,6 +45,10 @@ A run id holds four parts joined by hyphens, as `noise-ebs-2-e1`.
 4. The run's slot in its series. In a noise id a letter stands ahead of the number: `e` and `f` are the two builds of the start commit, each built once, and the number is the seed, 1 to 5. The five rows of one letter hold one `binary_sha256`.
 
 ## Members of a row of `runs-ebs.jsonl`
+
+`runs-ebs.jsonl` holds 20 rows, one JSON object a line, and the SHA-256 of its bytes is `571ea5b379ced20cd0d6c031df1663df03315802f9cdf5d0cfb06fca6340fbe8`. The case recomputes both figures, so a change of any byte of that file fails the case until this line states the new digest.
+
+Each row holds these members:
 
 - `run`: the run's id.
 - `class`: `baseline`, `noise` or `candidate`, the classes of `value-rules.md`.

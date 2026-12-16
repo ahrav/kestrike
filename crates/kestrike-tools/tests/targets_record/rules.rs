@@ -1,10 +1,12 @@
 //! `judged` parses the four files of a [`Record`] and returns a [`Tally`] when all checks pass, or
 //! the first [`Fault`]. It checks each run's `host` against the cell's facts. The verdict rows of
-//! each head name every target once in the targets file's order. Together, target citations
-//! and verdict rows cover every run.
+//! each head name every target once in the targets file's order. For each run, a target cites
+//! its ID or `counted` returns its ID for a verdict row. The last check requires the runs file's
+//! row count and SHA-256 to equal the pair `files::stated` returns for the cell file.
 
 use std::collections::HashSet;
 
+use kestrike_tools::measure::sha256;
 use kestrike_tools::red_green::tree::blob_id;
 use sha1::Sha1;
 
@@ -37,6 +39,7 @@ pub(super) fn judged(record: &Record<'_>) -> Result<Tally, Fault> {
     let runs = files::runs(record.runs)?;
     let facts = files::cell(record.cell)?;
     let verdicts = files::verdicts(record.verdicts)?;
+    let (count, digest) = files::stated(record.cell)?;
     if !record
         .rules
         .contains(&format!("- Start commit: `{START}`."))
@@ -73,13 +76,24 @@ pub(super) fn judged(record: &Record<'_>) -> Result<Tally, Fault> {
             return Err(form(VERDICTS, reason));
         }
     }
-    match runs.iter().find(|run| !read.contains(run.id.as_str())) {
-        Some(run) => Err(form(
-            RUNS,
-            format!("no target and no verdict reads {}", run.id),
-        )),
-        None => Ok(tally),
+    if let Some(run) = runs.iter().find(|run| !read.contains(run.id.as_str())) {
+        let reason = format!("no target and no verdict reads {}", run.id);
+        return Err(form(RUNS, reason));
     }
+    let differs = |figure, written: String, computed: String| Fault::Differs {
+        row: RUNS.to_owned(),
+        figure,
+        written,
+        computed,
+    };
+    if count != runs.len() {
+        return Err(differs("rows", count.to_string(), runs.len().to_string()));
+    }
+    let computed = sha256::hex(record.runs.as_bytes());
+    if digest != computed {
+        return Err(differs("sha256", digest, computed));
+    }
+    Ok(tally)
 }
 
 fn hosts(runs: &[Run], facts: &[(String, String)]) -> Result<usize, Fault> {

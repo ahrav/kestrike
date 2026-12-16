@@ -104,11 +104,12 @@ const RUN_MEMBERS: [&str; 15] = [
 
 const RESULT_MEMBERS: [&str; 4] = ["target", "value", "low", "high"];
 
-const WORDS: [&str; 8] = [
+const EXPLAINED: [&str; 8] = [
     "record", "path", "anchor", "blob", "series", "cache", "device", "both",
 ];
 
 const SOURCE: &str = "each run's record, ";
+const STATED: &str = "`runs-ebs.jsonl` holds ";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Fault {
@@ -407,7 +408,7 @@ fn ticked(cell: &str) -> Option<Vec<&str>> {
 
 pub(super) fn cell(text: &str) -> Result<Vec<(String, String)>, Fault> {
     let fault = |reason: String| form(CELL, reason);
-    let words = WORDS
+    let words = EXPLAINED
         .iter()
         .chain(&TARGET_MEMBERS)
         .chain(&RUN_MEMBERS)
@@ -438,6 +439,26 @@ pub(super) fn cell(text: &str) -> Result<Vec<(String, String)>, Fault> {
         facts.push((name.to_owned(), (*value).to_owned()));
     }
     Ok(facts)
+}
+
+pub(super) fn stated(text: &str) -> Result<(usize, String), Fault> {
+    let refused = || {
+        form(
+            CELL,
+            "no one line states the rows and the SHA-256 of the runs file",
+        )
+    };
+    let mut lines = text.lines().filter_map(|line| line.strip_prefix(STATED));
+    let (Some(rest), None) = (lines.next(), lines.next()) else {
+        return Err(refused());
+    };
+    let (rows, rest) = rest.split_once(' ').ok_or_else(refused)?;
+    let digest = ticked(rest).and_then(|spans| spans.first().copied());
+    let counted = rows.bytes().all(|byte| byte.is_ascii_digit());
+    match (rows.parse::<usize>(), digest) {
+        (Ok(rows), Some(digest)) if counted && is_hex(digest) => Ok((rows, digest.to_owned())),
+        _ => Err(refused()),
+    }
 }
 
 fn verdict(cells: &[&str]) -> Option<Verdict> {

@@ -13,7 +13,7 @@ mod rules;
 
 use std::path::Path;
 
-use kestrike_tools::measure::input;
+use kestrike_tools::measure::{input, sha256};
 
 use exact::Exact;
 use files::{CELL, Fault, RUNS, TARGETS, VERDICTS};
@@ -127,6 +127,17 @@ fn a_planted_edit_of_the_record_fails_with_the_fault_it_plants() {
     let cited = format!("{}\n", line_of(&base.runs, "noise-ebs-2-e3"));
     let last = base.verdicts.lines().last().expect("a last row");
     let five = "candidate-ebs-H-1 candidate-ebs-H-2 candidate-ebs-H-3 candidate-ebs-H-4";
+    let outside = in_run(
+        &base.runs,
+        "series-ebs-2-2",
+        "\"target\": \"ebs.hit-latency-p90\", \"value\": 5.504}",
+        "\"target\": \"ebs.hit-latency-p90\", \"value\": 5.505}",
+    );
+    let moved = line_of(&base.runs, "candidate-ebs-H-5")
+        .replace("candidate-ebs-H-5", "candidate-ebs-J-1")
+        .replace("7f901c208b3e", "000000000000");
+    let unexplained = base.cell.replace("`anchor`", "anchor");
+    assert_ne!(unexplained, base.cell);
     let planted = [
         (
             runs(in_run(&base.runs, "series-ebs-2-4", p90, p90_moved)),
@@ -223,6 +234,42 @@ fn a_planted_edit_of_the_record_fails_with_the_fault_it_plants() {
                 file: VERDICTS,
                 reason: "the rows at 7f901c208b3e are no one row a target".to_owned(),
             },
+        ),
+        (
+            runs(format!("{}{moved}\n", base.runs)),
+            Fault::Form {
+                file: RUNS,
+                reason: "no target and no verdict reads candidate-ebs-J-1".to_owned(),
+            },
+        ),
+        (
+            Committed {
+                cell: unexplained,
+                ..base.clone()
+            },
+            Fault::Form {
+                file: CELL,
+                reason: "the file explains no `anchor`".to_owned(),
+            },
+        ),
+        (
+            Committed {
+                rules: format!("{}\n", base.rules),
+                ..base.clone()
+            },
+            Fault::Unresolved {
+                by: "ebs.hit-latency-p50".to_owned(),
+                pointer: RULES.to_owned(),
+            },
+        ),
+        (
+            runs(outside.clone()),
+            differs(
+                RUNS,
+                "sha256",
+                &sha256::hex(base.runs.as_bytes()),
+                &sha256::hex(outside.as_bytes()),
+            ),
         ),
     ];
     assert_eq!(judged(&base.record()).map(|tally| tally.targets), Ok(10));

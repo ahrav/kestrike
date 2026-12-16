@@ -18,7 +18,7 @@ The case `targets_record::the_committed_record_recomputes_the_sealed_rows_and_th
 
 ## Verdicts
 
-A value, a median and a met line are in the unit of the target's row in `targets-ebs.json`. A row's values stand in the order of its runs. A later verdict appends one row for each target to the end of the table, and the rows of its counted runs to `runs-ebs.jsonl` in the same change.
+A value, a median and a met line are in the unit of the target's row in `targets-ebs.json`. A row's values stand in the order of its runs. A later verdict appends one row for each target to the end of the table, and in the same change the rows of its counted runs to `runs-ebs.jsonl`, with the new row count and digest of that file in `cell-ebs.md`.
 
 | Target | Head | Runs | Values | Median | Met line | State |
 |---|---|---|---|---|---|---|
