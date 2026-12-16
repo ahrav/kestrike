@@ -11,7 +11,7 @@
 //!   synced, each before the cache opens; a failed sync of the directory leaves the new report at its name
 //!   with its entry unsynced.
 //! - ONE-READ: The kernel's node, the attached driver and the simulated medium are each a [`Medium`], and one
-//!   function, [`observed`], reads the settled pieces through it.
+//!   function, [`observed`], reads the record's pieces through it.
 //! - NEVER-UNREAD: [`Report::fact`] passes only the report of the checked start, of its run and cycle, that
 //!   states the start and the count of pieces the writes record states when the check replays it, and in
 //!   which every one of those pieces was read and read back as an image the record admits. A report of
@@ -337,8 +337,9 @@ pub(crate) struct Failed {
     pub(crate) given: u32,
 }
 
-/// What one road read of the settled pieces: the count the medium gave a read of, the first of them that read
-/// short or with other bytes, and the reason the reads ended ahead of the last piece.
+/// What one road read of the pieces a record has the reading read: the count the medium gave a read of, the
+/// first of them that read short or as no image the record admits, and the reason the reads ended ahead of the
+/// last piece.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Observed {
     pub(crate) read: u64,
@@ -441,8 +442,9 @@ pub(crate) struct Start {
 }
 
 /// The reading's report, the one line of `cell-reading`: the start that read and its road, the start whose
-/// tenure the replayed record states, the count of the pieces that record settles, and what the road read of
-/// them. `writer` is `None` where the record did not replay; `observed.unread` then holds the reason.
+/// tenure the replayed record states, the count of the pieces that record has the reading read (`settled`: the
+/// settled pieces, and those of a judged unit that no completed write stands under), and what the road read
+/// of them. `writer` is `None` where the record did not replay; `observed.unread` then holds the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Report {
     pub(crate) by: Start,
@@ -523,19 +525,19 @@ impl Report {
     }
 
     /// Whether the reading left something unread: its record did not replay, its reads ended ahead of the last
-    /// settled piece, or it read fewer pieces than the record settles.
+    /// piece, or it read fewer pieces than the record has it read.
     fn unread(&self) -> bool {
         self.writer.is_none()
             || self.observed.unread.is_some()
             || self.observed.read != self.settled
     }
 
-    /// `fact` is the first fact of this report that fails the start `checked`, or `None` where every settled
-    /// piece read back. `declared` is the start and the count of settled pieces that the writes record states
-    /// when the check replays it, or `None` where it does not replay. The facts, in their order: [`UNREAD`] for
-    /// a report of another run, cycle or start and for one that states another start or count than `declared`;
-    /// [`UNSTORED`] for a piece that read short or with other bytes; [`UNREAD`] for a reading that left
-    /// something unread.
+    /// `fact` is the first fact of this report that fails the start `checked`, or `None` where every piece
+    /// read back as an image the record admits. `declared` is the start and the count of pieces that the
+    /// writes record states when the check replays it, or `None` where it does not replay. The facts, in their
+    /// order: [`UNREAD`] for a report of another run, cycle or start and for one that states another start or
+    /// count than `declared`; [`UNSTORED`] for a piece that read short or as no admitted image; [`UNREAD`] for
+    /// a reading that left something unread.
     pub(crate) fn fact(
         &self,
         checked: &Start,
@@ -613,8 +615,8 @@ pub(crate) fn record(dir: &Path, by: &Start) -> Result<(Header, Vec<Judged>), St
 }
 
 /// `taken` makes one reading for the start `by`: it replays the writes record of `dir`, has `read` read the
-/// pieces the record settles, and replaces the report in one synced act, the cell's publish, which syncs the
-/// report's file ahead of its rename and the directory behind it. A record that settles no piece asks `read`
+/// pieces the record has it read, and replaces the report in one synced act, the cell's publish, which syncs
+/// the report's file ahead of its rename and the directory behind it. A record with no such piece asks `read`
 /// for nothing, and one that does not replay leaves a report that states why.
 ///
 /// # Errors
@@ -661,7 +663,7 @@ fn told_of(taken: &io::Result<Report>) {
                 .map_or_else(String::new, |why| format!("; unread: {why}"));
             let road = road.word();
             told(format_args!(
-                "{READING}: {read} of {settled} settled pieces read by the road {road}{failed}{unread}"
+                "{READING}: {read} of {settled} pieces read by the road {road}{failed}{unread}"
             ));
         }
         Err(error) => told(format_args!(

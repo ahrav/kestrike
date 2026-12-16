@@ -289,7 +289,7 @@ the case prints `ok` false with that fact as `reason_code`:
 
 | Code | The fact that fails |
 | --- | --- |
-| `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start; the record did not replay for the reading, or does not replay for the check, or states another start or count of settled pieces than the report; or neither road gave a read of a settled piece |
+| `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start; the record did not replay for the reading, or does not replay for the check, or states another start or count of pieces than the report; or neither road gave a read of a piece the reading must read |
 | `check:completed-write` | a settled piece read short or with other bytes than the record admits for it, or a judged unit read as a mix of its two writes' pieces |
 
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed

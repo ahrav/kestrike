@@ -91,7 +91,7 @@ impl Read {
 
 /// `read` reads the reading for the start the cell's check judged: the last start of the state directory the
 /// words of `var` name, of their run and cycle. It replays the writes record beside the report, so the report
-/// is held to the start and the count of settled pieces the record states.
+/// is held to the start and the count of pieces the record states.
 fn read(var: Var<'_>) -> Read {
     let reader = Reader(var);
     let checked = reader.path("STATE").ok().and_then(|dir| {
