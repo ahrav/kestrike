@@ -1180,6 +1180,8 @@ pub use device::{
     parse_extended_report, report_exhid,
 };
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use device::{Named, OpenReport, Unreported};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use device::{source_frees, source_writable};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use extent::{
