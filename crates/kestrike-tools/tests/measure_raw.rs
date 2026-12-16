@@ -674,35 +674,42 @@ fn a_candidate_whose_targets_file_names_no_raw_target_is_refused_ahead_of_fio_wi
     assert_eq!(*member(&cell.record(), "measures"), Value::Integer(1));
 }
 
+/// The mask alone decides the modes: the case clears the default ACL of its two directories,
+/// which would take the mask's place. The command keeps the mask's six other bits, so mode
+/// 0644 stays whole under a mask of the owner's write bit alone.
 #[test]
 fn a_run_under_a_mask_that_clears_the_owner_s_bits_leaves_fio_run_s_files_to_their_owner() {
-    let cell = Cell::new();
-    let masked = "umask 0777 && exec \"$@\"";
-    let child = cell
-        .under("sh", &["-c", masked, "sh", BINARY], &[])
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the shell starts");
-    let run = crate::restart::bounded_started(child, Duration::from_secs(240));
-    for name in ["cell-job", "cell-samples"] {
-        let meta = fs::symlink_metadata(cell.at("state").join(name)).expect("the status reads");
-        assert_eq!(
-            meta.mode() & 0o7777,
-            0o600,
-            "{name}: the owner's bits of mode 0644, and no bit the mask clears"
-        );
+    for (mask, mode) in [("0777", 0o600), ("0200", 0o644)] {
+        let cell = Cell::new();
+        for directory in [cell.at(""), cell.at("state")] {
+            crate::pre_push_checks::row_place::clear_default_list(&directory);
+        }
+        let masked = format!("umask {mask} && exec \"$@\"");
+        let child = cell
+            .under("sh", &["-c", &masked, "sh", BINARY], &[])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the shell starts");
+        let run = crate::restart::bounded_started(child, Duration::from_secs(240));
+        for name in ["cell-job", "cell-samples", "cell-receipt"] {
+            let meta = fs::symlink_metadata(cell.at("state").join(name));
+            let meta = meta.unwrap_or_else(|error| panic!("{mask} {name}: {error}"));
+            assert_eq!(
+                meta.mode() & 0o7777,
+                mode,
+                "{mask} {name}: mode 0644 less the bits of the mask that are no owner's bit"
+            );
+        }
+        assert_eq!(run.status.code(), Some(0), "{mask}: {}", stderr(&run));
+        assert_eq!(run.stdout, golden("raw-measures.txt"), "{mask}");
+        assert_eq!(cell.state(), FILES, "{mask}");
+        let record = cell.record();
+        assert_eq!(*member(&record, "exit"), Value::Integer(0), "{mask}");
+        assert_eq!(*member(&record, "measures"), Value::Integer(7), "{mask}");
     }
-    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
-    assert_eq!(run.stdout, golden("raw-measures.txt"));
-    assert_eq!(cell.state(), FILES);
-    let receipt = fs::symlink_metadata(cell.at("state/cell-receipt")).expect("the status reads");
-    assert_eq!(receipt.mode() & 0o7777, 0o600);
-    let record = cell.record();
-    assert_eq!(*member(&record, "exit"), Value::Integer(0));
-    assert_eq!(*member(&record, "measures"), Value::Integer(7));
 }
 
 #[test]

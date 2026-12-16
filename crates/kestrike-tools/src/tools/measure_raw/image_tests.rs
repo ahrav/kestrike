@@ -129,23 +129,47 @@ fn a_taken_copy_holds_its_bytes_sealed_and_a_child_reads_them_under_the_same_nam
     assert_eq!(fs::read(empty.path()).expect("the copy reads"), b"");
 }
 
+/// `Changed` yields `rest` and makes `change` on `writer` once, at the read that returns the
+/// end of `rest`: behind the last byte a copy takes from it and ahead of the copy's next step.
+struct Changed<'c> {
+    rest: &'c [u8],
+    writer: &'c File,
+    change: Option<Change<'c>>,
+}
+
+impl Read for Changed<'_> {
+    fn read(&mut self, block: &mut [u8]) -> io::Result<usize> {
+        let count = self.rest.read(block)?;
+        if count == 0
+            && let Some(change) = self.change.take()
+        {
+            change(self.writer)?;
+        }
+        Ok(count)
+    }
+}
+
 #[test]
 fn a_tools_image_that_a_writer_changed_ahead_of_its_seals_is_refused_behind_them() {
     let length = BYTES.len() as u64;
     let read = sha256::hex(BYTES);
     let changed = |change: Change<'_>| {
-        let mut image = memory_file().expect("a memory file is made");
-        image.write_all(BYTES).expect("the image is written");
+        let image = memory_file().expect("a memory file is made");
         let name = format!("/proc/self/fd/{}", image.as_raw_fd());
         let writer = File::options().write(true).open(name);
         let writer = writer.expect("a writer of the command's user opens the image");
-        change(&writer).expect("the writer changes the image ahead of its seals");
-        let kept = Image::kept(image, length, &read);
+        let source = Changed {
+            rest: BYTES,
+            writer: &writer,
+            change: Some(change),
+        };
+        let copied = Image::copied(source, length, image);
         let late = writer
             .write_at(b"x", 0)
             .expect_err("a write behind the seals");
         assert_eq!(late.raw_os_error(), Some(libc::EPERM));
-        kept.map(|image| image.sha256().to_owned())
+        copied
+            .map(|image| image.sha256().to_owned())
             .map_err(|error| error.to_string())
     };
     let other = Err("the sealed copy holds other bytes than the command read".to_owned());

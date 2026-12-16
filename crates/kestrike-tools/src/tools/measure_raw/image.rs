@@ -91,11 +91,17 @@ impl<R: Read> Read for Poured<'_, R> {
     }
 }
 
+/// Each `fcntl` call passes a third argument of the width of `unsigned long`, which musl's
+/// wrapper reads from its variable arguments for every command.
 fn sealed(image: &File) -> io::Result<()> {
+    let (added, unused) = (
+        libc::c_ulong::from(SEALS.cast_unsigned()),
+        0 as libc::c_ulong,
+    );
     // SAFETY: `image` keeps its descriptor valid throughout both `fcntl` calls.
     let seals = unsafe {
-        match libc::fcntl(image.as_raw_fd(), libc::F_ADD_SEALS, SEALS) {
-            0 => libc::fcntl(image.as_raw_fd(), libc::F_GET_SEALS),
+        match libc::fcntl(image.as_raw_fd(), libc::F_ADD_SEALS, added) {
+            0 => libc::fcntl(image.as_raw_fd(), libc::F_GET_SEALS, unused),
             refused => refused,
         }
     };
@@ -184,13 +190,16 @@ impl Image {
                 "KESTRIKE_CELL_TOOLS {path:?} is no file the command's user may execute: {error}"
             )
         })?;
-        Image::copied(&source, meta.len()).map_err(|error| {
+        let copied = memory_file().and_then(|image| Image::copied(&source, meta.len(), image));
+        copied.map_err(|error| {
             format!("KESTRIKE_CELL_TOOLS {path:?}: its sealed copy is not made: {error}")
         })
     }
 
-    fn copied(source: &File, length: u64) -> io::Result<Image> {
-        let image = memory_file()?;
+    /// `copied` pours `source` into `image`, a memory file with no seal, and takes the SHA-256
+    /// of the bytes as it reads them from `source`: `kept` holds the sealed `image` to that
+    /// digest.
+    fn copied(source: impl Read, length: u64, image: File) -> io::Result<Image> {
         let mut poured = Poured {
             source: source.take(IMAGE_MAX_BYTES + 1),
             copy: &image,

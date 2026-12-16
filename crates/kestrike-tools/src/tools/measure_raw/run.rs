@@ -144,7 +144,7 @@ withdraws, moves the name to <name>.withdrawn, reads the entry there and unlinks
 the command's file: that reading and the unlink are two steps, and the unlink removes an entry
 that another writer puts at <name>.withdrawn between them. Where that unlink fails, the file
 stays at <name>.withdrawn, and the command's diagnostic names that name as not unlinked.
-Both steps read the two copies. The
+Both steps read cell-workload, and the judge alone reads cell-targets. The
 command's own working directory stays as it was: it
 gives each step's supervisor the state directory as that child's working directory, under the
 name of the descriptor it holds (/proc/self/fd/<n>), which the kernel resolves at the child's

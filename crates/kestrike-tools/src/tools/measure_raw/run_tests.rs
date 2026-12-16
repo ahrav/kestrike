@@ -105,17 +105,64 @@ fn a_record_of_exit_0_withdrawn_with_no_signal_gives_way_to_the_record_of_exit_1
     );
 }
 
+/// `Diagnostics` is a pipe that a case gives a run as its standard error.
+struct Diagnostics {
+    reader: File,
+    writer: OwnedFd,
+}
+
+impl Diagnostics {
+    fn open() -> Diagnostics {
+        let (reader, writer) = io::pipe().expect("a pipe opens");
+        let reader = File::from(OwnedFd::from(reader));
+        // SAFETY: `fcntl` with `F_SETFL` takes a descriptor and a flag word by value.
+        let set = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        assert_eq!(set, 0, "the pipe's read end takes O_NONBLOCK");
+        Diagnostics {
+            reader,
+            writer: OwnedFd::from(writer),
+        }
+    }
+
+    /// `said` takes the bytes the pipe holds: each diagnostic a run has written and waited for.
+    fn said(&self) -> String {
+        let (mut text, mut block) = (Vec::new(), [0_u8; 4096]);
+        loop {
+            match (&self.reader).read(&mut block) {
+                Ok(count) => text.extend_from_slice(block.get(..count).unwrap_or_default()),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the diagnostics do not read: {error}"),
+            }
+        }
+        String::from_utf8(text).expect("UTF-8")
+    }
+}
+
+static TAKEN: std::sync::OnceLock<Diagnostics> = std::sync::OnceLock::new();
+
+fn taken_err() -> io::Result<OwnedFd> {
+    TAKEN.get_or_init(Diagnostics::open).writer.try_clone()
+}
+
 #[test]
 fn a_refused_record_of_exit_0_that_leaves_an_entry_at_its_names_gets_no_second_record() {
     let scratch = Scratch::new("measure-raw-run-taken");
     let far = Duration::from_secs(600);
-    let run = admitted_in(&scratch, far, far);
+    let mut run = admitted_in(&scratch, far, far);
+    run.err = taken_err;
+    let said = || TAKEN.get_or_init(Diagnostics::open).said();
     let state = scratch.0.join("state");
     let exit_0 = || "{\"exit\": 0}\n".to_owned();
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
     for name in [RECORD, "cell-record.tmp"] {
         fs::write(state.join(name), b"another writer's\n").expect("the entry is made");
         let code = run.recorded(exit_0(), Collected::default(), ungiven(), quiet());
         assert_eq!(code, Some(1), "{name}: the run is refused");
+        assert_eq!(
+            said(),
+            format!("measure-raw: cell-record is not published: {name}: {exists}\n"),
+            "{name}: the one diagnostic of one publication, with none of a second"
+        );
         assert_eq!(listed(&state), [name], "{name}: no second record is made");
         let kept = fs::read(state.join(name)).expect("the entry reads");
         assert_eq!(kept, b"another writer's\n", "{name}");
@@ -123,6 +170,7 @@ fn a_refused_record_of_exit_0_that_leaves_an_entry_at_its_names_gets_no_second_r
     }
     let published = run.recorded(exit_0(), Collected::default(), ungiven(), quiet());
     assert_eq!(published, None, "a record that is published is no refusal");
+    assert_eq!(said(), "", "a published record has no diagnostic");
     let record = fs::read(state.join(RECORD)).expect("the record reads");
     assert_eq!(record, b"{\"exit\": 0}\n");
 }
