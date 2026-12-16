@@ -862,7 +862,23 @@ pub(crate) fn spawned(
     overlong: Overlong,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
 ) -> io::Result<Child> {
-    started_by(program, environ, overlong, set, &host_spawns)
+    started_by(
+        program,
+        environ,
+        overlong,
+        set,
+        &host_spawns,
+        &sigchld_ignored,
+    )
+}
+
+/// `sigchld_ignored` is the read of SIGCHLD's action on the hook path of [`spawned`]. It returns
+/// [`SIGCHLD_IGNORED`] for an ignored SIGCHLD and `Ok(())` for every other read.
+fn sigchld_ignored() -> Result<(), String> {
+    match refuse_ignored_sigchld() {
+        Err(sentence) if sentence == SIGCHLD_IGNORED => Err(sentence),
+        _ => Ok(()),
+    }
 }
 
 /// `spawned_hooked` starts `program` for a `set` that registers `pre_exec` hooks. On every host,
@@ -876,19 +892,33 @@ pub(crate) fn spawned(
 /// The child's environment, the settings `set` may change and the refusal of a changed `PATH`
 /// are those of [`spawned`].
 ///
+/// Every start of `spawned_hooked` forks, and the standard library reads the status of a child
+/// whose start fails. `spawned_hooked` therefore reads SIGCHLD's action once through
+/// [`refuse_ignored_sigchld`], behind the settings and ahead of the fork, and returns each
+/// refusal of that read. The caller keeps the action it read through the child's reap.
+///
 /// # Errors
 ///
 /// `spawned_hooked` returns `ENOENT` for an empty program, the errors of [`candidates`] ahead of
 /// the settings, the error of `set`, `InvalidInput` for a variable name that holds `=` behind its
 /// first byte and for a changed `PATH` of a searched program, an error of kind `Other` with
-/// [`SIGCHLD_IGNORED`], the errors of [`exec_last`], and the error the child's search ends on.
+/// [`SIGCHLD_IGNORED`], with [`SIGCHLD_NOCLDWAIT`] or with the sentence of an action that cannot
+/// be read, the errors of [`exec_last`], and the error the child's search ends on.
 pub(crate) fn spawned_hooked(
     program: &OsStr,
     environ: &Environ,
     overlong: Overlong,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
 ) -> io::Result<Child> {
-    started_by(program, environ, overlong, set, &|_| false)
+    let hooked = &|_: &Command| false;
+    started_by(
+        program,
+        environ,
+        overlong,
+        set,
+        hooked,
+        &refuse_ignored_sigchld,
+    )
 }
 
 fn host_spawns(command: &Command) -> bool {
@@ -905,15 +935,17 @@ fn host_spawns(command: &Command) -> bool {
     }
 }
 
-/// `started_by` is [`spawned`] with its detection handed in: `spawns` holds for a command that
-/// meets the host and working-directory requirements for `posix_spawn` to report `ENOEXEC`
-/// directly.
+/// `started_by` is [`spawned`] with its detection and its read of SIGCHLD handed in: `spawns`
+/// holds for a command that meets the host and working-directory requirements for `posix_spawn`
+/// to report `ENOEXEC` directly, and `refused` returns the sentence of a SIGCHLD action under
+/// which the hook path makes no fork. `started_by` calls `refused` behind the settings.
 fn started_by(
     program: &OsStr,
     environ: &Environ,
     overlong: Overlong,
     set: &mut dyn FnMut(&mut Command) -> io::Result<()>,
     spawns: &dyn Fn(&Command) -> bool,
+    refused: &dyn Fn() -> Result<(), String>,
 ) -> io::Result<Child> {
     if program.is_empty() {
         return Err(io::Error::from_raw_os_error(libc::ENOENT));
@@ -948,9 +980,7 @@ fn started_by(
     if !spawns(Command::new(program).current_dir("/")) {
         let mut command = settled(program)?;
         if !spawns(&command) {
-            if refuse_ignored_sigchld().is_err_and(|sentence| sentence == SIGCHLD_IGNORED) {
-                return Err(io::Error::other(SIGCHLD_IGNORED));
-            }
+            refused().map_err(io::Error::other)?;
             hooked(&mut command, Environment::Cleared, overlong)?;
             return command.spawn();
         }

@@ -6505,6 +6505,7 @@ fn a_command_the_detection_turns_away_starts_on_the_hook_path_and_no_shell_runs_
                     Ok(())
                 },
                 &spawns,
+                &super::sigchld_ignored,
             );
             (child, seen)
         };
@@ -7220,6 +7221,7 @@ fn searched(
             Ok(())
         },
         &|_| spawns,
+        &super::sigchld_ignored,
     );
     let done = child.and_then(|child| {
         super::captured_within(child, Duration::from_secs(60), &Interrupt::new())
@@ -7291,6 +7293,60 @@ fn a_hooked_start_runs_its_settings_hook_and_searches_from_the_childs_directory(
     )
     .expect_err("the refusal turns the overlong entry away");
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+/// Under `SA_NOCLDWAIT` the kernel reaps a child at its exit, and the standard library panics
+/// where the wait for a child whose start failed returns an error. `spawned_hooked` forks on
+/// every start, so it returns the refusal of that action behind the settings and makes no fork.
+/// The first process runs the control: under the default action the same missing program
+/// returns `ENOENT`. The role sets the action for its whole process.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hooked_start_refuses_a_sigchld_action_that_reaps_children() {
+    use std::ffi::{OsStr, OsString};
+
+    const NAME: &str = "a_hooked_start_refuses_a_sigchld_action_that_reaps_children";
+    const FLAGGED: &str = "KESTRIKE_HOOKED_START_NOCLDWAIT_ROLE";
+    let scratch = crate::paths::tests::Scratch::new("hooked-nocldwait");
+    let environ = vec![(OsString::from("PATH"), scratch.0.clone().into_os_string())];
+    let started = || {
+        let mut settings = 0;
+        let child = super::spawned_hooked(
+            OsStr::new("kestrike-missing-program"),
+            &environ,
+            super::Overlong::Skipped,
+            &mut |command| {
+                settings += 1;
+                command.current_dir(&scratch.0);
+                Ok(())
+            },
+        );
+        (child.map(|child| child.id()), settings)
+    };
+    let test = crate::restart::case_id(module_path!(), NAME);
+    if crate::restart::started_alone(FLAGGED, &test).is_some() {
+        let set = crate::restart::sigchld_set(libc::SIG_DFL, libc::SA_NOCLDWAIT);
+        let set = set.map_err(|error| error.raw_os_error());
+        assert_eq!(set, Ok((libc::SIG_DFL, true)), "the role sets SA_NOCLDWAIT");
+        let (refused, settings) = started();
+        let refused = refused.expect_err("the start is refused");
+        assert_eq!(refused.kind(), std::io::ErrorKind::Other);
+        assert_eq!(refused.to_string(), super::SIGCHLD_NOCLDWAIT);
+        assert_eq!(settings, 1, "the refusal stands behind the settings");
+        let left = super::answered(libc::P_ALL, 0, libc::WNOHANG);
+        assert_eq!(
+            left.map_err(|error| error.raw_os_error()),
+            Ok(super::Held::Gone),
+            "the refused start forked a child"
+        );
+        return;
+    }
+    let (missing, settings) = started();
+    let missing = missing.expect_err("the program is missing");
+    assert_eq!(missing.raw_os_error(), Some(libc::ENOENT), "{missing}");
+    assert_eq!(settings, 1);
+    let own = Command::new(std::env::current_exe().expect("the test executable"));
+    crate::restart::rerun(own, module_path!(), NAME, FLAGGED);
 }
 
 /// `host_spawns` holds where this host's C library and linkage start a command named by a path
