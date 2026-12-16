@@ -674,8 +674,8 @@ fn a_cited_test_of_net_unit_missing_from_its_entry_is_a_problem() {
 const STORAGE_UNIT_TESTS: [&str; 5] = ["ordinary", "kestrike", "required", "storage_unit", "tests"];
 
 /// A name in a module of `storage` that `storage_unit` builds. No source defines a test of this
-/// name, so no record cites it and the cases that use it pass whichever tests the records cite.
-const MOVED: &str = "storage::hit_tests::a_case_no_record_cites";
+/// name, so no record can cite it.
+const MOVED: &str = "storage::hit_tests::a_case_no_source_defines";
 
 /// A scratch top is no Git checkout, so the check of one holds the measure tick rule's fault beside
 /// the problems of the other rules.
@@ -893,7 +893,8 @@ fn a_module_of_storage_that_loses_its_unit_test_or_hands_it_elsewhere_is_a_probl
     );
 }
 
-/// A test of `storage` that the library's target keeps and no record names.
+/// A name in a module of `storage` that the library's target keeps. No source defines a test of
+/// this name, so no record can name it.
 const KEPT: &str = "storage::gate::tests::a_case_no_record_names";
 
 #[test]
