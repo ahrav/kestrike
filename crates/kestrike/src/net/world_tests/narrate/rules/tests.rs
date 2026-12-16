@@ -341,41 +341,34 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
         }
         syntax::Corpus::new(&input, false).scan()
     };
-    for (hidden, place, origin) in [
+    for (hidden, expected) in [
         (
             "wrap! { const RULE_TEXT: &str = \"hidden\"; }",
-            "1:15",
-            "wrap",
+            &[("1:15", "wrap", true)][..],
         ),
         (
             "wrap! { impl Kind { const RULE_TEXT: &str = \"hidden\"; } }",
-            "1:27",
-            "wrap",
+            &[("1:27", "wrap", true)],
         ),
         (
             "wrap! { fn inner() { const RULE_TEXT: &str = \"hidden\"; } }",
-            "1:28",
-            "wrap",
+            &[("1:28", "wrap", true)],
         ),
         (
             "outer! { wrap! { const RULE_TEXT: &str = \"hidden\"; } }",
-            "1:24",
-            "wrap",
+            &[("1:1", "outer", false), ("1:24", "wrap", true)],
         ),
         (
             "macro_rules! declare { () => { const RULE_TEXT: &str = \"hidden\"; }; }",
-            "1:1",
-            "declare",
+            &[("1:1", "declare", true)],
         ),
         (
             "macro_rules! declare { () => { const RULE_TEXT: ::text::Rule = \"hidden\"; }; }",
-            "1:1",
-            "declare",
+            &[("1:1", "declare", true)],
         ),
         (
             "#[doc = stringify!(const RULE_TEXT: &str = \"hidden\";)] fn note() {}",
-            "1:9",
-            "stringify",
+            &[("1:9", "stringify", true)],
         ),
     ] {
         let own = format!("{hidden}\n{sink}");
@@ -397,13 +390,16 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
             for reversed in [false, true] {
                 let report = scan(files, reversed);
                 assert!(report.rules.is_empty(), "{hidden}: {report:?}");
-                assert_eq!(
-                    report.failures,
-                    [format!(
-                        "{at}:{place}: opaque {origin} can declare rule constant RULE_TEXT"
-                    )],
-                    "{hidden}"
-                );
+                // A word marker obstructs a read of its own module alone, and a
+                // header obstructs a remote read as well.
+                let failures: Vec<String> = expected
+                    .iter()
+                    .filter(|(_, _, remote)| *remote || at == "fixture.rs")
+                    .map(|(place, origin, _)| {
+                        format!("{at}:{place}: opaque {origin} can declare rule constant RULE_TEXT")
+                    })
+                    .collect();
+                assert_eq!(report.failures, failures, "{hidden}");
             }
         }
         let declared = format!("const RULE_TEXT: &str = \"own\";\n{sink}");
@@ -544,6 +540,17 @@ fn assert_ast_refusal(report: &syntax::Report, reason: &str) {
     assert!(report.rules.is_empty(), "{report:?}");
     assert!(
         matches!(&report.failures[..], [failure] if failure.ends_with(reason)),
+        "{report:?}"
+    );
+}
+
+fn assert_refusal_includes(report: &syntax::Report, reason: &str) {
+    assert!(report.rules.is_empty(), "{report:?}");
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|failure| failure.ends_with(reason)),
         "{report:?}"
     );
 }
@@ -3676,7 +3683,7 @@ fn a_cfg_on_an_unparsed_member_of_macro_input_keeps_its_evidence() {
         ),
     ] {
         let source = format!("{module}\n{raise}");
-        assert_one_failure(&ast_scan(&source), end);
+        assert_refusal_includes(&ast_scan(&source), end);
     }
     let outside = format!(
         "{module}\nfn raise() {{ fn inner() {{ #[cfg(any())] static RULE_TEXT: &str; Failure::Violation(0, RULE_TEXT); }} }}"
@@ -3892,7 +3899,7 @@ fn opaque_declarations_reach_the_block_their_expansion_writes() {
         ),
     ] {
         let report = ast_fixture(&[("fixture.rs", source), remote], false).scan();
-        assert_ast_refusal(&report, ending);
+        assert_refusal_includes(&report, ending);
     }
     let other = "const RULE_TEXT: &str = \"module\";\npub fn other() { #[declare(const RULE_TEXT: &str = \"x\";)] struct Marker; }\npub fn raise() { Failure::Violation(0, RULE_TEXT); }";
     assert_ast_rules(ast_scan(other), &["module"]);
@@ -4112,7 +4119,7 @@ fn a_known_false_part_of_macro_input_is_a_possible_declaration() {
     ] {
         let source = format!("{input}\n{sink}");
         let report = ast_fixture(&[("fixture.rs", &source), remote], false).scan();
-        assert_ast_refusal(&report, "opaque wrap can declare rule constant RULE_TEXT");
+        assert_refusal_includes(&report, "opaque wrap can declare rule constant RULE_TEXT");
     }
     assert_ast_refusal(
         &ast_scan("wrap! { #[cfg(any())] #[path = \"x.rs\"] mod hidden; }"),
@@ -4204,8 +4211,8 @@ fn an_item_macro_writes_items_of_its_position() {
     }
 }
 
-/// An item of a macro's parsed input stays with the invocation's pruning
-/// owner, and a possible declaration in an inline module of the input also
+/// A possible declaration of a macro's parsed input stays with the
+/// invocation's pruning owner, and one in an inline module of the input also
 /// stands in the invocation's module and block, since the expansion can
 /// lift it out. With pruning on, as the catalog check runs, the
 /// obstruction stands.
@@ -4264,7 +4271,7 @@ fn a_possible_declaration_of_macro_input_survives_pruning_and_its_module() {
     ] {
         for prune in [true, false] {
             let report = ast_fixture(&files, prune).scan();
-            assert_ast_refusal(&report, ending);
+            assert_refusal_includes(&report, ending);
         }
     }
 }
@@ -4653,13 +4660,13 @@ fn member_macros_of_macro_input_and_unread_includes_fail_closed() {
     ] {
         let source = format!("{input}\npub fn run() {{ Failure::Violation(0, RULE_TEXT); }}");
         let report = ast_fixture(&[("fixture.rs", &source), remote], false).scan();
-        assert_ast_refusal(
+        assert_refusal_includes(
             &report,
             "opaque declare can declare rule constant RULE_TEXT",
         );
     }
     let block = "const RULE_TEXT: &str = \"cataloged\";\npub fn run() { extract! { trait T { declare!(RULE_TEXT); } } Failure::Violation(0, RULE_TEXT); }";
-    assert_ast_refusal(
+    assert_refusal_includes(
         &ast_scan(block),
         "opaque declare can declare rule constant RULE_TEXT",
     );
@@ -5240,10 +5247,12 @@ fn a_dead_module_whose_path_the_scan_cannot_read_fails_the_scan() {
             "duplicate module path",
         ),
     ] {
-        let report =
-            ast_fixture(&[("lib.rs", root), ("legacy_impl.rs", raise)], true).scan();
+        let report = ast_fixture(&[("lib.rs", root), ("legacy_impl.rs", raise)], true).scan();
         assert!(
-            report.failures.iter().any(|failure| failure.ends_with(reason)),
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.ends_with(reason)),
             "{root}: {report:?}"
         );
     }
@@ -5251,5 +5260,148 @@ fn a_dead_module_whose_path_the_scan_cannot_read_fails_the_scan() {
     assert_ast_rules(
         ast_fixture(&[("lib.rs", dead), ("legacy_impl.rs", raise)], true).scan(),
         &[],
+    );
+}
+
+/// A macro's expansion decides which attributes its input keeps and where
+/// the input's modules stand, so an external `mod` that the scan cannot
+/// place under a label fails the scan beside a known-false declaration of
+/// the same name.
+#[test]
+fn a_module_of_macro_input_the_scan_cannot_place_fails_the_scan() {
+    let child = (
+        "child.rs",
+        "pub fn raise() { Failure::Violation(0, \"child\"); }",
+    );
+    for input in [
+        "wrap! { #[cfg(any())] mod child; }",
+        "wrap! { mod wrapper { mod child; } }",
+        "wrap! { mod wrapper { inner!(+ mod child); } }",
+    ] {
+        let root = format!("#[cfg(any())] mod child;\n{input}");
+        let report = ast_fixture(&[("lib.rs", &root), child], true).scan();
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.ends_with("can hide a module declaration")),
+            "{input}: {report:?}"
+        );
+    }
+    let dead = ast_fixture(&[("lib.rs", "#[cfg(any())] mod child;"), child], true).scan();
+    assert_ast_rules(dead, &[]);
+}
+
+/// A known-false part of a macro's input can reach the expansion, so a
+/// rule sink there fails the scan and its literal earns no credit.
+#[test]
+fn a_known_false_sink_of_macro_input_fails_the_scan() {
+    for input in [
+        "strip! { #[cfg(any())] fn run() { Failure::Violation(0, \"missed\"); } }",
+        "strip! { fn run() { #[cfg(any())] Failure::Violation(0, \"missed\"); } }",
+        "strip! { fn run() { #[cfg(any())] let _ = Failure::Violation(0, \"missed\"); } }",
+        "strip! { fn run() { #[cfg(any())] emit!(Failure::Violation(0, \"missed\")); } }",
+        "strip! { fn run() { let _ = Violation { #[cfg(any())] rule: \"missed\" }; } }",
+        "strip! { fn run(k: u8) { match k { #[cfg(any())] _ => Failure::Violation(0, \"missed\"), _ => {} } } }",
+        "strip! { fn run() -> u8 { #[cfg(any())] { Failure::Violation(0, \"missed\") } } }",
+    ] {
+        assert_refusal_includes(&ast_scan(input), "opaque strip can hide a rule sink");
+    }
+    assert_ast_rules(
+        ast_scan("fn run() { #[cfg(any())] Failure::Violation(0, \"missed\"); }"),
+        &[],
+    );
+}
+
+/// A macro of a known-false part of a macro's input can declare each
+/// rule-named word it writes, so a bare read of the word in the
+/// invocation's block fails the scan.
+#[test]
+fn a_known_false_macro_of_macro_input_declares_its_words() {
+    let module = "const RULE_TEXT: &str = \"decoy\";\nmod provider { pub const RULE_TEXT: &str = \"provided\"; }";
+    for nested in [
+        "#[cfg(any())] declare!(RULE_TEXT);",
+        "#[cfg(any())] inner!([tag] use crate::provider::RULE_TEXT;);",
+        "#[cfg(any())] inner!([tag] use crate::provider::OTHER as RULE_TEXT;);",
+        "declare!(RULE_TEXT);",
+    ] {
+        let source = format!(
+            "{module}\npub fn raise() {{ lift! {{ {nested} }} Failure::Violation(0, RULE_TEXT); }}"
+        );
+        assert_refusal_includes(&ast_scan(&source), "can declare rule constant RULE_TEXT");
+    }
+    let disjoint = format!(
+        "{module}\npub fn other() {{ lift! {{ #[cfg(any())] declare!(RULE_TEXT); }} }}\npub fn raise() {{ Failure::Violation(0, RULE_TEXT); }}"
+    );
+    assert_ast_rules(ast_scan(&disjoint), &["decoy"]);
+}
+
+/// A declaration or an import in a block of a macro's parsed input stands
+/// in that block beside the invocation's, so a read or a call of its name
+/// in the block fails the scan where the module declares its own item.
+#[test]
+fn a_declaration_in_a_block_of_macro_input_obstructs_its_block() {
+    let module =
+        "const RULE_TEXT: &str = \"own\";\nmod other { pub const RULE_TEXT: &str = \"other\"; }";
+    for (body, reason) in [
+        (
+            "declare!(const RULE_TEXT: &str = \"hidden\";);",
+            "can declare rule constant RULE_TEXT",
+        ),
+        (
+            "inner! { const RULE_TEXT: &str = \"hidden\"; }",
+            "can declare rule constant RULE_TEXT",
+        ),
+        ("use other::RULE_TEXT;", "conditional rule import RULE_TEXT"),
+        ("use other::*;", "conditional rule import RULE_TEXT"),
+    ] {
+        let source = format!(
+            "{module}\nwrap! {{ pub fn run() {{ {body} Failure::Violation(0, RULE_TEXT); }} }}"
+        );
+        assert_refusal_includes(&ast_scan(&source), reason);
+    }
+    let helper = "fn send(rule: &'static str) { Failure::Violation(0, rule); }\nmod other { pub fn send(_: &str) {} }\nwrap! { pub fn run() { use other::send; send(\"decoy\"); } }";
+    let report = ast_scan(helper);
+    assert!(!report.rules.contains("decoy"), "{report:?}");
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|failure| failure.ends_with("conditional import of send")),
+        "{report:?}"
+    );
+    let other = format!(
+        "{module}\nwrap! {{ fn inner() {{ declare!(const RULE_TEXT: &str = \"hidden\";); }} }}\npub fn run() {{ Failure::Violation(0, RULE_TEXT); }}"
+    );
+    assert_ast_rules(ast_scan(&other), &["own"]);
+}
+
+/// A private item of a macro's parsed input takes a pruning owner of its
+/// own, so pruning drops the sinks of one the file never names again, and
+/// a possible declaration in it stays with the invocation.
+#[test]
+fn a_private_item_of_macro_input_is_pruned_without_its_declarations() {
+    let source = "macro_rules! discard { ($i:item) => {}; }\ndiscard! { mod spare { fn unused() { let _ = Failure::Violation(0, \"decoy\"); } } }";
+    assert_ast_rules(ast_fixture(&[("lib.rs", source)], true).scan(), &[]);
+    let called =
+        "wrap! { fn helper() { Failure::Violation(0, \"kept\"); } }\npub fn run() { helper(); }";
+    assert_ast_rules(ast_fixture(&[("lib.rs", called)], true).scan(), &["kept"]);
+    let remote = ("remote.rs", "pub const RULE_TEXT: &str = \"remote\";");
+    let hidden = "hoist! { mod spare { fn unused() { static RULE_TEXT: &str = \"x\"; } } }\npub fn raise() { Failure::Violation(0, RULE_TEXT); }";
+    assert_refusal_includes(
+        &ast_fixture(&[("fixture.rs", hidden), remote], true).scan(),
+        "opaque hoist can declare rule constant RULE_TEXT",
+    );
+}
+
+/// An item-position macro's words stand as possible items beside the
+/// words of its nested macros.
+#[test]
+fn an_item_macro_keeps_the_words_its_nested_macros_repeat() {
+    let remote = ("remote.rs", "pub const RULE_TEXT: &str = \"remote\";");
+    let source = "emit! { struct RULE_TEXT; const NOTE: &str = stringify!(RULE_TEXT); }\npub fn raise() { Failure::Violation(0, RULE_TEXT); }";
+    assert_refusal_includes(
+        &ast_fixture(&[("fixture.rs", source), remote], false).scan(),
+        "opaque emit can declare rule constant RULE_TEXT",
     );
 }

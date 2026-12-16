@@ -318,6 +318,8 @@ struct Index {
     macro_names: Vec<String>,
     /// The block that holds the outermost macro of `macro_names`.
     macro_block: Option<(super::Place, super::Place)>,
+    /// The pruning owner of the outermost macro of `macro_names`.
+    macro_owner: usize,
     /// The inline modules that enclose the outermost macro of
     /// `macro_names`, as `inline_name` joins them.
     macro_inline: String,
@@ -354,6 +356,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         impl_owner: None,
         macro_names: Vec::new(),
         macro_block: None,
+        macro_owner: 0,
         macro_inline: String::new(),
     };
     if let Ok(tokens) = text.parse::<TokenStream>()
@@ -529,15 +532,24 @@ fn collect_words(tokens: &TokenStream, words: &mut BTreeSet<String>) {
     }
 }
 
-/// The names a known-false part of a macro's input can declare.
+/// `Declared` tracks declarations and potential rule sinks in known-false
+/// macro input.
 #[derive(Default)]
 struct Declared {
     names: Vec<Ident>,
     streams: Vec<TokenStream>,
     modules: Vec<Span>,
+    /// `sinks` marks each `Violation` identifier as a potential rule sink.
+    sinks: Vec<Span>,
 }
 
 impl<'ast> Visit<'ast> for Declared {
+    fn visit_ident(&mut self, ident: &'ast Ident) {
+        if ident.unraw() == "Violation" {
+            self.sinks.push(ident.span());
+        }
+    }
+
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
         self.names.push(item.ident.clone());
         visit::visit_item_const(self, item);
@@ -566,12 +578,14 @@ impl<'ast> Visit<'ast> for Declared {
         let mut renames = Vec::new();
         rule_renames(&item.tree, true, &mut renames);
         self.names.extend(renames.into_iter().cloned());
+        visit::visit_item_use(self, item);
     }
 
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        if Attributes::read(&item.attrs)
-            .and_then(Attributes::module_path)
-            .map_or(true, |path| path.is_some())
+        if item.content.is_none()
+            || Attributes::read(&item.attrs)
+                .and_then(Attributes::module_path)
+                .map_or(true, |path| path.is_some())
         {
             self.modules.push(item.ident.span());
         }
@@ -808,16 +822,37 @@ impl Index {
         self.file.found.push((self.site(span), event));
     }
 
-    /// A possible declaration of a macro's parsed input also stands in the
-    /// invocation's module, since the expansion can lift it out of an
-    /// inline module of the input.
-    fn push_quoted(&mut self, span: Span, event: impl Fn() -> Event) {
-        if !self.macro_names.is_empty() && self.macro_inline != self.inline_name() {
-            let mut site = self.site(span);
-            site.inline = self.macro_inline.clone();
-            self.file.found.push((site, event()));
+    /// A possible declaration of a macro's parsed input stands in the
+    /// invocation's module and block, since the expansion can lift it out
+    /// of an inline module or a block of the input, and in the block that
+    /// holds it.
+    fn push_quoted(
+        &mut self,
+        span: Span,
+        event: impl Fn(Option<(super::Place, super::Place)>) -> Option<Event>,
+    ) {
+        let mut placed = Vec::new();
+        if self.macro_names.is_empty() {
+            placed.push((self.site(span), self.block));
+        } else {
+            let mut invocation = self.site(span);
+            invocation.owner = self.macro_owner;
+            if self.macro_inline != self.inline_name() {
+                let mut site = self.site(span);
+                site.inline = self.macro_inline.clone();
+                site.owner = self.macro_owner;
+                placed.push((site, self.macro_block));
+            }
+            placed.push((invocation, self.macro_block));
+            if self.block != self.macro_block {
+                placed.push((self.site(span), self.block));
+            }
         }
-        self.push(span, event());
+        for (site, block) in placed {
+            if let Some(event) = event(block) {
+                self.file.found.push((site, event));
+            }
+        }
     }
 
     fn error(&mut self, span: Span, message: impl Into<String>) {
@@ -1094,11 +1129,7 @@ impl Index {
             _ => None,
         };
         let previous = self.owner;
-        // An item of a macro's parsed input stays with the invocation's
-        // owner, so pruning keeps its possible declarations with the
-        // invocation.
         if self.owner == 0
-            && self.macro_names.is_empty()
             && let Some(candidate) = candidate
         {
             for attr in item_attrs(item) {
@@ -1164,11 +1195,12 @@ impl Index {
         }
     }
 
-    /// A known-false item or member of a macro's input is a possible
-    /// declaration of each name it holds, since the expansion decides which
-    /// attributes the item keeps: its constants, statics and imports, the
-    /// tokens of its macros and unparsed syntax, and its `#[path]` modules.
-    /// Its sinks and literals stay out of the evidence.
+    /// A known-false part of a macro's input is a possible declaration of
+    /// each name it holds, since the expansion decides which attributes the
+    /// part keeps: its constants, statics and imports, and each rule-named
+    /// word of its macros and unparsed syntax, which an item-position macro
+    /// can declare. The scan reports an error for each module declaration
+    /// or rule sink that `walk` records in `Declared`.
     fn disabled_input(&mut self, walk: impl FnOnce(&mut Declared)) {
         let Some(origin) = self.macro_names.last().cloned() else {
             return;
@@ -1180,12 +1212,33 @@ impl Index {
         }
         for tokens in &declared.streams {
             self.opaque_at(tokens.span(), &origin, tokens, OpaqueSource::Syntax);
+            let mut words = BTreeSet::new();
+            collect_words(tokens, &mut words);
+            words.retain(|word| rule_name(word));
+            if !words.is_empty() {
+                self.push_quoted(tokens.span(), |block| {
+                    Some(Event::Opaque {
+                        name: origin.clone(),
+                        words: words.clone(),
+                        constants: BTreeSet::new(),
+                        sink: false,
+                        module: false,
+                        item: true,
+                        block,
+                        wide: false,
+                        definition: false,
+                    })
+                });
+            }
         }
         for span in declared.modules {
             self.error(
                 span,
                 format!("opaque {origin} can hide a module declaration"),
             );
+        }
+        for span in declared.sinks {
+            self.error(span, format!("opaque {origin} can hide a rule sink"));
         }
     }
 
@@ -1274,6 +1327,8 @@ impl<'ast> Visit<'ast> for Index {
             } else {
                 visit::visit_expr(self, expr);
             }
+        } else {
+            self.disabled_input(|declared| declared.visit_expr(expr));
         }
     }
 
@@ -1287,7 +1342,9 @@ impl<'ast> Visit<'ast> for Index {
         }
         // The macro's expansion decides which modules its input declares.
         if let Some(origin) = self.macro_names.last() {
-            if path.is_some() {
+            // A macro expansion can emit an external `mod` outside its
+            // enclosing inline module in the macro input.
+            if path.is_some() || item.content.is_none() && self.macro_inline != self.inline_name() {
                 self.error(
                     item.ident.span(),
                     format!("opaque {origin} can hide a module declaration"),
@@ -1545,6 +1602,7 @@ impl<'ast> Visit<'ast> for Index {
             {
                 if self.macro_names.is_empty() {
                     self.macro_block = self.block;
+                    self.macro_owner = self.owner;
                     self.macro_inline = self.inline_name();
                 }
                 self.macro_names.push(path);
@@ -1751,6 +1809,13 @@ impl<'ast> Visit<'ast> for Index {
                     self.push(field.span(), Event::Sink(value));
                 }
                 self.visit_field_value(field);
+            } else {
+                self.disabled_input(|declared| {
+                    declared.visit_field_value(field);
+                    if violation {
+                        declared.sinks.push(field.span());
+                    }
+                });
             }
         }
         if let Some(rest) = &expr.rest {
@@ -1779,7 +1844,7 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
         let Some(attrs) = self.checked_attrs(&local.attrs) else {
-            return;
+            return self.disabled_input(|declared| declared.visit_local(local));
         };
         let typed = match &local.pat {
             Pat::Type(pat) if !attrs.conditional => type_name(&pat.ty),
@@ -1865,22 +1930,19 @@ impl<'ast> Visit<'ast> for Index {
             for attr in &node.attrs {
                 self.visit_attribute(attr);
             }
-            let block = if self.macro_names.is_empty() {
-                self.block
-            } else {
-                self.macro_block
-            };
-            if let Some(block) = block
-                && let Some(last) = node.mac.path.segments.last()
-            {
+            if let Some(last) = node.mac.path.segments.last() {
                 let name = name(&last.ident);
-                self.push_quoted(node.mac.path.span(), || Event::Invocation {
-                    name: name.clone(),
-                    block,
+                self.push_quoted(node.mac.path.span(), |block| {
+                    block.map(|block| Event::Invocation {
+                        name: name.clone(),
+                        block,
+                    })
                 });
             }
             self.macro_return(&node.mac);
             self.macro_tokens(&node.mac, true, None, false);
+        } else {
+            self.disabled_input(|declared| declared.visit_stmt_macro(node));
         }
     }
 
@@ -2042,6 +2104,7 @@ impl Index {
         {
             if self.macro_names.is_empty() {
                 self.macro_block = self.block;
+                self.macro_owner = self.owner;
                 self.macro_inline = self.inline_name();
             }
             // An item-position macro can expand its input's names into items
@@ -2057,31 +2120,23 @@ impl Index {
                 for ident in &declared.names {
                     words.remove(&name(ident));
                 }
-                // Nested macros and unparsed syntax record their own words.
-                for tokens in &declared.streams {
-                    let mut nested = BTreeSet::new();
-                    collect_words(tokens, &mut nested);
-                    words.retain(|word| !nested.contains(word));
-                }
                 words.retain(|word| rule_name(word));
             }
             if !words.is_empty() {
-                let event = Event::Opaque {
-                    name: path.clone(),
-                    words,
-                    constants: BTreeSet::new(),
-                    sink: false,
-                    module: false,
-                    item: true,
-                    block: if self.macro_names.is_empty() {
-                        self.block
-                    } else {
-                        self.macro_block
-                    },
-                    wide: false,
-                    definition: false,
-                };
-                self.push(mac.path.span(), event);
+                let origin = path.clone();
+                self.push_quoted(mac.path.span(), |block| {
+                    Some(Event::Opaque {
+                        name: origin.clone(),
+                        words: words.clone(),
+                        constants: BTreeSet::new(),
+                        sink: false,
+                        module: false,
+                        item: true,
+                        block,
+                        wide: false,
+                        definition: false,
+                    })
+                });
             }
             self.macro_names.push(path);
             for item in &items {
@@ -2269,17 +2324,18 @@ impl Index {
             return;
         };
         let origin = origin.clone();
-        let block = self.macro_block;
-        self.push_quoted(ident.span(), || Event::Opaque {
-            name: origin.clone(),
-            words: BTreeSet::new(),
-            constants: BTreeSet::from([name(ident)]),
-            sink: false,
-            module: false,
-            item: false,
-            block,
-            wide: false,
-            definition: false,
+        self.push_quoted(ident.span(), |block| {
+            Some(Event::Opaque {
+                name: origin.clone(),
+                words: BTreeSet::new(),
+                constants: BTreeSet::from([name(ident)]),
+                sink: false,
+                module: false,
+                item: false,
+                block,
+                wide: false,
+                definition: false,
+            })
         });
     }
 
@@ -2359,9 +2415,11 @@ impl Index {
     }
 
     fn path_import(&mut self, span: Span, name: String, source: Vec<String>, type_only: bool) {
-        // The macro decides what its input expands to, so an import there
-        // binds no name the resolver follows.
-        if !self.macro_names.is_empty() {
+        // The macro controls expansion, so the resolver skips imports at the
+        // invocation level. In nested blocks of the macro input, the scan
+        // records the import as conditional.
+        let quoted = !self.macro_names.is_empty();
+        if quoted && self.block == self.macro_block {
             return;
         }
         let source = self.module_path(source);
@@ -2372,7 +2430,7 @@ impl Index {
                 source,
                 block: self.block,
                 type_only,
-                conditional: self.conditional_import,
+                conditional: quoted || self.conditional_import,
             },
         );
     }
@@ -2693,6 +2751,8 @@ impl Index {
                 self.visit_expr(&arm.body);
             }
             self.scopes.pop();
+        } else {
+            self.disabled_input(|declared| declared.visit_arm(arm));
         }
     }
 
@@ -2715,7 +2775,7 @@ impl Index {
 
     fn return_expr(&mut self, expr: &Expr) {
         if !self.active(expr_attrs(expr)) {
-            return;
+            return self.disabled_input(|declared| declared.visit_expr(expr));
         }
         match expr {
             Expr::Paren(node) => {
@@ -3097,6 +3157,14 @@ impl Index {
         }
         if words.contains("mod") && !quoting {
             let inline = self.inline_name();
+            // A macro expansion can emit a `mod` outside its enclosing
+            // inline module in the macro input.
+            if !self.macro_names.is_empty() && self.macro_inline != inline {
+                self.error(
+                    span,
+                    format!("opaque {origin} can hide a module declaration"),
+                );
+            }
             self.file
                 .possible_modules
                 .extend(words.iter().map(|word| format!("{inline}{word}/")));
@@ -3107,23 +3175,18 @@ impl Index {
         // or rename a rule sink in a shape the readers do not model.
         sink |= words.contains("type") && words.contains("Violation")
             || words.contains("Failure") && (words.contains("Violation") || words.contains("type"));
-        // Inside a macro's parsed input the invocation's block holds what
-        // the expansion writes.
-        let block = if self.macro_names.is_empty() {
-            self.block
-        } else {
-            self.macro_block
-        };
-        self.push_quoted(span, || Event::Opaque {
-            name: origin.to_owned(),
-            words: words.clone(),
-            constants: constants.clone(),
-            sink,
-            module,
-            item: matches!(source, OpaqueSource::Macro { item: true, .. }),
-            block,
-            wide: matches!(source, OpaqueSource::Attribute),
-            definition,
+        self.push_quoted(span, |block| {
+            Some(Event::Opaque {
+                name: origin.to_owned(),
+                words: words.clone(),
+                constants: constants.clone(),
+                sink,
+                module,
+                item: matches!(source, OpaqueSource::Macro { item: true, .. }),
+                block,
+                wide: matches!(source, OpaqueSource::Attribute),
+                definition,
+            })
         });
     }
 }
