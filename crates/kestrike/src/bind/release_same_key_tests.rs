@@ -857,6 +857,69 @@ fn a_multipath_route_is_the_eni_s_only_with_every_next_hop_on_the_eni() {
     }
 }
 
+/// A next hop is a `nexthop` word the reader takes as one. The same word
+/// as a device's name, or as the name the host gives a protocol, a scope
+/// or a realm, is that attribute's value and no next hop. A route of the
+/// ENI that lists such a word is the ENI's, and so is a multipath route
+/// with every next hop on the ENI and a realm of that name on one of them:
+/// the recorded route under its key is replaced, as on a host with no
+/// other route. The word stays what it stands for: a route of another
+/// device named `nexthop` is that device's, and a route with that protocol
+/// and a next hop that names no device is not the ENI's, and the recorded
+/// route is appended.
+#[test]
+fn a_word_spelled_nexthop_that_is_an_attribute_s_value_counts_as_no_next_hop() {
+    let read = |links: &str, complete: &str| {
+        let output = format!("{links}{complete}");
+        let host = HostRoutes::read(&output, 6).expect("the route read reads");
+        host.verb("10.9.0.0/16 via 10.0.1.1 metric 5")
+    };
+    let eni_named = LINK_LINES.replace("6: ens6:", "6: nexthop:");
+    let other_named = LINK_LINES.replace("7: ens7:", "7: nexthop:");
+    let read: Vec<_> = [
+        (
+            eni_named.as_str(),
+            "10.9.0.0/16 via 10.0.1.1 dev nexthop metric 5 \n",
+        ),
+        (
+            LINK_LINES,
+            "10.9.0.0/16 via 10.0.1.1 dev ens6 proto nexthop metric 5 \n",
+        ),
+        (
+            LINK_LINES,
+            "10.9.0.0/16 dev ens6 scope nexthop metric 5 \n",
+        ),
+        (
+            LINK_LINES,
+            "10.9.0.0/16 metric 5 \\\tnexthop via 10.0.1.1 realm nexthop dev ens6 weight 1 \\\tnexthop via 10.0.1.2 dev ens6 weight 1 \n",
+        ),
+        (
+            other_named.as_str(),
+            "10.9.0.0/16 via 10.0.2.1 dev nexthop metric 5 \n",
+        ),
+        (
+            LINK_LINES,
+            "10.9.0.0/16 proto nexthop metric 5 \\\tnexthop via 10.0.1.1 dev ens6 weight 1 \\\tnexthop via 10.0.1.2 weight 1 \n",
+        ),
+    ]
+    .into_iter()
+    .map(|(links, complete)| read(links, complete))
+    .collect();
+    assert_eq!(
+        read,
+        [
+            Some("replace"),
+            Some("replace"),
+            Some("replace"),
+            Some("replace"),
+            Some("append"),
+            Some("append"),
+        ],
+        "the ENI named `nexthop`, a protocol, a scope and a realm of that name, another device of that \
+         name, and a next hop with no device behind such a protocol"
+    );
+}
+
 /// `ip` prints a name that holds `@` as it prints a name with its lower
 /// device behind it, so the ENI's link word `data@blue` can spell the names
 /// `data@blue` and `data`. A name is the ENI's where its link word can

@@ -1877,7 +1877,9 @@ struct RouteWords<'r> {
     /// device a listing that is not by device names with `dev`.
     object: bool,
     device: Option<&'r str>,
-    /// The device each next hop of a multipath route names.
+    /// How many next hops a multipath route lists, each behind a `nexthop`
+    /// word that is no other word's value, and the device each names.
+    nexthops: usize,
     hops: Vec<&'r str>,
     /// The listed words of a strictly read route without the `linkdown` and
     /// `dead` state flags; empty for any other read.
@@ -1966,8 +1968,8 @@ impl<'r> RouteWords<'r> {
     /// A read that is not `strict` passes over a word it does not know, for
     /// a route recorded under an earlier admission rule and for a host
     /// route the capture records nothing of, and keeps what such a route
-    /// lists beyond a route of the device: `encap`, `nhid`, `dev` and the
-    /// `dev` of each `nexthop`. Behind an `encap` word it takes the word
+    /// lists beyond a route of the device: `encap`, `nhid`, `dev`, and each
+    /// `nexthop` with its `dev`. Behind an `encap` word it takes the word
     /// after `link_dev`, `oif`, `iif`, `in`, `out` and `xmit` as that word's
     /// name, of a device or of a program, whatever it spells, and returns
     /// `None` where the name is missing.
@@ -2006,6 +2008,7 @@ impl<'r> RouteWords<'r> {
             source: None,
             object: false,
             device: None,
+            nexthops: 0,
             hops: Vec::new(),
             words: kept,
         };
@@ -2053,7 +2056,10 @@ impl<'r> RouteWords<'r> {
                 }
                 "dev" if !strict && multipath => route.hops.push(*words.next()?),
                 "dev" if !strict => route.device = Some(*words.next()?),
-                "nexthop" if !strict => multipath = true,
+                "nexthop" if !strict => {
+                    multipath = true;
+                    route.nexthops += 1;
+                }
                 "nexthop" => return None,
                 "src" => {
                     let source = *words.next()?;
@@ -2788,7 +2794,10 @@ impl<'o> HostRoutes<'o> {
     /// A route of the complete listing is the ENI's where it is of no
     /// device-less type, holds no `encap` block, and names the ENI's device
     /// and no other: as its one device, or on every next hop of a multipath
-    /// route, each of which names its device. A name is the ENI's where the
+    /// route, each of which names its device. A next hop is a `nexthop`
+    /// word the reader takes as one: the same word as a device's name or as
+    /// the name the host gives a protocol, scope, table or realm is that
+    /// attribute's value. A name is the ENI's where the
     /// second word of the one link line its index leads can spell it, as
     /// the whole word or as the part ahead of one of its `@`, and the word
     /// of no other link line can.
@@ -2900,11 +2909,10 @@ impl<'o> HostRoutes<'o> {
                     .collect()
             });
             let device_less = route.kind.is_some_and(|kind| DEVICE_LESS.contains(&kind));
-            let hops = listed.iter().filter(|word| **word == "nexthop").count();
             let mut devices = route.device.iter().chain(&route.hops).peekable();
             let ours = !device_less
                 && !route.encap
-                && route.hops.len() == hops
+                && route.hops.len() == route.nexthops
                 && devices.peek().is_some()
                 && devices.all(|device| names.contains(device));
             if !ours {
