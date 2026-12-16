@@ -1,6 +1,7 @@
 //! [`held`] holds a driver's samples file to the schedule its workload file and seed give: the
 //! key and the sizes of each row, the intended send of each steady GET, the pairing of fills
-//! with misses, the order of each closed loop's starts, the instant behind which the saturation
+//! with misses, the order of the steady GETs' first attempts, the order of each closed loop's
+//! starts, the instant behind which the saturation
 //! phase starts no row, the requests in flight and the closing line's counts. It does not
 //! authenticate the file. When a request ended, how it ended and how many requests the
 //! saturation phase made are the file's word alone: a program between the driver and this
@@ -13,7 +14,13 @@
 //! order. The `steady` GET rows are the first `requests_per_second * steady_s` rows of the open
 //! section, each intended at the phase's `begin_us` plus its offset; a fill stands directly
 //! behind a miss of its key and intended time and is first tried at or behind that miss's end,
-//! and each miss holds a fill row directly behind it, acknowledged or not. The `saturation` rows
+//! and each miss holds a fill row directly behind it, acknowledged or not. Each steady GET is
+//! first tried at or behind the steady GET before it: the driver's open loop offers the calls
+//! whose time has come in the tape's order, reads its one monotonic clock at each offer and
+//! keeps a call's first offer through every `busy` answer. A fill is first offered once its
+//! miss is read, whatever GETs were offered meanwhile, and a `busy` answer can admit a later
+//! GET ahead of an earlier one, so that order holds no fill's first attempt and no steady
+//! row's start. The `saturation` rows
 //! follow the saturation section in order, from its start again where it ends. Every row's
 //! `bytes` is the body size of its key's class, and every hit's `compared` the metadata and body
 //! size of that class. Each row of a closed-loop phase starts at or behind the row before it: a
@@ -72,11 +79,21 @@ const LATE: &str = "is started at or behind the phase's begin_us plus the worklo
 /// other requests than a run made.
 const BACKWARD: &str = "is started ahead of the row before it";
 
+/// The refusal of a steady GET first tried ahead of the steady GET before it, a fill between
+/// the two or none. The open loop of the steady phase offers the calls whose time has come in
+/// the tape's order, each offer behind its own reading of the driver's one monotonic clock, and
+/// a call keeps the reading of its first offer however often the client answers `busy`. So the
+/// first attempts of a run's steady GETs never run backwards in the rows' order, and two of
+/// them may hold one stamp. The record's `lag_us` reads a first attempt, and a file whose
+/// first attempts part from that order holds other offers than a run made.
+const REVERSED: &str = "is a GET first tried ahead of the steady GET before it";
+
 /// Every point that reads no tape row is held ahead of the tape's build, the points that ask
 /// the allocator for nothing first: the header's kind, digest and seed; the workload file's
 /// `restart_span_s` against its `steady_s`; the count of the load rows; the count of the steady
 /// GET rows; the saturation phase's span and the start of each of its rows; the closing line's counts; each steady fill against
 /// the miss directly ahead of it and each steady miss against the row directly behind it; the
+/// first attempts of the steady GETs in the rows' order; the
 /// starts of the two closed loops' rows in the rows' order; and
 /// the requests in flight of the two closed loops. The workload file and the file's own rows fix
 /// each of them, so a file that differs in one is refused with no tape row made. The rows are
@@ -90,6 +107,7 @@ const BACKWARD: &str = "is started ahead of the row before it";
 /// rows, then the first GET past them; the saturation phase's span, then its first row started
 /// at or behind its begin plus `saturation_s`; the closing line's counts;
 /// the steady rows in the file's order, a fill that answers no miss or a miss with no fill; the
+/// first steady GET first tried ahead of the steady GET before it; the
 /// first load row started ahead of the row before it, then the first such saturation row; the
 /// requests in flight of the load phase, then of the saturation phase; each phase's rows in
 /// the file's order, a row's place on the tape ahead of its sizes. A row's point holds the
@@ -175,6 +193,13 @@ pub(super) fn held(workload: &Workload, driven: &Driven) -> Result<(), String> {
     }
     if missed.is_some() {
         return Err(refuse(steady, steady.entries.len() - 1, UNFILLED));
+    }
+    let mut tried = 0;
+    for (at, row) in (0..).zip(&steady.entries).filter(|(_, row)| !row.fill) {
+        if row.attempted_us < tried {
+            return Err(refuse(steady, at, REVERSED));
+        }
+        tried = row.attempted_us;
     }
 
     let concurrency = workload.concurrency();

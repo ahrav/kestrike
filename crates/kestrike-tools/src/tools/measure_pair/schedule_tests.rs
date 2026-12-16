@@ -16,10 +16,12 @@ use crate::measure::workload::Workload;
 
 /// The refusals of the steady phase's rows as the command prints them, a row's behind its line
 /// number: a GET intended off its tape row's offset, a fill that answers no miss, a miss with no
-/// fill, a phase short of its GET rows and the first GET past them.
+/// fill, a GET first tried ahead of the steady GET before it, a phase short of its GET rows and
+/// the first GET past them.
 const OFF_TIME: &str = "is intended off its tape row's offset";
 const UNANSWERED: &str = "is a fill that answers no miss directly ahead of it";
 const UNFILLED: &str = "is a miss with no fill directly behind it";
+const REVERSED: &str = "is a GET first tried ahead of the steady GET before it";
 const SHORT: &str = "the steady phase ends ahead of the open rows the tape gives it";
 const OVER: &str = "is a GET behind the last open row the tape gives the steady phase";
 const SPAN: &str = "the saturation phase spans less than the workload file's saturation_s";
@@ -69,6 +71,30 @@ fn late_hit(lines: &[String]) -> usize {
     rows(lines, "steady").find(late).expect("a hit tried late")
 }
 
+/// The place of the first steady GET of `lines` with the outcome `mark` that ends more than a
+/// microsecond behind the start of the GET `gap` rows behind it, so it can be first tried and
+/// started behind that GET's first attempt or start and ahead of its own end. Behind a hit
+/// the next GET stands one row on, and behind a miss two, past the miss's fill.
+fn outlasting(lines: &[String], mark: &str, gap: usize) -> usize {
+    let steady = rows(lines, "steady");
+    let outlasts = |at: &usize| {
+        let next = at + gap;
+        lines[*at].contains(mark)
+            && next < steady.end
+            && lines[next].contains("\"get\"")
+            && number(&lines[*at], 2) > number(&lines[next], 1) + 1
+    };
+    let found = steady.clone().find(outlasts);
+    found.expect("a steady GET that ends behind the start of the next")
+}
+
+/// `lines` with the steady GET row `at` first tried and started at `stamp`, its intended send
+/// and its end as they were.
+fn tried_at(lines: &[String], at: usize, stamp: u64) -> Vec<String> {
+    let row = with(&with(&lines[at], 8, stamp), 1, stamp);
+    edited(lines, |lines| lines[at] = row)
+}
+
 /// `lines` with `add` added to the member `place` of the row `at`.
 fn raised(lines: &[String], at: usize, place: usize, add: u64) -> Vec<String> {
     let mut lines = lines.to_vec();
@@ -110,7 +136,8 @@ fn closed(mut lines: Vec<String>, changes: &[(&str, i64)]) -> Vec<String> {
 /// the fill still answers its miss and the pair alone leaves the tape; a fill's key, its intended send and its first attempt
 /// against that miss's end, a fill behind a GET that did not miss and a second fill behind one
 /// miss; a miss
-/// with no fill row behind it, ahead of another GET and as the phase's last row; the order of
+/// with no fill row behind it, ahead of another GET and as the phase's last row; a steady GET
+/// first tried behind the first attempt of the GET on the row behind it; the order of
 /// the saturation rows in the section's second pass; a row's bytes in each phase, in a steady
 /// miss and in a steady fill; a row of each closed loop started ahead of the row before it, in a
 /// file that holds no more requests in flight for it; the requests in flight in each closed
@@ -173,6 +200,10 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
         )
     };
     let digest = workload().sha256().to_owned();
+    // A steady hit first tried and started a microsecond behind the first attempt of the GET
+    // on the row behind it, ahead of its own end.
+    let slow = outlasting(&base, "\"hit\"", 1);
+    let reversed = tried_at(&base, slow, number(&base[slow + 1], 8) + 1);
     let spanned = number(&base[saturation.start + 5], 1);
     // The last saturation row intended a microsecond ahead of the phase's begin plus
     // `saturation_s` and started a microsecond behind it, in a phase that closes 10,000
@@ -281,6 +312,7 @@ fn each_point_of_the_driver_s_schedule_refuses_the_file_that_differs_in_it() {
             ),
             row(fill + 1, UNANSWERED),
         ),
+        (reversed, row(slow + 1, REVERSED)),
         (
             exchanged(&base, turn),
             row(turn, "is not the tape's saturation row"),
@@ -414,7 +446,8 @@ fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
 /// fixture with one steady GET over, a saturation phase a microsecond short, a saturation row
 /// started at the phase's begin plus `saturation_s`, one more hit in
 /// its closing line, a steady fill left out, the last steady row read as a miss with no fill
-/// behind it, a fill of another key, a load row started ahead of the row before it, or a fifth
+/// behind it, a fill of another key, a steady GET first tried ahead of the GET before it, a
+/// load row started ahead of the row before it, or a fifth
 /// request in
 /// flight in the load phase is refused for less than 4 KiB, and with a fifth request in
 /// flight in the saturation phase for less than 32 KiB, the two edges a row of the two sweeps.
@@ -469,6 +502,7 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         &[("hits", -1), ("compared_bytes", -lost)],
     );
     let row = |at: usize, what: &str| format!("line {}: {what}", at + 1);
+    let slow = outlasting(&base, "\"hit\"", 1);
     let flown = |phase: &str| {
         format!(
             "the {phase} phase holds 5 requests in flight, above the workload file's concurrency of 4"
@@ -500,6 +534,12 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
             WORKLOAD,
             raised(&base, fill, 4, 1),
             row(fill, UNANSWERED),
+            1 << 12,
+        ),
+        (
+            WORKLOAD,
+            tried_at(&base, slow, number(&base[slow + 1], 8) + 1),
+            row(slow + 1, REVERSED),
             1 << 12,
         ),
         (
@@ -694,7 +734,8 @@ fn the_schedule_takes_each_file_the_form_allows() {
 /// every point behind it is refused by that point. The points, each with every later one
 /// planted as well: a seed the workload file does not list; a load row over; a steady GET
 /// over; a saturation phase a microsecond short; one more hit in the closing line; a fill of
-/// another key; a fifth request in flight in the load phase; and a steady GET of another key
+/// another key; a steady GET first tried ahead of the GET before it; a fifth request in flight
+/// in the load phase; and a steady GET of another key
 /// than its tape row. A workload file whose `restart_span_s` is above its `steady_s` is
 /// refused ahead of the count of the load rows.
 #[test]
@@ -705,6 +746,7 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
     let miss = steady.clone().find(|at| base[*at].contains("\"miss\""));
     let fill = miss.expect("a miss") + 1;
     let number = |at: usize, place: usize| fixtures::number(&base[at], place);
+    let slow = outlasting(&base, "\"hit\"", 1);
     let planted = |from: usize| {
         let mut lines = base.clone();
         let last = lines.len() - 1;
@@ -721,10 +763,13 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
         if from <= 5 {
             lines[fill] = with(&base[fill], 4, number(fill, 4) + 1);
         }
+        if from <= 6 {
+            lines = tried_at(&lines, slow, number(slow + 1, 8) + 1);
+        }
         if from <= 1 {
             lines.insert(load.end, spare_fill(&base, load.end - 1));
         }
-        if from <= 6 {
+        if from <= 7 {
             let crowding = load.start + 5;
             lines[crowding] = with(&base[crowding], 2, number(crowding, 2) + 10);
         }
@@ -741,6 +786,7 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
         SPAN.to_owned(),
         COUNTS.to_owned(),
         row(fill, UNANSWERED),
+        row(slow + 1, REVERSED),
         "the load phase holds 5 requests in flight, above the workload file's concurrency of 4"
             .to_owned(),
         row(hit, "is not the tape's open row"),
@@ -764,6 +810,68 @@ fn a_file_that_differs_in_several_points_is_refused_by_the_first() {
     let ended = desk.lines(&lines, &[]);
     assert_eq!((ended.code, ended.out.as_str()), (1, ""));
     assert!(ended.err[0].ends_with(SPARE), "{:?}", ended.err);
+}
+
+/// The driver's open loop offers the steady GETs whose time has come in the tape's order and
+/// keeps each call's first offer, so the first attempts of the steady GET rows never run
+/// backwards. Two files are refused at the line of the later GET, with no line; with
+/// `--record` each ending is the same and no entry stands at the record's path. In the first a
+/// hit is first tried and started a microsecond behind the first attempt of the GET on the
+/// row behind it, ahead of its own end. In the second a miss is, and the GET stands two rows
+/// behind it, past the miss's fill: the rule keeps the first attempt of the GET before a fill
+/// and reads none of the fill's.
+///
+/// The controls are taken with the fixture's own seven lines, since no latency reads a first
+/// attempt or a start: the hit first tried and started at the first attempt of the GET behind
+/// it, two offers of one stamp; the fixture itself, in which a fill is first tried behind the
+/// first attempt of the GET on the row behind it; and the hit started a microsecond behind
+/// the start of the GET behind it with its first attempt as it was, a later GET that the
+/// client admitted first.
+#[test]
+fn a_steady_get_first_tried_ahead_of_the_get_before_it_refuses_the_file() {
+    let base = driver();
+    let stamp = |at: usize, place: usize| number(&base[at], place);
+    let (hit, miss) = (
+        outlasting(&base, "\"hit\"", 1),
+        outlasting(&base, "\"miss\"", 2),
+    );
+    assert!(base[miss + 1].contains("\"fill\""), "{}", base[miss + 1]);
+    let row = |at: usize| format!("line {}: {REVERSED}", at + 1);
+    let desk = Desk::new();
+    for (lines, refusal) in [
+        (tried_at(&base, hit, stamp(hit + 1, 8) + 1), row(hit + 1)),
+        (tried_at(&base, miss, stamp(miss + 2, 8) + 1), row(miss + 2)),
+    ] {
+        let ended = desk.lines(&lines, &[]);
+        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{refusal}");
+        assert!(
+            ended.err[0].ends_with(&refusal),
+            "{refusal}: {:?}",
+            ended.err
+        );
+        desk.unrecorded(&text(&lines), &ended);
+    }
+
+    let steady = rows(&base, "steady");
+    let behind = |at: &usize| base[*at].contains("\"fill\"") && stamp(*at, 8) > stamp(at + 1, 8);
+    let fill = steady.clone().find(behind);
+    let fill = fill.expect("a fill first tried behind the first attempt of the next GET");
+    assert!(base[fill + 1].contains("\"get\""), "{}", base[fill + 1]);
+    let admitted_first = with(&base[hit], 1, stamp(hit + 1, 1) + 1);
+    let plain = desk.lines(&base, &[]);
+    assert_eq!(plain.code, 0, "{:?}", plain.err);
+    for (lines, what) in [
+        (
+            tried_at(&base, hit, stamp(hit + 1, 8)),
+            "two GETs first tried at one stamp",
+        ),
+        (
+            edited(&base, |lines| lines[hit] = admitted_first),
+            "a GET started behind the start of the GET behind it",
+        ),
+    ] {
+        assert_eq!(desk.lines(&lines, &[]), plain, "{what}");
+    }
 }
 
 /// Fails unless `judged` refuses the fixture with one steady GET intended a microsecond behind

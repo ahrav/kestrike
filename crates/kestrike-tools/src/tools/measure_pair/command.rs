@@ -48,7 +48,9 @@ row of it starts at or behind its begin plus saturation_s in microseconds, where
 it holds no closing line, and where it ends in a failed line, which the refusal names. A steady
 fill is refused unless it stands directly behind a miss of its key and intended send and is
 first tried at or behind that miss's end, and a steady miss unless a fill row stands directly
-behind it. Beside a
+behind it. A steady GET first tried ahead of the steady GET before it is refused, since the
+driver's open loop offers its calls in the tape's order; a fill's first attempt and a steady
+row's start are held to no such order. Beside a
 driver's file a workload file whose restart_span_s is above its steady_s is refused. The hit
 gate's file is refused where its header differs
 from the workload file, where its header plans more than 4,194,304 requests, the most one run of
