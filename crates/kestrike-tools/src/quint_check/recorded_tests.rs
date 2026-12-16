@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
+use std::sync::LazyLock;
 
 use super::case_tests::{array, fields, object, text};
 use super::dispatch::DETECT_WITNESS_REPLAY;
@@ -886,11 +887,13 @@ pub(super) fn control(document: &str, name: &str, count: usize) {
     controlled(document, name, count, same, &tree_model, compared);
 }
 
+/// The checkout's listing of every case, built once for all calls of [`traced`].
+static LISTED: LazyLock<Vec<Case>> = LazyLock::new(|| DISPATCH.cases(&tree()).unwrap());
+
 /// `traced` copies into `scratch` the committed traces that the replay cases of family `name` bind, each at
 /// its declared directory, so a recording that holds such a case compares in a tree of models.
 fn traced(name: &str, scratch: &Path) {
-    let listed = DISPATCH.cases(&tree()).unwrap();
-    let own = listed.iter().filter(|case| case.fields().family == name);
+    let own = LISTED.iter().filter(|case| case.fields().family == name);
     for declared in own.filter_map(|case| DISPATCH.replay_traces(case).unwrap()) {
         let from = top().join(declared.directory());
         let to = scratch.join(declared.directory());

@@ -2236,7 +2236,16 @@ entries the scans emitted joined by the replay with the side list `complete`
 took, and the host's own join of a cut lies outside the replay. At the three
 `crash` and three `load` steps no storage stands: the replay compares the
 decoded checkpoint, and at `load` the guard's verdict and the entries it
-admits. A mismatch names the trace, the state's index and the component. The
+admits. A mismatch names the trace, the state's index and the component. A
+model entry's insertion step stands, in every set that holds the entry,
+against the step word its publication gave its slot, zero ahead of one. A
+resident slot's tables must hold the entry its reservation took. A value
+outside the model's own domains agrees with nothing: an entry of the live,
+bound and retiring sets whose slot is none of the three or which a second of
+those entries also names, a free unit that is none of the four, a key that
+does not fit the storage key's byte, and a recipe entry that names a slot or
+a unit outside them. A reservation or a completion the storage refuses at a
+`bind` is that state's mismatch. The
 pass itself gives `t0` while it is in flight; where no pass is in flight the
 replay's reading of the insert clock at the `start` stands for it, since an
 abandoned or finished pass has no reader of it. The model's `phase` is read
@@ -2245,7 +2254,7 @@ at `load` alone, and its `snapshot`, `loaded`, `loadTurn` and `turn` nowhere.
 Two mappings stand between the model's sets and a slot's words: a completed
 owner's slot reads resident with a zero step word ahead of its publication,
 and a removal clears the step word where the model's retiring entry keeps its
-insertion step. A slot's incarnation is compared with the one its reservation
+insertion step, which stands against the step word its publication gave. A slot's incarnation is compared with the one its reservation
 took, which the model does not name. No step of the four traces disagrees.
 
 Together the traces take each of the nine choices of `step`: `bind` 7 times,
@@ -2268,15 +2277,26 @@ change the suffix did not record, a stage's unit writes and the journal lie
 outside the model and the replay.
 
 A driver that drops a `scan` or a `release` fails at that state, each of
-twenty recorded values changed alone fails its trace at the state it changes,
+twenty-nine recorded values changed alone fails its trace at the state it
+changes (among them an insertion step changed in a retiring, an emitted, a
+saved, a checkpoint and an admitted entry, a slot that the live and the
+retiring set both name, and a slot, a free unit and a key outside the
+model's),
 a recipe entry that names its recorded action with another slot or unit fails
 at the driver's reading that refuses it (the release's returned-slot check and
-the unit map's guard at `bind`), a trace of another model text is refused as
+the unit map's guard at `bind`), a recipe entry that names a slot or a unit
+outside the model's is refused as `recipe`, a trace of another model text is
+refused as
 `fixture model digest`, and a trace whose state count differs from its steps
 as `fixture steps`. Which of the two readings of `t0` the comparison takes
 while a pass is in flight has no committed control: the two are equal on
 every committed trace, and one mutant run, committed nowhere, failed by
-`reuse: state 3: t0`. The `capture-replay` case
+`reuse: state 3: t0`. Two more readings rest on a mutant run each, committed
+nowhere, since only a fault of the storage separates them: the entry a
+resident slot's tables hold, which a key stored one slot low failed by
+`reuse: state 6: slot 1`, and a reservation the storage refuses at a `bind`,
+which a reservation refused two units short of the longest free run failed by
+`overflow: state 5: bind reserve PayloadFull`. The `capture-replay` case
 makes the traces again with `capture_fixtures`, requires each to equal its
 committed fixture byte for byte and replays them, so a changed model fails
 it. The replay is a simulation result: it shows agreement on these four

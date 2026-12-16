@@ -28,10 +28,12 @@
 //! # What is compared
 //!
 //! A model unit stands for the extent its `bind` reserved, and a model entry for the checkpoint entry of its
-//! reservation, which names the slot, the key, the incarnation its reservation took and that extent. While
-//! the storage stands, at the initial state and after each of the 37 steps that are neither a `crash` nor a
-//! `load`, each state is compared on: the live, bound and retiring entries by slot, as the slot's state,
-//! incarnation and step word; the free units, as the allocator's free set through the unit map and its total;
+//! reservation, which names the slot, the key, the incarnation its reservation took and that extent; the entry's
+//! insertion step stands for the step word its publication gave the slot, zero ahead of one, in every set that
+//! holds the entry. While the storage stands, at the initial state and after each of the 37 steps that are
+//! neither a `crash` nor a `load`, each state is compared on: the live, bound and retiring entries by slot, as
+//! the slot's state, incarnation and step word, and for a resident slot as the entry its tables hold, which is
+//! its reservation's; the free units, as the allocator's free set through the unit map and its total;
 //! the free and owned counts of the raw ledger; the insert clock; the cursor while a pass is in flight and not
 //! abandoned, and that no pass stands where the model's phase is not `capture`; `t0`, which the pass itself
 //! gives while it is in flight and for which the replay's reading of the insert clock at the start, zero ahead
@@ -45,7 +47,11 @@
 //! three `crash` and three `load` steps no storage stands: the checkpoint is the decoded entries, and at
 //! `load` the guard's verdict stands against the model's alarm and the admitted entries against the entries
 //! the model's load binds. The model's `snapshot`, `loaded`, `loadTurn` and the turn counter are compared
-//! nowhere.
+//! nowhere. A value outside the model's own domains agrees with nothing: an entry of the live, bound and
+//! retiring sets whose slot is none of the three or which a second of those entries also names, a free unit
+//! that is none of the four, a key that does not fit the storage key's byte, and a recipe entry that names a
+//! slot or a unit outside them. A reservation or a completion the storage refuses at a `bind` is that state's
+//! mismatch.
 //!
 //! # What is not reached
 //!
@@ -74,7 +80,7 @@ use sha2::{Digest, Sha256};
 use super::extent::ExtentLocator;
 use super::keyops_replay_tests::{altered, n, plain, text};
 use super::publish_tests::{TRIES, budget, index_config, key, storage};
-use super::recovery::capture_tests::observed_completed;
+use super::recovery::capture_tests::try_observed_completed;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
 use super::{
@@ -145,7 +151,7 @@ enum Step {
 }
 
 impl Step {
-    /// The step a recipe entry names, as `bind(0,0)`, `publish(0)` or `scan`.
+    /// The step a recipe entry names, as `bind(0,0)`, `publish(0)` or `scan`, over the model's slots and units.
     fn parse(entry: &str) -> Option<Self> {
         let (name, arguments) = match entry.split_once('(') {
             Some((name, rest)) => (name, rest.strip_suffix(')')?),
@@ -158,6 +164,8 @@ impl Step {
             .collect::<Result<_, _>>()
             .ok()?;
         Some(match (name, arguments.as_slice()) {
+            (_, &[slot, ..]) if slot >= SLOTS => return None,
+            ("bind", &[_, unit]) if unit >= UNITS => return None,
             ("bind", &[slot, unit]) => Self::Bind {
                 slot,
                 unit: unit as i64,
@@ -246,9 +254,9 @@ fn declared(trace: &Value, i: usize) -> Result<Step, String> {
         .ok_or_else(|| "recipe".into())
 }
 
-/// The storage key of model key `k`.
-fn object(k: i64) -> crate::index::Key {
-    key(k as u8 + 1)
+/// The storage key of model key `k`, where `k` fits the key's byte.
+fn object(k: i64) -> Option<crate::index::Key> {
+    u8::try_from(k).ok()?.checked_add(1).map(key)
 }
 
 fn by_slot(mut entries: Vec<CaptureEntry>) -> Vec<CaptureEntry> {
@@ -263,15 +271,19 @@ struct Names {
     entries: BTreeMap<i64, CaptureEntry>,
     /// The extent words each model unit's reservation took.
     units: BTreeMap<i64, Vec<u64>>,
+    /// The step word each model incarnation's publication gave its slot.
+    steps: BTreeMap<i64, u64>,
 }
 
 impl Names {
-    /// The checkpoint entry model entry `e` stands for, where its slot, key and unit are the reservation's.
+    /// The checkpoint entry model entry `e` stands for, where its slot, key and unit are the reservation's and
+    /// its insertion step is the step word its publication gave the slot, zero ahead of one.
     fn entry(&self, e: &Entry) -> Option<&CaptureEntry> {
         let entry = self.entries.get(&e.id)?;
         let named = entry.slot() == e.slot
-            && entry.key == object(e.key)
-            && self.units.get(&e.unit) == Some(&entry.extents);
+            && Some(entry.key) == object(e.key)
+            && self.units.get(&e.unit) == Some(&entry.extents)
+            && self.steps.get(&e.id).copied().unwrap_or(0) == e.insert;
         named.then_some(entry)
     }
 
@@ -290,8 +302,8 @@ struct Replay<'s> {
     storage: &'s Storage<TestPlatform>,
     driver: Driver,
     names: Names,
-    /// The key and the owner of each bound slot, from its `bind` to its `publish`.
-    bound: BTreeMap<usize, (crate::index::Key, Completed<'s, TestPlatform>)>,
+    /// The model incarnation, the key and the owner of each bound slot, from its `bind` to its `publish`.
+    bound: BTreeMap<usize, (i64, crate::index::Key, Completed<'s, TestPlatform>)>,
     /// The key and the incarnation of each published slot, from its `publish` to its `remove`.
     live: BTreeMap<usize, (crate::index::Key, AllocationId)>,
     /// The pass's counter, from the `start`.
@@ -353,8 +365,9 @@ impl<'s> Replay<'s> {
                 storage.pool().claim_next(slot);
                 // The model's `bind` keys the entry by its slot and names it by the turn behind the step, which
                 // is the index of the state the step produces.
-                let key = object(slot as i64);
-                let (owner, entry) = observed_completed(storage, key);
+                let key = object(slot as i64).ok_or("bind of a slot with no key")?;
+                let (owner, entry) = try_observed_completed(storage, key)
+                    .map_err(|error| format!("bind {error}"))?;
                 if entry.slot() != slot {
                     return Err("bind took another slot".into());
                 }
@@ -367,13 +380,16 @@ impl<'s> Replay<'s> {
                 }
                 self.names.units.insert(unit, entry.extents.clone());
                 self.names.entries.insert(i as i64, entry);
-                self.bound.insert(slot, (key, owner));
+                self.bound.insert(slot, (i as i64, key, owner));
             }
             Step::Publish(slot) => {
-                let (key, owner) = self.bound.remove(&slot).ok_or("publish without an owner")?;
+                let (named, key, owner) =
+                    self.bound.remove(&slot).ok_or("publish without an owner")?;
                 let id = owner
                     .publish(TRIES, &mut budget())
                     .map_err(|(_, error)| format!("publish {error:?}"))?;
+                let word = storage.pool().steps()[slot].load(Ordering::Relaxed);
+                self.names.steps.insert(named, word);
                 self.live.insert(slot, (key, id));
             }
             Step::Start => {
@@ -451,6 +467,13 @@ impl<'s> Replay<'s> {
         let mut tables = access.tables();
         let slot_words: Vec<u64> = (0..SLOTS).map(|slot| tables.step(slot)).collect();
         let (free, raw) = (tables.extents().free_set(), tables.extents().ledger());
+        // What each resident slot's tables hold of its entry, read as a scan or a removal reads it.
+        let stored: Vec<Option<CaptureEntry>> = (0..SLOTS)
+            .map(|slot| match pool.gate_state(slot).0 {
+                SlotState::Resident => pool.capture_entry(&mut tables, slot).ok(),
+                _ => None,
+            })
+            .collect();
         access.release();
         // A completed owner's slot is resident ahead of its publication, with a zero step word.
         const SETS: [(&str, SlotState); 3] = [
@@ -458,23 +481,31 @@ impl<'s> Replay<'s> {
             ("bound", SlotState::Resident),
             ("retiring", SlotState::Retired),
         ];
+        let held: Vec<(Entry, SlotState)> = (SETS.iter())
+            .flat_map(|(set, held_as)| entries(st, set).into_iter().map(|e| (e, *held_as)))
+            .collect();
+        // A model entry names one of the slots, and no two entries of the three sets name the same one.
+        if let Some((e, _)) = held.iter().find(|(e, _)| e.slot >= SLOTS) {
+            return Err(format!("slot {}", e.slot));
+        }
         for (slot, word) in slot_words.into_iter().enumerate() {
             let (state, incarnation) = self.storage.slot_state(SlotIndex(slot)).unwrap();
-            let held = SETS.iter().find_map(|(set, held_as)| {
-                let e = entries(st, set).into_iter().find(|e| e.slot == slot)?;
-                Some((e, *held_as))
-            });
-            let agrees = match held {
-                None => (state, word) == (SlotState::Free, 0),
-                Some((e, held_as)) => self.names.entry(&e).is_some_and(|entry| {
+            let mut named = held.iter().filter(|(e, _)| e.slot == slot);
+            let agrees = match (named.next(), named.next()) {
+                (None, _) => (state, word) == (SlotState::Free, 0),
+                (Some(_), Some(_)) => false,
+                (Some((e, held_as)), None) => self.names.entry(e).is_some_and(|entry| {
                     let id = AllocationId::of_record_tag(entry.allocation);
                     // The removal clears the step word, where the model's retiring entry keeps its step.
-                    let insert = if held_as == SlotState::Retired {
+                    let insert = if *held_as == SlotState::Retired {
                         0
                     } else {
                         e.insert
                     };
-                    (state, incarnation, word) == (held_as, id.incarnation(), insert)
+                    // The tables of a resident slot hold the entry its reservation took.
+                    let kept =
+                        *held_as != SlotState::Resident || stored[slot].as_ref() == Some(entry);
+                    kept && (state, incarnation, word) == (*held_as, id.incarnation(), insert)
                 }),
             };
             if !agrees {
@@ -494,6 +525,7 @@ impl<'s> Replay<'s> {
         let total: u64 = free.iter().map(|(_, held)| held).sum();
         let named = &self.names.units;
         if total != units.len() as u64
+            || units.iter().any(|unit| !(0..UNITS as i64).contains(unit))
             || (named.iter()).any(|(unit, extents)| is_free(extents) != units.contains(unit))
         {
             return Err("free units".into());
@@ -716,12 +748,13 @@ fn a_driver_that_drops_a_scan_or_a_release_fails_at_that_state() {
     }
 }
 
-/// Each of twenty recorded values, changed alone, fails its trace at the state it changes, on the component the
-/// value belongs to.
+/// Each of twenty-nine recorded values, changed alone, fails its trace at the state it changes, on the component
+/// the value belongs to: among them an entry's insertion step in each set that holds one, a slot that two of
+/// the live, bound and retiring sets name, and a slot, a free unit and a key outside the model's.
 #[test]
 fn an_altered_capture_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 20] = [
+    let rows: [(&str, &str, Edit); 29] = [
         ("reuse", "state 1: slot 0", |trace| {
             st(trace, 1)["bound"]["#set"][0]["insert"] = int(1);
         }),
@@ -782,6 +815,36 @@ fn an_altered_capture_trace_fails_at_the_state_it_changes() {
         ("reuse", "state 13: admitted entries", |trace| {
             st(trace, 13)["bound"] = empty();
         }),
+        ("reuse", "state 2: slot 0", |trace| {
+            let live = st(trace, 2)["live"].clone();
+            st(trace, 2)["retiring"] = live;
+        }),
+        ("reuse", "state 2: slot 3", |trace| {
+            let mut outside = st(trace, 2)["live"]["#set"][0].clone();
+            outside["slot"] = int(3);
+            st(trace, 2)["bound"] = serde_json::json!({ "#set": [outside] });
+        }),
+        ("reuse", "state 1: free units", |trace| {
+            st(trace, 1)["free"] = serde_json::json!({ "#set": [int(1), int(2), int(4)] });
+        }),
+        ("reuse", "state 2: slot 0", |trace| {
+            st(trace, 2)["live"]["#set"][0]["key"] = int(256);
+        }),
+        ("reuse", "state 4: slot 0", |trace| {
+            st(trace, 4)["retiring"]["#set"][0]["insert"] = int(2);
+        }),
+        ("visited", "state 4: emitted entries", |trace| {
+            st(trace, 4)["out"]["#set"][0]["insert"] = int(2);
+        }),
+        ("reuse", "state 11: side list", |trace| {
+            st(trace, 11)["side"]["#set"][0]["insert"] = int(2);
+        }),
+        ("reuse", "state 12: checkpoint", |trace| {
+            st(trace, 12)["checkpoint"]["#set"][0]["insert"] = int(2);
+        }),
+        ("reuse", "state 13: admitted entries", |trace| {
+            st(trace, 13)["bound"]["#set"][0]["insert"] = int(2);
+        }),
     ];
     for (name, error, edit) in rows {
         let failed = replay(&altered(fixture(name), edit), Driver::Faithful).unwrap_err();
@@ -790,8 +853,9 @@ fn an_altered_capture_trace_fails_at_the_state_it_changes() {
 }
 
 /// A trace of another model text, a trace whose state count differs from its steps and a trace off its
-/// declared recipe are refused before or at the step. A recipe entry that names its recorded action with
-/// another slot or unit reaches the driver, which refuses it by the reading it fails: the release's
+/// declared recipe are refused before or at the step; a recipe entry that names a slot or a unit outside the
+/// model's names no step. A recipe entry that names its recorded action with another slot or unit of the
+/// model's reaches the driver, which refuses it by the reading it fails: the release's
 /// returned-slot check and the unit map's guard at `bind`.
 #[test]
 fn a_capture_trace_of_another_model_text_state_count_or_recipe_is_refused() {
@@ -816,7 +880,13 @@ fn a_capture_trace_of_another_model_text_state_count_or_recipe_is_refused() {
         replay(&miscounted, Driver::Faithful).unwrap_err(),
         "fixture steps"
     );
-    for (index, entry) in [(0, "publish(0)"), (7, "complete"), (8, "scan(1)")] {
+    for (index, entry) in [
+        (0, "publish(0)"),
+        (7, "complete"),
+        (8, "scan(1)"),
+        (0, "bind(3,0)"),
+        (0, "bind(0,4)"),
+    ] {
         let undeclared = altered(fixture("reuse"), |trace| {
             trace["#meta"]["capture"]["recipe"][index] = entry.into();
         });
