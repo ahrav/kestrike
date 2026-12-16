@@ -3422,7 +3422,7 @@ fn a_failed_sync_of_a_rerun_s_output_holds_its_finding_unpublished_and_uncounted
     let host = Delegation::new("intake-rerun-sync");
     let kept = "printf 'the input' > \"$artifacts/first-failure.input\"\n\
                 printf '%s\\n' 'a claim' > \"$artifacts/first-failure.claim\"\n";
-    let single = format!("{kept}exit 1");
+    let single = format!("echo 'the rerun ran' >&2\n{kept}exit 1");
     let files = [
         ("first-failure.claim", "a claim\n"),
         ("first-failure.input", "the input"),
@@ -3433,7 +3433,7 @@ fn a_failed_sync_of_a_rerun_s_output_holds_its_finding_unpublished_and_uncounted
         let worker = worker_with(&case, "worker.sh", PASSING, COPYING, &single);
         let locked = claim(&plan.root).unwrap();
         let session = started(&plan, &worker, PEN, &locked).unwrap();
-        left(&session, "w0", &files);
+        let artifacts = left(&session, "w0", &files);
         let (run, arguments) = (session.held_run().unwrap(), ["--fuzz".into()]);
         let failure = Failure::new("campaign", &arguments, &run, OsStr::new("w0")).unwrap();
         let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
@@ -3454,11 +3454,13 @@ fn a_failed_sync_of_a_rerun_s_output_holds_its_finding_unpublished_and_uncounted
             filed,
             reached,
             (stored, listed, count(&plan.root, "a claim")),
+            names(&artifacts),
         )
     };
-    let (filed, reached, state) = rerun(None);
+    let (filed, reached, state, kept) = rerun(None);
     assert_eq!(filed.unwrap().rerun, Some("reproduced"));
     assert_eq!(state, (true, 1, Some(1)));
+    assert!(kept.is_empty(), "{kept:?}");
     let at = |step: Step| {
         let reached = reached.iter().enumerate();
         reached.filter(move |(_, reached)| **reached == step)
@@ -3474,10 +3476,11 @@ fn a_failed_sync_of_a_rerun_s_output_holds_its_finding_unpublished_and_uncounted
         "the sync precedes the read of the worker's output: {reached:?}"
     );
     let syncs = at(Step::Sync).filter(|(sync, _)| *sync < barrier).count();
-    let (held, reached, state) = rerun(Some(syncs));
+    let (held, reached, state, kept) = rerun(Some(syncs));
     assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
     assert_eq!(reached.last(), Some(&Step::Sync), "{reached:?}");
     assert_eq!(state, (false, 0, None));
+    assert_eq!(kept, files.map(|(file, _)| file));
 }
 
 #[test]
