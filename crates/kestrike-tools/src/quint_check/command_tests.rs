@@ -17,7 +17,7 @@ use crate::measurement_frame::test_support::{Opens, shell_word};
 use crate::paths::tests::Scratch;
 use crate::process::Held;
 use crate::quint_check::case_tests::{array, object, text, texts};
-use crate::quint_check::dispatch::Module;
+use crate::quint_check::dispatch::{Module, WitnessModel};
 use crate::quint_check::{CaseFields, Family, InputTexts, Refusal, Traces, recorded_tests};
 
 const DOCUMENT: &str = include_str!("command_recorded.json");
@@ -51,7 +51,10 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static MADE_MODULE: Module = Module {
-    witness_model: Some(MODEL),
+    witness_model: Some(WitnessModel {
+        file: MODEL,
+        bare_names: true,
+    }),
     cases: listed,
 };
 static MADE: Family = Family {
@@ -2207,49 +2210,85 @@ static FREE: Family = Family {
 };
 static MIXED_DISPATCH: Dispatch = Dispatch(&[("board", &FREE), ("burst", &MADE)]);
 
-/// `Witness` selects the file type and contents at the witness model path for a `MIXED_DISPATCH` run.
+const PREFIXED: &str = "prefixed.qnt";
+static PREFIXED_MODULE: Module = Module {
+    witness_model: Some(WitnessModel {
+        file: PREFIXED,
+        bare_names: false,
+    }),
+    cases: |_| Ok(Vec::new()),
+};
+static CLAIMS: Family = Family {
+    constants: &[],
+    module: &PREFIXED_MODULE,
+    inputs: no_inputs,
+    argv: no_argv,
+    binds_traces: Traces::None,
+};
+static THREE_DISPATCH: Dispatch =
+    Dispatch(&[("board", &FREE), ("burst", &MADE), ("claims", &CLAIMS)]);
+
+/// `Witness` selects the file type and contents at a witness model path of a [`run_beside`].
 #[derive(Clone, Copy)]
 enum Witness {
     /// With `Some(text)`, the writer sends `text` when a reader opens the pipe.
     /// With `None`, a blocking read-open waits until the test deadline.
     Pipe(Option<&'static str>),
     File(&'static str),
+    Committed,
 }
 
-/// `mixed_run` returns the exit, the standard error and the case calls of a `MIXED_DISPATCH` run with one `--case` per name of `chosen`.
-/// Each call holds the case's name and whether the load read the witness model.
 fn mixed_run(
     chosen: &'static [&'static str],
     witness: Witness,
 ) -> (u8, String, Vec<(String, bool)>) {
+    run_beside(&MIXED_DISPATCH, chosen, vec![(MODEL, witness)])
+}
+
+/// `run_beside` passes one `--case` per `chosen` name and returns the exit code, stderr, and recorded case calls.
+/// `run_beside` resolves each `models` file name relative to the `quint` source directory and places the entry's witness there.
+/// Each call holds the case's name and whether the load read the model of `burst`.
+fn run_beside(
+    dispatch: &'static Dispatch,
+    chosen: &'static [&'static str],
+    models: Vec<(&'static str, Witness)>,
+) -> (u8, String, Vec<(String, bool)>) {
     let row = row("the-selection-keeps-the-cases-order");
     within_deadline("a run beside a witness model", move || {
         let (scratch, top, _) = laid_out(row);
-        let model = top.0.join("quint").join(MODEL);
-        fs::remove_file(&model).unwrap();
-        let served = match witness {
-            Witness::Pipe(served) => {
-                let name = CString::new(model.as_os_str().as_bytes()).unwrap();
-                // SAFETY: `mkfifo` reads the NUL-terminated `name`, which outlives the call.
-                let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
-                assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
-                served
-            }
-            Witness::File(text) => {
-                fs::write(&model, text).unwrap();
-                None
-            }
-        };
-        let writer = served.map(|text| {
-            std::thread::spawn(move || {
-                let mut pipe = fs::OpenOptions::new().write(true).open(&model).unwrap();
-                pipe.write_all(text.as_bytes()).unwrap();
-            })
-        });
+        fs::remove_file(top.0.join("quint").join(MODEL)).unwrap();
+        let mut writers = Vec::new();
+        for (file, witness) in models {
+            let model = top.0.join("quint").join(file);
+            let served = match witness {
+                Witness::Pipe(served) => {
+                    let name = CString::new(model.as_os_str().as_bytes()).unwrap();
+                    // SAFETY: `mkfifo` reads the NUL-terminated `name`, which outlives the call.
+                    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+                    assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
+                    served
+                }
+                Witness::File(text) => {
+                    fs::write(&model, text).unwrap();
+                    None
+                }
+                Witness::Committed => {
+                    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+                    fs::copy(committed.join(file), &model).unwrap();
+                    None
+                }
+            };
+            writers.extend(served.map(|text| {
+                std::thread::spawn(move || {
+                    let mut pipe = fs::OpenOptions::new().write(true).open(&model).unwrap();
+                    pipe.write_all(text.as_bytes()).unwrap();
+                })
+            }));
+        }
         let environ = environ_of(row, &scratch);
         let interrupt = Interrupt::new();
         let setting = Setting {
-            dispatch: &MIXED_DISPATCH,
+            dispatch,
             environ: &environ,
             bound: START_BOUND,
             now: reading,
@@ -2269,7 +2308,7 @@ fn mixed_run(
             };
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let exit = command(&setting, &top.0, &args, &mut run, &mut out, &mut err);
-        if let Some(writer) = writer {
+        for writer in writers {
             writer.join().unwrap();
         }
         (exit, String::from_utf8(err).unwrap(), calls)
@@ -2296,6 +2335,68 @@ fn a_misspelt_case_of_a_family_without_a_model_is_refused_and_opens_no_witness_f
     let (exit, stderr, calls) = mixed_run(&["free", "board-typo"], Witness::Pipe(None));
     assert_eq!(exit, 2, "{stderr}");
     let refusal = "quint-check: error: unknown cases: ['board-typo']\n";
+    assert!(stderr.ends_with(refusal), "{stderr}");
+    assert_eq!(calls, []);
+}
+
+#[test]
+fn a_misspelt_bare_case_is_refused_once_the_models_that_declare_bare_names_are_read() {
+    // Only `burst` can supply a bare case matching `typo`.
+    // Opening the `claims` model pipe for reading would block until the test deadline.
+    let models = vec![
+        (MODEL, Witness::File("a\nb\n")),
+        (PREFIXED, Witness::Pipe(None)),
+    ];
+    let (exit, stderr, calls) = run_beside(&THREE_DISPATCH, &["free", "typo"], models);
+    assert_eq!(exit, 2, "{stderr}");
+    let refusal = "quint-check: error: unknown cases: ['typo']\n";
+    assert!(stderr.ends_with(refusal), "{stderr}");
+    assert_eq!(calls, []);
+
+    // `claims-typo` selects the `claims` model, and the pipe's writer returns once a reader opens the pipe.
+    let models = vec![
+        (MODEL, Witness::File("a\nb\n")),
+        (PREFIXED, Witness::Pipe(Some(""))),
+    ];
+    let (exit, stderr, calls) = run_beside(&THREE_DISPATCH, &["claims-typo"], models);
+    assert_eq!(exit, 2, "{stderr}");
+    let refusal = "quint-check: error: unknown cases: ['claims-typo']\n";
+    assert!(stderr.ends_with(refusal), "{stderr}");
+    assert_eq!(calls, []);
+}
+
+#[test]
+fn a_misspelt_bare_case_beside_the_committed_models_is_refused_once_the_session_model_is_read() {
+    const EXTENT: &str = "extent.qnt";
+    let placed = |pipe: Witness| {
+        let file = |(_, family): &(&str, &Family)| Some(family.module.witness_model?.file);
+        let witness = |file| {
+            (
+                file,
+                if file == EXTENT {
+                    pipe
+                } else {
+                    Witness::Committed
+                },
+            )
+        };
+        let models = DISPATCH.0.iter().filter_map(file).map(witness);
+        models.collect::<Vec<_>>()
+    };
+    // Dispatch reads the session model to resolve bare case names.
+    // Opening the `extent` model pipe for reading would block until the test deadline.
+    let chosen = &["tenure-typecheck", "reach-witnessNope"];
+    let (exit, stderr, calls) = run_beside(&DISPATCH, chosen, placed(Witness::Pipe(None)));
+    assert_eq!(exit, 2, "{stderr}");
+    let refusal = "quint-check: error: unknown cases: ['reach-witnessNope']\n";
+    assert!(stderr.ends_with(refusal), "{stderr}");
+    assert_eq!(calls, []);
+
+    // `extent-typo` selects the `extent` model, so the writer sends `extent.qnt` when a reader opens the pipe.
+    let served = Witness::Pipe(Some(include_str!("../../../../quint/extent.qnt")));
+    let (exit, stderr, calls) = run_beside(&DISPATCH, &["extent-typo"], placed(served));
+    assert_eq!(exit, 2, "{stderr}");
+    let refusal = "quint-check: error: unknown cases: ['extent-typo']\n";
     assert!(stderr.ends_with(refusal), "{stderr}");
     assert_eq!(calls, []);
 }

@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::Path;
 
 use super::case_tests::{array, fields, object, text};
-use super::dispatch::DETECT_WITNESS_REPLAY;
+use super::dispatch::{DETECT_WITNESS_REPLAY, WitnessModel};
 use super::names_tests;
 use super::{
     Case, CaseFields, Command, DISPATCH, Dispatch, Family, InputTexts, RUN_TABLE, Refusal, Traces,
@@ -921,7 +921,7 @@ pub(super) fn retired(document: &str, name: &str, count: usize) {
     let witnessed = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     let mut models: Vec<&str> = witnessed.chain([own.as_str()]).collect();
     models.sort_unstable();
     models.dedup();
@@ -1123,11 +1123,14 @@ fn the_listing_reads_the_witness_models_of_grace_lookup_reclaim_and_register_alo
                 .contains(&name)
                 .then(|| format!("{name}.qnt")),
         };
-        let model = family.module.witness_model.map(String::from);
+        let model = family
+            .module
+            .witness_model
+            .map(|model| model.file.to_owned());
         assert_eq!(model, wanted, "{name}");
     }
     for &(name, family) in DISPATCH.0 {
-        if let Some(file) = family.module.witness_model
+        if let Some(WitnessModel { file, .. }) = family.module.witness_model
             && !MODELS.iter().any(|(model, ..)| *model == name)
         {
             fs::copy(tree().join(file), dir.0.join(file)).unwrap();
@@ -1253,7 +1256,7 @@ fn modelled(dir: &Path, own: &[String]) -> std::path::PathBuf {
     let witnessed = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     let mut files: Vec<&str> = witnessed.chain(own.iter().map(String::as_str)).collect();
     files.sort_unstable();
     files.dedup();
@@ -1344,7 +1347,7 @@ fn the_report_saturation_watermark_and_window_recordings_hold_in_a_tree_without_
     let witnessed = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     let own = documents.map(|(name, ..)| format!("{name}.qnt"));
     let mut models: Vec<&str> = witnessed.chain(own.iter().map(String::as_str)).collect();
     models.sort_unstable();
@@ -1553,7 +1556,7 @@ fn a_row_recorded_with_null_texts_rejects_inputs_and_a_different_refusal() {
     let models = DISPATCH
         .0
         .iter()
-        .filter_map(|(_, f)| f.module.witness_model);
+        .filter_map(|(_, f)| Some(f.module.witness_model?.file));
     for file in models {
         fs::copy(tree().join(file), quint.join(file)).unwrap();
     }

@@ -73,10 +73,22 @@ pub(super) const DETECT_WITNESS_REPLAY: &str = "detect-witness-replay";
 
 /// Co-registered members of a group share one static module and its interleaved generator.
 pub(super) struct Module {
-    /// Source-relative UTF-8 model; the generator receives its text with normalized line endings.
-    pub(super) witness_model: Option<&'static str>,
+    /// With `Some(model)` the generator receives that model's text, and with `None` it receives `None`.
+    pub(super) witness_model: Option<WitnessModel>,
     /// The join generator supplies projections; dispatch prepends the join typecheck.
     pub(super) cases: fn(Option<&str>) -> Result<Vec<Case>, Refusal>,
+}
+
+/// A named load uses `bare_names` to select candidate files for unresolved bare names.
+#[derive(Clone, Copy)]
+pub(super) struct WitnessModel {
+    /// The loader resolves `file` relative to `source` and passes its text to the generator.
+    pub(super) file: &'static str,
+    /// A case name is prefixed when it starts with a registered family name followed by `-`.
+    /// Every other case name is bare.
+    /// `bare_names` is `true` when the generator lists a bare name.
+    /// A named load reads this model when a chosen bare name remains unresolved.
+    pub(super) bare_names: bool,
 }
 
 /// A case's owner supplies its input texts and argv, even when another module generated the case.
@@ -326,8 +338,8 @@ impl Dispatch {
         };
         loop {
             for &at in &round {
-                let Some(file) = witness(at) else { continue };
-                let path = source.join(file);
+                let Some(model) = witness(at) else { continue };
+                let path = source.join(model.file);
                 let failed = |e| Refusal(format!("{}: {e}", path.display()));
                 texts[at] = Some(read_model_closing(&path, &mut close).map_err(failed)?);
             }
@@ -347,7 +359,8 @@ impl Dispatch {
                 });
                 listed[at] = Some(cases);
             }
-            round = wanted(&slots, &listed, chosen);
+            let registered = |family: &str| self.registered(family).is_some();
+            round = wanted(&slots, &listed, chosen, registered);
             if round.is_empty() {
                 break;
             }
@@ -377,14 +390,16 @@ pub(super) fn named(case: &Case, name: &OsStr) -> bool {
 
 /// `wanted` returns unread slot indices in module order for the next witness-read round.
 /// `wanted` selects an unread slot when its group contains the owner family of a listed case named by `chosen`.
-/// `wanted` selects an unread slot when one of its families followed by `-` starts a chosen name that lacks a listed case.
+/// A name matching only unregistered `family-` prefixes is bare.
 /// For an unresolved chosen name with a registered `family-` prefix, listing the last matching slot completes the prefix search.
-/// When `round` is empty and an unresolved chosen name has no registered `family-` prefix, `wanted` selects the first unread slot, if any.
-/// The prefix search relies on each module alone generating the case names that start with one of its `family-` prefixes.
+/// The search for an unresolved bare name ends once every slot whose model declares `bare_names` is listed.
+/// The prefix search relies on each module alone generating the case names that start with one of its registered `family-` prefixes.
+/// The bare-name search relies on each witness module that generates a bare name declaring `bare_names`.
 fn wanted(
     slots: &[Slot<'_>],
     listed: &[Option<Vec<Case>>],
     chosen: &[impl AsRef<OsStr>],
+    registered: impl Fn(&str) -> bool,
 ) -> Vec<usize> {
     let cases = || listed.iter().flatten().flatten();
     let chosen = || chosen.iter().map(AsRef::as_ref);
@@ -392,7 +407,10 @@ fn wanted(
         let rest = name.as_encoded_bytes().strip_prefix(family.as_bytes());
         rest.is_some_and(|rest| rest.starts_with(b"-"))
     };
-    let prefixes = |at: usize, name: &OsStr| slots[at].0.iter().any(|family| starts(family, name));
+    let prefixes = |at: usize, name: &OsStr| {
+        let starts = |&family: &&str| registered(family) && starts(family, name);
+        slots[at].0.iter().any(starts)
+    };
     let open: Vec<&OsStr> = chosen()
         .filter(|&name| !cases().any(|case| named(case, name)))
         .collect();
@@ -405,9 +423,11 @@ fn wanted(
     let round: Vec<usize> = unread()
         .filter(|&at| owns(at) || open.iter().any(|name| prefixes(at, name)))
         .collect();
-    let unprefixed = |name: &&OsStr| !(0..slots.len()).any(|at| prefixes(at, name));
-    if round.is_empty() && open.iter().any(unprefixed) {
-        return unread().take(1).collect();
+    let bare = |name: &&OsStr| !(0..slots.len()).any(|at| prefixes(at, name));
+    if round.is_empty() && open.iter().any(bare) {
+        let lists_bare = |model: WitnessModel| model.bare_names;
+        let declared = |at: &usize| slots[*at].2.module.witness_model.is_some_and(lists_bare);
+        return unread().filter(declared).take(1).collect();
     }
     round
 }

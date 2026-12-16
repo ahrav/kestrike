@@ -58,6 +58,16 @@ const MADE_ROWS: Dispatch = Dispatch(&[
 ]);
 const EMPTY: Dispatch = Dispatch(&[]);
 
+const fn prefixed(file: &'static str) -> Option<WitnessModel> {
+    let bare_names = false;
+    Some(WitnessModel { file, bare_names })
+}
+
+const fn bare(file: &'static str) -> Option<WitnessModel> {
+    let bare_names = true;
+    Some(WitnessModel { file, bare_names })
+}
+
 fn fields(family: &str) -> CaseFields {
     let mut f = CaseFields::new("stray");
     f.family = family.into();
@@ -354,7 +364,7 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
             "allowance",
             &Family {
                 module: &Module {
-                    witness_model: Some("first.qnt"),
+                    witness_model: prefixed("first.qnt"),
                     cases: |model| {
                         assert_eq!(model, Some("a\nb\nc"));
                         CALLS.update(|n| n + 1);
@@ -368,7 +378,7 @@ fn all_model_reads_precede_generation_and_join_starts_with_typecheck() {
             "join",
             &Family {
                 module: &Module {
-                    witness_model: Some("last.qnt"),
+                    witness_model: prefixed("last.qnt"),
                     cases: |model| {
                         CALLS.update(|n| n + 1);
                         assert_eq!(model, Some("last"));
@@ -528,7 +538,7 @@ fn simulation_arguments_use_the_witnesses_of_their_listing() {
         "session",
         &Family {
             module: &Module {
-                witness_model: Some("model.qnt"),
+                witness_model: prefixed("model.qnt"),
                 cases: |model| {
                     let mut cases = vec![Case::try_from(CaseFields {
                         command: Command::Simulate,
@@ -632,7 +642,7 @@ fn callback_refusals_reach_the_caller_including_join_generation() {
 #[test]
 fn a_load_gives_each_member_of_a_group_the_witness_text_it_read() {
     static SHARED: Module = Module {
-        witness_model: Some("model.qnt"),
+        witness_model: prefixed("model.qnt"),
         cases: |_| Ok(Vec::new()),
     };
     const TABLE: Dispatch = Dispatch(&[
@@ -774,7 +784,7 @@ const WITNESSED: Dispatch = Dispatch(&[
         "extent",
         &Family {
             module: &Module {
-                witness_model: Some("extent.qnt"),
+                witness_model: bare("extent.qnt"),
                 cases: |model| lines("extent", model),
             },
             ..MADE
@@ -784,7 +794,7 @@ const WITNESSED: Dispatch = Dispatch(&[
         "grace",
         &Family {
             module: &Module {
-                witness_model: Some("grace.qnt"),
+                witness_model: prefixed("grace.qnt"),
                 cases: |model| lines("grace", model),
             },
             ..MADE
@@ -794,7 +804,7 @@ const WITNESSED: Dispatch = Dispatch(&[
         "pool",
         &Family {
             module: &Module {
-                witness_model: Some("pool.qnt"),
+                witness_model: prefixed("pool.qnt"),
                 cases: |model| lines("pool", model),
             },
             ..MADE
@@ -836,48 +846,55 @@ fn a_named_load_reads_the_witness_models_its_names_need_and_no_other() {
         assert_eq!(loaded.model("pool"), None);
     }
 
-    // No family name starts `bare`, so the load reads the first witness model in module order.
-    assert_eq!(refused(&["bare"]), Some(absent("pool.qnt")));
-    write("pool.qnt", "bare\n");
-    let loaded = load(&["bare"]).unwrap();
-    assert_eq!(names(&loaded), ["bare", "allowance-safety"]);
-    assert_eq!(loaded.model("grace"), None);
+    // A request for `bare` selects `extent.qnt` because `extent`, last in module order, is the only module that declares bare names.
+    assert_eq!(refused(&["bare"]), Some(absent("extent.qnt")));
+    write("extent.qnt", "bare\nextent-a\n");
+    // `pool.qnt` is absent, so a load that opens it is refused.
+    for chosen in [&["bare"][..], &["nope"], &["allowance-safety", "nope"]] {
+        let loaded = load(chosen).unwrap();
+        let listed = ["bare", "extent-a", "allowance-safety"];
+        assert_eq!(names(&loaded), listed, "{chosen:?}");
+        assert_eq!(loaded.models.len(), 1, "{chosen:?}");
+        assert_eq!(loaded.model("grace"), None, "{chosen:?}");
+    }
 
-    remove("pool.qnt");
     remove("grace.qnt");
-    write("extent.qnt", "extent-a\n");
-    let loaded = load(&["extent-a"]).unwrap();
-    assert_eq!(names(&loaded), ["extent-a", "allowance-safety"]);
     // The `extent-` prefix limits the witness-model read to `extent.qnt`, even when the file omits `extent-zz`.
     for chosen in [&["extent-zz"][..], &["allowance-safety", "extent-zz"]] {
         let loaded = load(chosen).unwrap();
+        let listed = ["bare", "extent-a", "allowance-safety"];
+        assert_eq!(names(&loaded), listed, "{chosen:?}");
         assert_eq!(
-            names(&loaded),
-            ["extent-a", "allowance-safety"],
+            loaded.model("extent"),
+            Some("bare\nextent-a\n"),
             "{chosen:?}"
         );
-        assert_eq!(loaded.model("extent"), Some("extent-a\n"), "{chosen:?}");
     }
     let loaded = load(&["allowance-zz"]).unwrap();
     assert_eq!(names(&loaded), ["allowance-safety"]);
     assert_eq!(loaded.model("extent"), None);
 
-    write("pool.qnt", "bare\n");
+    write("pool.qnt", "pool-a\n");
     write("grace.qnt", "grace-a\ngrace-b\n");
     let every = WITNESSED.load_cases(&root.0).unwrap();
-    let whole = ["bare", "grace-a", "grace-b", "extent-a", "allowance-safety"];
+    let whole = [
+        "pool-a",
+        "grace-a",
+        "grace-b",
+        "bare",
+        "extent-a",
+        "allowance-safety",
+    ];
     assert_eq!(names(&every), whole);
-    for chosen in [&[][..], &["nope"]] {
-        let loaded = load(chosen).unwrap();
-        assert_eq!(loaded.cases(), every.cases(), "{chosen:?}");
-        for family in ["extent", "grace", "pool"] {
-            assert_eq!(loaded.model(family), every.model(family), "{chosen:?}");
-        }
+    let loaded = load(&[]).unwrap();
+    assert_eq!(loaded.cases(), every.cases());
+    for family in ["extent", "grace", "pool"] {
+        assert_eq!(loaded.model(family), every.model(family), "{family}");
     }
-    // The load reads only `extent.qnt` for `extent-zz` and `pool.qnt` for `bare`.
-    let loaded = load(&["extent-zz", "bare"]).unwrap();
-    assert_eq!(names(&loaded), ["bare", "extent-a", "allowance-safety"]);
-    assert_eq!(loaded.model("grace"), None);
+    // `grace-zz` and `bare` limit the witness-model reads to `grace.qnt` and `extent.qnt`, respectively.
+    let loaded = load(&["grace-zz", "bare"]).unwrap();
+    assert_eq!(names(&loaded), whole[1..]);
+    assert_eq!(loaded.model("pool"), None);
 }
 
 const LENT: Dispatch = Dispatch(&[
@@ -899,7 +916,7 @@ const LENT: Dispatch = Dispatch(&[
         "extent",
         &Family {
             module: &Module {
-                witness_model: Some("extent.qnt"),
+                witness_model: prefixed("extent.qnt"),
                 cases: |model| lines("extent", model),
             },
             argv: |_, _, _, _, model| Ok(vec![model.unwrap_or("absent").into()]),
@@ -910,7 +927,7 @@ const LENT: Dispatch = Dispatch(&[
         "pool",
         &Family {
             module: &Module {
-                witness_model: Some("pool.qnt"),
+                witness_model: prefixed("pool.qnt"),
                 cases: |model| lines("pool", model),
             },
             ..MADE
@@ -948,6 +965,45 @@ fn a_named_load_reads_the_witness_model_of_a_chosen_case_s_owner_family() {
 }
 
 #[test]
+fn a_named_load_tests_a_name_s_prefix_over_the_registered_members_of_a_group() {
+    static PAIR: Module = Module {
+        witness_model: prefixed("pair.qnt"),
+        cases: |model| lines("route", model),
+    };
+    const SHARED: Family = Family {
+        module: &PAIR,
+        ..MADE
+    };
+    const LENDER: Family = Family {
+        module: &Module {
+            witness_model: bare("extent.qnt"),
+            cases: |model| lines("extent", model),
+        },
+        ..MADE
+    };
+    const ROUTE: Dispatch = Dispatch(&[("extent", &LENDER), ("route", &SHARED)]);
+    const BOTH: Dispatch =
+        Dispatch(&[("detect", &SHARED), ("extent", &LENDER), ("route", &SHARED)]);
+    let root = Scratch::new("dispatch-partial-group");
+    std::fs::write(root.0.join("pair.qnt"), "route-a\n").unwrap();
+    std::fs::write(root.0.join("extent.qnt"), "detect-lent\n").unwrap();
+    // `ROUTE` registers `route` of the group of `detect` and `route`, so `detect-lent` is a bare name there.
+    let every = ROUTE.load_cases(&root.0).unwrap();
+    assert_eq!(names(&every), ["route-a", "detect-lent"]);
+    let named = ROUTE.load_chosen(&root.0, &["detect-lent"]).unwrap();
+    assert_eq!(names(&named), ["detect-lent"]);
+    assert_eq!(named.model("extent"), every.model("extent"));
+    assert_eq!(named.model("route"), None);
+    // `BOTH` registers both members, and each prefix selects the pair's one slot.
+    for chosen in ["detect-zz", "route-zz"] {
+        let loaded = BOTH.load_chosen(&root.0, &[chosen]).unwrap();
+        assert_eq!(names(&loaded), ["route-a"], "{chosen}");
+        assert_eq!(loaded.model("detect"), Some("route-a\n"), "{chosen}");
+        assert_eq!(loaded.model("extent"), None, "{chosen}");
+    }
+}
+
+#[test]
 fn a_named_load_generates_the_modules_without_a_model_ahead_of_its_first_read() {
     const REFUSING: Dispatch = Dispatch(&[
         (
@@ -964,7 +1020,7 @@ fn a_named_load_generates_the_modules_without_a_model_ahead_of_its_first_read() 
             "extent",
             &Family {
                 module: &Module {
-                    witness_model: Some("extent.qnt"),
+                    witness_model: prefixed("extent.qnt"),
                     cases: |model| lines("extent", model),
                 },
                 ..MADE
@@ -987,7 +1043,7 @@ const LIMITED: Dispatch = Dispatch(&[(
     "extent",
     &Family {
         module: &Module {
-            witness_model: Some("extent.qnt"),
+            witness_model: prefixed("extent.qnt"),
             cases: |_| Ok(Vec::new()),
         },
         ..MADE
@@ -1039,7 +1095,7 @@ fn a_load_checks_a_session_model_s_step_block_and_builds_no_list_of_its_words() 
         "session",
         &Family {
             module: &Module {
-                witness_model: Some("session.qnt"),
+                witness_model: prefixed("session.qnt"),
                 cases: |_| Ok(Vec::new()),
             },
             ..MADE
@@ -1087,19 +1143,38 @@ fn witness_families() -> Vec<&'static str> {
     DISPATCH.0.iter().filter_map(named).collect()
 }
 
+fn read_families(loaded: &LoadedCases<'_>) -> Vec<&'static str> {
+    let read = |family: &&str| loaded.model(family).is_some();
+    witness_families().into_iter().filter(read).collect()
+}
+
 #[test]
-fn each_witness_family_but_session_names_its_cases_by_its_own_prefix() {
-    let cases = DISPATCH.cases(&committed()).unwrap();
-    let families = witness_families();
-    assert!(families.contains(&"session") && families.len() > 1);
-    for family in families.into_iter().filter(|&name| name != "session") {
-        let own = cases.iter().filter(|case| case.fields().family == family);
-        let names: Vec<&str> = own.map(|case| case.fields().name.as_str()).collect();
-        assert!(!names.is_empty(), "{family}");
-        let prefix = format!("{family}-");
-        let other: Vec<_> = names.iter().filter(|n| !n.starts_with(&prefix)).collect();
-        assert!(other.is_empty(), "{family}: {other:?}");
+fn each_committed_witness_module_declares_the_bare_names_it_lists() {
+    let loaded = DISPATCH.load_cases(&committed()).unwrap();
+    let registered = |name: &&str| DISPATCH.registered(name).is_some();
+    let mut declared = Vec::new();
+    for group in ORDER {
+        let Some(name) = group.iter().copied().find(registered) else {
+            continue;
+        };
+        let family = DISPATCH.registered(name).expect("the group's family");
+        let Some(model) = family.module.witness_model else {
+            continue;
+        };
+        let cases = module_cases(name, family, loaded.model(name)).unwrap();
+        assert!(!cases.is_empty(), "{name}");
+        let names = cases.iter().map(|case| case.fields().name.as_str());
+        let prefixed = |case: &&str| {
+            let starts = |family: &str| case.starts_with(&format!("{family}-"));
+            family_names().filter(registered).any(starts)
+        };
+        let bare: Vec<&str> = names.filter(|case| !prefixed(case)).collect();
+        assert_eq!(!bare.is_empty(), model.bare_names, "{name}: {bare:?}");
+        if model.bare_names {
+            declared.push(name);
+        }
     }
+    assert_eq!(declared, ["session"]);
 }
 
 #[test]
@@ -1141,11 +1216,7 @@ fn a_named_load_of_the_committed_models_reads_the_named_family_s_model_alone() {
     };
     let read = |chosen: &[String]| {
         let loaded = DISPATCH.load_chosen(&committed(), chosen).unwrap();
-        let read = |family: &&str| loaded.model(family).is_some();
-        witness_families()
-            .into_iter()
-            .filter(read)
-            .collect::<Vec<_>>()
+        read_families(&loaded)
     };
     assert_eq!(read(&[]), witness_families());
     assert_eq!(read(&[first("tenure"), first("standbys")]), [""; 0]);
@@ -1154,5 +1225,22 @@ fn a_named_load_of_the_committed_models_reads_the_named_family_s_model_alone() {
         assert_eq!(read(&[first("tenure"), first(family)]), [family]);
     }
     assert_eq!(read(&[first("extent"), first("mint")]), ["extent", "mint"]);
-    assert_eq!(read(&["nope".to_owned()]), witness_families());
+}
+
+#[test]
+fn a_bare_name_that_the_committed_models_leave_unlisted_reads_the_session_model_alone() {
+    let every = DISPATCH.load_cases(&committed()).unwrap();
+    let tenure = |case: &&Case| case.fields().family == "tenure";
+    let tenure = every.cases().iter().find(tenure);
+    let tenure = &tenure.expect("tenure has a case").fields().name;
+    let bare = ["nope", "saftey", "reach-witnessNope", "sesion-typecheck"];
+    for name in bare {
+        assert!(!names(&every).contains(&name), "{name}");
+        for chosen in [&[name][..], &[tenure, name]] {
+            let loaded = DISPATCH.load_chosen(&committed(), chosen).unwrap();
+            assert_eq!(read_families(&loaded), ["session"], "{chosen:?}");
+            assert_eq!(loaded.models.len(), 1, "{chosen:?}");
+            assert!(!names(&loaded).contains(&name), "{chosen:?}");
+        }
+    }
 }
