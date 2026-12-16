@@ -1,4 +1,5 @@
 {"recorded":{"commit": "55d814257f45cc3fc5cd8444d9f1dc23cfb3da57", "python": "3.9.25", "command": "python3 -I -B quint/check.py", "blobs": {"quint/check.py": "8747df080ea10438b2836b802fe1524cc37038d0", "quint/suffix_check.py": "affdea84804d1b9c08f43dbb7fddf5cd15fc9aa9", "quint/tenure_check.py": "58142041de519358e8daf0b15e22077888bfc561", "quint/suffix.qnt": "54c961184b31c8818fe891fbcf13a110dd3d4df9"}},
+"note":"Every row but `reach-short-trace` is the frozen record of the Python runner quint/check.py at commit 55d814257f45cc3fc5cd8444d9f1dc23cfb3da57 and is not regenerated. At that commit the runner passed `suffix-run-tombLost-reached` on that row's two-state trace with exit 0 and one result of trace 2, because the 21 original reach twins declared no trace length. A two-state trace ends before the recipe's last action: the twin's target holds at turn 8, which a trace reaches in nine states. The row keeps the frozen probe and holds the native runner's refusal of it: each reach twin declares its recipe's length plus one states, and the judge refuses another count. Its `stderr` is the native command's own line, where every other row holds the Python runner's `python_stderr_tail`.",
 "quint":"#!/bin/sh\nset -eu\nif [ \"$1\" = --version ]; then printf '0.33.0\\n'; exit 0; fi\nprobe=\"$SUFFIX_PROBES/${PWD##*/}\"\nprintf '%s\\0' \"$@\" > \"$probe/argv\"\n/bin/mkdir _apalache-out\nprintf 'transient\\n' > _apalache-out/marker\n/bin/cat \"$probe/stdout\"\n/bin/cat \"$probe/stderr\" >&2\ncode=$(/bin/cat \"$probe/code\")\nif [ \"$code\" = -9 ]; then kill -KILL \"$$\"; fi\nexit \"$code\"\n", "java":"#!/bin/sh\n[ \"$1\" = -version ] || exit 71\nprintf 'java stub\\n' >&2\n", "git":"#!/bin/sh\n[ \"$1\" = -C ] || exit 72\ncase \"$3\" in\n  rev-parse) [ \"$4\" = HEAD ] || exit 72; printf '%s\\n' 1111111111111111111111111111111111111111;;\n  status) [ \"$4\" = --porcelain ] && [ \"$5\" = --untracked-files=no ] || exit 72;;\n  *) exit 72;;\nesac\n",
 "rows": [
   {"label":"roster", "probes": [
@@ -705,22 +706,22 @@
     "suffix-typecheck/suffix.qnt":"4d4e2a5d07be73fa1f874e00543643ae5328bc6f3dfc01bd31a003fa196e51c4",
     "suffix-typecheck/tlc.json":"23c0497c031a07a28a8b1aeda17d1be8aecd3ac782143f85a371aaceac997c79"
   }},
-  {"label":"inherited-short-reach", "probes": [
+  {"label":"reach-short-trace", "probes": [
     {"name": "suffix-run-tombLost-reached", "code": 1, "stdout": "[violation] Found an issue\nError: Invariant q_inv is violated.\nError: The behavior up to this point is:\nState 1: <label>\nvalue = 1\n\nState 2: <label>\nvalue = 2\n\n64 states generated, 32 distinct states found, 0 states left on queue.\n", "stderr": "quint child stderr\n"}
   ],
-  "status":0,
-  "stdout":"Evidence: {out}\nRUN  suffix-run-tombLost-reached\nPASS suffix-run-tombLost-reached ({seconds}s)\nAll 1 expected outcomes verified.\n",
-  "python_stderr_tail":"",
+  "status":1,
+  "stdout":"Evidence: {out}\nRUN  suffix-run-tombLost-reached\n",
+  "stderr":"quint-check: suffix-run-tombLost-reached: the violation's trace holds 2 states, not states 1 to 9 in order\n",
   "record": {
     "revision":"1111111111111111111111111111111111111111",
     "dirty":[],
     "quint":"0.33.0",
     "runtime":"java stub\n",
     "results": [
-      {"case": "suffix-run-tombLost-reached", "command": ["verify", "case.qnt", "--main", "suffixCase", "--server-endpoint", "127.0.0.1:{port}", "--backend", "tlc", "--tlc-config", "{out}/suffix-run-tombLost-reached/tlc.json", "--invariant", "unreached", "--step", "recipe"], "expected": "violation", "returncode": 1, "port": "{port}", "constants": {"BOUND": "8", "UNCERTIFIED": "4"}, "states": [64, 32, 0], "depth": null, "trace": 2, "inputs": {"suffix.qnt": "4d4e2a5d07be73fa1f874e00543643ae5328bc6f3dfc01bd31a003fa196e51c4", "case.qnt": "51584b2c00089bb828edf0777420bb345113802e5b76151684c685d1dbb98410"}}
+
     ],
-    "complete":true,
-    "failure":null,
+    "complete":false,
+    "failure":{"case": "suffix-run-tombLost-reached", "reason": "suffix-run-tombLost-reached: the violation's trace holds 2 states, not states 1 to 9 in order"},
     "ci":{"GITHUB_RUN_ID": null, "GITHUB_RUN_ATTEMPT": null},
     "host":{"QUINT_HOST_RUN": null}
   }, "files": {

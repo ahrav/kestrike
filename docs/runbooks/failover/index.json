@@ -1066,6 +1066,16 @@
      "path": "crates/kestrike/src/failover/single_reach.rs",
      "symbol": "pub enum SingleReachCheck",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/storage/device/acceptance.rs",
+     "symbol": "pub(crate) struct OpenReport",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/soak/acceptance.rs",
+     "symbol": "pub fn exit_status",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3312,6 +3322,11 @@
     {
      "path": "crates/kestrike/src/failover/zone_loop/deploy.rs",
      "symbol": "pub fn command",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/zone_loop/actuate.rs",
+     "symbol": "pub fn actuate",
      "sha256": null
     },
     {
