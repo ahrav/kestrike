@@ -3007,6 +3007,7 @@
             "net::takeover_history_tests::fleet::tests::a_report_whose_settle_rows_are_not_one_a_shard_fails_the_settle_verdict_and_its_credit",
             "net::takeover_history_tests::fleet::tests::a_request_count_past_one_peers_allowance_is_refused_before_any_draw",
             "net::takeover_history_tests::fleet::tests::a_restarts_settle_row_is_held_to_the_rounds_of_its_shards_recoveries_behind_a_crash",
+            "net::takeover_history_tests::fleet::tests::a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_the_credit",
             "net::takeover_history_tests::fleet::tests::a_run_refuses_an_armed_fault_control_by_name_and_restores_inline_recovery",
             "net::takeover_history_tests::fleet::tests::a_run_with_no_credit_or_no_report_stops_the_pinned_case_and_the_root_sweep",
             "net::takeover_history_tests::fleet::tests::a_second_mark_of_a_held_fresh_activation_keeps_the_boundary_of_its_hold",

@@ -2295,7 +2295,18 @@ fn judge(
             at.map(|at| open.swap_remove(at)).is_some()
         };
         let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
-        shard.recoveries.iter().all(takes) && sweeps.eq(row.sweeps.iter().copied())
+        let dropped = (evidence.drops.iter()).any(|drop| drop.shard == row.shard);
+        let listed = |recovered: &Recovered| {
+            let missed = (shard.unserved.iter()).filter(|(of, _)| *of == recovered.tenure);
+            let missed = missed.count() as u64;
+            (recovered.sweep)
+                .is_none_or(|(asked, served)| u64::from(served) + missed == u64::from(asked))
+        };
+        let swept_by = |tenure: Tenure| shard.recoveries.iter().any(|r| r.tenure == tenure);
+        let accounted = dropped
+            || (shard.recoveries.iter().all(listed)
+                && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure)));
+        shard.recoveries.iter().all(takes) && sweeps.eq(row.sweeps.iter().copied()) && accounted
     };
     let retained = match oracles::retained(&evidence.retention) {
         failed @ Verdict::Fail(..) => failed,
@@ -2304,8 +2315,13 @@ fn judge(
             let at = format!("retention rows of shards {rostered:?} in a shape of {shards}");
             Verdict::Fail(oracles::RETENTION_ROWS, at)
         }
-        _ if !evidence.retention.iter().all(swept) => Verdict::Unrun(oracles::UNSWEPT),
-        judged => judged,
+        judged => match evidence.retention.iter().find(|row| !swept(row)) {
+            Some(row) => Verdict::Fail(
+                oracles::RETENTION_BACKING,
+                format!("shard {}", row.shard.get()),
+            ),
+            None => judged,
+        },
     };
     let mut settling: Vec<u32> = (evidence.settle.iter())
         .map(|row| row.shard.get())

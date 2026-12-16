@@ -649,7 +649,11 @@ fn each_hostile_profiles_alteration_of_the_legal_report_fails_or_reads_unrun_thr
         report.crashes = 0;
         report.evidence.neighbour_gets.clear();
     };
-    let skipped = |report: &mut Report| report.evidence.retention[0].sweeps[1] = None;
+    let skipped = |report: &mut Report| {
+        report.evidence.retention[0].sweeps[1] = None;
+        report.shards[0].recoveries[1].sweep = None;
+        report.config.profile = Profile::Hostile(Plant::SkippedSweep, 0);
+    };
     // Each row ends with the credit's reason, that of the first open verdict in the order `Verdicts::named` lists
     // the checks: the report with no crash holds three open verdicts, and the volume check's comes first.
     let unrun: [(Edit, &str, &str, &str); 4] = [
@@ -1002,9 +1006,9 @@ fn a_second_recovery_on_the_tenure_and_host_of_the_first_backs_no_retention_row(
             0,
         ),
     ];
-    let unswept = Verdict::Unrun(oracles::UNSWEPT);
     let mut credited = Vec::new();
     for (name, legal, at) in reports {
+        let unbacked = Verdict::Fail(oracles::RETENTION_BACKING, format!("shard {}", at + 1));
         assert_eq!(legal.verdicts.retained, Verdict::Pass, "{name}");
         let row = &legal.shards[at];
         let [first, second] = row.recoveries[..] else {
@@ -1028,10 +1032,233 @@ fn a_second_recovery_on_the_tenure_and_host_of_the_first_backs_no_retention_row(
         report.verdicts = report.judged();
         assert_eq!(report.evidence, legal.evidence, "{name}");
         let judged = (report.verdicts.retained.clone(), report.credit());
-        let required = (unswept.clone(), unswept.clone());
+        let required = (unbacked.clone(), unbacked);
         credited.extend(Some((name, judged)).filter(|(_, judged)| *judged != required));
     }
     assert!(credited.is_empty(), "{credited:#?}");
+}
+
+#[test]
+fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_the_credit() {
+    type Edit<'e> = &'e dyn Fn(&mut Report);
+    let judged = |legal: &Report, edit: Edit<'_>| {
+        let mut report = legal.clone();
+        edit(&mut report);
+        report.verdicts = report.judged();
+        report
+    };
+    let read = |report: &Report| (report.verdicts.retained.clone(), report.credit());
+    let backing = "a retention row holds other sweeps than its shard's recoveries, or a recovery of its shard takes no activation of its own, or the shard's unserved objects do not account for a sweep";
+    assert_eq!(backing, oracles::RETENTION_BACKING);
+    let unbacked = |shard: u32| {
+        let failed = Verdict::Fail(backing, format!("shard {shard}"));
+        (failed.clone(), failed)
+    };
+    let relabeled = |report: &mut Report, at: usize, from: usize| {
+        let shard = report.evidence.retention[at].shard;
+        report.evidence.retention[at] = Retention {
+            shard,
+            ..report.evidence.retention[from].clone()
+        };
+    };
+
+    let planned = passing(&Config::planned_handoff(1));
+    assert!(!planned.config.scenario.judges("retained set"));
+    let [boot] = planned.shards[0].recoveries[..] else {
+        panic!("one recovery: {:?}", planned.shards[0].recoveries);
+    };
+    assert_eq!(boot.sweep, Some((8, 8)));
+    assert_eq!(planned.shards[0].unserved, []);
+    for at in [0, 1] {
+        assert_eq!(planned.evidence.retention[at].sweeps, [Some((8, 8))]);
+    }
+    let short: Edit<'_> = &|report| {
+        report.shards[0].recoveries[0].sweep = Some((8, 7));
+        report.evidence.retention[0].sweeps = vec![Some((8, 7))];
+    };
+    let unserved = Verdict::Fail(oracles::UNSERVED, "shard 1 served 7 of 8".to_string());
+    assert_eq!(
+        read(&judged(&planned, short)),
+        (unserved.clone(), unserved),
+        "a planned run's short boot sweep in its recovery and in its retention row"
+    );
+    let overwritten: Edit<'_> = &|report| {
+        short(report);
+        relabeled(report, 0, 1);
+    };
+    let recovered_short: Edit<'_> = &|report| report.shards[0].recoveries[0].sweep = Some((8, 7));
+    let missed: Edit<'_> = &|report| {
+        recovered_short(report);
+        report.shards[0].unserved.push((boot.tenure, 2));
+    };
+    let widened: Edit<'_> = &|report| {
+        report.shards[0].recoveries[0].sweep = Some((9, 8));
+        report.shards[0].unserved.push((boot.tenure, 9));
+    };
+    let unplaced: Edit<'_> = &|report| {
+        report.shards.remove(1);
+    };
+    let twice_placed: Edit<'_> = &|report| {
+        let mut again = report.shards[1].clone();
+        again.recoveries.clear();
+        report.shards.push(again);
+    };
+
+    let hosted = passing(&Config::host_loss(1));
+    let taken = &hosted.evidence.retention[0];
+    assert_eq!(taken.sweeps, [Some((8, 8)), Some((7, 7))]);
+    let reordered: Edit<'_> = &|report| report.evidence.retention[0].sweeps.reverse();
+
+    let cold = passing(&Config::cold_fallback(1, true));
+    assert!(cold.config.scenario.judges("retained set"));
+    let (fifth, sixth) = (&cold.shards[4], &cold.shards[5]);
+    let ([own], [next]) = (&fifth.recoveries[..], &sixth.recoveries[..]) else {
+        panic!("one recovery each: {fifth:?} {sixth:?}");
+    };
+    assert_eq!((own.tenure, own.sweep), (next.tenure, next.sweep));
+    assert_ne!(own.host, next.host);
+    assert_eq!(fifth.activated, [(own.tenure, own.host)]);
+    assert_eq!(fifth.unserved, []);
+    let copied: Edit<'_> = &|report| {
+        report.shards[4].recoveries = report.shards[5].recoveries.clone();
+        relabeled(report, 4, 5);
+    };
+    let listed: Edit<'_> = &|report| report.shards[4].unserved.push((own.tenure, 2));
+    let never = Tenure {
+        a: own.tenure.a + 2,
+        ..own.tenure
+    };
+    let stray: Edit<'_> = &|report| report.shards[4].unserved.push((never, 2));
+    let undecided: Edit<'_> = &|report| report.evidence.retention[0].judged = Judged::Undecided;
+    let skipped: Edit<'_> = &|report| {
+        report.shards[0].recoveries[0].sweep = None;
+        report.evidence.retention[0].sweeps = vec![None];
+    };
+    let resized: Edit<'_> = &|report| report.shards[1].recoveries[0].sweep = Some((9, 9));
+    let undecided_resized: Edit<'_> = &|report| {
+        undecided(report);
+        resized(report);
+    };
+    let skipped_resized: Edit<'_> = &|report| {
+        skipped(report);
+        resized(report);
+    };
+    let inconclusive = Verdict::Inconclusive(oracles::INCONCLUSIVE);
+    let unswept = Verdict::Unrun(oracles::UNSWEPT);
+    let [dropped] = cold.evidence.drops[..] else {
+        panic!("one recorded drop: {:?}", cold.evidence.drops);
+    };
+    let faulted = &cold.shards[hosts::FAULTED];
+    assert_eq!(dropped.shard, faulted.placement.shard);
+    let reopened = faulted.recoveries[0].tenure;
+    let beside_a_drop: Edit<'_> =
+        &|report| report.shards[hosts::FAULTED].unserved.push((reopened, 2));
+
+    type Arm<'e> = (&'e str, &'e Report, Edit<'e>, (Verdict, Verdict));
+    let arms: [Arm<'_>; 16] = [
+        (
+            "a planned run's short boot sweep beside a copy of the next shard's passing row under its shard's id",
+            &planned,
+            overwritten,
+            unbacked(1),
+        ),
+        (
+            "a planned run's recovery one object short beside its unchanged retention row",
+            &planned,
+            recovered_short,
+            unbacked(1),
+        ),
+        (
+            "a recovery that lists its one unserved object beside a row that counts every object served",
+            &planned,
+            missed,
+            unbacked(1),
+        ),
+        (
+            "a recovery that asked one object more, and lists it unserved, beside its unchanged row",
+            &planned,
+            widened,
+            unbacked(1),
+        ),
+        (
+            "a retention row whose shard holds no shard row",
+            &planned,
+            unplaced,
+            unbacked(2),
+        ),
+        (
+            "a retention row whose shard holds a second shard row, which lists no recovery",
+            &planned,
+            twice_placed,
+            unbacked(2),
+        ),
+        (
+            "a host loss's retention row with its two sweeps in the other order",
+            &hosted,
+            reordered,
+            unbacked(1),
+        ),
+        (
+            "the next shard's recovery and retention row under a shard's id, on a host that shard did not activate",
+            &cold,
+            copied,
+            unbacked(5),
+        ),
+        (
+            "an unserved object listed beside a sweep that served every object",
+            &cold,
+            listed,
+            unbacked(5),
+        ),
+        (
+            "an unserved object listed under a tenure that holds no recovery",
+            &cold,
+            stray,
+            unbacked(5),
+        ),
+        (
+            "another shard's undecided history alone",
+            &cold,
+            undecided,
+            (inconclusive.clone(), inconclusive),
+        ),
+        (
+            "a recovery of other sweep counts than its row beside another shard's undecided history",
+            &cold,
+            undecided_resized,
+            unbacked(2),
+        ),
+        (
+            "a skipped sweep that its recovery and its retention row both hold",
+            &cold,
+            skipped,
+            (unswept.clone(), unswept),
+        ),
+        (
+            "a recovery of other sweep counts than its row beside another shard's skipped sweep",
+            &cold,
+            skipped_resized,
+            unbacked(2),
+        ),
+        (
+            "an unserved object listed in a shard with a recorded drop, whose cold sweep counts outside its eligible set",
+            &cold,
+            beside_a_drop,
+            (Verdict::Pass, Verdict::Pass),
+        ),
+        (
+            "a planned run's rows in the other order",
+            &planned,
+            &|report| report.evidence.retention.reverse(),
+            (Verdict::Pass, Verdict::Pass),
+        ),
+    ];
+    let mut misread = Vec::new();
+    for (name, legal, edit, required) in arms {
+        let judged = read(&judged(legal, edit));
+        misread.extend(Some((name, judged)).filter(|(_, judged)| *judged != required));
+    }
+    assert!(misread.is_empty(), "{misread:#?}");
 }
 
 /// The live hostile profiles on root 1, the one root whose refusing shard [`FIRST_GET_OF_SHARD_3`] names: any other
