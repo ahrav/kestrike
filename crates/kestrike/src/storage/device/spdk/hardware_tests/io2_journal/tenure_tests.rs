@@ -126,7 +126,7 @@ fn the_log_reads_open_behind_the_first_publish() {
     assert_eq!((rig.attached(), rig.stops), (false, 1));
 }
 
-/// A log whose bounds admit no block does not open: the run over the tenure is not called, the tenure is shut and the exit is 1. Under the plan's own bounds the same frame calls the run once over an open log and exits 0.
+/// A log whose bounds admit no block does not open: the run over the tenure is not called, the tenure is shut and the exit is 1. An opening under those bounds publishes the first checkpoint, reads not open and hands out no set. Under the plan's own bounds the same frame calls the run once over an open log and exits 0.
 #[test]
 fn a_tenure_whose_log_is_not_open_ends_with_exit_1() {
     let dir = Dir::new();
@@ -150,12 +150,34 @@ fn a_tenure_whose_log_is_not_open_ends_with_exit_1() {
     );
     assert_eq!(ended.exit(), 1);
     let unopened = Cut::new("suffix: the log reads not open");
-    assert_eq!((ended.cut, ended.ran, calls), (Some(unopened), None, 0));
+    assert_eq!(
+        (ended.cut, ended.ran, calls),
+        (Some(unopened.clone()), None, 0)
+    );
     assert!(
         ended.session.is_some(),
         "the tenure opened and drew a session"
     );
     assert_eq!((rig.attached(), rig.stops), (false, 1));
+
+    let mut rig = Sim::new(&arena, closed_plan.shape.bytes);
+    let storage = closed_plan.storage().unwrap();
+    let (_, tenure) = open(
+        &mut rig,
+        None,
+        dir.path(),
+        &closed_plan,
+        &storage,
+        &mut admitted,
+    );
+    let mut tenure = tenure.unwrap();
+    let refused = tenure.log(&mut rig, closed_plan.bounds, &mut admitted);
+    assert_eq!(refused, Err(unopened));
+    let published = tenure
+        .record()
+        .is_some_and(|record| record.checkpoint.is_some());
+    assert!(published && tenure.parts().is_none());
+    shut(&mut rig, tenure.volume).unwrap();
 
     let mut rig = Sim::new(&arena, open_plan.shape.bytes);
     let ended = tenured(
