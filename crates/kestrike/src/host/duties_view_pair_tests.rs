@@ -17,12 +17,12 @@ use crate::failover::records::{
     AttachmentEvent, CreationSource, ERA, EventKind, Host, Lineage, ShardRecord, VolumeId,
     VolumeRecord, VolumeState,
 };
-use crate::failover::report::{Phase, RecoveryStatus};
+use crate::failover::report::{Phase, Reader, RecoveryStatus};
 use crate::failover::restart::tests::{host, shard_now, volume_id};
 use crate::failover::serving::{Cause, State};
 use crate::failover::sim::host as host_of;
 use crate::failover::takeover::tests::{c_host, holder_of};
-use crate::host::agent::tests::{boot_of, keys, reporting};
+use crate::host::agent::tests::{boot_of, keys, reader_key, reporting};
 use crate::host::agent::{Agent, Inputs, Outputs, Synced};
 use crate::host::duties::{Linked, Open};
 use crate::host::link::tests::run;
@@ -111,6 +111,9 @@ pub(super) struct Row {
     pub(super) successor_displaced: bool,
     /// The role the records give the displaced volume's next incarnation at the row's end.
     pub(super) next: Option<Role>,
+    /// Count of host reports the agent sealed after the flip, and the count of those that hold an entry of the
+    /// displaced volume that reads serving at the displaced tenure's generation.
+    pub(super) reports: (u64, u64),
     pub(super) refusals: usize,
 }
 
@@ -430,6 +433,16 @@ pub(super) fn paired(case: Case) -> Row {
                             row.beat_retired = Some(now - at);
                         }
                     }
+                    if let Some(report) = &out.report {
+                        let sealed = Reader::default().accept(report, reader_key).unwrap();
+                        let stale = sealed.entries.iter().any(|entry| {
+                            entry.volume == volume_id()
+                                && entry.serving == Some(State::Serving)
+                                && entry.tenure.is_some_and(|(g, _)| g.get() == generation)
+                        });
+                        row.reports.0 += 1;
+                        row.reports.1 += u64::from(stale);
+                    }
                     let asserted = Validity::SERVING | Validity::LIVE;
                     let claims = (owner.ownership_claim())
                         .is_some_and(|(bits, _)| bits & asserted == asserted);
@@ -550,6 +563,10 @@ fn the_agent_of_a_displaced_tenures_host_reads_the_flip_and_tells_the_process_no
                 assert_eq!((row.hits, row.ended.clone()), (91, None), "{case:?}");
             }
             (Reads::Unavailable, false) => {
+                assert!(
+                    row.reports.0 > 30 && row.reports.0 == row.reports.1,
+                    "{case:?}"
+                );
                 assert_eq!((row.withheld, row.ended.clone()), (None, None), "{case:?}");
                 assert!(row.last_hit.is_some_and(|at| at > 14_000_000), "{case:?}");
             }
@@ -590,6 +607,7 @@ fn a_displacement_from_the_hosts_agent_ends_the_displaced_tenure_one_turn_behind
             continue;
         };
         assert_eq!(row.messages[3], 1, "{case:?}");
+        assert_eq!(row.reports.1, 0, "{case:?}");
         assert_eq!(
             row.ended,
             Some(((lag + 1) * ROUND_US, Exit::Deposed)),
