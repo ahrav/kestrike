@@ -3091,7 +3091,12 @@ fn a_parting_whose_end_passes_during_its_release_reads_no_node_behind_it() {
         let state = &handed.cell.state;
         let base = handed.cell.inputs("nvme1n1").base();
         let start = start_record(&base, 1, &handed.boot, (1_000_000, None, None), true);
-        files::publish(state, &record_name("start", 1), start.as_bytes()).unwrap();
+        files::publish(
+            &handed.cell.held(),
+            &record_name("start", 1),
+            start.as_bytes(),
+        )
+        .unwrap();
         taken(state, 1, &handed.boot, false).unwrap();
         let clock = || match (handed.cell.record().is_some(), unread) {
             (true, _) => Some(0),
