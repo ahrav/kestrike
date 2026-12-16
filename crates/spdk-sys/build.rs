@@ -207,6 +207,7 @@ fn main() {
     publish(&staged, &linked, &out.join("link-plan.txt"), &recorded);
     println!("cargo::rustc-link-search=native={}", out.display());
     println!("cargo::rustc-link-lib=static=spdk_sys_shim");
+    println!("cargo::rustc-link-search=native={}", libdir.display());
     // The registry tests link their probes with the rustc that builds this crate.
     let rustc = env::var("RUSTC").unwrap_or_else(|_| fail("RUSTC is unset"));
     println!("cargo::rustc-env=SPDK_SYS_RUSTC={rustc}");

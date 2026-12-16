@@ -1937,9 +1937,10 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
         script.paths,
         [
             std::format!("native={}", copies.display()),
-            std::format!("native={}", script.out.display())
+            std::format!("native={}", script.out.display()),
+            std::format!("native={}", warm.lib.display())
         ],
-        "the link searches the copies' directory and the shim's"
+        "the link searches the copies' directory, the shim's and then the install's libdir"
     );
     for (archive, copy) in script.planned() {
         let installed = std::fs::read(&archive).unwrap();
@@ -2054,6 +2055,55 @@ fn a_link_reads_the_checked_copy_behind_an_earlier_search_path_that_holds_the_ar
     assert!(
         linked.passed,
         "the link read {}, which defines spdk_env_init alone and which no check read:\n{}",
+        archive.display(),
+        linked.stderr
+    );
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
+    let warm = Warm::new("libdir-system");
+    let root = &warm.tree.0;
+    let (source, object) = (root.join("row.c"), root.join("row.o"));
+    std::fs::write(&source, "int kestrike_libdir_row;\n").unwrap();
+    let archive = warm.lib.join("libkestrike_libdir_row.a");
+    for (program, words) in [
+        (
+            "cc",
+            [
+                OsStr::new("-c"),
+                source.as_os_str(),
+                OsStr::new("-o"),
+                object.as_os_str(),
+            ]
+            .as_slice(),
+        ),
+        (
+            "ar",
+            [OsStr::new("rcs"), archive.as_os_str(), object.as_os_str()].as_slice(),
+        ),
+    ] {
+        let made = Command::new(program).args(words).status().unwrap();
+        assert!(made.success(), "{program}");
+    }
+    let syslibs = Path::new(&warm.modules).join("spdk_syslibs.pc");
+    let named = std::fs::read_to_string(&syslibs).unwrap();
+    let row = named.replacen("Libs.private:", "Libs.private: -lkestrike_libdir_row", 1);
+    assert_ne!(row, named, "{named}");
+    std::fs::write(&syslibs, row).unwrap();
+    let probe =
+        "registry_tests::an_ena_archive_linked_without_whole_archive_fails_the_registry_query";
+    let linked = warm.cargo(&["test", probe, "--lib"], "measured", None);
+    let libs = linked.script.map(|script| script.libs).unwrap_or_default();
+    assert!(
+        libs.iter().any(|lib| lib == "dylib=kestrike_libdir_row"),
+        "the plan names the library as a system library: {libs:?}\n{}",
+        linked.stderr
+    );
+    assert!(
+        linked.passed,
+        "the crate's tests and their registry probe link {}:\n{}",
         archive.display(),
         linked.stderr
     );

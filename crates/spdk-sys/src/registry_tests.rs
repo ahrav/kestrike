@@ -156,10 +156,12 @@ fn probe(plain: Option<&str>) -> String {
             "static" => "static",
             _ => panic!("unknown link-plan line {line}"),
         };
-        rustc.arg(format!(
-            "-l{modifier}={}",
-            crate::metadata::checked_name(name)
-        ));
+        rustc
+            .arg(format!("-Lnative={}", path.parent().unwrap().display()))
+            .arg(format!(
+                "-l{modifier}={}",
+                crate::metadata::checked_name(name)
+            ));
     }
     assert_eq!(
         plain_archives,
