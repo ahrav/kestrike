@@ -16,6 +16,19 @@ const PORTABLE_ASAN: &str = "x86_64-unknown-linux-gnu-x86-64-v2-asan";
 const ARM: &str = "aarch64-unknown-linux-gnu";
 const GRAVITON3: &str = "aarch64-unknown-linux-gnu-neoverse-v1";
 
+/// Texts that join `-lasan` to another word, or to an end of the text, by a white space other
+/// than a space. [`sanitizer`] finds no such word in them, and the link plan, which splits
+/// libdpdk's libraries at every white space, finds it: a case of `metadata_tests` gives the same
+/// texts to both.
+pub(crate) const JOINED: [&str; 6] = [
+    "-lm\t-lasan",
+    "-lasan\t-lm",
+    "-lm\n-lasan",
+    "-lm\u{a0}-lasan -lc",
+    "-lasan\r",
+    "\t-lasan",
+];
+
 fn flags(include: &str, march: &str) -> Vec<String> {
     [include, "-include", "rte_config.h", march, "-mrtm"]
         .iter()
@@ -436,7 +449,8 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
 /// what `pkg-config` printed, as the pattern `*" -lasan "*` of `native/install.sh record` reads
 /// the same text between two spaces: alone, at either end and behind two spaces it is read, and
 /// behind or ahead of a tab, a line feed, a no-break space or a carriage return it is part of
-/// another word, so the install is an ordinary one for the build as for `record`.
+/// another word, so the selection reads an ordinary install, as `record` does. The link plan
+/// then refuses the install, which a case of `metadata_tests` holds over the same texts.
 #[test]
 fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sanitizers() {
     let asan_libs =
@@ -477,15 +491,7 @@ fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sa
             "{alone:?}"
         );
     }
-    let joined = [
-        "-lm\t-lasan",
-        "-lasan\t-lm",
-        "-lm\n-lasan",
-        "-lm\u{a0}-lasan -lc",
-        "-lasan\r",
-        "\t-lasan",
-    ];
-    for joined in joined {
+    for joined in JOINED {
         assert_eq!(sanitizer(joined, &plain_rust), Ok(None), "{joined:?}");
     }
 }

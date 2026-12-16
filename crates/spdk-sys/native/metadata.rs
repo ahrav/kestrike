@@ -184,14 +184,21 @@ pub struct LinkPlan {
 /// ISA-L's, links plainly from the same libdir, by its file name. Under
 /// `sanitizer`, the `asan` system library an ASan install's metadata names
 /// is left out: the Rust sanitizer runtime the final link carries supplies
-/// it, and a second runtime would conflict with it.
+/// it, and a second runtime would conflict with it. With no sanitizer, the
+/// plan refuses a `-lasan` among libdpdk's libraries outside the scope: the
+/// build selects its sanitizer from that text, where it finds the word
+/// between two spaces or at an end alone, and this plan splits the text at
+/// every white space, so the library would link beside shims compiled
+/// without the sanitizer. An `-lasan` that SPDK's libraries alone name
+/// links as a system library.
 ///
 /// # Errors
 ///
 /// Refuses a token in the whole-archive scope other than a search path or a
 /// `-l:lib<name>.a` archive of a library name, metadata that holds no
 /// archive in a whole-archive scope, whether the scope is absent or holds
-/// search paths alone, a token [`classify`] does not recognize, a DPDK
+/// search paths alone, a `-lasan` among libdpdk's libraries with no
+/// `sanitizer`, a token [`classify`] does not recognize, a DPDK
 /// library outside the scope, and an archive of the plan that is not a file
 /// in `libdir`.
 pub fn link_plan(
@@ -227,6 +234,15 @@ pub fn link_plan(
     if dpdk_archives.is_empty() {
         return Err(
             "libdpdk's static metadata holds no archive in a whole-archive scope".to_string(),
+        );
+    }
+    // The check reads libdpdk's own tokens: the system libraries below hold
+    // `asan` once, whichever metadata names it.
+    if sanitizer.is_none() && outside.contains(&"-lasan") {
+        return Err(
+            "libdpdk's libraries name -lasan, and the link has no sanitizer; the build reads \
+             an ASan install by that word between two spaces or at an end of libdpdk's libraries"
+                .to_string(),
         );
     }
 

@@ -301,7 +301,9 @@ pub fn digest_words<'a>(printed: &'a [u8], includedir: &'a str, recorded: &'a st
 /// between two spaces or at an end of the text, as the pattern of
 /// `native/install.sh record`, `regenerate.sh` and the lane reads it: behind
 /// a tab, a line feed or a no-break space it is part of another word for
-/// each of them.
+/// each of them. The link plan of `native/metadata.rs` splits the same text
+/// at every white space and refuses such a word where this selection is
+/// `None`.
 pub fn sanitizer(native: &str, rust: &[String]) -> Result<Option<&'static str>, String> {
     if !native.split(' ').any(|token| token == "-lasan") {
         return Ok(None);

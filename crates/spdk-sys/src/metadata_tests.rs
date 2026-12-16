@@ -22,7 +22,8 @@ use crate::metadata::{
     Answers, LinkPlan, QUERIES, SPDK_VERSION, answers, check_spdk_version, link_plan,
     modules_link_from,
 };
-use crate::select::{digest_words, include_root};
+use crate::select::{digest_words, include_root, sanitizer};
+use crate::select_tests::JOINED;
 
 /// libdpdk's static libs in the installed shape: the whole-archive scope,
 /// then the same libraries offered dynamically and the system libraries.
@@ -127,6 +128,10 @@ fn refusal(spdk: &str, dpdk: &str, libdir: &Path) -> String {
     link_plan(spdk, dpdk, libdir, None).expect_err("the link plan accepted the metadata")
 }
 
+/// The refusal of a plan with no sanitizer whose libdpdk libraries name `-lasan`.
+const UNSELECTED: &str = "libdpdk's libraries name -lasan, and the link has no sanitizer; the build reads \
+     an ASan install by that word between two spaces or at an end of libdpdk's libraries";
+
 /// SPDK's archives keep SPDK's order and precede libdpdk's scope in its
 /// order; each DPDK library SPDK or libdpdk offers dynamically links once,
 /// as the scope's archive; the only dynamic libraries are system libraries,
@@ -146,30 +151,58 @@ fn the_installed_metadata_links_every_spdk_and_dpdk_archive_whole_in_reported_or
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The Rust sanitizer runtime supplies `asan`, so only a sanitized plan
-/// drops it, and it drops nothing else, whether SPDK's metadata names the
-/// library or libdpdk's trailing libraries do.
+/// The Rust sanitizer runtime supplies `asan`, so a sanitized plan drops it,
+/// and it drops nothing else, whether SPDK's metadata names the library or
+/// libdpdk's trailing libraries do. A plan with no sanitizer keeps the
+/// library that SPDK's metadata alone names and refuses the one that
+/// libdpdk's trailing libraries name, since the build selects its sanitizer
+/// from libdpdk's libraries.
 #[test]
 fn only_a_sanitized_plan_drops_the_installs_asan_library() {
     let dir = libdir("sanitized", &ARCHIVES);
     let spdk_without = SPDK.replace(" -lasan", "");
     let dpdk_with = std::format!("{DPDK} -lasan");
     assert!(!spdk_without.contains("asan"));
-    for (spdk, dpdk, system) in [
-        (SPDK, DPDK, ["rt", "uuid", "m", "numa", "asan", "dl"]),
-        (
-            spdk_without.as_str(),
-            dpdk_with.as_str(),
-            ["rt", "uuid", "m", "numa", "dl", "asan"],
-        ),
-    ] {
-        let ordinary = link_plan(spdk, dpdk, &dir, None).unwrap();
+    let ordinary = link_plan(SPDK, DPDK, &dir, None).unwrap();
+    assert_eq!(
+        ordinary.system,
+        names(&["rt", "uuid", "m", "numa", "asan", "dl"])
+    );
+    assert_eq!(refusal(&spdk_without, &dpdk_with, &dir), UNSELECTED);
+    for (spdk, dpdk) in [(SPDK, DPDK), (spdk_without.as_str(), dpdk_with.as_str())] {
         let sanitized = link_plan(spdk, dpdk, &dir, Some("address")).unwrap();
-        assert_eq!(ordinary.system, names(&system));
         assert_eq!(sanitized.system, names(&["rt", "uuid", "m", "numa", "dl"]));
         assert_eq!(sanitized.archives, ordinary.archives);
         assert_eq!(sanitized.bundled, ordinary.bundled);
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The build reads libdpdk's libraries twice. [`sanitizer`] finds `-lasan`
+/// between two spaces or at an end of the text, as the shell's pattern
+/// does, and the link plan splits the same text at every white space. For
+/// each of [`JOINED`] behind a whole-archive scope the first reads an
+/// ordinary install and the second names the library, so the plan with no
+/// sanitizer refuses it: the build would link `asan` beside shims compiled
+/// without the sanitizer. The refusal reads libdpdk's own libraries, so it
+/// stands where SPDK's libraries name the word as well, which the system
+/// libraries of a plan hold once.
+#[test]
+fn a_plan_with_no_sanitizer_refuses_an_asan_library_of_libdpdk_that_the_selection_did_not_read() {
+    let dir = libdir("unselected", &ARCHIVES);
+    let scope = "-L/opt/spdk/lib -Wl,--whole-archive -l:librte_eal.a -Wl,--no-whole-archive";
+    for joined in JOINED {
+        let dpdk = std::format!("{scope} {joined}");
+        assert_eq!(sanitizer(&dpdk, &[]), Ok(None), "{joined:?}");
+        assert_eq!(
+            refusal("-lspdk_nvme", &dpdk, &dir),
+            UNSELECTED,
+            "{joined:?}"
+        );
+    }
+    let both = std::format!("{DPDK}\t-lasan");
+    assert_eq!(sanitizer(&both, &[]), Ok(None));
+    assert_eq!(refusal(SPDK, &both, &dir), UNSELECTED);
     let _ = fs::remove_dir_all(&dir);
 }
 
