@@ -44,7 +44,8 @@ driver's file a workload file whose restart_span_s is above its steady_s is refu
 gate's file is refused where its header differs
 from the workload file, where it holds another count of lines than its header plans, where a
 line's intended send or record is off the schedule its rate and seed give or its source is not
-the header's, and where more of its GETs stand between admission and end at one instant than its
+the header's, where a line is first tried or admitted ahead of the line before it, and where
+more of its GETs stand between admission and end at one instant than its
 header's slots. Its header names no kind and no workload digest: its lines take their kind, and
 the large row its size, from the workload file given, and the record's workload_sha256 is that
 file's digest, which the samples file does not attest.

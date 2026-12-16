@@ -15,7 +15,9 @@
 //! a request; line `i` is intended `floor(i * 1,000,000 / rate)` microseconds behind line 0;
 //! line `i`'s record is the judge's seeded draw for `i`; each line's `source` is the
 //! header's, the label of the run's one routed owner, which the cell writes on every line,
-//! where the judge takes a line of another source and pools the header's alone; and
+//! where the judge takes a line of another source and pools the header's alone; line `i` is
+//! first tried and admitted at or behind line `i - 1`, since the cell tries its requests and
+//! admits them in request order; and
 //! no more GETs stand between `admitted_us` and `end_us` at one instant than the header's
 //! `slots`, the request slots of the cell's client, which admits a GET only into a free slot
 //! and frees the slot behind the GET's end.
@@ -190,6 +192,7 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
         requests,
     };
     let mut first = None;
+    let mut before = (0, 0);
     for (i, line) in lines.enumerate() {
         let refuse = |what: &str| format!("sample {i}: {what}");
         let line = line.strip_suffix(b"\n");
@@ -215,6 +218,13 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
         if sample.source() != header.source {
             return Err(refuse("names another source than the header's"));
         }
+        let order = (sample.attempted(), sample.admitted());
+        if order.0 < before.0 || order.1 < before.1 {
+            return Err(refuse(
+                "is first tried or admitted ahead of the sample before it",
+            ));
+        }
+        before = order;
         run.requests.push(Request {
             stage: Stage::Steady,
             fill: false,
