@@ -196,7 +196,8 @@ pub(crate) fn based(state: PathBuf) -> Base {
 }
 
 /// `holder_synced` syncs `holder`, a directory that holds a name of the held directory's path. It opens the
-/// entry as a directory and waits on nothing, so a FIFO or another entry that took the name is refused at once.
+/// entry as a directory, follows no link at its name and waits on nothing, so a FIFO, a link or another entry
+/// that took the name is refused at once.
 ///
 /// # Errors
 ///
@@ -205,7 +206,7 @@ pub(crate) fn holder_synced(holder: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     std::fs::OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(holder)?
         .sync_all()
 }

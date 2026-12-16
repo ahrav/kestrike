@@ -241,7 +241,13 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
             });
             let bounded = answered.recv_timeout(std::time::Duration::from_secs(20));
             if bounded.is_err() {
-                let released = std::fs::OpenOptions::new().write(true).open(&path);
+                // The open for writing waits on no reader: it lets a reader that waits go, and fails at once
+                // where none does.
+                use std::os::unix::fs::OpenOptionsExt;
+                let released = std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&path);
                 drop(released);
             }
             bounded.expect("the entry's read waits on no writer")

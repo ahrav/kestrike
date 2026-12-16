@@ -804,7 +804,7 @@ fn the_hold_syncs_behind_its_checks_the_holders_of_the_directory_it_opened() {
 /// The sync of a holder opens a directory alone and waits on nothing: a FIFO at a holder's name, which an open
 /// for reading waits on until a writer comes, is refused at once as no directory, and so is a regular file. The
 /// case asks on a thread of its own and waits a bound for the answer, so a sync that waits fails the case and
-/// does not hold it.
+/// does not hold it. A link to a directory at a holder's name is refused too: the sync follows none.
 #[test]
 fn the_sync_of_a_holder_refuses_a_fifo_at_its_name_and_waits_on_none() {
     let dir = crate::scratch::own_dir(&std::env::temp_dir(), "gated-authority", 0o700);
@@ -826,6 +826,12 @@ fn the_sync_of_a_holder_refuses_a_fifo_at_its_name_and_waits_on_none() {
         assert_eq!(synced, Err(std::io::ErrorKind::NotADirectory), "{entry:?}");
     }
     assert_eq!(holder_synced(&dir).map_err(|error| error.kind()), Ok(()));
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(&dir, &link).unwrap();
+    assert!(
+        holder_synced(&link).is_err(),
+        "a link to a directory at a holder's name is not followed"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
