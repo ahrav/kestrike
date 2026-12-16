@@ -171,6 +171,12 @@ pub(crate) struct Run {
     pub tail: Option<ExtentLocator>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// While it holds a unit, a reservation takes the first fitting free run at or after that unit, wrapping to the volume's start, and the cell then holds the end of the extent it placed.
+    pub(crate) static CURSOR: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 /// Where a search placed a reservation.
 enum Fit {
     /// The indexed run `start..start + len`, its length exact.
@@ -597,6 +603,17 @@ impl<'t> ExtentAllocator<'t> {
     fn search(&mut self, n: u64) -> Option<Fit> {
         if self.longest_run() < n {
             return None;
+        }
+        #[cfg(test)]
+        if let Some(cursor) = CURSOR.with(std::cell::Cell::get)
+            && let Some((start, len)) = self.cursor_fit(n, cursor)
+        {
+            self.unindex(start, len);
+            CURSOR.with(|cursor| cursor.set(Some(start + n)));
+            return Some(Fit::Fallback {
+                start,
+                high: start + len,
+            });
         }
         if let Some(found) = self.index_best_fit(n) {
             let (start, mut len) = key_run(found.key);

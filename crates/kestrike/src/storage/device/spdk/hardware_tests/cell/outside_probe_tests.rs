@@ -15,10 +15,10 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{CommandToken, Operation};
 
-const SEED: u64 = 6;
+pub(super) const SEED: u64 = 6;
 
 /// The four records of `verification/measurement/targets/workload-ebs.json`.
-fn classes() -> Vec<Class> {
+pub(super) fn classes() -> Vec<Class> {
     let class = |body, metadata| Class { metadata, body };
     vec![
         class(8192, 48),
@@ -194,7 +194,7 @@ fn outside_probe_counts_commands_and_round_trips() {
 }
 
 /// The cases that print a rate, a time or a restart's counts run where `OUTSIDE_PROBE` is set and return at once where it is unset, so a run of the crate's cases takes no time for them.
-fn asked() -> bool {
+pub(super) fn asked() -> bool {
     std::env::var_os("OUTSIDE_PROBE").is_some()
 }
 
@@ -389,10 +389,10 @@ struct Term {
     sigma: f64,
 }
 
-struct Draws(SplitMix64);
+pub(super) struct Draws(pub(super) SplitMix64);
 
 impl Draws {
-    fn unit(&mut self) -> f64 {
+    pub(super) fn unit(&mut self) -> f64 {
         ((self.0.next_u64() >> 11) as f64 + 0.5) / (1u64 << 53) as f64
     }
 

@@ -1087,6 +1087,39 @@ impl ExtentAllocator<'_> {
         total
     }
 
+    /// The maximal free run of at least `n` units whose first unit is the lowest at or after `cursor`, or the lowest such run of the volume when none lies there, as its start and length. The scan reads bitmap words in address order and leaves `work` as it found it.
+    #[cfg(test)]
+    pub(super) fn cursor_fit(&mut self, n: u64, cursor: u64) -> Option<(u64, u64)> {
+        let (work, units) = (self.work, self.root.payload_units);
+        let mut found = None;
+        for (from, to) in [(cursor.min(units), units), (0, cursor.min(units))] {
+            let mut unit = from;
+            while unit < to && found.is_none() {
+                let (index, bit) = (unit / 64, unit % 64);
+                let word = self.space[index as usize] >> bit;
+                if word == 0 {
+                    unit = (index + 1) * 64;
+                    continue;
+                }
+                let start = unit + u64::from(word.trailing_zeros());
+                if start >= to {
+                    break;
+                }
+                let low = start - self.free_before(start);
+                let len = start - low + self.free_after(start);
+                if len >= n {
+                    found = Some((low, len));
+                }
+                unit = low + len;
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        self.work = work;
+        found
+    }
+
     /// Free units just below `unit` down to the first taken unit or unit zero, searched and counted as [`free_after`](Self::free_after) is, with start runs deciding the earlier words and siblings.
     ///
     /// The result and the count match the scan while every unit [`mark`](Self::mark) has written since the last summary update lies at or above `unit`; [`release`](Self::release) calls this at its extent's start after marking the extent free and before [`update`](Self::update).

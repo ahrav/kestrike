@@ -30,6 +30,31 @@ use crate::storage::{
     ValidatedBufferConfig, WarmSource,
 };
 
+thread_local! {
+    /// The promises a plan's headroom watermark is sized for. While it holds `None`, the plan carries no watermark and a fill on a full pool is refused.
+    pub(super) static HEADROOM: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// Sets the headroom watermark by the soak's rule: the structural floor of `promises` fills under a retired allowance of the largest object's charge, with one free slot kept.
+fn watermarked(config: &mut StorageConfig, promises: u32) -> Result<(), String> {
+    let refused = |error| format!("storage config: {error:?}");
+    let bare = config.validate().map_err(refused)?;
+    let marks = crate::storage::VolumeWatermarks {
+        low_units: bare.placeable_ceiling(),
+        min_free_slots: 1,
+        retired_units: bare.largest_geometry().total_units(),
+    };
+    config.volume.maintenance = Some(marks);
+    let floor = (config.validate().map_err(refused)?)
+        .structural_floor(promises)
+        .map_err(refused)?;
+    config.volume.maintenance = Some(crate::storage::VolumeWatermarks {
+        low_units: floor,
+        ..marks
+    });
+    Ok(())
+}
+
 pub(crate) const FORM: u64 = 1;
 pub(crate) const SCOPE_FORM: u64 = 1;
 pub(crate) const AUTHORIZATION_FORM: u64 = 1;
@@ -349,7 +374,7 @@ impl Shape {
             let guard = self.guard()?.ok_or("bytes: the warm load's guard")?;
             recovery.input_bytes = recovery.input_bytes.max(guard);
         }
-        let config = StorageConfig {
+        let mut config = StorageConfig {
             page_size: 4096,
             engine_budget: ENGINE_BUDGET,
             body_cap: (self.classes.iter())
@@ -367,6 +392,9 @@ impl Shape {
             reader_limit: 2,
             volume,
         };
+        if let Some(promises) = HEADROOM.with(std::cell::Cell::get) {
+            watermarked(&mut config, promises)?;
+        }
         let validated = config
             .validate()
             .map_err(|error| format!("storage config: {error:?}"))?;

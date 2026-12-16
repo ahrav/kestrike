@@ -185,6 +185,11 @@ impl Pattern {
     }
 }
 
+thread_local! {
+    /// The error of the last fill whose reservation the storage refused.
+    pub(super) static REFUSAL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(crate) fn budget() -> WorkBudget {
     WorkBudget::new(1 << 20)
 }
@@ -442,6 +447,9 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
         };
         let reserved = attempt.reserve_storage(admitted, metadata, body, TRIES, &mut budget());
         self.departed |= reserved.is_err();
+        if let Err(error) = &reserved {
+            REFUSAL.with(|refusal| refusal.replace(Some(format!("{error:?}"))));
+        }
         match reserved {
             Ok(fill) => {
                 self.staged += bytes.len();
