@@ -3019,6 +3019,32 @@ fn an_inherited_tmout_leaves_the_status_read_whole() {
 }
 
 #[test]
+fn an_inherited_tmout_that_the_tool_s_launcher_outlasts_leaves_the_status_read_whole() {
+    let mut host = Host::new("tmout-launcher");
+    host.ahead_of("hold", "  sleep 2");
+    let mut command = host.measure("count", None);
+    command.env("TMOUT", "1");
+    let (code, stdout, stderr) = within(&mut host, &mut command, 120);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("upload: 50 of 50 roots pass"), "{stderr}");
+}
+
+const NO_STATUS_TO_A_FULL_ERROR: &str = "trap 'if [[ $BASH_COMMAND == *\"gave no status\"* ]]; then\n  \
+    exec 2> /dev/full\n\
+    fi' DEBUG";
+
+#[test]
+fn a_missing_status_line_that_standard_error_refuses_still_ends_the_script_with_125() {
+    let mut host = Host::new("no-line-full");
+    let stand_in = "  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0";
+    host.ahead_where("\"$1 $2 $3\" = 'reach-measure hold 3'", stand_in);
+    let mut command = host.measure_behind(NO_STATUS_TO_A_FULL_ERROR);
+    let (code, _, stderr) = within(&mut host, &mut command, 120);
+    assert_eq!(code, Some(125), "{stderr}");
+    assert!(!host.root.join("state").exists());
+}
+
+#[test]
 fn a_start_whose_tool_gives_no_status_line_ends_the_script_with_125() {
     let mut host = Host::new("no-line");
     let stand_in = "  exec 4>&-\n  cat <&3 > /dev/null\n  exit 0";
@@ -3107,7 +3133,7 @@ fn a_function_named_printf_leaves_the_stop_of_a_start_whole() {
 }
 
 #[test]
-fn the_script_defines_no_function_beside_clean_freeze_and_reap_and_times_no_read() {
+fn the_script_defines_no_function_beside_clean_and_freeze_and_times_no_read() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../measure.sh");
     let script = std::fs::read_to_string(path).expect("the script");
     let code = || {
@@ -3125,7 +3151,7 @@ fn the_script_defines_no_function_beside_clean_freeze_and_reap_and_times_no_read
             let end = text.find(|c: char| !name(c)).unwrap_or(text.len());
             let function =
                 end > 0 && (keyword.is_some() || text[end..].trim_start().starts_with("()"));
-            (function && !matches!(&text[..end], "clean" | "freeze" | "reap"))
+            (function && !matches!(&text[..end], "clean" | "freeze"))
                 .then_some((at + 1, &text[..end]))
         })
         .collect();
@@ -3145,7 +3171,6 @@ fn the_script_defines_no_function_beside_clean_freeze_and_reap_and_times_no_read
 const HOLDER_ENDED: &str = "set -T\n\
     trap 'if [[ $BASHPID == $$ && -n ${holder_PID-} && ! -e $REACH_FIXTURE/sent ]]; then\n  \
     : > \"$REACH_FIXTURE/sent\"\n  \
-    kill -s KILL \"$holder_PID\"\n  \
     reach_until=$((SECONDS + 10))\n  \
     until [[ -z ${holder_PID-} || $SECONDS -ge $reach_until ]]; do :; done\n  \
     if [[ -z ${holder_PID-} ]]; then : > \"$REACH_FIXTURE/unset\"; fi\n\
@@ -3154,7 +3179,8 @@ const HOLDER_ENDED: &str = "set -T\n\
 #[test]
 fn a_holder_that_bash_reaps_ahead_of_the_move_of_its_ends_ends_the_script_with_125() {
     let mut host = Host::new("holder-ended");
-    host.ahead_of("hold", "  exec sleep 120");
+    let ended = "  until [ -e \"$REACH_FIXTURE/sent\" ]; do sleep 0.01; done\n  exit 0";
+    host.ahead_of("hold", ended);
     let mut command = host.measure_behind(HOLDER_ENDED);
     let (code, _, stderr) = within(&mut host, &mut command, 60);
     assert!(

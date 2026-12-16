@@ -25,6 +25,8 @@ export -n SHELLOPTS BASHOPTS
 set +m
 # The script's descriptor moves and closes need the `exec` builtin itself.
 unset -f exec
+# Clearing `TMOUT` lets `read` wait past an inherited timeout.
+TMOUT=
 
 family=$1
 state=$2
@@ -164,7 +166,7 @@ while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
 exec {stop}>&- {report}<&-
 stop=
 report=
-[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2
+[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
 [[ $status == 0 ]] || {
   trap "" HUP INT TERM
   exit "${status:-125}"
@@ -278,7 +280,7 @@ while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
 exec {stop}>&- {report}<&-
 stop=
 report=
-[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2
+[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
 [[ $status == 0 ]] || {
   trap "" HUP INT TERM
   exit "${status:-125}"
@@ -298,7 +300,7 @@ while IFS= builtin read -r -u "$report" status && [[ -z $status ]]; do :; done
 exec {stop}>&- {report}<&- {out}>&-
 stop=
 report=
-[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2
+[[ -n $status ]] || echo "measure.sh: reach-measure hold gave no status" >&2 || :
 [[ $status == 0 ]] || {
   trap "" HUP INT TERM
   exit "${status:-125}"
