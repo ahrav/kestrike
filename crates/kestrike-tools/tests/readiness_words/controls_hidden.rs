@@ -38,7 +38,7 @@ fn read(tree: &Tree, name: &str, text: &str, mark: &str) {
     failed_on(
         name,
         tree.row(&row_on(name, "[]", &without(mark))),
-        &[&format!("key out \"{mark}\": present in the region")],
+        &[&format!("key out {mark:?}: present in the region")],
     );
 }
 
@@ -211,24 +211,6 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             INFO,
         ),
         (
-            "inline.md",
-            "The gate opens $\\phantom{The gate holds.}$ now.\n",
-            1,
-            MATH,
-        ),
-        (
-            "display.md",
-            "Shown.\n\n$$\n\\phantom{The gate holds.}\n$$\n",
-            3,
-            MATH,
-        ),
-        (
-            "ticked.md",
-            "The gate opens $`\\phantom{The gate holds.}`$ now.\n",
-            1,
-            MATH,
-        ),
-        (
             "wider.md",
             "| a | b |\n| - | - |\n| - | - | - |\n| x | y | The gate holds. |\n",
             3,
@@ -275,7 +257,26 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
     ] {
         refused(&tree, name, text, ANCHORED, 1, form);
     }
+    for (name, text, line) in [
+        (
+            "inline.md",
+            "The gate opens $\\frac{gate}{holds}$ now.\n",
+            1,
+        ),
+        ("display.md", "Shown.\n\n$$\n\\frac{gate}{holds}\n$$\n", 3),
+        (
+            "ticked.md",
+            "The gate opens $`\\frac{gate}{holds}`$ now.\n",
+            1,
+        ),
+    ] {
+        refused(&tree, name, text, COMMAND, line, MATH);
+    }
 }
+
+/// A TeX command, which a page draws as a fraction between dollar signs and shows as written in
+/// a code span.
+const COMMAND: &str = "\\frac{gate}{holds}";
 
 /// Each text holds `MARK` where a page shows it: in a code span, in a fenced block of text, as a
 /// link's text, in a cell within the delimiter row's cells, and beside a `<` that white space or
@@ -336,6 +337,12 @@ fn a_mark_that_a_page_shows_is_read_beside_the_forms_the_reader_refuses() {
     let run = "`".repeat(80);
     let text = format!("a {run} <span title=\"The gate holds.\"></span> {run}\n");
     read(&tree, "eighty.md", &text, MARK);
+    read(
+        &tree,
+        "command.md",
+        "Run `\\frac{gate}{holds}` here.\n",
+        COMMAND,
+    );
 }
 
 /// The reader pairs code spans and fences by its own rules, and each text holds a form under
@@ -467,6 +474,11 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
             "See [the\nstep](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
+        (
+            "item.md",
+            "- See [the\n  step](RB-x.md#the-gate-holds).\n",
+            "[]",
+        ),
         ("escapes.md", "See [a](b\\)the-gate-holds\\(c) d.\n", "[]"),
         ("ticks.md", "```text the-gate-holds\ncode\n```\n", "[]"),
         ("waves.md", "~~~text the-gate-holds\ncode\n~~~\n", "[]"),
@@ -585,9 +597,9 @@ fn a_mark_that_holds_a_shown_character_beside_a_link_s_destination_holds_its_pla
 
 /// A `](` whose `]` meets no `[` that opens a link is text a page shows, so a mark in its
 /// parentheses holds: behind a `]` with no `[` ahead of it, behind an escaped `[`, behind a `[`
-/// of the paragraph above a blank line or a fenced block, and behind the `]` of a `[` that
-/// stands ahead of a link. In one line that holds two such forms and a link, the two shown
-/// places count and the link's destination stays veiled.
+/// of the paragraph above a blank line or a fenced block, of a heading above or of the list item
+/// above, and behind the `]` of a `[` that stands ahead of a link. In one line that holds two
+/// such forms and a link, the two shown places count and the link's destination stays veiled.
 #[test]
 fn a_mark_in_parentheses_that_close_no_link_holds_its_place() {
     let tree = Tree::new();
@@ -600,6 +612,9 @@ fn a_mark_in_parentheses_that_close_no_link_holds_its_place() {
             "See [the\n```text\ncode\n```\nstep](the-gate-holds).\n",
         ),
         ("outer.md", "See [[a](#x)](the-gate-holds).\n"),
+        ("heading.md", "# See [name\n](the-gate-holds) here.\n"),
+        ("bullets.md", "- See [name\n- b](the-gate-holds).\n"),
+        ("numbered.md", "1. See [name\n1. b](the-gate-holds).\n"),
     ] {
         tree.write(name, text.as_bytes());
         assert_eq!(

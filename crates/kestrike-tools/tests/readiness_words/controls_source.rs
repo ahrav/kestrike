@@ -268,9 +268,10 @@ fn the_exported_readers_give_a_committed_rust_file_as_code_and_as_it_stands() {
 }
 
 /// Each text holds `GUARD` inside a literal's content alone: a string, a raw string, a byte
-/// string, a format string, a string over lines and a string behind a literal with a suffix,
-/// whose `r` opens no raw string. The first string stands behind a comment that holds a character
-/// of several bytes, which the code holds as one blank, so its veil is counted in the code. An
+/// string, a format string, a string over lines, a string behind a literal with a suffix, whose
+/// `r` opens no raw string, and a string behind a `#`, which opens it no earlier. The first
+/// string stands behind a comment that holds a character of several bytes, which the code holds
+/// as one blank, so its veil is counted in the code. An
 /// `in` row reports that the guard stands inside a literal alone, a `count` row counts 0 places,
 /// an `out` row reports the guard as present, and the `in` row behind the cut `written` passes.
 #[test]
@@ -300,6 +301,10 @@ fn a_mark_inside_a_literal_s_content_alone_holds_no_place_of_a_code_row() {
         (
             "suffixed.rs",
             "fn f() { let a = stringify!(\"note\"r\"prefix \\\" if !unsettled.retires {\"); }\n",
+        ),
+        (
+            "guarded.rs",
+            "fn f() { let a = stringify!(#\"if !unsettled.retires {\"); }\n",
         ),
     ] {
         tree.write(name, text.as_bytes());
@@ -551,14 +556,14 @@ fn a_member_cut_refuses_a_region_that_holds_a_literal_s_content() {
     let tree = Tree::new();
     tree.write(
         "record.rs",
-        b"const A: &str = r#\"[\"if !unsettled.retires {\"]\"#;\n",
+        b"const A: &str = r#\"\"if !unsettled.retires {\"\"#;\n",
     );
-    let cuts = r##"{"after": "r#\""}, {"before": "\"#;"}, {"member": [0]}"##;
+    let cuts = r##"{"after": "r#\""}, {"before": "\"#;"}, {"member": []}"##;
     failed_on(
         "record.rs",
         tree.row(&row_on("record.rs", &format!("[{cuts}]"), &within(GUARD))),
         &[
-            "cut member [0]: the region holds a literal's content, a link's destination or a \
+            "cut member []: the region holds a literal's content, a link's destination or a \
              fence's info string, which a member cut reads as no JSON",
         ],
     );

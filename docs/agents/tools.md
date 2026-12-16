@@ -1828,9 +1828,12 @@ and closes on one line, and it refuses:
   closing `)`, where a backslash escapes ASCII punctuation alone: a title, or a destination in
   angle brackets. A link is a `](` whose `]` closes a `[` that opens a link: an unescaped `[`
   outside a code span, in the same paragraph, with no link closed between the two. The reader ends
-  a paragraph at a blank line and at a fenced block. Inside a link's parentheses it also refuses a
-  backtick, `<`, `$` and `![`. A `](` that closes no link is text, which the rules of this list
-  read as any other;
+  a paragraph at a blank line, at a fenced block and, behind at most three spaces, at a heading
+  line and at the line that opens a bullet item or an item numbered 1; it reads through every
+  other line, a quote mark and a table row among them, so it can veil the parentheses of a `](`
+  that a page shows behind such a line. Inside a link's parentheses it also refuses a backtick,
+  `<`, `$` and `![`. A `](` that closes no link is text, which the rules of this list read as any
+  other;
 - a line that opens with `[`, behind indentation, quote marks and list marks, and holds no `]`
   behind it or holds `]:` there: a link reference definition, which a page does not show;
 - in a table, from the line above a delimiter row to the next blank line, a row with more cells than
@@ -1900,8 +1903,9 @@ The cuts, each a JSON object:
   where one `|` at the row's start and one at its end close no cell.
 - `{"member": [...]}`: a path into a JSON document, each step a key, an index (negative from the
   end), `{"id": "GD-5"}` for the one element with that `id`, or `"*"` for every element. The cut
-  fails on a region that holds a link's destination, a fence's info string or a literal's content,
-  since the values it gives carry no places; behind the cut `written` it reads a literal's words.
+  fails on a region that holds a character of a link's destination, of a fence's info string or of
+  a literal's content, since the values it gives carry no places; behind the cut `written` it reads
+  a literal's words.
 - `{"after": m}`, `{"before": m}` and `{"after_last": m}`: the text behind the first place of `m`,
   ahead of it, or behind its last place; `{"flat": true}`: the region joined, a list of texts first
   joined by one blank.

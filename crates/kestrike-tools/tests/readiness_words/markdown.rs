@@ -28,7 +28,8 @@ pub(super) const BOM: &str = "a byte order mark ahead of its first character; a 
 
 pub(super) const LONG: &str = "a run of more than 80 backticks, or of more than 80 tildes that opens its line; a \
      Markdown document that the word tables read opens a code span and a fenced block \
-     with a run of at most 80, since a page pairs a longer run otherwise than the reader";
+     with a run of at most 80, the longest run with which a page opens a code span and \
+     the longest fence the reader follows";
 
 pub(super) const INFO: &str = "a fence whose info string holds `&` or `\\`; a Markdown document that the word \
      tables read writes an info string in plain characters, since a page decodes a \
@@ -150,7 +151,8 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
             continue;
         }
         let blank = line.trim_matches([' ', '\t']).is_empty();
-        if blank {
+        let begins = begins(line);
+        if blank || begins.is_some() {
             brackets = Brackets::default();
         }
         let spans = spans(line).map_err(refused)?;
@@ -160,6 +162,9 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
                 .into_iter()
                 .map(|found| offset + found.start..offset + found.end),
         );
+        if begins == Some(Begins::Heading) {
+            brackets = Brackets::default();
+        }
         if blank {
             width = None;
         } else if let Some(cells) = delimiter(line) {
@@ -175,6 +180,36 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
 
 fn run(bytes: &[u8], mark: u8) -> usize {
     bytes.iter().take_while(|&&byte| byte == mark).count()
+}
+
+/// A block start that ends the paragraph above it on a page: an ATX heading, whose own text ends
+/// with its line, or a list item.
+#[derive(Clone, Copy, PartialEq)]
+enum Begins {
+    Heading,
+    Item,
+}
+
+/// `begins` returns the block that `line` starts behind at most three spaces: a heading of one
+/// to six `#` ahead of white space or the line's end, or a list item that can interrupt a
+/// paragraph, a bullet or the number 1 ahead of white space and content.
+fn begins(line: &str) -> Option<Begins> {
+    let rest = line.trim_start_matches(' ');
+    if line.len() - rest.len() > 3 {
+        return None;
+    }
+    let bytes = rest.as_bytes();
+    let spaced = |at: usize| matches!(bytes.get(at), Some(b' ' | b'\t'));
+    let hashes = run(bytes, b'#');
+    if (1..=6).contains(&hashes) && (spaced(hashes) || hashes == bytes.len()) {
+        return Some(Begins::Heading);
+    }
+    let marker = match bytes {
+        [b'-' | b'*' | b'+', ..] => 1,
+        [b'1', b'.' | b')', ..] => 2,
+        _ => return None,
+    };
+    (spaced(marker) && !rest[marker..].trim_matches([' ', '\t']).is_empty()).then_some(Begins::Item)
 }
 
 /// `opens` returns the fence that `line`, a line outside a fenced block, opens, and `None` for a
@@ -290,7 +325,9 @@ fn closer(bytes: &[u8], mut at: usize, length: usize) -> Option<usize> {
 }
 
 /// `open` counts unmatched, unescaped `[` outside code in the paragraph. The earliest `dead` of
-/// them precede a link, so a `]` matching one of those openers acts as a literal bracket.
+/// them precede a link, so a `]` matching one of those openers acts as a literal bracket. The
+/// reader ends a paragraph at a blank line, at a fenced block and at a line that [`begins`] a
+/// block. A page ends it at each of these, so the reader counts no fewer openers than a page.
 #[derive(Default)]
 struct Brackets {
     open: usize,

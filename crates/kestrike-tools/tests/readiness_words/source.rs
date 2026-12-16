@@ -10,9 +10,10 @@ use super::cuts::Reading;
 
 /// `code` reads each `\r\n` of `text` as `\n` and returns the text with one blank in place of
 /// each character of each comment, of a leading byte order mark and of a shebang line, and with
-/// each line feed kept. A literal's token includes its suffix. The mask veils each string and
-/// character literal from behind its opening quote, or behind the `r` of a raw string, through
-/// its closing quote and hashes.
+/// each line feed kept. A literal's token includes its suffix. The lexer gives `#"` and `##` as
+/// one prefix token; the reader takes its `#` alone and reads on behind it, as the compiler
+/// splits that token. The mask veils each string and character literal from behind its opening
+/// quote, or behind the `r` of a raw string, through its closing quote and hashes.
 ///
 /// # Errors
 ///
@@ -35,7 +36,7 @@ pub(super) fn code(text: &str) -> Result<Reading, String> {
     blank(&mut code, &text[..start]);
     let mut veils: Vec<Range<usize>> = Vec::new();
     let mut at = start;
-    for token in lexer::tokenize(&text[start..], FrontmatterAllowed::No) {
+    while let Some(token) = lexer::tokenize(&text[at..], FrontmatterAllowed::No).next() {
         let span = &text[at..at + token.len as usize];
         let unclosed = |what: &str| {
             format!(
@@ -51,6 +52,11 @@ pub(super) fn code(text: &str) -> Result<Reading, String> {
             TokenKind::BlockComment {
                 terminated: false, ..
             } => return Err(unclosed("a block comment")),
+            TokenKind::GuardedStrPrefix => {
+                code.push('#');
+                at += 1;
+                continue;
+            }
             TokenKind::Literal { kind, suffix_start } => {
                 match closed(kind) {
                     Some(true) => {
