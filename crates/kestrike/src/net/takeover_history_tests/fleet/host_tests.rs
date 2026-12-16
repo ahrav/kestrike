@@ -2483,7 +2483,7 @@ fn a_drawn_cycle_under_the_wide_cap_plant_targets_and_judges_the_extra_loop() {
     assert_eq!(oracles::loop_zone(&roster, extra), Some(1));
     assert_eq!(oracles::loop_zone(&roster, extra + 1), None);
     let fault = |kind: Kind| matches!(kind, Kind::ReconcilerOutage | Kind::ReconcilerLatency);
-    let named = (1..=64).find_map(|root| {
+    let named = (1..=64).find(|&root| {
         let config = planted(root);
         let mut draws = Draws::record(root);
         let topology = Topology::draw(&config.shape, &mut draws).expect("a placement");
@@ -2491,7 +2491,7 @@ fn a_drawn_cycle_under_the_wide_cap_plant_targets_and_judges_the_extra_loop() {
         let (_, rounds) = super::cycles::draw((&topology, &roster), &mut draws, config.drawn)
             .expect("a drawn script");
         let mut aimed = rounds.iter().filter(|(kind, _)| fault(*kind));
-        aimed.any(|&(_, target)| target == 3).then_some(root)
+        aimed.any(|&(_, target)| target == 3)
     });
     let root = named.expect("a root of 1 to 64 draws a store fault of the extra loop");
     let config = planted(root);
