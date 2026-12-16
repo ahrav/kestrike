@@ -143,20 +143,28 @@ impl JournalWords {
         self.store_layout(layout);
     }
 
-    /// Whether `layout` is the layout the attached volume writes its checkpoint units and suffix blocks under: the layout the attach's publication recorded, equal in every field, where it spans `units` metadata units, the storage's own. `false` where the attach recorded no layout, and until the publication stores its verdict, whose acquire load orders the layout's loads after the attach's stores.
-    pub(crate) fn admits(&self, layout: &Layout, units: u64) -> bool {
-        if self.block_write().is_none() {
-            return false;
-        }
+    /// The layout the attach bound, as a reader behind the verdict reads it: `None` until the publication stores its verdict, whose acquire load orders the layout's loads after the attach's stores, and where the attach recorded no layout.
+    fn bound(&self) -> Option<Layout> {
+        self.block_write()?;
         let [slots, slot_units, entries] =
             (self.layout_shape.each_ref()).map(|word| word.load(Ordering::Relaxed));
-        let bound = Layout {
-            units: self.layout_units.load(Ordering::Relaxed),
+        let units = self.layout_units.load(Ordering::Relaxed);
+        (units != 0).then_some(Layout {
+            units,
             slots,
             slot_units,
             entries,
-        };
-        bound.units != 0 && bound.units == units && bound == *layout
+        })
+    }
+
+    /// Whether `layout` is the layout the attached volume writes its checkpoint units and suffix blocks under: the layout the attach's publication recorded, equal in every field, where it spans `units` metadata units, the storage's own. `false` where the attach recorded no layout, and until the publication stores its verdict.
+    pub(crate) fn admits(&self, layout: &Layout, units: u64) -> bool {
+        (self.bound()).is_some_and(|bound| bound.units == units && bound == *layout)
+    }
+
+    /// Whether an attach published these words and bound no layout over `units` metadata units, the storage's own: it recorded none, or one over other units. [`admits`](Self::admits) then admits no layout, so the attached volume stages no checkpoint unit and no suffix opens over it. `false` until a verdict is stored, on a storage with no attached volume.
+    pub(crate) fn admits_none(&self, units: u64) -> bool {
+        self.block_write().is_some() && !self.bound().is_some_and(|bound| bound.units == units)
     }
 }
 

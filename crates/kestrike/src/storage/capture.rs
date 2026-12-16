@@ -116,6 +116,14 @@ impl Pool {
         }
         Ok(capture)
     }
+    /// Whether an attach published this pool's words and bound no layout over the pool's metadata units
+    /// ([`JournalWords::admits_none`](super::recovery::JournalWords::admits_none)): the attached volume then stages no
+    /// checkpoint unit and no suffix opens over it, so a capture pass could publish nothing and a proof would
+    /// require a log that never opens. `false` on a storage with no attached volume.
+    pub(super) fn admits_no_layout(&self) -> bool {
+        let units = self.descriptor().geometry.metadata_units();
+        self.journal_words().admits_none(units)
+    }
     /// `slot`'s checkpoint entry, copied from the tables under the caller's pool hold.
     ///
     /// `allocation` is the record tag of the slot's current incarnation, and `extents` holds the slot's complete extent sequence: one word for a `Held::Direct` locator, the owned block prefix for a `Held::Sequence`.
@@ -347,6 +355,7 @@ impl<P: Platform> Storage<P> {
     ///
     /// - `SlotBoundExceeded` when the pool has more slots than `policy.slot_bound()`, checked before the mutex with `policy` unchanged.
     /// - `Unavailable` for contention on the `capture` mutex or while an attached volume's gate runs or its load is unfinished, `Poisoned` for a poisoned `capture` mutex, or `Closed` during finalization.
+    /// - `NoFreeCheckpointSlot`, behind those and with `policy` unchanged, no pass started and the suffix log as it stood, when the storage's attached volume bound no layout over the storage's metadata units: its attach carried none, or one over other units. That volume stages no checkpoint unit and opens no suffix, so the pass could publish nothing. A storage with no attached volume starts its pass.
     /// - Every `Capture::start` error: `Drained` once the close's drain ended a mapping, `InFlight`, `NoFreeCheckpointSlot`, `TooManyEntries` (`eligible > policy.n_max()`), `InvalidConfig`, `CounterExhausted`, `Allocation`.
     pub fn try_start_capture(
         &self,
@@ -404,6 +413,10 @@ impl<P: Platform> Storage<P> {
         let (state, gate) = self.readiness.state_and_attach_gate();
         if gate || state == super::readiness::State::Loading || pool.epoch() != epoch {
             return Err(CaptureError::Unavailable);
+        }
+        // A pass here could publish no checkpoint, and its proof would require a log that never opens.
+        if pool.admits_no_layout() {
+            return Err(CaptureError::NoFreeCheckpointSlot);
         }
         let t0 = pool.insert_step.load(Ordering::Relaxed);
         let counter = capture.start(
@@ -536,7 +549,7 @@ impl<P: Platform> Storage<P> {
     ///
     /// # Errors
     ///
-    /// Access reports `Unavailable`, `Poisoned` or `Closed`; pass checks report `Superseded`, then the refusals of `Capture::intact` under the current capture epoch.
+    /// Access reports `Unavailable`, `Poisoned` or `Closed`; pass checks report `Superseded`, then the refusals of `Capture::intact` under the current capture epoch; then `NoFreeCheckpointSlot` when the storage's attached volume bound no layout over the storage's metadata units, with no proof returned and the suffix log's requirement as it stood, since no suffix opens on that volume.
     pub fn cut_intact(
         &self,
         tenure: (crate::net::ownership::Shard, u64),
@@ -546,6 +559,11 @@ impl<P: Platform> Storage<P> {
         let mut capture = pool.capture_lock()?;
         capture.check_counter(counter)?;
         let proof = capture.intact(tenure, pool.epoch())?;
+        // The proof requires the tenure's suffix, and no suffix opens on a volume whose attach bound no layout over
+        // the storage's metadata units, so no proof leaves here and the log stays as required as it was.
+        if pool.admits_no_layout() {
+            return Err(CaptureError::NoFreeCheckpointSlot);
+        }
         // A published proof makes the membership recoverable from its checkpoint, so every later change to it is
         // recorded in the tenure's suffix or refused.
         capture.suffix.require();

@@ -1288,6 +1288,139 @@ fn a_poisoned_mutex_abandons_the_pass_so_removal_skips_the_save() {
     assert!(s.pool().capture.is_poisoned());
 }
 
+/// A volume whose attach bound no layout over its storage's metadata units stages no checkpoint unit and opens no
+/// suffix. A capture pass there could publish nothing, and its proof would require a log that never opens, after
+/// which every fill and every removal refuses `History`. The start therefore refuses `NoFreeCheckpointSlot` with
+/// its policy still due, no pass started and the log unrequired, and a fill then publishes and its entry is
+/// removed. One row attaches under an authority that carries no layout and one under a layout over one more
+/// metadata unit than the storage's. The control attaches under a layout over the storage's own units: its pass
+/// starts, walks and proves, and the proof requires the log.
+#[test]
+fn a_capture_start_on_a_volume_whose_attach_bound_no_layout_starts_no_pass_and_requires_no_suffix()
+{
+    use super::super::device::sim::media;
+    use super::super::publication_tests::{DEADLINE, filled, ready_with};
+    use super::super::volume_fixture::{Device, MEDIA, arena_with, prefix_layout};
+    use crate::failover::records::Layout;
+    use crate::storage::ServingAuthority;
+    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    for (name, bound) in [
+        ("no layout", None),
+        ("a layout over other units", Some(false)),
+        ("the control", Some(true)),
+    ] {
+        let s = ready_with(4, 16, 8);
+        let buffers = arena_with(4, 6);
+        let own = prefix_layout(&s);
+        let other = Layout {
+            units: own.units + 1,
+            ..own
+        };
+        let authority = match bound {
+            None => ServingAuthority::fixture(),
+            Some(false) => ServingAuthority::fixture().laid_out(other),
+            Some(true) => ServingAuthority::fixture().laid_out(own),
+        };
+        let mut device = Device::attached(&s, &buffers, media(MEDIA), authority);
+        let mut publish = |n: u8| {
+            filled(&s, &mut device, &key(n), &[n; 20])
+                .publish(&mut device.volume, DEADLINE, TRIES, &mut budget())
+                .map(|lease| lease.id())
+        };
+        publish(1).expect("premise: a member for the pass");
+        let cfg = config();
+        let mut policy = CapturePolicy::new(cfg, 0, &mut engine()).unwrap();
+        policy.changed_bytes(cfg.byte_trigger);
+        assert!(
+            policy.due(0, false, false),
+            "{name}: premise: a pass is due"
+        );
+        let passes = || {
+            let capture = s.pool().capture_lock().unwrap();
+            (capture.counter(), capture.suffix.required())
+        };
+        let started = s.try_start_capture(&mut policy, 0, false, false, true);
+        if bound == Some(true) {
+            let started = started.unwrap().expect("the control's pass starts");
+            assert_eq!(drain(&s).len(), 1, "{name}: the pass walks its member");
+            let proof = s.cut_intact(tenure, started.counter);
+            assert_eq!(proof.map(CutIntact::counter), Ok(started.counter), "{name}");
+            assert_eq!(passes(), (1, true), "{name}: the proof requires the suffix");
+            continue;
+        }
+        assert_eq!(
+            started.err(),
+            Some(CaptureError::NoFreeCheckpointSlot),
+            "{name}"
+        );
+        assert!(
+            policy.due(0, false, false),
+            "{name}: the refused start leaves the policy due"
+        );
+        assert_eq!(
+            passes(),
+            (0, false),
+            "{name}: no pass started, the log unrequired"
+        );
+        let published = publish(2).expect("a fill behind the refused start publishes");
+        let removed = s.remove(&key(2), published, TRIES, &mut budget());
+        assert!(
+            removed.is_ok(),
+            "{name}: a removal behind the refused start: {removed:?}"
+        );
+    }
+}
+
+/// A proof requires the tenure's suffix, so none leaves a storage whose words hold an attach's verdict and no layout
+/// over the storage's metadata units: `cut_intact` refuses `NoFreeCheckpointSlot` behind the pass's own checks and
+/// ahead of the requirement, and a publication and a removal behind it succeed. The pass starts and walks before
+/// the words are stored, as on a storage with no attached volume. The rows store a verdict alone and a verdict
+/// with a layout over one more unit. The controls prove with no verdict stored and with a layout over the storage's
+/// own units, and each proof requires the log.
+#[test]
+fn a_proof_on_a_storage_whose_words_bind_no_layout_is_refused_ahead_of_the_suffix_requirement() {
+    use super::super::device::BlockWrite;
+    use super::super::volume_fixture::prefix_layout;
+    use crate::failover::records::Layout;
+    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    for (name, verdict, bound, proves) in [
+        ("no attached volume", false, None, true),
+        ("a verdict and no layout", true, None, false),
+        ("a layout over other units", true, Some(false), false),
+        ("a layout over the storage's units", true, Some(true), true),
+    ] {
+        let s = storage(4, &index_config(&[4], (1, 1), 2));
+        completed(&s, key(1)).publish(TRIES, &mut budget()).unwrap();
+        let counter = s.start_capture(8, true, 8).unwrap();
+        assert_eq!(drain(&s).len(), 1, "{name}: premise: the pass walked");
+        let own = prefix_layout(&s);
+        if let Some(usable) = bound {
+            let units = own.units + u64::from(!usable);
+            s.set_attached_layout(Layout { units, ..own }).unwrap();
+        }
+        if verdict {
+            s.set_block_write(BlockWrite::Atomic).unwrap();
+        }
+        let required = || s.pool().capture_lock().unwrap().suffix.required();
+        let proof = s.cut_intact(tenure, counter).map(CutIntact::counter);
+        if proves {
+            assert_eq!(proof, Ok(counter), "{name}");
+            assert!(required(), "{name}: the proof requires the suffix");
+            continue;
+        }
+        assert_eq!(proof, Err(CaptureError::NoFreeCheckpointSlot), "{name}");
+        assert!(!required(), "{name}: the refused proof requires no suffix");
+        finish(&s, counter).unwrap();
+        let published = completed(&s, key(2)).publish(TRIES, &mut budget());
+        let published = published.unwrap_or_else(|refused| panic!("{name}: {refused:?}"));
+        let removed = s.remove(&key(2), published, TRIES, &mut budget());
+        assert!(
+            removed.is_ok(),
+            "{name}: a removal behind the refused proof: {removed:?}"
+        );
+    }
+}
+
 /// A production fill publishes under a poisoned capture mutex; the mutex stays poisoned and the next capture start reports `Poisoned`.
 #[test]
 fn production_fill_publishes_under_a_poisoned_capture_mutex() {

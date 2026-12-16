@@ -117,8 +117,10 @@ pub struct SideCap {
 pub enum CaptureError {
     /// A pass is already in flight.
     InFlight,
-    /// The caller reported no free checkpoint slot to write into: a stage holds the reservation, the layout fails its
-    /// floor, or every slot is possibly named or quarantined.
+    /// No checkpoint slot can be written. The caller reported none free: a stage holds the reservation, the layout
+    /// fails its floor, or every slot is possibly named or quarantined. Or the storage's attached volume bound no
+    /// layout over the storage's metadata units, so it stages no checkpoint unit and opens no suffix; a capture
+    /// start and a proof both refuse there.
     NoFreeCheckpointSlot,
     /// The membership count exceeds `n_max`.
     TooManyEntries,

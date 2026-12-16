@@ -485,19 +485,14 @@ pub(crate) fn attach_sized<'s, 'a>(
     Ok((volume, control))
 }
 
-/// Attaches `storage`'s volume over `store` on a simulated disk under the fixture authority, unbootstrapped, or returns
-/// attach's refusal.
+/// Attaches `storage`'s volume over `store` on a simulated disk under [`record_backed`]'s authority, unbootstrapped, or
+/// returns attach's refusal.
 pub(crate) fn attach_over<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
     store: &Media,
 ) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
-    attach_under(
-        storage,
-        arena,
-        store,
-        crate::storage::ServingAuthority::fixture(),
-    )
+    attach_under(storage, arena, store, record_backed(storage))
 }
 
 /// Attaches `storage`'s volume over `store` on a simulated disk under `authority`, unbootstrapped, with a 32 MiB engine
@@ -818,14 +813,33 @@ pub(crate) fn fenced_over(
     Coverage::of_pages(std::num::NonZeroU16::MIN, &[page])
 }
 
-/// `storage`'s volume over `disk`, bootstrapped.
+/// A layout over `storage`'s metadata units: three slots of two units, each holding one data unit's entries, the
+/// shape of the default test volume's prefix layout.
+pub(crate) fn prefix_layout(storage: &Storage<TestPlatform>) -> crate::failover::records::Layout {
+    crate::failover::records::Layout {
+        units: storage.pool().descriptor().geometry.metadata_units(),
+        slots: 3,
+        slot_units: 2,
+        entries: crate::failover::records::UNIT_ENTRIES as u32,
+    }
+}
+
+/// The fixture authority carrying [`prefix_layout`], as a tenure's restart, takeover or fresh activation carries its
+/// volume record's layout. The attach binds it, so the volume takes capture passes: a volume whose attach bound no
+/// layout over its storage's metadata units starts none. A case that stages a checkpoint unit or opens a suffix
+/// attaches under the layout of its own set ([`Device::laid_out`]).
+fn record_backed(storage: &Storage<TestPlatform>) -> crate::storage::ServingAuthority {
+    crate::storage::ServingAuthority::fixture().laid_out(prefix_layout(storage))
+}
+
+/// `storage`'s volume over `disk`, bootstrapped under [`record_backed`]'s authority.
 fn attach_disk<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
     disk: SimDisk,
     control: &SimControl,
 ) -> TestVolume<'s, 'a> {
-    let authority = crate::storage::ServingAuthority::fixture();
+    let authority = record_backed(storage);
     attach_clocked(
         storage,
         arena,
@@ -1187,7 +1201,7 @@ impl<'s, 'a> Device<'s, 'a> {
         arena: &'a BufferArena<TestPlatform>,
         media: Media,
     ) -> Self {
-        let authority = crate::storage::ServingAuthority::fixture();
+        let authority = record_backed(storage);
         Self::attached(storage, arena, media, authority)
     }
 
@@ -1198,7 +1212,7 @@ impl<'s, 'a> Device<'s, 'a> {
         clock: Box<dyn PhysicalClock>,
     ) -> Self {
         let (disk, control) = device_with(7, BUFFER);
-        let authority = crate::storage::ServingAuthority::fixture();
+        let authority = record_backed(storage);
         let volume = attach_clocked(storage, arena, disk, &control, (clock, authority));
         Self { volume, control }
     }
