@@ -4,11 +4,14 @@
 
 use super::geometry::DeviceRange;
 use super::identify::{IdentifyMalformed, TransferLimits};
-use super::identify_fixture::{EBS, Fields, SECTORS, SERIAL, facts};
+use super::identify_fixture::{
+    EBS, Fields, PCIE_MAX_TRANSFER, RESERVING_EBS, SECTORS, SERIAL, facts,
+};
 use super::profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource,
 };
+use super::spdk::MAX_COMMAND;
 
 fn derive(fields: Fields) -> Result<PersistenceProfile, DeriveRefusal> {
     PersistenceProfile::derive(&facts(fields))
@@ -314,6 +317,89 @@ fn inconsistent_geometry_refuses_by_name() {
         atomics(AtomicsRefusal::NoQualifyingRange),
         "an 8-block stripe splits every 32-block unit"
     );
+}
+
+/// `fields` with MDTS `mdts` and the transfer limits the driver forms from it: the namespace's largest transfer is
+/// what MDTS admits in 4,096-byte pages under the transport's cap, and the command is that transfer under the
+/// driver's largest command. MDTS 0 states no limit, which leaves the transport's cap. The boundary stays the
+/// fixture's, since MDTS does not form it.
+///
+/// # Panics
+///
+/// On an MDTS of 20 or more, whose transfer a `u32` does not hold.
+fn under_mdts(fields: Fields, mdts: u8) -> Fields {
+    assert!(mdts < 20, "MDTS {mdts} admits more than a u32 holds");
+    let namespace_max = match mdts {
+        0 => PCIE_MAX_TRANSFER,
+        _ => (4096 << mdts).min(PCIE_MAX_TRANSFER),
+    };
+    Fields {
+        mdts,
+        limits: TransferLimits {
+            namespace_max,
+            command: namespace_max.min(MAX_COMMAND),
+            ..fields.limits
+        },
+        ..fields
+    }
+}
+
+/// A unit above the command the driver forms from MDTS refuses `UnitExceedsCommand` with the unit's bytes and the
+/// command. The pages are the reserving EBS fixture's, which report the extended host IDs and the reservations an
+/// owner's attach of a shared volume requires ahead of the derivation. MDTS 1 admits 8,192 bytes, below the
+/// fixture's unit of 32 blocks of 512 bytes. Under MDTS 9 the command is the driver's 256 KiB, below a unit of
+/// 1,024 blocks that both sources report. The bound is the unit's bytes against the command's: MDTS 2 admits
+/// 16,384 bytes, so a unit of 33 blocks refuses by its one block above them, and the fixture's unit, equal to the
+/// command, derives.
+#[test]
+fn a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_command() {
+    let wide = Fields {
+        nawupf: 1023,
+        nabspf: 1023,
+        vendor: Some((1023, 7, 1023)),
+        ..RESERVING_EBS
+    };
+    let block_above = Fields {
+        nawupf: 32,
+        nabspf: 32,
+        vendor: Some((32, 7, 32)),
+        ..RESERVING_EBS
+    };
+    for fields in [RESERVING_EBS, wide, block_above] {
+        let facts = facts(fields);
+        let pages = facts.identify.decoded().unwrap();
+        assert_eq!(
+            (pages.ctratt & 1, pages.oncs >> 5 & 1),
+            (1, 1),
+            "premise: the pages report extended host IDs and reservations"
+        );
+    }
+    assert_eq!(
+        [
+            derive(under_mdts(RESERVING_EBS, 1)),
+            derive(under_mdts(wide, 9)),
+            derive(under_mdts(block_above, 2))
+        ],
+        [
+            atomics(AtomicsRefusal::UnitExceedsCommand {
+                unit_bytes: 16_384,
+                command: 8192
+            }),
+            atomics(AtomicsRefusal::UnitExceedsCommand {
+                unit_bytes: 524_288,
+                command: 262_144
+            }),
+            atomics(AtomicsRefusal::UnitExceedsCommand {
+                unit_bytes: 16_896,
+                command: 16_384
+            })
+        ]
+    );
+    let equal = derive(under_mdts(RESERVING_EBS, 2)).map(|profile| {
+        let unit_bytes = profile.unit() * u64::from(profile.sector_size());
+        (unit_bytes, profile.limits().command)
+    });
+    assert_eq!(equal, Ok((16_384, 16_384)));
 }
 
 /// Under U = 32, G = 8 and S = 512: aligned 4, 8 and 16 KiB writes and the

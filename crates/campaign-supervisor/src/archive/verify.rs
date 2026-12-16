@@ -102,6 +102,10 @@ impl Program {
     pub fn pass(&self, command: &mut Command) {
         self.0.pass(command);
     }
+
+    pub(crate) fn carry(&self, command: &mut crate::sys::Passed) {
+        self.0.carry(command);
+    }
 }
 
 #[cfg(test)]
@@ -424,13 +428,19 @@ impl Approved<'_> {
     /// If the process that called `command` calls `exec()` on the returned
     /// command, the hook returns `EINVAL`.
     pub fn command(&self) -> Command {
+        self.carried().hooked()
+    }
+
+    /// The command of [`Approved::command`] for an armed spawn form: it
+    /// carries the executable's descriptor in place of the hook.
+    pub(crate) fn carried(&self) -> crate::sys::Passed {
         let libraries = self.archive.library_path();
-        let mut command = loader::command(
+        let mut command = crate::sys::Passed::from(loader::command(
             self.program.path(),
             Some(libraries.as_os_str()),
             std::env::vars_os(),
-        );
-        self.program.pass(&mut command);
+        ));
+        self.program.carry(&mut command);
         command
     }
 
