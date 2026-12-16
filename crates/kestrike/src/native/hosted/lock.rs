@@ -71,7 +71,7 @@ pub(crate) struct Submitted {
     pub(crate) attempted_us: u64,
 }
 
-/// A refused call, which changed nothing, with the time of the call's entry.
+/// A refused call, which queued no request and issued no ticket, with the time of the call's entry, for a put its lend's. A refused put returns its lent entry, and a `Busy` refusal is counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Refused {
     pub(crate) cause: Refusal,
@@ -243,7 +243,7 @@ impl<T: Timer> Shared<T> {
         self.lock().counters()
     }
 
-    /// The start of a polling turn: moves each cancel and each queued request into `work`, wakes the waiters of a request that reached its deadline unstarted, and returns the turn's time, read inside this section, with whether admission is closed. A `work` with room for twice the table's entries takes a turn's work without allocating.
+    /// The start of a polling turn: moves each cancel and each queued request into `work`, wakes the waiters of a request that reached its deadline unstarted, and returns the turn's time, read inside this section, with whether admission is closed. Once admission is closed it moves cancels alone: a queued request starts no more and ends at its deadline or at the stop. A `work` with room for twice the table's entries takes a turn's work without allocating.
     pub(crate) fn drain(&self, work: &mut Vec<Work>) -> (u64, bool) {
         let mut table = self.lock();
         let now_us = self.timer.now_us();

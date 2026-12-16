@@ -290,6 +290,96 @@ fn a_cancel_left_untaken_does_not_reach_the_entry_s_next_request() {
     assert_eq!(done(table.take(second, 24)).terminal().intended_us, 2);
 }
 
+/// An entry leaves the middle of the inbox and of the cancel list with both neighbours kept in order.
+#[test]
+fn an_entry_leaves_the_middle_of_a_list_and_its_neighbours_stay_in_order() {
+    let mut table = Table::new(4, LIMITS);
+    let first = get(&mut table, 1, 10, 100).unwrap();
+    let middle = get(&mut table, 2, 11, 100).unwrap();
+    let last = get(&mut table, 3, 12, 100).unwrap();
+    assert!(table.cancel(middle), "the middle of three queued requests");
+    let fourth = get(&mut table, 4, 13, 100).unwrap();
+    let mut started = Vec::new();
+    while let Some(work) = table.next(14) {
+        match work {
+            Work::Start { entry, submit } => started.push((entry, submit)),
+            other => panic!("the inbox holds queued requests alone: {other:?}"),
+        }
+    }
+    let order: Vec<u32> = started.iter().map(|(entry, _)| *entry).collect();
+    assert_eq!(
+        order,
+        [first.entry, last.entry, fourth.entry],
+        "the inbox keeps submit order around the entry that left"
+    );
+
+    for ticket in [first, last, fourth] {
+        assert!(table.cancel(ticket));
+    }
+    let (entry, submit) = started.remove(1);
+    assert!(!table.publish(entry, Terminal::of(submit, Outcome::Cancelled, 15), 15));
+    table.retired(entry);
+    let cancels: Vec<u32> = std::iter::from_fn(|| match table.next(16) {
+        Some(Work::Cancel { entry }) => Some(entry),
+        None => None,
+        other => panic!("the cancel list holds cancels alone: {other:?}"),
+    })
+    .collect();
+    assert_eq!(
+        cancels,
+        [first.entry, fourth.entry],
+        "the retired request's cancel left the middle of the list"
+    );
+    assert_eq!(table.counters(), counters(2, 0, 0));
+}
+
+/// A publication for an entry that owes no terminal is refused and changes nothing: a free entry, a lent one, one whose terminal was published, and an index past the table.
+#[test]
+fn a_publication_for_an_entry_that_owes_no_terminal_changes_nothing() {
+    let mut table = Table::new(3, LIMITS);
+    let lent = table.lend(5).unwrap();
+    let ticket = get(&mut table, 1, 10, 100).unwrap();
+    let (entry, terminal) = start(&mut table, 11, Outcome::Missing);
+    assert!(table.publish(entry, terminal, 12));
+    let before = table.counters();
+    let stray = |marker: u64| {
+        let small = Limits {
+            metadata_cap: 1,
+            body_cap: 1,
+        };
+        let mut source = Table::new(1, small);
+        let _ = get(&mut source, marker, 10, 100).unwrap();
+        start(&mut source, 11, Outcome::Complete).1
+    };
+    let free = (0..table.entries())
+        .find(|at| *at != entry && *at != 0)
+        .unwrap();
+    for at in [0, entry, free, table.entries(), u32::MAX] {
+        assert!(
+            !table.publish(at, stray(u64::from(at)), 13),
+            "entry {at} owes no terminal"
+        );
+    }
+    assert_eq!(
+        table.counters(),
+        before,
+        "a refused publication counts nothing"
+    );
+    assert_eq!(
+        done(table.take(ticket, 14)).terminal().outcome,
+        Outcome::Missing,
+        "the published terminal stands"
+    );
+    let mut second = table.lend(15).unwrap();
+    assert_eq!(
+        second.buffer().len(),
+        16,
+        "the free entry kept its own buffer"
+    );
+    table.unlend(second);
+    table.unlend(lent);
+}
+
 /// When `next` reaches a queued request at or after its deadline, the table records `Expired`, sets both stamps to the time passed to `next`, and returns `Work::Expired` with the entry to wake.
 #[test]
 fn a_queued_request_at_its_deadline_never_starts() {
