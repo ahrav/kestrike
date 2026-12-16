@@ -1780,7 +1780,7 @@ fn a_writer_withdrawn_ahead_of_its_first_publish_leaves_the_ready_name_untouched
     std::fs::remove_dir(&dir).unwrap();
 }
 
-mod custody {
+pub(super) mod custody {
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -1915,11 +1915,11 @@ mod custody {
         }
     }
 
-    pub(super) struct Cycle {
+    pub(in super::super) struct Cycle {
         pub(super) root: PathBuf,
-        pub(super) state: PathBuf,
-        pub(super) host: Host,
-        pub(super) vars: HashMap<String, String>,
+        pub(in super::super) state: PathBuf,
+        pub(in super::super) host: Host,
+        pub(in super::super) vars: HashMap<String, String>,
     }
 
     /// `root` creates a directory for one `Cycle` under the state directory of these cases.
@@ -1933,7 +1933,7 @@ mod custody {
     }
 
     impl Cycle {
-        pub(super) fn new() -> Self {
+        pub(in super::super) fn new() -> Self {
             Self::rooted(root())
         }
 
@@ -1982,7 +1982,7 @@ mod custody {
             }
         }
 
-        pub(super) fn var(&self) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+        pub(in super::super) fn var(&self) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
             |name| self.vars.get(name).map(std::ffi::OsString::from)
         }
 
@@ -2027,7 +2027,7 @@ mod custody {
             }
         }
 
-        pub(super) fn records<'r>(&'r self, host: &'r crate::bind::Host) -> Records<'r> {
+        pub(in super::super) fn records<'r>(&'r self, host: &'r crate::bind::Host) -> Records<'r> {
             Records {
                 host,
                 metadata: &crate::bind::authority_tests::Placement,
