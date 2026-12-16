@@ -102,9 +102,21 @@ where the pass before it ended.
 In a job that draws its sizes a block of L bytes starts only at an offset up to span - L; offsets
 past that take a smaller size of the split. fio holds a job of one size to the length of DEVICE
 alone, so fio-job and measure-judge fio refuse a split of several sizes in which the write job of a
-size that leaves a remainder of the span could move more than a pass's whole blocks in the
-section's seconds, at its rate plus 1 percent and two blocks; no write of such a job then ends past
-the span. fio-job and measure-judge fio refuse a split block above
+size that leaves a remainder of the span could move more than a pass's whole blocks in
+seconds * 1000 + 1 ms, the time in which fio issues the job's requests, at its rate plus 1 percent
+and two blocks; no write of such a job then ends past the span while fio paces the job. fio 3.32
+handles SIGUSR1, its status signal, and runs on: the signal ends the sleep that paces a job, and
+fio issues the job's next request ahead of its due time, so SIGUSR1 sent again and again lets such
+a job write the block that ends past the span of a longer DEVICE. measure-judge fio-run starts fio
+with SIGUSR1 blocked; fio changes no signal mask and its jobs inherit it, so the signal stays
+pending. A run by hand starts fio with SIGUSR1 blocked as well, as in
+  env --block-signal=USR1 fio ...
+with the env of GNU coreutils 8.31 or later, or receives no SIGUSR1. SIGINT, SIGTERM and SIGQUIT
+stay open: each ends the run, and a job that ends issues no request. The C library's own signals
+are outside the mask: glibc unblocks its signals 32 and 33 where fio starts its first thread and
+handles 33, and a signal 33 from another process ends a pacing sleep as SIGUSR1 does. No status
+request sends it; during a run no process sends fio or its jobs a signal other than one that ends
+the run. fio-job and measure-judge fio refuse a split block above
 1/1024 of the span, a split whose sequential writes could hold more than 1 in 100 of a size the
 span's end forced, a span above 2^63 - 1 bytes, the largest size fio reads, and a block above
 2,147,418,112 bytes. They refuse a split of three or more sizes whose table for the check of a byte
@@ -116,6 +128,8 @@ refused: its fio version reads exactly fio-3.32. For the rules below a section's
 job_runtime where the section is one job. For a section of one job a size, of K jobs, it is
 job_runtime - (K - 1) * (seconds * 1000 - 1) ms, the most one of the jobs ran where each other job
 ran its seconds less 1 ms. A section's window is its run time, counted up to its seconds plus 1 ms.
+One job's limit is seconds * 1000 + 1 ms with its driven side's longest request (lat_ns.max), under
+raw_flush the sync's longest latency as well, and 1 percent of its seconds.
 measure-judge fio refuses, each by one rule:
 - a rated section that moved more than its rate plus 1 percent and its slack over its window, and
   one that moved less than its rate less 1 percent and its
@@ -130,13 +144,11 @@ measure-judge fio refuses, each by one rule:
   section of one job a size and one request for one size. The rule holds a section's total: no
   single second's requests and no single size's;
 - a section of one job a size, of K jobs, whose job_runtime is below K * (seconds * 1000 - 1) ms,
-  or above K times the sum of its seconds, its longest request and 1 percent of its seconds; one
-  whose side's runtime is above its run time plus 1 ms, or above that sum for one job plus 1 ms;
-  and one whose job_runtime is above K times the sum of that runtime and 1 percent of its seconds;
+  or above K * (one job's limit - 1 ms); one whose side's runtime is above its run time plus 1 ms,
+  or above one job's limit; and one whose job_runtime is above K times the sum of that runtime and
+  1 percent of its seconds;
 - a timed job that is its section's one job whose job_runtime is below its seconds less 1 ms, or
-  above them by more than its
-  driven side's longest request (lat_ns.max, with the sync's under raw_flush) and 1 percent of its
-  seconds;
+  above one job's limit less 1 ms, or whose side's runtime is above one job's limit;
 - a timed job whose driven side, or whose sync under raw_flush, reports a lat_ns whose min is above
   its max, whose mean is more than 1 ns below its min or more than 1 ns above its max, or whose max
   is above N times the mean less N - 1 times the min, plus 1 ns a sample for the rounding of the
@@ -235,10 +247,13 @@ and the directory of --receipt and refuses the run where one of them is not sync
 --job with the fio-job
 text, --output empty and the .part name, each by an exclusive create at mode 0644, which the
 kernel reduces by the process's umask or, in a directory with a default ACL, sets from 0644 and
-that ACL in the umask's place; starts --fio, an absolute
-path, with exactly the arguments of the command above, standard input null and its standard
+that ACL in the umask's place; starts /usr/bin/env --block-signal=USR1 with --fio, an absolute
+path that holds no '=', and exactly the arguments of the command above behind it, so that fio
+starts with SIGUSR1 blocked, standard input null and its standard
 output on the tool's standard error, and waits for its exit with no timeout and no retry, so a
-caller bounds the run; reads the identity of --device again and requires the first, holding the
+caller bounds the run; /usr/bin/env is the env of GNU coreutils 8.31 or later: it exits 125 where
+it fails itself, as an env that does not take the option does, 126 where --fio cannot be run and
+127 where --fio is absent, and fio-run reports each as fio's status; reads the identity of --device again and requires the first, holding the
 first descriptor open from the first read to the second; requires that --output still names the file
 it made, which fio truncates and writes, refuses it empty, syncs it and its directory and reads it
 under its 16 MiB bound through the descriptor of its create; and writes the receipt whole, syncs
@@ -811,6 +826,26 @@ fn anchored_invocation(fio: &str, output: &str, job: &str) -> bool {
     fio.starts_with('/') && anchored(output) && anchored(job)
 }
 
+/// `ENV` must support `BLOCKED`.
+const ENV: &str = "/usr/bin/env";
+const BLOCKED: &str = "--block-signal=USR1";
+
+pub fn launch(program: &str, arguments: &[String]) -> Result<Command, String> {
+    if !program.starts_with('/') || program.contains('=') {
+        return Err(format!(
+            "--fio {program:?} is no absolute path with no '=', which {ENV} takes as the program"
+        ));
+    }
+    let mut command = Command::new(ENV);
+    command
+        .arg(BLOCKED)
+        .arg(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(io::stderr()));
+    Ok(command)
+}
+
 fn prescribed(arguments: &[String], word: &str, span: u128) -> bool {
     let [fio, _, _, _, output, job] = arguments else {
         return false;
@@ -898,6 +933,8 @@ pub fn collected<L: Read, K: Read, T: Read>(
     let word = fio::device_word(path).ok_or(format!(
         "--device {path:?} gives fio no word that names one device"
     ))?;
+    let arguments = invocation(program, &word, span(&workload), output, job);
+    let mut started = launch(program, &arguments[1..])?;
     let mut part = run.receipt.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -940,13 +977,9 @@ pub fn collected<L: Read, K: Read, T: Read>(
         // through different paths. Publication creates the receipt entry, so this check covers it
         // before fio starts.
         absent(&run.receipt)?;
-        let arguments = invocation(program, &word, span(&workload), output, job);
-        let mut child = Command::new(program)
-            .args(&arguments[1..])
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(io::stderr()))
-            .spawn()
-            .map_err(|error| format!("fio {program:?} does not start: {error}"))?;
+        let mut child = started.spawn().map_err(|error| {
+            format!("{ENV} does not start, so fio {program:?} is not started: {error}")
+        })?;
         let status = child.wait().map_err(|error| {
             format!("fio's exit is not read, and fio may have written the device: {error}")
         })?;

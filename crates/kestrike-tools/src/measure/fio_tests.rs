@@ -3293,7 +3293,7 @@ fn a_timed_job_that_ran_past_its_seconds_by_more_than_its_longest_request_is_ref
     }
     assert_eq!(
         Refusal::Overtime("read".to_owned()).to_string(),
-        "job read: job_runtime is above its seconds, its longest request and 1 percent of its seconds, counted once for each job of its entry, or its runtime is above them for one job plus 1 ms"
+        "job read: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, under raw_flush the sync's longest latency as well, and 1 percent of its seconds"
     );
 }
 

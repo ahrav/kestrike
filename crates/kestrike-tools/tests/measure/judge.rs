@@ -612,14 +612,31 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
             "fio holds a job of one size to the length of DEVICE alone, so fio-job and \
              measure-judge fio refuse a split of several sizes in which the write job of a size \
              that leaves a remainder of the span could move more than a pass's whole blocks in \
-             the section's seconds, at its rate plus 1 percent and two blocks; no write of such a \
-             job then ends past the span.",
+             seconds * 1000 + 1 ms, the time in which fio issues the job's requests, at its rate \
+             plus 1 percent and two blocks; no write of such a job then ends past the span while \
+             fio paces the job.",
+            "fio 3.32 handles SIGUSR1, its status signal, and runs on: the signal ends the sleep \
+             that paces a job, and fio issues the job's next request ahead of its due time, so \
+             SIGUSR1 sent again and again lets such a job write the block that ends past the span \
+             of a longer DEVICE. measure-judge fio-run starts fio with SIGUSR1 blocked; fio \
+             changes no signal mask and its jobs inherit it, so the signal stays pending. A run \
+             by hand starts fio with SIGUSR1 blocked as well, as in env --block-signal=USR1 fio \
+             ... with the env of GNU coreutils 8.31 or later, or receives no SIGUSR1. SIGINT, \
+             SIGTERM and SIGQUIT stay open: each ends the run, and a job that ends issues no \
+             request. The C library's own signals are outside the mask: glibc unblocks its \
+             signals 32 and 33 where fio starts its first thread and handles 33, and a signal 33 \
+             from another process ends a pacing sleep as SIGUSR1 does. No status request sends \
+             it; during a run no process sends fio or its jobs a signal other than one that ends \
+             the run.",
+            "One job's limit is seconds * 1000 + 1 ms with its driven side's longest request \
+             (lat_ns.max), under raw_flush the sync's longest latency as well, and 1 percent of \
+             its seconds.",
             "a split block above 1/1024 of the span",
             "could hold more than 1 in 100 of a size the span's end forced",
             "a span above 2^63 - 1 bytes, the largest size fio reads, and a block above 2,147,418,112 bytes",
             "one block for a byte rate over one size, and one request for a rate in requests",
             "The under-rate bound refuses nothing where rate times seconds is below its slack",
-            "(lat_ns.max, with the sync's under raw_flush) and 1 percent of its seconds",
+            "or above one job's limit less 1 ms, or whose side's runtime is above one job's limit;",
             "a timed side whose runtime is 0, and the side of a section's one job whose runtime \
              is above its job_runtime plus 1 ms",
             "a side that reports a short or dropped transfer, or whose undriven side reports a request",
@@ -754,14 +771,14 @@ fn the_usage_text_states_one_job_a_size_for_every_rated_section_of_several_sizes
                 requests and no single size's;";
     assert_eq!(flat.matches(held).count(), 1, "{held}: {text}");
     let summed = "- a section of one job a size, of K jobs, whose job_runtime is below K * \
-                  (seconds * 1000 - 1) ms, or above K times the sum of its seconds, its longest \
-                  request and 1 percent of its seconds; one whose side's runtime is above its \
-                  run time plus 1 ms, or above that sum for one job plus 1 ms; and one whose \
-                  job_runtime is above K times the sum of that runtime and 1 percent of its \
-                  seconds;";
+                  (seconds * 1000 - 1) ms, or above K * (one job's limit - 1 ms); one whose \
+                  side's runtime is above its run time plus 1 ms, or above one job's limit; and \
+                  one whose job_runtime is above K times the sum of that runtime and 1 percent of \
+                  its seconds;";
     assert_eq!(flat.matches(summed).count(), 1, "{summed}: {text}");
     let single = "- a timed job that is its section's one job whose job_runtime is below its \
-                  seconds less 1 ms, or above them by more than its driven side's longest request";
+                  seconds less 1 ms, or above one job's limit less 1 ms, or whose side's runtime \
+                  is above one job's limit;";
     assert_eq!(flat.matches(single).count(), 1, "{single}: {text}");
     let synced = "In a section of one job a size no pass ends short: a job whose size divides the \
                   span ends each pass at the span's end, the fit check refuses a job of another \
@@ -799,9 +816,13 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     the run where one of them is not synced, and makes --job with the fio-job text, --output \
     empty and the .part name, each by an exclusive create at mode 0644, which the kernel reduces \
     by the process's umask or, in a directory with a default ACL, sets from 0644 and that ACL in \
-    the umask's place; starts --fio, an absolute path, with exactly the arguments of the command \
-    above, standard input null and its standard output on the tool's standard error, and waits \
-    for its exit with no timeout and no retry, so a caller bounds the run; reads the identity of \
+    the umask's place; starts /usr/bin/env --block-signal=USR1 with --fio, an absolute path \
+    that holds no '=', and exactly the arguments of the command above behind it, so that fio \
+    starts with SIGUSR1 blocked, standard input null and its standard output on the tool's \
+    standard error, and waits for its exit with no timeout and no retry, so a caller bounds the \
+    run; /usr/bin/env is the env of GNU coreutils 8.31 or later: it exits 125 where it fails \
+    itself, as an env that does not take the option does, 126 where --fio cannot be run and 127 \
+    where --fio is absent, and fio-run reports each as fio's status; reads the identity of \
     --device again and requires the first, holding the first descriptor open from the first read \
     to the second; requires that --output still names the file it made, which fio truncates and \
     writes, refuses it empty, syncs it and its directory and reads it under its 16 MiB bound \
@@ -938,9 +959,11 @@ fn the_usage_text_states_fio_run_the_receipt_and_its_admission() {
          type and file type through that descriptor; refuses a block device that holds fewer \
          bytes than the span, read by a seek to its end through that descriptor; takes DEVICE \
          from the path by the colon rule above and holds it to the rules of form above;",
-        "starts --fio, an absolute path, with exactly the arguments of the command above, \
-         standard input null and its standard output on the tool's standard error, and waits \
-         for its exit with no timeout and no retry, so a caller bounds the run; reads the \
+        "starts /usr/bin/env --block-signal=USR1 with --fio, an absolute path that holds no '=', \
+         and exactly the arguments of the command above behind it, so that fio starts with \
+         SIGUSR1 blocked, standard input null and its standard output on the tool's standard \
+         error, and waits for its exit with no timeout and no retry, so a caller bounds the run;",
+        "and fio-run reports each as fio's status; reads the \
          identity of --device again and requires the first,",
         "and writes the receipt whole, syncs it and its directory and exits 0.",
         "and the length, which the prefill extends for a short regular file, is no part of the \
@@ -2244,8 +2267,18 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     no_receipt(
         "unstarted",
         &collected(&dir, &unstarted, &device, "unstarted"),
-        "does not start",
+        "fio ended with exit status: 127",
     );
+    let assigned = dir.join("a=b").to_str().expect("UTF-8").to_owned();
+    no_receipt(
+        "assigned",
+        &collected(&dir, &assigned, &device, "assigned"),
+        "is no absolute path with no '=', which /usr/bin/env takes as the program",
+    );
+    for made in ["assigned.fio", "assigned.json", "assigned.receipt.part"] {
+        let gone = lookup_error(&dir.join(made));
+        assert_eq!(gone, Some(std::io::ErrorKind::NotFound), "{made}");
+    }
     let run = collected(&dir, &fio, &device, "failed");
     no_receipt("failed", &run, "fio ended with exit status: 3");
     let report = named_output(&device);

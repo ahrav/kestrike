@@ -115,7 +115,9 @@ fn percents(groups: &[Group]) -> Vec<u128> {
 /// entries, which bounds the work and the memory of the judge's check of a byte total.
 ///
 /// For a split of several sizes `fit` refuses a size that leaves a remainder of the span where
-/// the rated write job of that size can move more than a pass's whole blocks in `steady_s`. fio
+/// the rated write job of that size can move more than a pass's whole blocks in
+/// `steady_s * 1000 + 1` ms. One job's limit in `judged` is that time with the longest request,
+/// the sync's longest latency under `raw_flush` and 1 percent of the seconds. fio
 /// bounds a job of one block size by the device's length, so on a device longer than the span
 /// the block behind a pass's last whole block ends past the span.
 pub fn fit(workload: &Workload) -> Result<(), Refusal> {
@@ -625,7 +627,7 @@ impl fmt::Display for Refusal {
             ),
             Refusal::Overtime(job) => write!(
                 f,
-                "job {job}: job_runtime is above its seconds, its longest request and 1 percent of its seconds, counted once for each job of its entry, or its runtime is above them for one job plus 1 ms"
+                "job {job}: job_runtime is above one job's limit less 1 ms, counted once for each job of its entry, or its runtime is above one job's limit: seconds * 1000 + 1 ms with its longest request, under raw_flush the sync's longest latency as well, and 1 percent of its seconds"
             ),
             Refusal::Behind(job) => write!(
                 f,
