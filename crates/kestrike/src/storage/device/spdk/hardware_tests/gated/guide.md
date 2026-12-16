@@ -284,7 +284,9 @@ The case runs the cell's own check and prints:
 - under `event` with an instant, where a report stands, one `READING` line that states the report.
 
 A status other than 0 of the cell's check passes through, and the case then prints no line. An arm's or an
-instant's word the gated `start` refuses exits 2 ahead of the cell's check. The cell's report
+instant's word the gated `start` refuses exits 2 ahead of the cell's check. A `cell-writes` of another instant
+than the check's word, which a `start` under that word refuses with 2, is judged here: it reads
+`check:reading`. The cell's report
 `cell-check.<ordinal>` keeps the cell's object.
 
 Under `event` with an instant, where the cell's `ok` is true, the case judges the reading for the start the cell
@@ -293,7 +295,7 @@ the case prints `ok` false with that fact as `reason_code`:
 
 | Code | The fact that fails |
 | --- | --- |
-| `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start; the record did not replay for the reading, or does not replay for the check, or states another start or count of pieces than the report; or neither road gave a read of a piece the reading must read |
+| `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start; the record did not replay for the reading, or does not replay for the check, or states another start or count of pieces than the report, or another instant than the check's words name; or neither road gave a read of a piece the reading must read |
 | `check:completed-write` | a settled piece read short or with other bytes than the record admits for it, or a judged unit read as a mix of its two writes' pieces |
 
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed

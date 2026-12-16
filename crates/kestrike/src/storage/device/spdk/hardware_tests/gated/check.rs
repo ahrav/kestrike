@@ -58,7 +58,7 @@ pub(crate) fn judged(
     cell: &[u8],
     out: &mut impl Write,
 ) -> i32 {
-    let read = instant.map(|_| read(var));
+    let read = instant.map(|instant| read(var, instant));
     match printed(cell, read.as_ref(), out) {
         Ok(()) => 0,
         Err(why) => {
@@ -91,8 +91,10 @@ impl Read {
 
 /// `read` reads the reading for the start the cell's check judged: the last start of the state directory the
 /// words of `var` name, of their run and cycle. It replays the writes record beside the report, so the report
-/// is held to the start and the count of pieces the record states.
-fn read(var: Var<'_>) -> Read {
+/// is held to the start and the count of pieces the record states. A record whose header states another
+/// instant than `instant`, the one the check's words name, counts as one that does not replay: a start under
+/// those words refuses it, so its reading is none of the instant the check is asked to judge.
+fn read(var: Var<'_>, instant: Instant) -> Read {
     let reader = Reader(var);
     let checked = reader.path("STATE").ok().and_then(|dir| {
         let by = Start {
@@ -110,6 +112,7 @@ fn read(var: Var<'_>) -> Read {
     };
     let declared = reading::record(&dir, &by)
         .ok()
+        .filter(|(header, _)| header.instant == instant)
         .map(|(header, settled)| (header.ordinal, settled.len() as u64));
     Read::Stands {
         line: report.line(),

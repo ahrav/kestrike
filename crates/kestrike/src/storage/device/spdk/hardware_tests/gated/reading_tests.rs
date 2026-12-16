@@ -696,6 +696,20 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
         !text.contains(READING_TAG),
         "no cycle names no report: {text}"
     );
+    // The check's words name the instant it judges: beside a record of another instant, which a start under
+    // those words refuses, the whole report reads `check:reading`.
+    let other = Instant::HeaderWrite;
+    let reworded = |name: &str| match name {
+        "KESTRIKE_CELL_INSTANT" => Some(OsString::from(other.name())),
+        name => words(dir, None)(name),
+    };
+    let mut out = Vec::new();
+    assert_eq!(judged(&reworded, Some(other), &printed, &mut out), 0);
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains("\"reason_code\":\"check:reading\"") && text.contains(READING_TAG),
+        "a record of another instant than the check's word: {text}"
+    );
     let unread =
         |_: &[Judged]| -> Observed { panic!("a record that does not replay has no piece") };
     let foreign = Header {
