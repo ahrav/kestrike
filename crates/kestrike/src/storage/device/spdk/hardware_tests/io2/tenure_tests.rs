@@ -101,12 +101,13 @@ impl<'a> Stand<'a> for Sim<'a> {
     }
 }
 
-/// A simulated rig that runs `hook` on the open volume's storage once, in its first step at or behind `at_us` on the case's clock. It is its own stand.
+/// A simulated rig that runs `hook` on the open volume's storage once, in its first step at or behind `at_us` on the case's clock, and that closes the open volume in its first step at or behind `close_us`. It is its own stand.
 pub(super) struct Hooked<'a, 'h> {
     pub(super) sim: Sim<'a>,
     pub(super) now: &'h Cell<u64>,
     pub(super) at_us: u64,
     pub(super) hook: Option<fn(&Storage<TestPlatform>)>,
+    pub(super) close_us: Option<u64>,
 }
 
 impl<'a> Rig<'a> for Hooked<'a, '_> {
@@ -128,6 +129,10 @@ impl<'a> Rig<'a> for Hooked<'a, '_> {
             && let Some(hook) = self.hook.take()
         {
             hook(volume.storage());
+        }
+        if self.close_us.is_some_and(|at| self.now.get() >= at) {
+            self.close_us = None;
+            let _ = volume.close();
         }
     }
 
@@ -258,9 +263,26 @@ pub(super) fn hooked(
         now: &now,
         at_us,
         hook: Some(hook),
+        close_us: None,
     };
     let ran = clocked(&mut rig, plan, dir.path(), &now);
     assert!(rig.hook.is_none(), "premise: the hook ran");
+    (ran, rig.sim.stops)
+}
+
+/// Runs the capture tenure of `plan` over a simulated rig that closes the open volume in its first step at or behind `close_us`.
+fn closed(plan: &Plan, dir: &Dir, close_us: u64) -> (Captured, u32) {
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let now = Cell::new(FIRST_US);
+    let mut rig = Hooked {
+        sim: Sim::shaped(&arena, &plan.shape),
+        now: &now,
+        at_us: u64::MAX,
+        hook: None,
+        close_us: Some(close_us),
+    };
+    let ran = clocked(&mut rig, plan, dir.path(), &now);
+    assert!(rig.close_us.is_none(), "premise: the rig closed the volume");
     (ran, rig.sim.stops)
 }
 
@@ -753,6 +775,26 @@ fn a_pass_that_ends_early_or_is_released_stands_the_capture_arm_down() {
         assert_eq!(behind, expected, "{word}: {:?}", ran.spans);
         assert!(!steady.held() && !saturation.held(), "{word}");
     }
+}
+
+/// A volume that is closed inside the capture `steady` admits no unit command again: the pass ends early behind the close, at its first unit's write and ahead of that write's pace, so it stood in flight for under its share of the steady. That span is not held by the share rule, so the capture arm stands down and the run prints no line of it. The closed volume refuses the gets behind the close, which cuts the tenure behind the steady.
+#[test]
+fn a_volume_closed_inside_the_steady_ends_the_pass_early_and_the_steady_is_not_held() {
+    let (plan, dir) = (plan(), Dir::new());
+    let (ran, _) = closed(&plan, &dir, FIRST_US + 600_000);
+    let [steady] = ran.spans.as_slice() else {
+        panic!("{:?} {:?}", ran.cut, ran.spans);
+    };
+    let Flight {
+        in_flight_us,
+        released_us,
+    } = steady.flight;
+    assert!(
+        in_flight_us > 0 && in_flight_us * 100 < steady.length_us * SHARE_PERCENT,
+        "{steady:?}"
+    );
+    assert!(released_us == 0 && !steady.held(), "{steady:?}");
+    assert!(ran.cut.is_some() && !ran.intact && !ran.stands());
 }
 
 /// A stand over a simulated rig that records each stretch and each draw, and hands the rig a session only in its draw, so an open with no draw ahead of it finds none.
