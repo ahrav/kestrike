@@ -529,7 +529,7 @@ builder. Where a root's prefix length plus its turns overflows `usize`, `handoff
 
 `every_recorded_document_names_the_blob_of_the_script` of `crates/kestrike-tools/src/judge_quint/run_tests.rs`
 holds `view_recorded.json` field by field to its runner blob and its two commits, where each other
-recording of that directory names the blob of `scripts/judge-quint.py` under `blobs`.
+recording of that directory names the blob of the deleted script scripts/judge-quint.py under `blobs`.
 
 The Quint replays and histories of the `kestrike` crate read these models and traces. Quint regenerates each
 trace that the `creation_fixtures` tool declares for `generated_creation_traces_replay` of
