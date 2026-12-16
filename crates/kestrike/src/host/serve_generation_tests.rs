@@ -603,3 +603,6 @@ fn the_old_device_under_the_new_name_ends_other_device_before_and_after_the_labe
         assert_eq!(shard_now(&lost.store), now);
     }
 }
+
+#[path = "serve_overlap_tests.rs"]
+mod overlap_tests;

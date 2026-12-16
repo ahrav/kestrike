@@ -125,12 +125,33 @@ pub(crate) fn recovered_as<'a, R>(
 where
     R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
 {
+    let unclocked = Box::new(ZeroClock);
+    recovered_clocked(store, (device, stated), arena, (inputs, local), unclocked)
+}
+
+/// [`recovered_as`] with the serving clock the sequence's authority reads.
+pub(crate) fn recovered_clocked<'a, R>(
+    store: &Shared,
+    (device, stated): (&Media, bool),
+    arena: &'a BufferArena<TestPlatform>,
+    (inputs, local): (&super::Inputs, impl FnOnce(Role) -> R),
+    clock: Box<dyn crate::storage::ServingClock>,
+) -> (Recovery<'a, TestPlatform, SimDisk>, SimControl)
+where
+    R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
+{
     let (role, _, record) = survey(&mut client(store), shard(), inputs.holder()).unwrap();
     let own = role_pair(role, store);
     let (disk, control) = disk_over(device, stated.then_some(record.reach), own);
     let connect = super::fencer::Admitted(move |_| Ok((disk, own, compared())));
     let mut local = local(role);
-    let recovery = recovered_over(store, (role, record), (inputs, &mut local), connect, arena);
+    let recovery = recovered_with(
+        store,
+        (role, record),
+        (inputs, &mut local),
+        (connect, clock),
+        arena,
+    );
     (recovery, control)
 }
 
@@ -139,6 +160,24 @@ fn recovered_over<'a, C, R>(
     (role, record): (Role, ShardRecord),
     (inputs, local): (&super::Inputs, &mut R),
     connect: C,
+    arena: &'a BufferArena<TestPlatform>,
+) -> Recovery<'a, TestPlatform, SimDisk>
+where
+    C: super::fencer::Connect<SimDisk>,
+    R: crate::failover::single_reach::HoldSource + crate::failover::single_reach::HoldRecords,
+{
+    let clocked = (
+        connect,
+        Box::new(ZeroClock) as Box<dyn crate::storage::ServingClock>,
+    );
+    recovered_with(store, (role, record), (inputs, local), clocked, arena)
+}
+
+fn recovered_with<'a, C, R>(
+    store: &Shared,
+    (role, record): (Role, ShardRecord),
+    (inputs, local): (&super::Inputs, &mut R),
+    (connect, clock): (C, Box<dyn crate::storage::ServingClock>),
     arena: &'a BufferArena<TestPlatform>,
 ) -> Recovery<'a, TestPlatform, SimDisk>
 where
@@ -164,7 +203,7 @@ where
             refusals: &mut Refusals::default(),
         },
         fencer,
-        Box::new(ZeroClock),
+        clock,
         (
             &mut crate::failover::report::RecoveryStatus::NO_ATTEMPT.clone(),
             0,
