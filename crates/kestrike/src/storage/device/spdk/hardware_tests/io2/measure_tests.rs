@@ -22,7 +22,7 @@ use super::super::cell::tools::{Pinned, Tools, sha256_of};
 use super::admission::Io2;
 use super::measure::{
     AdmittedDir, Arms, CAPTURE_SAMPLES, CPU_GRAIN_US, End, HELD_BY_A_RUN, IDENTITY_ELSEWHERE,
-    Judging, Metered, TARGETS_BYTES, admitted_held, class_admitted, colliding_input,
+    Judging, Metered, TARGETS_BYTES, admitted_held, class_admitted, colliding_input, entered,
     finished_sealed, gate, identified, published_as, published_capture, published_sealed, relayed,
     reread, resealed, reserved, reserved_input, retired_earlier, saturated, sealed, shed_capture,
     stale, standing_of, stepped, targets_read,
@@ -1103,7 +1103,7 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
         std::fs::create_dir(path).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     };
-    let admitted = AdmittedDir::of(&OwnerLock::acquire(state.path()).unwrap()).unwrap();
+    let admitted = AdmittedDir::at(state.path()).unwrap();
     assert!(admitted.identity().is_some());
     let again = resealed_once_free(state.path(), admitted.identity());
     assert_eq!(again.as_ref().and_then(identity), admitted.identity());
@@ -1154,7 +1154,7 @@ fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_agai
     use super::super::cell::binding::mappings_path;
     use super::super::cell::record::{RECORD, SAMPLES};
     let state = Dir::new();
-    let admitted = AdmittedDir::of(&OwnerLock::acquire(state.path()).unwrap()).unwrap();
+    let admitted = AdmittedDir::at(state.path()).unwrap();
     let numbers = admitted.identity();
     let clean = resealed_once_free(state.path(), numbers);
     assert_eq!(clean.as_ref().and_then(identity), numbers, "clean");
@@ -1180,16 +1180,70 @@ fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_agai
     assert!(again.is_some(), "the directory, clean again");
 }
 
-/// One run of this entry holds a state directory at a time: the directory a run was admitted in carries the run's guard from its admission to its end, with no owner lock held, and a second run admitted in that directory is refused by the state variable's name while the first lives. Behind the first run's end the directory admits a run again.
+/// One run of this entry holds a state directory at a time, and a run the guard refuses takes no owner lock. The first run enters: its guard is taken ahead of its admission and stays to its end, and behind the admission it holds no owner lock, as a run does between two of its steps. A second run that enters the same directory is refused by the state variable's name with its probe never called, and the probe runs under the owner lock: the second run never held it, so the first run's next attempt at the lock takes it. Behind the first run's end the directory admits a run again.
 #[test]
-fn a_second_run_is_refused_while_a_run_holds_the_admitted_directory() {
+fn a_second_run_is_refused_by_the_guard_with_no_owner_lock_taken() {
     let state = Dir::new();
-    let first = AdmittedDir::of(&OwnerLock::acquire(state.path()).unwrap()).unwrap();
-    let lock = OwnerLock::acquire(state.path()).unwrap();
-    let second = AdmittedDir::of(&lock).map(|_| ());
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let probes = Cell::new(0);
+    let probe = |_: &OwnerLock| {
+        probes.set(probes.get() + 1);
+        Ok(probed(&inputs))
+    };
+    // An attempt that another case's child process holds off for a moment, by its copy of a descriptor this case released, is made again.
+    let free = |entry: &Result<(AdmittedDir, Admitted), String>| match entry {
+        Err(held) => held != HELD_BY_A_RUN && !held.contains("the owner lock"),
+        Ok(_) => true,
+    };
+    let first = entered(&base, user, probe);
+    let (guard, Admitted { lock, .. }) = first.expect("the first run");
+    assert_eq!(probes.get(), 1, "premise: the admission calls its probe");
+    drop(lock);
+    let second = entered(&base, user, probe).map(|_| ());
     assert_eq!(second, Err(HELD_BY_A_RUN.to_owned()));
-    drop(first);
-    assert!(AdmittedDir::of(&lock).is_ok(), "behind the first run's end");
+    assert_eq!(probes.get(), 1, "the second run never held the owner lock");
+    let asked = std::time::Instant::now();
+    let within = || asked.elapsed() < std::time::Duration::from_secs(10);
+    let mut next = OwnerLock::acquire(state.path());
+    while next.is_err() && within() {
+        next = OwnerLock::acquire(state.path());
+    }
+    assert!(next.is_ok(), "the first run's next attempt at the lock");
+    drop((next, guard));
+    let mut again = entered(&base, user, probe);
+    while !free(&again) && within() {
+        again = entered(&base, user, probe);
+    }
+    assert!(again.is_ok(), "behind the first run's end");
+}
+
+/// The admission's lock is held to the directory the run's guard was taken on. An admission under a guard that was taken on another directory than the one the admission's lock holds is refused; under the guard of the state directory itself the run enters, with the guard and the lock on one directory by their numbers.
+#[test]
+fn the_admission_s_lock_is_held_to_the_directory_the_guard_was_taken_on() {
+    use super::measure::GUARDED_ELSEWHERE;
+    let (state, other) = (Dir::new(), Dir::new());
+    let inputs = inputs(state.path(), false);
+    let (base, user) = (inputs.base(), owner(state.path()));
+    let elsewhere = AdmittedDir::at(other.path()).expect("a guard on another directory");
+    let refused = elsewhere.admitting(&base, user, |_| Ok(probed(&inputs)));
+    assert_eq!(refused.map(|_| ()), Err(GUARDED_ELSEWHERE.to_owned()));
+    assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+
+    // The refused admission released its owner lock; a child process of another case can hold a copy of it for a moment.
+    let asked = std::time::Instant::now();
+    let guarded = || AdmittedDir::at(state.path()).expect("the guard");
+    let mut entry = guarded().admitting(&base, user, |_| Ok(probed(&inputs)));
+    while entry
+        .as_ref()
+        .is_err_and(|held| held.contains("the owner lock"))
+        && asked.elapsed() < std::time::Duration::from_secs(10)
+    {
+        entry = guarded().admitting(&base, user, |_| Ok(probed(&inputs)));
+    }
+    let (guard, admitted) = entry.expect("the run enters under its directory's guard");
+    assert!(guard.identity().is_some());
+    assert_eq!(identity(&admitted.lock), guard.identity());
 }
 
 /// A device as the admission's probe reads one that fits `inputs` and is to be bound.

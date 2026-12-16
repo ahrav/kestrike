@@ -429,18 +429,23 @@ pub(super) fn admitted_held(
     identified(&admitted.lock, &line).map(|()| admitted)
 }
 
-/// The refusal of a run admitted in a state directory that an earlier run of this entry still holds.
+/// The refusal of a run whose state directory an earlier run of this entry still holds by its guard.
 pub(crate) const HELD_BY_A_RUN: &str =
     "KESTRIKE_CELL_STATE: another run of this entry holds the state directory";
 
-/// The directory a run was admitted in, held open from its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the two locks the run compares with them to the admitted directory, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind and the release take the binder's lock by the state directory's name and are not compared. It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes: a second run of this entry in that directory is refused at its admission while the first lives, so no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals; the seal behind a lock taken again is then refused ([`resealed`]).
+/// The directory a run was admitted in, held open from ahead of its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the locks the run compares with them to that directory: the admission's lock, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind and the release take the binder's lock by the state directory's name and are not compared. It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes. A run takes the guard ahead of its admission, so a second run of this entry in that directory is refused while the first lives with no owner lock taken by it: the first run's own attempts at the owner lock never find it held by a run the guard refuses, and no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals; the seal behind a lock taken again is then refused ([`resealed`]).
 pub(crate) struct AdmittedDir(std::fs::File);
 
 impl AdmittedDir {
-    /// Opens the directory `lock` holds, through the lock's own descriptor, and takes the run's guard on it.
-    pub(crate) fn of(lock: &OwnerLock) -> Result<Self, String> {
+    /// Opens the directory at `state` by its name, as a directory and with no link followed at the name, and takes the run's guard on it. The directory is the one the name leads to at this call: [`admitting`](Self::admitting) holds the admission's lock to it.
+    pub(crate) fn at(state: &Path) -> Result<Self, String> {
+        use std::os::unix::fs::OpenOptionsExt;
         let unread = |error: std::io::Error| format!("KESTRIKE_CELL_STATE: {:?}", error.kind());
-        let held = std::fs::File::open(binding::held_state(lock)).map_err(unread)?;
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(state);
+        let held = opened.map_err(unread)?;
         match held.try_lock() {
             Ok(()) => Ok(Self(held)),
             Err(std::fs::TryLockError::WouldBlock) => Err(HELD_BY_A_RUN.to_owned()),
@@ -454,6 +459,33 @@ impl AdmittedDir {
         let held = self.0.metadata().ok()?;
         Some((held.dev(), held.ino()))
     }
+
+    /// The cell's admission under this guard, held to the directory its lock holds ([`admitted_held`]) and to the guarded directory: the run is refused with [`GUARDED_ELSEWHERE`] unless the admission's lock holds the directory the guard was taken on, by that directory's numbers. The guard was taken by the state directory's name and the lock is taken by the name again, and the two can differ.
+    pub(super) fn admitting(
+        self,
+        base: &Base,
+        owner: u32,
+        probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
+    ) -> Result<(Self, Admitted), String> {
+        let admitted = admitted_held(base, owner, probe)?;
+        match self.identity().is_some() && identity(&admitted.lock) == self.identity() {
+            true => Ok((self, admitted)),
+            false => Err(GUARDED_ELSEWHERE.to_owned()),
+        }
+    }
+}
+
+/// The refusal of a run whose admission's owner lock holds another directory than the one its guard was taken on.
+pub(crate) const GUARDED_ELSEWHERE: &str =
+    "KESTRIKE_CELL_STATE: the owner lock holds another directory than the run's guard";
+
+/// A run's entry into its state directory: the run's guard on the directory at the state path of `base`, taken ahead of the admission, and then the cell's admission under that guard ([`AdmittedDir::admitting`]). A run the guard refuses takes no owner lock, probes no device and writes nothing, so it leaves each attempt of the run that holds the guard at the owner lock as it would be with no second run.
+pub(super) fn entered(
+    base: &Base,
+    owner: u32,
+    probe: impl FnOnce(&OwnerLock) -> Result<Device, String>,
+) -> Result<(AdmittedDir, Admitted), String> {
+    AdmittedDir::at(&base.state)?.admitting(base, owner, probe)
 }
 
 /// The owner lock of the state directory at `state`, taken again by that name behind a tenure that released its own, where the directory it holds is the one the run was admitted in: `admitted` holds that directory's numbers, read from the [`AdmittedDir`] the run keeps open, so that no other directory can carry them. The entry at the name is read first, with no link followed: another directory at the name is left as it stands, with no lock taken and no lock file made in it, and the run then seals nothing, as a run that cannot take the lock does. The lock's own directory is read again behind the acquisition, since the name can change between the two.
@@ -860,16 +892,12 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     if let Err(reason) = settled(&inputs.state, 0) {
         return usage(&reason);
     }
-    // The admission is held to the directory its lock holds: the identity record is read again through the lock's descriptor, ahead of the retirement that acts through it.
-    let Admitted { device, lock, left } = match admitted_held(&inputs.base(), 0, |lock| {
+    // The run's guard is taken ahead of the admission, so a run that it refuses takes no owner lock, and the admission is held to the guarded directory and to that directory's identity record, ahead of the retirement that acts through the lock's descriptor. The guarded directory stays open to the run's end: its numbers hold the tenure's lock and the sealing lock of the run to it.
+    let entry = entered(&inputs.base(), 0, |lock| {
         device(&inputs.base(), &binder, lock)
-    }) {
-        Ok(admitted) => admitted,
-        Err(reason) => return usage(&reason),
-    };
-    // The admitted directory stays open to the run's end: its numbers hold the tenure's lock and the sealing lock of the run to it, and its guard refuses a second run of this entry while this one lives.
-    let admitted = match AdmittedDir::of(&lock) {
-        Ok(admitted) => admitted,
+    });
+    let (admitted, Admitted { device, lock, left }) = match entry {
+        Ok(entered) => entered,
         Err(reason) => return usage(&reason),
     };
     // The inputs are held against the admitted directory as well, through the lock's own descriptor: the check ahead of the admission read the state path as it led then.
