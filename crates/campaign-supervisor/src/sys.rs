@@ -814,6 +814,19 @@ pub(crate) fn working_directory(command: &mut Command, directory: &std::path::Pa
     command.current_dir(directory);
 }
 
+/// The child of `command` starts in the directory `directory` holds
+/// open. The hook owns `directory`, which stays open while `command`
+/// lives.
+pub(crate) fn working_directory_held(command: &mut Command, directory: File) {
+    // SAFETY: the hook runs in the forked child before exec, where only
+    // async-signal-safe calls are sound. `fchdir` is async-signal-safe
+    // and allocation-free, and its `io::Error` stores its error number
+    // inline. The child holds its own copy of the descriptor.
+    unsafe {
+        command.pre_exec(move || result(libc::fchdir(directory.as_raw_fd())));
+    }
+}
+
 /// Whether `status` is the end of a process that SIGINT or SIGTERM
 /// killed, the two signals [`block_interruptions`] blocks.
 pub(crate) fn interrupted(status: std::process::ExitStatus) -> bool {

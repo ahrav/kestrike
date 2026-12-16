@@ -276,6 +276,10 @@ pub(crate) fn opened_host(path: &Path) -> Result<Option<Opened>, Unreadable> {
     opened(host_file(path))
 }
 
+pub(crate) fn reopened(file: &fs::File) -> Result<Opened, Unreadable> {
+    Opened::new(file.try_clone()?)
+}
+
 fn opened(file: io::Result<fs::File>) -> Result<Option<Opened>, Unreadable> {
     let file = match file {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -1459,6 +1463,25 @@ impl HeldDir {
     /// containing the held directory.
     pub fn sync_filesystem(&self) -> io::Result<()> {
         step::call(Step::Sync, || sys::sync_filesystem(&self.0))
+    }
+
+    /// `create` makes the file `name` for reading and writing, with
+    /// mode 0600.
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyExists` when `name` holds an entry, a symlink included.
+    pub fn create(&self, name: &super::Name) -> io::Result<fs::File> {
+        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
+        step::call(Step::Open, || {
+            sys::open_beneath(&self.0, name.as_c_str(), flags, 0o600)
+        })
+    }
+
+    /// `command` starts its child in the held directory.
+    pub(crate) fn working_directory(&self, command: &mut std::process::Command) -> io::Result<()> {
+        sys::working_directory_held(command, self.0.try_clone()?);
+        Ok(())
     }
 
     /// `directory` resolves `name` beneath the held directory and opens

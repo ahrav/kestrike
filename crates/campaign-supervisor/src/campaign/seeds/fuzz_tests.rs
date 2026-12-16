@@ -1327,11 +1327,11 @@ fn the_last_counts_line_is_kept() {
     )
     .unwrap();
     assert_eq!(
-        counts(&log).as_deref(),
+        counts(&crate::store::open_host(&log).unwrap()).as_deref(),
         Some("fuzz: campaign executed=9 pass=8")
     );
     std::fs::write(&log, "#2 NEW cov: 3\n").unwrap();
-    assert_eq!(counts(&log), None);
+    assert_eq!(counts(&crate::store::open_host(&log).unwrap()), None);
 }
 
 /// The counts line is read from the last 64 KiB of the output: a later
@@ -1347,15 +1347,21 @@ fn the_counts_line_is_read_from_the_last_64_kib() {
         format!("fuzz: campaign executed=1\n{filler}fuzz: campaign executed=2\n"),
     )
     .unwrap();
-    assert_eq!(counts(&log).as_deref(), Some("fuzz: campaign executed=2"));
+    assert_eq!(
+        counts(&crate::store::open_host(&log).unwrap()).as_deref(),
+        Some("fuzz: campaign executed=2")
+    );
     std::fs::write(&log, format!("fuzz: campaign executed=1\n{filler}")).unwrap();
-    assert_eq!(counts(&log), None);
+    assert_eq!(counts(&crate::store::open_host(&log).unwrap()), None);
     let line = "fuzz: campaign executed=3\n";
     let edge = format!("{line}{}", "x".repeat(65_536 - line.len()));
     std::fs::write(&log, &edge).unwrap();
-    assert_eq!(counts(&log).as_deref(), Some("fuzz: campaign executed=3"));
+    assert_eq!(
+        counts(&crate::store::open_host(&log).unwrap()).as_deref(),
+        Some("fuzz: campaign executed=3")
+    );
     std::fs::write(&log, format!("{edge}x")).unwrap();
-    assert_eq!(counts(&log), None);
+    assert_eq!(counts(&crate::store::open_host(&log).unwrap()), None);
 }
 
 /// A FIFO with no writer at a log's name reads as no counts line, and
@@ -1372,7 +1378,10 @@ fn a_fifo_at_a_logs_name_reads_as_no_counts_line() {
     assert!(made.success());
     let (sent, received) = std::sync::mpsc::channel();
     let path = log.clone();
-    std::thread::spawn(move || sent.send(counts(&path)).unwrap());
+    std::thread::spawn(move || {
+        let log = crate::store::open_host(&path).ok();
+        sent.send(log.and_then(|log| counts(&log))).unwrap()
+    });
     let read = received.recv_timeout(Duration::from_secs(10));
     assert_eq!(read, Ok(None));
 }
@@ -1721,6 +1730,7 @@ fn a_stop_during_the_run_reaches_each_worker_and_no_merge_follows() {
     let job = Job {
         arguments: super::bounded(&artifacts, PEN.memory, []),
         log: late.directory.join("w0.stderr"),
+        beside: &crate::store::HeldDir::open(&late.directory).unwrap(),
         limit: Instant::now() + Duration::from_secs(30),
     };
     let withheld = late.waited(&pen, &job, &Mutex::new(None)).unwrap();
@@ -1733,6 +1743,7 @@ fn a_stop_during_the_run_reaches_each_worker_and_no_merge_follows() {
     let job = Job {
         arguments: super::bounded(&artifacts, PEN.memory, []),
         log: raced.directory.join("w0.stderr"),
+        beside: &crate::store::HeldDir::open(&raced.directory).unwrap(),
         limit: Instant::now() + Duration::from_secs(30),
     };
     let (reached, wake) = std::sync::mpsc::channel();

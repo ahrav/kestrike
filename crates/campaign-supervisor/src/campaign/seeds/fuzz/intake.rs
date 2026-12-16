@@ -38,8 +38,9 @@
 //! directory that holds them. Such an open refuses a symlink at its
 //! name, so a link at one of those names holds the intake that opens it,
 //! and each read, listing, write and removal acts on an entry under the
-//! root. A rerun's process takes paths: its arguments, its working
-//! directory and its output file.
+//! root. A rerun's process takes paths as its arguments. The rerun keeps
+//! its output in the staged directory even when a symlink replaces
+//! `failures/` after staging.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -1175,6 +1176,7 @@ impl Session<'_> {
         let job = Job {
             arguments: form(target, &at.join("rerun"), [at.join("input").into()]),
             log: at.join("rerun.stderr"),
+            beside: staged,
             limit: Instant::now() + RERUN,
         };
         let Some(ended) = self.waited(pen, &job, slot)?.filter(|ended| !ended.stopped) else {

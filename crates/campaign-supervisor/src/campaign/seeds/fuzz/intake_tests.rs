@@ -13,8 +13,8 @@ use super::super::tests::{
     COPYING, PASSING, PEN, awaited, json, names, plan, started, worker, worker_with,
 };
 use super::super::{
-    BOUNDS, Bounds, Control, Ended, FAILED, MISSED, Plan, Ran, Session, Worker, ending, missed,
-    opened, read, reports_counters, store, uncounted, unstarted,
+    BOUNDS, Bounds, Control, Ended, FAILED, Job, MISSED, Plan, Ran, Session, Worker, ending,
+    missed, opened, read, reports_counters, store, uncounted, unstarted,
 };
 use super::*;
 use crate::store::fixture::{Case, processes, snapshot};
@@ -1123,18 +1123,25 @@ fn the_counter_gate_reads_the_start_of_the_output() {
     let filler = "x".repeat(1 << 20);
     let written = |text: String| {
         std::fs::write(&log, text).unwrap();
-        reports_counters(&log).unwrap()
+        reports_counters(&crate::store::open_host(&log).unwrap()).unwrap()
     };
     assert!(written(format!("{REPORT}\n{filler}")));
     let edge = &filler[..(1 << 20) - REPORT.len() - 1];
     assert!(written(format!("{edge}{REPORT}\n")));
     assert!(!written(format!("{filler}{REPORT}\n")));
     assert!(!written(format!("{NEAR}\n")));
+    let beside = held_at(&case.root);
+    let job = Job {
+        arguments: Vec::new(),
+        log: log.clone(),
+        beside: &beside,
+        limit: std::time::Instant::now(),
+    };
     std::fs::remove_file(&log).unwrap();
-    assert!(reports_counters(&log).is_err());
+    assert!(matches!(job.opened(), Err(Error::Held(_))));
     std::fs::create_dir(&log).unwrap();
-    let refused = reports_counters(&log).unwrap_err().to_string();
-    assert_eq!(refused, crate::store::Unreadable::NotRegular.to_string());
+    let sentence = crate::store::Unreadable::NotRegular.to_string();
+    assert!(matches!(job.opened(), Err(Error::Held(refused)) if refused.ends_with(&sentence)));
 }
 
 /// The counter gate's refusal names the output file and how the worker
@@ -1197,13 +1204,35 @@ fn a_control_whose_gate_failed_before_the_worker_started_is_held() {
         crate::exit::GATE_LINE
     );
     std::fs::write(&log, &gate).unwrap();
-    match unstarted(&log, &ended(125 << 8)).unwrap() {
+    match unstarted(
+        &crate::store::open_host(&log).unwrap(),
+        &log,
+        &ended(125 << 8),
+    )
+    .unwrap()
+    {
         Some(Error::Held(reason)) => assert!(reason.contains("os error 2"), "{reason}"),
         other => panic!("{other:?}"),
     }
-    assert!(unstarted(&log, &ended(1 << 8)).unwrap().is_none());
+    assert!(
+        unstarted(
+            &crate::store::open_host(&log).unwrap(),
+            &log,
+            &ended(1 << 8)
+        )
+        .unwrap()
+        .is_none()
+    );
     std::fs::write(&log, format!("INFO: Seed: 1\n{gate}")).unwrap();
-    assert!(unstarted(&log, &ended(125 << 8)).unwrap().is_none());
+    assert!(
+        unstarted(
+            &crate::store::open_host(&log).unwrap(),
+            &log,
+            &ended(125 << 8)
+        )
+        .unwrap()
+        .is_none()
+    );
 }
 
 /// `started` returns `Error::Held` and preserves the root's entries and
@@ -3469,6 +3498,59 @@ fn a_failed_sync_of_a_rerun_s_output_holds_its_finding_unpublished_and_uncounted
     assert!(matches!(held, Err(Error::Held(_))), "{held:?}");
     assert_eq!(reached.last(), Some(&Step::Sync), "{reached:?}");
     assert_eq!(state, (false, 0, None));
+}
+
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_link_at_failures_behind_the_staging_takes_no_output_file_of_the_rerun() {
+    use crate::step::Step;
+    let _processes = processes();
+    let host = Delegation::new("intake-rerun-link");
+    let case = Case::new();
+    let plan = plan(&case, 1);
+    let worker = worker_with(&case, "worker.sh", PASSING, COPYING, "exit 1");
+    let locked = claim(&plan.root).unwrap();
+    let session = started(&plan, &worker, PEN, &locked).unwrap();
+    let files = [
+        ("first-failure.claim", "a claim\n"),
+        ("first-failure.input", "the input"),
+    ];
+    left(&session, "w0", &files);
+    let (run, arguments) = (session.held_run().unwrap(), ["--fuzz".into()]);
+    let failure = Failure::new("campaign", &arguments, &run, OsStr::new("w0")).unwrap();
+    let pen = Arc::new(Pen::create(&host.root(), 7, PEN).unwrap());
+    let slot = std::sync::Mutex::new(None);
+    let staged = format!("{}.tmp", id("a claim"));
+    let (failures, moved) = (plan.root.join("failures"), plan.root.join("moved"));
+    let outside = case.root.join("outside");
+    std::fs::create_dir_all(outside.join(&staged).join("rerun")).unwrap();
+    let (from, to, target, mut swap) = (failures.clone(), moved.clone(), outside.clone(), true);
+    let observe = move |step| {
+        if step == Step::Rename && std::mem::take(&mut swap) {
+            std::fs::rename(&from, &to).unwrap();
+            std::os::unix::fs::symlink(&target, &from).unwrap();
+        }
+    };
+    let held = crate::store::fixture::observed(observe, || {
+        let (base, origin) = (session.base(), session.origin());
+        session.intake(&base, &origin, &failure, Some((&pen, &slot)))
+    });
+    drop(slot);
+    let pen = Arc::into_inner(pen).expect("the case holds the pen alone");
+    pen.remove().unwrap();
+    assert!(failures.is_symlink(), "premise: the link stands");
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("failures")),
+        "{held:?}"
+    );
+    assert!(!outside.join(&staged).join("rerun.stderr").exists());
+    assert!(moved.join(&staged).join("rerun.stderr").exists());
+    let argv = std::fs::read_to_string(outside.join(&staged).join("rerun.argv")).unwrap();
+    let started_in = moved.join(&staged);
+    assert!(
+        argv.lines().any(|line| Path::new(line) == started_in),
+        "the rerun starts in the staged directory: {argv}"
+    );
 }
 
 /// Intake returns `Error::Held` when a writer appends to the failing

@@ -130,7 +130,7 @@ pub(crate) use self::host::HardwareCustody;
 pub use self::host::{Found, HeldDir, ListFile, NewDir, PrivateDir, SubDir, Vacant};
 pub(crate) use self::host::{
     absolute_host, cgroup_present, create_dir_beneath, hardware_markers, launch_paths,
-    open_evidence, opened_host, vacant_evidence,
+    open_evidence, opened_host, reopened, vacant_evidence,
 };
 pub use self::host::{
     append_host, canonical_host, create_dir, create_dirs, create_host, lexical, list_host,

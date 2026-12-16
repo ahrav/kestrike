@@ -61,7 +61,7 @@ use super::{Error, archived, claim, end, fit, gated, held, invalid, outside_arch
 use crate::archive::Program;
 use crate::record::{Provenance, Text};
 use crate::store::cgroup::Root;
-use crate::store::{open_host, present_host, regular_files, remove_tree};
+use crate::store::{present_host, regular_files, remove_tree};
 
 mod intake;
 
@@ -228,17 +228,31 @@ struct Worker {
 
 /// One process the monitor watches: the control worker, a fuzz worker, a
 /// merge or a rerun.
-struct Job {
+struct Job<'a> {
     arguments: Vec<OsString>,
     log: PathBuf,
+    /// `opened` resolves the final component of `log` relative to
+    /// `beside`.
+    beside: &'a crate::store::HeldDir,
     limit: Instant,
+}
+
+impl Job<'_> {
+    fn opened(&self) -> Result<crate::store::Opened, Error> {
+        let unread = |error: &dyn std::fmt::Display| {
+            Error::Held(format!("the output file {}: {error}", self.log.display()))
+        };
+        let name = self.log.file_name().unwrap_or_default();
+        let opened = self.beside.opened(name).map_err(|error| unread(&error))?;
+        opened.ok_or_else(|| unread(&io::Error::from(io::ErrorKind::NotFound)))
+    }
 }
 
 struct Running {
     child: Child,
     pen: Arc<Pen>,
     /// The file its output goes to.
-    log: PathBuf,
+    log: std::fs::File,
     /// When the monitor kills the pen: the job's limit, or the time a stop
     /// came plus [`Bounds::grace`] when that is earlier.
     limit: Instant,
@@ -1031,12 +1045,6 @@ fn store(root: &crate::store::HeldDir, record: &Record) -> io::Result<()> {
     root.replace(&entry("fuzz.json"), &bytes)
 }
 
-/// The last [`TAIL`] bytes of the file `log`; `None` for one that cannot
-/// be read.
-fn tail(log: &Path) -> Option<Vec<u8>> {
-    tail_of(&open_host(log).ok()?)
-}
-
 /// The last [`TAIL`] bytes of `opened`; `None` for a failed read.
 fn tail_of(opened: &crate::store::Opened) -> Option<Vec<u8>> {
     let start = opened.len().saturating_sub(TAIL);
@@ -1046,20 +1054,19 @@ fn tail_of(opened: &crate::store::Opened) -> Option<Vec<u8>> {
 }
 
 /// The first [`START`] bytes of the file `log`, read as text.
-fn opening(log: &Path) -> io::Result<String> {
-    let opened = open_host(log).map_err(io::Error::other)?;
-    let mut start = vec![0; opened.len().min(START) as usize];
-    opened.read_exact_at(&mut start, 0)?;
+fn opening(log: &crate::store::Opened) -> io::Result<String> {
+    let mut start = vec![0; log.len().min(START) as usize];
+    log.read_exact_at(&mut start, 0)?;
     Ok(String::from_utf8_lossy(&start).into_owned())
 }
 
 /// Whether the first [`START`] bytes of the file `log` hold [`COUNTERS`].
-fn reports_counters(log: &Path) -> io::Result<bool> {
+fn reports_counters(log: &crate::store::Opened) -> io::Result<bool> {
     Ok(opening(log)?.contains(COUNTERS))
 }
 
 /// A gate failure before worker startup holds the run.
-fn unstarted(log: &Path, ended: &Ended) -> io::Result<Option<Error>> {
+fn unstarted(log: &crate::store::Opened, named: &Path, ended: &Ended) -> io::Result<Option<Error>> {
     let code = ended.status.and_then(|status| status.code());
     if !crate::exit::gate_code(code) {
         return Ok(None);
@@ -1069,7 +1076,7 @@ fn unstarted(log: &Path, ended: &Ended) -> io::Result<Option<Error>> {
     Ok(crate::exit::gate_failed(code, line).then(|| {
         Error::Held(format!(
             "the gate failed before it started the worker; {} reads: {line}",
-            log.display()
+            named.display()
         ))
     }))
 }
@@ -1120,8 +1127,8 @@ fn ending(control: &Control, stop: Option<&'static str>) -> Result<Option<&'stat
 
 /// The last counts line of the `campaign` target among the last [`TAIL`]
 /// bytes of the file `log`.
-fn counts(log: &Path) -> Option<String> {
-    String::from_utf8_lossy(&tail(log)?)
+fn counts(log: &crate::store::Opened) -> Option<String> {
+    String::from_utf8_lossy(&tail_of(log)?)
         .lines()
         .rev()
         .find(|line| line.starts_with(COUNTS))
@@ -1368,17 +1375,19 @@ impl Session<'_> {
         if self.stop.get().is_some() {
             return Ok(None);
         }
-        let log = crate::store::create_host(&job.log).map_err(held)?;
+        let named = job.log.file_name().and_then(|name| name.to_str());
+        let named = named
+            .and_then(crate::store::Name::new)
+            .ok_or_else(|| Error::Held(format!("{} names no output file", job.log.display())))?;
+        let log = job.beside.create(&named).map_err(held)?;
         let (gate, worker) = (self.worker.gate.as_os_str(), &self.worker);
         let mut command = gated(gate, &worker.program, &worker.environment);
         command
             .args(&job.arguments)
             .stdin(Stdio::piped())
             .stdout(log.try_clone().map_err(held)?)
-            .stderr(log);
-        // The directory of its output file exists and lies in the root.
-        let directory = job.log.parent().unwrap_or(&self.plan.root);
-        crate::sys::working_directory(&mut command, directory);
+            .stderr(log.try_clone().map_err(held)?);
+        job.beside.working_directory(&mut command).map_err(held)?;
         let mut child = crate::sys::spawn_leader(command).map_err(held)?;
         if let Err(error) = pen.admit(&child) {
             end(&child);
@@ -1389,7 +1398,7 @@ impl Session<'_> {
         *slot.lock().expect("the slot lock is clean") = Some(Running {
             child,
             pen: Arc::clone(pen),
-            log: job.log.clone(),
+            log: log.try_clone().map_err(held)?,
             limit: job.limit,
             killed: None,
             stopped: false,
@@ -1414,11 +1423,12 @@ impl Session<'_> {
             std::thread::sleep(WAIT);
         };
         pen.empty().map_err(held)?;
+        let output = crate::store::reopened(&log)?;
         let ended = Ended {
             status,
             killed,
             out_of_memory: pen.out_of_memory().map_err(held)?,
-            counts: counts(&job.log),
+            counts: counts(&output),
             output: job
                 .log
                 .file_name()
@@ -1431,7 +1441,7 @@ impl Session<'_> {
         if !released {
             return Ok(None);
         }
-        match unstarted(&job.log, &ended).map_err(held)? {
+        match unstarted(&output, &job.log, &ended).map_err(held)? {
             Some(refusal) => Err(refusal),
             None => Ok(Some(ended)),
         }
@@ -1496,7 +1506,13 @@ impl Session<'_> {
                         let sent = crate::sys::terminate_child(&mut running.child);
                         running.stopped = !matches!(sent, Ok(false));
                     }
-                    let output = open_host(&running.log).map_or(u64::MAX, |opened| opened.len());
+                    let output = running.log.metadata().map_or(u64::MAX, |status| {
+                        use std::os::unix::fs::MetadataExt;
+                        match status.nlink() {
+                            0 => u64::MAX,
+                            _ => status.len(),
+                        }
+                    });
                     if let Some(bound) = self.bounds.passed(now, running.limit, output) {
                         // The kill repeats on each pass until the thread
                         // reaps the worker, so a failed kill is tried
@@ -1571,6 +1587,7 @@ impl Session<'_> {
         let job = Job {
             arguments: form("planted", &artifacts, [seed.into()]),
             log: base.join("w.stderr"),
+            beside: &control,
             limit: Instant::now() + RERUN,
         };
         let worked = self.watched(cgroup, 1, |_, pen, slot| {
@@ -1578,7 +1595,7 @@ impl Session<'_> {
                 return Ok(Worked::Stopped);
             };
             self.standing(&control)?;
-            if !reports_counters(&job.log).map_err(held)? {
+            if !reports_counters(&job.opened()?).map_err(held)? {
                 return Err(uncounted(&job.log, &ended));
             }
             if !ended.failed() {
@@ -1697,6 +1714,7 @@ impl Session<'_> {
     ) -> Result<Vec<Ended>, Error> {
         let mut ended = Vec::new();
         let mut number = index as u64;
+        let run = self.held_run()?;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let seconds = left.as_millis().div_ceil(1000);
@@ -1715,6 +1733,7 @@ impl Session<'_> {
             let job = Job {
                 arguments: bounded(&artifacts, self.limits.memory, libfuzzer),
                 log: self.directory.join(format!("w{number}.stderr")),
+                beside: &run,
                 limit: deadline + self.bounds.grace,
             };
             let Some(mut one) = self.waited(pen, &job, slot)? else {
@@ -1723,7 +1742,6 @@ impl Session<'_> {
             let failed = one.failed();
             if failed {
                 let count = self.failed.fetch_add(1, Ordering::Relaxed) + 1;
-                let run = self.held_run()?;
                 let failure = Failure::of("campaign", &run, OsStr::new(&name), &job, &one)?;
                 let filed =
                     self.intake(&self.base(), &self.origin(), &failure, Some((pen, slot)))?;
@@ -1791,9 +1809,11 @@ impl Session<'_> {
             root.join("corpus").into(),
             self.directory.join("seeds").into(),
         ];
+        let run = self.held_run()?;
         let job = Job {
             arguments: bounded(&artifacts, self.limits.memory, libfuzzer),
             log: self.directory.join("merge.stderr"),
+            beside: &run,
             limit: Instant::now() + self.bounds.merge,
         };
         // A merge passes over an inner process a failing input ended, so
@@ -1803,7 +1823,6 @@ impl Session<'_> {
             let Some(mut ended) = self.waited(pen, &job, slot)? else {
                 return Ok(None);
             };
-            let run = self.held_run()?;
             let failure = Failure::of("campaign", &run, OsStr::new("merge"), &job, &ended)?;
             ended.filed = self.drained(&self.origin(), &failure, Some((pen, slot)))?;
             Ok(Some(ended))
@@ -1822,7 +1841,8 @@ impl Session<'_> {
             (None, Some(_)) => unfilled(&merged).map_err(held)?,
         };
         let (cause, files) = adopted(root, &merged, counted).map_err(held)?;
-        let log = String::from_utf8_lossy(&tail(&job.log).unwrap_or_default()).into_owned();
+        let log = job.opened().ok().and_then(|log| tail_of(&log));
+        let log = String::from_utf8_lossy(&log.unwrap_or_default()).into_owned();
         let attempts = log.lines().rev().find_map(|line| {
             let count = line.split_once("MERGE-OUTER: successful in ")?.1;
             count.split(' ').next()?.parse().ok()
