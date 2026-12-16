@@ -14,6 +14,7 @@ use super::sim::Sim;
 use super::timed::{Bounds, Ends, Mode, Row, Sample, run};
 use crate::storage::device::sim::SimControl;
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::seeded::SplitMix64;
 use crate::storage::{DomainReport, IO_UNIT, Operation, Storage, VolumeWatermarks};
 
 const SEED: u64 = 17;
@@ -203,9 +204,25 @@ struct Watched<'t, 's, 'a> {
     most_in_flight: usize,
     most_retired_units: u64,
     most_in_flight_units: u64,
+    /// With `Some((draws, most))`, each command completes 1 to `most` device ticks after its submit, by a seeded draw.
+    jitter: Option<(SplitMix64, u64)>,
 }
 
 impl Watched<'_, '_, '_> {
+    fn staggered(&mut self) {
+        let Some((draws, most)) = &mut self.jitter else {
+            return;
+        };
+        let now = self.control.now();
+        for held in self.control.held() {
+            if !held.moved && !held.posted {
+                let ticks = 1 + draws.next_u64() % *most;
+                let _ = self.control.try_delay(held.token, now + ticks);
+            }
+        }
+        self.control.advance_to(now + 1);
+    }
+
     fn domain(&self) -> Option<DomainReport> {
         self.storage.domain_report()
     }
@@ -249,6 +266,7 @@ impl Ops for Watched<'_, '_, '_> {
     }
 
     fn poll(&mut self) {
+        self.staggered();
         self.ops.poll();
         self.polls += 1;
         self.clock.set(self.clock.get() + TICK_US);
@@ -291,6 +309,7 @@ fn with_owner<T>(
         most_in_flight: 0,
         most_retired_units: 0,
         most_in_flight_units: 0,
+        jitter: None,
     };
     body(&mut watched)
 }
@@ -719,7 +738,7 @@ struct Spans {
 fn closed_load(
     name: &str,
     (fills_of, mixed, slots): (u64, &[usize], usize),
-    keep_order: bool,
+    (keep_order, jitter): (bool, u64),
 ) -> Spans {
     let classes = ebs_classes();
     let held: u64 = (0..fills_of)
@@ -729,6 +748,7 @@ fn closed_load(
     let shape = shaped(classes, fills_of + 1, held / mean + 1, 4096);
     with_owner(&shape, None, |watched| {
         watched.ops.keep_order = keep_order;
+        watched.jitter = (jitter > 1).then(|| (SplitMix64::new(SEED), jitter));
         let rows = fills(0..fills_of, mixed, None);
         let load = loaded(watched, name, &rows, false, slots);
         assert_eq!(load.tally.count(Op::Fill, Outcome::Acked), fills_of);
@@ -744,7 +764,7 @@ fn closed_load(
             past_512: past(512),
         };
         println!(
-            "FLOOD case={name} keep_order={keep_order} fills={fills_of} classes={mixed:?} slots={slots} load_polls={} longest_fill_polls={} fills_past_64_polls={} fills_past_512_polls={} table_full_waits={}",
+            "FLOOD case={name} keep_order={keep_order} most_command_ticks={jitter} fills={fills_of} classes={mixed:?} slots={slots} load_polls={} longest_fill_polls={} fills_past_64_polls={} fills_past_512_polls={} table_full_waits={}",
             spans.polls, spans.most, spans.past_64, spans.past_512, watched.ops.waits
         );
         spans
@@ -754,7 +774,7 @@ fn closed_load(
 #[test]
 fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_polls() {
     let sealed = (2000, &[0usize, 1, 2, 3][..], SEALED_CONCURRENCY as usize);
-    let spans = closed_load("order-kept", sealed, true);
+    let spans = closed_load("order-kept", sealed, (true, 1));
     assert!(spans.most <= 64, "{} polls", spans.most);
 }
 
@@ -776,7 +796,18 @@ fn outside_flood_times_each_fill_of_a_closed_load_in_both_orders() {
     ];
     for load in loads {
         for keep_order in [false, true] {
-            closed_load("order", load, keep_order);
+            closed_load("order", load, (keep_order, 1));
+        }
+    }
+    for jitter in [2, 3, 8] {
+        for fills_of in [2000, 20_000] {
+            for keep_order in [false, true] {
+                closed_load(
+                    "order-jitter",
+                    (fills_of, ebs, sealed),
+                    (keep_order, jitter),
+                );
+            }
         }
     }
 }
