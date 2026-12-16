@@ -5543,64 +5543,96 @@ const CLEANUP_ALONE: &str = concat!(
     "a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store",
 );
 const TABLE_REFUSED: &str = "KESTRIKE_CELL_CASE_TABLE_REFUSED";
-const REMOVED: &str = "the store is removed";
-const NOT_RUN: &str = "not run: the thread has no descriptor table of its own";
-
-fn cleaned_alone(env: &[(&str, &str)]) -> bool {
-    let reports = super::tools_tests::told_by_a_child_this_process_reaps(CLEANUP_ALONE, env);
-    let ends = reports.iter().map(String::as_str);
-    let ends: Vec<&str> = ends
-        .filter(|line| [REMOVED, NOT_RUN].contains(line))
-        .collect();
-    match ends[..] {
-        [REMOVED] => true,
-        [NOT_RUN] => false,
-        _ => panic!("the child reports one end of its cleanup: {reports:?}"),
-    }
-}
 
 #[test]
 fn a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store() {
-    if crate::exact_child::is_child(CLEANUP_ALONE) {
-        return removed_on_a_thread_with_a_descriptor_table_of_its_own();
-    }
-    if !cleaned_alone(&[]) {
-        eprintln!("{NOT_RUN}: this host refuses `unshare(CLONE_FILES)`");
-    }
+    super::tools_tests::on_a_table_of_its_own_in_a_child(
+        CLEANUP_ALONE,
+        &[(TABLE_REFUSED, "0")],
+        removed_on_a_thread_with_a_descriptor_table_of_its_own,
+    );
 }
 
 #[test]
 fn a_store_cleanup_on_a_thread_refused_a_descriptor_table_of_its_own_is_told_as_not_run() {
+    let env = [(TABLE_REFUSED, "1")];
     assert!(
-        !cleaned_alone(&[(TABLE_REFUSED, "1")]),
+        !super::tools_tests::ran_in_a_child_this_process_reaps(CLEANUP_ALONE, &env),
         "a child whose thread removed nothing counts as a cleanup"
     );
 }
 
-fn removed_on_a_thread_with_a_descriptor_table_of_its_own() {
-    use crate::exact_child::{entered, report};
-    report(&entered(CLEANUP_ALONE));
+#[test]
+fn a_store_cleanup_whose_starter_inherits_the_refusal_marker_ends_as_one_whose_starter_holds_none()
+{
+    const SPLIT_ALONE: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::device_tests::",
+        "a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_",
+        "removes_its_tree_and_leaves_the_leader_s_directory",
+    );
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let skips = |case: &str, marker: Option<&str>, stream: &str| {
+        let said = scratch.path().join(stream);
+        let mut starter = super::tools_tests::launcher(case, &said);
+        starter.arg("--nocapture");
+        starter.envs(marker.map(|mode| (TABLE_REFUSED, mode)));
+        let clock = super::measure::clock_us;
+        let ran = super::commands_tests::ran_as_a_child(case, starter, true, clock);
+        let said = std::fs::read_to_string(&said).unwrap();
+        let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
+        let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
+        assert!(passed, "{case} {marker:?}: {status:?}\n{printed}\n{said}");
+        said.lines()
+            .filter(|line| line.starts_with("not run"))
+            .count()
+    };
+    let host = skips(SPLIT_ALONE, None, "split");
+    assert!(host <= 1, "a starter tells one end: {host}");
+    let unmarked = skips(CLEANUP_ALONE, None, "unmarked");
+    assert_eq!(
+        unmarked, host,
+        "a store cleanup with no marker asks the host"
+    );
+    let marked = skips(CLEANUP_ALONE, Some("1"), "marked");
+    assert_eq!(
+        marked, host,
+        "the starter's marker reached its cleanup's child"
+    );
+    if host == 1 {
+        eprintln!("not run: this host refuses `unshare(CLONE_FILES)` to each starter");
+    }
+}
+
+fn removed_on_a_thread_with_a_descriptor_table_of_its_own() -> bool {
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
     let store = dir.join(crate::soak::STORE_DIR);
     private(&store);
     put(&store.join("watermark"), b"kept").unwrap();
-    let refused = std::env::var_os(TABLE_REFUSED).is_some();
+    let forced = std::env::var_os(TABLE_REFUSED).is_some_and(|mode| mode == "1");
     let unshared = move || {
         let _quiet = super::binding::spawn_quiet();
-        // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
-        let alone = !refused && unsafe { libc::unshare(libc::CLONE_FILES) } == 0;
-        alone.then(|| owner::remove_store(&dir))
+        let status = match forced {
+            true => -1,
+            // SAFETY: `unshare` takes a single integer flag mask by value. On success, `CLONE_FILES` gives the calling thread a private file descriptor table.
+            false => unsafe { libc::unshare(libc::CLONE_FILES) },
+        };
+        (status == 0).then(|| owner::remove_store(&dir))
     };
     match std::thread::spawn(unshared).join().unwrap() {
         None => {
             assert!(store.exists(), "a thread refused its table removes nothing");
-            report(NOT_RUN);
+            false
         }
         Some(removed) => {
             assert_eq!(removed, Ok(()));
-            assert!(!store.exists());
-            report(REMOVED);
+            let left = std::fs::read_dir(scratch.path()).unwrap().count();
+            assert_eq!(
+                left, 0,
+                "the removal leaves the store, its staged copy or its marker"
+            );
+            true
         }
     }
 }

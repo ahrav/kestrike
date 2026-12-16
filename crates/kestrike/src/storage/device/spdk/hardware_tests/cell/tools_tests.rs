@@ -205,7 +205,11 @@ pub(crate) fn in_a_child_this_process_reaps(id: &str, body: impl FnOnce()) {
     crate::exact_child::run(id, Duration::from_secs(60), body);
 }
 
-/// Returns the lines that case `id` reported from a one-case child started with `env` added to its command. The child must report its entry into `id` and pass that case inside 60 seconds.
+/// Runs only case `id` in a child with `env` and returns the lines the case reports.
+///
+/// # Panics
+///
+/// Panics unless the child reports its entry into `id` and its one case passes.
 pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) -> Vec<String> {
     this_process_reaps();
     let child = crate::exact_child::ExactChild::spawn(id, env).unwrap();
@@ -216,6 +220,38 @@ pub(crate) fn told_by_a_child_this_process_reaps(id: &str, env: &[(&str, &str)])
         unreachable!("a credited outcome is a completed run");
     };
     reports
+}
+
+const BODY_RAN: &str = "the case's body ran";
+const NOT_RUN: &str = "not run: this host refuses `unshare(CLONE_FILES)`";
+
+/// Returns whether the body of case `id` ran in a one-case child started with `env` added to its command. The child must report exactly one of [`BODY_RAN`] and [`NOT_RUN`].
+pub(crate) fn ran_in_a_child_this_process_reaps(id: &str, env: &[(&str, &str)]) -> bool {
+    let reports = told_by_a_child_this_process_reaps(id, env);
+    let ends = reports.iter().map(String::as_str);
+    let ends: Vec<&str> = ends
+        .filter(|line| [BODY_RAN, NOT_RUN].contains(line))
+        .collect();
+    match ends[..] {
+        [BODY_RAN] => true,
+        [NOT_RUN] => false,
+        _ => panic!("the child reports one end of its body: {reports:?}"),
+    }
+}
+
+/// Runs `body` as case `id` in a one-case child with `env`, which this process reaps. `body` returns `false` where `unshare(CLONE_FILES)` is refused, and this process then prints [`NOT_RUN`].
+pub(crate) fn on_a_table_of_its_own_in_a_child(
+    id: &str,
+    env: &[(&str, &str)],
+    body: impl FnOnce() -> bool,
+) {
+    if crate::exact_child::is_child(id) {
+        crate::exact_child::report(&crate::exact_child::entered(id));
+        return crate::exact_child::report(if body() { BODY_RAN } else { NOT_RUN });
+    }
+    if !ran_in_a_child_this_process_reaps(id, env) {
+        eprintln!("{NOT_RUN}");
+    }
 }
 
 /// Sets the signal state of a test executable between its fork and its exec: `SIGCHLD` and `SIGXFSZ` ignored, `SIGUSR1` and `SIGXFSZ` blocked.

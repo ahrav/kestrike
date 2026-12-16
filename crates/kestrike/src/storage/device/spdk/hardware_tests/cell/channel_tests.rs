@@ -865,28 +865,70 @@ fn send_buffer() -> usize {
     usize::try_from(size).unwrap()
 }
 
-fn past_three_buffers(buffer: usize) -> usize {
+/// The longest run that a full-socket case builds, in bytes.
+const MOST_RUN: usize = 64 << 20;
+
+/// For a default send buffer of `buffer` bytes, the run length is the larger of `3 * buffer + 1` bytes and 4 MiB.
+///
+/// # Errors
+///
+/// Returns a message that names `buffer` where `3 * buffer + 1` exceeds `MOST_RUN` or overflows `usize`.
+fn past_three_buffers(buffer: usize) -> Result<usize, String> {
     let thrice = buffer.checked_mul(3);
     let past = thrice.and_then(|thrice| thrice.checked_add(1));
-    past.expect("three send buffers have a length").max(4 << 20)
+    match past {
+        Some(past) if past <= MOST_RUN => Ok(past.max(4 << 20)),
+        _ => Err(format!(
+            "the case builds a run of {MOST_RUN} bytes at most, and a default send buffer of {buffer} bytes needs a longer one"
+        )),
+    }
+}
+
+/// Builds the run for this host's default send buffer.
+///
+/// # Panics
+///
+/// Panics with the error of `past_three_buffers` ahead of the run's allocation.
+fn run_past_three_buffers() -> String {
+    let length = past_three_buffers(send_buffer());
+    "r".repeat(length.unwrap_or_else(|refused| panic!("premise: {refused}")))
 }
 
 #[test]
-fn a_full_socket_request_is_longer_than_three_send_buffers_of_any_size() {
-    assert_eq!(past_three_buffers(212_992), 4 << 20);
+fn a_full_socket_request_is_longer_than_three_send_buffers_up_to_its_budget() {
+    assert_eq!(past_three_buffers(212_992), Ok(4 << 20));
+    let largest = (MOST_RUN - 1) / 3;
+    assert_eq!(past_three_buffers(largest), Ok(MOST_RUN));
     for buffer in [
         0,
         212_992,
         (4 << 20) / 3,
         (4 << 20) / 3 + 1,
         2 << 20,
-        1 << 30,
+        largest,
     ] {
-        let line = past_three_buffers(buffer);
+        let line = past_three_buffers(buffer).unwrap();
         assert!(
-            buffer.checked_mul(3).is_some_and(|thrice| thrice < line),
+            buffer.checked_mul(3).is_some_and(|thrice| thrice < line) && line <= MOST_RUN,
             "a send buffer of {buffer} bytes gets a request of {line}"
         );
+    }
+}
+
+#[test]
+fn a_send_buffer_whose_request_would_pass_the_budget_is_refused_by_its_size() {
+    let largest = (MOST_RUN - 1) / 3;
+    for buffer in [
+        largest + 1,
+        32 << 20,
+        1 << 30,
+        usize::MAX / 3,
+        usize::MAX / 3 + 1,
+        usize::MAX,
+    ] {
+        let refused = past_three_buffers(buffer).unwrap_err();
+        let named = format!("a default send buffer of {buffer} bytes");
+        assert!(refused.contains(&named), "{buffer}: {refused}");
     }
 }
 
@@ -980,7 +1022,7 @@ fn a_send_that_ends_part_written_ends_the_remote() {
     let (begin, begun) = std::sync::mpsc::channel();
     let (started, readings, later, line, rest) = std::thread::scope(|scope| {
         scope.spawn(move || {
-            let run = "r".repeat(past_three_buffers(send_buffer()));
+            let run = run_past_three_buffers();
             let (hold, peer, _) = unread_behind_the_probe(scope, &dir, run.len());
             let (clock, shift) = shifted();
             let mut remote = Remote::connect(&dir, (&run, 4, 9), 8, (clock, LIMIT)).unwrap();
@@ -1022,7 +1064,7 @@ fn a_send_to_a_full_socket_writes_again_behind_a_timed_out_write_and_the_reading
     let (begin, begun) = std::sync::mpsc::channel();
     let (sent, readings, behind, all, line) = std::thread::scope(|scope| {
         scope.spawn(move || {
-            let run = "r".repeat(past_three_buffers(send_buffer()));
+            let run = run_past_three_buffers();
             let (hold, peer, until) = unread_behind_the_probe(scope, &dir, run.len());
             let limit = u64::try_from(LIMIT.as_micros()).unwrap();
             let read = Arc::new(AtomicU64::new(0));
@@ -1077,7 +1119,7 @@ fn a_send_to_a_full_socket_completes_its_line_where_the_peer_drains_behind_a_tim
     let (begin, begun) = std::sync::mpsc::channel();
     let (started, counts, whole, line) = std::thread::scope(|scope| {
         scope.spawn(move || {
-            let run = "r".repeat(past_three_buffers(send_buffer()));
+            let run = run_past_three_buffers();
             let (hold, peer, until) = unread_behind_the_probe(scope, &dir, run.len());
             let limit = u64::try_from(LIMIT.as_micros()).unwrap();
             let read = Arc::new(AtomicU64::new(0));

@@ -397,6 +397,10 @@ fn owner_held(root: &Path) {
     assert!(custody_held(&state, boot), "the hold ends behind the mark");
 }
 
+fn told_held(said: &[u8]) -> bool {
+    said.windows(HELD.len()).any(|line| line == HELD.as_bytes())
+}
+
 fn hasty() -> impl FnMut() -> Option<u64> {
     let mut now = clock_us();
     move || {
@@ -438,10 +442,7 @@ fn held_through_a_stop_of_its_unit(by: By) {
     let root = state.parent().unwrap();
     let launched = Manager::launched(unit, &words, root, &mut read_over);
     let mut manager = launched.unwrap_or_else(|(_, refused)| panic!("{refused}"));
-    let held = |manager: &mut Manager| {
-        let said = manager.said.text.windows(HELD.len());
-        said.into_iter().any(|line| line == HELD.as_bytes())
-    };
+    let held = |manager: &mut Manager| told_held(&manager.said.text);
     manager.awaited(held, "the owner reaches its hand-back");
     let custody = (Some(boot), false);
     let mut clock = hasty();
@@ -569,10 +570,17 @@ fn a_refused_reader_of_the_owner_s_error_stream_kills_and_reaps_the_owner() {
     let mut readers = 0;
     let mut refusing = |pipe: Box<dyn std::io::Read + Send>| {
         readers += 1;
-        match readers {
-            1 => Listing::over(pipe),
-            _ => Err(std::io::ErrorKind::OutOfMemory.into()),
+        if readers > 1 {
+            return Err(std::io::ErrorKind::OutOfMemory.into());
         }
+        let (mut said, began) = (Listing::over(pipe)?, Instant::now());
+        while !told_held(&said.text) {
+            let waiting = !said.ended && began.elapsed() < PATIENCE;
+            let told = String::from_utf8_lossy(&said.text);
+            assert!(waiting, "premise: the owner reaches its hold: {told}");
+            let _ = said.read(TICK);
+        }
+        Ok(said)
     };
     let launched = Manager::launched(unit, &words, root, &mut refusing);
     let Err((mut owner, refused)) = launched else {
