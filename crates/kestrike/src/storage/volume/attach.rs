@@ -301,15 +301,15 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) unwound_writes: u32,
     /// Owner-thread window, token, joined evidence and Report custody.
     pub(super) authority: super::authority::ServingAuthority,
-    pub(super) report: VolumeReport,
+    pub(super) table: CommandTable<'a, D>,
     /// The recovery report as the attach records it.
     pub(super) recovery: super::report::Recorder,
-    pub(super) metadata: Metadata<'a>,
-    pub(super) table: CommandTable<'a, D>,
     /// The volume's recovery I/O share, the one owner of its accounting.
     pub(super) recovery_io: super::super::recovery::IoShare,
     /// The physical-clock provider attach took, read by a publication made a millisecond or more of the monotonic clock after the latest reading's sample.
     pub(super) clock: Clock,
+    pub(super) metadata: Metadata<'a>,
+    pub(super) report: VolumeReport,
     pub(super) writes: Records<WriteRecord<'s>>,
     pub(super) arena: &'a BufferArena<P>,
     /// The volume's budget: exactly the warm envelope attach charged to the caller's engine budget, and empty for a cold

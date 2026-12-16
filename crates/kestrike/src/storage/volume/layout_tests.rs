@@ -100,9 +100,9 @@ fn assert_read_path_lines<D: Disk + 'static>() {
         "the serving authority starts the line after the read path's"
     );
     assert_eq!(
-        start!(D, report),
+        start!(D, table),
         READ_PATH_LINES * LINE + size_of::<ServingAuthority>(),
-        "the report follows the authority"
+        "the command table follows the authority"
     );
     let production_end = start!(D, budget) + size_of::<EngineBudget>();
     let test_only = [
