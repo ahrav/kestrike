@@ -13,6 +13,8 @@
 //! `runs/N/` holds run `N`'s seeds, each worker's artifact directory
 //! `wK/` and output `wK.stderr`, the merge's `merge/`, `merge.txt` and
 //! `merge.stderr`, and `run.json`, the run's record.
+//! [`intake`] moves corpus files into `corpus.intake/` for comparison
+//! with a failing input's bytes.
 //!
 //! Before [`opened`] and [`Session::advance`] write under the root, a run
 //! claims the root and the pens of its delegated cgroup root, checks the
@@ -185,12 +187,13 @@ struct Record {
 /// The state the record lock of a [`Session`] guards.
 struct Filing {
     /// `fuzz.json` as the run last stored it.
+    /// If publication returns an error after syncing a root directory's
+    /// rename, `keys` still counts that directory's key.
     record: Record,
     /// Each base and key whose first failure a thread stages outside
     /// the lock. A thread filing the same `(base, key)` before the key's
     /// directory exists waits on [`Session::stored`] until the entry
-    /// leaves `storing`. Each pending key whose base is the fuzz root
-    /// counts toward the key bound.
+    /// leaves `storing`.
     storing: BTreeSet<(PathBuf, String)>,
 }
 
@@ -337,6 +340,7 @@ struct Session<'a> {
     /// Wakes the intakes waiting on a key once the thread staging the
     /// key's first failure has published it or returned an error.
     stored: Condvar,
+    discarding: Mutex<intake::Discards>,
     /// The corpus's files when the run takes its number, once a killed
     /// run's files are filed.
     before: AtomicU64,
@@ -1148,8 +1152,7 @@ fn merging(worker: &Worker, root: &Path, memory: u64) -> Result<(), Error> {
     ];
     let mut command = archived(&worker.program, &worker.environment);
     command.args(bounded(root, memory, libfuzzer));
-    crate::sys::working_directory(&mut command, root);
-    crate::archive::output(command, SEEDS_WAIT)
+    crate::archive::output(command, Some(root), SEEDS_WAIT)
         .map(drop)
         .map_err(|failure| match failure {
             crate::archive::Unsuccessful::Ended(_) => Error::Rejected(format!(
@@ -1209,6 +1212,7 @@ fn opened<'a>(plan: &'a Plan, worker: &'a Worker, limits: Limits) -> Result<Sess
             storing: BTreeSet::new(),
         }),
         stored: Condvar::new(),
+        discarding: Mutex::new(intake::Discards::default()),
         before: AtomicU64::new(before),
         started: AtomicU64::new(seconds_now()),
         bounds: BOUNDS,
@@ -1262,8 +1266,7 @@ impl Session<'_> {
         self.made("seeds")?;
         let mut command = archived(&self.worker.program, &self.worker.environment);
         command.arg("--seeds").arg("campaign").arg(&seeds);
-        crate::sys::working_directory(&mut command, &self.directory);
-        crate::archive::output(command, SEEDS_WAIT)
+        crate::archive::output(command, Some(&self.directory), SEEDS_WAIT)
             .map_err(|failure| Error::Held(format!("the worker's seeds: {failure}")))?;
         self.started.store(seconds_now(), Ordering::Relaxed);
         Ok(())
@@ -1340,8 +1343,8 @@ impl Session<'_> {
             .stderr(log);
         // The directory of its output file exists and lies in the root.
         let directory = job.log.parent().unwrap_or(&self.plan.root);
-        crate::sys::working_directory(&mut command, directory);
-        let mut child = crate::sys::spawn_leader(command).map_err(held)?;
+        let mut child = crate::sys::spawn_leader(command, Some(directory))
+            .map_err(|unstarted| held(unstarted.retained()))?;
         if let Err(error) = pen.admit(&child) {
             end(&child);
             let _ = child.wait();
@@ -1481,7 +1484,8 @@ impl Session<'_> {
                 }
             }
         });
-        failed.map_or(Ok(ended), Err)
+        let settled = self.settled();
+        failed.or(settled.err()).map_or(Ok(ended), Err)
     }
 
     /// Runs the planted control: empties `control/`, runs the `planted`
