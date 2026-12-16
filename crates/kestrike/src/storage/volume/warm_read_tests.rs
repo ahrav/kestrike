@@ -2259,8 +2259,6 @@ fn naming(
 /// leaves the media as the case set it.
 #[test]
 fn a_warm_attach_past_a_damaged_foreign_or_unreadable_root_goes_on_to_its_load() {
-    use super::super::super::device::DeviceStatus;
-    use super::super::super::device::sim::Fault;
     let (store, entries, named, layout, _, _) = checkpointed(3);
     let clean = store.borrow().clone();
     let damaged = |bytes: &mut Vec<u8>| {
@@ -2284,16 +2282,7 @@ fn a_warm_attach_past_a_damaged_foreign_or_unreadable_root_goes_on_to_its_load()
             naming(named, layout, Vec::new()),
             |storage, volume, control| {
                 if fault {
-                    let mut faulted = false;
-                    for _ in 0..64 {
-                        if let Some(&(token, 0)) = submitted(control, Operation::Read).first() {
-                            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
-                            faulted = true;
-                            break;
-                        }
-                        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
-                    }
-                    assert!(faulted, "root A's probe read was faulted");
+                    fail_root_a_read(volume, control);
                 }
                 load(volume, control);
                 assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open, "{case}");
@@ -2308,6 +2297,297 @@ fn a_warm_attach_past_a_damaged_foreign_or_unreadable_root_goes_on_to_its_load()
             },
         );
         assert!(*store.borrow() == before, "{case}: the media is unchanged");
+    }
+}
+
+/// What a warm attach's volume holds of its root gate. `forwarded_root` reads the one verdict the bootstrap took for
+/// each slot, and `root_returned` whether the slot's own read returned its bytes. Slot A's damaged block yields
+/// `Refused(Invalid)` beside slot B's `Root`, each behind a returned read, and equally where the device refused the
+/// read's first submit as busy and took its retry. A slot A read that fails, and one whose submit the device refuses
+/// for good, yield `Unread` behind no returned read. Each forwarding plant replaces slot A's `Invalid` verdict and
+/// leaves the read as returned, so a planted `Unread` differs from a failed read's, behind a busy refusal as well.
+/// Each load opens.
+#[test]
+fn the_root_gate_forwards_one_verdict_for_each_slot_and_a_plant_replaces_an_invalid_one() {
+    use super::super::super::device::{RefusalReason, SubmitRefusal};
+    use super::super::super::recovery::{Slot, Undecodable};
+    use super::super::super::volume_fixture::{BootstrapPlant, RootProbe, forwarded_root, planted};
+    #[derive(Clone, Copy, PartialEq)]
+    enum Read {
+        Returns,
+        Fails,
+        Busy,
+        Refused,
+    }
+    let (store, entries, named, layout, _, _) = checkpointed(3);
+    store.borrow_mut()[200] ^= 0x01;
+    let invalid = RootProbe::Refused(Undecodable::Invalid);
+    let other_layout = RootProbe::Refused(Undecodable::ForeignLayout);
+    let (unread, layout_plant) = (
+        BootstrapPlant::InvalidAsUnread,
+        BootstrapPlant::InvalidAsOtherLayout,
+    );
+    let refuse =
+        |control: &SimControl, reason| control.refuse_next(SubmitRefusal { reason, code: None });
+    for (case, plant, read, slot_a, (failed, refused)) in [
+        ("as decoded", None, Read::Returns, invalid, (0, 0)),
+        (
+            "a failed read",
+            None,
+            Read::Fails,
+            RootProbe::Unread,
+            (1, 0),
+        ),
+        ("a busy submit", None, Read::Busy, invalid, (0, 1)),
+        (
+            "a refused submit",
+            None,
+            Read::Refused,
+            RootProbe::Unread,
+            (0, 1),
+        ),
+        (
+            "planted unread",
+            Some(unread),
+            Read::Returns,
+            RootProbe::Unread,
+            (0, 0),
+        ),
+        (
+            "planted unread, busy",
+            Some(unread),
+            Read::Busy,
+            RootProbe::Unread,
+            (0, 1),
+        ),
+        (
+            "planted layout",
+            Some(layout_plant),
+            Read::Returns,
+            other_layout,
+            (0, 0),
+        ),
+    ] {
+        let returned = !matches!(read, Read::Fails | Read::Refused);
+        let forwarded = |volume: &TestVolume<'_, '_>| {
+            [Slot::A, Slot::B].map(|slot| forwarded_root(volume, slot))
+        };
+        let attach = || {
+            relaunched(
+                sourced(),
+                (&store, 1, false),
+                naming(named, layout, Vec::new()),
+                |storage, volume, control| {
+                    assert_eq!(forwarded(volume), [None, None], "{case}: ahead of the gate");
+                    let none = [Slot::A, Slot::B].map(|slot| volume.root_returned(slot));
+                    assert_eq!(none, [false, false], "{case}: ahead of the gate");
+                    match read {
+                        Read::Returns => {}
+                        Read::Fails => fail_root_a_read(volume, control),
+                        Read::Busy => refuse(control, RefusalReason::QueueFull),
+                        Read::Refused => refuse(control, RefusalReason::InvalidRange),
+                    }
+                    load(volume, control);
+                    assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open, "{case}");
+                    assert_eq!(resident(storage), entries.len(), "{case}");
+                    assert_eq!(
+                        forwarded(volume),
+                        [Some(slot_a), Some(RootProbe::Root)],
+                        "{case}"
+                    );
+                    assert_eq!(
+                        [Slot::A, Slot::B].map(|slot| volume.root_returned(slot)),
+                        [returned, true],
+                        "{case}"
+                    );
+                    let report = volume.report();
+                    assert_eq!(
+                        (report.metadata_failed, report.metadata_refused),
+                        (failed, refused),
+                        "{case}"
+                    );
+                },
+            );
+        };
+        match plant {
+            Some(plant) => planted(plant, attach),
+            None => attach(),
+        }
+    }
+}
+
+/// A forwarding plant replaces the first verdict a warm bootstrap takes for a slot, and the root gate decides its
+/// pair on the replaced verdict. Under a committed label on an atomic area a zeroed root area ends `BlankDevice`
+/// behind the scan's eight reads; under `InvalidAsUnread` the same media hold `SlotUnreadable` at slot A, and under
+/// `InvalidAsOtherLayout` they refuse `FormatMismatch`, each behind the two nominal reads alone. Each later verdict
+/// of a slot passes as decoded: armed once the scan's first candidate read is submitted, either plant leaves the
+/// zeroed area at `BlankDevice`, and armed over the whole attach of the medium's own roots, either plant leaves it
+/// `Open` behind the same eight reads, whose candidates decode `Invalid`.
+#[test]
+fn a_forwarding_plant_replaces_the_first_verdict_of_a_slot_and_the_gate_decides_on_it() {
+    use super::super::super::recovery::{Labeled, Slot};
+    use super::super::super::volume_fixture::{BootstrapPlant, planted};
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            volume.format_id().expect("the medium's format")
+        },
+    );
+    let label = Labeled::Committed(own);
+    let blocks = |count: u64| -> Vec<(u64, u32)> { (0..count).map(|n| (n * 4096, 4096)).collect() };
+    let attach = || labeled_attach(&store, label, (named, layout), None);
+    let (unread, other_layout) = (
+        BootstrapPlant::InvalidAsUnread,
+        BootstrapPlant::InvalidAsOtherLayout,
+    );
+    assert_eq!(attach(), (MetadataOutcome::Open, blocks(8)));
+    for plant in [unread, other_layout] {
+        assert_eq!(
+            planted(plant, attach),
+            (MetadataOutcome::Open, blocks(8)),
+            "{plant:?}: the candidates of the medium's own roots"
+        );
+    }
+    store.borrow_mut()[..root_area() as usize].fill(0);
+    assert_eq!(attach(), (MetadataOutcome::BlankDevice, blocks(8)));
+    assert_eq!(
+        planted(unread, attach),
+        (MetadataOutcome::SlotUnreadable { slot: Slot::A }, blocks(2))
+    );
+    assert_eq!(
+        planted(other_layout, attach),
+        (MetadataOutcome::FormatMismatch, blocks(2))
+    );
+    for plant in [unread, other_layout] {
+        let ended = relaunched_under(
+            sourced(),
+            (&store, 1, true),
+            label,
+            naming(named, layout, Vec::new()),
+            |_, volume, control| {
+                for _ in 0..64 {
+                    if root_reads(control).len() > 2 {
+                        break;
+                    }
+                    super::tests::tick(volume, control);
+                }
+                assert_eq!(root_reads(control), blocks(3), "{plant:?}: the scan began");
+                planted(plant, || load(volume, control));
+                (volume.metadata_outcome(), root_reads(control))
+            },
+        );
+        assert_eq!(
+            ended,
+            (MetadataOutcome::BlankDevice, blocks(8)),
+            "{plant:?}: armed behind both nominal verdicts"
+        );
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Widened {
+    /// The slot A and slot B records when slot A's wider read is submitted.
+    gate: [super::super::Forwarded; 2],
+    /// The slot A and slot B records when the attach ends, each beside `forwarded_root`'s verdict for that slot.
+    end: [(
+        super::super::Forwarded,
+        Option<super::super::super::volume_fixture::RootProbe>,
+    ); 2],
+    outcome: MetadataOutcome,
+    reads: Vec<(u64, u32)>,
+}
+
+fn widened(plant: Option<super::super::Plant>) -> Widened {
+    use super::super::super::device::BlockWrite;
+    use super::super::super::recovery::{Labeled, Slot};
+    use super::super::super::volume_fixture::{OneBlock, forwarded_root, planted};
+    use super::super::sealed_sim_tests::wide_root;
+    let _facts = OneBlock::hold(BlockWrite::Sealed);
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let own = relaunch_sourced(
+        &store,
+        1,
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            volume.format_id().expect("the medium's format")
+        },
+    );
+    store.borrow_mut()[..root_area() as usize].fill(0);
+    store.borrow_mut()[..8192].copy_from_slice(&wide_root(8192, false, Slot::A));
+    relaunched_under(
+        sourced(),
+        (&store, 1, false),
+        Labeled::Committed(own),
+        naming(named, layout, Vec::new()),
+        |_, volume, control| {
+            for _ in 0..64 {
+                if root_reads(control).len() > 2 {
+                    break;
+                }
+                super::tests::tick(volume, control);
+            }
+            assert_eq!(
+                root_reads(control).len(),
+                3,
+                "premise: slot A's wider read is submitted"
+            );
+            let gate = [Slot::A, Slot::B].map(|slot| volume.forwarded(slot).clone());
+            match plant {
+                Some(plant) => planted(plant, || load(volume, control)),
+                None => load(volume, control),
+            }
+            let end = [Slot::A, Slot::B]
+                .map(|slot| (volume.forwarded(slot).clone(), forwarded_root(volume, slot)));
+            Widened {
+                gate,
+                end,
+                outcome: volume.metadata_outcome(),
+                reads: root_reads(control),
+            }
+        },
+    )
+}
+
+#[test]
+fn a_root_slot_with_more_than_one_forwarded_verdict_yields_no_single_one() {
+    use super::super::super::recovery::{Probed, Undecodable};
+    use super::super::Forwarded;
+    let invalid: Probed = Some(Err(Undecodable::Invalid));
+    let widened = widened(None);
+    assert_eq!(
+        widened.gate,
+        [Forwarded::Once(invalid.clone()), Forwarded::Once(invalid)],
+        "behind each slot's first verdict"
+    );
+    assert_eq!(
+        widened.end,
+        [(Forwarded::Repeated, None), (Forwarded::Repeated, None)],
+        "behind each slot's second verdict"
+    );
+    assert_eq!(
+        widened.reads,
+        [(0, 4096), (4096, 4096), (4096, 4096), (8192, 4096)],
+        "each slot's own block, slot A's second block and slot B's block at the longer layout's position"
+    );
+    assert_eq!(widened.outcome, MetadataOutcome::FormatMismatch);
+}
+
+/// A forwarding plant passes a slot's second verdict unchanged: armed after both nominal verdicts in [`widened`],
+/// `InvalidAsUnread` and `InvalidAsOtherLayout` each give the unplanted attach's records, outcome and root reads.
+#[test]
+fn a_forwarding_plant_armed_behind_both_nominal_verdicts_leaves_each_second_verdict_as_decoded() {
+    use super::super::Plant;
+    let unplanted = widened(None);
+    assert_eq!(unplanted.outcome, MetadataOutcome::FormatMismatch);
+    for plant in [Plant::InvalidAsUnread, Plant::InvalidAsOtherLayout] {
+        assert_eq!(widened(Some(plant)), unplanted, "{plant:?}");
     }
 }
 
@@ -2612,6 +2892,21 @@ fn rooted_with(
         root_reads(&control),
         writes(&control),
     )
+}
+
+/// Fails root A's probe read: polls a warm attach that has not reached its root gate until the read at byte 0 is
+/// submitted, at most 64 polls, and faults that read before the device completes it.
+fn fail_root_a_read(volume: &mut TestVolume<'_, '_>, control: &SimControl) {
+    use super::super::super::device::DeviceStatus;
+    use super::super::super::device::sim::Fault;
+    for _ in 0..64 {
+        if let Some(&(token, 0)) = submitted(control, Operation::Read).first() {
+            control.fault(token, Fault::Status(DeviceStatus::Kernel(-5)));
+            return;
+        }
+        let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+    }
+    panic!("the attach issued no read at byte 0");
 }
 
 fn fail_root_read(volume: &mut TestVolume<'_, '_>, control: &SimControl, skip: usize) {
