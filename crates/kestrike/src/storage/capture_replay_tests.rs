@@ -699,12 +699,16 @@ fn committed_capture_traces_replay() {
         .flat_map(|(_, taken)| taken)
         .copied()
         .collect();
-    // `CHOICES` names the alternatives of the model's `step` as its text gives them.
+    // `CHOICES` names the alternatives of the model's `step` as the text of its declaration gives them.
     let model = std::str::from_utf8(MODEL).unwrap();
     assert!(
-        model.contains(
-            "    any {bind(slot,unit),publish(slot),start,remove(slot),release(slot),scan,complete,crash,load}\n"
-        ),
+        model.contains(concat!(
+            "  action step = {\n",
+            "    nondet slot = SLOTS.oneOf()\n",
+            "    nondet unit = UNITS.oneOf()\n",
+            "    any {bind(slot,unit),publish(slot),start,remove(slot),release(slot),scan,complete,crash,load}\n",
+            "  }\n",
+        )),
         "the model's step chooses among other actions than the replay drives"
     );
     assert_eq!(
