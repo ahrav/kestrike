@@ -223,8 +223,10 @@ sync for a standing identity record of start's line fails, the state directory i
 for a mark under a second link that holds another line and for
 an identity's name that holds another entry than the one start linked, behind that link or behind a failed sync.
 While cell-identity.tmp holds start's line under a second link, each later start of that run, cycle, size and
-device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the mark and its
-second link.
+device that reaches the mark exits 1 the same way, until the operator on the rig at rest removes the mark and the
+entry of its inode number at cell-identity or at cell-identity.<pid>.aside. A cell-identity of another inode number
+stays, and where a mappings record of this boot stands the operator removes the mark alone: a start that finds a
+bound volume and no identity record exits 2.
 start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
