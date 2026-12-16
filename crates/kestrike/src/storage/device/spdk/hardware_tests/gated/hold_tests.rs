@@ -141,6 +141,17 @@ fn stated<'l>(lines: &'l [Value], member: &str) -> Vec<&'l Value> {
     (lines.iter()).filter_map(|line| line.get(member)).collect()
 }
 
+/// Whether each `completed` line of a record stands once and names a stated write and, for a `whole` tenure,
+/// each write has one.
+fn completed_once(lines: &[Value], whole: bool) -> bool {
+    let (writes, completed) = (stated(lines, "write"), stated(lines, "completed"));
+    let once = |number: &&Value| completed.iter().filter(|other| other == &number).count() == 1;
+    let each = completed
+        .iter()
+        .all(|number| once(number) && writes.contains(number));
+    each && (!whole || completed.len() == writes.len())
+}
+
 /// A wrapped simulated device over the journal double.
 struct Wrapped {
     held: HoldAt<SimDisk>,
@@ -1240,7 +1251,7 @@ fn cut_tenure(idle: bool) -> (Vec<String>, Vec<String>) {
             completed.len() < writes.len(),
             "the kill left writes in flight"
         );
-        assert!(completed.iter().all(|number| writes.contains(number)));
+        assert!(completed_once(&durable, false) && !completed.is_empty());
     }
     (at_entry.take(), behind)
 }
@@ -1298,7 +1309,8 @@ fn a_tenure_whose_record_latches_ends_with_no_write_the_durable_record_lacks() {
 
 /// A tenure through the recording adapter over the record's own file opens cold and stops clean: the rig
 /// gets each driver back and stops it. The file states the fresh sequence's activation write and root-area
-/// commands, each write completed, and the digests of each write no later write covers are the medium's.
+/// commands, each write completed once under its own number (the control: one completion line dropped, one
+/// renumbered), and the digests of each write no later write covers are the medium's.
 #[test]
 fn a_recorded_tenure_opens_and_stops_clean_and_its_file_states_what_the_medium_holds() {
     use crate::failover::records::ACTIVATION_UNIT;
@@ -1344,6 +1356,16 @@ fn a_recorded_tenure_opens_and_stops_clean_and_its_file_states_what_the_medium_h
         .map(|line| line["ok"].as_bool().unwrap())
         .collect();
     assert_eq!(oks, vec![true; ranges.len()], "each write completed");
+    assert!(
+        completed_once(&lines, true),
+        "each write's completion, once"
+    );
+    let completed = |line: &Value| line.get("completed").is_some();
+    let last = lines.iter().rposition(completed).unwrap();
+    let (mut dropped, mut renumbered) = (lines.clone(), lines.clone());
+    dropped.remove(last);
+    renumbered[last]["completed"] = stated(&lines, "completed")[0].clone();
+    assert!(!completed_once(&dropped, true) && !completed_once(&renumbered, false));
     let media = rig.media.borrow();
     let written = lines.iter().filter(|line| line.get("write").is_some());
     let mut held = 0;
