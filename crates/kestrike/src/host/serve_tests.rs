@@ -942,7 +942,7 @@ pub(crate) const EARLIER_ROOT: &[u8] = include_bytes!("../sim/fixtures/root-empt
 /// Rewrites `media`, written under the warm fixtures' records layout, as a volume an earlier build formatted holds
 /// the same units: every unit from the activation unit to the prefix's end moves down to unit 0, so slot `k` starts at
 /// unit `1 + k·S`, the prefix's last units read zero, and root A's `0x8003` root takes unit 0.
-fn earlier_format(media: &Media) {
+pub(crate) fn earlier_format(media: &Media) {
     let from = crate::failover::records::ACTIVATION_UNIT as usize * IO_UNIT;
     let end = crate::storage::warm_sim::layout().units as usize * IO_UNIT;
     let mut bytes = media.borrow_mut();
