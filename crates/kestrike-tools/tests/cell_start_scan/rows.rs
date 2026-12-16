@@ -1,7 +1,7 @@
 /// Each kind is one planted text and its expected starts in source order: `LINE|TOKEN` for a
 /// reported start and `LINE|TOKEN|CREDIT` for a credited one, with lines counted from the text's
 /// start.
-pub const KINDS: [(&str, &str); 91] = [
+pub const KINDS: [(&str, &str); 132] = [
     (
         concat!(
             "fn inside_assert() {\n    let g = spawn_quiet();\n    assert!(c.status().success());\n}\n",
@@ -726,6 +726,355 @@ pub const KINDS: [(&str, &str); 91] = [
         ),
         "7|run, 15|run, 23|run|crate::exact_child, 31|run|crate::exact_child",
     ),
+    (
+        "fn case() {\n    let g = spawn_quiet();\n    super::binding::head_form! {\n        c.status();\n    }\n}\n",
+        "4|.status()",
+    ),
+    (
+        "head_form! {\nmacro_rules! head_form {\n    ($($tokens:tt)*) => {};\n}\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "7|.status()|g",
+    ),
+    (
+        "head_form! {\nfn free() {\n    crate::exact_child::run(id, deadline, body);\n}\nfn held() {\n    let g = spawn_quiet();\n    crate::exact_child::run(id, deadline, body);\n}\n}\n",
+        "3|run|crate::exact_child, 7|run",
+    ),
+    (
+        "head_form! {\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n}\n",
+        "5|.status()|g",
+    ),
+    (
+        "#[cfg(test)]\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "head_form! {\n    let g = spawn_quiet();\n    c.status();\n}\n",
+        "2|spawn_quiet, 3|.status()",
+    ),
+    (
+        "use super::*;\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "mod inner {\n    head_form! {\n        fn case() {\n            let g = spawn_quiet();\n            c.status();\n        }\n    }\n}\n",
+        "4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "head_formed! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "3|spawn_quiet, 4|.status()",
+    ),
+    (
+        "head_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\nfn after() {}\n",
+        "3|spawn_quiet, 4|.status()",
+    ),
+    (
+        "head_form!(\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n);\n",
+        "4|.status()|g",
+    ),
+    (
+        "fn case() {\n    super::binding::head_form! {\n        fn inner() {\n            let g = spawn_quiet();\n            c.status();\n        }\n    }\n}\n",
+        "4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "super::super::binding::head_form! {\nuse super::*;\n\nfn case() {\n    let quiet = spawn_quiet();\n    command.spawn();\n}\n}\n",
+        "6|.spawn()|quiet",
+    ),
+    (
+        "head_form! {\nfn helper() {\n    let _quiet = spawn_quiet();\n}\nfn case() {\n    command.output();\n}\n}\n",
+        "6|.output()",
+    ),
+    (
+        "head_form! {\n#[cfg_attr(test, path = \"starts.inc\")]\nmod starts;\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "2|path, 6|.status()|g",
+    ),
+    (
+        "head_form![\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n];\n",
+        "4|.status()|g",
+    ),
+    (
+        "r#head_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "4|.status()|g",
+    ),
+    (
+        "#[allow(unused)]\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "head_form::other! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "3|spawn_quiet, 4|.status()",
+    ),
+    (
+        "head_form! {\nuse std::process::Command as Run;\nuse libc::*;\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "2|Command as, 3|libc::*, 6|.status()|g",
+    ),
+    (
+        "head_form! {\n//! The cases.\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "1|head_form! with an inner attribute, 4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "head_form! {\n#![allow(unused)]\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "1|head_form! with an inner attribute, 4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "head_form! {\n#![allow(unused)]\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "1|head_form! with an inner attribute, 4|_Fork",
+    ),
+    (
+        "head_form! name {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "1|head_form! with a name, 3|spawn_quiet, 4|.status()",
+    ),
+    (
+        "super::binding::\nhead_form! {\n#![allow(unused)]\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "2|head_form! with an inner attribute, 5|_Fork",
+    ),
+    (
+        "head_form! {\n/*! The cases. */\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "1|head_form! with an inner attribute, 4|spawn_quiet, 5|.status()",
+    ),
+    (
+        "head_form! {\nhead_form! name {\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n}\n",
+        "2|head_form! with a name, 4|_Fork",
+    ),
+    (
+        "super::binding::\nhead_form! name {\n#![allow(unused)]\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "2|head_form! with a name, 5|_Fork",
+    ),
+    (
+        "#![allow(unused)]\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n",
+        "4|.status()|g",
+    ),
+    (
+        "#[cfg(test)]\nhead_form! {\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "4|_Fork",
+    ),
+    (
+        "#[cfg(test)]\nhead_form! {\n#![allow(unused)]\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "5|_Fork",
+    ),
+    (
+        "use super::*;\nhead_form! {\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "4|_Fork",
+    ),
+    (
+        "mod inner {\n    head_form! {\n        unsafe extern \"C\" {\n            fn _Fork() -> libc::pid_t;\n        }\n        fn case() {\n            unsafe { _Fork() };\n        }\n    }\n}\n",
+        "4|_Fork",
+    ),
+    (
+        "fn case() {\n    let g = spawn_quiet();\n    super::binding::head_form! {\n        unsafe extern \"C\" {\n            fn _Fork() -> libc::pid_t;\n        }\n        unsafe { _Fork() };\n    }\n}\n",
+        "5|_Fork",
+    ),
+    (
+        "head_form! {\n@held\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "4|_Fork",
+    ),
+    (
+        "m! {\nunsafe extern \"C\" {\n    fn _Fork() -> libc::pid_t;\n}\nfn case() {\n    unsafe { _Fork() };\n}\n}\n",
+        "3|_Fork",
+    ),
+    (
+        "m! {\nunsafe extern {\n    fn _Fork() -> libc::pid_t;\n}\n}\n",
+        "3|_Fork",
+    ),
+    (
+        "macro_rules! declare {\n    () => {\n        unsafe extern \"C\" {\n            fn _Fork() -> libc::pid_t;\n        }\n    };\n}\n",
+        "4|_Fork",
+    ),
+    (
+        "unsafe extern \"C\" {\n    m! { fn _Fork() -> libc::pid_t; }\n}\n",
+        "2|_Fork",
+    ),
+    (
+        "#[wrap(extern \"C\" { fn _Fork() -> libc::pid_t; })]\nfn case() {}\n",
+        "1|_Fork",
+    ),
+    (
+        concat!(
+            "extern \"C\" fn tells(_: *mut c_void) -> *mut c_void {\n    fn inner() {}\n    null_mut()\n}\n",
+            "m! {\nextern \"C\" fn noted(_signal: c_int) {\n    fn inner() {}\n}\n}\n",
+            "impl Tells for extern \"C\" fn() {\n    fn tell(&self) {}\n}\n",
+            "impl r#extern {\n    fn tell(&self) {}\n}\nm! {\nimpl r#extern {\n    fn tell(&self) {}\n}\n}\n",
+            "m! {\nextern \"C\" (fn tell);\nextern crate {\n    fn tell() {}\n}\n}\n",
+        ),
+        "",
+    ),
+];
+
+/// The definition of the head form's macro in the cell's `binding.rs`, which [`HEAD_FORM_PLANTS`]
+/// uses as its baseline.
+pub const HEAD_FORM: &str = concat!(
+    "macro_rules! head_form {\n    ($($tokens:tt)*) => {\n        $($tokens)*\n    };\n}\n",
+    "pub(crate) use head_form;\n",
+);
+
+/// Each plant specifies which text to replace in [`HEAD_FORM`], the replacement, and the expected
+/// result: `Ok` with the resulting macro arms or `Err` with the refusal reason.
+pub const HEAD_FORM_PLANTS: [(&str, &str, Result<&str, &str>); 18] = [
+    ("        $($tokens)*\n", "", Ok("($($tokens:tt)*) => {};")),
+    (
+        "        $($tokens)*\n",
+        "        $($tokens)*\n        fn extra() {}\n",
+        Ok("($($tokens:tt)*) => { $($tokens)* fn extra() {} };"),
+    ),
+    (
+        "        $($tokens)*\n",
+        "        mod held { $($tokens)* }\n",
+        Ok("($($tokens:tt)*) => { mod held { $($tokens)* } };"),
+    ),
+    (
+        "        $($tokens)*\n",
+        "        $($tokens)*\n        $($tokens)*\n",
+        Ok("($($tokens:tt)*) => { $($tokens)* $($tokens)* };"),
+    ),
+    (
+        "    ($($tokens:tt)*) => {\n",
+        "    () => {};\n    ($($tokens:tt)*) => {\n",
+        Ok("() => {}; ($($tokens:tt)*) => { $($tokens)* };"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "#[cfg(any())]\nmacro_rules! head_form {\n",
+        Err("head_form is defined under an attribute other than a doc comment"),
+    ),
+    (
+        "pub(crate) use head_form;\n",
+        "pub(crate) use head_form;\nmacro_rules! head_form {\n    ($($tokens:tt)*) => {};\n}\n",
+        Err("2 definitions of head_form"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "/// The head form.\nmacro_rules! head_form {\n",
+        Ok("($($tokens:tt)*) => { $($tokens)* };"),
+    ),
+    (
+        "pub(crate) use head_form;\n",
+        "pub(crate) use head_form;\nmacro_rules! r#head_form {\n    ($($tokens:tt)*) => {};\n}\n",
+        Err("2 definitions of head_form"),
+    ),
+    (
+        "pub(crate) use head_form;\n",
+        "pub(crate) use head_form;\n#[macro_use]\nmod inner {\n    #[macro_use]\n    mod deeper {\n        macro_rules! head_form {\n            ($($tokens:tt)*) => {};\n        }\n    }\n}\n",
+        Err("2 token sequences `macro_rules ! head_form` or `as head_form` at any depth"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "#!/usr/bin/env rust-script\nmacro_rules! head_form {\n",
+        Err("the text opens with `#!` and not `#![`, which rustc can drop as a shebang"),
+    ),
+    (
+        "pub(crate) use head_form;\n",
+        "pub(crate) use super::other as head_form;\n",
+        Err("2 token sequences `macro_rules ! head_form` or `as head_form` at any depth"),
+    ),
+    (
+        "pub(crate) use head_form;\n",
+        "pub(crate) use head_form;\nmod inner {\n    use super::{first as head_form, second as r#head_form};\n}\n",
+        Err("3 token sequences `macro_rules ! head_form` or `as head_form` at any depth"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "use super::other as head_form;\nother! head_form {\n",
+        Err("0 definitions of head_form"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "other::macro_rules! head_form {\n",
+        Err("0 definitions of head_form"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "r#macro_rules! head_form {\n",
+        Err("0 definitions of head_form"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "#!\u{a0}[allow(unused)] /*\nmacro_rules! head_form {\n    () => {};\n}\n// */\nmacro_rules! head_form {\n",
+        Err("the text opens with `#!` and not `#![`, which rustc can drop as a shebang"),
+    ),
+    (
+        "macro_rules! head_form {\n",
+        "#![allow(unused)] /*\nmacro_rules! head_form {\n    () => {};\n}\n// */\nmacro_rules! head_form {\n",
+        Ok("($($tokens:tt)*) => { $($tokens)* };"),
+    ),
+];
+
+pub const DEFINING: [(&str, &str, bool); 13] = [
+    ("inner/.rs", "macro_rules! head_form {}\n", true),
+    (
+        "inner/aliased.rs",
+        "mod inner {\n    use super::other as r#head_form;\n}\n",
+        true,
+    ),
+    (
+        "inner/attributed.rs",
+        "#![allow(unused)] /*\nmacro_rules! head_form {\n    () => {};\n}\n// */\n",
+        false,
+    ),
+    (
+        "inner/body.rs",
+        "macro_rules! make {\n    () => {\n        macro_rules! head_form {\n            () => {};\n        }\n    };\n}\n",
+        true,
+    ),
+    ("inner/bracketed.rs", "make![as head_form];\n", true),
+    (
+        "inner/called.rs",
+        "macro_rules! make {\n    (as $name:ident) => {\n        macro_rules! $name {\n            () => {};\n        }\n    };\n}\nmake!(as head_form);\n",
+        true,
+    ),
+    (
+        "inner/deep.rs",
+        "head_form! {\n    mod inner {\n        macro_rules! head_form {\n            () => {};\n        }\n    }\n}\n",
+        true,
+    ),
+    (
+        "inner/fragment.rs",
+        "macro_rules! make {\n    ($name:ident) => {\n        macro_rules! $name {\n            () => {};\n        }\n    };\n}\nmake!(head_form);\n",
+        false,
+    ),
+    (
+        "inner/install.rs",
+        "macro_rules! install {\n    () => {\n        use super::other as head_form;\n    };\n}\n",
+        true,
+    ),
+    (
+        "inner/nested.rs",
+        "mod inner {\n    macro_rules! head_form {\n        () => {};\n    }\n}\n",
+        true,
+    ),
+    (
+        "inner/wrapped.rs",
+        "head_form! {\n    macro_rules! r#head_form {\n        () => {};\n    }\n}\n",
+        true,
+    ),
+    ("other.rs", "macro_rules! head_formed {}\n", false),
+    ("renamed.rs", "use super::other as head_form;\n", true),
+];
+
+/// `defining` returns an error for a source with an unmatched opening brace or a leading shebang.
+pub const UNREAD: [(&str, &str, &str); 5] = [
+    (
+        "inner/broken.rs",
+        "fn a() {\n",
+        "cannot parse string into token stream",
+    ),
+    (
+        "inner/shebang.rs",
+        "#!/usr/bin/env rust-script\nmacro_rules! head_form {}\n",
+        "the text opens with `#!` and not `#![`, which rustc can drop as a shebang",
+    ),
+    (
+        "inner/spaced.rs",
+        "#!\u{a0}[allow(unused)] /*\nmacro_rules! head_form {\n    () => {};\n}\n// */\n",
+        "the text opens with `#!` and not `#![`, which rustc can drop as a shebang",
+    ),
+    (
+        "inner/unparsed.rs",
+        "macro_rules! head_form {}\nfn\n",
+        "unexpected end of input, expected identifier",
+    ),
+    (
+        "inner/unspelled.rs",
+        "mod inner {\n    fn\n}\n",
+        "unexpected end of input, expected identifier",
+    ),
 ];
 
 /// [`SPAWNER_PLANTS`] uses this source as its baseline.
@@ -930,7 +1279,7 @@ pub const FUNCTIONS: (&str, &[(usize, &str)]) = (
     ],
 );
 
-pub const REFUSED: [(&str, &str); 3] = [
+pub const REFUSED: [(&str, &str); 6] = [
     (
         "fn case() {\n    let = 1;\n}\n",
         "2:9: expected one of: identifier, `::`",
@@ -942,5 +1291,17 @@ pub const REFUSED: [(&str, &str); 3] = [
     (
         "fn case() {\n    c.status(); \u{1}\n}\n",
         "2:17: cannot parse string into token stream",
+    ),
+    (
+        "#!/usr/bin/env rust-script\nhead_form! {\nfn case() {\n    let g = spawn_quiet();\n    c.status();\n}\n}\n",
+        "1:1: the text opens with `#!` and not `#![`, which rustc can drop as a shebang",
+    ),
+    (
+        "#!\u{a0}[doc = r#\"\n#[test]\nfn unguarded() {\n    let _ = std::process::Command::new(\"true\").status();\n}\n// \"#]\n",
+        "1:1: the text opens with `#!` and not `#![`, which rustc can drop as a shebang",
+    ),
+    (
+        "\u{feff}#!\u{a0}[doc = r#\"\n#[test]\nfn unguarded() {\n    let _ = std::process::Command::new(\"true\").status();\n}\n// \"#]\n",
+        "1:1: the text opens with `#!` and not `#![`, which rustc can drop as a shebang",
     ),
 ];

@@ -1,5 +1,7 @@
 //! HOST-GATE: the private tuple field of [`HostGate`] confines direct construction to the `host::gate` module and
-//! its descendants. Crate tests can call `HostGate::qualified`. A build under the lab cfg can call `HostGate::lab`
+//! its descendants. Crate tests can call `HostGate::qualified`, whose gate admits every attach shape, and
+//! `HostGate::serving`, whose gate requires admission by [`AttachShape::EBS`].
+//! A build under the lab cfg can call `HostGate::lab`
 //! with a `LabQualification`, which names the instance and the volume of an assignment whose tag
 //! `failover::assignment::verify` accepted under the key its caller passed. No
 //! manifest, Cargo configuration, workflow or unit file sets that cfg, so a default build compiles neither
@@ -11,6 +13,7 @@
 
 #[cfg(kestrike_lab)]
 use crate::failover::assignment::AuthenticatedAssignment;
+use crate::storage::{AttachShape, BufferArena, Disk, Platform, ShapeRefusal, Storage};
 
 /// A lab build's qualification for the host gate and the standby gate: the instance and the volume named by an
 /// assignment whose tag `failover::assignment::verify` accepted under the key its caller passed. The type
@@ -48,13 +51,14 @@ impl LabQualification {
     }
 }
 
-/// Code outside the crate names the type:
+/// A signature outside the crate can take the gate by reference:
 ///
 /// ```
 /// fn admitted(_: &kestrike::host::HostGate) {}
+/// assert_eq!(size_of::<kestrike::host::HostGate>(), 0);
 /// ```
 ///
-/// A literal, a constructor call and a default value outside the crate each fail to compile:
+/// Outside the crate, each construction below fails to compile:
 ///
 /// ```compile_fail,E0423
 /// # use kestrike::host::HostGate;
@@ -66,18 +70,52 @@ impl LabQualification {
 /// let qualified = HostGate::qualified();
 /// ```
 ///
+/// ```compile_fail,E0599
+/// # use kestrike::host::HostGate;
+/// let serving = HostGate::serving();
+/// ```
+///
 /// ```compile_fail,E0277
 /// # use kestrike::host::HostGate;
 /// let defaulted: HostGate = Default::default();
 /// ```
-pub struct HostGate(());
+pub struct HostGate(#[cfg(not(test))] (), #[cfg(test)] Held);
+
+#[cfg(test)]
+enum Held {
+    Ebs,
+    Fixture,
+}
 
 impl HostGate {
     /// Public visibility makes `#[cfg(test)]` the access boundary for the external `compile_fail` doctest on
-    /// [`HostGate`]. Removing the attribute lets the constructor call compile, which fails the doctest.
+    /// [`HostGate`].
     #[cfg(test)]
     pub fn qualified() -> Self {
-        Self(())
+        Self(Held::Fixture)
+    }
+
+    #[cfg(test)]
+    pub fn serving() -> Self {
+        Self(Held::Ebs)
+    }
+
+    /// # Errors
+    ///
+    /// A gate from `HostGate::qualified` always returns `Ok(())`. All other gates propagate any [`ShapeRefusal`]
+    /// from [`AttachShape::EBS`].
+    pub(super) fn admit<P: Platform, D: Disk>(
+        &self,
+        storage: &Storage<P>,
+        arena: &BufferArena<P>,
+        disk: &D,
+        depth: u16,
+    ) -> Result<(), ShapeRefusal> {
+        #[cfg(test)]
+        if matches!(self.0, Held::Fixture) {
+            return Ok(());
+        }
+        AttachShape::EBS.admit(storage, arena, disk, depth)
     }
 
     /// The gate of a lab build. The constructor requires a qualification as its evidence and keeps nothing of it:
@@ -92,12 +130,5 @@ impl HostGate {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::HostGate;
-
-    #[test]
-    fn a_test_build_qualifies_a_zero_sized_gate() {
-        let gate = HostGate::qualified();
-        assert_eq!(size_of_val(&gate), 0);
-    }
-}
+#[path = "gate_tests.rs"]
+mod tests;
