@@ -1350,7 +1350,8 @@ fn a_kinded_shape_that_holds_a_pair_is_planned_on_that_pair() {
     assert_eq!(unpaired, read, "the fixture's read, and its scratch");
     let path = held.path().to_owned();
     drop(held);
-    assert!(!path.exists(), "the case removes its children's scratch");
+    let stands = path.try_exists().map_err(|error| error.kind());
+    assert_eq!(stands, Ok(false), "the case removes its children's scratch");
 }
 
 #[test]

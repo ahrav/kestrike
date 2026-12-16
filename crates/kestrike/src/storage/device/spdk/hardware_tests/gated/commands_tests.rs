@@ -2374,21 +2374,18 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
                     unfinished => Err(format!("{unfinished:?}")),
                 },
             );
-        let left = root.exists();
-        if left {
+        let left = root.try_exists().map_err(|error| error.kind());
+        if left == Ok(true) {
             std::fs::remove_dir_all(&root).unwrap();
         }
         (ended, left)
     };
     let planning = (IGNORED, "0");
     let paired = ended(&[planning], 60);
-    assert_eq!(
-        paired,
-        (Ok(None), false),
-        "the sizing and storage on a pair"
-    );
+    let passed = (Ok(None), Ok(false));
+    assert_eq!(paired, passed, "the sizing and storage on a pair");
     let unpaired = ended(&[planning, (UNPAIRED, "1")], 60);
-    let read = (Ok(Some(libc::SIGSYS)), true);
+    let read = (Ok(Some(libc::SIGSYS)), Ok(true));
     assert_eq!(
         unpaired, read,
         "the fixture's read, and the ended child's cycle"

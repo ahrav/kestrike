@@ -2151,7 +2151,8 @@ fn the_input_check_and_its_plans_make_no_affinity_read_behind_the_first_variable
     assert_eq!(probed, read, "a read behind the plans, and its scratch");
     let path = held.path().to_owned();
     drop(held);
-    assert!(!path.exists(), "the case removes its children's scratch");
+    let stands = path.try_exists().map_err(|error| error.kind());
+    assert_eq!(stands, Ok(false), "the case removes its children's scratch");
 }
 
 #[test]
