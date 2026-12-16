@@ -8,17 +8,22 @@ use super::{
     Announce, Begun, Composition, Device, Ending, Fell, Held, Incarnated, Opening, Point, Serving,
     Stopped, UNANNOUNCED, UNWINDOWED, begin, dutied, incarnate, settle,
 };
+use crate::failover::arbiter::Partition;
+use crate::failover::detect::tests::{bounds as watch_bounds, clock};
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::tests::{self as fresh_tests, registrant};
 use crate::failover::fresh::{self, Refusals};
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{EXECUTION, Execution, ShardRecord, VolumeRecord, VolumeState};
-use crate::failover::report::{Ended as Label, Phase, RecoveryStatus};
+use crate::failover::report::{Ended as Label, Phase, Reader, RecoveryStatus};
 use crate::failover::restart;
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::serving::{Cause as Withdrawal, Event, State};
+use crate::failover::sim::host;
 use crate::failover::takeover::tests::{c_host, c_pair, rewrite};
+use crate::host::agent::tests::{boot_of, keys, reader_key, reporting};
+use crate::host::agent::{Agent, Inputs as Turn, STALE_US, Synced};
 use crate::host::cause::Cause;
 use crate::host::duties::tests::periods;
 use crate::host::duties::{Open, Periods, Records, STATUS_US};
@@ -181,7 +186,11 @@ struct Drive<'d> {
     report_unwinds: bool,
     /// Sets the stop flag in the connect, so the bring-up begins with the flag set.
     stop_at_connect: bool,
+    /// Runs in each call of the caller's `park`.
     park: &'d mut dyn FnMut(),
+    /// The calls of `park` one view period takes: each call but the last of a period returns that the period
+    /// goes on.
+    park_calls: u32,
 }
 
 impl Drive<'_> {
@@ -210,6 +219,7 @@ impl Drive<'_> {
             report_unwinds: false,
             stop_at_connect: false,
             park: Box::leak(Box::new(|| {})),
+            park_calls: 1,
         }
     }
 }
@@ -290,6 +300,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         report_unwinds,
         stop_at_connect,
         park,
+        park_calls,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -380,13 +391,19 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     };
     super::AT.with(|at| *at.borrow_mut() = Some(Box::new(planted)));
     let _planted = Planted;
-    // A park that outlasts its second period ends at the stop.
-    let periods = Cell::new(0);
-    let parking = || {
+    // A park that outlasts its second period ends at the stop. The driver bounds each call by a status period.
+    let (periods, calls) = (Cell::new(0), Cell::new(0_u32));
+    let parking = |bound_us: u64| {
+        assert_eq!(bound_us, STATUS_US);
         note("park");
         park();
+        calls.set(calls.get() + 1);
+        if calls.get() % park_calls != 0 {
+            return false;
+        }
         periods.set(periods.get() + 1);
         stop.store(periods.get() == 2, Ordering::Release);
+        true
     };
     let lane = |client| {
         opening.borrow_mut().push("start");
@@ -2247,6 +2264,72 @@ fn a_stop_request_during_the_bring_up_ends_it_short_of_live_with_no_serving_turn
     assert_eq!(ran.events, ["short", "told", "stop"]);
     assert_eq!(ending.stopped, Stopped::Custody(Ok(())));
     assert!(ending.fallback.is_some());
+}
+
+/// A park keeps its parked status in the host's reports under a view period longer than the agent's staleness
+/// bound. The caller's view period is five status periods here. The host's agent turns once in each call of
+/// `park`, a status period apart, over the status the link's cell holds, and seals a report a status period:
+/// every report it seals, those past the staleness bound among them, carries the retired tenure's entry with its
+/// flip request. A parked status published once a view period would be gone from the reports sealed between
+/// the staleness bound and the period's end.
+#[test]
+fn a_park_keeps_its_parked_status_in_the_agent_s_reports_across_the_staleness_bound() {
+    let world = World::warm(false);
+    let link: &'static Link = Box::leak(Box::default());
+    let (own, shard) = (shard_now(&world.store).owner, inputs().shard());
+    let peers = [c_host(), host(21), host(22)];
+    let mut agent = Agent::new(
+        &HostGate::qualified(),
+        (own, boot_of(own), 1_000),
+        watch_bounds(),
+        keys(own, &peers),
+        reporting(own, STATUS_US),
+    )
+    .unwrap();
+    let placement = [own, c_host(), host(21), host(22)].map(|host| (host, Partition(1)));
+    let store = world.store.clone();
+    let sealed = Rc::new(RefCell::new(Vec::new()));
+    let (reports, mut now) = (Rc::clone(&sealed), 0);
+    let mut turn = move || {
+        now += STATUS_US;
+        let statuses: Vec<Status> = link.status.take().into_iter().collect();
+        let synced = Synced {
+            records: &[shard_now(&store)],
+            placement: &placement,
+        };
+        let inputs = Turn {
+            statuses: &statuses,
+            sync: Some(synced),
+            clock: clock(now),
+            ..Turn::NONE
+        };
+        let out = agent.turn(now, inputs);
+        if let Some(report) = &out.report {
+            let report = Reader::default().accept(report, reader_key).unwrap();
+            let mut entries = report.entries.iter().filter(|entry| entry.shard == shard);
+            reports
+                .borrow_mut()
+                .push((now, entries.any(|entry| entry.flip)));
+        }
+    };
+    let drive = Drive {
+        hooked: Some(Box::new(|_| None)),
+        serving: retiring(),
+        park: &mut turn,
+        park_calls: 5,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
+    assert_eq!(ending.left, Some(Exit::Stopped));
+    let sealed = sealed.take();
+    let late = sealed.iter().filter(|(at, _)| *at > STALE_US + STATUS_US);
+    assert!(late.count() >= 2, "reports past the bound: {sealed:?}");
+    assert!(
+        sealed.iter().all(|(_, flips)| *flips),
+        "each report carries the parked tenure's flip request: {sealed:?}"
+    );
 }
 
 /// A park publishes its parked status as it begins and again before each period, whether the cell took it or

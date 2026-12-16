@@ -34,11 +34,12 @@
 //!
 //! What ends each wait of an incarnation: [`begin`]'s wait for the agent's take polls `now_us` and yields the
 //! thread between readings; a sequence's device steps are timed on [`Device::clock`]; the bring-up and the drains
-//! of [`settle`] and of a teardown poll `now_us` with no yield; a park waits in the caller's `park` and reads the
-//! stop flag; and the lane's end is the lane's own. Each wait that is bounded on `now_us` (the take's, bounded by
-//! [`Announce::taken_us`], and the drains', bounded by the patience) ends on its bound only as the readings of
-//! `now_us` advance inside the call: a clock that stands still never ends one, at a bound of zero either. So a
-//! caller on one thread passes a clock that advances with its readings, whatever else that clock drives.
+//! of [`settle`] and of a teardown poll `now_us` with no yield; a park waits in the caller's `park`, a status
+//! period a call at most, and reads the stop flag; and the lane's end is the lane's own. Each wait that is
+//! bounded on `now_us` (the take's, bounded by [`Announce::taken_us`], and the drains', bounded by the patience)
+//! ends on its bound only as the readings of `now_us` advance inside the call: a clock that stands still never
+//! ends one, at a bound of zero either. So a caller on one thread passes a clock that advances with its readings,
+//! whatever else that clock drives.
 
 use std::cell::Cell;
 use std::num::NonZeroU32;
@@ -372,7 +373,9 @@ pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// final status that is left unpublished over to `cell` in up to `tries` tries, and releases the custody down to
 /// its driver, an owner through [`teardown`] and a volume through its close, each bounded by `patience_us` on
 /// `now_us`: a drain ends on that bound only as the readings of `now_us` advance inside the call, so a clock that
-/// stands still never ends one. A fallback that unwinds ends [`Rerun::Unwound`] and hands nothing over.
+/// stands still never ends one. A fallback that unwinds ends [`Rerun::Unwound`] and hands nothing over. A caller
+/// that steps its bring-up one turn a call builds the value this function takes with `serve::ended_short`, from
+/// the owner its last turn left short and that turn's exit.
 ///
 /// The cause is the one the bring-up returned ([`Unbrought::cause`]), or else the exit of a fault or of a custody
 /// that holds the bare driver, the metadata outcome of a volume in custody, and the open reason of an owner in
@@ -726,10 +729,13 @@ pub enum Incarnated<S, L, Z, T> {
 /// carries the error; the custody stays as the closure left it. The stop's error returns behind the lane's end,
 /// which waits for the one store call in flight; the periods' store deadline bounds that call, and the driver
 /// adds no bound of its own. A stop closure that unwinds takes the custody it was handed with it: the driver
-/// cannot return what the closure's frame held. `park` returns once a view period passed, as
-/// [`wait`] takes it, and no later than the agent's staleness bound ([`STALE_US`](super::agent::STALE_US)): the
-/// parked status is published again before each period, so a longer period would let it age out of the host's
-/// reports. `opened` runs inside an unwind boundary: a report of a refused open that unwinds is
+/// cannot return what the closure's frame held. `park` waits until a view period passed, as [`wait`] takes it,
+/// or until `bound_us` microseconds of it passed, whichever comes first, and returns whether the view period
+/// passed. The driver calls it with a bound of one status period ([`STATUS_US`]) and publishes the parked status
+/// ahead of each call, so the status stays inside the agent's staleness bound
+/// ([`STALE_US`](super::agent::STALE_US)) however long the caller's view period is; a `park` that outlasts its
+/// bound lets the status age by that much. Between two calls the driver reads the stop flag, which ends the
+/// park. `opened` runs inside an unwind boundary: a report of a refused open that unwinds is
 /// discarded, and a report of an accepted open that unwinds ends the tenure [`Rerun::Unwound`] before it serves,
 /// through the owner's teardown, the caller's stop and the lane's end. `stop` and `park` run outside every unwind
 /// boundary of the incarnation: an unwind of either leaves through `incarnate`.
@@ -753,7 +759,7 @@ pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
     ),
     mut hook: impl FnMut(&mut Owner<'s, 'a, 'm, P, D, T>, &Duties<'l, S, L, P>, u64) -> Option<Exit>,
     stop: impl FnOnce(Held<'s, 'a, 'm, P, D, T>) -> Result<(), Z>,
-    park: impl FnMut(),
+    park: impl FnMut(u64) -> bool,
 ) -> Incarnated<S, L, Z, T>
 where
     P: Platform + 'l,
@@ -1082,9 +1088,11 @@ struct Unstopped<'s, 'a, 'm, 'l, P: Platform, D: Disk, T, S, L> {
 
 /// Holds a process whose incarnation ended through an exit that parks: publishes `status`, its parked status
 /// where the park has one (ONE-EXIT states which parks do; with `None` it publishes nothing),
-/// to `cell` as the park begins and again before each period, since that status exempts the process from the
-/// agent's silence rule and the agent reads it for no longer than its staleness bound; and waits in [`wait`] in
-/// `role`, the role the incarnation's outcome implies. The park's first role read comes ahead of its first
+/// to `cell` as the park begins and again ahead of each call of `park`, since that status exempts the process
+/// from the agent's silence rule and the agent reads it for no longer than its staleness bound; and waits in
+/// [`wait`] in `role`, the role the incarnation's outcome implies. A view period of the wait is waited out in
+/// calls of `park` bounded by one status period, as [`incarnate`] states for its `park`, and a `stop` that is
+/// set between two calls ends the period. The park's first role read comes ahead of its first
 /// period and is judged as every later one: a read of `role` or of a retired role keeps the park, and every
 /// other role ends it [`Rerun::RoleChanged`], so a role that changed before the park began ends it with no
 /// period passed. A `stop` that is set as the park begins ends it ahead of its first role read. The park issues
@@ -1097,22 +1105,24 @@ fn parked<S: Store, L: WatermarkLog>(
     role: Parking,
     client: &mut Client<S, L>,
     stop: &AtomicBool,
-    mut period: impl FnMut(),
+    mut park: impl FnMut(u64) -> bool,
 ) -> (Exit, bool) {
     let (shard, holder) = (inputs.shard(), inputs.holder());
-    // The parked status is published as the park begins and again before each period, taken or not. The agent
-    // seals a report's entries from statuses newer than its staleness bound alone, so a status published once
-    // would age out of the host's reports, with its flip request, while the park goes on. A park with no
-    // parked status publishes nothing.
+    // The parked status is published as the park begins and again ahead of each call of `park`, taken or not.
+    // The agent seals a report's entries from statuses newer than its staleness bound alone, so a status
+    // published once a view period would age out of the host's reports, with its flip request, under a view
+    // period longer than that bound. A park with no parked status publishes nothing.
     let publish = || status.is_some_and(|status| cell.publish(status));
     let taken = Cell::new(publish());
     // `wait` calls its period ahead of each role read. The first call passes none, so the park's first read
     // follows its stop flag at once and is judged by the rule of every later read.
     let mut began = false;
     let period = || {
-        if std::mem::replace(&mut began, true) {
+        while std::mem::replace(&mut began, true) {
             taken.set(publish() || taken.get());
-            period();
+            if park(STATUS_US) || stop.load(Ordering::Acquire) {
+                break;
+            }
         }
     };
     let left = wait(gate, role.into(), (shard, holder), client, stop, period);
