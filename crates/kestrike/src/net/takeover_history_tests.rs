@@ -5035,8 +5035,9 @@ fn taken_over_under_lies(
 ///
 /// [`serve`] holds each lie's witness. Each arm asserts its property first: under the pinned roots a load that
 /// installs a lied row fails by the loss, and one that installs over a lied block fails by a served byte
-/// ([`LYING_ROOTS`]). Returns the rule that the history's verdict names, and `None` for a history that passes.
-fn lying_read(root: u64, arm: Lying) -> Option<(Obligation, &'static str)> {
+/// ([`LYING_ROOTS`]). Returns the rule that the history's verdict names, `None` for a history that passes, and
+/// whether the arm is a passing unit arm whose lied unit holds the captured row of the replaced object 2.
+fn lying_read(root: u64, arm: Lying) -> (Option<(Obligation, &'static str)>, bool) {
     use crate::storage::checkpoint::{Plant, UnitDamage};
     let drawn = Drawn::of(root);
     let name = format!("root {root}, {arm:?}, {drawn:?}");
@@ -5116,11 +5117,11 @@ fn lying_read(root: u64, arm: Lying) -> Option<(Obligation, &'static str)> {
                 "{name}"
             );
             assert_eq!(account.served_bytes, bytes_of(kept.len()), "{name}");
-            None
+            (None, arm == Lying::Unit && on_unit.contains(&2))
         }
         Lying::UnitAllOrNothing => {
             assert_eq!(outcome, refused, "{name}: the control refused the load");
-            Some(violated(world.judged()))
+            (Some(violated(world.judged())), false)
         }
         Lying::Block => {
             let of = drawn.recorded;
@@ -5135,7 +5136,7 @@ fn lying_read(root: u64, arm: Lying) -> Option<(Obligation, &'static str)> {
                 (1, 0),
                 "{name}: the report counts one damaged suffix and no install"
             );
-            Some(violated(world.judged()))
+            (Some(violated(world.judged())), false)
         }
     }
 }
@@ -5145,7 +5146,8 @@ fn lying_read(root: u64, arm: Lying) -> Option<(Obligation, &'static str)> {
 /// a row's cache version or deadline, which the row's own checks pass, so under each a unit decode without its
 /// chunk check, the stored plant `i4-unit-chunk-crc`, installs the lied row and fails the unit arm by its loss.
 /// One of them lies about the unit that holds the captured row of the replaced object 2, which the seeded test
-/// asserts, so the unit arm shows that object served from its replacement's record behind a lied captured row.
+/// asserts from the unit arm's own runs: the unit decode refuses that unit, and object 2 still serves from its
+/// replacement's record.
 const LYING_ROOTS: [u64; 3] = [9, 16, 73];
 
 /// A recovery read that the device answers with success and other bytes loses within its damage set or refuses the
@@ -5162,22 +5164,20 @@ fn a_lied_checkpoint_unit_loses_its_rows_alone_and_a_lied_certified_block_refuse
     });
     let pinned = [(46, 1, 54, 3), (44, 2, 52, 3), (42, 2, 56, 2)];
     assert_eq!(drawn, pinned, "the pinned draws");
-    let replaced_on_a_lied_unit = LYING_ROOTS.iter().any(|&root| {
-        let drawn = Drawn::of(root);
-        let (world, _) = suffixed_of(drawn.count, 1, Suffix::Certified, Chain::Short);
-        let unit = row_unit(world.a.named, 0) - 1 + drawn.data;
-        world.rows_on(unit).any(|object| object.n == 2)
-    });
-    assert!(
-        replaced_on_a_lied_unit,
-        "a pinned root lies about the unit that holds the captured row of the replaced object 2"
-    );
+    let mut replaced_on_a_lied_unit = false;
     for root in LYING_ROOTS {
-        assert_eq!(lying_read(root, Lying::Honest), None, "root {root}");
-        assert_eq!(lying_read(root, Lying::Unit), None, "root {root}");
-        let refused = lying_read(root, Lying::Block);
+        let honest = lying_read(root, Lying::Honest);
+        assert_eq!(honest, (None, false), "root {root}");
+        let (failed, replaced) = lying_read(root, Lying::Unit);
+        assert_eq!(failed, None, "root {root}");
+        replaced_on_a_lied_unit |= replaced;
+        let (refused, _) = lying_read(root, Lying::Block);
         assert_eq!(refused, Some((Obligation::Restart, lost)), "root {root}");
     }
+    assert!(
+        replaced_on_a_lied_unit,
+        "the unit arm of a pinned root lies about the unit that holds the captured row of the replaced object 2"
+    );
 }
 
 /// The control of the unit arm under the pinned roots: a reader that loads nothing from a damaged slot loses the
@@ -5187,7 +5187,7 @@ fn control_a_reader_that_loads_nothing_behind_a_lied_checkpoint_unit_loses_membe
  {
     let lost = "a retained entry outside every damage set was lost on host loss";
     for root in LYING_ROOTS {
-        let failed = lying_read(root, Lying::UnitAllOrNothing);
+        let (failed, _) = lying_read(root, Lying::UnitAllOrNothing);
         assert_eq!(failed, Some((Obligation::Restart, lost)), "root {root}");
     }
 }
