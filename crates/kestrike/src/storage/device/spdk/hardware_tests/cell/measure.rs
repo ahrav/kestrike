@@ -42,6 +42,7 @@ const UNSTOPPED: &str = "cell-unstopped";
 const BOOT_BYTES: usize = 256;
 const LOAD_BYTES: usize = 256;
 pub(crate) const SHIPPED_INSTALL_RUN: usize = 1 << 20;
+const UNPUBLISHED: &str = "the samples file was not published";
 
 pub(crate) fn clock_us() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC).map(|ticks| ticks / 1_000)
@@ -1164,6 +1165,8 @@ pub(crate) fn advanced<R>(
 
 pub(crate) struct Tenures<'t> {
     pub(crate) state: &'t Path,
+    /// The directory held by the tenure's owner lock must match `admitted` in both device and inode.
+    pub(crate) admitted: (u64, u64),
     pub(crate) binding: &'t Recorded,
     pub(crate) shape: &'t Shape,
     pub(crate) scope: (&'t str, u64),
@@ -1186,9 +1189,9 @@ pub(crate) fn tenures<T>(
     let (lock, env) = of
         .binder
         .bound(of.state, of.binding, of.boot, of.shape.cpus)?;
-    let held = match held_dir(&lock, of.state) {
+    let held = match tenure_dir(&lock, of.state, of.admitted) {
         Ok(held) => held,
-        Err(cut) => return Err(Untenured::refused(cut.what).behind(unbound(env))),
+        Err(cut) => return Err(Untenured::refused(cut).behind(unbound(env))),
     };
     let of = &Tenures {
         state: &held,
@@ -1200,6 +1203,22 @@ pub(crate) fn tenures<T>(
     }
     let driven = driven(of, io, (lock, env), custody, run, last);
     closed(of.state, of.boot, early, driven)
+}
+
+pub(crate) fn tenure_dir(
+    lock: &OwnerLock,
+    state: &Path,
+    admitted: (u64, u64),
+) -> Result<PathBuf, String> {
+    held_dir(lock, state).map_err(|cut| cut.what)?;
+    match state_of(lock) {
+        Ok(held) if held == admitted => Ok(binding::held_state(lock)),
+        Ok(_) => Err(
+            "state-directory: the tenure's owner lock holds another directory than the admitted one"
+                .to_owned(),
+        ),
+        Err(error) => Err(format!("state-directory {:?}", error.kind())),
+    }
 }
 
 pub(crate) fn closed<T>(
@@ -1646,6 +1665,13 @@ pub(crate) fn published(lock: &OwnerLock, text: &str) -> Option<String> {
     written.is_ok().then(|| sha256_of(text.as_bytes()))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// `REACQUIRING` lets tests change which directory `state` names between the identity check and lock acquisition.
+    pub(crate) static REACQUIRING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// `resealed` returns a lock only when the locked directory's device and inode match `admitted`. It leaves a
 /// mismatched custody lock with the caller. When `custody` is empty, it checks `state` before acquisition and
 /// verifies the acquired lock's identity before returning it. The path can change between those checks.
@@ -1660,6 +1686,10 @@ pub(crate) fn resealed(
         return custody.take_if(|lock| holds(lock));
     }
     let named = dir_identity(state).is_ok_and(|named| named == admitted);
+    #[cfg(test)]
+    if let Some(between) = REACQUIRING.take() {
+        between();
+    }
     let lock = named.then(|| OwnerLock::acquire(state).ok()).flatten();
     lock.filter(holds)
 }
@@ -1673,6 +1703,22 @@ pub(crate) fn published_admitted(
     let sealing = resealed(state, admitted, custody);
     let digest = (sealing.as_ref().zip(samples)).and_then(|(lock, text)| published(lock, text));
     (sealing, digest)
+}
+
+pub(crate) fn published_pinned(
+    state: &Path,
+    admitted: Option<(u64, u64)>,
+    custody: &mut Option<OwnerLock>,
+    samples: Option<&str>,
+) -> (Option<OwnerLock>, Option<Pinned>) {
+    let copy = samples.and_then(|text| Pinned::of(text.as_bytes()).ok());
+    let text = samples.filter(|_| copy.is_some());
+    let (sealing, digest) = published_admitted(state, admitted, custody, text);
+    (sealing, digest.and(copy))
+}
+
+pub(crate) fn stopped_in(custody: Option<&OwnerLock>, sealed: &Path) -> PathBuf {
+    custody.map_or_else(|| sealed.to_owned(), binding::held_state)
 }
 
 /// `shed` frees the sample text when `ran.samples.whole()` returns true, preserving `cut` and `opens`.
@@ -1690,7 +1736,7 @@ pub(crate) fn guarded(
     limit_us: u64,
 ) -> Result<Vec<String>, Unjudged> {
     if !kept {
-        let why = "the samples file was not published".to_owned();
+        let why = UNPUBLISHED.to_owned();
         return Err(Unjudged { why, late: false });
     }
     let judged = judge();
@@ -2179,7 +2225,13 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
     };
-    let admitted_dir = state_of(&lock).ok();
+    let admitted_dir = match state_of(&lock) {
+        Ok(dir) => dir,
+        Err(error) => {
+            let unread = format!("its directory is unread: {:?}", error.kind());
+            return usage(&format!("KESTRIKE_CELL_STATE: the owner lock: {unread}"));
+        }
+    };
     // Subsequent state-directory operations use the directory held by the admission lock.
     let inputs = Inputs {
         state: lock.0.state_dir().to_owned(),
@@ -2241,6 +2293,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
                 let plan = workload.sized(&plan, tape).map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,
+                    admitted: admitted_dir,
                     binding: &binding,
                     shape: &plan.shape,
                     scope: (&inputs.run, inputs.cycle),
@@ -2266,9 +2319,9 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         Err((why, standing)) => unbound(why, standing),
     };
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
-    let samples = inputs.state.join(super::record::SAMPLES);
     let text = ran.as_ref().ok().map(|ran| ran.samples.text());
-    let (sealing, digest) = published_admitted(&inputs.state, admitted_dir, &mut custody, text);
+    let (sealing, copy) = published_pinned(&inputs.state, Some(admitted_dir), &mut custody, text);
+    let digest = copy.as_ref().map(|copy| copy.sha256().to_owned());
     provenance.samples_sha256 = digest;
     let ran = ran.map(shed);
     provenance.load_end = load();
@@ -2279,6 +2332,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
         let judge = || {
             let tools = tools.as_ref().map_err(Clone::clone)?;
             let judging = (&inputs, tools);
+            let samples = copy.as_ref().ok_or(UNPUBLISHED)?.path();
             binding::state_held(sealing.as_ref(), &inputs.state)?;
             let lines = judged(judging, &workload.kind, &samples, (&mut now, limit_us))?;
             binding::state_held(sealing.as_ref(), &inputs.state)?;
@@ -2296,8 +2350,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<'_>) ->
     let locked = sealing.is_some();
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
     // When custody remains, the stop mark belongs in the directory where the driver ran under that lock.
-    let stopped_in =
-        (custody.as_ref()).map_or_else(|| sealed_in.state.clone(), binding::held_state);
+    let stopped_in = stopped_in(custody.as_ref(), &sealed_in.state);
     let hold = || {
         if unproven {
             let boot = || Some(device.boot.clone());
