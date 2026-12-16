@@ -168,8 +168,8 @@
 //!   ([`Reason::Receipts`]) and a replay still answers its first action.
 //! - SERIAL: the caps hold for one gate per zone. A second gate counts another gate's action only once a report
 //!   shows its exit, so one controller per zone serializes admissions, and a successor gate rebuilds from the complete
-//!   action log, the controller's standing moves, its recorded owners (KEPT) and its whole record of members (COMPLETE, HANDED)
-//!   before it takes commands.
+//!   action log, the controller's standing moves, its recorded owners (KEPT) and its whole record of members
+//!   (COMPLETE, HANDED) before it takes commands.
 //! - OUTSIDE: the gate refuses a `Handoff` whose target is under a move outside the gate ([`Gate::host_moves`]),
 //!   and accepts a [`Command::HostMove`] only for a host that owns no shard, on a view that lists every shard
 //!   record of the zone ([`Inputs::inventory`]). A move stands under the [`MoveId`] of its `HostMove`, and only a
