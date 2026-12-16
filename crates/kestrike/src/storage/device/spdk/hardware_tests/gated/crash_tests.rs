@@ -11,7 +11,9 @@ use serde_json::{Value, json};
 
 use super::super::cell::channel::{Call, Replied, Reply};
 use super::super::cell::commands::{self, Seen, last_open, own_euid, readied, taken};
-use super::super::cell::exercise::{Exercise, record_name, start_record, tenure_record};
+use super::super::cell::exercise::{
+    Ended, Exercise, end_record, record_name, start_record, tenure_record,
+};
 use super::super::cell::inputs::Base;
 use super::super::cell::ledger::{Book, Header, Ledger, Line};
 use super::super::cell::measure::{Stopped, clock_us};
@@ -26,8 +28,8 @@ use super::super::cell::units::{Live, Units};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
-    Interrupted, Reused, Signals, Timing, checking, filled, filling, kill_run, kill_words, misses,
-    reusing, ruled, settled, unreached,
+    Interrupted, Reused, Signals, Stream, Timing, checking, filled, filling, kill_run, kill_words,
+    misses, reusing, ruled, settled, unreached,
 };
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
@@ -112,6 +114,12 @@ impl Cycle {
             .unwrap()
             .expect("the check report");
         serde_json::from_str(text.trim_end()).unwrap()
+    }
+
+    /// The end record that the owner's command writes behind a tenure of `ordinal` that stopped clean.
+    fn ended(&self, ordinal: u64) {
+        let end = end_record(self.base(), ordinal, Ended::Clean);
+        state::publish(self.dir(), &record_name("end", ordinal), end.as_bytes()).unwrap();
     }
 }
 
@@ -220,11 +228,13 @@ fn tagged(out: &str, tag: &str) -> Option<Value> {
 #[test]
 fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_covers_its_ranges() {
     let cases = [
-        (Instant::PayloadWrite, false),
-        (Instant::SuffixWrite, false),
-        (Instant::PayloadWrite, true),
+        (Instant::PayloadWrite, None),
+        (Instant::SuffixWrite, None),
+        (Instant::PayloadWrite, Some(false)),
+        (Instant::PayloadWrite, Some(true)),
     ];
-    for (instant, far) in cases {
+    for (instant, planted) in cases {
+        let far = planted.is_some();
         let word = instant.word();
         let given = Given {
             instant: Some(instant),
@@ -261,8 +271,13 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
         let fresh = shape().arena(TestPlatform::heap(4096));
         let mut rig = rebooted(&rig, &fresh);
         let mut named = record.clone();
-        if far {
-            // A range no slot of the device can cover: the reuse then tries every key and ends uncovered.
+        if let Some(alone) = planted {
+            // A range no slot of the device can cover: the reuse then tries every key and ends uncovered. Beside
+            // the record's own range it is one of two; alone it stands in that range's place, so the count of
+            // covered ranges is 0 where the reuse refilled the same keys.
+            if alone {
+                named.ranges.clear();
+            }
             named.ranges.push([1 << 28, (1 << 28) + 4096]);
             let name = record_name("instant", 1);
             state::publish(cycle.dir(), &name, line(&named).as_bytes()).unwrap();
@@ -279,7 +294,11 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
         );
         let armed = Armed::read(cycle.dir(), cycle.base(), 2).unwrap().unwrap();
         assert_eq!(armed.instant, instant);
-        let (ranges, covered) = (named.ranges.len() as u64, record.ranges.len() as u64);
+        let ranges = named.ranges.len() as u64;
+        let covered = match planted {
+            Some(true) => 0,
+            _ => record.ranges.len() as u64,
+        };
         let tally: Reused = recorded(cycle.dir(), "reuse", 2, cycle.base())
             .unwrap()
             .unwrap();
@@ -319,7 +338,8 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
                 "an uncovered range is no result"
             );
             let why = report["no_result"].as_str().unwrap();
-            assert!(why.contains("covers 1 of the 2 ranges"), "{why}");
+            let uncovered = format!("covers {covered} of the {ranges} ranges");
+            assert!(why.contains(&uncovered), "{why}");
             assert_eq!(report["result"], Value::Null);
             continue;
         }
@@ -528,15 +548,19 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
 }
 
 /// A connection whose answers a case changes: a miss for each read of `miss`, and other bytes in each hit of
-/// `other`.
-struct Changing<C> {
+/// `other`. It notes the act and the key of each request it hands on in `sent`.
+struct Changing<'s, C> {
     call: C,
     miss: Option<u64>,
     other: Option<u64>,
+    sent: Option<&'s RefCell<Vec<(Op, u64)>>>,
 }
 
-impl<C: Call> Call for Changing<C> {
+impl<C: Call> Call for Changing<'_, C> {
     fn call(&mut self, request: Request) -> Result<Reply, String> {
+        if let Some(sent) = self.sent {
+            sent.borrow_mut().push((request.op, request.key));
+        }
         let mut reply = self.call.call(request)?;
         let read = (request.op == Op::Get).then_some(request.key);
         if read.is_some() && read == self.miss {
@@ -562,6 +586,7 @@ fn check_with(exercise: &Exercise, miss: Option<u64>, ordinal: u64) -> (i32, Val
             call,
             miss,
             other: None,
+            sent: None,
         })
     };
     let mut out = Vec::new();
@@ -590,12 +615,18 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         instant: Some(Instant::PayloadWrite),
         ..given
     };
-    let (first, ((exit, out), refused), parks) =
+    let (first, ((exit, out), refused, pauses), parks) =
         tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
             let refused = fill(exercise, &another).0;
-            let filled = fill(exercise, &given);
+            let (mut out, mut pauses) = (Vec::new(), Vec::new());
+            let mut pause = |wait: Duration| {
+                pauses.push(wait);
+                std::thread::sleep(wait);
+            };
+            let timing: Timing<'_> = (&mut clock_us, &mut pause);
+            let exit = filling(exercise, &given, commands::remote, timing, &mut out);
             kill.store(true, Ordering::Release);
-            (filled, refused)
+            ((exit, String::from_utf8(out).unwrap()), refused, pauses)
         });
     assert_eq!(
         refused, 2,
@@ -609,6 +640,16 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         (record.instant.as_str(), record.acked, record.owed),
         (super::instants::ASKED, sent, sent),
         "the fill ends once every acknowledged act is owed"
+    );
+    let (watch, again) = (Duration::from_millis(10), Duration::from_millis(100));
+    let asks = pauses.iter().filter(|wait| **wait == again).count() as u64 + 1;
+    assert_eq!(
+        (
+            Some(asks),
+            pauses.iter().find(|wait| ![watch, again].contains(wait))
+        ),
+        (record.ask, None),
+        "the fill waits by its pause alone: 100 ms between two asks, 10 ms between two reads for an answer"
     );
     assert_eq!(Armed::read(dir, base, 1), Ok(None));
     let (key, _) = filled(&cycle.ledger())[0];
@@ -638,17 +679,26 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         let name = record_name("instant", 1);
         state::publish(dir, &name, line(&unowed).as_bytes()).unwrap();
         let passing = check_with(exercise, Some(key), 2);
+        let sent = RefCell::new(Vec::new());
+        let noted = &sent;
         let changing = |miss: Option<u64>, other: Option<u64>| {
             move |exercise: &Exercise, acts: &Acts, opening: &Opening| {
                 let call = commands::remote(exercise, acts, opening)?;
-                Ok(Changing { call, miss, other })
+                let sent = Some(noted);
+                Ok(Changing {
+                    call,
+                    miss,
+                    other,
+                    sent,
+                })
             }
         };
         let rows = || {
             let held = Book::open(dir, &exercise.header()).unwrap();
-            held.expect("the cycle's ledger").0.lines.len() as u64
+            held.expect("the cycle's ledger").0
         };
-        let before = rows();
+        let tried = filled(&rows());
+        let before = rows().lines.len() as u64;
         let skipped = reusing(
             exercise,
             own_euid(),
@@ -656,7 +706,8 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
             &mut clock_us,
         );
         let skipping: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
-        let grown = rows() - before;
+        let grown = rows().lines.len() as u64 - before;
+        let trace = (sent.take(), tried);
         let reused = reusing(
             exercise,
             own_euid(),
@@ -674,7 +725,7 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
             std::thread::sleep(Duration::from_millis(1));
         }
         let standing = (plain, String::from_utf8(standing).unwrap());
-        let missing = (skipped, skipping, grown);
+        let missing = (skipped, skipping, grown, trace);
         (
             standing, tapped, whole, failing, passing, reused, other, missing,
         )
@@ -685,11 +736,24 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         "{second:?}"
     );
     let (standing, tapped, whole, failing, passing, reused, other, missing) = judged;
-    let (skipped, skipping, grown) = missing;
+    let (skipped, skipping, grown, (requests, tried)) = missing;
     assert_eq!(
         (skipped, &skipping.missed, skipping.exact, grown),
         (0, &vec![key], skipping.read - 1, skipping.read - 1),
         "a key that misses stays as it is, and each other key gets a row behind its refill"
+    );
+    let read_then_refilled = |&(tried, _): &(u64, u64)| {
+        let refill = (tried != key).then_some((Op::Fill, tried));
+        [Some((Op::Get, tried)), refill].into_iter().flatten()
+    };
+    assert_eq!(
+        requests,
+        tried
+            .iter()
+            .flat_map(read_then_refilled)
+            .collect::<Vec<_>>(),
+        "one read of each filled key in the ledger's order, a refill behind each hit, and no request more: the \
+         key that missed is sent no fill"
     );
     assert_eq!(standing.0, 0, "{}", standing.1);
     assert_eq!(
@@ -992,7 +1056,168 @@ fn a_check_refused_behind_a_later_start_voids_the_report_of_the_start_it_judged_
     );
 }
 
+/// `standing_check` runs the cell's standing check with no tap, under that check's own hold.
+fn standing_check(exercise: &Exercise) -> (i32, String) {
+    let seen = Seen {
+        boot: None,
+        host_time: false,
+    };
+    let mut out = Vec::new();
+    let seams = (commands::answering, commands::remote);
+    let held = exercise.clone();
+    let exit = commands::checked_held(held, own_euid(), &seen, seams, &mut clock_us, &mut out);
+    (exit, String::from_utf8(out).unwrap())
+}
+
+#[test]
+fn a_check_behind_no_interruption_prints_the_standing_lines_and_an_armed_start_there_is_no_result()
+{
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let both = || (standing_check(exercise), check(exercise));
+    let (first, (filled, (plain, tapped)), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+            (fill(exercise, &given), both())
+        });
+    assert_eq!(
+        (first.open, &first.stopped),
+        (Opened::Cold, &Stopped::Clean),
+        "{first:?}"
+    );
+    assert_eq!(filled, (0, String::new()));
+    assert_eq!(plain.0, 0, "{}", plain.1);
+    assert!(tagged(&plain.1, "RESULT").is_some(), "{}", plain.1);
+    assert_eq!(
+        tapped, plain,
+        "a first start with no instant: the standing check's exit and its lines, byte for byte"
+    );
+    let report = cycle.report(1);
+    assert_eq!(
+        (report.get("interrupted"), report.get("no_result")),
+        (None, None),
+        "the report of a cycle with no interruption holds no member of the crash: {report}"
+    );
+    cycle.ended(1);
+    let (plain, tapped) = both();
+    assert_eq!(plain.0, 1, "a standing check behind the owner's end");
+    assert_eq!(
+        tapped, plain,
+        "a standing check that exits above 0: its exit and its lines"
+    );
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (plain, tapped), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| both());
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    assert_eq!(plain.0, 0, "{}", plain.1);
+    assert_eq!(
+        tapped, plain,
+        "a start behind a clean stop is behind no interruption: the standing lines again"
+    );
+    let report = cycle.report(2);
+    assert_eq!(report.get("interrupted"), None, "{report}");
+    cycle.ended(2);
+    let armed = Given {
+        instant: Some(Instant::PayloadWrite),
+        ..given
+    };
+    let latest = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &latest);
+    let (third, (exit, out), parks) = tenure(&cycle, (&mut rig, &mut doubled), (3, &armed), |_| {
+        check(exercise)
+    });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    assert_eq!(
+        (exit, out.as_str(), parks),
+        (1, "", 0),
+        "a start given an instant behind two clean stops"
+    );
+    let report = cycle.report(3);
+    let why = report["no_result"].as_str().unwrap_or_default();
+    assert!(
+        why.contains("stands behind no interrupted start"),
+        "{report}"
+    );
+    assert_eq!(report["result"], Value::Null);
+}
+
+/// A connection that hands each call on and changes the answer to a fill: a refusal where `refused`, and else
+/// the owner's acknowledgment under another session than the owner's.
+struct Unacked<C> {
+    call: C,
+    refused: bool,
+}
+
+impl<C: Call> Call for Unacked<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.call.call(request)?;
+        match (request.op, self.refused) {
+            (Op::Fill, true) => reply.replied = Replied::Refused,
+            (Op::Fill, false) => reply.session ^= 1,
+            _ => {}
+        }
+        Ok(reply)
+    }
+}
+
+#[test]
+fn a_reuse_exits_1_with_no_row_behind_a_refill_not_acknowledged_under_the_open_s_session_or_an_ended_owner()
+ {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let rows = || {
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        held.expect("the cycle's ledger").0.lines.len()
+    };
+    let (refused, foreign) = behind_a_kill(&cycle, || {
+        let unacked = |refused: bool| {
+            move |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Unacked { call, refused })
+            }
+        };
+        let before = rows();
+        let refused = reusing(exercise, own_euid(), unacked(true), &mut clock_us);
+        let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+        let between = rows();
+        let foreign = reusing(exercise, own_euid(), unacked(false), &mut clock_us);
+        let refused = (refused, between - before, tally.read, tally.exact);
+        (refused, (foreign, rows() - between))
+    });
+    assert_eq!(
+        refused,
+        (1, 0, 1, 1),
+        "a refill the owner refuses ends the reuse behind its first hit and leaves no row"
+    );
+    assert_eq!(
+        foreign,
+        (1, 0),
+        "a refill acknowledged under another session than the open record's leaves no row"
+    );
+    cycle.ended(2);
+    let before = rows();
+    let ended = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+    assert_eq!(
+        (ended, rows() - before),
+        (1, 0),
+        "a reuse behind the end of the last start's owner sends nothing"
+    );
+}
+
 const SESSION: u64 = (1 << 32) | 2;
+/// A stream of one act and one refilled key, for the cases whose start was armed with no stream.
+const ONE: Stream = Stream {
+    acts: 1,
+    refilled: 1,
+};
 
 fn rows_of(acts: &[(Op, u64, u64, u64)]) -> Ledger {
     let row = |(seq, &(op, key, version, session)): (u64, &(Op, u64, u64, u64))| Line {
@@ -1072,6 +1297,21 @@ fn a_miss_fails_behind_a_last_binding_fill_and_passes_behind_an_invalidation_or_
         judge(&recovered, 1),
         (1, 0),
         "an invalidation of a later session binds nothing of the interrupted one"
+    );
+    let ahead = [
+        (fill, 5, 1, SESSION - 1),
+        (fill, 6, 1, SESSION - 1),
+        (fill, 0, 1, SESSION),
+    ];
+    assert_eq!(
+        judge(&ahead, 1),
+        (1, 0),
+        "owed counts the interrupted session's own rows: its first row binds, the ledger's third"
+    );
+    assert_eq!(
+        judge(&ahead, 0),
+        (0, 1),
+        "and the rows of the earlier session ahead of it bind nothing"
     );
     let cut_twice = |acts: &[(Op, u64, u64, u64)], owed: [u64; 2]| {
         let sessions = [(SESSION, owed[0]), (later, owed[1])];
@@ -1164,7 +1404,10 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
         let why = unreached(
             &interrupted,
             reused.as_ref(),
-            (10, 3),
+            Stream {
+                acts: 10,
+                refilled: 3,
+            },
             &rows_of(&stream[..rows]),
         );
         why.unwrap_or_default()
@@ -1221,7 +1464,15 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
     let mut mixed = stream[..15].to_vec();
     mixed.push((Op::Fill, 0, 1, SESSION + 1));
     assert_eq!(
-        unreached(&streamed, None, (10, 3), &rows_of(&mixed)),
+        unreached(
+            &streamed,
+            None,
+            Stream {
+                acts: 10,
+                refilled: 3
+            },
+            &rows_of(&mixed)
+        ),
         None,
         "a later session's row is no act of the stream"
     );
@@ -1246,7 +1497,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
     let rule = |standing: &str, counted: u64, reused: Option<&Reused>| {
         let result = json!({"ok": standing == "opened warm", "reason_code": standing});
         let report = json!({"missed_fills": counted, "result": result});
-        let read = (&ledger, (1, 1), None);
+        let read = (&ledger, ONE, None);
         let (report, verdict) = ruled(
             std::slice::from_ref(&interrupted),
             reused,
@@ -1295,7 +1546,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
     ended.other = vec![3];
     let result = json!({"ok": true, "reason_code": "opened warm"});
     let report = json!({"missed_fills": 1, "result": result});
-    let read = (&ledger, (1, 1), None);
+    let read = (&ledger, ONE, None);
     let held = [held];
     let (report, verdict) = ruled(&held, Some(&ended), read, &missed, (result, report));
     assert_eq!(
@@ -1317,7 +1568,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
     let rule = |ledger: &Ledger| {
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
-        let read = (ledger, (1, 1), None);
+        let read = (ledger, ONE, None);
         ruled(&[silent()], None, read, &unmissed, (result, report)).1
     };
     let unrecorded = rule(&ledger).unwrap_err();
@@ -1333,7 +1584,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         let ledger = rows_of(&[(Op::Fill, 9, 1, SESSION); 4][..rows]);
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
-        let read = (&ledger, (1, 1), None);
+        let read = (&ledger, ONE, None);
         let recorded = std::slice::from_ref(&interrupted);
         ruled(recorded, None, read, &unmissed, (result, report)).1
     };
@@ -1360,7 +1611,8 @@ fn a_fill_with_no_instant_fails_at_its_limit_where_no_record_answers_its_ask() {
         now += 200_000_000;
         Some(now)
     };
-    let unanswered = settled((cycle.dir(), cycle.base(), 1), 4, &mut clock).unwrap_err();
+    let at = (cycle.dir(), cycle.base(), 1);
+    let unanswered = settled(at, 4, (&mut clock, &mut |_| {})).unwrap_err();
     assert!(
         unanswered.contains("stated no record for ask 2"),
         "a record that answers an earlier ask does not answer this one: {unanswered}"
