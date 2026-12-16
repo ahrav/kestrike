@@ -10,7 +10,9 @@ use super::super::cell::exercise::{record_name, start_record, tenure_record};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::commands::{Cased, armed, earlier, owner_under, recorded, start_under, worded};
+use super::commands::{
+    Cased, admitted, armed, earlier, owner_under, recorded, start_under, worded,
+};
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
 use super::hold::{Armed, Header, WRITES, Writes};
@@ -284,16 +286,19 @@ fn held_to_its_start(cycle: &Cycle, hold: &dyn Fn() -> Result<(), String>) {
 }
 
 /// The owner of a start holds a standing writes record to an earlier start that left its start record and its
-/// tenure record. Beside both records it still refuses a record that states its own start or a later one.
+/// tenure record. Beside both records its admission, which reads the header the record itself states, still
+/// refuses a record of its own start or of a later one.
 #[test]
 fn the_owner_holds_a_standing_writes_record_to_an_earlier_start_that_left_both_its_records() {
-    let cycle = Cycle::new();
-    let base = cycle.base();
+    let mut cycle = Cycle::new();
+    worded_as(&mut cycle, None, Some("header-landed"));
+    let (base, var) = (cycle.base(), cycle.var());
     let later = Armed::Later(Instant::HeaderLanded, 3);
-    held_to_its_start(&cycle, &|| earlier(later, &base, 4).map(drop));
-    assert_eq!(earlier(later, &base, 4), Ok(later), "a later start's owner");
+    held_to_its_start(&cycle, &|| admitted(&var, &base, 4).map(drop));
+    assert_eq!(admitted(&var, &base, 4), Ok(later), "a later start's owner");
     for own in [3, 2] {
         let why = format!("this owner is of the start {own}");
+        refused_as(&admitted(&var, &base, own).unwrap_err(), &why);
         refused_as(&earlier(later, &base, own).unwrap_err(), &why);
     }
     for unheld in [Armed::Nothing, Armed::First(Instant::HeaderLanded)] {
