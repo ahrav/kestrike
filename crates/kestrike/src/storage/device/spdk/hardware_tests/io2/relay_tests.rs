@@ -491,8 +491,8 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
     let stated = amended(ended(0, &lines), None, None, (Some(unread), 1200, 16));
     let span = &stated.record["saturation"];
     assert_eq!(
-        (&span["cpu_us"], &span["cpu_window_us"]),
-        (&Value::Null, &Value::Null),
+        (span.get("cpu_us"), span.get("cpu_window_us")),
+        (Some(&Value::Null), Some(&Value::Null)),
         "a span with fewer than two readings inside states null for both"
     );
     assert_eq!(
@@ -503,11 +503,12 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
 
     let other = amended(ended(0, &lines[..1]), None, None, (None, 1200, 16));
     let nulls = (
-        &other.record["first_recovered_hit"],
-        &other.record["refill_time"],
-        &other.record["saturation"],
+        other.record.get("first_recovered_hit"),
+        other.record.get("refill_time"),
+        other.record.get("saturation"),
     );
-    assert_eq!(nulls, (&Value::Null, &Value::Null, &Value::Null));
+    let null = Some(&Value::Null);
+    assert_eq!(nulls, (null, null, null), "each member stated as null");
     let ebs = "MEASURE {\"target\": \"ebs.first-recovered-hit\", \"value\": 3}";
     let foreign = amended(ended(0, &[ebs]), None, None, (None, 1200, 16));
     assert_eq!(
@@ -517,7 +518,7 @@ fn the_record_states_the_recovery_figures_of_the_arm_none_s_lines_and_its_satura
     );
 }
 
-/// A capture span's member of `RECORD` states every row the span sampled as `completed` and, of them, the gets answered with a hit, refused and failed as `hits`, `refused` and `failed`. The span here holds a hit, a miss with the fill it queues, a get that was refused and one that failed, counted as the tenure's timed loop counts each row it hands over: `completed` counts all five and `hits` one. In a run the tenure cuts a capture span at its first miss, so the miss and its fill stand here for the count's rule and for no row of a span that closed.
+/// A capture span's member of `RECORD` states every row the span sampled as `completed` and, of them, the gets answered with a hit, refused and failed as `hits`, `refused` and `failed`. The span here holds a hit, a miss with the fill it queues, two gets that were refused and one that failed, counted as the tenure's timed loop counts each row it hands over: `completed` counts all six and `hits` one. In a run the tenure cuts a capture span at its first miss, so the miss and its fill stand here for the count's rule and for no row of a span that closed.
 #[test]
 fn a_capture_span_states_every_row_it_sampled_as_completed_and_its_hit_alone_as_hits() {
     let mut rows = Counted::default();
@@ -525,6 +526,7 @@ fn a_capture_span_states_every_row_it_sampled_as_completed_and_its_hit_alone_as_
         (Op::Get, Outcome::Hit),
         (Op::Get, Outcome::Miss),
         (Op::Fill, Outcome::Acked),
+        (Op::Get, Outcome::Refused),
         (Op::Get, Outcome::Refused),
         (Op::Get, Outcome::Error),
     ];
@@ -542,7 +544,7 @@ fn a_capture_span_states_every_row_it_sampled_as_completed_and_its_hit_alone_as_
         &span["refused"],
         &span["failed"],
     );
-    assert_eq!(counts, (&json!(5), &json!(1), &json!(1), &json!(1)));
+    assert_eq!(counts, (&json!(6), &json!(1), &json!(2), &json!(1)));
     let steady = &stated["spans"][0];
     assert_eq!(
         (&steady["completed"], &steady["hits"]),

@@ -427,8 +427,8 @@ fn a_run_with_a_targets_file_states_null_for_both_recovery_figures_and_one_with_
     let figures = |ended: &Ended| {
         let record = &ended.record;
         (
-            record["first_recovered_hit"].clone(),
-            record["refill_time"].clone(),
+            record.get("first_recovered_hit").cloned(),
+            record.get("refill_time").cloned(),
         )
     };
 
@@ -444,14 +444,84 @@ fn a_run_with_a_targets_file_states_null_for_both_recovery_figures_and_one_with_
         (0, &membered(&lines[..1])),
         "the line of the one measure among the lines whose row the copy holds"
     );
-    assert_eq!(figures(&ended), (Value::Null, Value::Null));
+    assert_eq!(
+        figures(&ended),
+        (Some(Value::Null), Some(Value::Null)),
+        "each member stated, as null"
+    );
 
     let baseline = inputs(run.state.path(), false);
     assert!(baseline.targets.is_none());
     judge_by_rows(&baseline, &lines);
     let ended = run.ended(&baseline, Ok(&run.none), false);
     assert_eq!((ended.exit, &ended.measures), (0, &membered(&lines)));
-    assert_eq!(figures(&ended), (json!(60.25), json!(412.5)));
+    assert_eq!(figures(&ended), (Some(json!(60.25)), Some(json!(412.5))));
+}
+
+/// A copy of an arm's rows that the renderer writes longer than the judge's bound is refused ahead of its seal, though its source kept the bound: a row whose member holds numbers in exponent form is rendered with each number written out. Such a row of the arm "none" refuses both arms with no seal made. Such a row of the capture arm alone refuses the capture arm's inputs behind the one seal of the arm "none"'s copy, whose inputs stand.
+#[test]
+fn a_targets_copy_that_renders_above_the_judge_s_bound_is_refused_ahead_of_its_seal() {
+    let state = Dir::new();
+    let inputs = inputs(state.path(), true);
+    let long = format!("[{}1e15]", "1e15,".repeat(69_999));
+    let file = |none: &str, capture: &str| {
+        format!(
+            "{{\"kind\": \"made\", \"targets\": [\n {{\"id\": \"made.hit-throughput\", \"value\": 9, \"note\": {none}}},\n {{\"id\": \"made.hit-throughput-capture\", \"value\": 8, \"note\": {capture}}}\n]}}"
+        )
+    };
+    let sealed = |text: &str| {
+        assert!(
+            text.len() as u64 <= TARGETS_BYTES,
+            "premise: a file in bound"
+        );
+        std::fs::write(inputs.targets.as_ref().unwrap(), text).unwrap();
+        let mut seals = 0;
+        let judging = Judging::sealed_by(&inputs, |bytes| {
+            seals += 1;
+            assert!(bytes.len() as u64 <= TARGETS_BYTES, "a copy in bound");
+            Pinned::of(bytes)
+        });
+        (judging, seals)
+    };
+    let above = format!("the targets file: a copy of its rows above {TARGETS_BYTES} bytes");
+
+    let rendered = copies(file(&long, "0").as_bytes()).unwrap();
+    assert!(
+        rendered.none.len() as u64 > TARGETS_BYTES && rendered.capture.len() < 200,
+        "premise: the arm none's copy alone renders above the bound"
+    );
+    let (both, seals) = sealed(&file(&long, "0"));
+    assert_eq!((both.err(), seals), (Some(above.clone()), 0), "both arms");
+
+    let (capture, seals) = sealed(&file("0", &long));
+    let judging = capture.expect("the arm none's inputs");
+    assert_eq!(seals, 1, "the arm none's copy alone is sealed");
+    assert_eq!(judging.capture.as_ref().err(), Some(&above));
+    assert!(
+        (judging.none.targets.as_ref()).is_some_and(|copy| copy.exists()),
+        "the arm none's copy stands"
+    );
+
+    let (whole, seals) = sealed(&file("0", "0"));
+    assert!(whole.is_ok_and(|judging| judging.capture.is_ok()) && seals == 2);
+
+    let one = |pad: usize| {
+        let note = "x".repeat(pad);
+        format!(
+            "{{\"kind\":\"made\",\"targets\":[{{\"id\":\"made.hit-throughput\",\"note\":\"{note}\",\"value\":1e1}}]}}"
+        )
+    };
+    let rendered = |pad: usize| copies(one(pad).as_bytes()).unwrap().none.len() as u64;
+    let at = (TARGETS_BYTES - rendered(0)) as usize;
+    assert_eq!(
+        (rendered(at), rendered(at + 1)),
+        (TARGETS_BYTES, TARGETS_BYTES + 1),
+        "premise: the renderer writes 1e1 a byte longer, so each file is in bound"
+    );
+    let (exact, seals) = sealed(&one(at));
+    assert!(exact.is_ok() && seals == 2, "a copy of the bound's length");
+    let (over, seals) = sealed(&one(at + 1));
+    assert_eq!((over.err(), seals), (Some(above), 0), "a byte above it");
 }
 
 /// A pass that ended early stands the capture arm down: the run prints every line of the arm "none" and no line of the capture arm, the capture samples are not judged, and `RECORD` states the spans and what ended the pass.
@@ -872,7 +942,9 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
     assert_eq!(again.as_ref().and_then(identity), admitted.identity());
     drop(again);
 
-    let moved = std::path::PathBuf::from(format!("{}.moved", state.path().display()));
+    // The admitted directory is parked at a name of a directory this case made, which no other entry can hold.
+    let park = Dir::new();
+    let moved = park.path().join("held");
     std::fs::rename(state.path(), &moved).unwrap();
     private(state.path());
     let refused = resealed(state.path(), admitted.identity()).is_none();
@@ -1161,8 +1233,9 @@ fn one_kept_reading_inside_a_span_states_null_for_its_processor_time_and_its_win
     let readings = [0, 10_000, 14_000, 18_000, 20_000];
     let stated = metered_saturation(&readings, (12_000, 20_000));
     assert_eq!(
-        (&stated["cpu_us"], &stated["cpu_window_us"]),
-        (&Value::Null, &Value::Null)
+        (stated.get("cpu_us"), stated.get("cpu_window_us")),
+        (Some(&Value::Null), Some(&Value::Null)),
+        "each member stated, as null"
     );
     assert_eq!(
         (&stated["length_us"], &stated["cpu_grain_us"]),
@@ -1188,13 +1261,14 @@ fn a_first_kept_reading_later_than_the_grain_behind_a_span_s_begin_shortens_its_
     assert_eq!(stated["cpu_us"], json!(8_000), "two reads behind the first");
 }
 
-/// The arm "none"'s saturation span states every row it sampled as `completed`, and of them the get answered with a hit as `hits`: a span that holds a hit, a miss with the fill it queued, a get that was refused and one that failed counts five rows and one hit, with the refused get and the failed one apart. The rows of the span ahead of it count in neither.
+/// The arm "none"'s saturation span states every row it sampled as `completed`, and of them the get answered with a hit as `hits`: a span that holds a hit, a miss with the fill it queued, two gets that were refused and one that failed counts six rows and one hit, with the refused gets and the failed one apart. The rows of the span ahead of it count in neither.
 #[test]
 fn the_saturation_span_counts_every_row_as_completed_and_its_hit_alone_as_hits() {
     let sampled = [
         (Op::Get, Outcome::Hit),
         (Op::Get, Outcome::Miss),
         (Op::Fill, Outcome::Acked),
+        (Op::Get, Outcome::Refused),
         (Op::Get, Outcome::Refused),
         (Op::Get, Outcome::Error),
     ];
@@ -1215,12 +1289,12 @@ fn the_saturation_span_counts_every_row_as_completed_and_its_hit_alone_as_hits()
     steady.end(2_000).unwrap();
     let samples = saturation_behind(steady, (7_000, 9_000), &sampled);
     let rows = samples.text().lines().filter(|line| line.starts_with('['));
-    assert_eq!(rows.count(), 7, "two rows of the steady and five behind");
+    assert_eq!(rows.count(), 8, "two rows of the steady and six behind");
     let span = saturated(&samples, |_, _| None).unwrap();
     let counted = Counted {
-        completed: 5,
+        completed: 6,
         hits: 1,
-        refused: 1,
+        refused: 2,
         failed: 1,
     };
     assert_eq!((span.rows, span.length_us), (counted, 2_000));
@@ -1231,7 +1305,7 @@ fn the_saturation_span_counts_every_row_as_completed_and_its_hit_alone_as_hits()
         &stated["refused"],
         &stated["failed"],
     );
-    assert_eq!(counts, (&json!(5), &json!(1), &json!(1), &json!(1)));
+    assert_eq!(counts, (&json!(6), &json!(1), &json!(2), &json!(1)));
 }
 
 /// A refusal ahead of the bind leaves the standing the cell's own refusal of an unread manifest leaves at the same step.
@@ -1305,10 +1379,12 @@ fn a_check_that_fails_behind_the_capture_judge_leaves_the_arm_none_s_verdict() {
     let inputs = inputs(run.state.path(), false);
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let state = run.state.path();
-    let moved = std::path::PathBuf::from(format!("{}.moved", state.display()));
+    // The directory is parked at a name of a directory this case made, which no other entry can hold, and the move takes no directory at its destination as a place to move into.
+    let park = Dir::new();
+    let moved = park.path().join("held");
     let (here, there) = (quoted(state), quoted(&moved));
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in\n  *{CAPTURE_SAMPLES}*) mv {here} {there} && mkdir {here} && cat {there}/capture.out;;\n  *) cat {here}/none.out;;\nesac\n"
+        "#!/bin/sh\ncase \"$*\" in\n  *{CAPTURE_SAMPLES}*) mv -T {here} {there} && mkdir {here} && cat {there}/capture.out;;\n  *) cat {here}/none.out;;\nesac\n"
     );
     std::fs::write(&inputs.top, script).unwrap();
     let ended = run.ended(&inputs, Ok(&run.none), true);

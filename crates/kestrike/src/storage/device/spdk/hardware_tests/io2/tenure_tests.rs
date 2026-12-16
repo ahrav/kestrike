@@ -433,7 +433,7 @@ fn the_capture_tenure_plays_the_tape_s_hits_under_one_paced_pass_and_sends_no_fi
     };
     assert!(
         first.cpu_us.is_some() && second_span.cpu_us.is_some(),
-        "the serving thread's processor clock was read at each span's two readings"
+        "the serving thread's processor clock was read ahead of each span's timed loop and behind it"
     );
     let both = vec![
         spanned("steady", steady, first.cpu_us),
@@ -1306,7 +1306,7 @@ fn a_capture_span_of_no_length_stands_the_capture_arm_down() {
     assert!(ran.stands());
 }
 
-/// A span's rows are counted where the timed loop hands each one over: `completed` counts every row, and `hits`, `refused` and `failed` the gets answered with a hit, refused and failed. A get that missed and the fill it queued, whatever answered the fill, are rows of `completed` alone.
+/// A span's rows are counted where the timed loop hands each one over: `completed` counts every row, and `hits`, `refused` and `failed` the gets answered with a hit, refused and failed, two refused and one failed here so that neither count stands for the other. A get that missed and the fill it queued, whatever answered the fill, are rows of `completed` alone.
 #[test]
 fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
     let mut rows = Counted::default();
@@ -1315,15 +1315,16 @@ fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
         (Op::Get, Outcome::Miss),
         (Op::Fill, Outcome::Acked),
         (Op::Get, Outcome::Refused),
+        (Op::Get, Outcome::Refused),
         (Op::Get, Outcome::Error),
     ];
     for (op, outcome) in sampled {
         rows.row(op, outcome);
     }
     let counted = Counted {
-        completed: 5,
+        completed: 6,
         hits: 1,
-        refused: 1,
+        refused: 2,
         failed: 1,
     };
     assert_eq!(rows, counted);
@@ -1331,7 +1332,7 @@ fn a_span_s_count_holds_every_row_and_its_hits_refused_and_failed_gets_apart() {
         rows.row(Op::Fill, outcome);
     }
     let fills = Counted {
-        completed: 7,
+        completed: 8,
         ..counted
     };
     assert_eq!(rows, fills, "a fill refused or failed is no get");

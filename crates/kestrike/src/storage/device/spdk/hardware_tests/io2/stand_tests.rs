@@ -284,7 +284,9 @@ fn the_stand_refuses_its_directory_s_name_once_it_leads_to_another_directory() {
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let env = Environment::detached();
     let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
-    let moved = std::path::PathBuf::from(format!("{}.moved", dir.path().display()));
+    // The held directory is parked at a name of a directory this case made, which no other entry can hold.
+    let park = Dir::new();
+    let moved = park.path().join("held");
     std::fs::rename(dir.path(), &moved).unwrap();
     std::fs::create_dir(dir.path()).unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();

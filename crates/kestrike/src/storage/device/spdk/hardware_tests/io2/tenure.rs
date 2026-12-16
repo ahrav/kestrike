@@ -235,6 +235,7 @@ pub(crate) fn reading(clock: &mut impl FnMut() -> Option<u64>, limit_us: u64) ->
     }
 }
 
+/// The reading `seconds` behind `from`, or the cut `a span past the clock` where the sum passes the clock's range.
 pub(crate) fn after(from: u64, seconds: u64) -> Result<u64, Cut> {
     (seconds.checked_mul(SECOND_US))
         .and_then(|span| from.checked_add(span))

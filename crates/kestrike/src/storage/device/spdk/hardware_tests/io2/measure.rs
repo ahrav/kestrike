@@ -50,8 +50,10 @@ and an admitted run removes that file of an earlier run ahead of the bind and is
 no regular file stands at the name. The judge runs on the first samples file, and behind its exit 0 on the
 capture samples where the pass stood in flight for 95 percent or more of each capture span and released for
 none of either, ran to its end with its cut proven intact, and the capture samples were published. The capture
-samples are published behind the arm none's verdict and the capture arm's targets copy is its own: what either
-takes of the command's limit, and a failure of either, keeps the capture lines back and no line of the arm none. Of that
+samples are published behind the arm none's verdict: what that publication takes of the command's limit, and
+a failure of it, keeps the capture lines back and no line of the arm none. The capture arm's targets copy is
+its own and is sealed with the arm none's, ahead of the arm none's judge run: a failed seal of it keeps the
+capture lines back and no line of the arm none. Of that
 run's lines the run relays those of hit-latency-p50, hit-latency-p99 and hit-throughput, each with -capture
 behind its target's name, where that judge exited 0. With a targets file each judge run reads a copy of it
 that holds the rows its arm measures and no other: for the arm none the rows of those three measures, of
@@ -63,13 +65,16 @@ the rows the span sampled, and of them hits, refused and failed, the gets answer
 failed; and cpu_us, the serving thread's processor microseconds between two reads of that thread's processor
 clock that bracket the span's timed loop, the first behind the pass's open of the span, which follows the
 span's opening reading, and the second behind the loop's return. A span of no length holds no share, and the
-arm's lines are then withheld with the word share. capture also states the pass's units and pace and the
-microseconds of the poll that encoded its cut, and what kept the lines back: the tenure's or the pass's cut and
-the capture judge's refusal, each null where there was none.
+arm's lines are then withheld with the word share. capture also states the pass's units and pace and
+encode_us, the microseconds between two readings of the tenure's clock, the last one ahead of the poll that
+encoded the pass's cut and the first one behind it, and what kept the lines back: the tenure's or the pass's
+cut and the capture judge's refusal, each null where there was none.
 RECORD's arms states for each arm whether its lines were printed and, where not, one word of why.
-first_recovered_hit and refill_time are the values of the arm none's lines of those names, or null where its
-judge printed none: a run with a targets file states null for both, since the arm none's copy of that file
-holds no row of either measure.
+first_recovered_hit and refill_time are the values of the arm none's lines of those names, in seconds as that
+judge printed them, or null where it printed none: a run with a targets file states null for both, since the
+arm none's copy of that file holds no row of either measure. A value stated is the judge's own: where the
+restart holds no recovered hit inside its span, the judge's line reads the restart span's seconds, so a value
+of first_recovered_hit does not by itself show a recovered hit.
 RECORD's saturation states the arm none's saturation span: completed, the rows the span sampled, which hold
 each get that missed and the fill it queued; hits, refused and failed, the gets among those rows answered with
 a hit, refused and failed; length_us, the span's microseconds; and cpu_us with cpu_window_us, the serving
@@ -85,6 +90,7 @@ fn usage(why: &str) -> i32 {
     2
 }
 
+/// The host's load averages as the cell's record states them at the run's start and at its end, read from the cell's own source of them; `None` where that source cannot be read.
 pub(crate) fn load() -> Option<String> {
     let source = Path::new(LOAD_SOURCE);
     load_of(source.parent()?, source)
@@ -141,7 +147,7 @@ impl Judging {
         Self::sealed_by(inputs, Pinned::of)
     }
 
-    /// [`of`](Self::of) with `seal` as the seal of one arm's copy, called for the arm "none"'s rows and then for the capture arm's. A failed read, a file that gives no copies and a failed seal of the arm "none"'s copy refuse both arms.
+    /// [`of`](Self::of) with `seal` as the seal of one arm's copy, called for the arm "none"'s rows and then for the capture arm's. A failed read, a file that gives no copies and a failed seal of the arm "none"'s copy refuse both arms. A copy longer than [`TARGETS_BYTES`] is refused ahead of its seal, as a seal that failed is: the judge reads no longer file, and a copy can be longer than the rows of its source, since the copies' renderer can write a number longer than the file spelled it.
     pub(crate) fn sealed_by(
         inputs: &Inputs,
         mut seal: impl FnMut(&[u8]) -> std::io::Result<Pinned>,
@@ -155,8 +161,14 @@ impl Judging {
         };
         let failed = |error: std::io::Error| format!("the targets file: {:?}", error.kind());
         let split = copies(&targets_read(targets).map_err(failed)?)?;
-        let none = seal(&split.none).map_err(failed)?;
-        let capture = seal(&split.capture).map_err(failed);
+        let mut sealed = |copy: &[u8]| match copy.len() as u64 > TARGETS_BYTES {
+            true => Err(format!(
+                "the targets file: a copy of its rows above {TARGETS_BYTES} bytes"
+            )),
+            false => seal(copy).map_err(failed),
+        };
+        let none = sealed(&split.none)?;
+        let capture = sealed(&split.capture);
         let under = |copy: &Pinned| Inputs {
             targets: Some(copy.path()),
             ..inputs.clone()
@@ -197,7 +209,7 @@ pub(super) fn published_capture(sealing: Option<&OwnerLock>, text: &str) -> Opti
     published_as(sealing, CAPTURE_SAMPLES, text)
 }
 
-/// Publishes a whole capture samples file and frees its text ahead of the judge runs, as the cell's `shed` frees the arm "none"'s: the judge reads the published file, and what the run reads of `captured` behind this holds no text. A samples file with a phase open is not published and keeps its text.
+/// Publishes a whole capture samples file and frees its text ahead of the capture samples' judge run, as the cell's `shed` frees the arm "none"'s. A run calls it behind the arm "none"'s verdict, so the text is held through that arm's judge run: the capture judge reads the published file, and what the run reads of `captured` behind this holds no text. A samples file with a phase open is not published and keeps its text.
 pub(super) fn shed_capture(sealing: Option<&OwnerLock>, captured: &mut Captured) -> Option<String> {
     if !captured.samples.whole() {
         return None;
@@ -336,7 +348,7 @@ pub(crate) fn identity(lock: &OwnerLock) -> Option<(u64, u64)> {
 pub(crate) const HELD_BY_A_RUN: &str =
     "KESTRIKE_CELL_STATE: another run of this entry holds the state directory";
 
-/// The directory a run was admitted in, held open from its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold each later lock of the run to the admitted directory, a directory removed and made again at the name among the others. It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes: a second run of this entry in that directory is refused at its admission while the first lives, so no run seals over the files of a run admitted behind it.
+/// The directory a run was admitted in, held open from its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the two locks the run compares with them to the admitted directory, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind and the release take the binder's lock by the state directory's name and are not compared. It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes: a second run of this entry in that directory is refused at its admission while the first lives, so no run seals over the files of a run admitted behind it.
 pub(crate) struct AdmittedDir(std::fs::File);
 
 impl AdmittedDir {
@@ -562,7 +574,7 @@ impl End<'_> {
         self.capture_amended(ended, judging.as_ref(), capture, install_run)
     }
 
-    /// The first half of [`judged`](Self::judged): the cell's own end over the arm "none", with its judge run and that run's checks, and the judge inputs that run sealed. No step of the capture arm stands in it, so a run can publish the capture samples behind it: what that publication takes of the run's time, and a failure of it, are then the capture arm's alone.
+    /// The first half of [`judged`](Self::judged): the cell's own end over the arm "none", with its judge run and that run's checks, and the judge inputs that run sealed. Both arms' targets copies are sealed in it, ahead of the judge's run: the seal of the capture arm's copy takes of this half's time, and only a failure of it is the capture arm's alone. No other step of the capture arm stands in it, so a run can publish the capture samples behind it: what that publication takes of the run's time, and a failure of it, are then the capture arm's alone.
     pub(super) fn none_judged(
         &self,
         ran: Result<&Ran, String>,
@@ -735,7 +747,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
     };
-    // The admitted directory stays open to the run's end: its numbers hold every later lock of the run to it, and its guard refuses a second run of this entry while this one lives.
+    // The admitted directory stays open to the run's end: its numbers hold the tenure's lock and the sealing lock of the run to it, and its guard refuses a second run of this entry while this one lives.
     let admitted = match AdmittedDir::of(&lock) {
         Ok(admitted) => admitted,
         Err(reason) => return usage(&reason),
