@@ -402,7 +402,14 @@ the nine entries of `JOIN` that it removes or that its judge writes
 `report.json`, `receipt.json`, `quint-shards.json` and `pins.txt`) and at a
 `JOIN` that is a Git work tree's top. It joins beside a tracked file of any
 other name, a file under `JOIN/shards/` included, and leaves that file as it
-stands.
+stands, with one exception. A join that ends behind these checks at a
+failure, as at a `JOIN` without `shards`, at a `JOIN` that is a symbolic
+link or at a refused judgment, appends a line to the step summary. Where
+the environment names no step summary, that file is `summary.md` in `JOIN`,
+a tenth entry that these checks leave unread: the join appends to a tracked
+`summary.md` and through a symbolic link at that name. Name a step summary
+outside `JOIN` in `GITHUB_STEP_SUMMARY`, as a workflow run does, to keep an
+entry of that name.
 
 A run or a shard that passes its checks of `EVIDENCE` removes these entries
 of an earlier run from it, ahead of its first step: `results.json`,
@@ -423,7 +430,8 @@ The join removes `failure.txt`, `cargo-config.json`, `config.txt`,
 `credit.json`, `exit.txt`, `report.json` and `receipt.json` from `JOIN` in
 one `rm -f`, behind the refusals above and its refusals of a `JOIN` that is a
 symbolic link and of one without `shards`, and changes nothing under
-`JOIN/shards/`. Those last two refusals replace `failure.txt` and leave every
+`JOIN/shards/`. Those last two refusals replace `failure.txt`, append their
+line to the step summary and leave every
 other entry, so a single run's directory named as `JOIN` keeps its verdict,
 its report and its receipt. A join that ends behind them and ahead of its
 report leaves no verdict, report, receipt or credit of an earlier join: an
