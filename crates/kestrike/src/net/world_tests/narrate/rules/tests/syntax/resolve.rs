@@ -277,7 +277,7 @@ impl<'a> Solver<'a> {
                 Value::Text(rule) => {
                     self.report.rules.insert(rule.clone());
                 }
-                Value::Constant(path) => self.constant(file, site, path),
+                Value::Constant(path) => self.constant(file, site, path, false),
                 Value::Parameter(id, arg) => self.helper(file, site, *id, *arg),
                 Value::Unbound(name, function) => self.forward(file, site, *function, name),
                 Value::Branches(rules) => pending.extend(rules.iter()),
@@ -285,11 +285,14 @@ impl<'a> Solver<'a> {
                 Value::Binding(_) => self.error(file, site, "rule binding can be changed"),
                 Value::Diverges => {}
                 Value::Unknown(reason) => self.error(file, site, reason),
+                Value::Declared(name) => {
+                    self.constant(file, site, std::slice::from_ref(name), true)
+                }
             }
         }
     }
 
-    fn constant(&mut self, file: usize, site: &Site, path: &[String]) {
+    fn constant(&mut self, file: usize, site: &Site, path: &[String], declared: bool) {
         let name = path.last().expect("a constant path has a name");
         let group = self.corpus.group(file, &site.inline);
         let mut matches = Vec::new();
@@ -321,8 +324,20 @@ impl<'a> Solver<'a> {
                 Event::Opaque {
                     name: macro_name,
                     constants,
+                    words,
+                    item,
+                    block,
                     ..
-                } if constants.contains(name) => hidden.push((other, at, macro_name)),
+                } => {
+                    let local = path.len() == 1 && other == file && at.inline == site.inline;
+                    let shadows = local
+                        && block.is_some_and(|(start, end)| (start..=end).contains(&site.place));
+                    if constants.contains(name)
+                        || *item && local && (block.is_none() || shadows) && words.contains(name)
+                    {
+                        hidden.push((other, at, macro_name, shadows));
+                    }
+                }
                 _ => {}
             }
         }
@@ -330,7 +345,7 @@ impl<'a> Solver<'a> {
         let here = (0, false);
         // An opaque macro in the same inline module can declare the rule constant's name even
         // when `here` has a unique match.
-        let beside = hidden.iter().any(|(other, at, _)| {
+        let beside = hidden.iter().any(|(other, at, ..)| {
             *other == file
                 && !at.inline.is_empty()
                 && self.corpus.group(*other, &at.inline) == group
@@ -339,20 +354,30 @@ impl<'a> Solver<'a> {
             && matches.first().is_some_and(|(rank, _)| *rank == here)
             && matches.get(1).is_none_or(|(rank, _)| *rank != here);
         let relative = path.len() > 1 && !matches!(path[0].as_str(), "crate" | "self" | "super");
-        let blocked = !selected_here && !hidden.is_empty();
-        if blocked || !guarded.is_empty() && (relative || !selected_here) {
-            if blocked {
-                for (other, at, macro_name) in hidden {
-                    self.error(
-                        other,
-                        at,
-                        &format!("opaque {macro_name} can declare rule constant {name}"),
-                    );
-                }
+        let mut obstructed = false;
+        for (other, at, macro_name, shadows) in hidden {
+            if shadows || !selected_here && !declared {
+                self.error(
+                    other,
+                    at,
+                    &format!("opaque {macro_name} can declare rule constant {name}"),
+                );
+                obstructed = true;
             }
-            for (other, at) in guarded {
+        }
+        if declared {
+            if !obstructed {
+                self.error(file, site, MACRO_CONSTANT);
+            }
+            return;
+        }
+        if !guarded.is_empty() && (relative || !selected_here) {
+            for &(other, at) in &guarded {
                 self.error(other, at, GUARDED);
             }
+            obstructed = true;
+        }
+        if obstructed {
             return;
         }
         let guards = &self.corpus.guarded;
@@ -466,8 +491,8 @@ impl<'a> Solver<'a> {
             match event {
                 Event::Call(call) if !call.shadowed && is_target(&call.path, call.local) => {
                     let name = &function.name;
-                    if let Some(item) = call.undetermined {
-                        self.error(file, site, &format!("{name} may name {item}"));
+                    if let Some(hiding) = call.undetermined {
+                        self.error(file, site, &format!("{name} may name {hiding}"));
                         continue;
                     }
                     if function.method != call.method {
@@ -486,6 +511,8 @@ impl<'a> Solver<'a> {
                             site,
                             &format!("{name} uses explicit generic arguments"),
                         );
+                    } else if call.args.get(arg).is_none() {
+                        self.error(file, site, &format!("{name} without its rule argument"));
                     } else if call.args.len() != function.arity {
                         self.error(
                             file,

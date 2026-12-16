@@ -3080,15 +3080,24 @@ const LINE_BOUND: u64 = 16 * BLOCK_BOUND;
 /// lines read. The list is read a line at a time, so its length has no
 /// bound and each line has [`LINE_BOUND`]. A record at the end of the
 /// list without its newline is not read and not counted.
+/// The list's shared `flock` ensures the reader sees only lines that have
+/// survived any append rollback.
 ///
 /// # Errors
 ///
 /// A `suspects.jsonl` that cannot be read, a line past the bound, or a
 /// line after `from` that is no suspect.
+/// [`Error::Held`] when an append still holds the list's lock after
+/// [`crate::store::LIST_WAIT`].
+/// `suspects` returns an error if `suspects.jsonl` resolves to a file
+/// other than the one the reader locked.
 pub(super) fn suspects(root: &Path, from: usize) -> Result<(Vec<Suspect>, usize), Error> {
-    let Some(file) = crate::store::opened_host(&root.join("suspects.jsonl"))? else {
+    let path = root.join("suspects.jsonl");
+    let Some(file) = crate::store::opened_host(&path)? else {
         return Ok((Vec::new(), 0));
     };
+    file.shared(crate::store::LIST_WAIT, &path)
+        .map_err(|error| Error::Held(format!("suspects.jsonl: {error}")))?;
     let mut file = BufReader::new(file);
     let mut suspects = Vec::new();
     let mut lines = 0;
