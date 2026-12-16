@@ -506,6 +506,33 @@ fn a_plain_install_behind_a_filter_that_answers_f_getfd_with_ebadf_adds_its_filt
 }
 
 #[test]
+fn a_listener_install_behind_a_filter_that_answers_f_getfd_with_ebadf_returns_its_listener() {
+    exact_child::run(
+        "seccomp_tests::a_listener_install_behind_a_filter_that_answers_f_getfd_with_ebadf_returns_its_listener",
+        CHILD_DEADLINE,
+        || {
+            install(&get_fd_fails(), 0);
+            let before = filters();
+            let allow = [statement(libc::BPF_RET, 0, libc::SECCOMP_RET_ALLOW)];
+            let listener = install(&allow, LISTENER).expect("a listener install returns one");
+            let listening = listens(&listener);
+            closed(fs::File::from(listener));
+            assert!(listening, "the install returns a listener");
+            assert_eq!(filters(), before + 1, "a listener install adds one filter");
+        },
+    );
+}
+
+#[test]
+fn the_openat_0_case_passes_under_rust_backtrace() {
+    let id = "seccomp_tests::a_plain_install_behind_a_filter_that_answers_openat_with_0_refuses_and_leaves_descriptor_0";
+    let outcome = ExactChild::spawn(id, &[("RUST_BACKTRACE", "1")])
+        .expect("the case's child spawns")
+        .finish(Instant::now() + CHILD_DEADLINE);
+    assert!(exact_child::credited(id, &outcome), "{outcome:?}");
+}
+
+#[test]
 fn a_plain_install_whose_two_status_opens_return_one_number_refuses_and_leaves_it_open() {
     exact_child::run(
         "seccomp_tests::a_plain_install_whose_two_status_opens_return_one_number_refuses_and_leaves_it_open",
