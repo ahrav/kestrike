@@ -25,9 +25,9 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::check::{READING_TAG, check_by};
-use super::commands::{Cased, recorded, worded};
+use super::commands::{Cased, recorded, start_under, worded};
 use super::commands_tests::custody::Cycle;
-use super::commands_tests::{SECOND_BOOT, acts, judge, killed, rebooted, served};
+use super::commands_tests::{Lingering, SECOND_BOOT, acts, judge, killed, rebooted, served};
 use super::hold::{self, Armed, Arming, Header, PIECE, Recording, Tenure, WRITES, Writes};
 use super::instant::Instant;
 use super::instants::Given;
@@ -849,14 +849,20 @@ fn passing_cell() -> Value {
     })
 }
 
-/// Publishes in `state` the report the cell's check leaves of the start `ordinal` with the result `cell`.
-fn check_reported(state: &Path, ordinal: u64, cell: &Value) {
+/// Publishes in `state` the report the cell's check leaves of the start `ordinal` of `(run, cycle)` with the
+/// result `cell`.
+fn check_reported_of(state: &Path, (run, cycle): (&str, u64), ordinal: u64, cell: &Value) {
     let report = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": ordinal, "arm": "event",
+        "form": 1, "run": run, "cycle": cycle, "ordinal": ordinal, "arm": "event",
         "result": cell, "missed_fills": 0,
     });
     let name = record_name("check", ordinal);
     state::publish(state, &name, format!("{report}\n").as_bytes()).unwrap();
+}
+
+/// Publishes in `state` the report the cell's check leaves of the start `ordinal` with the result `cell`.
+fn check_reported(state: &Path, ordinal: u64, cell: &Value) {
+    check_reported_of(state, (RUN, CYCLE), ordinal, cell);
 }
 
 /// A stand-in for the cell's check over `state` whose result is `cell`: as the cell's check does, it publishes
@@ -1152,6 +1158,93 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
         text.contains("\"reason_code\":\"check:3\"") && text.contains("\"format_version\":\"7\""),
         "the cell's own failure stands ahead of the reading's: {text}"
     );
+}
+
+/// The sequence behind a writes record that opens with no header, end to end over one directory. The cycle's
+/// second start refuses the record as its input: its kind's refusal ends the start with 2 ahead of its launch,
+/// the start draws no ordinal and leaves no report. The gated check behind it then prints the cell's passing
+/// result with `ok` false and `check:reading`, and no `READING` line: a start that refused its record never
+/// reads as a pass. The start's own command runs where the case stands in the host's PID namespace; elsewhere
+/// the cell's start ends ahead of its kind, and the case holds the kind's refusal, which that command turns
+/// into its exit.
+#[test]
+fn a_start_that_an_unreadable_header_refuses_leaves_no_report_and_the_check_reads_check_reading() {
+    let mut cycle = Cycle::new();
+    cycle.manifested();
+    cycle.started(1);
+    let base = cycle.base();
+    let entered = tenure_record(&base, 1);
+    state::publish(&cycle.state, &record_name("tenure", 1), entered.as_bytes()).unwrap();
+    (cycle.vars).insert("KESTRIKE_CELL_INSTANT".to_owned(), HELD.name().to_owned());
+    let host = Host::system();
+    let cell = passing_cell();
+    let whole = header(1).line();
+    for planted in ["", "{}\n", "no header\n", whole.trim_end()] {
+        std::fs::write(cycle.state.join(WRITES), planted).unwrap();
+        if host.in_initial_pid_namespace().ok() == Some(true) {
+            let launched = Cell::new(0);
+            let exit = start_under(
+                &cycle.var(),
+                (own_euid(), (0, &host)),
+                |_| Lingering {
+                    ran: Vec::new(),
+                    stopped: Vec::new(),
+                    unit: String::new(),
+                },
+                |_, _, _, _, _, _| {
+                    launched.set(launched.get() + 1);
+                    7
+                },
+            );
+            assert_eq!((exit, launched.get()), (2, 0), "{planted:?}: the start");
+        } else {
+            eprintln!("outside the host's PID namespace: the refusal comes from the start's kind");
+        }
+        let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
+        let refused = worded(&cycle.var(), binder, Given::default()).err();
+        let refused = refused.expect("the start's kind refuses the record");
+        let why = format!("{WRITES} opens with no header of the record");
+        assert!(
+            refused.contains(&why) && refused.ends_with(super::instant::WORDS),
+            "{planted:?}: {refused}"
+        );
+        assert_eq!(
+            last_start(&cycle.state).unwrap(),
+            1,
+            "{planted:?}: no ordinal"
+        );
+        assert_eq!(standing(&cycle.state), Ok(None), "{planted:?}: no report");
+        let stand_in = |printed: &mut Vec<u8>| {
+            check_reported_of(&cycle.state, (&base.run, base.cycle), 1, &cell);
+            tagged(printed, "RESULT", &cell.to_string()).unwrap();
+            tagged(printed, "CLOCK", "{\"source\":\"none\"}").unwrap();
+            0
+        };
+        let mut out = Vec::new();
+        let ended = check_by(&cycle.var(), own_euid(), stand_in, &mut out);
+        assert_eq!(ended, 0, "{planted:?}");
+        let (result, tags) = lines_of(out);
+        assert_eq!(
+            verdict(&result),
+            (false, UNREAD),
+            "{planted:?}: never a pass"
+        );
+        assert_eq!(tags, ["RESULT", "CLOCK"], "{planted:?}");
+    }
+    // The control of the check's half: with the record away, the same check under the control arm prints the
+    // cell's verdict, so the code above is the reading's.
+    let control = |name: &str| match name {
+        "KESTRIKE_CELL_ARM" => Some(OsString::from("control")),
+        name => cycle.var()(name),
+    };
+    let stand_in = |printed: &mut Vec<u8>| {
+        tagged(printed, "RESULT", &cell.to_string()).unwrap();
+        tagged(printed, "CLOCK", "{}").unwrap();
+        0
+    };
+    let mut out = Vec::new();
+    assert_eq!(check_by(&control, own_euid(), stand_in, &mut out), 0);
+    assert_eq!(verdict(&lines_of(out).0), (true, "Warm"));
 }
 
 /// Makes at `path` a state directory as the cell's commands admit one: of mode 0700.
