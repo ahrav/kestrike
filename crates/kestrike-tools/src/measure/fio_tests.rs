@@ -1708,6 +1708,22 @@ fn each_job_of_an_output_holds_the_workload_files_digest() {
             Refusal::Options(name.to_owned()),
             "{name}"
         );
+        let desc = desc_at(OUTPUT, name);
+        let mut restamped = OUTPUT.to_owned();
+        restamped.replace_range(desc.start..desc.start, "0");
+        assert_eq!(
+            refused(&restamped),
+            Refusal::Options(name.to_owned()),
+            "{name}: a desc of another text"
+        );
+        let opening = ",\n      \"desc\" : \"";
+        let mut bare = OUTPUT.to_owned();
+        bare.replace_range(desc.start - opening.len()..desc.end + 1, "");
+        assert_eq!(
+            refused(&bare),
+            Refusal::Options(name.to_owned()),
+            "{name}: no desc"
+        );
     }
 }
 
@@ -4783,6 +4799,11 @@ fn an_output_of_another_workload_shape_or_devices_file_fails_at_a_job_s_options(
     assert_eq!(refusal, Err(Refusal::Short("read-rate-0".to_owned())));
     let refusal = shape_judge(&made(), &shape(), &devices(), longer.as_bytes());
     assert_eq!(refusal, options("prefill-0"));
+    let desc = desc_at(SHAPED, "read-rate-1");
+    let mut restamped = SHAPED.to_owned();
+    restamped.replace_range(desc.start..desc.start, "0");
+    let refusal = shape_judge(&made(), &shape(), &devices(), restamped.as_bytes());
+    assert_eq!(refusal, options("read-rate-1"), "a desc of another text");
 }
 
 fn near(text: &str) -> Vec<String> {

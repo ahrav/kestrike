@@ -186,10 +186,11 @@ bs_unaligned=1, and fio writes the line 'fio: bs_unaligned may not work with raw
 once for each of them, ahead of the JSON. measure-judge fio reads past exactly those two lines, or
 past none, and refuses any other text ahead of the JSON. fio
 truncates the file it is given under --output. Each job
-of JOBFILE holds description=workload_sha256=DIGEST, the SHA-256 of the workload file, and
-measure-judge fio refuses an output that reports another digest or none for a job: an output is
+of JOBFILE holds description=workload_sha256=DIGEST, the SHA-256 of the workload file, and fio
+reports it among a job's options and as its desc. measure-judge fio refuses an output that reports
+another digest or none in either place: an output is
 judged with the workload file its job file was printed from. Of a section of one job a size the
-output reports the digest of the first job and of the last. DEVICE
+output reports the digest of the first job, as desc, and of the last, among its options. DEVICE
 is the word fio takes as its file name, and it names one path: each colon of the path takes one
 added backslash right before it, also where the path already holds a backslash there, and fio takes
 out the added one alone. The word holds no colon without that backslash, no ';', '#' or control

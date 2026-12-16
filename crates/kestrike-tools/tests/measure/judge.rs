@@ -545,9 +545,10 @@ fn a_usage_fault_exits_2_and_states_the_limit_of_the_raw_figures() {
         for sentence in [
             "intended issue of an operation that starts late",
             "holds no wait for a free slot of the queue depth",
-            "refuses an output that reports another digest or none for a job",
-            "Of a section of one job a size the output reports the digest of the first job and of \
-             the last.",
+            "fio reports it among a job's options and as its desc. measure-judge fio refuses an \
+             output that reports another digest or none in either place",
+            "Of a section of one job a size the output reports the digest of the first job, as \
+             desc, and of the last, among its options.",
             "write at requests_per_second times rates.miss_share",
             "its rate plus 1 percent and its slack",
             "The slack is two blocks of each size for a section of one job a size",

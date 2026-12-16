@@ -1077,7 +1077,7 @@ fn judged(
             let desc = members.iter().find(|(key, _)| key == "desc");
             matches!(desc, Some((_, Value::Text(text))) if text == given)
         };
-        if !same || (jobs.len() > 1 && !stamp.is_some_and(stamped)) {
+        if !same || !stamp.is_some_and(stamped) {
             return Err(Refusal::Options(job.name.clone()));
         }
         if let Mode::Shape(devices) = &mode
