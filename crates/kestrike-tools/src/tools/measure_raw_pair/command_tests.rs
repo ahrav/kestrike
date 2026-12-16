@@ -169,7 +169,7 @@ mod on_files {
     use crate::tools::measure_raw_pair::command::{USAGE, decided, judged, ran, recorded, stored};
     use crate::tools::measure_raw_pair::derive::tests::{lost, printed};
     use crate::tools::measure_raw_pair::raw::tests::{
-        COMMIT, WORKLOAD, plan_text, samples, samples_at, tape_sha256, workload,
+        COMMIT, WORKLOAD, held_open, plan_text, samples, samples_at, tape_sha256, workload,
     };
     use crate::tools::measure_raw_pair::raw::{
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
@@ -870,5 +870,45 @@ mod on_files {
         assert!(record.exists(), "the record of the pair that is taken");
         let span = format!("no span of the volume above {SPAN_GIB_MAX} GiB");
         assert!(usage().contains(&span), "the usage states the span");
+    }
+
+    /// `lines` ends at status 1 at a row of a volume's open part that starts with as many rows in flight as the
+    /// queue the raw volume case asks for holds commands, 64 at the fixture's concurrency, with the file's
+    /// path, the row's line and the sentence on standard error, standard output unwritten and no record made.
+    /// The volume's fixture file with every open row ended at the part's end is refused at its 65th open row,
+    /// at line 67, which starts with 64 rows in flight, and so is the file whose first 64 open rows end there.
+    /// The file whose first 63 open rows end there, with each row behind them ended as the next starts, gives
+    /// seven lines and the record. The usage states the count.
+    #[test]
+    fn lines_ends_at_a_volume_s_open_row_that_starts_with_the_case_s_queue_in_flight() {
+        let (scratch, paths) = planted("raw-pair-flight");
+        let record = scratch.0.join("record.json");
+        let held = |rows: usize| {
+            let mut held = paths.clone();
+            held[1] = scratch.0.join(format!("held-{rows}-volume.samples"));
+            fs::write(&held[1], held_open(Which::Volume, 4, rows)).unwrap();
+            held
+        };
+        for rows in [3000, 64] {
+            let flown = held(rows);
+            let (status, out, err) = recorded_run(&flown, &record);
+            assert_eq!((status, out.as_str()), (1, ""), "{rows} rows");
+            let reason = "starts with the 64 rows of the part open in flight";
+            assert_eq!(
+                err,
+                format!("measure-raw-pair: {:?}: line 67: {reason}\n", flown[1])
+            );
+            assert!(absent(&record), "no record for a refused file");
+        }
+        let (status, out, _) = recorded_run(&held(63), &record);
+        assert_eq!(
+            (status, out.lines().count()),
+            (0, 7),
+            "63 rows in flight at the start of each row behind them"
+        );
+        assert!(record.exists(), "the record of the pair that is taken");
+        let count =
+            "than the commands of that queue on the volume, where a row takes a command or more";
+        assert!(usage().contains(count), "the usage states the count");
     }
 }

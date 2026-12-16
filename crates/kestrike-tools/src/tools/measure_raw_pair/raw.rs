@@ -33,8 +33,10 @@
 //! - `open` has depth 0 and holds the open section's first `rate * steady_s` rows: row `i` is intended at the
 //!   part's begin plus the tape's offset and carries the tape row's class, with the operation its tape key
 //!   gives it: a read or a hit for a key of the population, a write or a fill for a key above it. On the wire at
-//!   most [`SLOTS`] of its rows are in flight at a row's start, the exchanges a pinger holds at once. The
-//!   volume's open part is held to no such count: the header names no queue that the driver granted.
+//!   most [`SLOTS`] of its rows are in flight at a row's start, the exchanges a pinger holds at once, and on the
+//!   volume at most [`queue`] of the workload's `concurrency`: a row takes a command or more of the queue the
+//!   raw volume case asks for, and the case starts a row only where the queue has a free entry for each of its
+//!   commands.
 //! - The rate parts have the depths 1 and `concurrency`, run for `saturation_s` or longer, and hold their one
 //!   operation over the classes of their tape section in order, from its first row again behind its last; each
 //!   row is intended at its start, and at most the part's depth of rows are in flight at a row's start, a row
@@ -103,7 +105,7 @@ pub const SPAN_MAX_US: u64 = u32::MAX as u64;
 
 /// The commands the raw volume case asks its driver to hold for a workload of `concurrency`, the case's `queue`:
 /// [`QUEUE_PER_OBJECT`] for each object in flight, and [`QUEUE`] at least. The driver grants that queue or a
-/// shorter one, so no run of the case holds more commands in flight.
+/// shorter one, so no run of the case holds more commands, or more rows of a command or more each, in flight.
 pub fn queue(concurrency: u64) -> u64 {
     concurrency.saturating_mul(QUEUE_PER_OBJECT).max(QUEUE)
 }
@@ -648,10 +650,9 @@ impl<R: BufRead> Opened<R> {
 
     /// Reads the rows of the part `name`, which begins at `begin_us` and has the depth `depth`, up to its
     /// closing line, and returns them with the part's end and the largest start of a row behind its intended
-    /// send. Each row is held to what `schedule` gives it and
-    /// starts at or behind the row before it, a rate part holds at most `depth` rows in flight and the wire's
-    /// open part at most [`SLOTS`], and a part holds
-    /// at most `cap` rows.
+    /// send. Each row is held to what `schedule` gives it and starts at or behind the row before it. A rate part
+    /// holds at most `depth` rows in flight, the wire's open part at most [`SLOTS`] and the volume's at most
+    /// [`queue`] of the workload's `concurrency`, and a part holds at most `cap` rows.
     fn rows(
         &mut self,
         name: &str,
@@ -662,11 +663,12 @@ impl<R: BufRead> Opened<R> {
         let (mut samples, mut last_us, mut started_us) = (Vec::new(), begin_us, begin_us);
         let mut lag_us = 0;
         // The rows in flight at the most: a rate part's depth. The open part has the depth 0: on the wire its
-        // rows take the pinger's slots, and on the volume no count holds them.
+        // rows take the pinger's slots, and on the volume a command or more each of the queue the raw volume
+        // case asks for.
         let ceiling = match (depth, self.which) {
-            (0, Which::Wire) => Some(SLOTS),
-            (0, Which::Volume) => None,
-            _ => Some(depth),
+            (0, Which::Wire) => SLOTS,
+            (0, Which::Volume) => queue(self.concurrency),
+            _ => depth,
         };
         let mut flight = Flight {
             ceiling,
@@ -696,8 +698,7 @@ impl<R: BufRead> Opened<R> {
                 return Err(self.lines.refused("starts ahead of the row before it"));
             }
             if !flight.takes(start_us, sample.end_us) {
-                let held = ceiling.unwrap_or(depth);
-                let fault = format!("starts with the {held} rows of the part {name} in flight");
+                let fault = format!("starts with the {ceiling} rows of the part {name} in flight");
                 return Err(self.lines.refused(fault));
             }
             started_us = start_us;
@@ -752,9 +753,9 @@ fn closing(value: &Value, name: &str, (begin_us, last_us): (u64, u64)) -> Result
 }
 
 /// The rows of a part that are in flight, by their ends: a row is in flight from its start up to its end.
-/// `ceiling` is the most rows in flight at a row's start, and `None` holds the rows to no count.
+/// `ceiling` is the most rows in flight at a row's start.
 struct Flight {
-    ceiling: Option<u64>,
+    ceiling: u64,
     ends: BinaryHeap<Reverse<u64>>,
 }
 
@@ -762,11 +763,8 @@ impl Flight {
     /// Takes a row that starts at `start_us`, at or behind the start of each row taken before it, and ends at
     /// `end_us`, and returns whether fewer than the ceiling's rows were in flight at its start. A row that ended
     /// at or ahead of `start_us` is in flight no longer: a case reads the clock for an end ahead of the clock
-    /// for the start that takes its place. With no ceiling every row is taken.
+    /// for the start that takes its place.
     fn takes(&mut self, start_us: u64, end_us: u64) -> bool {
-        let Some(ceiling) = self.ceiling else {
-            return true;
-        };
         while self
             .ends
             .peek()
@@ -774,7 +772,7 @@ impl Flight {
         {
             self.ends.pop();
         }
-        let room = (self.ends.len() as u64) < ceiling;
+        let room = (self.ends.len() as u64) < self.ceiling;
         self.ends.push(Reverse(end_us));
         room
     }

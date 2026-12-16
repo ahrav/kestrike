@@ -45,8 +45,8 @@ header's facts are those the sizes give; the workload's concurrency objects of t
 that block and transfer, no more commands than the queue the raw volume case asks its driver for, 4 for
 each object of the concurrency and 64 at least, since the case refuses a plan whose objects in flight take
 more commands than its driver holds; its open part holds the open section's first rate * steady_s rows with
-their offsets, operations and classes, and on the wire no more than 1024 rows in flight, a pinger's slots;
-its rate parts
+their offsets, operations and classes, and no more rows in flight than 1024 on the wire, a pinger's slots,
+and than the commands of that queue on the volume, where a row takes a command or more; its rate parts
 hold the depths 1 and concurrency, span saturation_s or longer, hold
 their section's classes in order and hold no more rows in flight than their depth; the rows of a part stand
 in the order they started; a row of either file ends at most 4294967295 microseconds behind its start; and a

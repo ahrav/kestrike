@@ -5,8 +5,8 @@
 use std::io::{self, BufRead, BufReader, Read};
 
 use super::{
-    COMMANDS_MAX, LINE_MAX_BYTES, LOST_US, Opened, Part, Raw, Refused, SLOTS, SPAN_GIB_MAX,
-    SPAN_MAX_US, STRIPE_DATAGRAMS, Sample, Which, queue,
+    COMMANDS_MAX, LINE_MAX_BYTES, LOST_US, Opened, Part, QUEUE, QUEUE_PER_OBJECT, Raw, Refused,
+    SLOTS, SPAN_GIB_MAX, SPAN_MAX_US, STRIPE_DATAGRAMS, Sample, Which, queue,
 };
 use crate::measure::reader::{Value, parse};
 use crate::measure::sha256;
@@ -406,6 +406,41 @@ fn delayed(which: Which, wait_us: u64, span_us: u64) -> String {
         let start = stamps(line)[0] + wait_us;
         with_stamps(line, [stamps(line)[0], start, start + span_us])
     })
+}
+
+/// The fixture file of `which` and seed 3 for the workload at `concurrency`, with its first `rows` open rows,
+/// from line 3, ended at the open part's end, lost on the wire by that length, and each open row behind them
+/// but the last ended at the next row's start. The first `rows` rows stay in flight to the part's end, and of
+/// the rows behind them none is in flight at the start of the next.
+pub(crate) fn held_open(which: Which, concurrency: u64, rows: usize) -> String {
+    let text = samples_at(which, 3, (concurrency, 1));
+    let far = BEGIN_US + 6_020_000;
+    let outcome = match which {
+        Which::Wire => "\"lost\"",
+        Which::Volume => "\"ok\"",
+    };
+    // Each line's start where it is a row, for the row ahead of it.
+    let starts: Vec<u64> = text
+        .lines()
+        .map(|row| match row.starts_with('[') {
+            true => stamps(row)[1],
+            false => 0,
+        })
+        .collect();
+    let rewritten = |(index, row): (usize, &str)| {
+        let at = index + 1;
+        if (3..3 + rows).contains(&at) {
+            let [intended, started, _] = stamps(row);
+            let row = with_stamps(row, [intended, started, far]).expect("a row");
+            row.replace("\"ok\"", outcome) + "\n"
+        } else if (3 + rows..3002).contains(&at) {
+            let [intended, started, _] = stamps(row);
+            with_stamps(row, [intended, started, starts[index + 1]]).expect("a row") + "\n"
+        } else {
+            format!("{row}\n")
+        }
+    };
+    text.lines().enumerate().map(rewritten).collect()
 }
 
 /// The reader takes both fixture files of either seed: five parts at the depths 0, 1, 4, 1 and 4, the open part
@@ -1188,64 +1223,62 @@ fn a_rate_part_holds_at_most_its_depth_of_rows_in_flight() {
 }
 
 /// The wire's open part holds at most 1,024 rows in flight at a row's start, the exchanges a pinger holds at
-/// once, and the volume's open part is held to no count. The fixture's first open rows are made to end two
-/// seconds behind the start of the 1,025th, lost on the wire by that length, and each row behind them ends as
-/// the next starts. With the first 1,023 rows made so, the 1,024th starts with 1,023 in flight, and the file
-/// is read. With the first 1,024 made so, the 1,025th, at line 1,027, starts with 1,024 in flight: the wire's
-/// file is refused at that line, and the volume's is read.
+/// once. The fixture's first open rows are made to end at the part's end, lost by that length, and each row
+/// behind them ends as the next starts. With the first 1,023 rows made so, each row behind them starts with
+/// 1,023 in flight, and the file is read. With the first 1,024 made so, the 1,025th, at line 1,027, starts
+/// with 1,024 in flight, and the file is refused at that line.
 #[test]
 fn the_wire_s_open_part_holds_at_most_a_pinger_s_slots_of_rows_in_flight() {
     assert_eq!(SLOTS, 1024);
-    for which in [Which::Wire, Which::Volume] {
-        let text = samples(which, 3);
-        let start = |at: usize| stamps(line(&text, at))[1];
-        let far = start(1027) + 2_000_000;
-        let outcome = match which {
-            Which::Wire => "\"lost\"",
-            Which::Volume => "\"ok\"",
-        };
-        // The file with its first `rows` open rows, from line 3, ended at `far`, and each open row behind
-        // them that starts ahead of `far` ended at the next row's start.
-        let held = |rows: usize| {
-            let rewritten = |(index, row): (usize, &str)| {
-                let at = index + 1;
-                if (3..3 + rows).contains(&at) {
-                    let [intended, started, _] = stamps(row);
-                    let row = with_stamps(row, [intended, started, far]).expect("a row");
-                    row.replace("\"ok\"", outcome) + "\n"
-                } else if (3 + rows..3002).contains(&at) && start(at) < far {
-                    let [intended, started, _] = stamps(row);
-                    with_stamps(row, [intended, started, start(at + 1)]).expect("a row") + "\n"
-                } else {
-                    format!("{row}\n")
-                }
-            };
-            text.lines().enumerate().map(rewritten).collect::<String>()
-        };
-        let taken = |text: &str| {
-            let read = read(which, text).map(|_| ());
+    let read = read(Which::Wire, &held_open(Which::Wire, 4, 1023));
+    assert!(
+        read.is_ok(),
+        "1,023 rows in flight at the start of each row behind them: {read:?}"
+    );
+    assert_eq!(
+        refusal(Which::Wire, &held_open(Which::Wire, 4, 1024)),
+        (
+            1027,
+            "starts with the 1024 rows of the part open in flight".to_owned()
+        )
+    );
+}
+
+/// The volume's open part holds at most the commands of the queue the raw volume case asks for in flight at a
+/// row's start, since a row takes a command or more: four commands for each object of the workload's
+/// `concurrency` and 64 at least, so 64 at the fixture's concurrency of 4 and 68 at a concurrency of 17. The
+/// fixture's first open rows are made to end at the part's end, and each row behind them ends as the next
+/// starts. With a row fewer than the queue's commands made so, each row behind them starts with that many in
+/// flight, and the file is read. With the queue's count of rows made so, the row behind them, at line 67 or
+/// 71, starts with the queue's count in flight, and the file is refused at that line; so is the file whose
+/// every open row ends at the part's end, at the same row.
+#[test]
+fn the_volume_s_open_part_holds_at_most_the_commands_of_the_case_s_queue_in_flight() {
+    assert_eq!((QUEUE, QUEUE_PER_OBJECT), (64, 4));
+    assert_eq!(
+        [queue(1), queue(4), queue(16), queue(17), queue(1024)],
+        [64, 64, 64, 68, 4096],
+        "the commands the raw volume case asks its driver to hold"
+    );
+    for (concurrency, held) in [(4, 64), (17, 68)] {
+        let workload = workload_at(concurrency, 1);
+        let taken = |rows: usize| {
+            let text = held_open(Which::Volume, concurrency, rows);
+            let read = read_for(Which::Volume, &text, &workload).map(|_| ());
             read.map_err(|refused| (refused.line, refused.reason))
         };
         assert_eq!(
-            taken(&held(1023)),
+            taken(held - 1),
             Ok(()),
-            "1,023 rows in flight at the start of the row behind them"
+            "a row fewer than the queue's commands in flight at depth {concurrency}"
         );
-        let above = held(1024);
-        match which {
-            Which::Wire => assert_eq!(
-                refusal(which, &above),
-                (
-                    1027,
-                    "starts with the 1024 rows of the part open in flight".to_owned()
-                )
-            ),
-            Which::Volume => assert_eq!(
-                taken(&above),
-                Ok(()),
-                "the volume's open part is held to no count"
-            ),
-        }
+        let reason = format!("starts with the {held} rows of the part open in flight");
+        assert_eq!(taken(held), Err((held + 3, reason.clone())));
+        assert_eq!(
+            taken(3000),
+            Err((held + 3, reason)),
+            "every open row ends at the part's end"
+        );
     }
 }
 
