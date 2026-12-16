@@ -4818,9 +4818,10 @@ fn held_invalidate_cell(
 /// the coverage write committed or was dropped, and serves every other warm object with its exact bytes. Cells 3
 /// and 4 turn the replay's exclusion off and read the two excluders apart: with the page committed the fenced
 /// coverage alone keeps the object out, and with it dropped nothing does, so the successor serves the key's earlier
-/// version, the object the INVALIDATE removed, with its exact bytes. Cell 4 is the one place the history reaches an
-/// unacknowledged INVALIDATE that left neither a committed page nor a replayed removal; production's replay reaches
-/// it in no cell.
+/// version, the object the INVALIDATE removed, with its exact bytes. The dropped-page control suppresses the effect
+/// of the decoded removal on the successor's exclusion set; it does not suppress the removal record on the medium.
+/// What the successor serves where neither the fenced coverage nor the replay excludes the key is observed in cell 4
+/// and nowhere in production's run of this history.
 #[test]
 fn a_successor_answers_missing_for_an_invalidate_held_at_the_stop_of_mutations_by_each_excluder_alone()
  {
