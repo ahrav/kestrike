@@ -447,11 +447,11 @@ impl Table {
         self.closed || !self.cancels.is_empty() || !self.inbox.is_empty()
     }
 
-    /// The next piece of work for the polling side's turn at `now_us`: each cancel, then each queued request in submit order. A request queued at or after its deadline never starts and gets `Expired`, stamped `now_us`.
+    /// The next piece of work for the polling side's turn at `now_us`: each cancel, then each queued request in submit order. A request queued at or after its deadline never starts and gets `Expired`, stamped `now_us`. Once admission is closed it hands out cancels alone: a queued request starts no more and ends at its deadline or at the stop.
     pub fn next(&mut self, now_us: u64) -> Option<Work> {
-        if let Some(entry) = self.cancels.pop(&mut self.entries) {
-            self.entries[entry as usize].cancelled = false;
-            return Some(Work::Cancel { entry });
+        if let Some(at) = self.cancels.pop(&mut self.entries) {
+            self.entries[at as usize].cancelled = false;
+            return Some(Work::Cancel { entry: at });
         }
         let at = self.inbox.head;
         // Behind the close the stop ends what is queued, with each buffer in its entry.
@@ -526,7 +526,7 @@ impl Table {
         }
     }
 
-    /// Closes admission: every later lend, put and submit is refused `Stopped`. Requests the table holds go on.
+    /// Closes admission: every later lend, put and submit is refused `Stopped`. A request the polling side holds goes on; a queued one starts no more and ends at its deadline or at the stop.
     pub fn close(&mut self) {
         self.closed = true;
     }
