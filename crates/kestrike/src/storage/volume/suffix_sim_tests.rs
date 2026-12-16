@@ -913,11 +913,12 @@ struct RemovalSeen {
     damage: u32,
     tails: u32,
     installed: u64,
-    /// The LSN of the removal's block, and the certified end the load raised for the tenure's suffix, which is the
-    /// LSN to which it read the suffix whole: its first hole, or its recorded end where it has none; `None` when
-    /// the load did not end open or raised no end, as where the store record's certified end stands at that LSN.
+    /// The LSN of the removal's block, and the certified ends the load raised, as `Volume::certified` gave them:
+    /// for each suffix it raised, the pair of the suffix's session and the LSN to which the load read that suffix
+    /// whole, which is its first hole, or its recorded end where it has none; `None` when the load did not end
+    /// open or raised no end, as where the store record's certified end stands at that LSN.
     r: u64,
-    whole: Option<u64>,
+    raised: Option<Vec<(u64, u64)>>,
     /// What the lookups of the entry's key and of each bystander's gave, the bystanders in publication order;
     /// `None` and empty when the load did not end open.
     removed: Option<Looked>,
@@ -1201,7 +1202,7 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
                 tails: warm.suffix_tails,
                 installed: warm.installed,
                 r,
-                whole: None,
+                raised: None,
                 removed: None,
                 bystanders: Vec::new(),
             };
@@ -1209,10 +1210,7 @@ fn damaged_removal(removal: Removal, at_rest: AtRest, draw: &RemovalDraw) -> Rem
                 return seen;
             }
             live(storage, volume);
-            seen.whole = match volume.certified().as_deref() {
-                Some(&[(of, end)]) if of == session => Some(end),
-                _ => None,
-            };
+            seen.raised = volume.certified();
             let mut reader = storage.register().unwrap();
             let mut looked = |n: u8| {
                 lookup(&mut reader, &key(n), 4).map(|lease| {
@@ -1234,17 +1232,17 @@ fn judge_removal(seen: &RemovalSeen) {
     use Removal::{EvictedRefilled, Replaced, ReplacedRefilled};
     let draw = &seen.draw;
     let intact = seen.at_rest == Intact;
-    // The load read the suffix whole to its first hole and raises the certified end to it. Where the drawn
-    // certified end is r itself, a hole at r raises none, and any other first hole of a replay from r lies above r
-    // and raises one.
+    // The load read the suffix whole to its first hole and raises the certified end to it, for the tenure's suffix
+    // and for no other. Where the drawn certified end is r itself, a hole at r raises none, and any other first
+    // hole of a replay from r lies above r and raises one.
     let end = seen.r + u64::from(intact);
-    let hole = (end > draw.certified).then_some(end);
+    let raised = (end > draw.certified).then(|| vec![(predecessor_session().get(), end)]);
     assert_eq!(
-        (seen.outcome, seen.damage, seen.tails, seen.whole),
-        (MetadataOutcome::Open, 0, 1, hole),
+        (seen.outcome, seen.damage, seen.tails, &seen.raised),
+        (MetadataOutcome::Open, 0, 1, &raised),
         "the load ends open and reports no suffix damage and one tail, which behind the damage is block r, the \
          first hole of the suffix, and behind the intact block the block after it, and it raises the certified \
-         end to that hole unless the store record's stands there: {seen:?}"
+         end to that hole, for the tenure's suffix alone, unless the store record's stands there: {seen:?}"
     );
     let entry = key(draw.entry);
     let own = bytes(&entry, &draw.body(draw.entry));
@@ -1408,6 +1406,40 @@ fn negative_control_a_record_of_the_removed_identity_that_carries_the_refills_by
         "premise: the read of the planted record completes with the refill's published bytes: {seen:?}"
     );
     judge_removal(&seen);
+}
+
+/// The load's judgment holds the certified ends the load raised as the whole list. Under the pinned root whose
+/// drawn certified end is the LSN of the removal's block, the damaged run raises no end and passes the judgment.
+/// The same run with one raised pair of another session, and with a pair of the tenure's session beside a second
+/// pair, fails the judgment by the load's assertion each time.
+#[test]
+fn the_load_judgment_of_the_damaged_remove_block_history_rejects_a_raised_end_of_another_session_and_a_second_raised_end()
+ {
+    let draw = RemovalDraw::of(REMOVAL_ROOTS[2]);
+    let mut seen = damaged_removal(Removal::EvictedRefilled, AtRest::Damaged, &draw);
+    assert_eq!(
+        (draw.certified, &seen.raised),
+        (seen.r, &None),
+        "premise: the root draws the certified end at the removal's block and the load raised no end: {seen:?}"
+    );
+    judge_removal(&seen);
+    let session = predecessor_session().get();
+    let other = session + 1;
+    for raised in [
+        vec![(other, seen.r)],
+        vec![(session, seen.r + 1), (other, seen.r + 1)],
+    ] {
+        seen.raised = Some(raised);
+        let words = std::panic::catch_unwind(|| judge_removal(&seen))
+            .err()
+            .and_then(|panic| panic.downcast::<String>().ok());
+        assert!(
+            words.is_some_and(
+                |words| words.contains("the load ends open and reports no suffix damage")
+            ),
+            "the load's judgment rejects the raised ends by its own assertion: {seen:?}"
+        );
+    }
 }
 
 /// A checkpoint of the predecessor's session at slot 0 below every pass counter, which the store step tests'
