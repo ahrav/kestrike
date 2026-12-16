@@ -518,14 +518,14 @@ fn a_link_planted_at_state_is_refused_and_its_target_receives_no_byte() {
 /// Running this test alone in the child isolates its descriptor allocations from other tests.
 #[test]
 fn a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child() {
-    crate::exact_child::run(
+    super::tools_tests::on_a_table_of_its_own_in_a_child(
         "storage::device::spdk::hardware_tests::cell::device_tests::a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child",
-        std::time::Duration::from_secs(60),
+        &[],
         written_on_each_side_of_a_split_descriptor_table,
     );
 }
 
-fn written_on_each_side_of_a_split_descriptor_table() {
+fn written_on_each_side_of_a_split_descriptor_table() -> bool {
     use std::os::fd::{AsRawFd, FromRawFd};
     let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
     let state = scratch.path().join("state");
@@ -561,7 +561,7 @@ fn written_on_each_side_of_a_split_descriptor_table() {
         })
     };
     let Some(split) = std::thread::scope(|scope| scope.spawn(unshared).join().unwrap()) else {
-        return eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
+        return false;
     };
     let split = split.unwrap();
     let number = split.file_name().and_then(|number| number.to_str());
@@ -583,6 +583,7 @@ fn written_on_each_side_of_a_split_descriptor_table() {
     assert_eq!(named, Some((other.device, other.inode)), "{kept}");
     let nothing = Vec::<std::ffi::OsString>::new();
     assert_eq!(listed(other.path()), nothing, "the leader's directory");
+    true
 }
 
 #[test]
@@ -943,14 +944,14 @@ fn a_build_scratch_s_cleanup_stops_at_its_entry_budget_and_leaves_a_directory_be
 #[test]
 fn a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_removes_its_tree_and_leaves_the_leader_s_directory()
  {
-    crate::exact_child::run(
+    super::tools_tests::on_a_table_of_its_own_in_a_child(
         "storage::device::spdk::hardware_tests::cell::device_tests::a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_removes_its_tree_and_leaves_the_leader_s_directory",
-        std::time::Duration::from_secs(60),
+        &[],
         dropped_on_a_thread_with_a_descriptor_table_of_its_own,
     );
 }
 
-fn dropped_on_a_thread_with_a_descriptor_table_of_its_own() {
+fn dropped_on_a_thread_with_a_descriptor_table_of_its_own() -> bool {
     use std::os::fd::{AsRawFd, FromRawFd};
     let other = BuildScratch::new();
     put(&other.path().join("sentinel"), b"kept").unwrap();
@@ -973,7 +974,7 @@ fn dropped_on_a_thread_with_a_descriptor_table_of_its_own() {
     let thread = std::thread::spawn(unshared);
     let Ok(held) = numbered.recv() else {
         assert_eq!(thread.join().unwrap(), None);
-        return eprintln!("not run: this host refuses `unshare(CLONE_FILES)`");
+        return false;
     };
     // SAFETY: After `unshare`, the thread's `File` owns `held` in its private table. This function owns the leader's copy, which `dup3` replaces.
     let leader = unsafe { libc::dup3(other.root.as_raw_fd(), held, libc::O_CLOEXEC) };
@@ -990,6 +991,7 @@ fn dropped_on_a_thread_with_a_descriptor_table_of_its_own() {
     assert_eq!(sentinel.ok().as_deref(), Some("kept"), "the leader's file");
     assert!(absent(&root), "the thread's fixture behind the drop");
     drop(leader);
+    true
 }
 
 #[test]
@@ -4491,9 +4493,6 @@ fn each_rig_closes_the_volume_in_the_arm_that_latches_a_read_step_failure_ahead_
     }
 }
 
-/// A rig attaches under the pair its sessions were drawn under: `Bound::over` and `tenure` take the fixture pair that
-/// `device::authorities` draws under, and `Spdk::start` forwards `pair` through `start_by` to `binding::attach`. Each
-/// of those three bodies names `pair` once, so a further spelling there fails the case.
 #[test]
 fn the_measure_rig_and_the_fixture_owner_s_rig_attach_under_the_fixture_pair() {
     fn body<'s>(source: &'s str, from: &str, end: &str) -> Vec<&'s str> {

@@ -86,20 +86,21 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-const CREDITED: [&str; 28] = [
-    "binding/held_log/tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
-    "binding/held_log/tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
+const CREDITED: [&str; 29] = [
+    "binding/held_log_tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
+    "binding/held_log_tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
+    "binding/held_log_tests.rs the_drain_ends_an_unterminated_last_line_ahead_of_its_count_and_empties_the_buffer_on_a_refused_write run crate::exact_child",
+    "binding/held_log_tests.rs the_stop_mark_s_hold_writes_the_held_lines_aside_while_it_writes_the_mark_again run crate::exact_child",
+    "binding/held_log_tests.rs a_second_thread_s_hold_is_refused_under_a_live_hold_that_keeps_the_lines_of_both_threads run crate::exact_child",
     "binding/kinds_tests.rs a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replacement_standing spawn crate::exact_child",
     "binding_tests.rs a_link_or_a_fifo_at_the_mappings_name_is_refused_with_nothing_released .output() _quiet",
     "binding_tests.rs a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write spawn_under crate::exact_child",
     "binding_tests.rs a_driver_substituted_behind_the_guard_s_own_unbind_is_refused_behind_the_admitted_record_s_restore .output() _quiet",
-    "commands_tests.rs stalled_with .spawn() quiet",
+    "commands_tests.rs stalled_by .spawn() quiet",
     "commands_tests.rs with_private_descriptor_table unshare _quiet",
-    "device_tests.rs a_writer_through_with_state_on_each_side_of_a_split_descriptor_table_reaches_the_state_child run crate::exact_child",
     "device_tests.rs written_on_each_side_of_a_split_descriptor_table unshare _quiet",
     "device_tests.rs a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing run crate::exact_child",
     "device_tests.rs written_where_another_directory_holds_the_roots_number unshare _quiet",
-    "device_tests.rs a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_removes_its_tree_and_leaves_the_leader_s_directory run crate::exact_child",
     "device_tests.rs dropped_on_a_thread_with_a_descriptor_table_of_its_own unshare _quiet",
     "device_tests.rs a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader run crate::exact_child",
     "extend_tests.rs launched .spawn() quiet",

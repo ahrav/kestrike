@@ -5531,44 +5531,21 @@ const CLEANUP_ALONE: &str = concat!(
     "a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store",
 );
 const TABLE_REFUSED: &str = "KESTRIKE_CELL_CASE_TABLE_REFUSED";
-const FORCED: &str = "the refusal is forced";
-const REMOVED: &str = "the store is removed";
-const NOT_RUN: &str = "not run: the thread has no descriptor table of its own";
-
-fn cleaned_alone(forced: bool) -> bool {
-    let mode = if forced { "1" } else { "0" };
-    let env = [(TABLE_REFUSED, mode)];
-    let reports = super::tools_tests::told_by_a_child_this_process_reaps(CLEANUP_ALONE, &env);
-    let told = reports.iter().any(|line| line == FORCED);
-    assert_eq!(
-        told, forced,
-        "the child's refusal is its starter's: {reports:?}"
-    );
-    let ends = reports.iter().map(String::as_str);
-    let ends: Vec<&str> = ends
-        .filter(|line| [REMOVED, NOT_RUN].contains(line))
-        .collect();
-    match ends[..] {
-        [REMOVED] => true,
-        [NOT_RUN] => false,
-        _ => panic!("the child reports one end of its cleanup: {reports:?}"),
-    }
-}
 
 #[test]
 fn a_store_cleanup_on_a_thread_with_a_descriptor_table_of_its_own_removes_the_store() {
-    if crate::exact_child::is_child(CLEANUP_ALONE) {
-        return removed_on_a_thread_with_a_descriptor_table_of_its_own();
-    }
-    if !cleaned_alone(false) {
-        eprintln!("{NOT_RUN}: this host refuses `unshare(CLONE_FILES)`");
-    }
+    super::tools_tests::on_a_table_of_its_own_in_a_child(
+        CLEANUP_ALONE,
+        &[(TABLE_REFUSED, "0")],
+        removed_on_a_thread_with_a_descriptor_table_of_its_own,
+    );
 }
 
 #[test]
 fn a_store_cleanup_on_a_thread_refused_a_descriptor_table_of_its_own_is_told_as_not_run() {
+    let env = [(TABLE_REFUSED, "1")];
     assert!(
-        !cleaned_alone(true),
+        !super::tools_tests::ran_in_a_child_this_process_reaps(CLEANUP_ALONE, &env),
         "a child whose thread removed nothing counts as a cleanup"
     );
 }
@@ -5576,47 +5553,52 @@ fn a_store_cleanup_on_a_thread_refused_a_descriptor_table_of_its_own_is_told_as_
 #[test]
 fn a_store_cleanup_whose_starter_inherits_the_refusal_marker_ends_as_one_whose_starter_holds_none()
 {
+    const SPLIT_ALONE: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::device_tests::",
+        "a_build_scratch_dropped_on_a_thread_with_a_descriptor_table_of_its_own_",
+        "removes_its_tree_and_leaves_the_leader_s_directory",
+    );
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
-    let skips = |marker: Option<&str>| {
-        let said = scratch.path().join(marker.map_or("unmarked", |_| "marked"));
-        let mut starter = super::tools_tests::launcher(CLEANUP_ALONE, &said);
+    let skips = |case: &str, marker: Option<&str>, stream: &str| {
+        let said = scratch.path().join(stream);
+        let mut starter = super::tools_tests::launcher(case, &said);
         starter.arg("--nocapture");
         starter.envs(marker.map(|mode| (TABLE_REFUSED, mode)));
         let clock = super::measure::clock_us;
-        let ran = super::commands_tests::ran_as_a_child(CLEANUP_ALONE, starter, true, clock);
+        let ran = super::commands_tests::ran_as_a_child(case, starter, true, clock);
         let said = std::fs::read_to_string(&said).unwrap();
         let (status, printed) = ran.unwrap_or_else(|ran| panic!("{}\n{said}", String::from(ran)));
         let passed = status.success() && printed.contains("test result: ok. 1 passed; 0 failed");
-        assert!(passed, "{marker:?}: {status:?}\n{printed}\n{said}");
+        assert!(passed, "{case} {marker:?}: {status:?}\n{printed}\n{said}");
         said.lines()
-            .filter(|line| line.starts_with(NOT_RUN))
+            .filter(|line| line.starts_with("not run"))
             .count()
     };
-    let unmarked = skips(None);
-    assert!(unmarked <= 1, "a starter tells one end: {unmarked}");
+    let host = skips(SPLIT_ALONE, None, "split");
+    assert!(host <= 1, "a starter tells one end: {host}");
+    let unmarked = skips(CLEANUP_ALONE, None, "unmarked");
     assert_eq!(
-        skips(Some("1")),
-        unmarked,
+        unmarked, host,
+        "a store cleanup with no marker asks the host"
+    );
+    let marked = skips(CLEANUP_ALONE, Some("1"), "marked");
+    assert_eq!(
+        marked, host,
         "the starter's marker reached its cleanup's child"
     );
-    if unmarked == 1 {
-        eprintln!("{NOT_RUN}: this host refuses `unshare(CLONE_FILES)` to both starters");
+    if host == 1 {
+        eprintln!("not run: this host refuses `unshare(CLONE_FILES)` to each starter");
     }
 }
 
-fn removed_on_a_thread_with_a_descriptor_table_of_its_own() {
-    use crate::exact_child::{entered, report};
-    report(&entered(CLEANUP_ALONE));
+fn removed_on_a_thread_with_a_descriptor_table_of_its_own() -> bool {
     let scratch = Scratch::new();
     let dir = scratch.path().to_owned();
     let store = dir.join(crate::soak::STORE_DIR);
     private(&store);
     put(&store.join("watermark"), b"kept").unwrap();
     let forced = std::env::var_os(TABLE_REFUSED).is_some_and(|mode| mode == "1");
-    if forced {
-        report(FORCED);
-    }
     let unshared = move || {
         let _quiet = super::binding::spawn_quiet();
         let status = match forced {
@@ -5629,7 +5611,7 @@ fn removed_on_a_thread_with_a_descriptor_table_of_its_own() {
     match std::thread::spawn(unshared).join().unwrap() {
         None => {
             assert!(store.exists(), "a thread refused its table removes nothing");
-            report(NOT_RUN);
+            false
         }
         Some(removed) => {
             assert_eq!(removed, Ok(()));
@@ -5638,7 +5620,7 @@ fn removed_on_a_thread_with_a_descriptor_table_of_its_own() {
                 left, 0,
                 "the removal leaves the store, its staged copy or its marker"
             );
-            report(REMOVED);
+            true
         }
     }
 }
