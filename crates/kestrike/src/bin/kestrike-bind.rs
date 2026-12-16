@@ -36,21 +36,25 @@
 //! link line's name, and it finds another device under either only in the
 //! link listing it reads. That listing hides such a device behind a link's
 //! alias that holds a newline, and a listing the kernel interrupted, which
-//! `ip` prints with a warning and ends with success, is read as whole. A
-//! link's alias that holds a backslash ahead of the words `altname if<N>`
+//! `ip` prints with a warning and ends with success, is read as whole.
+//! Another device's alias that holds a backslash ahead of the words
+//! `altname if<N>`
 //! reads as that alternative name, since `ip` prints the alias's backslash
 //! as it prints its own separator: the release then fails at its `network`
-//! step with the mappings file kept, while the alias stands. The host's
+//! step with the mappings file kept, while the alias stands; the ENI's own
+//! alias fails no release. The host's
 //! table names file names no routing table `all`: a bind and a release ask
 //! `ip` for the routes of `table all`, `ip` looks the word up among the
 //! table names first, and the listings then hold that one table. The
 //! mappings file holds each
 //! route as a bind wrote it: a route another hand wrote into it, with a
 //! `table` word or a type of service in another spelling than `ip` lists,
-//! is outside what a release compares. And the host's name files for
-//! protocols, scopes, realms and types of service give no value the
-//! spelling of another value's number, since a release compares those words
-//! as `ip` prints them and equal words then pass for equal values.
+//! is outside what a release compares. And in each of the host's name
+//! files for protocols, scopes, realms and types of service no two values
+//! share a printed spelling: each name stands for one value, and no name
+//! spells another value's number. A release compares those words as `ip`
+//! prints them, and equal words then pass for equal values, in a file
+//! unchanged since the bind as in a changed one.
 //!
 //! A bind of a volume checks the volume twice, and each check reads the
 //! process table three times: once for open descriptors and, before and
@@ -129,9 +133,11 @@
 //! spaces and its newlines, and no word behind the program's name can be
 //! told from the route's own. A bind therefore refuses with `routes` where
 //! the host holds such a route, in either family, of any type and on any
-//! device, and a release fails at its `network` step with the mappings
-//! file kept: a host that holds a route with a program binds no ENI and
-//! releases none until that route is gone. Two
+//! device, and a release, which reads the host's IPv4 routes, fails at its
+//! `network` step with the mappings file kept where it holds such an IPv4
+//! route: a host that holds a route with a program binds no ENI, and one
+//! that holds an IPv4 route with a program releases none, until that route
+//! is gone. Two
 //! interfaces in one subnet hold prefix routes under one destination, so
 //! give the ENI's addresses a `metric` of their own. Any IPv6 route of
 //! the ENI other than the kernel's entries of its link-local address also

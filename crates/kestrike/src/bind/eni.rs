@@ -2280,8 +2280,10 @@ impl<'r> RouteWords<'r> {
     /// table gives it, reads a name ahead of a number, and lists no word
     /// for zero, so the table at the release decides what a recorded word
     /// writes. A recorded route with no type of service writes zero, and
-    /// matches only a listed route with none, or one with an `encap` block,
-    /// whose listed type of service may be the block's.
+    /// matches only a listed route with none, unless the listed route or
+    /// the recorded one holds an `encap` block: a listed type of service
+    /// may then be a block's, and a recorded route with a block matches by
+    /// its destination alone.
     fn holds_key_of(&self, recorded: &Self) -> bool {
         let same_tos = recorded.tos.is_some() || self.tos.is_none();
         self.destination == recorded.destination
@@ -2756,8 +2758,8 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 ///   own, and the read takes none: a route the reader marks as holding a
 ///   program's annotation, in the ENI's own listing or in the complete
 ///   listing, of any type and on any device, refuses the read. A host that
-///   holds a route with a program releases no ENI, as it binds none, until
-///   that route is gone.
+///   holds an IPv4 route with a program releases no ENI, as it binds none,
+///   until that route is gone.
 /// - An ENI whose own link word holds `@` or the replacement character.
 ///   An ENI has no lower device, so `ip` prints its link word as its name
 ///   alone. A word with `@` is a name that holds one or a name with a
@@ -2862,11 +2864,12 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// - A link's alias that holds a newline can hide the device that holds the
 ///   word `if<index>`: `ip` prints an alias as it stands, and the altnames
 ///   behind the newline print on a line no index leads.
-/// - A link's alias that holds a backslash ahead of the words
+/// - Another device's alias that holds a backslash ahead of the words
 ///   `altname if<index>` reads as that alternative name, since `ip` prints
 ///   the alias's backslash as it prints its own separator: the device reads
 ///   as holding the word, and a release fails at its `network` step with
-///   the record kept while the alias stands.
+///   the record kept while the alias stands. The ENI's own link line is
+///   not read for the word, so its own alias fails no release.
 /// - A link listing the kernel interrupted is read as whole. `ip` prints
 ///   such a listing with a warning on its standard error and ends with
 ///   success, and a device it left out goes unseen.
@@ -2878,10 +2881,14 @@ pub(crate) fn replay_order(route: &str) -> u8 {
 /// - A recorded route is one a capture wrote. A record another hand wrote,
 ///   with a `table` word or a type of service in another spelling than `ip`
 ///   lists, is outside what the read compares.
-/// - A names file of the host that gives one value the spelling of another
-///   value's number makes equal words pass for equal values: the read
-///   compares a protocol, a scope, a realm and a type of service as `ip`
-///   prints them.
+/// - A names file of the host in which two values share a printed
+///   spelling makes equal words pass for equal values: the read compares a
+///   protocol, a scope, a realm and a type of service as `ip` prints them.
+///   Two values share one where a file gives both one name, in a file
+///   unchanged since the bind as in a changed one, and where a name spells
+///   another value's number. The deployment keeps each name of a names
+///   file to one value and gives no value a name that spells another
+///   value's number.
 ///
 /// Where the ENI's routes read as another device's, a recorded route is
 /// left alone or appended where a replace was due; where another device's

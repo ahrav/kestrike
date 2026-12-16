@@ -14,8 +14,9 @@
 //! may be given a standard-output bound of its own in the place of the
 //! envelope's ([`Running::within`]). A read of standard output that fails
 //! with an error no retry clears ends the run with that error, since the
-//! bytes read ahead of it are no complete output: the run kills the tool
-//! and awaits its reap inside the cleanup bound first. A failed read of standard
+//! bytes read ahead of it are no complete output: the run first sends the
+//! tool its kill, where a signal reaches it, and awaits its reap for up to
+//! the cleanup bound. A failed read of standard
 //! error closes that stream and the run goes on. A tool past either bound is killed, then awaited for
 //! its reap for up to the cleanup bound, so a refused run returns within
 //! the deadline plus that bound. The refusal is a [`Stopped`] that records
@@ -80,7 +81,10 @@
 //! then has another child with the reused PID, the wait finds that
 //! child, even with a waitable disposition at the wait, and the
 //! descriptor opened for the PID names that child. A wait that fails with
-//! `ECHILD` ends the path by PID.
+//! `ECHILD` ends the path by PID. The runner checks neither condition
+//! beyond its one read of the disposition: it rests on being its process's
+//! only waiter for a tool, from the tool's spawn through the runner's last
+//! wait for it, under a disposition that keeps exited children waitable.
 //!
 //! Before a signal by PID, after the kernel refuses to open the
 //! descriptor or deliver a signal through it, the runner reads the
@@ -389,8 +393,8 @@ impl Running {
     /// runner's handle with [`Stopped::reaped`] recording whether its exit
     /// was observed; a run that returns on a [`pidfd`], `poll` or `fcntl`
     /// error keeps an unsettled tool for the drop's kill and reap, and a
-    /// run whose read of standard output fails kills the tool and awaits its
-    /// reap inside the cleanup bound, as a stop does, and in waits that do
+    /// run whose read of standard output fails sends the tool its kill and
+    /// awaits its reap for up to the cleanup bound, as a stop does, and in waits that do
     /// not block where `poll` on the confirmed descriptor fails or the kill
     /// went by PID and the descriptor stays refused
     /// ([`settle_unread`](Self::settle_unread)), before it answers the
@@ -420,8 +424,8 @@ impl Running {
                 Err(Capture::Stopped(bound)) => return Err(self.stop(bound)),
                 Err(Capture::Failed(error)) => return Err(error),
                 Err(Capture::Unread(error)) => {
-                    // The tool may still run: it is killed and its reap awaited inside the cleanup
-                    // bound, and the run answers the read's error.
+                    // The tool may still run: it is sent its kill and its reap awaited for up to the
+                    // cleanup bound, and the run answers the read's error.
                     self.settle_unread();
                     return Err(error);
                 }
@@ -624,12 +628,16 @@ impl Tool {
     /// millisecond, until a wait settles the tool or fails, or `deadline`
     /// passes. It sends no signal. A tool whose descriptor is
     /// [`Process::Confirmed`], where `poll` on it failed, is awaited
-    /// through that descriptor alone, which names the tool whatever its
-    /// PID names by then. A tool whose descriptor is [`Process::Refused`]
-    /// got its signal by PID and is awaited by PID: the signal went out
-    /// only while the `SIGCHLD` disposition kept exited children waitable,
-    /// so the tool stays a child of this process until one of these waits
-    /// reaps it, under the conditions [`kill_by_pid`] states. A tool in any
+    /// through that descriptor alone. A tool whose descriptor is
+    /// [`Process::Refused`] got its signal by PID and is awaited by PID.
+    /// Those waits name the tool only while it holds its PID: while the
+    /// `SIGCHLD` disposition keeps exited children waitable and the
+    /// runner's waits alone reap it, from the wait ahead of the signal
+    /// through the last wait here. The signal went out behind one read of
+    /// such a disposition; where another thread changes the disposition or
+    /// another waiter of the process reaps the tool in that span, a wait
+    /// here can reap another child of the process that took the PID, as
+    /// [`kill_by_pid`] states for its signal. A tool in any
     /// other state gets no wait.
     fn reap_unpolled(&mut self, deadline: Instant) {
         loop {
@@ -723,8 +731,10 @@ fn capture(
 /// `Stopped(bound)` for a read that would carry the stream past `limit`
 /// bytes, and `Unread` with the error of a read of standard output that no
 /// retry clears: what the stream held behind it is unread, so the capture
-/// is no complete output, and [`Running::run`] kills the tool, which may
-/// still run, and awaits its reap before it answers that error.
+/// is no complete output. [`Running::run`] then sends the tool, which may
+/// still run, its kill where a signal reaches it, and awaits its reap for
+/// up to the cleanup bound before it answers that error: a tool no signal
+/// reaches is left running, and one that outlasts the bound unreaped.
 fn drain<T: Read>(
     ready: bool,
     pipe: &mut Pipe<T>,
