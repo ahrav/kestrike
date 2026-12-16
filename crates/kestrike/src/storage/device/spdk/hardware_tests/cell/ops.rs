@@ -283,7 +283,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) keep_hits: bool,
     /// With `keep_hits`, a read's `Done` sets `verified` to `Some` for a complete read under the requested key and to `None` for every other end. The caller takes `verified` after the `settle` that reports that get: in the `Done` turn, or in a later turn for a get that drains. `verified` is one slot and holds the bytes of one get in flight.
     pub(crate) verified: Option<Verified>,
-    /// Each end that reads `Refused` or `Error` adds one under the name of its place and the storage error that made it.
+    /// Each end that reads `Refused` or `Error` adds one under the name of its place and the storage error that made it. A `receive` that takes no byte and leaves its fill pending adds one under `fill.wait` and its error.
     pub(crate) causes: std::collections::BTreeMap<String, u64>,
     /// A positive value funds one `Storage::maintain` call of that many steps in each `settle`, as the owner endpoint funds one a poll; zero makes none, as the cell's composition does.
     pub(crate) maintain_work: usize,
@@ -294,7 +294,7 @@ pub(crate) struct Local<'t, 's, 'a, R: Rig<'a>> {
     pub(crate) keep_order: bool,
 }
 
-/// The counts of the `Storage::maintain` calls a [`Local`] made: calls that returned a report, victims evicted, calls that ended on their allowance, calls that reported more work, removals the suffix refused, members a lease held, and calls that returned an error.
+/// The counts of the `Storage::maintain` calls a [`Local`] made: calls that returned a report, victims evicted, calls that ended on their allowance, calls that reported more work, removals the suffix refused, members a lease held, calls that read blocked by readers or I/O, and calls that returned an error.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Maintenance {
     pub(crate) calls: u64,

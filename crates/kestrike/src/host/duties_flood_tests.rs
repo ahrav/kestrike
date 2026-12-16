@@ -26,7 +26,7 @@ use crate::storage::{EngineBudget, Storage, WorkBudget};
 
 const FIXTURE_FLUSH_NS: u64 = 1;
 
-/// The stage's serve loop ends a tenure that is still serving near 20,000 turns.
+/// The stage's serve loop panics on a tenure that still serves near 20,000 turns, so each run stops itself at this turn.
 const LIMIT: u64 = 19_000;
 
 fn duties_flushing<'w>(stage: &Stage<'w>, flush_ns: u64) -> CaptureDuties<'w> {

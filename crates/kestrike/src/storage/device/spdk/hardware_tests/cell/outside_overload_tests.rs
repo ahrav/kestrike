@@ -1,6 +1,6 @@
 //! The flood drives one owner's storage path above the sealed `ebs` fill and invalidation rates. Each case totals outcomes by operation and refusals by storage error. It also reports peak operations in flight, peak outstanding device commands, and the number of owner polls. Each simulated device tick completes all outstanding commands. The clock for open rows advances by [`TICK_US`] per owner poll.
 //!
-//! The crate runs the assertions by default. Set `OUTSIDE_FLOOD` to run the sweep.
+//! The crate runs the assertions by default. Set `OUTSIDE_FLOOD` to run the sweeps and `OUTSIDE_FLOOD_TAPE` to run the two cases that read a tape.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -543,7 +543,7 @@ fn outside_flood_churns_a_full_volume() {
     );
 }
 
-/// An invalidation of every resident at 512 slots, then a refill at version 2 beside a second invalidation flood of the refilled keys.
+/// An invalidation of every resident at 512 slots, gets behind it, a refill at version 2, then invalidations, refills and gets together at 1 and 100 times the sealed fill rate.
 #[test]
 fn outside_flood_invalidates_every_resident_and_refills() {
     if !asked() {
@@ -790,7 +790,7 @@ fn a_closed_load_that_keeps_its_fills_in_start_order_ends_every_fill_within_64_p
     assert!(spans.most <= 64, "{} polls", spans.most);
 }
 
-/// The sealed load's form, a closed loop of the four `ebs` classes at 8 slots, in both orders of the pending fills.
+/// Closed loads in both orders of the pending fills: the four `ebs` classes at 8, 6 and 4 slots, class subsets at 8 slots, and uneven command times.
 #[test]
 fn outside_flood_times_each_fill_of_a_closed_load_in_both_orders() {
     if !asked() {
