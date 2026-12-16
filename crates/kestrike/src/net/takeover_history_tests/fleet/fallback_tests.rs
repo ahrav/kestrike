@@ -537,6 +537,33 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     });
     assert_eq!(hosts::expected(&violated), reopened);
     assert_eq!(violated.credit().rule(), Some(lost));
+    let bump = (versions(&legal).iter()).position(|record| tenure_of(record) == cold);
+    let bump = bump.expect("the cold restart's bump");
+    assert_eq!(bump, 3, "the bump directly follows the clear");
+    let bump_cut: Edit<'_> = &|report| record(report, bump, &|bumped| bumped.cut = 1);
+    let bump_suffix: Edit<'_> =
+        &|report| record(report, bump, &|bumped| bumped.ancestry = ancestry);
+    let bump_cap: Edit<'_> = &|report| {
+        record(report, bump, &|bumped| {
+            bumped.page_cap = bumped.page_cap.saturating_add(1)
+        });
+    };
+    let bumps = [
+        ("a restart bump that keeps a nonzero cut", bump_cut),
+        ("a restart bump that keeps a suffix", bump_suffix),
+        ("a restart bump that changes the page cap", bump_cap),
+    ];
+    let judged: Vec<(&str, Verdict)> = (bumps.iter())
+        .map(|(name, edit)| {
+            let edited = altered(*edit);
+            assert_eq!(hosts::checkpoint_outcome(&edited), None, "{name}");
+            (*name, hosts::expected(&edited))
+        })
+        .collect();
+    let unreached: Vec<(&str, Verdict)> = (bumps.iter())
+        .map(|(name, _)| (*name, reopened.clone()))
+        .collect();
+    assert_eq!(judged, unreached);
 }
 
 /// The checkpoint rule and the fallback's witnesses read one version row that starts at the store's first version.

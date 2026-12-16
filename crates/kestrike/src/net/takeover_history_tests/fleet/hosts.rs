@@ -3379,9 +3379,12 @@ pub(super) fn fallback_witnesses(
         let reopened = drop.zip(last).is_some_and(|(at, last)| {
             let cleared = &versions[at + 1];
             let (g, a) = tenure(cleared);
-            let bumped = (versions[at + 2..].iter()).any(|record| {
-                tenure(record) == (g, a + 2)
-                    && record.checkpoint.is_none()
+            // A cold restart must reopen `cleared` with only the attempt incremented by one.
+            let reopening = crate::failover::flip::bumped(cleared).ok();
+            let mut restarted =
+                (versions[at + 2..].iter()).filter(|record| tenure(record) == (g, a + 2));
+            let bumped = restarted.next().is_some_and(|record| {
+                Some(*record) == reopening
                     && record.owner == last.host
                     && (record.owner, record.active) == (cleared.owner, cleared.active)
             });
