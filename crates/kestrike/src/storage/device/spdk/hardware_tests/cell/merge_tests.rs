@@ -77,11 +77,11 @@ fn share_over(text: &str, stated: u64) -> Value {
     })
 }
 
-fn planted(dir: &Path, text: &str, serial: &str, owner: u32) -> Value {
-    let inputs = inputs(dir);
+fn planted(unit: &Scratch, text: &str, serial: &str, owner: u32) -> Value {
+    let mut inputs = inputs(unit.path());
     let line = identity(&inputs.base(), serial, &format!("nvme{owner}n1"));
-    state::publish(dir, IDENTITY, line.as_bytes()).unwrap();
-    state::publish(dir, CELL_SAMPLES, text.as_bytes()).unwrap();
+    state::publish(&unit.anchored(), IDENTITY, line.as_bytes()).unwrap();
+    state::publish(&unit.anchored(), CELL_SAMPLES, text.as_bytes()).unwrap();
     let cpus = CpuSet::from_cpus(&[owner as usize, owner as usize + 1]).unwrap();
     let provenance = super::record::Provenance {
         samples_sha256: Some(sha256_of(text.as_bytes())),
@@ -104,6 +104,7 @@ fn planted(dir: &Path, text: &str, serial: &str, owner: u32) -> Value {
         provenance,
     );
     assert_eq!(end.exit, 0);
+    inputs.state = unit.anchored();
     let end = sealed(&inputs, end, true);
     end.record
 }
@@ -172,6 +173,7 @@ fn merging_with(
 struct Pair {
     run: Scratch,
     units: [Scratch; 2],
+    held: [std::path::PathBuf; 2],
     records: [Value; 2],
     quiet: Option<std::sync::MutexGuard<'static, u32>>,
 }
@@ -181,11 +183,12 @@ impl Pair {
         let quiet = super::binding::spawn_quiet();
         let units = [Scratch::new(), Scratch::new()];
         let records = [
-            planted(units[0].path(), SAMPLES, "vol0a", 0),
-            planted(units[1].path(), SAMPLES, "vol0b", 2),
+            planted(&units[0], SAMPLES, "vol0a", 0),
+            planted(&units[1], SAMPLES, "vol0b", 2),
         ];
         Self {
             run: private_scratch(),
+            held: [units[0].anchored(), units[1].anchored()],
             units,
             records,
             quiet: Some(quiet),
@@ -209,7 +212,7 @@ impl Pair {
     }
 
     fn unit(&mut self, at: usize) -> (&Path, &mut Value) {
-        (self.units[at].path(), &mut self.records[at])
+        (&self.held[at], &mut self.records[at])
     }
 }
 
@@ -334,7 +337,7 @@ fn the_merge_of_two_units_of_the_golden_samples_writes_the_merged_fixture_and_th
 }
 
 fn refused(pair: &Pair, bound: Option<&str>) -> String {
-    state::publish(pair.run.path(), CELL_SAMPLES, b"stale\n").unwrap();
+    state::publish(&pair.run.anchored(), CELL_SAMPLES, b"stale\n").unwrap();
     let (exit, record) = pair.merged(bound);
     assert_eq!(exit, 1, "{record}");
     assert_eq!(record["exit"], 1);
@@ -423,34 +426,34 @@ fn each_refusal_of_the_merge_names_its_unit_and_leaves_no_samples_file() {
             "cell-record is not of the form the measure command writes",
             |pair| {
                 let line = format!("{} \n", pair.records[0]);
-                state::publish(pair.units[0].path(), RECORD, line.as_bytes()).unwrap();
+                state::publish(&pair.units[0].anchored(), RECORD, line.as_bytes()).unwrap();
             },
         ),
         (
             "cell-record is not of the form the measure command writes",
             |pair| {
                 let line = format!("{}\n", pair.records[0]).replacen("{", "{\"exit\":0,", 1);
-                state::publish(pair.units[0].path(), RECORD, line.as_bytes()).unwrap();
+                state::publish(&pair.units[0].anchored(), RECORD, line.as_bytes()).unwrap();
             },
         ),
         ("cell-identity is of another run or cycle", |pair| {
             let mut inputs = inputs(pair.units[1].path()).base();
             inputs.cycle = 1;
             let line = identity(&inputs, "vol0b", "nvme2n1");
-            state::publish(pair.units[1].path(), IDENTITY, line.as_bytes()).unwrap();
+            state::publish(&pair.units[1].anchored(), IDENTITY, line.as_bytes()).unwrap();
         }),
         ("cell-identity is of another run or cycle", |pair| {
             let mut inputs = inputs(pair.units[1].path()).base();
             assert_eq!((inputs.run.as_str(), inputs.cycle), ("made-run-1", 0));
             inputs.run = "made-run-2".to_owned();
             let line = identity(&inputs, "vol0b", "nvme2n1");
-            state::publish(pair.units[1].path(), IDENTITY, line.as_bytes()).unwrap();
+            state::publish(&pair.units[1].anchored(), IDENTITY, line.as_bytes()).unwrap();
         }),
         (
             "is not the file its record's samples_sha256 names",
             |pair| {
                 let text = SAMPLES.replacen("5000890", "5000891", 1);
-                state::publish(pair.units[1].path(), CELL_SAMPLES, text.as_bytes()).unwrap();
+                state::publish(&pair.units[1].anchored(), CELL_SAMPLES, text.as_bytes()).unwrap();
             },
         ),
         ("lacks its record's header", |pair| {
@@ -502,12 +505,12 @@ fn each_refusal_of_the_merge_names_its_unit_and_leaves_no_samples_file() {
         ("units 1 and 2 hold one device", |pair| {
             let inputs = inputs(pair.units[1].path()).base();
             let line = identity(&inputs, "vol0a", "nvme2n1");
-            state::publish(pair.units[1].path(), IDENTITY, line.as_bytes()).unwrap();
+            state::publish(&pair.units[1].anchored(), IDENTITY, line.as_bytes()).unwrap();
         }),
         ("units 1 and 2 hold one device", |pair| {
             let inputs = inputs(pair.units[1].path()).base();
             let line = identity(&inputs, "vol0b", "nvme0n1");
-            state::publish(pair.units[1].path(), IDENTITY, line.as_bytes()).unwrap();
+            state::publish(&pair.units[1].anchored(), IDENTITY, line.as_bytes()).unwrap();
         }),
         ("units 1 and 2 hold one owner CPU, 0", |pair| {
             set(pair, 1, "cpus", json!({"owner": 0, "recovery": 1}))
@@ -724,7 +727,7 @@ fn a_merged_file_past_the_limit_is_refused_ahead_of_its_text() {
     assert_eq!(early, passes);
     let other = vec![b'x'; SAMPLES.len()];
     for unit in &pair.units {
-        state::publish(unit.path(), CELL_SAMPLES, &other).unwrap();
+        state::publish(&unit.anchored(), CELL_SAMPLES, &other).unwrap();
     }
     let unread = unlisted(read_units(&given, one, EXECUTABLE)).err();
     assert_eq!(unread, passes);
@@ -759,7 +762,7 @@ fn a_unit_s_samples_file_above_the_limit_is_refused_by_name_ahead_of_its_read() 
     );
     assert_eq!(above, Err(named.clone()));
     let other = vec![b'x'; SAMPLES.len()];
-    state::publish(pair.units[0].path(), CELL_SAMPLES, &other).unwrap();
+    state::publish(&pair.units[0].anchored(), CELL_SAMPLES, &other).unwrap();
     let unread = unlisted(read_units(&given, length - 1, EXECUTABLE)).map(|(_, units)| units.len());
     assert_eq!(unread, Err(named));
     let read = unlisted(read_units(&given, length, EXECUTABLE)).map(|(_, units)| units.len());
@@ -1068,7 +1071,7 @@ fn under_a_mask_of_two_cpus_each_simulated_two_unit_case_fails_at_its_first_step
 fn a_run_directory_that_holds_an_identity_is_a_usage_refusal_and_keeps_its_files() {
     let pair = Pair::golden();
     let third = private_scratch();
-    let record = planted(third.path(), SAMPLES, "vol0c", 4);
+    let record = planted(&third, SAMPLES, "vol0c", 4);
     let units = [pair.units[0].path(), pair.units[1].path()];
     let (exit, printed) = merging(third.path(), &units, None);
     assert_eq!((exit, printed), (2, Value::Null));
@@ -1081,7 +1084,7 @@ fn a_run_directory_whose_samples_entry_is_no_regular_file_keeps_its_record() {
     for entry in [CELL_SAMPLES.to_owned(), format!("{CELL_SAMPLES}.tmp")] {
         let pair = Pair::golden();
         let run = pair.run.path();
-        state::publish(run, RECORD, earlier_record().as_bytes()).unwrap();
+        state::publish(&pair.run.anchored(), RECORD, earlier_record().as_bytes()).unwrap();
         std::fs::create_dir(run.join(&entry)).unwrap();
         let (exit, printed) = pair.merged(None);
         assert_eq!((exit, printed), (2, Value::Null), "{entry}");
@@ -1148,7 +1151,12 @@ fn a_record_or_an_identity_that_lacks_a_key_of_the_measure_command_is_refused() 
     let dir = pair.units[1].path();
     let mut identity: Value = serde_json::from_str(&read(dir, IDENTITY).unwrap()).unwrap();
     identity.as_object_mut().unwrap().remove("bytes");
-    state::publish(dir, IDENTITY, format!("{identity}\n").as_bytes()).unwrap();
+    state::publish(
+        &pair.units[1].anchored(),
+        IDENTITY,
+        format!("{identity}\n").as_bytes(),
+    )
+    .unwrap();
     let refusal = refused(&pair, None);
     let named = "cell-identity is not of the form the measure command writes";
     assert!(
@@ -1362,7 +1370,7 @@ fn a_unit_whose_device_and_inode_are_unread_is_a_usage_refusal_that_names_the_un
     assert_eq!(unread, Err(named));
 
     let run = pair.run.path();
-    state::publish(run, RECORD, earlier_record().as_bytes()).unwrap();
+    state::publish(&pair.run.anchored(), RECORD, earlier_record().as_bytes()).unwrap();
     let units = [pair.units[0].path(), pair.units[1].path()];
     let effects = Effects {
         built: &executable,
@@ -1381,8 +1389,8 @@ fn a_unit_whose_device_and_inode_are_unread_is_a_usage_refusal_that_names_the_un
 fn a_run_directory_claimed_between_its_check_and_its_lock_is_a_usage_refusal_and_keeps_its_files() {
     let pair = Pair::golden();
     let run = pair.run.path();
-    state::publish(run, RECORD, earlier_record().as_bytes()).unwrap();
-    state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+    state::publish(&pair.run.anchored(), RECORD, earlier_record().as_bytes()).unwrap();
+    state::publish(&pair.run.anchored(), CELL_SAMPLES, b"earlier samples\n").unwrap();
     let units = [pair.units[0].path(), pair.units[1].path()];
     let mut locked = 0;
     let mut claiming = |dir: &Path| {
@@ -1411,8 +1419,8 @@ fn a_run_directory_given_through_a_link_under_another_spelling_is_a_usage_refusa
     for spelling in ["", "/", "/.", "/./"] {
         let (pair, side) = (Pair::golden(), private_scratch());
         let run = pair.run.path();
-        state::publish(run, RECORD, earlier_record().as_bytes()).unwrap();
-        state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+        state::publish(&pair.run.anchored(), RECORD, earlier_record().as_bytes()).unwrap();
+        state::publish(&pair.run.anchored(), CELL_SAMPLES, b"earlier samples\n").unwrap();
         let link = side.path().join("run");
         std::os::unix::fs::symlink(run, &link).unwrap();
         let given = format!("{}{spelling}", link.display());
@@ -2008,10 +2016,13 @@ fn a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started
         set(&mut pair, at, "executable_sha256", built.as_str().into());
     }
     let Pair {
-        run, units, quiet, ..
+        run: owned,
+        units,
+        quiet,
+        ..
     } = pair;
     drop(quiet);
-    let (run, units) = (run.path(), [units[0].path(), units[1].path()]);
+    let (run, units) = (owned.path(), [units[0].path(), units[1].path()]);
     let scratch = Scratch::new();
     let at = |name: &str| scratch.path().join(name);
     let stored = || {
@@ -2021,8 +2032,8 @@ fn a_merge_started_with_an_unwritable_standard_output_is_refused_and_one_started
     };
 
     let (earlier, stale) = (earlier_record(), "an earlier merge's samples\n");
-    state::publish(run, RECORD, earlier.as_bytes()).unwrap();
-    state::publish(run, CELL_SAMPLES, stale.as_bytes()).unwrap();
+    state::publish(&owned.anchored(), RECORD, earlier.as_bytes()).unwrap();
+    state::publish(&owned.anchored(), CELL_SAMPLES, stale.as_bytes()).unwrap();
     let entries = || {
         let entries = std::fs::read_dir(run).unwrap();
         let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
@@ -2168,7 +2179,12 @@ fn a_record_or_identity_member_of_another_form_than_the_measure_command_writes_i
         let dir = pair.units[1].path();
         let mut identity: Value = serde_json::from_str(&read(dir, IDENTITY).unwrap()).unwrap();
         identity["bytes"] = bytes.clone();
-        state::publish(dir, IDENTITY, format!("{identity}\n").as_bytes()).unwrap();
+        state::publish(
+            &pair.units[1].anchored(),
+            IDENTITY,
+            format!("{identity}\n").as_bytes(),
+        )
+        .unwrap();
         let refusal = refused(&pair, None);
         let named = refusal.starts_with("unit 2 ") && refusal.ends_with(other);
         assert!(named, "{bytes}: {refusal}");
@@ -2505,8 +2521,8 @@ fn a_third_unit_of_an_earlier_unit_s_device_or_owner_cpu_is_refused_and_three_un
     ];
     for (named, serial, plant) in cases {
         let (pair, third) = (Pair::golden(), Scratch::new());
-        let mut record = planted(third.path(), SAMPLES, serial, 4);
-        plant(third.path(), &mut record);
+        let mut record = planted(&third, SAMPLES, serial, 4);
+        plant(&third.anchored(), &mut record);
         let run = pair.run.path();
         let units = [pair.units[0].path(), pair.units[1].path(), third.path()];
         let (exit, record) = merging(run, &units, None);
@@ -2774,7 +2790,12 @@ fn identified(at: usize, change: impl FnOnce(&mut Value)) -> Pair {
     let dir = pair.units[at].path();
     let mut identity: Value = serde_json::from_str(&read(dir, IDENTITY).unwrap()).unwrap();
     change(&mut identity);
-    state::publish(dir, IDENTITY, format!("{identity}\n").as_bytes()).unwrap();
+    state::publish(
+        &pair.units[at].anchored(),
+        IDENTITY,
+        format!("{identity}\n").as_bytes(),
+    )
+    .unwrap();
     pair
 }
 
@@ -3431,7 +3452,7 @@ fn an_identity_whose_serial_or_namespace_the_measure_command_admits_for_no_devic
         let pair = Pair::golden();
         let base = inputs(pair.units[1].path()).base();
         let line = identity(&base, serial, namespace);
-        state::publish(pair.units[1].path(), IDENTITY, line.as_bytes()).unwrap();
+        state::publish(&pair.units[1].anchored(), IDENTITY, line.as_bytes()).unwrap();
         pair
     };
     let past = "serial-of-21-letters-";
@@ -3472,8 +3493,8 @@ fn one_unit_given_twice_under_two_spellings_is_a_usage_refusal_that_names_both_a
  {
     let (pair, side) = (Pair::golden(), Scratch::new());
     let run = pair.run.path();
-    state::publish(run, RECORD, earlier_record().as_bytes()).unwrap();
-    state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+    state::publish(&pair.run.anchored(), RECORD, earlier_record().as_bytes()).unwrap();
+    state::publish(&pair.run.anchored(), CELL_SAMPLES, b"earlier samples\n").unwrap();
     let second = pair.units[1].path();
     let link = side.path().join("parent");
     std::os::unix::fs::symlink(second.parent().unwrap(), &link).unwrap();
@@ -3648,7 +3669,7 @@ fn an_arena_above_the_backing_limit_s_pages_is_refused_and_an_arena_of_that_coun
 fn identified_as(pair: &Pair, at: usize, serial: &str, namespace: &str) {
     let dir = pair.units[at].path();
     let line = identity(&inputs(dir).base(), serial, namespace);
-    state::publish(dir, IDENTITY, line.as_bytes()).unwrap();
+    state::publish(&pair.units[at].anchored(), IDENTITY, line.as_bytes()).unwrap();
 }
 
 #[test]
@@ -3703,11 +3724,11 @@ fn two_spellings_of_one_volume_id_are_one_device_under_a_volume_kind_and_two_und
     drop(pair);
     let (mut pair, third) = (Pair::golden(), Scratch::new());
     recast(&mut pair, 0, "kind", super::binding::KIND.into());
-    planted(third.path(), SAMPLES, "vol-0b", 4);
+    planted(&third, SAMPLES, "vol-0b", 4);
     let units = [pair.units[0].path(), pair.units[1].path(), third.path()];
     let other_kind = unit_named(&pair, 1, "differs from unit 1 in kind");
     for merge in ["first", "second"] {
-        state::publish(pair.run.path(), CELL_SAMPLES, b"stale\n").unwrap();
+        state::publish(&pair.run.anchored(), CELL_SAMPLES, b"stale\n").unwrap();
         let (exit, record) = merging(pair.run.path(), &units, None);
         let read_back = (exit, &record["refusal"]);
         assert_eq!(
@@ -3816,7 +3837,7 @@ fn two_units_of_one_device_or_owner_cpu_are_refused_ahead_of_every_samples_file_
             .iter()
             .enumerate()
         {
-            state::publish(pair.units[at].path(), CELL_SAMPLES, *body).unwrap();
+            state::publish(&pair.units[at].anchored(), CELL_SAMPLES, *body).unwrap();
         }
         let reads = Reads::of(&samples);
         let (exit, record) = pair.merged(None);
@@ -3934,8 +3955,8 @@ fn a_run_directory_whose_record_is_no_merge_s_is_a_usage_refusal_that_removes_no
     }
     let pair = Pair::golden();
     let run = pair.run.path();
-    state::publish(run, RECORD, earlier_record().as_bytes()).unwrap();
-    state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+    state::publish(&pair.run.anchored(), RECORD, earlier_record().as_bytes()).unwrap();
+    state::publish(&pair.run.anchored(), CELL_SAMPLES, b"earlier samples\n").unwrap();
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
     assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
@@ -4132,8 +4153,13 @@ fn golden_merged() -> Value {
 fn cleared_over(record: &Value, name: &str) {
     let pair = Pair::golden();
     let run = pair.run.path();
-    state::publish(run, RECORD, format!("{record}\n").as_bytes()).unwrap();
-    state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+    state::publish(
+        &pair.run.anchored(),
+        RECORD,
+        format!("{record}\n").as_bytes(),
+    )
+    .unwrap();
+    state::publish(&pair.run.anchored(), CELL_SAMPLES, b"earlier samples\n").unwrap();
     let (exit, merged) = pair.merged(None);
     let read_back = (exit, &merged["refusal"]);
     assert_eq!(read_back, (0, &Value::Null), "{name}: {merged}");
@@ -5243,13 +5269,18 @@ fn a_run_s_record_of_another_build_is_refused_by_name_and_removes_nothing() {
         b"earlier samples\n",
         "a shape the merging build refuses",
     );
-    state::publish(pair.run.path(), RECORD, format!("{record}\n").as_bytes()).unwrap();
+    state::publish(
+        &pair.run.anchored(),
+        RECORD,
+        format!("{record}\n").as_bytes(),
+    )
+    .unwrap();
     let unread = || Err("the executable that runs the merge: PermissionDenied".to_owned());
     let failed = format!(
         "KESTRIKE_CELL_STATE: its cell-record is of the executable {other}, and the executable that runs the merge: PermissionDenied"
     );
     assert_eq!(unmarked(pair.run.path(), &identity, &unread), Err(failed));
-    state::publish(pair.run.path(), RECORD, earlier_record().as_bytes()).unwrap();
+    state::publish(&pair.run.anchored(), RECORD, earlier_record().as_bytes()).unwrap();
     assert_eq!(unmarked(pair.run.path(), &identity, &unread), Ok(()));
     drop(pair);
     cleared_over(&merged, "the merge's own executable");
@@ -5265,7 +5296,12 @@ fn a_run_s_record_listing_the_run_s_directory_as_a_unit_is_refused_by_device_and
     std::os::unix::fs::symlink(run, &link).unwrap();
     let mut record = merged.clone();
     record["units"][1]["state"] = link.to_str().unwrap().into();
-    state::publish(run, RECORD, format!("{record}\n").as_bytes()).unwrap();
+    state::publish(
+        &pair.run.anchored(),
+        RECORD,
+        format!("{record}\n").as_bytes(),
+    )
+    .unwrap();
     let unmarked = super::merge::unmarked;
     let listed = "KESTRIKE_CELL_STATE: its cell-record lists the run's directory as unit 2, and a merge takes no unit of its run's directory";
     let identity = super::merge::identity;
@@ -5292,8 +5328,8 @@ fn a_run_s_record_listing_the_run_s_directory_as_a_unit_is_refused_by_device_and
 fn refused_keeping(pair: &Pair, text: &str, samples: &[u8], name: &str) {
     let run = pair.run.path();
     let staged = [format!("{RECORD}.tmp"), format!("{CELL_SAMPLES}.tmp")];
-    state::publish(run, RECORD, text.as_bytes()).unwrap();
-    state::publish(run, CELL_SAMPLES, samples).unwrap();
+    state::publish(&pair.run.anchored(), RECORD, text.as_bytes()).unwrap();
+    state::publish(&pair.run.anchored(), CELL_SAMPLES, samples).unwrap();
     for name in &staged {
         std::fs::write(run.join(name), b"staged").unwrap();
     }
@@ -5312,7 +5348,7 @@ fn a_unit_s_record_put_into_the_run_directory_between_its_check_and_its_lock_is_
     let pair = Pair::golden();
     let run = pair.run.path();
     let text = format!("{}\n", pair.records[0]);
-    state::publish(run, CELL_SAMPLES, b"a unit's samples\n").unwrap();
+    state::publish(&pair.run.anchored(), CELL_SAMPLES, b"a unit's samples\n").unwrap();
     let units = [pair.units[0].path(), pair.units[1].path()];
     let mut locked = 0;
     let mut claiming = |dir: &Path| {
@@ -5355,8 +5391,8 @@ fn a_merge_s_record_of_a_value_the_merge_never_writes_put_between_the_check_and_
             _ => changed[key] = value,
         }
         let text = format!("{changed}\n");
-        state::publish(run, RECORD, earlier_record().as_bytes()).unwrap();
-        state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+        state::publish(&pair.run.anchored(), RECORD, earlier_record().as_bytes()).unwrap();
+        state::publish(&pair.run.anchored(), CELL_SAMPLES, b"earlier samples\n").unwrap();
         let units = [pair.units[0].path(), pair.units[1].path()];
         let mut locked = 0;
         let mut claiming = |dir: &Path| {
@@ -5409,8 +5445,8 @@ fn a_run_directory_s_record_above_the_reader_s_limit_keeps_every_file_and_one_at
     for text in above {
         let pair = Pair::golden();
         let run = pair.run.path();
-        state::publish(run, RECORD, text.as_bytes()).unwrap();
-        state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+        state::publish(&pair.run.anchored(), RECORD, text.as_bytes()).unwrap();
+        state::publish(&pair.run.anchored(), CELL_SAMPLES, b"earlier samples\n").unwrap();
         for name in &staged {
             std::fs::write(run.join(name), b"staged").unwrap();
         }
@@ -5424,8 +5460,13 @@ fn a_run_directory_s_record_above_the_reader_s_limit_keeps_every_file_and_one_at
     }
     let pair = Pair::golden();
     let run = pair.run.path();
-    state::publish(run, RECORD, merge_record_of(limit).as_bytes()).unwrap();
-    state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+    state::publish(
+        &pair.run.anchored(),
+        RECORD,
+        merge_record_of(limit).as_bytes(),
+    )
+    .unwrap();
+    state::publish(&pair.run.anchored(), CELL_SAMPLES, b"earlier samples\n").unwrap();
     let (exit, record) = pair.merged(None);
     assert_eq!((exit, &record["refusal"]), (0, &Value::Null), "{record}");
     assert_eq!(read(run, CELL_SAMPLES).as_deref(), Some(MERGED));
@@ -6370,8 +6411,8 @@ fn the_earlier_files_are_removed_record_first_and_a_removal_that_fails_leaves_th
     for failing in 0..=names.len() {
         let pair = Pair::golden();
         let run = pair.run.path();
-        state::publish(run, RECORD, earlier_record().as_bytes()).unwrap();
-        state::publish(run, CELL_SAMPLES, b"earlier samples\n").unwrap();
+        state::publish(&pair.run.anchored(), RECORD, earlier_record().as_bytes()).unwrap();
+        state::publish(&pair.run.anchored(), CELL_SAMPLES, b"earlier samples\n").unwrap();
         for name in &staged {
             std::fs::write(run.join(name), b"staged").unwrap();
         }
@@ -6534,4 +6575,21 @@ fn each_unit_s_hugepages_stand_in_the_run_s_record_and_the_most_free_pages_may_b
     set(&mut pair, 1, "hugepages", pages(2, 7));
     let named = "the 2 shares of 4 pages pass the most free pages a unit read, 7";
     assert_eq!(refused(&pair, None), named);
+}
+
+#[test]
+fn a_unit_whose_root_names_another_directory_takes_its_rewritten_record_in_the_directory_it_holds()
+{
+    let mut pair = Pair::rows();
+    let root = pair.units[1].path().to_owned();
+    for name in [RECORD, CELL_SAMPLES] {
+        std::fs::remove_file(pair.units[1].anchored().join(name)).unwrap();
+    }
+    let held = super::device_tests::beside_a_substitute(&root, Path::new(""), || {
+        let (dir, record) = pair.unit(1);
+        resampled(dir, record, SAMPLES);
+    });
+    for name in [RECORD, CELL_SAMPLES] {
+        assert!(held.contains(&name.into()), "{name}: {held:?}");
+    }
 }
