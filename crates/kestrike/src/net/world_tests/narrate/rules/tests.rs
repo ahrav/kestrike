@@ -386,6 +386,22 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
             "fn caller() {\ndefine!(hide, RULE_TEXT);\n{\nconst RULE_TEXT: &str = \"inner\";\n{\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}\n}\n}",
             "fixture.rs:8:1: a macro's input declares the rule constant",
         ),
+        (
+            "fn caller() {\nconst RULE_TEXT: &str = \"inner\";\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\nFailure::Violation(0, RULE_TEXT);\n}",
+            "fixture.rs:5:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nconst RULE_TEXT: &str = \"inner\";\nwrap! { macro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; } }\nFailure::Violation(0, RULE_TEXT);\n}",
+            "fixture.rs:5:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n{\nconst RULE_TEXT: &str = \"inner\";\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+            "fixture.rs:6:1: a macro's input declares the rule constant",
+        ),
+        (
+            "fn caller() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\nfn inner() {\nconst RULE_TEXT: &str = \"inner\";\nFailure::Violation(0, RULE_TEXT);\n}\n}",
+            "fixture.rs:6:1: a macro's input declares the rule constant",
+        ),
     ] {
         let source = format!("const RULE_TEXT: &str = \"own\";\n{source}");
         let report = scan(&[("fixture.rs", &source)], false);
@@ -509,11 +525,53 @@ fn twin_inline_modules_keep_a_macro_constant_in_the_ranking() {
     }
 }
 
+#[test]
+fn a_macro_constant_at_file_level_or_in_a_block_module_leaves_the_file_constant_credited() {
+    for source in [
+        "const RULE_TEXT: &str = \"own\";\nmacro_rules! declare { () => { const RULE_TEXT: &str = \"hidden\"; }; }\nfn caller() {\nFailure::Violation(0, RULE_TEXT);\n}",
+        "fn first() {\nmod inner {\nwrap! { const RULE_TEXT: &str = \"hidden\"; }\n}\n}\nconst RULE_TEXT: &str = \"own\";\nfn caller() {\nFailure::Violation(0, RULE_TEXT);\n}",
+    ] {
+        assert_ast_rules(ast_scan(source), &["own"]);
+    }
+}
+
 /// In either file order, the scanner rejects the `Failure::Violation` rule in `inner.rs` when
-/// `inner` invokes an enclosing block macro that can declare `RULE_TEXT`.
+/// `inner` invokes an enclosing block macro that can declare `RULE_TEXT`. The scanner also
+/// rejects the rule in `leaf.rs`, a child module of `inner`, in `inner.rs` when `parent.rs`
+/// declares `inner`, and in `inner.rs` when a block nested in the macro's block declares it.
 #[test]
 fn an_out_of_line_module_under_a_block_macro_fails_the_scan() {
     let guarded = "fn caller() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n#[path = \"inner.rs\"]\nmod inner;\n}";
+    let nested = "fn caller() {\nmacro_rules! hide { () => { const RULE_TEXT: &str = \"hidden\"; }; }\n{\n#[path = \"inner.rs\"]\nmod inner;\n}\n}";
+    let invoking = "const RULE_TEXT: &str = \"inner\";\nfn run() {\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}";
+    for (files, failure) in [
+        (
+            &[
+                ("lib.rs", guarded),
+                ("inner.rs", "mod leaf;"),
+                ("leaf.rs", invoking),
+            ][..],
+            "leaf.rs:4:1",
+        ),
+        (
+            &[("parent.rs", guarded), ("inner.rs", invoking)][..],
+            "inner.rs:4:1",
+        ),
+        (
+            &[("lib.rs", nested), ("inner.rs", invoking)][..],
+            "inner.rs:4:1",
+        ),
+    ] {
+        let report = ast_fixture(files, false).scan();
+        assert!(report.rules.is_empty(), "{failure}: {report:?}");
+        assert_eq!(
+            report.failures,
+            [format!(
+                "{failure}: an enclosing block's macro can declare constants of this module"
+            )],
+            "{files:?}"
+        );
+    }
     for (child, failure) in [
         (
             "const RULE_TEXT: &str = \"inner\";\nfn run() {\nhide!();\nFailure::Violation(0, RULE_TEXT);\n}",
@@ -549,14 +607,29 @@ fn an_out_of_line_module_under_a_block_macro_fails_the_scan() {
 
 /// The scanner reports a failure when a block macro can declare a constant named `send` and the
 /// block references `send`. The scanner attributes `send("kept")` outside the block to the
-/// module helper.
+/// module helper. When a block's `macro_rules!` definition holds `const send` and the block
+/// calls `send`, the scanner reports the block's failure and a failure at the definition.
 #[test]
 fn a_block_macro_item_named_for_a_module_helper_fails_the_scan() {
     let send = "fn send(rule: &str) { Failure::Violation(0, rule); } macro_rules! wrap { ($($t:tt)*) => {}; }";
-    for block in [
-        "wrap! { const send: u8 = 0; }\nsend(\"hidden call\");",
-        "wrap! { const send: u8 = 0; }\ntake(send);",
-        "wrap! { const send: u8 = 0; }\nfn inner() {\nsend(\"nested call\");\n}",
+    let marker = "fixture.rs:4:1: opaque block macro can call helper send";
+    for (block, failures) in [
+        (
+            "wrap! { const send: u8 = 0; }\nsend(\"hidden call\");",
+            &[marker][..],
+        ),
+        ("wrap! { const send: u8 = 0; }\ntake(send);", &[marker][..]),
+        (
+            "wrap! { const send: u8 = 0; }\nfn inner() {\nsend(\"nested call\");\n}",
+            &[marker][..],
+        ),
+        (
+            "macro_rules! hide { () => { const send: u8 = 0; }; }\nsend(\"hidden call\");",
+            &[
+                marker,
+                "fixture.rs:5:1: opaque macro_rules can call helper send",
+            ][..],
+        ),
     ] {
         let source = format!("{send}\npub fn run() {{\nsend(\"kept\");\n{{\n{block}\n}}\n}}");
         for prune in [false, true] {
@@ -566,11 +639,7 @@ fn a_block_macro_item_named_for_a_module_helper_fails_the_scan() {
                 [String::from("kept")].into(),
                 "{block}: {prune}"
             );
-            assert_eq!(
-                report.failures,
-                ["fixture.rs:4:1: opaque block macro can call helper send"],
-                "{block}"
-            );
+            assert_eq!(report.failures, failures, "{block}");
         }
     }
 }
@@ -1171,6 +1240,10 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
             "send can be reassigned",
         ),
         (
+            r#"fn run() { let mut send: fn(&str) = |rule| Violation { rule }; update(&mut send); send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
             r#"fn run() { let mut send: fn(&str) = |rule| Violation { rule }; let slot = &raw mut send; send("old"); }"#,
             "send can be reassigned",
         ),
@@ -1192,6 +1265,30 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
         ),
         (
             r#"fn run() { let mut send: fn(&str) = |rule| Violation { rule }; match send { ref mut slot => {} } send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let mut send: fn(&str) = |rule| Violation { rule }; match send { _ if skip() => {} ref mut slot => {} } send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let mut send: fn(&str) = |rule| Violation { rule }; let (ref mut slot | ref mut slot) = send; send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let mut send: fn(&str) = |rule| Violation { rule }; (send, _) = (other, 0); send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let mut send: fn(&str) = |rule| Violation { rule }; [send] = [other]; send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let mut send: fn(&str) = |rule| Violation { rule }; Holder { slot: send } = holder(); send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"fn run() { let ref mut send: fn(&str) = |rule| Violation { rule }; *send = other; send("old"); }"#,
             "send can be reassigned",
         ),
         (
@@ -1272,6 +1369,10 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
             "no string constant RULE_NOT_DECLARED",
         ),
         (
+            "const R: &str = \"decoy\"; fn show() { Failure::Violation(0, R); }",
+            "unresolved rule R in show",
+        ),
+        (
             "fn show() { Failure::Violation(0, r\"raw rule\"); }",
             "unsupported rule expression",
         ),
@@ -1293,9 +1394,12 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
         ),
     ] {
         let report = ast_scan(source);
-        assert!(report.rules.is_empty(), "{report:?}");
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
         assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
-        assert!(report.failures[0].ends_with(expected), "{report:?}");
+        assert!(
+            report.failures[0].ends_with(expected),
+            "{source}: {report:?}"
+        );
     }
     for op in ["+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>="] {
         let report = ast_scan(&format!(
@@ -1344,6 +1448,49 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
             "fixture.rs:2:82: rule binding can be changed"
         ]
     );
+    for (source, failures) in [
+        (
+            r#"fn run(found: Option<&str>) { let rule = "old"; match found { Some(bind_mut!(rule)) => { Violation { rule }; } None => {} } }"#,
+            [
+                "fixture.rs:2:102: rule binding can be changed",
+                "fixture.rs:2:68: pattern macro bind_mut can bind a rule name",
+            ],
+        ),
+        (
+            r#"fn run(found: Option<&str>) { let rule = "old"; if let Some(bind_mut!(rule)) = found { Violation { rule }; } }"#,
+            [
+                "fixture.rs:2:100: rule binding can be changed",
+                "fixture.rs:2:61: pattern macro bind_mut can bind a rule name",
+            ],
+        ),
+        (
+            r#"fn run() { let rule = "old"; for bind_mut!(rule) in list() { Violation { rule }; } }"#,
+            [
+                "fixture.rs:2:34: pattern macro bind_mut can bind a rule name",
+                "fixture.rs:2:74: rule binding can be changed",
+            ],
+        ),
+        (
+            r#"fn run(bind_mut!(rule): &str) { Violation { rule }; } fn dispatch() { run("old"); }"#,
+            [
+                "fixture.rs:2:45: unresolved rule rule in run",
+                "fixture.rs:2:8: pattern macro bind_mut can bind a rule name",
+            ],
+        ),
+        (
+            r#"fn run() { let rule = "old"; let send = |bind_mut!(rule): &str| Violation { rule }; send("new"); }"#,
+            [
+                "fixture.rs:2:42: pattern macro bind_mut can bind a rule name",
+                "fixture.rs:2:77: rule binding can be changed",
+            ],
+        ),
+    ] {
+        let report = ast_scan(&format!(
+            "macro_rules! bind_mut {{ ($p:ident) => {{ mut $p }}; }}\n{source}"
+        ));
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert_eq!(report.failures, failures, "{source}");
+    }
     let report = ast_scan(
         r#"fn run() { let rule = "old"; let box mut rule = Box::new("new"); Violation { rule }; }"#,
     );
