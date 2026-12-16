@@ -1,7 +1,9 @@
 //! The plan's and the tape's readers refuse what the driver's loops cannot run: a plan outside its
-//! bounds or its one text, a tape with no fill, a tape whose sections do not fit each other, a key
-//! that names two classes, and a new key out of its order. The driver takes a concurrency above 0,
-//! a saturation section with a row and one class a key on the reader's word alone.
+//! bounds or its one text, a class whose buffer one allocation of the target cannot take, a tape
+//! with no fill, a tape whose sections do not fit each other, a key that names two classes, and a
+//! new key out of its order. The driver takes a concurrency above 0, a saturation section with a
+//! row, one class a key and a sum of a class's two sizes that overflows no `usize` on the reader's
+//! word alone.
 
 use std::cell::Cell;
 
@@ -112,6 +114,37 @@ fn the_plan_s_reader_takes_the_one_text_of_a_plan_inside_its_bounds() {
     }
     let unended = PLAN.trim_end();
     assert_eq!(Plan::read(unended), Err(other.to_owned()));
+}
+
+#[test]
+fn a_plan_holds_no_class_whose_buffer_one_allocation_of_the_target_cannot_take() {
+    let on = |pointer_bits: u32, metadata: u64, body: u64| {
+        Plan::with_pointer_bits(pointer_bits, "case", &[64, body], &[48, metadata], 3, 2, 1)
+    };
+    let refused = Err(
+        "a class's metadata and body are more bytes than one allocation of the target takes"
+            .to_owned(),
+    );
+    // One allocation of a target whose pointer has 32 bits takes up to 2^31 - 1 bytes, and a
+    // class's buffer is the sum of its two sizes rounded up to a word of eight bytes.
+    let top: u64 = 1 << 31;
+    assert!(on(32, 8, top - 16).is_ok(), "a buffer of 2^31 - 8 bytes");
+    assert_eq!(on(32, 8, top - 8), refused, "a sum of 2^31 bytes");
+    assert_eq!(on(32, 4, top - 9), refused, "a sum that rounds up to 2^31");
+    // A count of 0 reads as 1, a pointer whose one allocation takes no byte.
+    assert_eq!(on(0, 0, 1), refused);
+    // This build's target takes a plan's largest class where its pointer has 64 bits, and a
+    // count above the build's own reads as the build's.
+    #[cfg(target_pointer_width = "64")]
+    {
+        let largest = |plan: Result<Plan, String>| plan.map(|plan| plan.sizes(1));
+        let both = Ok(Some((1 << 32, 1 << 32)));
+        assert_eq!(
+            largest(Plan::new("case", &[64, 1 << 32], &[48, 1 << 32], 3, 2, 1)),
+            both
+        );
+        assert_eq!(largest(on(u32::MAX, 1 << 32, 1 << 32)), both);
+    }
 }
 
 #[test]
