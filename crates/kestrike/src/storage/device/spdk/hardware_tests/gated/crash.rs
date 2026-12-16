@@ -576,12 +576,14 @@ fn tried(
 pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
     match stated_as(var, caller) {
-        Ok(exercise) => reusing(&exercise, commands::remote, &mut clock_us),
+        Ok(exercise) => reusing(&exercise, 0, commands::remote, &mut clock_us),
         Err(why) => usage(&why),
     }
 }
 
-/// `reusing` runs `reuse` behind the cycle's last start and publishes `cell-reuse.<ordinal>`.
+/// `reusing` runs `reuse` behind the cycle's last start and publishes `cell-reuse.<ordinal>`, under its own hold
+/// of the state directory, which `owner` owns: it reads the cycle's records, asks and publishes in the directory
+/// that hold pins, whatever the configured path names later.
 ///
 /// It asks the owner for the covered ranges only where the interrupted start's record names a range and that
 /// start was armed with a held instant; else it tries each key once. It exits 2 for a refused input or record of
@@ -591,11 +593,21 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
 /// or a publication of the record that fails.
 pub(crate) fn reusing<C: Call>(
     exercise: &Exercise,
+    owner: u32,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> i32 {
-    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let input = [("WORKLOAD", exercise.workload.as_path())];
+    let hold = outside_state(&exercise.base.state, &input)
+        .and_then(|()| commands::state_held(&exercise.base.state, owner));
+    let hold = match hold {
+        Ok(hold) => hold,
+        Err(why) => return usage(&why),
+    };
+    let mut pinned = exercise.clone();
+    pinned.base.state = commands::pinned(&hold);
+    let exercise = &pinned;
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &input).and_then(|()| {
         reserved(dir, "reuse", REUSE_RESERVE)?;
         let workload = exercise.snapshot()?;
@@ -661,7 +673,9 @@ pub(crate) fn reusing<C: Call>(
         tried((&mut call, &mut book), over, &mut tally, covering)
     });
     let name = record_name("reuse", last);
-    if let Err(error) = state::publish(dir, &name, instants::line(&tally).as_bytes()) {
+    let published = state::publish(dir, &name, instants::line(&tally).as_bytes());
+    drop(hold);
+    if let Err(error) = published {
         return failed(&format!("{name}: {:?}", error.kind()));
     }
     match (passed, tally.other.first()) {

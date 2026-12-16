@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -268,7 +269,7 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
         }
         let (second, (reused, (checked, out)), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
-                let reused = reusing(exercise, commands::remote, &mut clock_us);
+                let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
                 (reused, check(exercise))
             });
         assert_eq!(
@@ -483,7 +484,7 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
         let mut rig = rebooted(&rig, &fresh);
         let (second, (reused, (checked, out)), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
-                let reused = reusing(exercise, commands::remote, &mut clock_us);
+                let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
                 (reused, check(exercise))
             });
         assert_eq!(
@@ -648,10 +649,20 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
             held.expect("the cycle's ledger").0.lines.len() as u64
         };
         let before = rows();
-        let skipped = reusing(exercise, changing(Some(key), None), &mut clock_us);
+        let skipped = reusing(
+            exercise,
+            own_euid(),
+            changing(Some(key), None),
+            &mut clock_us,
+        );
         let skipping: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
         let grown = rows() - before;
-        let reused = reusing(exercise, changing(None, Some(key)), &mut clock_us);
+        let reused = reusing(
+            exercise,
+            own_euid(),
+            changing(None, Some(key)),
+            &mut clock_us,
+        );
         let other = check_with(exercise, None, 2);
         let number = super::instants::ask(dir, base, 2).unwrap();
         let begun = Reading::now();
@@ -762,6 +773,114 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
     assert!(
         why.contains("start 2 acknowledged acts and left no record"),
         "{why}"
+    );
+}
+
+/// Another directory at a state directory's name, with the state directory beside it. Its drop removes the other
+/// directory and puts the state directory back at its name.
+struct Swapped {
+    state: PathBuf,
+    aside: PathBuf,
+}
+
+impl Swapped {
+    fn of(state: &Path) -> Self {
+        let beside = |word: &str| {
+            let mut name = state.as_os_str().to_owned();
+            name.push(word);
+            PathBuf::from(name)
+        };
+        let (aside, other) = (beside(".aside"), beside(".other"));
+        let mut private = std::fs::DirBuilder::new();
+        private.mode(0o700).create(&other).unwrap();
+        std::fs::rename(state, &aside).unwrap();
+        std::fs::rename(&other, state).unwrap();
+        Self {
+            state: state.to_owned(),
+            aside,
+        }
+    }
+
+    /// The names of the entries in the directory that stands at the state directory's name.
+    fn planted(&self) -> Vec<String> {
+        let named = |entry: std::io::Result<std::fs::DirEntry>| {
+            entry.unwrap().file_name().to_string_lossy().into_owned()
+        };
+        std::fs::read_dir(&self.state).unwrap().map(named).collect()
+    }
+}
+
+impl Drop for Swapped {
+    fn drop(&mut self) {
+        if self.aside.exists() {
+            let _ = std::fs::remove_dir_all(&self.state);
+            let _ = std::fs::rename(&self.aside, &self.state);
+        }
+    }
+}
+
+/// `behind_a_kill` runs the first tenure of `cycle` to the end of a fill with no instant, kills it, and runs
+/// `commands` in the second tenure, which ends in a clean stop. It returns what `commands` returned.
+fn behind_a_kill<T: Send>(cycle: &Cycle, commands: impl FnOnce() -> T + Send) -> T {
+    let given = Given::default();
+    let exercise = &cycle.exercise;
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, (exit, out), _) = tenure(cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let filled = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        filled
+    });
+    assert_eq!(
+        (exit, out.as_str()),
+        (0, ""),
+        "the fill behind which the kill lands"
+    );
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, done, _) = tenure(cycle, (&mut rig, &mut doubled), (2, &given), |_| commands());
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    done
+}
+
+#[test]
+fn a_reuse_publishes_its_record_in_the_directory_it_holds_whatever_the_state_path_names_behind_its_hold()
+ {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let (reused, planted, kept) = behind_a_kill(&cycle, || {
+        let swapped = RefCell::new(None);
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            *swapped.borrow_mut() = Some(Swapped::of(dir));
+            Ok(call)
+        };
+        let reused = reusing(exercise, own_euid(), connect, &mut clock_us);
+        let swapped = swapped.into_inner().expect("the reuse connected");
+        let kept = state::read(&swapped.aside, &record_name("reuse", 2)).unwrap();
+        (reused, swapped.planted(), kept)
+    });
+    assert_eq!(reused, 0);
+    assert_eq!(
+        planted,
+        Vec::<String>::new(),
+        "the directory that took the state path's name behind the hold stays unwritten"
+    );
+    assert!(
+        kept.is_some(),
+        "the record stands in the directory the reuse held"
+    );
+    let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+    let keys = filled(&cycle.ledger()).len() as u64;
+    assert_eq!(
+        (tally.read, tally.exact + tally.missed.len() as u64),
+        (keys, keys),
+        "{tally:?}"
     );
 }
 
