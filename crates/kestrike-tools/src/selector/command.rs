@@ -17,6 +17,7 @@ use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
+use super::input::read_walked;
 use super::inventory::{Documents, declared_with_registry};
 use super::{
     CREDITED, Day, EXECUTION_MISMATCH, Error, INVENTORY_MISMATCH, Identities, Inputs, Listing,
@@ -322,18 +323,28 @@ fn registry_cfgs(cfg: &str) -> Vec<&str> {
 }
 
 pub(super) fn load_declared(top: &Path) -> Result<(Value, Registry), Error> {
-    load_documents(top, read).map(|loaded| (loaded.declared, loaded.registry))
+    load_documents(top, read_walked).map(|loaded| (loaded.declared, loaded.registry))
 }
 
 pub(super) fn load_documents(
     top: &Path,
-    reader: fn(&Path) -> Result<Text, Error>,
+    reader: fn(&Path, &Path) -> Result<Text, Error>,
+) -> Result<Documents, Error> {
+    load_with_catalog(top, &top.join(CATALOG), reader)
+}
+
+/// `load_with_catalog` gives `reader` the root `top` with each path it reads: the inventory and the
+/// registry below `top`, and `catalog`, which an operand may place outside `top`.
+pub(super) fn load_with_catalog(
+    top: &Path,
+    catalog: &Path,
+    reader: fn(&Path, &Path) -> Result<Text, Error>,
 ) -> Result<Documents, Error> {
     declared_with_registry(
         &top.join(INVENTORY),
         &top.join(REGISTRY),
-        &top.join(CATALOG),
-        reader,
+        catalog,
+        &|path| reader(top, path),
     )
 }
 
