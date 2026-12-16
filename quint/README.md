@@ -433,7 +433,12 @@ symbolic link and of one without `shards`, and changes nothing under
 `JOIN/shards/`. Those last two refusals replace `failure.txt`, append their
 line to the step summary and leave every
 other entry, so a single run's directory named as `JOIN` keeps its verdict,
-its report and its receipt. A join that ends behind them and ahead of its
+its report and its receipt. So does a join that ends at one of the checks
+above: each refusal ahead of the removal leaves the verdict, the report,
+the receipt and the credit of an earlier join in `JOIN`, and `credit` on
+that directory judges the earlier join's receipt. A join's exit states
+whether `JOIN` holds this join's receipt, so start `credit` only behind a
+join that exits 0, as the recipe does. A join that ends behind them and ahead of its
 report leaves no verdict, report, receipt or credit of an earlier join: an
 `rm` that fails on one entry has removed each other entry it could unlink,
 and a judge that exits with no report leaves its exit in `exit.txt` and
