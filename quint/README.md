@@ -391,7 +391,10 @@ asks Git for both directories, with
 `git rev-parse --path-format=absolute --git-dir` and `--git-common-dir`, at
 `EVIDENCE` and at each directory above it that holds an entry `.git`, or
 holds `HEAD` beside `objects` or `commondir` as a Git directory does,
-resolves each answer and ends where Git gives none. Under
+resolves each answer and ends where Git gives none or gives an answer that is
+no absolute path. `--path-format=absolute` is a word of Git 2.31 and later,
+and the judge's read of an unborn HEAD uses `git show-ref --exists`, a word
+of Git 2.43 and later: run the lane with Git 2.43 or later. Under
 `.git/refs/heads` each record's name is a branch's loose ref and `quint` the
 branches below that name, which the removal would unlink. A run and a shard
 end the same way at a file that a repository above `EVIDENCE` tracks
