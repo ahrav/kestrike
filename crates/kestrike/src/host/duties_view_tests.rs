@@ -1726,3 +1726,6 @@ fn a_view_refreshes_the_freshness_clock_on_the_serving_clock() {
         }
     });
 }
+
+#[path = "duties_view_pair_tests.rs"]
+mod pair_tests;
