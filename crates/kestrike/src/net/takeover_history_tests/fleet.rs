@@ -173,7 +173,7 @@ mod serving_tests;
 #[cfg(test)]
 mod successive_tests;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 #[cfg(test)]
 mod volume_tests;
 #[cfg(test)]

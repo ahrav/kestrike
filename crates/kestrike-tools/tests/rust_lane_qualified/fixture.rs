@@ -228,14 +228,20 @@ impl<'a> Fixture<'a> {
 }
 
 /// The lines a passing run of a case prints, in the order of its entry's items. An array `[first, end)` is that
-/// span of [`WITNESSES`], the recorded lines; a string is a literal line, taken as written. A literal line is a line
-/// of the lane's own run that the recorder of those lines did not write.
+/// span of [`WITNESSES`], the recorded lines; a string is a literal line, taken as written. The literal form is for
+/// a case whose lines the recording does not hold: such a line is copied, byte for byte, from a credited run of the
+/// lane, and it is one line, so a string that holds a line break is refused.
 fn witness_lines(entry: &'static Value) -> Vec<&'static str> {
     let mut lines = Vec::new();
     for item in items(entry) {
         match item {
             Value::String(line) => {
-                lines.push(line.to_str().expect("a literal witness line is UTF-8"));
+                let line = line.to_str().expect("a literal witness line is UTF-8");
+                assert!(
+                    !line.contains(['\n', '\r']),
+                    "a literal witness line holds a line break: {line:?}"
+                );
+                lines.push(line);
             }
             Value::Array(span) => {
                 let [Value::Integer(first), Value::Integer(end)] = span.as_slice() else {

@@ -698,7 +698,7 @@ fn on_roots(roots: &[u64]) -> Result<Vec<String>, String> {
 ///
 /// # Errors
 ///
-/// As [`on_roots`]: one line for each root whose run panicked.
+/// As [`on_roots`].
 pub(crate) fn pinned_and_discovery_roots() -> Result<Vec<String>, String> {
     let roots: Vec<u64> = PINNED.into_iter().chain(1..=16).collect();
     let mut lines = on_roots(&roots)?;
@@ -823,7 +823,8 @@ fn a_root_whose_run_panics_is_reported_as_its_failure_and_the_roots_behind_it_st
 }
 
 /// The long-run worker case's run names its 19 roots in order, the pinned roots 17, 20 and 21 and then roots 1 to 16,
-/// one line each, and ends with the closing line that counts them.
+/// one line each, which are the members of the case's row in the test inventory, and ends with the closing line that
+/// counts them.
 #[test]
 fn the_long_run_roots_each_print_their_line_and_the_closing_line_counts_them() {
     let lines = pinned_and_discovery_roots().unwrap_or_else(|failed| panic!("{failed}"));
@@ -834,6 +835,13 @@ fn the_long_run_roots_each_print_their_line_and_the_closing_line_counts_them() {
         let head = format!("held-write: root {root}: ");
         assert!(line.starts_with(&head) && line.ends_with(tail), "{line}");
     }
+    // The inventory's row of the case holds each root's line, less its head and its tail, as a member: a pick that
+    // changes fails here, ahead of the lane.
+    let members = super::fleet::tests::inventory_members("long-run", "held-write-takeovers");
+    let picks: Vec<&str> = (roots.iter())
+        .filter_map(|line| line.strip_prefix("held-write: ")?.strip_suffix(tail))
+        .collect();
+    assert_eq!(picks, members, "the members of the inventory's row");
     assert_eq!(
         closing,
         "held-write: 3 pinned roots and roots 1 to 16, 19 roots, each as declared"
