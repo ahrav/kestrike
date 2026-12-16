@@ -49,7 +49,9 @@ pub enum KeysError {
         principal: u32,
     },
     /// The key ring refused the peers and their keys: a principal with no key, with two, outside the
-    /// configuration or configured as two peers, a key two principals share, or more than 65,535 peers.
+    /// configuration or configured as two peers, or a key two principals share. A configuration names at most
+    /// [`CLIENTS_MAX`](super::config::CLIENTS_MAX) clients, so the ring's own bound on its peers is one no
+    /// configuration's peers reach.
     Ring(KeyError),
     /// The PUT grant refused the configuration's `put` key: a principal that is no peer, or one listed twice.
     Put(KeyError),

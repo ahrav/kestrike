@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::{
-    AGREED, Client, Config, ConfigError, FIELDS, FILE_BYTES, FileError, Key, admit, agreed,
-    lines_of, mapped, read, user,
+    AGREED, CLIENTS_MAX, Client, Config, ConfigError, FIELDS, FILE_BYTES, FileError, Key, admit,
+    agreed, lines_of, mapped, read, user,
 };
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
@@ -327,6 +327,12 @@ fn rows() -> Vec<Row> {
             "a gap in the clients",
             and("client.3=13@10.0.0.13:4100"),
             ConfigError::Missing(Key::Client(2)),
+            "10.0.0.13",
+        ),
+        row(
+            "a client past the ceiling",
+            and("client.862=13@10.0.0.13:4100"),
+            ConfigError::Clients(Key::Client(862)),
             "10.0.0.13",
         ),
     ];
@@ -659,6 +665,41 @@ fn a_load_creates_nothing_at_the_paths_its_file_names() {
         }
         fs::remove_file(&path).unwrap();
     }
+}
+
+/// A configuration names at most the clients one key file holds keys for, whatever their principals: 862
+/// clients of ten-digit principals load, from a text inside the file bound, and a client line at or past that
+/// number is refused as `Clients` with its key, at the first such line, whatever its value holds.
+#[test]
+fn a_client_past_the_most_one_key_file_holds_keys_for_is_refused_with_its_key() {
+    // The ceiling is 862, stated here apart from the constant the loader reads.
+    assert_eq!(CLIENTS_MAX, 862);
+    let client = |peer: u16| {
+        let principal = u32::MAX - u32::from(peer);
+        let host = (peer >> 8, peer & 0xff);
+        format!("client.{peer}={principal}@10.0.{}.{}:65535", host.0, host.1)
+    };
+    let most: String = (2..862).map(|peer| client(peer) + "\n").collect();
+    let full = format!("{VALID}{most}");
+    assert!(full.len() < usize::try_from(FILE_BYTES).unwrap());
+    let loaded = parse(&full).unwrap();
+    assert_eq!(loaded.clients.len(), 862);
+    assert_eq!(loaded.clients[861].principal, u32::MAX - 861);
+    let refused = |text: String, peer| {
+        let error = Err(ConfigError::Clients(Key::Client(peer)));
+        assert_eq!(parse(&text).map(drop), error, "client.{peer}");
+    };
+    refused(format!("{full}{}\n", client(862)), 862);
+    // The line is refused where it stands: ahead of a later line's refusal and of the gap its number leaves,
+    // by its key and not by its value, and the first such line of two decides.
+    refused(and(&client(862)) + "color=blue\n", 862);
+    refused(and("client.65535=x"), 65_535);
+    refused(and("client.900=13@10.0.0.13:4100") + &client(862), 900);
+    // The last client inside the ceiling is a client like every other: here its number leaves a gap.
+    assert_eq!(
+        parse(&and("client.861=13@10.0.0.13:4100")).map(drop),
+        Err(ConfigError::Missing(Key::Client(2)))
+    );
 }
 
 /// The numbers the constructors refuse: each refusal is the constructor's own, beside the keys whose values the

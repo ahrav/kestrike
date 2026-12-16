@@ -35,6 +35,12 @@ use crate::storage::{ReservationLimits, ReservationLimitsError};
 /// The most bytes a configuration file or a principal key file holds.
 pub const FILE_BYTES: u64 = 64 << 10;
 
+/// The most clients a configuration names, the keys one key file of [`FILE_BYTES`] bytes holds whatever its
+/// principals: a line of that file is at most 76 bytes, the 10 digits of the longest principal, `=`, the 64
+/// hexadecimal digits of a key and a line feed, and 65,536 bytes hold 862 such lines, 862 × 76 = 65,512, and
+/// not 863.
+pub const CLIENTS_MAX: u16 = 862;
+
 /// The format this reader understands, the value of the file's `format` line.
 const FORMAT: &str = "1";
 
@@ -194,6 +200,8 @@ pub enum ConfigError {
     Line(usize),
     /// The line at this number, counted from 1, names a key outside the format.
     Unknown(usize),
+    /// The key names a client at or past [`CLIENTS_MAX`].
+    Clients(Key),
     Repeated(Key),
     /// The key has no line; for `format`, the file's first line is no `format` line.
     Missing(Key),
@@ -236,8 +244,8 @@ pub struct Config {
     pub endpoint: u32,
     /// The owner's base port.
     pub port: u16,
-    /// The clients in peer order: `client.<n>` is peer `n`. The loader holds each to its type; that no two
-    /// clients share a principal is the key ring's rule, which
+    /// The clients in peer order, at most [`CLIENTS_MAX`]: `client.<n>` is peer `n`. The loader holds each to
+    /// its type; that no two clients share a principal is the key ring's rule, which
     /// [`PrincipalKeys::load`](super::keys::PrincipalKeys::load) runs.
     pub clients: Vec<Client>,
     /// The principals granted PUT. That each is a client and is listed once is the grant's rule, which the key
@@ -422,6 +430,10 @@ fn lines(bytes: &[u8]) -> Result<Lines<'_>, ConfigError> {
         let slot = slot(&line[..cut]).ok_or(ConfigError::Unknown(at + 1))?;
         let key = match slot {
             Slot::Field(index) => Key::Field(FIELDS[index]),
+            // The key is judged ahead of its value, so a client past the ceiling is refused at its own line.
+            Slot::Client(peer) if peer >= CLIENTS_MAX => {
+                return Err(ConfigError::Clients(Key::Client(peer)));
+            }
             Slot::Client(peer) => Key::Client(peer),
         };
         let value = std::str::from_utf8(&line[cut + 1..]).map_err(|_| ConfigError::Value(key))?;
@@ -458,10 +470,10 @@ impl Config {
     ///
     /// In order: `File` for a file the file rules refuse; `Missing` for a file whose first line is no `format`
     /// line and `Format` for one whose first line names another format; at the first offending line behind it
-    /// `Line`, `Unknown`, `Value` for a value that is no text, or `Repeated`; `Missing` or `Value` for the first
-    /// field in the table's order that is absent or outside its type, the clients behind `port`; then `Limits`,
-    /// `Bounds` and `Periods` from the constructors, each with the keys it was handed. No file returns
-    /// `Disagree`.
+    /// `Line`, `Unknown`, `Clients` for a client at or past [`CLIENTS_MAX`], `Value` for a value that is no text,
+    /// or `Repeated`; `Missing` or `Value` for the first field in the table's order that is absent or outside
+    /// its type, the clients behind `port`; then `Limits`, `Bounds` and `Periods` from the constructors, each
+    /// with the keys it was handed. No file returns `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::parse(&read(path).map_err(ConfigError::File)?)
     }

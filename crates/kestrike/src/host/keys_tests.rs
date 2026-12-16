@@ -8,8 +8,8 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 use super::{KeysError, PrincipalKeys};
-use crate::host::config::FileError;
 use crate::host::config::tests::Scratch;
+use crate::host::config::{CLIENTS_MAX, FILE_BYTES, FileError};
 use crate::net::{KEY_LEN, KeyError, KeyRing, PeerId};
 use crate::storage::EngineBudget;
 
@@ -284,6 +284,42 @@ fn a_valid_key_file_loads_into_the_view_an_owners_start_accepts() {
     }
     // An empty grant loads.
     assert!(PrincipalKeys::load(&path, &PEERS, &[]).is_ok());
+}
+
+/// One key file of the bound holds the keys of the most clients a configuration names, whatever their
+/// principals: 862 lines of 76 bytes, each a ten-digit principal, its key and a line feed, are 65,512 bytes and
+/// load, and one more such line passes the bound of 65,536, with its line feed and without.
+#[test]
+fn a_key_file_of_the_most_clients_a_configuration_names_loads() {
+    let line = |principal: &u32| {
+        // The principal's four bytes, eight times: a key of the principal alone.
+        let key: String = (principal.to_be_bytes().iter().cycle().take(KEY_LEN))
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        format!("{principal}={key}\n")
+    };
+    let mut principals: Vec<u32> = (0..862).map(|at| u32::MAX - at).collect();
+    assert_eq!(principals.len(), usize::from(CLIENTS_MAX));
+    let text: String = principals.iter().map(line).collect();
+    assert_eq!(text.len(), 862 * 76);
+    let scratch = Scratch::new("owner-keys");
+    let path = scratch.file("owner.keys", text.as_bytes(), 0o600);
+    let keys = PrincipalKeys::load(&path, &principals, &principals[..1]).unwrap();
+    keys.with_view(|view| {
+        assert_eq!((view.principals.len(), view.entries.len()), (862, 862));
+        let last = &view.entries[861];
+        assert_eq!(last.principal, u32::MAX - 861);
+        assert_eq!(last.key[..4], last.principal.to_be_bytes());
+    });
+    principals.push(u32::MAX - 862);
+    let more = text + &line(&principals[862]);
+    assert_eq!(FILE_BYTES, 65_536);
+    for (name, bytes) in [("more.keys", &more[..]), ("cut.keys", more.trim_end())] {
+        assert!(bytes.len() > 65_536, "{name}");
+        let path = scratch.file(name, bytes.as_bytes(), 0o600);
+        let loaded = PrincipalKeys::load(&path, &principals, &[]).map(drop);
+        assert_eq!(loaded, Err(KeysError::File(FileError::Size)), "{name}");
+    }
 }
 
 /// The key file is read under the configuration file's rules: a relative path, a link and a directory that its
