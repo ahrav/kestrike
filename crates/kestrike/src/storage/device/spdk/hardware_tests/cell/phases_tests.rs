@@ -7,9 +7,9 @@ use std::cell::{Cell, RefCell};
 use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::measure::{StepEnds, stepping};
@@ -3299,18 +3299,19 @@ const CAPTURE: usize = 4096;
 
 /// `captured` retries interrupted reads and returns the captured bytes at EOF. It returns `None` on overflow, timeout, polling errors, or other read errors. A poll started before the `until` deadline can finish after it.
 fn captured(pipe: &mut PipeReader, until: Instant) -> Option<Vec<u8>> {
-    captured_on(pipe, until, &mut Instant::now)
+    captured_on(pipe, until, &mut Instant::now, &mut readable)
 }
 
 fn captured_on(
     pipe: &mut PipeReader,
     until: Instant,
     now: &mut dyn FnMut() -> Instant,
+    ready: &mut dyn FnMut(&PipeReader) -> std::io::Result<bool>,
 ) -> Option<Vec<u8>> {
     let mut all = Vec::new();
     let mut block = [0u8; CAPTURE + 1];
     while now() < until && all.len() <= CAPTURE {
-        if !readable(pipe).ok()? {
+        if !ready(pipe).ok()? {
             continue;
         }
         match pipe.read(&mut block[..CAPTURE + 1 - all.len()]) {
@@ -3332,20 +3333,21 @@ const LINE_MOST: usize = 64;
 
 /// `line_of` includes the line feed and leaves subsequent bytes for the next call. At EOF it returns the accumulated text, including an empty string at immediate EOF. It returns `None` if the next poll would start after `until` or if all `LINE_MOST` bytes precede the line feed.
 fn line_of(word: &mut PipeReader, until: Instant) -> Option<String> {
-    line_on(word, until, &mut Instant::now)
+    line_on(word, until, &mut Instant::now, &mut readable)
 }
 
 fn line_on(
     word: &mut PipeReader,
     until: Instant,
     now: &mut dyn FnMut() -> Instant,
+    ready: &mut dyn FnMut(&PipeReader) -> std::io::Result<bool>,
 ) -> Option<String> {
     let mut line = Vec::new();
     while line.last() != Some(&b'\n') {
         if now() > until || line.len() == LINE_MOST {
             return None;
         }
-        if !readable(word).unwrap() {
+        if !ready(word).unwrap() {
             continue;
         }
         let mut byte = [0u8; 1];
@@ -3423,35 +3425,54 @@ fn the_ready_capture_and_the_starter_s_line_read_stop_at_their_byte_and_time_bou
     let rest = [Some("\n".to_owned()), Some("next\n".to_owned())];
     assert_eq!((read, wrote), ((None, true, rest), Some(Ok(past.len()))));
 
-    let scripted = |ahead: usize| {
-        let (start, read) = (Instant::now(), Arc::new(AtomicUsize::new(0)));
-        let (until, counted) = (start + HELD, read.clone());
-        let now = move || match counted.fetch_add(1, Relaxed) {
-            reads if reads < ahead => start,
-            reads if reads == ahead => until + Duration::from_millis(1),
-            reads => panic!("reading {} behind the deadline's", reads + 1),
+    // Each readiness poll follows a clock reading under the deadline, and the reading past the deadline is the reader's last event.
+    let scripted = |polls: &[&'static str]| {
+        let (start, ahead) = (Instant::now(), polls.len());
+        let (until, seen) = (start + HELD, Arc::new(Mutex::new(Vec::new())));
+        let (clocked, polled) = (seen.clone(), seen.clone());
+        let now = move || {
+            let readings = {
+                let mut seen = clocked.lock().unwrap();
+                seen.push("clock");
+                seen.iter().filter(|event| **event == "clock").count()
+            };
+            match readings {
+                readings if readings <= ahead => start,
+                readings if readings == ahead + 1 => until + Duration::from_millis(1),
+                readings => panic!("reading {readings} behind the deadline's"),
+            }
         };
-        (until, now, read)
+        let ready = move |pipe: &PipeReader| -> std::io::Result<bool> {
+            let ready = readable(pipe)?;
+            let event = if ready { "ready" } else { "empty" };
+            polled.lock().unwrap().push(event);
+            Ok(ready)
+        };
+        let each = polls.iter().flat_map(|poll| ["clock", *poll]);
+        let order: Vec<&str> = each.chain(["clock"]).collect();
+        (until, now, ready, seen, order)
     };
     let (mut pipe, mut writer) = std::io::pipe().unwrap();
     writer.write_all(b"xy").unwrap();
-    let (until, mut now, reads) = scripted(2);
+    let (until, mut now, mut ready, seen, order) = scripted(&["ready", "empty"]);
     let read = within(move || {
-        let read = captured_on(&mut pipe, until, &mut now);
+        let read = captured_on(&mut pipe, until, &mut now, &mut ready);
         (read, readable(&pipe).ok())
     });
-    assert_eq!((read, reads.load(Relaxed)), (Some((None, Some(false))), 3));
+    assert_eq!(read, Some((None, Some(false))));
+    assert_eq!(*seen.lock().unwrap(), order);
     drop(writer);
-    for (ahead, polls) in [(&b"lo"[..], 3), (&b""[..], 1)] {
+    let rows: [(&[u8], &[&str]); 2] = [(b"lo", &["ready", "ready", "empty"]), (b"", &["empty"])];
+    for (ahead, polls) in rows {
         let (mut word, mut writer) = std::io::pipe().unwrap();
         writer.write_all(ahead).unwrap();
-        let (until, mut now, reads) = scripted(polls);
+        let (until, mut now, mut ready, seen, order) = scripted(polls);
         let read = within(move || {
-            let read = line_on(&mut word, until, &mut now);
+            let read = line_on(&mut word, until, &mut now, &mut ready);
             (read, readable(&word).ok())
         });
-        let ended = (Some((None, Some(false))), polls + 1);
-        assert_eq!((read, reads.load(Relaxed)), ended, "{ahead:?}");
+        assert_eq!(read, Some((None, Some(false))), "{ahead:?}");
+        assert_eq!(*seen.lock().unwrap(), order, "{ahead:?}");
         drop(writer);
     }
 }
