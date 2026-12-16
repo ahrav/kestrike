@@ -167,6 +167,8 @@ struct Drive<'d> {
     started: Box<dyn FnMut()>,
     /// Runs in the caller's stop.
     stopping: Box<dyn FnMut()>,
+    /// The turn clock invokes `closing` on its first read after the last serving turn.
+    closing: Box<dyn FnMut()>,
     /// The attach error the connect returns in place of the driver.
     refused: Option<SpdkAttachError>,
     /// Closes the storage ahead of the incarnation, so the volume's attach refuses.
@@ -214,6 +216,7 @@ impl Drive<'_> {
             connecting: Box::new(|| {}),
             started: Box::new(|| {}),
             stopping: Box::new(|| {}),
+            closing: Box::new(|| {}),
             refused: None,
             closed: false,
             crowded: false,
@@ -299,6 +302,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         mut connecting,
         mut started,
         mut stopping,
+        mut closing,
         refused,
         closed,
         crowded,
@@ -465,6 +469,8 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let incarnated = inline(|| {
         let gates = (&gate, StandbyGate::qualified());
         let turned = Cell::new(0_u32);
+        // The last serving turn sets `over`; the next clock read consumes it to invoke `closing` once.
+        let over = Cell::new(false);
         let hook = as_hook(|owner, duties, now| {
             note("turn");
             turned.set(turned.get() + 1);
@@ -478,8 +484,11 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
                 return never;
             }
             if let Some(hooked) = hooked.as_mut() {
-                return hooked(duties.open()).or(never);
+                let exit = hooked(duties.open()).or(never);
+                over.set(exit.is_some() || duties.ending_status().is_some());
+                return exit;
             }
+            over.set(true);
             if exit.is_none() || halted {
                 stop.store(true, Ordering::Release);
             }
@@ -490,6 +499,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         let now = || {
             readings += 1;
             reading(readings, &control, &stop);
+            if over.take() {
+                closing();
+            }
             let mut opening = opening.borrow_mut();
             if opening.last().is_some_and(|last| *last != "told") {
                 opening.push("clock");
@@ -1243,6 +1255,8 @@ fn control_a_second_recovery_behind_a_parking_exit_fails_the_one_exit_rule() {
 enum Short {
     /// Nothing: the fallback's clear commits.
     Clears,
+    /// Another writer moves the shard record, so the clear is refused. The cell stays free.
+    Moved,
     /// Another writer moves the shard record and the agent's caller holds the cell, so the clear is refused and
     /// the hand-over of the final status fails.
     Denied,
@@ -1253,18 +1267,24 @@ enum Short {
 /// An incarnation over the warm volume whose suffix block fails its check, so its bring-up holds on a refused warm
 /// load whose verdict is a drop. Returns what it left, the shard record's commits and the record behind it.
 fn held_load(short: Short) -> (Ran, usize, ShardRecord) {
+    held_load_on(Box::leak(Box::default()), short)
+}
+
+/// [`held_load`] for an incarnation that publishes to `link`.
+fn held_load_on(link: &'static Link, short: Short) -> (Ran, usize, ShardRecord) {
     let world = World::warm(true);
-    let link: &'static Link = Box::leak(Box::default());
     let log = MemLog::default();
     let (store, unwinding) = (world.store.clone(), log.clone());
     let planted = move || match short {
         Short::Clears => {}
-        Short::Denied => {
+        Short::Moved | Short::Denied => {
             rewrite(&store, |record| ShardRecord {
                 standby: None,
                 ..record
             });
-            std::mem::forget(link.status.hold());
+            if short == Short::Denied {
+                std::mem::forget(link.status.hold());
+            }
         }
         Short::Unwinds => unwinding.unwind.set(true),
     };
@@ -1465,6 +1485,31 @@ fn a_fall_back_whose_clear_is_refused_returns_the_unpublished_final_status_to_th
         (Phase::Held, Some(Label::Held), run(2))
     );
     assert_eq!(ran.events, ["short", "told", "stop"]);
+}
+
+/// When the store refuses the clear, [`settle`] publishes the held final status to the free cell before the
+/// caller reports the open.
+#[test]
+fn a_fall_back_whose_clear_is_refused_hands_the_final_status_over_to_a_free_cell() {
+    let link: &'static Link = Box::leak(Box::default());
+    let (ran, _, record) = held_load_on(link, Short::Moved);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert!(
+        matches!(
+            ending.fallback,
+            Some(Fell::Back(Fallback::Refused(StoreError::Refused(_))))
+        ),
+        "{:?}",
+        ending.fallback
+    );
+    assert!(record.checkpoint.is_some(), "the refused clear");
+    assert_eq!(ran.events, ["short", "handed", "told", "stop"]);
+    assert!(ending.unpublished.is_none());
+    let last = link.status.take().expect("the cell took the final status");
+    assert_eq!(
+        (last.phase, last.ended, last.run()),
+        (Phase::Held, Some(Label::Held), run(2))
+    );
 }
 
 /// A fallback that unwinds ends the incarnation [`Rerun::Unwound`] with nothing handed over, and the owner still
@@ -2157,6 +2202,38 @@ fn a_tenure_its_hook_ends_parks_on_the_status_of_that_turn_behind_the_hook() {
         };
         assert_eq!((entry.serving, entry.flip), behind, "{row:?}");
     }
+}
+
+/// The held cell refuses the final turn's status until `closing` releases the hold. The tenure then publishes
+/// that status to the cell before `stopping`.
+#[test]
+fn a_tenure_hands_the_status_of_its_last_turn_over_to_a_cell_that_is_free_again() {
+    let world = World::warm(false);
+    let link: &'static Link = Box::leak(Box::default());
+    let held: Rc<RefCell<Option<Hold>>> = Rc::default();
+    let (holding, releasing) = (Rc::clone(&held), Rc::clone(&held));
+    let handed = Rc::new(Cell::new(None));
+    let taking = Rc::clone(&handed);
+    let drive = Drive {
+        hooked: Some(Box::new(|_| None)),
+        serving: retiring(),
+        started: Box::new(move || {
+            *holding.borrow_mut() = Some(Box::new(link.status.hold()));
+        }),
+        closing: Box::new(move || drop(releasing.borrow_mut().take())),
+        stopping: Box::new(move || taking.set(link.status.take())),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
+    let last = handed.take().expect("the cell holds a status at the stop");
+    assert_eq!((last.phase, last.run()), (Phase::Withdrawn, run(2)));
+    let entry = last.entry.expect("the last turn's entry");
+    assert_eq!((entry.serving, entry.flip), (Some(State::Withdrawn), true));
+    let parked = link.status.take().expect("the parked status");
+    assert_eq!(parked, last.parked(&ending.exit));
+    assert!(ending.unpublished.is_none());
 }
 
 /// A tenure whose last status the held cell refused returns it unpublished, unless the cell takes the parked
