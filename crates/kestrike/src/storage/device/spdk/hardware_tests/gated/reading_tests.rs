@@ -2545,7 +2545,7 @@ fn a_node_that_is_not_the_volume_s_or_gives_no_read_leaves_the_reading_unread_an
             "a read that gives no answer",
             Fault::Held,
             SERIAL,
-            "gave no answer inside 70 ms, and the reading's thread none inside 10 ms behind the stop",
+            "gave no answer inside 70 ms",
         ),
     ];
     let owes = || {
