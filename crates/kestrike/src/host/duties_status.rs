@@ -11,7 +11,10 @@
 //!   [`serve::ended`](super::super::serve::ended), the reading the serving loop takes after the duties: a lost
 //!   device, a poisoned owner, or an authority that withdrew or closed with an exit. A turn that the caller's
 //!   work behind the duties ended builds its status through [`Duties::end_turn`], from the owner as that work
-//!   left it.
+//!   left it; on a turn the duties ended too, that build replaces theirs, and the caller makes it where the
+//!   state its work left names another exit than the one the duties' status was built under. An exit the
+//!   owner's state first shows at the serving loop's own reading, behind the caller's work, has no status built
+//!   behind it: the turn's status is the last one built.
 
 use super::super::link::{Inbound, Link, Request, Run, Status};
 use super::Duties;
@@ -156,7 +159,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
 
     /// The status of the turn that ended the tenure, as that turn built it, whether the cell took it or refused it:
     /// the status a process that parks behind the tenure publishes on as [`Status::parked`], which keeps its entry
-    /// and its flip flag. `None` for duties with no link and before a turn ended the tenure.
+    /// and its flip flag. The duties build it on a turn they end, and [`Duties::end_turn`] builds it behind the
+    /// caller's work, where its build replaces the duties'. `None` for duties with no link and before a turn
+    /// ended the tenure.
     pub fn ending_status(&self) -> Option<Status> {
         self.linking.as_ref()?.ending
     }
