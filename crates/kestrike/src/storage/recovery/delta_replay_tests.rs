@@ -1987,8 +1987,13 @@ impl Arm {
     ///
     /// The kept entries differ from the reference's untouched set in members or order: an untouched entry, the
     /// possibly removed one included, is not kept, or an entry a whole record removes, an insert the hole lost or
-    /// one that lies behind it is kept.
+    /// one that lies behind it is kept. Then: the inserts the report names as dropped are not the reference's.
     fn kept(self) -> Result<[usize; 3], String> {
+        self.kept_under(None)
+    }
+
+    /// [`Self::kept`] with the replay under the hole run under `plant`; the whole chain replays under no plant.
+    fn kept_under(self, plant: Option<Plant>) -> Result<[usize; 3], String> {
         let base: Vec<CaptureEntry> = (0..3).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
         let chain = self.chain(&base);
         let mut medium = Medium::default();
@@ -2021,7 +2026,11 @@ impl Arm {
             Form::Read => (BlockHole::Unread, vec![hole]),
         };
         let readable = |lsn| !unread.contains(&lsn);
-        let load = medium.replay_in(1 << 20, &base, 0, &ancestry, readable);
+        let replay = || medium.replay_in(1 << 20, &base, 0, &ancestry, readable);
+        let load = match plant {
+            Some(plant) => planted(plant, replay),
+            None => replay(),
+        };
         let reference = Reference::of(&base, &chain, Some(self.at));
         if load.entries != reference.untouched {
             let allocations = |entries: &[CaptureEntry]| -> Vec<u64> {
@@ -2042,7 +2051,13 @@ impl Arm {
         );
         assert!(!load.installable(), "a load under a damage hole");
         assert_eq!(load.report.unread, unread);
-        assert_eq!(load.report.dropped, reference.dropped);
+        if load.report.dropped != reference.dropped {
+            return Err(format!(
+                "the report names other dropped inserts than the reference: {} named, {} dropped behind the hole",
+                load.report.dropped.len(),
+                reference.dropped.len()
+            ));
+        }
         assert_eq!(reference.possibly, [identity_of(&base[0])]);
         let possibly = |entry: &&CaptureEntry| reference.possibly.contains(&identity_of(entry));
         Ok([
@@ -2097,5 +2112,24 @@ fn control_inserts_applied_behind_a_hole_fail_the_replay_table_s_kept_set_compar
     assert!(
         refused.starts_with("the kept entries differ from the reference: 5 kept, 3 untouched"),
         "{refused}"
+    );
+}
+
+/// Control of the replay table's reading of the dropped inserts: under `Plant::DropInserts` an insert leaves the
+/// replay before it applies and is named nowhere. The arm whose hole is the chain's first block has every insert
+/// behind its hole, so under the plant it keeps its untouched set, which holds no insert, and fails by the inserts
+/// its report names as dropped. The plant covers the replay under the hole alone.
+#[test]
+fn control_inserts_dropped_behind_a_hole_and_not_named_fail_the_replay_table_s_dropped_inserts() {
+    let arm = Arm {
+        at: 0,
+        form: Form::Check,
+        held: Held::Eviction,
+    };
+    assert_eq!(arm.kept(), Ok([2, 1, 3]), "the arm with no plant");
+    let refused = arm.kept_under(Some(Plant::DropInserts));
+    assert_eq!(
+        refused.expect_err("the dropped inserts differ"),
+        "the report names other dropped inserts than the reference: 0 named, 3 dropped behind the hole"
     );
 }

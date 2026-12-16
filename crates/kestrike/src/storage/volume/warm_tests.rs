@@ -239,14 +239,21 @@ fn decoded(
 ) -> SlotLoad {
     let (layout, ck, bytes) = slot_image_under(entries, tear, entries[0].session);
     let whole = super::super::super::checkpoint::READ_LEN;
-    decoded_from(storage, (&layout, ck, &[]), reader, (&bytes, whole, None))
+    let cap = limits(storage).n_max;
+    decoded_from(
+        storage,
+        (&layout, ck, &[]),
+        (reader, cap),
+        (&bytes, whole, None),
+    )
 }
 
-/// The load a slot reader decodes under `storage`'s hasher and the fixture's [`limits`] over it, an entry cap of 1024
-/// and no reserve that are not an attach's own, over [`DESTINATIONS`] destinations, for
-/// the reader session `reader` from `prefix`, the bytes of a metadata prefix under `layout`: the checkpoint `named`
-/// and, from cut 0, the suffixes of `ancestry`, read in windows of `read_len` bytes. The read that starts at the
-/// device byte `unread` fails, and every other read completes whole.
+/// The load a slot reader decodes under `storage`'s hasher and the fixture's [`limits`] over it with the entry cap
+/// `cap` in place of their own, limits with no reserve where an attach's carry its pool's, over [`DESTINATIONS`]
+/// destinations,
+/// for the reader session `reader` from `prefix`, the bytes of a metadata prefix under `layout`: the checkpoint
+/// `named` and, from cut 0, the suffixes of `ancestry`, read in windows of `read_len` bytes. The read that starts at
+/// the device byte `unread` fails, and every other read completes whole.
 pub(super) fn decoded_from(
     storage: &Storage<TestPlatform>,
     (layout, named, ancestry): (
@@ -254,17 +261,21 @@ pub(super) fn decoded_from(
         crate::failover::records::NamedCheckpoint,
         &[crate::failover::records::Suffix],
     ),
-    reader: u64,
+    (reader, cap): (u64, usize),
     (prefix, read_len, unread): (&[u8], u64, Option<u64>),
 ) -> SlotLoad {
     let index = storage.index().unwrap();
+    let limits = LoadLimits {
+        n_max: cap,
+        ..limits(storage)
+    };
     let mut slot = SlotReader::with_read_len(
         (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
         layout,
         shard(),
         (named, 0, ancestry),
         reader,
-        (limits(storage), &EngineBudget::unlimited()),
+        (limits, &EngineBudget::unlimited()),
         (index.hasher.clone(), DESTINATIONS),
         read_len,
     )
