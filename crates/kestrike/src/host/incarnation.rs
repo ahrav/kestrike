@@ -21,9 +21,11 @@
 //!   `requesting` and `linked` whose inputs the caller gave. A refused capture policy ends the tenure before it
 //!   serves.
 //! - STOP-BEFORE-WAIT: the caller's stop takes the custody an incarnation leaves, the transport beside the disk
-//!   side, before the store lane ends and before a park begins, so a stalled store job holds no driver back. A park
-//!   follows only a stop that returned `Ok`, or an end that left nothing to stop. An incarnation that took no
-//!   custody returns its transport in its result.
+//!   side, before the store lane ends and before a park begins, so a stalled store job holds no driver back. An
+//!   incarnation that took no custody of a disk and parks hands its transport alone to the stop ahead of its
+//!   park, since a parked process holds no device. A park follows only a stop that returned `Ok`. An
+//!   incarnation that took no custody and does not park, and a role that waits, return the transport in the
+//!   result with no stop.
 //! - CAUSE-KEPT: a refused open's [`Cause`] is the value the refusing step returned, where the step returns a
 //!   typed value ([`cause`](super::cause) lists them). A role read that failed or unwound, a lane that failed to
 //!   start and a capture policy that was refused carry no value of their own: their cause is the exit, whose
@@ -276,6 +278,10 @@ pub enum Held<'s, 'a, 'm, P: Platform, D: Disk, T> {
     },
     /// An owner that refused to shut down, with its blockers. The owner holds the transport.
     Owner(Box<(Owner<'s, 'a, 'm, P, D, T>, Blockers)>),
+    /// The transport alone, of an incarnation that took no custody of a disk and whose exit parks. A fencer that
+    /// released no disk says nothing of the device behind the transport its caller built, and a parked process
+    /// holds no device, so the caller's stop takes the transport ahead of the park.
+    Transport(T),
 }
 
 impl<'s, 'a, 'm, P: Platform, D: Disk, T> Held<'s, 'a, 'm, P, D, T> {
@@ -603,7 +609,7 @@ pub struct Ending<S, L, Z, T> {
 pub enum Stopped<Z, T> {
     /// The caller's stop took the custody and returned this.
     Custody(Result<(), Z>),
-    /// The incarnation took no custody, so no stop ran and its transport returns.
+    /// The incarnation took no custody and its exit does not park, so no stop ran and its transport returns.
     Nothing(T),
 }
 
@@ -643,7 +649,9 @@ pub enum Incarnated<S, L, Z, T> {
 /// between the two the turn's exit is the duties', or else the hook's, behind the exit the owner's state names
 /// and ahead of the stop flag, as [`turn`] orders them.
 /// `stop` is the caller's proven stop of the custody the incarnation leaves (STOP-BEFORE-WAIT): it runs exactly
-/// once on each path that took a custody, ahead of the lane's end and of a park, and on no path that took none.
+/// once on each path that took a custody or that parks, ahead of the lane's end and of a park, and on no path
+/// that took none and does not park. A path that parks with no custody of a disk hands the stop its transport
+/// alone ([`Held::Transport`]), which is a custody like every other.
 /// Its `Ok` is the caller's proof for every device of the custody it was handed, the transport beside the disk
 /// side: the driver parks on that word and checks no device itself.
 /// Where it returns an error no park follows, the incarnation issues no later device command, and the result
@@ -902,6 +910,9 @@ where
     }
     let stopped = match held {
         Ok(held) => Stopped::Custody(stop(held)),
+        // An end that took no custody of a disk and parks hands its transport alone to the caller's stop, ahead
+        // of the park's status, wait and role reads; where that stop errs, no park follows.
+        Err(transport) if exit.parks() => Stopped::Custody(stop(Held::Transport(transport))),
         Err(transport) => Stopped::Nothing(transport),
     };
     let mut client = match store {

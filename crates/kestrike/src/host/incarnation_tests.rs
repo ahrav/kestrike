@@ -345,10 +345,12 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         // The recorder then holds the requests issued behind the stop alone.
         drop(behind.take());
         match held {
-            Held::Driver { .. } if !unproven => Ok(()),
-            Held::Driver { .. } | Held::Table { .. } | Held::Volume { .. } | Held::Owner(_) => {
-                Err(())
-            }
+            Held::Driver { .. } | Held::Transport(_) if !unproven => Ok(()),
+            Held::Driver { .. }
+            | Held::Table { .. }
+            | Held::Volume { .. }
+            | Held::Owner(_)
+            | Held::Transport(_) => Err(()),
         }
     };
     let incarnated = inline(|| {
@@ -839,20 +841,18 @@ fn a_park_whose_first_role_read_fails_reads_its_role_again_a_period_later() {
         (ending.exit, ending.left),
         (Exit::Retired, Some(Exit::Stopped))
     );
-    assert_eq!(ran.events, ["told", "park", "park"]);
+    assert_eq!(ran.events, ["told", "stop", "park", "park"]);
     let requests = ran.recorder.take();
     assert!(
         matches!(
             requests[..],
             [
                 Request::Read(Key::Volume(_)),
-                Request::Read(Key::Shard(_)),
-                Request::Read(Key::Volume(_)),
                 Request::Read(Key::Volume(_)),
                 Request::Read(Key::Shard(_)),
             ]
         ),
-        "the sequence's role read, the park's failed read and its second read: {requests:?}"
+        "behind the stop of the transport, the park's failed read and its second read: {requests:?}"
     );
 }
 
@@ -1396,11 +1396,12 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
     }
 }
 
-/// STOP-BEFORE-WAIT for an end that took no custody: a retired role connects nothing, so no stop runs, the
-/// transport returns in the result, and the process parks until its stop request. It served no tenure, so its
-/// park publishes nothing behind its `Starting` status.
+/// STOP-BEFORE-WAIT for an end that took no custody of a disk and parks: a retired role connects nothing, and a
+/// parked process holds no device, so the caller's stop takes the transport alone, once, ahead of the park's
+/// first period; the process then parks until its stop request. It served no tenure, so its park publishes
+/// nothing behind its `Starting` status. Where that stop is not proven, no park follows.
 #[test]
-fn a_retired_role_parks_with_nothing_to_stop_and_returns_its_transport() {
+fn a_retired_role_hands_its_transport_to_the_stop_ahead_of_its_park() {
     let (world, link) = (World::retired(), Link::default());
     let ran = incarnation(&world, &link, Drive::plain());
     let ending = ran.ending.expect("a retired role ends its incarnation");
@@ -1408,14 +1409,36 @@ fn a_retired_role_parks_with_nothing_to_stop_and_returns_its_transport() {
     assert_eq!(ran.opened, Some(ending.open));
     assert_eq!(
         (&ending.exit, ending.stopped, ending.left),
-        (&Exit::Retired, Stopped::Nothing(()), Some(Exit::Stopped))
+        (
+            &Exit::Retired,
+            Stopped::Custody(Ok(())),
+            Some(Exit::Stopped)
+        )
     );
-    assert_eq!(ran.events, ["told", "park", "park"]);
+    assert_eq!(ran.events, ["told", "stop", "park", "park"]);
     assert!(ending.client.is_some());
     assert!(commands(&world.registry).is_empty());
     let last = link.status.take().expect("the Starting status");
     assert_eq!((last.phase, last.ended), (Phase::Starting, None));
     assert!(ending.unpublished.is_none());
+
+    // A stop of the transport that is not proven: no park call, no role read behind it.
+    let (world, link) = (World::retired(), Link::default());
+    let drive = Drive {
+        unproven: true,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a retired role ends its incarnation");
+    assert_eq!(
+        (&ending.exit, ending.stopped, ending.left),
+        (&Exit::Retired, Stopped::Custody(Err(())), None)
+    );
+    assert_eq!(ran.events, ["told", "stop"]);
+    assert!(
+        ran.recorder.take().is_empty(),
+        "no role read behind the stop"
+    );
 }
 
 /// A fresh acquisition that ends with a request to retire served no tenure and still publishes: its park
