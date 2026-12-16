@@ -1655,6 +1655,76 @@ fn a_reuse_exits_1_with_no_row_behind_a_refill_not_acknowledged_under_the_open_s
     );
 }
 
+#[test]
+fn an_answer_with_no_reuse_or_of_another_start_or_count_or_with_more_covered_than_ranges_is_refused()
+ {
+    let tally = reuse_record(2, 0);
+    let answer = |earlier: u64, ranges: u64, covered: u64| {
+        let reuse = super::instants::Reuse {
+            earlier,
+            ranges,
+            covered,
+        };
+        super::crash::stated(Some(reuse), &tally)
+    };
+    assert_eq!(
+        (answer(1, 2, 1), answer(1, 2, 2)),
+        (Ok(1), Ok(2)),
+        "an answer of the tally's earlier start and count of ranges states its covered count"
+    );
+    let absent = super::crash::stated(None, &tally).unwrap_err();
+    assert!(absent.contains("states nothing"), "{absent}");
+    let another = answer(3, 2, 2).unwrap_err();
+    assert!(another.contains("2 ranges of start 3"), "{another}");
+    let recounted = answer(1, 3, 2).unwrap_err();
+    assert!(recounted.contains("3 ranges of start 1"), "{recounted}");
+    let over = answer(1, 2, 3).unwrap_err();
+    assert!(over.contains("3 of 2 ranges covered"), "{over}");
+}
+
+#[test]
+fn a_reuse_exits_1_with_no_range_covered_behind_an_answer_that_counts_other_ranges_than_its_own() {
+    let given = Given {
+        instant: Some(Instant::PayloadWrite),
+        ..Given::default()
+    };
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, ((exit, out), live), parks) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+            driven(exercise, &given, kill)
+        });
+    assert_eq!((exit, live, parks), (0, true, 1), "{out}");
+    let record = cycle.record(1).expect("the owner's record");
+    assert_eq!(record.ranges.len(), 1, "{record:?}");
+    // At the start of tenure 2, the owner counts the same held range twice.
+    let mut twice = record.clone();
+    twice.ranges.push(record.ranges[0]);
+    let name = record_name("instant", 1);
+    state::publish(dir, &name, line(&twice).as_bytes()).unwrap();
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, reused, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+        reusing(exercise, own_euid(), commands::remote, &mut clock_us)
+    });
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+    assert_eq!(
+        (reused, tally.ranges, tally.covered, tally.exact),
+        (1, 1, 0, 1),
+        "an answer that counts 2 ranges ends a reuse of 1 range behind its first refill, with none recorded \
+         as covered: {tally:?}"
+    );
+}
+
 const SESSION: u64 = (1 << 32) | 2;
 /// A stream of one act and one refilled key, for the cases whose start was armed with no stream.
 const ONE: Stream = Stream {
@@ -1889,6 +1959,16 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
         cut(payload, ranged(), Some(foreign), 0).contains("covers 0 of the 2 ranges"),
         "a reuse record of another interrupted start covers nothing of this one"
     );
+    let mut elsewhere = reuse_record(2, 0);
+    (elsewhere.earlier, elsewhere.other) = (Some(3), vec![3]);
+    assert!(
+        cut(payload, ranged(), Some(elsewhere), 0).contains("covers 0 of the 2 ranges"),
+        "a hit with other bytes that a reuse behind another interrupted start read ends no reuse of this one"
+    );
+    assert!(
+        cut(payload, ranged(), Some(reuse_record(2, 3)), 0).contains("covers 0 of the 2 ranges"),
+        "a reuse record that states 3 of its 2 ranges covered covers nothing"
+    );
     let mut changed = reuse_record(2, 0);
     changed.other = vec![3];
     assert_eq!(
@@ -2001,6 +2081,25 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         (&report["no_result"], &report["covered"]),
         (&Value::Null, &json!(0))
     );
+    let mut foreign = ended.clone();
+    foreign.earlier = Some(3);
+    let unadmitted = [
+        (foreign, "names start Some(3) as the interrupted one"),
+        (reuse_record(2, 2), "counts 2 ranges"),
+        (reuse_record(1, 2), "states 2 of 1 ranges covered"),
+    ];
+    for (reused, why) in unadmitted {
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 1, "result": result});
+        let (report, verdict) = ruled(&held, Some(&reused), read, &missed, (result, report));
+        let refusal = verdict.expect_err("a reuse record that is not the interrupted start's");
+        assert!(refusal.contains(why), "{refusal}");
+        assert_eq!(
+            (&report["result"], &report["covered"]),
+            (&Value::Null, &json!(0)),
+            "a reuse record that is not admitted gives no verdict, no `check:1` and no covered range: {report}"
+        );
+    }
     let silent = || Interrupted {
         ordinal: 1,
         session: Some(SESSION),

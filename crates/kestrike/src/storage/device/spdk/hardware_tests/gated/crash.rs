@@ -548,6 +548,31 @@ pub(crate) struct Reused {
     pub(crate) covered: u64,
 }
 
+/// `stated` returns the number of ranges the owner reports as covered.
+///
+/// # Errors
+///
+/// `stated` returns an error if `reuse` is `None`, `Some(reuse.earlier) != tally.earlier`,
+/// `reuse.ranges != tally.ranges`, or `reuse.covered > reuse.ranges`.
+pub(super) fn stated(reuse: Option<instants::Reuse>, tally: &Reused) -> Result<u64, String> {
+    let Some(reuse) = reuse else {
+        return Err("the owner's answer states nothing of an earlier start's ranges".to_owned());
+    };
+    if Some(reuse.earlier) != tally.earlier || reuse.ranges != tally.ranges {
+        return Err(format!(
+            "the owner's answer states {} ranges of start {}, and the reuse reads {} ranges of start {:?}",
+            reuse.ranges, reuse.earlier, tally.ranges, tally.earlier
+        ));
+    }
+    if reuse.covered > reuse.ranges {
+        return Err(format!(
+            "the owner's answer states {} of {} ranges covered",
+            reuse.covered, reuse.ranges
+        ));
+    }
+    Ok(reuse.covered)
+}
+
 /// `tried` reads each of `keys` once in order, leaves a key that misses as it is and refills a key whose hit holds
 /// the pattern's bytes at its row's version. It ends at the first hit with other bytes. With `covering` it asks
 /// the owner behind each refill, each ask with a limit of its own read from `covering`'s clock and a wait on the
@@ -586,7 +611,7 @@ fn tried(
         if let Some((at, clock)) = covering.as_mut() {
             let limit_us = window(&mut **clock, at.1.limit_s)?;
             let record = answer(*at, (&mut **clock, limit_us), &mut std::thread::sleep)?;
-            tally.covered = record.reuse.map_or(0, |reuse| reuse.covered);
+            tally.covered = stated(record.reuse, tally)?;
             if tally.covered >= tally.ranges {
                 return Ok(());
             }
@@ -748,13 +773,46 @@ impl<C: Call> Call for Tap<'_, C> {
     }
 }
 
-/// The count of `interrupted`'s recorded ranges that `reused` states covered: 0 where the reuse record names
-/// another interrupted start or another count of ranges.
-fn covered(interrupted: &Interrupted, reused: Option<&Reused>) -> u64 {
-    let own = |reused: &&Reused| {
-        reused.ranges == interrupted.ranges() && reused.earlier == Some(interrupted.ordinal)
+/// `admitted` accepts `None` and returns `Ok(reused)` on success.
+///
+/// # Errors
+///
+/// `admitted` returns an error if `reused.earlier != Some(interrupted.ordinal)`,
+/// `reused.ranges != interrupted.ranges()`, or `reused.covered > reused.ranges`.
+pub(super) fn admitted<'r>(
+    interrupted: &Interrupted,
+    reused: Option<&'r Reused>,
+) -> Result<Option<&'r Reused>, String> {
+    let Some(reused) = reused else {
+        return Ok(None);
     };
-    reused.filter(own).map_or(0, |reused| reused.covered)
+    let start = interrupted.ordinal;
+    if reused.earlier != Some(start) {
+        return Err(format!(
+            "the reuse record names start {:?} as the interrupted one, and that start is start {start}",
+            reused.earlier
+        ));
+    }
+    if reused.ranges != interrupted.ranges() {
+        return Err(format!(
+            "the reuse record counts {} ranges, and the record of start {start} names {}",
+            reused.ranges,
+            interrupted.ranges()
+        ));
+    }
+    if reused.covered > reused.ranges {
+        return Err(format!(
+            "the reuse record states {} of {} ranges covered",
+            reused.covered, reused.ranges
+        ));
+    }
+    Ok(Some(reused))
+}
+
+/// `covered` returns `reused.covered` if [`admitted`] admits `reused`, and 0 otherwise.
+fn covered(interrupted: &Interrupted, reused: Option<&Reused>) -> u64 {
+    let admitted = admitted(interrupted, reused).ok().flatten();
+    admitted.map_or(0, |reused| reused.covered)
 }
 
 /// The shape of a cycle's stream: the count of the pattern's acts, behind which the stream's refills follow in
@@ -802,6 +860,8 @@ pub(super) fn unreached(
         ));
     }
     let ranges = interrupted.ranges();
+    // Only reuse records that `admitted` accepts can contribute coverage or a hit with other bytes.
+    let reused = admitted(interrupted, reused).ok().flatten();
     let covered = covered(interrupted, reused);
     let other = reused.is_some_and(|reused| !reused.other.is_empty());
     if instant.held() && covered < ranges && !other {
@@ -1035,6 +1095,8 @@ fn judged(
 /// the harness's own account. The result reads `check:1` where the reuse record names a hit with other bytes,
 /// whatever the standing verdict reads; where the standing verdict holds and [`misses`] counts a miss that
 /// fails, it reads `check:missed-fill`. `flight` is the invalidation in flight that [`misses`] takes.
+///
+/// The cycle yields no result when [`admitted`] rejects the reuse record.
 pub(super) fn ruled(
     interrupted: &[Interrupted],
     reused: Option<&Reused>,
@@ -1043,6 +1105,8 @@ pub(super) fn ruled(
     (mut result, mut report): (Value, Value),
 ) -> (Value, Result<Value, String>) {
     let latest = interrupted.last().expect("an interrupted start");
+    let (reused, foreign) =
+        admitted(latest, reused).map_or_else(|why| (None, Some(why)), |reused| (reused, None));
     let owed = |start: &Interrupted| start.record.as_ref().map_or(0, |record| record.owed);
     let sessions: Vec<(u64, u64)> = (interrupted.iter())
         .filter_map(|start| Some((start.session?, owed(start))))
@@ -1081,7 +1145,8 @@ pub(super) fn ruled(
             )
         })
     });
-    let cut = unreached(latest, reused, stream, ledger)
+    let cut = foreign
+        .or_else(|| unreached(latest, reused, stream, ledger))
         .or(unrecorded)
         .or(overowed)
         .or(short)
