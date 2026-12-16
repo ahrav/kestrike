@@ -259,7 +259,8 @@ fn the_exported_readers_give_a_committed_rust_file_as_code_and_as_it_stands() {
     assert!(whole.starts_with(opening));
     assert!(!code.contains(opening));
     assert!(code.contains("pub(super) fn code("));
-    assert_eq!(whole.len(), code.len());
+    assert_eq!(whole.chars().count(), code.chars().count());
+    assert_eq!(whole.matches('\n').count(), code.matches('\n').count());
     assert_eq!(
         written("docs/runbooks/failover/README.md"),
         Err("the path names no `.rs` file".to_owned())
@@ -268,16 +269,17 @@ fn the_exported_readers_give_a_committed_rust_file_as_code_and_as_it_stands() {
 
 /// Each text holds `GUARD` inside a literal's content alone: a string, a raw string, a byte
 /// string, a format string, a string over lines and a string behind a literal with a suffix,
-/// whose `r` opens no raw string. An `in` row reports that the guard stands inside a literal
-/// alone, a `count` row counts 0 places, an `out` row reports the guard as present, and the `in`
-/// row behind the cut `written` passes.
+/// whose `r` opens no raw string. The first string stands behind a comment that holds a character
+/// of several bytes, which the code holds as one blank, so its veil is counted in the code. An
+/// `in` row reports that the guard stands inside a literal alone, a `count` row counts 0 places,
+/// an `out` row reports the guard as present, and the `in` row behind the cut `written` passes.
 #[test]
 fn a_mark_inside_a_literal_s_content_alone_holds_no_place_of_a_code_row() {
     let tree = Tree::new();
     for (name, text) in [
         (
             "string.rs",
-            "fn f() { let a = \"if !unsettled.retires {\"; }\n",
+            "// é\nfn f() { let a = \"if !unsettled.retires {\"; }\n",
         ),
         (
             "raw.rs",

@@ -281,8 +281,8 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
 /// link's text, in a cell within the delimiter row's cells, and beside a `<` that white space or
 /// the line's end follows. A dollar sign stands in a code span and in a fenced block, a table
 /// below a blank line takes its own width, a delimiter-shaped row of its table's width narrows
-/// nothing, a pipe behind two backslashes stays in its cell, and a run of 80 backticks opens a
-/// code span.
+/// nothing, a pipe behind two backslashes stays in its cell, inside a code span and outside one,
+/// and a run of 80 backticks opens a code span.
 #[test]
 fn a_mark_that_a_page_shows_is_read_beside_the_forms_the_reader_refuses() {
     let tree = Tree::new();
@@ -323,7 +323,11 @@ fn a_mark_that_a_page_shows_is_read_beside_the_forms_the_reader_refuses() {
         ),
         (
             "slashes.md",
-            "| a | b |\n| - | - |\n| `x \\\\| y` | The gate holds. |\n| x \\\\| y | z |\n",
+            "| a | b |\n| - | - |\n| `x \\\\| y` | The gate holds. |\n",
+        ),
+        (
+            "slashed.md",
+            "| a | b |\n| - | - |\n| x \\\\| y | The gate holds. |\n",
         ),
         ("after.md", "See [a](#a) and `The gate holds.`\n"),
     ] {
@@ -335,10 +339,12 @@ fn a_mark_that_a_page_shows_is_read_beside_the_forms_the_reader_refuses() {
 }
 
 /// The reader pairs code spans and fences by its own rules, and each text holds a form under
-/// which a page can pair otherwise, around an element that keeps `MARK` in an attribute. In
-/// `lines.md` and `lone.md` a page pairs the backticks around the element and shows it as code;
-/// the reader refuses the unpaired run. In each other text a page ends the span or the block
-/// ahead of the element, or reads a link's destination through the backtick.
+/// which a page can pair otherwise. In `lines.md` and `lone.md` a page pairs the backticks around
+/// an element that keeps `MARK` in an attribute and shows it as code; the reader refuses the
+/// unpaired run. In `bare.md` a page splits the row inside the code span, so `MARK` stands in a
+/// third cell that it drops. In each other text the reader pairs runs around the element, and a
+/// page ends the span or the block ahead of it, opens no span, or reads a link's destination
+/// through the backtick.
 #[test]
 fn a_span_or_a_fence_that_a_page_pairs_otherwise_than_the_reader_refuses_its_document() {
     let hidden = "<span title=\"The gate holds.\"></span>";
