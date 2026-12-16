@@ -232,9 +232,7 @@ fn miri_weak_memory_one_of_two_racing_publications_binds_every_word() {
     let pairs = [(shard, SESSION), (shard, SESSION + 1)];
     // What a reader behind a verdict must read: the pair and the layout of the publication that stored it.
     let whole = |words: &JournalWords| {
-        let Some((write, pair)) = words.attachment() else {
-            return None;
-        };
+        let (write, pair) = words.attachment()?;
         let by = usize::from(write == bound[1]);
         assert_eq!(pair, Some(pairs[by]), "a pair of another publication");
         let admits = layouts.map(|layout| words.admits(&layout, layout.units));
