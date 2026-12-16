@@ -19,9 +19,10 @@ use crate::net::ownership::Shard;
 labels! {
     /// A shard's serving class, as an operator reads it.
     Class, pub CLASSES, [
-        /// The owner's entry at the shard record's tenure reads serving.
+        /// The owner's entry at the shard record's tenure reads serving and carries no refusal.
         Served,
         /// The owner's entry reads a recovery in progress, or a serving state short of serving.
+        /// `Recovering` is the fallback after the `Blocked`, `Served` and `Withdrawn` checks.
         Recovering,
         /// The owner's entry reads withdrawn or closed.
         Withdrawn,
