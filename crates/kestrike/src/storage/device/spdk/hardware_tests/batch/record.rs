@@ -76,13 +76,16 @@ fn rolled_back(
 ///
 /// # Errors
 ///
-/// The kind of the error of the look at the name ahead of the publication, with nothing written; else the kind of the publication's error, and behind it the refusal of the rollback where that failed.
+/// The kind of the error of the look at the name ahead of the publication, with nothing written; else the publication's refusal, in words where the publication found another writer's file at the name behind its rename and else as the kind of its error, and behind it the refusal of the rollback where that failed.
 pub(super) fn published(dir: &Path, name: &str, line: &str) -> Result<(), String> {
     let before = standing(dir, name).map_err(|error| format!("{:?}", error.kind()))?;
     let Err(error) = state::publish(dir, name, line.as_bytes()) else {
         return Ok(());
     };
-    let refused = format!("{:?}", error.kind());
+    let refused = match state::replaced(&error) {
+        true => "another writer's file took the record's name behind the rename".to_owned(),
+        false => format!("{:?}", error.kind()),
+    };
     let another = state::replaced(&error) || state::foreign_staging(&error);
     let rolled = match another {
         true => Ok(()),

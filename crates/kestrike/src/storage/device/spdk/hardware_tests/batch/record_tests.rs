@@ -89,7 +89,7 @@ fn inode(path: &Path) -> u64 {
     std::fs::symlink_metadata(path).unwrap().ino()
 }
 
-/// A publication replaces the record at the name, and one that is refused ahead of its rename removes no entry, since it installed none. Where the publication's staging name holds another entry, the earlier record at the name stays as the file it was, and the checker still reads it. Over an entry that is no regular file `published` returns the publication's refusal alone, and the entry stays: a directory, and a symbolic link with the file it names.
+/// A publication replaces the record at the name, and one that is refused ahead of its rename removes no entry, since it installed none. Where the publication's staging name holds another entry, the earlier record at the name stays as the file it was, and the checker still reads it. Over a directory at the name `published` returns the publication's refusal alone, with no staging entry left over that could refuse it in the name's place, and the directory stays.
 #[test]
 fn a_publication_refused_ahead_of_its_rename_removes_no_entry() {
     let scratch = Scratch::new();
@@ -110,18 +110,36 @@ fn a_publication_refused_ahead_of_its_rename_removes_no_entry() {
     assert_eq!(judged(dir), 0);
     let other = record::name(RUN, 5);
     std::fs::create_dir(dir.join(&other)).unwrap();
+    assert!(!state::staged(dir, &other), "no staging entry is left over");
     let refused = published(dir, &other, &line).unwrap_err();
     assert_eq!(refused, "AlreadyExists", "a directory at the name");
     assert!(dir.join(&other).is_dir(), "the entry stays");
-    let linked = record::name(RUN, 6);
+    assert!(!state::staged(dir, &other), "the refusal is the name's own");
+}
+
+/// A symbolic link at the record's name refuses the publication, which writes nothing through it, and the checker reads nothing through it. The link names a file that holds the whole record of another row, which would read ok, and the publication carries another line. `published` returns the publication's refusal alone, with no staging entry left over; the link stays, its target keeps its bytes, and the checker finds no readable record of the cycle.
+#[test]
+fn a_link_at_the_record_s_name_is_written_and_read_through_by_no_step() {
+    let scratch = Scratch::new();
+    let (dir, name) = (scratch.path(), record::name(RUN, 4));
+    let line = line_of(dir);
+    let (batch, work) = lines(Row::Fill);
+    let fill = given(Row::Fill, dir);
+    let theirs = record::line(&fill, &opened(Opened::Cold), (&batch, work), false);
+    assert_ne!(theirs, line, "another line than the publication carries");
     let aside = dir.join("aside");
-    std::fs::write(&aside, &line).unwrap();
-    std::os::unix::fs::symlink(&aside, dir.join(&linked)).unwrap();
-    let refused = published(dir, &linked, &line).unwrap_err();
+    std::fs::write(&aside, &theirs).unwrap();
+    std::fs::write(dir.join(&name), &theirs).unwrap();
+    assert_eq!(judged(dir), 0, "premise: the target's bytes read ok");
+    std::fs::remove_file(dir.join(&name)).unwrap();
+    std::os::unix::fs::symlink(&aside, dir.join(&name)).unwrap();
+    let refused = published(dir, &name, &line).unwrap_err();
     assert_eq!(refused, "AlreadyExists", "a link at the name");
-    let entry = std::fs::symlink_metadata(dir.join(&linked)).unwrap();
+    assert!(!state::staged(dir, &name), "no staging entry is left over");
+    let entry = std::fs::symlink_metadata(dir.join(&name)).unwrap();
     assert!(entry.file_type().is_symlink(), "the link stays");
-    assert_eq!(std::fs::read_to_string(&aside).unwrap(), line);
+    assert_eq!(std::fs::read_to_string(&aside).unwrap(), theirs);
+    assert_eq!(judged(dir), 1, "the checker reads nothing through the link");
 }
 
 /// Another writer's regular file at the record's name stays where a directory stands at the staging name. The publication is refused ahead of any rename, at its staging name, so it installed nothing: `published` returns that refusal alone and reaches no unlink, and the other writer's file stays as the inode it was with its bytes, whether those are another text or the line the publication would write.
@@ -211,7 +229,8 @@ fn another_writer_s_file_at_the_name_stays_behind_a_refused_publication() {
     });
     let (refused, reached) = scripted(Vec::new(), observe, || published(&dir, &name, &line));
     assert!(reached.contains(&RecordStep::Rename), "{reached:?}");
-    assert_eq!(refused, Err("Other".to_owned()), "no removal");
+    let said = "another writer's file took the record's name behind the rename";
+    assert_eq!(refused, Err(said.to_owned()), "no removal");
     let stands = state::read(&dir, &name).unwrap();
     assert_eq!(stands.as_deref(), Some("another writer's\n"));
 }
@@ -232,6 +251,15 @@ fn a_publication_that_fails_behind_its_rename_leaves_no_record() {
         .iter()
         .position(|at| *at == RecordStep::DirectorySync);
     assert!(renamed.is_some() && renamed < synced, "{reached:?}");
+    let behind = &reached[synced.expect("the sync that failed") + 1..];
+    let unlinked = behind.iter().position(|at| *at == RecordStep::Unlink);
+    let synced_again = behind
+        .iter()
+        .rposition(|at| *at == RecordStep::DirectorySync);
+    assert!(
+        unlinked.is_some() && unlinked < synced_again,
+        "the rollback's unlink and the sync behind it: {reached:?}"
+    );
     let refused = refused.unwrap_err();
     assert!(!refused.contains("the entry's removal"), "{refused}");
     assert_eq!(state::read(dir, &name).unwrap(), None, "no record stands");
