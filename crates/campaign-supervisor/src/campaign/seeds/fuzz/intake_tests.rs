@@ -3332,6 +3332,57 @@ fn a_control_rerun_whose_gate_failed_is_held_uncounted() {
     assert!(findings(&plan.root.join("control")).is_empty());
 }
 
+#[test]
+fn a_control_directory_that_left_its_name_is_judged_held_with_the_counts_unchanged() {
+    session!(case, plan, worker, session);
+    let control = control(&plan.root);
+    let (named, aside) = (plan.root.join("control"), plan.root.join("aside"));
+    std::fs::rename(&named, &aside).unwrap();
+    std::fs::create_dir(&named).unwrap();
+    let held = session.judged(&control, None);
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("control gives another")),
+        "{held:?}"
+    );
+    assert_eq!(controls(&plan.root), (0, 0, false));
+    std::fs::remove_dir(&named).unwrap();
+    let vacant = session.judged(&control, None);
+    assert!(matches!(vacant, Err(Error::Held(_))), "{vacant:?}");
+    assert_eq!(controls(&plan.root), (0, 0, false));
+    std::fs::rename(&aside, &named).unwrap();
+    assert_eq!(session.judged(&control, None).unwrap(), Control::Missed);
+    assert_eq!(controls(&plan.root), (0, 1, true));
+}
+
+/// `session.controlled` returns `Error::Held` when `control/` names a
+/// directory other than the one the session opened.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_control_directory_moved_aside_under_its_worker_is_held_unfiled_and_uncounted() {
+    let _processes = processes();
+    let host = Delegation::new("control-moved");
+    let (case, plan, _prior, locked) = rooted();
+    let moved = format!(
+        "{COUNTED}\nroot=${{artifacts%/control/w}}\nmv \"$root/control\" \"$root/aside\"\n\
+         mkdir -p \"$root/control/w\"\necho '{REPORT}' > \"$root/control/w.stderr\"\n\
+         artifacts=\"$root/control/w\"\n{}",
+        failing("i", PLANTED)
+    );
+    let worker = worker_with(&case, "moved.sh", PASSING, COPYING, &moved);
+    let mut session = started(&plan, &worker, PEN, &locked).unwrap();
+    session.bounds.output = 1 << 20;
+    let held = session.controlled(&host.root());
+    assert!(
+        matches!(&held, Err(Error::Held(reason)) if reason.contains("control gives another")),
+        "{held:?}"
+    );
+    assert_eq!(controls(&plan.root), (0, 0, false));
+    assert!(findings(&plan.root.join("aside")).is_empty());
+    assert!(findings(&plan.root.join("control")).is_empty());
+    let kept = names(&plan.root.join("control/w"));
+    assert_eq!(kept, ["first-failure.claim", "first-failure.input"]);
+}
+
 /// Intake returns `Error::Held` when a writer appends to the failing
 /// input during its read, before a key is reserved or counted. The worker
 /// retains the input, including the appended bytes.

@@ -1577,6 +1577,7 @@ impl Session<'_> {
             let Some(ended) = self.waited(pen, &job, slot)?.filter(|ended| !ended.stopped) else {
                 return Ok(Worked::Stopped);
             };
+            self.standing(&control)?;
             if !reports_counters(&job.log).map_err(held)? {
                 return Err(uncounted(&job.log, &ended));
             }
@@ -1600,6 +1601,23 @@ impl Session<'_> {
         }
     }
 
+    /// `standing` compares the root's `control` entry with `control`, the
+    /// directory this run made, at the moment of the call.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Held`] when the name gives another entry or none, and for
+    /// a failed status query.
+    fn standing(&self, control: &crate::store::HeldDir) -> Result<(), Error> {
+        let named = self.root.holds(OsStr::new("control"), control);
+        if named.map_err(held)? {
+            return Ok(());
+        }
+        Err(Error::Held(
+            "control gives another entry than the directory this run made for its control".into(),
+        ))
+    }
+
     /// Counts a control that ran to its end and stores the record:
     /// `filed` is its failure as intake filed it under `base`, `None`
     /// for a worker that exited 0 and for one the run killed at a bound.
@@ -1610,13 +1628,14 @@ impl Session<'_> {
     /// # Errors
     ///
     /// With the counts and the alarm unchanged, each error of
-    /// [`intake::caught`]. [`Error::Held`] for a failed write of
-    /// `fuzz.json`.
+    /// [`Session::standing`] and of [`intake::caught`]. [`Error::Held`]
+    /// for a failed write of `fuzz.json`.
     fn judged(
         &self,
         base: &crate::store::HeldDir,
         filed: Option<&Filed>,
     ) -> Result<Control, Error> {
+        self.standing(base)?;
         let caught = match filed {
             Some(filed) => intake::caught(base, filed)?,
             None => false,
