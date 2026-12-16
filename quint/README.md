@@ -5152,7 +5152,10 @@ steps of the model's own `step` under pinned seeds, which together reach
 set. Each trace names the model's sha256. Controls: a driver that releases
 at a stamp equal to the certified era, one that skips the second visit and
 one that skips the unpin each fail at the step they change, and a trace
-with a raised certified era fails at its state. The replay is evidence for
+with a raised certified era fails at its state. A state's label is its
+event's action or the wrapper `step` gives that action, compared
+case-sensitively: a state relabelled `RETIRE`, `someRetire` or `somePIN`
+fails at that state. The replay is evidence for
 exactly the schedules these traces record.
 
 ## Receive window model
@@ -5432,7 +5435,10 @@ and every choice of `step` with each outcome; the test asserts that set.
 Each trace names the model's sha256. Controls: a driver that keeps a guard
 past its exit, one that keeps a dropped lease and one that skips the
 certification call that completes a pass each fail at the step they
-change, and a trace with a raised certified era fails at its state. The
+change, and a trace with a raised certified era fails at its state. A
+state's label is its event's action or the wrapper `step` gives that
+action, compared case-sensitively: a state relabelled `RETIRE`,
+`someRetire` or `someENTER` fails at that state. The
 replay is evidence for exactly the schedules these traces record.
 
 ## Extent allocator model
@@ -6661,7 +6667,10 @@ and every choice of `step` with each outcome; the test asserts that set.
 Each trace names the model's sha256. Controls: a driver that looks up the
 other key, one that keeps a dropped lease and one that skips a removal
 each fail at the step they change, and a trace with a raised certified
-era fails at its state. The replay is evidence for exactly the schedules
+era fails at its state. A state's label is its event's action or the
+wrapper `step` gives that action, compared case-sensitively: a state
+relabelled `CERTIFY`, `someCertify` or `someLOOKUP` fails at that state.
+The replay is evidence for exactly the schedules
 these traces record.
 
 ## Escrow model (family escrow)
@@ -8556,7 +8565,10 @@ asserts that set.
 Each trace names the model's sha256. Controls: a driver that enters
 without arming the close, one that exits a guard the model leaks and one
 that keeps a dropped registration each fail at the step they change, and
-a trace with a raised interval count fails at its state. The replay is
+a trace with a raised interval count fails at its state. A state's label
+is its event's action or the wrapper `step` gives that action, compared
+case-sensitively: a state relabelled `REGISTER`, `someRegister` or
+`someINTERVAL` fails at that state. The replay is
 evidence for exactly the schedules these traces record.
 
 ## Marklog model
