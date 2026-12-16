@@ -1521,9 +1521,9 @@ fn a_turn_returns_the_next_time_it_has_work() {
     });
 }
 
-/// One poll receives one batch, so a turn whose receive filled its batch returns its own time: the transport may hold more. Five invalidates are sent, the link delivers each INVALIDATED twice, and the driver takes no turn for three rounds, so ten frames stand on the link against a batch of eight. The next turn reads the first four INVALIDATEDs with their copies, acknowledges four invalidates and returns its own time while the fifth's INVALIDATED stands in the transport; the turn behind it acknowledges the fifth and has no further work.
+/// One poll makes one receive call, so a turn that received a datagram returns its own time: the transport may hold more than the call returned, whether the call filled its batch or came back short. Five invalidates are sent, the link delivers each INVALIDATED twice, and the driver takes no turn for three rounds, so ten frames stand on the link against a batch of eight. The next turn reads the first four INVALIDATEDs with their copies, acknowledges four invalidates and returns its own time while the fifth's INVALIDATED stands in the transport. The turn behind it reads the two frames left, acknowledges the fifth and returns its own time again. The third receives nothing and has no further work.
 #[test]
-fn a_turn_whose_receive_filled_its_batch_returns_its_own_time() {
+fn a_turn_that_received_datagrams_returns_its_own_time() {
     scene(0xBA7C, |mut scene| {
         scene.open(1);
         let rule = Rule::new(Selector::Kind(Kind::Invalidated), Effect::Duplicate);
@@ -1560,15 +1560,17 @@ fn a_turn_whose_receive_filled_its_batch_returns_its_own_time() {
             [acknowledged, acknowledged, acknowledged, acknowledged, None],
             "one batch holds four INVALIDATEDs and their copies"
         );
+        let now = scene.now();
         assert_eq!(
             scene.round(),
-            None,
-            "the rest of the link's frames were read"
+            Some(now),
+            "a turn that read a short batch returned another time than its own"
         );
         let Taken::Done(last) = scene.take(ids[4]) else {
-            panic!("the next turn reads the fifth's INVALIDATED");
+            panic!("the second turn reads the fifth's INVALIDATED");
         };
         assert_eq!(last.outcome, Outcome::Acknowledged);
+        assert_eq!(scene.round(), None, "a turn that received nothing");
         scene.drain();
     });
 }
@@ -1641,14 +1643,17 @@ fn a_put_the_owner_settled_as_unknown_names_no_endpoint_and_no_status() {
     });
 }
 
-/// A poll whose transport failed is counted, so a failing transport does not read as an idle turn to the one who holds the driver. The link fails every receive of the driver's end for three rounds: each of those turns counts one failed poll, and no turn before or behind them counts one. A get under way before the failure completes once the transport serves again.
+/// A poll whose transport failed is counted, with the failure its report named, so a failing transport does not read as an idle turn to the one who holds the driver. The link fails every receive of the driver's end for three rounds: each of those turns counts one failed poll and names the link's error number, and no turn before or behind them counts one. A get under way before the failure completes once the transport serves again.
 #[test]
 fn a_poll_whose_transport_failed_is_counted() {
     let stored = payload(100, 6);
     scene_with(0xFA11, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
         scene.open(1);
-        let failed = |scene: &Scene<'_, '_>| scene.driver.counters().failed_polls;
-        assert_eq!(failed(&scene), 0, "the transport served every poll so far");
+        let failed = |scene: &Scene<'_, '_>| {
+            let counters = scene.driver.counters();
+            (counters.failed_polls, counters.last_failure)
+        };
+        assert_eq!(failed(&scene), (0, None), "the transport served every poll");
         let id = scene.submit(key(1), Request::Get, &[], 40_000);
         scene.round();
         let failing = super::link::Faults {
@@ -1658,13 +1663,19 @@ fn a_poll_whose_transport_failed_is_counted() {
         scene.net.borrow_mut().set_faults(0, failing);
         for turns in 1..=3 {
             scene.round();
-            assert_eq!(failed(&scene), turns, "a failed receive is one failed poll");
+            let named = Some(Some(libc::EIO));
+            assert_eq!(failed(&scene), (turns, named), "one failed poll a turn");
         }
         scene.net.borrow_mut().set_faults(0, Default::default());
         let terminal = scene.end(id, 100);
         assert_eq!(terminal.outcome, Outcome::Complete);
         assert!(terminal.bytes() == stored.as_slice(), "the exact bytes");
-        assert_eq!(failed(&scene), 3, "a poll the transport served counts none");
+        let kept = (3, Some(Some(libc::EIO)));
+        assert_eq!(
+            failed(&scene),
+            kept,
+            "a poll the transport served counts none"
+        );
         scene.drain();
     });
 }

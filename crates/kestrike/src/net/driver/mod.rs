@@ -55,8 +55,10 @@ pub struct Counters {
     pub entries_in_use: u32,
     /// Results dropped behind a terminal: each result the owner decided that the engine held in the turn whose deadline or cancel wrote the terminal, and each INVALIDATED that acknowledged no pending invalidate: one that named none by its request field, key and interval, and one that named an invalidate sent at the session generation's last value. The driver reads no reply that arrives for a get or a put after that turn, and the engine drops a get's reply in the poll of its deadline's turn; neither is counted here.
     pub late_results: u64,
-    /// Polls whose report named a failure of the transport: a receive or a send it failed, or a frame that failed to encode or tag. The turn of such a poll does everything else a turn does, so only this count tells a failing transport from a silent owner.
+    /// Polls whose report named a failure of the transport: a receive or a send it failed, or a frame that failed to encode or tag. The turn of such a poll does everything else a turn does, and its operations end as under a silent owner, so this count and [`last_failure`](Self::last_failure) are what show the failure. An INVALIDATE the transport fails at its offer is no poll's failure: the engine reports it as no room, and the next turn offers it again.
     pub failed_polls: u64,
+    /// What the last failed poll's report named: `None` while no poll failed, else the transport's error number where the failure had one.
+    pub last_failure: Option<Option<i32>>,
 }
 
 /// A request driver over transport `D`, borrowing its client's receive pool and release board for `'m`.
@@ -68,11 +70,10 @@ pub struct Driver<'m, D> {
     operations: Records<Operation>,
     /// The entries whose operations wait for the engine to admit them, in submit order. A turn's last pass over it keeps exactly those, so it never holds an entry twice and never grows past the table.
     waiting: VecDeque<u32>,
-    /// Datagrams one poll of the client receives at most; a poll that received as many may have left more in the transport.
-    batch: u32,
     generation: u64,
     late_results: u64,
     failed_polls: u64,
+    last_failure: Option<Option<i32>>,
 }
 
 impl<'m, D: Datagrams<'m>> Driver<'m, D> {
@@ -127,10 +128,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             key_function: config.key_function,
             operations: Records::new(config.entries),
             waiting: VecDeque::with_capacity(entries),
-            batch: config.client.batch,
             generation: 0,
             late_results: 0,
             failed_polls: 0,
+            last_failure: None,
         })
     }
 
@@ -188,7 +189,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
 
     /// One turn at `now_us`, which is at or after the time of every earlier call: opens the first session, polls the client, counts a session generation, steps every operation in entry order (its deadline, a cancel, the engine's progress and outcome, the retirement of an ended request), matches the INVALIDATED frames the poll received, ends `Failed` the invalidates left of a session the poll's READY replaced, and offers each waiting operation to the engine in submit order.
     ///
-    /// Returns the earliest time a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline; the deadline of each operation with no terminal; and `now_us` while an ended request waits to retire, while an INVALIDATE waits for the transport to take it, and behind a poll whose receive filled its batch, since the transport may hold more than one poll reads. `None` when only an arriving datagram or a submit gives the driver work. A submit, a cancel or an opened session behind the turn gives the next turn work at once, whatever time this one returned.
+    /// Returns the earliest time a turn has work that no arriving datagram brings, where a time at or before `now_us`, the engine's 0 among them, means at once: the engine's own deadline; the deadline of each operation with no terminal; and `now_us` while an ended request waits to retire, while an INVALIDATE waits for the transport to take it, and behind a poll that received a datagram, since one poll makes one receive call and the transport may hold more than that call returned. `None` when only an arriving datagram or a submit gives the driver work. A submit, a cancel or an opened session behind the turn gives the next turn work at once, whatever time this one returned.
     pub fn turn(&mut self, now_us: u64) -> Option<u64> {
         // The engine is idle only until a session is first asked for.
         if self.client.state() == SessionState::Idle {
@@ -196,7 +197,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         }
         let began = self.client.state();
         let report = self.client.poll(now_us);
-        self.failed_polls += u64::from(report.failed.is_some());
+        if report.failed.is_some() {
+            self.failed_polls += 1;
+            self.last_failure = report.failed;
+        }
         let activated =
             began != SessionState::Active && self.client.state() == SessionState::Active;
         // At its last value the count stands, and no invalidate sent there is acknowledged.
@@ -233,8 +237,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         let wakes = self
             .each()
             .filter_map(|operation| operation.wake_us(now_us));
-        // One poll receives one batch: a receive that filled it may have left datagrams in the transport.
-        let more = (report.received >= self.batch).then_some(now_us);
+        // One poll makes one receive call, and a transport promises no empty queue behind a call that returned datagrams.
+        let more = (report.received > 0).then_some(now_us);
         self.client
             .next_deadline_us()
             .into_iter()
@@ -243,7 +247,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .min()
     }
 
-    /// An owned snapshot of the counters: the engine's, the late results and the failed polls as the last turn left them, and the entries in use at this call, which a submit and a take change between turns.
+    /// An owned snapshot of the counters: the engine's, the late results and the failed polls with the last failure as the last turn left them, and the entries in use at this call, which a submit and a take change between turns.
     pub fn counters(&self) -> Counters {
         Counters {
             fetch: self.client.fetch_report(),
@@ -251,6 +255,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             entries_in_use: self.operations.live(),
             late_results: self.late_results,
             failed_polls: self.failed_polls,
+            last_failure: self.last_failure,
         }
     }
 
