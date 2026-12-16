@@ -1,7 +1,9 @@
 //! Replay of mutation suffixes over a checkpoint: the tombstone frontier excludes with or without holes, inserts
-//! stop at their suffix's first hole and are named as dropped, records apply whole or not at all, a stale, damaged
-//! or malformed block is a hole classified as damage or tail, and one owner per unit and slot remains. A block the
-//! device could not read lists its LSN as unread, which bars the report from installing.
+//! stop at their suffix's first hole and are named as dropped, the halves of a record apply only once the record
+//! decodes whole, a REPLACE that decoded whole excludes its old identity also where its new entry fails the reader's
+//! check, which leaves a content hole in place of the insert, a stale, damaged or malformed block is a hole
+//! classified as damage or tail, and one owner per unit and slot remains. A block the device could not read lists its
+//! LSN as unread, which bars the report from installing.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
