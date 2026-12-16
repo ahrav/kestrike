@@ -482,13 +482,22 @@ fn root_lines(
 
 /// `run`'s result, or for a panic that unwound out of it the error
 /// `{label}: panicked at {identity}`, with the panic's identity as
-/// [`crate::sim::unwind::caught`] gives it; that helper drops the payload
+/// [`crate::sim::unwind::caught`] gives it. That helper drops the payload
 /// outside its `catch_unwind`, so a panic of the payload's destructor
-/// escapes the containment, and the simulation worker's case then reports
-/// `panicked` alone.
+/// unwinds out of the helper: a second `catch_unwind` around the helper's
+/// call takes that unwind and forgets its payload undropped, and the error
+/// is `{label}: panicked, and its payload's destructor panicked`.
 fn contained<T>(label: &str, run: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    crate::sim::unwind::caught(run)
-        .unwrap_or_else(|panic| Err(format!("{label}: panicked at {panic}")))
+    let run = std::panic::AssertUnwindSafe(|| crate::sim::unwind::caught(run));
+    match std::panic::catch_unwind(run) {
+        Ok(caught) => caught.unwrap_or_else(|panic| Err(format!("{label}: panicked at {panic}"))),
+        Err(payload) => {
+            std::mem::forget(payload);
+            Err(format!(
+                "{label}: panicked, and its payload's destructor panicked"
+            ))
+        }
+    }
 }
 
 /// [`root_lines`] over the collision case's two runs of each root of
@@ -497,9 +506,7 @@ fn contained<T>(label: &str, run: impl FnOnce() -> Result<T, String>) -> Result<
 /// ([`restart_run`]). An unplanted case runs the standing run under the
 /// catalog's own plan, which `collision_plan(true)` builds. A run that
 /// panics is its form's failure under that form's label ([`contained`]),
-/// so it hides no failure of the other form; a panic of the caught
-/// payload's destructor escapes the containment, and the simulation
-/// worker's case then reports `panicked` alone.
+/// so it hides no failure of the other form.
 fn case_lines(roots: std::ops::RangeInclusive<u64>, plant: Plant) -> Result<Vec<String>, String> {
     let planted = super::super::Plan {
         plant,
@@ -523,10 +530,7 @@ fn case_lines(roots: std::ops::RangeInclusive<u64>, plant: Plant) -> Result<Vec<
 /// Failed roots err with the first failure of each form, each on a line of
 /// its own: the standing run's begins with `root {root}: ` and the restart
 /// run's with `root {root} behind a restart: `. A run that panicked errs
-/// as its form's failure, `panicked at` and the panic's identity behind
-/// its label; a panic of the caught payload's destructor escapes the
-/// containment, and the simulation worker's case then reports `panicked`
-/// alone.
+/// as its form's failure, in the words of [`contained`] behind its label.
 #[allow(
     dead_code,
     reason = "its one caller, the simulation worker's case `a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16`, builds in the `sim_worker` target alone"
@@ -742,7 +746,7 @@ fn the_restart_run_replays_its_tape_turn_for_turn() {
 /// root runs. A restart run that fails on a later root alone is reported
 /// with no line, and a form that panics, the standing run or the restart
 /// run, is reported as failed under its own label beside the other form's
-/// failure.
+/// failure, also where the destructor of its panic's payload panics.
 #[test]
 fn a_roots_line_needs_both_runs_and_each_forms_first_failure_is_reported() {
     let line = |root: u64| Ok(format!("line {root}"));
@@ -807,6 +811,36 @@ fn a_roots_line_needs_both_runs_and_each_forms_first_failure_is_reported() {
             && behind.ends_with(": restarted"),
         "{behind}"
     );
+    // A form whose panic carries a payload with a panicking destructor is
+    // contained as well. As the standing run: the restart run of that root
+    // is still called, and both forms' lines come back.
+    let bombed = "panicked, and its payload's destructor panicked";
+    let bombing = |_: u64| -> Result<String, String> { std::panic::panic_any(Bomb) };
+    assert_eq!(
+        root_lines(1..=3, bombing, restart),
+        Err(format!(
+            "root 1: {bombed}\nroot 1 behind a restart: restarted"
+        ))
+    );
+    assert_eq!(restarts.take(), [1]);
+    // As the restart run: the standing run's failure of that root is kept
+    // beside the restart run's line.
+    let bombing = |_: u64| -> Result<(), String> { std::panic::panic_any(Bomb) };
+    assert_eq!(
+        root_lines(2..=3, standing, bombing),
+        Err(format!(
+            "root 2: standing\nroot 2 behind a restart: {bombed}"
+        ))
+    );
+}
+
+/// A panic payload whose destructor panics.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic!("the payload's destructor");
+    }
 }
 
 /// A collision requires at least one zero before the first one, and a
