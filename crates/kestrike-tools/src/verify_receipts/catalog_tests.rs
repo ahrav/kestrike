@@ -1847,3 +1847,70 @@ fn a_placed_test_s_source_with_a_lone_carriage_return_ends_the_judgment() {
         .collect();
     assert!(found.is_empty(), "{found:?}");
 }
+
+const SHAPES: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
+  "far": {"required": {"shapes": {"tests": ["r", "r#type", "sized", "never", "refuses"]}},
+          "ignored": {}}}}"#;
+
+const SHAPES_SOURCES: [(&str, &str); 4] = [
+    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/src/lib.rs",
+        "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n}\n",
+    ),
+    ("crates/far/Cargo.toml", "[package]\nname = \"far\"\n"),
+    (
+        "crates/far/tests/shapes.rs",
+        concat!(
+            "#[test]\nfn r#type() {\n    assert!(raw())\n}\n\n",
+            "#[test]\nfn sized() -> Result<(), [u8; { 2 }]> {\n    assert!(body())\n}\n\n",
+            "#[cfg(any())]\n#[test]\nfn never() {\n    assert!(disabled())\n}\n\n",
+            "#[test]\n#[should_panic(\n    expected = \"the index lacks a file\"\n)] // reason\n",
+            "fn refuses() {\n    panic!()\n}\n",
+        ),
+    ),
+];
+
+/// Test lookup matches the full identifier and requires an enabled `#[test]` function.
+#[test]
+fn a_test_another_crate_lists_is_read_by_its_listed_name_from_the_function_a_build_holds() {
+    let inventory = json::parse(SHAPES).unwrap();
+    let judged = |records: &[String]| -> Vec<(String, String)> {
+        judged_in(&SHAPES_SOURCES, &inventory, records)
+            .into_iter()
+            .filter(|(record, ..)| *record != Value::String(Text::from("qemu")))
+            .map(|(_, code, reason)| (code, reason))
+            .collect()
+    };
+    let controls = [
+        control("r#type", "assert!(raw())"),
+        control("sized", "assert!(body())"),
+        control("refuses", "the index lacks a file"),
+    ];
+    let tests = ["m::t", "r#type", "sized", "refuses"];
+    let admitted = judged(&[cites("a", &tests, &controls)]);
+    assert_eq!(admitted, Vec::<(String, String)>::new());
+    let controls = [
+        control("r", "assert!(raw())"),
+        control("never", "assert!(disabled())"),
+        control("sized", "assert!(raw())"),
+    ];
+    let found = judged(&[cites("a", &["r", "never"], &controls)]);
+    let untested = [
+        "r is no #[test] fn under its module path in the target shapes of the far sources",
+        "never is no #[test] fn under its module path in the target shapes of the far sources",
+    ];
+    let absent = [
+        "'assert!(raw())' is absent from the attributes and body of r",
+        "'assert!(disabled())' is absent from the attributes and body of never",
+        "'assert!(raw())' is absent from the attributes and body of sized",
+    ];
+    let cited = untested.iter().chain(&untested);
+    let expected: Vec<(String, String)> = cited
+        .map(|reason| ("nonexistent-test", reason))
+        .chain(absent.iter().map(|reason| ("missing-violation", reason)))
+        .map(|(code, reason)| (code.to_owned(), (*reason).to_owned()))
+        .collect();
+    assert_eq!(found, expected);
+}
