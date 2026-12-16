@@ -700,6 +700,38 @@ fn an_out_of_line_module_under_a_block_macro_fails_the_scan() {
     assert!(report.failures.is_empty(), "{report:?}");
 }
 
+#[test]
+fn a_block_import_named_for_a_module_helper_fails_the_scan() {
+    let send = "fn send(rule: &str) { Failure::Violation(0, rule); } macro_rules! wrap { ($($t:tt)*) => {}; } mod provider { pub type other = u32; }";
+    let fixture =
+        |block: &str| format!("{send}\npub fn run() {{\nsend(\"kept\");\n{{\n{block}\n}}\n}}");
+    for block in [
+        "use crate::provider::other as send;\nsend(\"hidden call\");",
+        "use crate::provider::other as send;\nwrap! { const send: u8 = 0; }\nsend(\"hidden call\");",
+        "use crate::provider::other as send;\n{\nwrap! { const send: u8 = 0; }\nsend(\"hidden call\");\n}",
+    ] {
+        let report = ast_scan(&fixture(block));
+        assert_eq!(report.rules, [String::from("kept")].into(), "{block}");
+        assert_eq!(
+            report.failures,
+            ["fixture.rs:5:31: opaque block import can call helper send"],
+            "{block}"
+        );
+    }
+    for (block, rules) in [
+        (
+            "use crate::provider::other as post;\nsend(\"imported\");",
+            &["imported", "kept"][..],
+        ),
+        (
+            "let send = pick();\n{\nuse crate::provider::other as send;\nsend(\"local\");\n}",
+            &["kept"][..],
+        ),
+    ] {
+        assert_ast_rules(ast_scan(&fixture(block)), rules);
+    }
+}
+
 /// The scanner reports a failure when a block macro can declare a constant named `send` and the
 /// block references `send`. The scanner attributes `send("kept")` outside the block to the
 /// module helper. When a block's `macro_rules!` definition holds `const send` and the block

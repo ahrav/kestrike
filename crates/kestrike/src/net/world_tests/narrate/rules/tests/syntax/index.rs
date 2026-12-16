@@ -1181,7 +1181,20 @@ impl Index {
                 let id = *id;
                 self.bind(ident, Binding::Undetermined(id));
             }
-            _ => self.unavailable(ident),
+            enclosing => {
+                // The binding below hides the block's calls of this name. An import confined to
+                // other namespaces leaves a same-named module helper callable if one exists.
+                if enclosing.is_none() {
+                    let event = Event::Opaque {
+                        name: "block import".to_owned(),
+                        words: BTreeSet::from([key]),
+                        constants: BTreeSet::new(),
+                        sink: false,
+                    };
+                    self.push(ident.span(), event);
+                }
+                self.unavailable(ident)
+            }
         }
     }
 
