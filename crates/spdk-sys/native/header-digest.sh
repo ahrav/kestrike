@@ -32,20 +32,25 @@ fi
 includedir=$1
 shift
 # cc writes its listing as a Make rule: names between spaces, a backslash at the end of each line but the last,
-# a backslash ahead of a space or a `#` that a name holds, and two dollar signs for one. Split at its spaces, a
-# name with such a backslash, or with a backslash of its own, falls into parts, and a name with a dollar sign
-# reads as another name; a file that stands at a part's name or at the doubled name would be hashed in the
+# a backslash ahead of a space, a tab or a `#` that a name holds, and two dollar signs for one. Split at its
+# spaces, a name with such a backslash, or with a backslash of its own, falls into parts, and a name with a dollar
+# sign reads as another name; a file that stands at a part's name or at the doubled name would be hashed in the
 # header's place. So a line that holds a dollar sign, or a backslash anywhere but at its end, is refused by the
-# name that holds it. Of every other line, the install's headers are the names that open with the include root
-# and a slash. awk compares the two as strings of bytes, in the C locale this script sets, so no byte of the root
-# is read as syntax: a `.` or a `[` in the root stands for itself. A listing with no such file fails.
+# name that holds it. The listing's last line ends in no backslash of cc's, so one that does ends in a name's own
+# and is refused by that name. Of every other line, the install's headers are the names that open with the
+# include root and a slash. awk compares the two as strings of bytes, in the C locale this script sets, so no
+# byte of the root is read as syntax: a `.` or a `[` in the root stands for itself. A listing with no such file
+# fails.
 list=$(cc "$@" -I. -M -MT x bindings.h | ROOT="$includedir/" awk -F'[ ]' '
-  match($0, /([^ \\]|\\.)*(\\.|[$])([^ \\]|\\.)*/) {
-    print "header-digest.sh: cc lists a file whose name holds a space, a backslash or a dollar sign, which the digest does not read: " \
-      substr($0, RSTART, RLENGTH) >"/dev/stderr"
+  function refuse(name) {
+    print "header-digest.sh: cc lists a file whose name holds a space, a tab, a number sign, a backslash or a dollar sign, which the digest does not read: " \
+      name >"/dev/stderr"
+    refused = 1
     exit 1
   }
-  { sub(/\\$/, ""); for (i = 1; i <= NF; i++) if (index($i, ENVIRON["ROOT"]) == 1) print $i }' | sort -u)
+  match($0, /([^ \\]|\\.)*(\\.|[$])([^ \\]|\\.)*/) { refuse(substr($0, RSTART, RLENGTH)) }
+  { last = $0; sub(/\\$/, ""); for (i = 1; i <= NF; i++) if (index($i, ENVIRON["ROOT"]) == 1) print $i }
+  END { if (!refused && last ~ /\\$/) { sub(/^.* /, "", last); refuse(last) } }' | sort -u)
 [ -n "$list" ] || { echo "header-digest.sh: cc lists no header under $includedir" >&2; exit 1; }
 mapfile -t headers <<<"$list"
 names=$(mktemp -d)

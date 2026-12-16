@@ -1307,14 +1307,17 @@ fn a_header_beside_an_include_root_with_a_dot_stays_out_of_the_digest() {
 }
 
 /// The digest script refuses a listing in which `cc` escapes a name, since a listing split at its
-/// spaces loses such a name. `cc` writes a space in a name behind a backslash and a dollar sign
-/// twice. In the first row the install's `spdk/version.h` includes `mode flags.h`, and a file
-/// `mode` stands beside that header in the include root: `cc` lists the header as
+/// spaces loses such a name. `cc` writes a space, a tab or a `#` in a name behind a backslash and
+/// a dollar sign twice. In the first row the install's `spdk/version.h` includes `mode flags.h`,
+/// and a file `mode` stands beside that header in the include root: `cc` lists the header as
 /// `mode\ flags.h`, and a script that split the listing at that space would hash the file `mode`
 /// in the header's place and print a digest that no change of the header moves. In the second
 /// row the header is `mode$flags.h`, listed as `mode$$flags.h`, and a file of that doubled name
-/// stands beside it. In each row the script exits 1, prints no digest and names the header as
-/// `cc` lists it, without the two prefixes and with them.
+/// stands beside it. In the third the header's name ends in a backslash of its own, `tail.h\`:
+/// it is the last name of the listing, so its backslash ends the last line, where a script that
+/// read it as the end of a line that goes on would hash the file `tail.h` beside it. In the
+/// fourth the header is `ha#sh.h`, listed as `ha\#sh.h`. In each row the script exits 1, prints
+/// no digest and names the header as `cc` lists it, without the two prefixes and with them.
 #[test]
 fn a_listed_header_whose_name_cc_escapes_is_refused_and_no_file_of_another_name_is_hashed() {
     let lane = Lane::new();
@@ -1326,6 +1329,8 @@ fn a_listed_header_whose_name_cc_escapes_is_refused_and_no_file_of_another_name_
     let rows = [
         ("mode flags.h", "mode", "mode\\ flags.h"),
         ("mode$flags.h", "mode$$flags.h", "mode$$flags.h"),
+        ("tail.h\\", "tail.h", "tail.h\\"),
+        ("ha#sh.h", "ha", "ha\\#sh.h"),
     ];
     for (header, beside, listed) in rows {
         written(
@@ -1335,7 +1340,7 @@ fn a_listed_header_whose_name_cc_escapes_is_refused_and_no_file_of_another_name_
         written(&root.join(header), "#define MODE 1\n");
         written(&root.join(beside), "#define MODE 2\n");
         let reason = format!(
-            "holds a space, a backslash or a dollar sign, which the digest does not read: {prefix}/include/{listed}\n"
+            "holds a space, a tab, a number sign, a backslash or a dollar sign, which the digest does not read: {prefix}/include/{listed}\n"
         );
         for prefixes in [None, Some([prefix.as_str(), "/usr/local"])] {
             let step = digested(&lane, &krate, prefixes, &install);
