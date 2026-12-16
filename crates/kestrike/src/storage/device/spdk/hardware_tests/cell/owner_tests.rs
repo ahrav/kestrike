@@ -1,6 +1,7 @@
 //! The owner over the simulated disk: each state of the owner file, a refused session, an invalidation and zeroing.
 
 use super::binding::{OwnerLock, Record, RecordStep, SCRIPT, Script, Scripted};
+use super::binding_tests::renew;
 use super::cap::Capped;
 use super::ops::{Class, Drained, Local, Op, Ops, Outcome, Pattern, Request, content};
 use super::owner::{
@@ -939,7 +940,7 @@ fn zeroing_refuses_a_store_that_holds_a_directory_and_keeps_every_entry() {
     assert!(!removed.exists());
     kept(&store);
 
-    std::fs::remove_dir_all(store.join("shard-2")).unwrap();
+    renew(&scratch, &store.join("shard-2"), false);
     let sync = RecordStep::DirectorySync;
     let passed = (sync, Scripted::Pass);
     let failed = (sync, Scripted::Errno(libc::EIO));
@@ -4029,7 +4030,7 @@ fn a_store_cleanup_refuses_a_file_whose_name_no_store_key_gives() {
         for kept in planted {
             assert_eq!(std::fs::read(store.join(kept)).unwrap(), b"kept", "{name}");
         }
-        std::fs::remove_dir_all(&store).unwrap();
+        renew(&scratch, &store, false);
     }
     let removed = dir.join("soak-store.removed");
     private(&removed);
@@ -6522,7 +6523,8 @@ fn a_recovery_with_the_keep_marker_s_store_at_neither_name_keeps_the_staged_stor
         kept_at(dir, b"the kept store");
         store_at(&removed, b"the replaced store");
         retiring(&scratch.anchored(), &removed);
-        std::fs::rename(dir.join(owner::KEPT), dir.join("moved-store")).unwrap();
+        let held = scratch.anchored();
+        std::fs::rename(held.join(owner::KEPT), held.join("moved-store")).unwrap();
         if substitute {
             store_at(&dir.join(crate::soak::STORE_DIR), b"another directory");
         }
@@ -7373,7 +7375,7 @@ fn a_keep_marker_that_is_not_one_identity_line_or_two_is_a_cut_for_each_of_its_r
             assert_eq!(standing(dir), before, "{row}: {taker}");
         }
     }
-    std::fs::remove_dir_all(&kept).unwrap();
+    renew(&scratch, &kept, false);
     state::publish(
         &scratch.anchored(),
         owner::KEEPING,

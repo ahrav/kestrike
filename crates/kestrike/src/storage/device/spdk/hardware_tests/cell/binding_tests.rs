@@ -77,7 +77,7 @@ fn named(inputs: &Inputs, namespace: &str) -> Inputs {
     }
 }
 
-fn renew(scratch: &Scratch, dir: &std::path::Path, made: bool) {
+pub(crate) fn renew(scratch: &Scratch, dir: &std::path::Path, made: bool) {
     let left = scratch.renewed(dir, made);
     assert!(
         left.is_empty(),
@@ -8644,6 +8644,10 @@ impl Bound {
         let other = self.mappings.swapped(OTHER_SERIAL, OTHER_BDF);
         other.write(&held);
         std::fs::read(mappings_path(&held)).unwrap()
+    }
+
+    pub(crate) fn renew(&self, dir: &std::path::Path, made: bool) {
+        renew(&self.scratch, dir, made);
     }
 
     pub(crate) fn overrides(&self) -> (String, String) {

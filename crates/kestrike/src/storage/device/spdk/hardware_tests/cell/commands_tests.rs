@@ -9,7 +9,8 @@ use serde_json::Value;
 
 use super::binding::{Check, OwnerLock, Record, Recorded};
 use super::binding_tests::{
-    Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, locked, on_driver, planted, stated,
+    Bound, EBS, RESTORED, SERIAL, THIRD_SERIAL, UNRESTORED, locked, on_driver, planted, renew,
+    stated,
 };
 use super::channel::{Call, Desk, Replied, Reply, SOCKET, Server};
 use super::commands::{
@@ -754,7 +755,7 @@ fn a_parting_clears_the_took_record_of_the_locked_directory_behind_a_re_pointed_
     let _parted = hand.parted(boot.to_owned(), &binding, clean, (lock, None));
     let stand_in = std::fs::read(state.join(&took)).ok();
     let locked_took = aside.join(&took).exists();
-    std::fs::remove_dir_all(state).unwrap();
+    bound.renew(state, false);
     std::fs::rename(&aside, state).unwrap();
     assert_eq!(
         (stand_in.as_deref(), locked_took),
@@ -2724,7 +2725,7 @@ fn the_owner_s_launch_on_low_cpus() {
     recorded(&scratch.held_at(&state));
     assert_eq!(owner(&vars), (2, 0), "another directory at the path");
     assert_eq!(names(), before, "the refused owner wrote nothing");
-    std::fs::remove_dir_all(&state).unwrap();
+    renew(&scratch, &state, false);
     std::fs::rename(&aside, &state).unwrap();
 
     assert_eq!(owner(&vars), (0, 1), "the directory start holds");
@@ -7185,7 +7186,7 @@ impl Cell {
 
     fn unannounced(self) -> Self {
         for kind in ["open", "ready"] {
-            std::fs::remove_file(self.dir().join(record_name(kind, 1))).unwrap();
+            std::fs::remove_file(self.held().join(record_name(kind, 1))).unwrap();
         }
         self
     }
