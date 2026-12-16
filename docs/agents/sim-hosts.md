@@ -1625,6 +1625,10 @@ Every later start on that root, a boot's included, exits 4 and leaves
 `control/`, which holds the missed control's files, as that run stored
 it.
 
+A new archive links the install of step 2: before it is built, run
+step 2's comparison in the checkout of the new revision, and on exit
+status 1, or where the host holds no commit id for its install, build
+and install the native SPDK again with that checkout's patches.
 To follow `main`, stop the unit, build a new archive at a new path and
 reinstall `campaign` from the same checkout, rename `/data/fuzz/archive`
 to a path named for its build digest and put the new one in its place.
