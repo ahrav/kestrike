@@ -2196,9 +2196,10 @@ that installs each entry under another incarnation (both judged by
 
 `crates/kestrike/src/storage/capture_replay_fixtures` holds four directed
 traces of the unchanged model, 43 steps together, one for each recipe the
-capture family declares: `reuse` (13 steps, the recipe of `cxT1`),
-`boundExcluded` (9, `capture-bind-start-publish-scan`), `overflow` (10,
-`capture-overflow`) and `visited` (11, the schedule of the cursor mutant).
+unchanged model takes in the capture family's declaration: `reuse` (13 steps,
+the recipe of `cxT1`), `boundExcluded` (9, `capture-bind-start-publish-scan`),
+`overflow` (10, `capture-overflow`) and `visited` (11, the schedule of the
+cursor mutant).
 Each carries its recipe, its step count and the model's SHA-256, and none is
 seeded. `capture_fixtures` writes them.
 
@@ -2211,9 +2212,12 @@ is the exact removal, `release` certifies once and services until the slot
 returns, `scan` visits one slot, `complete` takes the side list and finishes
 the pass, `crash` keeps the checkpoint's entries through an encode and a
 decode and drops the storage, and `load` is the batch guard, `guarded_load`,
-over those entries. `remove`, `release` and `complete` are several calls where
-the model takes one step: the replay makes them back to back, no trace places
-another step between them, and the comparison follows the last call. `crash`
+over those entries. `bind`, `remove`, `release` and `complete` are several
+calls where the model takes one step: a `bind` points the claim cursor,
+reserves, marks the write and completes, and the test removal makes the exact
+removal and records the retirement. The replay makes them back to back, no
+trace places another step between them, and the comparison follows the last
+call. `crash`
 runs no cache code: the encoding is the test build's JSON of the entries, and
 the checkpoint image's own encoding lies outside the replay.
 
@@ -2221,9 +2225,13 @@ While the storage stands, at the initial state and after each of the 37 steps
 that are neither a `crash` nor a `load`, the replay compares the live, bound
 and retiring entries by slot, the free units through a map from each model
 unit to the extent its reservation took, the free and owned counts of the raw
-ledger, the insert clock, `t0`, the cursor, the entries emitted so far, the
-side list's length and at `complete` its entries, the abandonment and the
-checkpoint. The storage holds no checkpoint: the model's stands against the
+ledger, the insert clock, `t0`, the cursor and the side list's length while a
+pass is in flight and not abandoned, the entries emitted so far, at `complete`
+the side list's entries, the abandonment and the checkpoint. An abandoned pass
+has no reader of its cursor or of its side list: at the one abandoned state,
+state 10 of `overflow`, the abandonment is compared and the model's cursor and
+its two side entries stand against nothing. The storage holds no checkpoint:
+the model's stands against the
 entries the scans emitted joined by the replay with the side list `complete`
 took, and the host's own join of a cut lies outside the replay. At the three
 `crash` and three `load` steps no storage stands: the replay compares the
@@ -2250,7 +2258,12 @@ no storage, as its sets, `free` and ledger after `crash` do; a step after
 start, or after the abandonment. One scan of the nine emits, from slot 0; no
 emitted set, no side list compared by its entries and no checkpoint holds two
 entries, so the guard judges no pair and its refusal is not reached; and no
-slot is bound twice. The publication proof, which refuses a cut across a
+slot is bound twice. No trace completes a pass the storage would publish: on
+each of the three that complete, the membership changes behind the start with
+no suffix record, by a removal of a member of the snapshot on `reuse` and
+`visited` and by a publication on `boundExcluded`, so the storage holds the
+pass released and refuses a unit of its cut, which the replay requires ahead
+of each `complete`. The publication proof, which refuses a cut across a
 change the suffix did not record, a stage's unit writes and the journal lie
 outside the model and the replay.
 

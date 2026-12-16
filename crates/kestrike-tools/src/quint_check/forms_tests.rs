@@ -513,6 +513,10 @@ fn the_argv_probe_refuses_a_recording_that_holds_no_case() {
     probe_unbound_argv(&emptied, "board");
 }
 
+/// Compares each argv that family `name` builds for a given executable, directory and port with the row its
+/// recording holds. A replay case's recorded argv is compared word for word, since its command starts the test
+/// runner and names none of the three: the capture family, which binds its traces, is the caller whose
+/// recording holds such a case.
 pub(super) fn probe_unbound_argv(document: &str, name: &str) {
     let entry = super::DISPATCH
         .family_checks(&safety(name).unwrap())

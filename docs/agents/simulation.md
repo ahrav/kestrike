@@ -611,7 +611,7 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `lib`, and the plant's record holds it as `target`: the unit tests of
 `failover` build in `failover_unit`, but for those of the modules that define
 their own `unit_test!`, those of `storage` in `storage_unit`, but for those of
-the 34 modules a lane names in the library's target, which define their own,
+the 35 modules a lane names in the library's target, which define their own,
 and those of `net` in `net_unit`, but for the modules
 `net/mod.rs` keeps in the library's target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
@@ -1124,7 +1124,7 @@ the other tests of `net`, and the library's test target lists none of them.
 A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 The unit tests of `storage` build in a fourth unit-test target,
-`storage_unit`, but for those of the 34 modules that define their own
+`storage_unit`, but for those of the 35 modules that define their own
 `unit_test!`: the SPDK hardware tests with the measurement cell and
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which

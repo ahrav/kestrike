@@ -19,10 +19,11 @@
 //! | `crash` | the checkpoint's entries through an encode and a decode, then the storage dropped |
 //! | `load` | `guarded_load` over the decoded entries under the dropped storage's limits |
 //!
-//! `remove`, `release` and `complete` are several calls where the model takes one step; the replay makes them
-//! back to back, no trace places another step between them, and the comparison follows the last call. `crash`
-//! runs no cache code: the encoding is the test build's JSON of the entries, and the checkpoint image's own
-//! encoding lies outside the replay.
+//! `bind`, `remove`, `release` and `complete` are several calls where the model takes one step: a `bind` points
+//! the claim cursor, reserves, marks the write and completes, and the test removal makes the exact removal and
+//! records the retirement. The replay makes them back to back, no trace places another step between them, and
+//! the comparison follows the last call. `crash` runs no cache code: the encoding is the test build's JSON of
+//! the entries, and the checkpoint image's own encoding lies outside the replay.
 //!
 //! # What is compared
 //!
@@ -31,11 +32,14 @@
 //! the storage stands, at the initial state and after each of the 37 steps that are neither a `crash` nor a
 //! `load`, each state is compared on: the live, bound and retiring entries by slot, as the slot's state,
 //! incarnation and step word; the free units, as the allocator's free set through the unit map and its total;
-//! the free and owned counts of the raw ledger; the insert clock; the cursor, and that no pass stands where
-//! the model's phase is not `capture`; `t0`, which the pass itself gives while it is in flight and for which
-//! the replay's reading of the insert clock at the start, zero ahead of the first, stands where no pass is in
-//! flight, since an abandoned or finished pass has no reader of it; the entries emitted so far; the side list's
-//! length, and its entries at `complete`; the abandonment; and the checkpoint. The storage holds no checkpoint:
+//! the free and owned counts of the raw ledger; the insert clock; the cursor while a pass is in flight and not
+//! abandoned, and that no pass stands where the model's phase is not `capture`; `t0`, which the pass itself
+//! gives while it is in flight and for which the replay's reading of the insert clock at the start, zero ahead
+//! of the first, stands where no pass is in flight, since an abandoned or finished pass has no reader of it;
+//! the entries emitted so far; the side list's length while a pass is in flight and not abandoned, and its
+//! entries at `complete`; the abandonment; and the checkpoint. An abandoned pass has no reader of its cursor or
+//! of its side list: at the one abandoned state, state 10 of `overflow`, the abandonment is compared and the
+//! model's cursor and its two side entries stand against nothing. The storage holds no checkpoint:
 //! the model's stands against the entries the scans emitted joined by the replay with the side list `complete`
 //! took, both compared in the same state, and the host's own join of a cut lies outside the replay. At the
 //! three `crash` and three `load` steps no storage stands: the checkpoint is the decoded entries, and at
@@ -50,8 +54,12 @@
 //! `load`. No trace removes an entry with no pass in flight, an entry published after the start, or an entry
 //! after the abandonment. One scan of the nine emits, from slot 0; no emitted set, no side list compared by its
 //! entries and no checkpoint holds two entries, so the guard judges no pair and refuses nothing; no slot is
-//! bound twice. The publication proof, which refuses a cut across a change the suffix did not record, a stage's
-//! unit writes and the journal lie outside the model and the replay.
+//! bound twice. No trace completes a pass the storage would publish: on each of the three that complete, the
+//! membership changes behind the start with no suffix record, by a removal of a member of the snapshot on
+//! `reuse` and `visited` and by a publication on `boundExcluded`, so the storage holds the pass released and
+//! refuses a unit of its cut, which the replay requires ahead of each `complete`. The publication proof, which
+//! refuses a cut across a change the suffix did not record, a stage's unit writes and the journal lie outside
+//! the model and the replay.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -334,19 +342,18 @@ impl<'s> Replay<'s> {
         }
     }
 
-    /// Runs `step`, which produced the model state `st`.
-    fn act(&mut self, step: Step, st: &Value) -> Result<(), String> {
+    /// Runs `step`, which produces the model state of index `i`.
+    fn act(&mut self, step: Step, i: usize) -> Result<(), String> {
         let storage = self.storage;
         match step {
             Step::Bind { slot, unit } => {
-                let bound = entries(st, "bound");
-                let e = bound.iter().find(|e| e.slot == slot);
-                let e = e.ok_or("bind without a bound entry")?;
                 if self.state(slot) != SlotState::Free {
                     return Err("bind of a held slot".into());
                 }
                 storage.pool().claim_next(slot);
-                let key = object(e.key);
+                // The model's `bind` keys the entry by its slot and names it by the turn behind the step, which
+                // is the index of the state the step produces.
+                let key = object(slot as i64);
                 let (owner, entry) = observed_completed(storage, key);
                 // The unit's earlier reservation took this extent, and no other unit's did.
                 let units = &self.names.units;
@@ -356,7 +363,7 @@ impl<'s> Replay<'s> {
                     return Err("bind took another slot or another extent".into());
                 }
                 self.names.units.insert(unit, entry.extents.clone());
-                self.names.entries.insert(e.id, entry);
+                self.names.entries.insert(i as i64, entry);
                 self.bound.insert(slot, (key, owner));
             }
             Step::Publish(slot) => {
@@ -391,6 +398,10 @@ impl<'s> Replay<'s> {
             }
             Step::Complete => {
                 let counter = self.counter.ok_or("complete without a pass")?;
+                // A change of the membership behind the start that the suffix did not record released the pass.
+                if storage.submit_capture_unit(counter, || ()) != Err(CaptureError::Released) {
+                    return Err("complete of a pass the storage would publish".into());
+                }
                 let saved = storage.capture_saved(counter);
                 self.saved = saved.map_err(|error| format!("complete {error:?}"))?;
                 finish_test_capture(storage, counter)
@@ -604,7 +615,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<&'static str>, String> {
             break;
         }
         let st = var(state, "st");
-        run.act(step, st).map_err(at(i))?;
+        run.act(step, i).map_err(at(i))?;
         run.agree(st, Some(step)).map_err(at(i))?;
         taken.push(step.choice());
     }
@@ -621,8 +632,10 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<&'static str>, String> {
     Ok(taken)
 }
 
-/// Each committed trace agrees with the storage after every one of its recorded steps, 43 together, and the
-/// traces take each of the nine choices of the model's `step`.
+/// Each committed trace replays with every compared observation equal after each of its recorded steps, 43
+/// together: the storage after the 37 steps it stands for, and the kept checkpoint after the three `crash` and
+/// three `load` steps, with the guard's verdict and the entries it admits at each `load`. The traces take each
+/// of the nine choices of the model's `step`.
 #[test]
 fn committed_capture_traces_replay() {
     let replayed = FIXTURES.map(|(name, json)| {
@@ -644,6 +657,14 @@ fn committed_capture_traces_replay() {
         .flat_map(|(_, taken)| taken)
         .copied()
         .collect();
+    // `CHOICES` names the alternatives of the model's `step` as its text gives them.
+    let model = std::str::from_utf8(MODEL).unwrap();
+    assert!(
+        model.contains(
+            "    any {bind(slot,unit),publish(slot),start,remove(slot),release(slot),scan,complete,crash,load}\n"
+        ),
+        "the model's step chooses among other actions than the replay drives"
+    );
     assert_eq!(
         taken,
         BTreeSet::from(CHOICES),
@@ -697,9 +718,15 @@ fn a_driver_that_drops_a_scan_or_a_release_fails_at_that_state() {
 #[test]
 fn an_altered_capture_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 18] = [
+    let rows: [(&str, &str, Edit); 20] = [
         ("reuse", "state 1: slot 0", |trace| {
             st(trace, 1)["bound"]["#set"][0]["insert"] = int(1);
+        }),
+        ("reuse", "state 1: slot 0", |trace| {
+            st(trace, 1)["bound"]["#set"][0]["key"] = int(1);
+        }),
+        ("reuse", "state 1: slot 0", |trace| {
+            st(trace, 1)["bound"]["#set"][0]["id"] = int(2);
         }),
         ("reuse", "state 2: slot 0", |trace| {
             st(trace, 2)["live"]["#set"][0]["insert"] = int(2);
