@@ -4075,7 +4075,7 @@ fn the_later_of_two_writes_of_an_attach_record_starts_its_debt() {
         "the bound counts from the later write"
     );
     debts.owe(volume, (shard(1), first), 20);
-    assert_eq!(owed(&debts, 150), [0, 0], "an earlier start");
+    assert_eq!(owed(&debts, 149), [1, 0], "an earlier start");
     debts.owe(volume, (shard(1), first), 160);
     assert_eq!(owed(&debts, 259), [1, 0], "a write behind the bound");
     assert_eq!(owed(&debts, 260), [0, 0]);

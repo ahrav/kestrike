@@ -7,8 +7,9 @@ use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::evidence::{Status, opened, opened_with, read_once, read_once_with};
+use super::evidence::{Status, found, opened, opened_with, read_once, read_once_with, read_open};
 use super::fault::Fault;
+use super::walk::Unopened;
 use crate::json::Text;
 use crate::paths::tests::Scratch;
 
@@ -283,4 +284,63 @@ fn a_search_only_directory_is_walked_and_one_without_search_is_a_fault() {
             folder.display()
         );
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fifo_or_a_socket_at_an_evidence_name_gets_no_data_open_and_a_regular_file_gets_one() {
+    use rustix::fs::{CWD, FileType, Mode, mknodat};
+
+    use crate::control_text::roots_tests::{opens, watched};
+
+    let planted = Planted::new("evidence-kinds");
+    let tree = planted.tree();
+    for (name, kind) in [
+        ("plain/pipe.txt", FileType::Fifo),
+        ("plain/socket.txt", FileType::Socket),
+    ] {
+        let path = tree.join(name);
+        mknodat(CWD, &path, kind, Mode::from_raw_mode(0o600), 0).unwrap();
+        let mut queue = watched(&path);
+        let refusal = format!("ValueError: {}: it is no regular file", path.display());
+        assert_eq!(
+            read_once(&tree, name, LIMIT).unwrap_err().to_string(),
+            refusal,
+            "{name}"
+        );
+        let held = opened(&tree, name).unwrap().expect("the entry is held");
+        assert_eq!(
+            read_open(held, &path, LIMIT).unwrap_err().to_string(),
+            refusal,
+            "{name}"
+        );
+        assert_eq!(opens(&mut queue), 0, "{name}");
+    }
+    let mut queue = watched(&tree.join("plain/held.txt"));
+    assert_eq!(
+        read_once(&tree, "plain/held.txt", LIMIT).unwrap(),
+        b"nested"
+    );
+    assert_eq!(opens(&mut queue), 1);
+}
+
+#[test]
+fn a_failure_behind_the_hold_of_the_last_component_is_a_fault_and_no_absent_file() {
+    let planted = Planted::new("evidence-behind");
+    let tree = planted.tree();
+    let name = Path::new("held.txt");
+    let path = tree.join(name);
+    for errno in [libc::ENOENT, libc::ENOTDIR, libc::EACCES] {
+        let error = || io::Error::from_raw_os_error(errno);
+        let fault = Fault::system(&path, &error());
+        for behind in [Unopened::Reopened(error()), Unopened::Status(error())] {
+            let read = found(&tree, name, Err(behind)).map(|file| file.is_some());
+            assert_eq!(read, Err(fault.clone()), "{errno}");
+        }
+    }
+    let absent = |errno: i32| Unopened::System(io::Error::from_raw_os_error(errno));
+    for errno in [libc::ENOENT, libc::ENOTDIR] {
+        assert!(found(&tree, name, Err(absent(errno))).unwrap().is_none());
+    }
+    assert!(found(&tree, name, Err(absent(libc::EACCES))).is_err());
 }
