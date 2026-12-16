@@ -2016,7 +2016,8 @@ fn uncaptured() -> Serving {
 /// stop: a lane that fails to start, duties that refuse their capture policy, and a lane whose start unwinds. The
 /// caller's hook runs in no turn and the owner tears down to its driver. A lane that never started, or whose
 /// start unwound, leaves no store client; duties that refused their policy hold the started lane, which ends
-/// behind the caller's stop, as every lane does, and returns its client.
+/// behind the caller's stop and returns its client, as every started lane does but the one a build of the
+/// duties that unwound took with it.
 #[test]
 fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_stop() {
     let fault = |text: &str| Exit::Fault(text.to_owned());

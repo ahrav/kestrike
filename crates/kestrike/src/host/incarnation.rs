@@ -1037,9 +1037,11 @@ where
         // The lane's start, the reading the duties are built at and the duties' build each have an unwind
         // boundary of their own, and each ends the tenure through the owner's teardown. A started lane stands
         // outside the reading's boundary: where that reading unwinds, or the lane came with a job outstanding,
-        // the lane is kept and ends at the one place every lane ends, behind the caller's stop. Duties that
+        // the lane is kept and ends behind the caller's stop, where every lane ends but the one named last
+        // here. Duties that
         // refused their capture policy come back with the fault and hold the lane the same way. A build that
-        // unwinds takes the lane with it, an idle one by then, whose end waits for no store job.
+        // unwinds takes the lane with it, ahead of the stop: the builders take the duties by value, so the
+        // frame that unwound held the lane, an idle one by then, whose end waits for no store job.
         let unwound = Exit::Rerun(Rerun::Unwound);
         let built = match contain(|| lane(client)) {
             Err(_) => Err((unwound, Kept::Lost)),
