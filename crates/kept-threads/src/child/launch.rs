@@ -37,15 +37,6 @@
 //! report check accepts any writer's thread ID if it matches the
 //! `clone3` result.
 //!
-//! The launch reads `CLOCK_MONOTONIC` through [`Moment::now`] alone,
-//! which returns the error of a `clock_gettime` call that fails. A read
-//! that fails ahead of the creation ends the launch with the read's
-//! error and no child. After child creation, a failed clock read ends
-//! the report read or the wait that requested the clock value. The
-//! launch then returns an error and kills the child whose descriptor it
-//! owns or claims, and the module's list retains a child that the waits
-//! after the kill leave unreaped.
-//!
 //! The module builds for x86-64 and for AArch64 with
 //! 64-bit pointers alone. [`Signals`] and [`Action`] encode the kernel's
 //! data layouts on those targets, and [`acted`] uses their `rt_sigaction`
