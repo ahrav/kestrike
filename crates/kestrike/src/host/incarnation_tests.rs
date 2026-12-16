@@ -1285,11 +1285,9 @@ fn a_refused_restart_is_a_refused_open_whose_first_word_is_the_restart_s_check()
         (&["told", "stop", "park", "park"][..], Some(Exit::Stopped)),
         "the stop takes the fencer's driver ahead of the park, which ends at the stop flag"
     );
-    let parked = link.status.take().expect("the parked status");
-    assert_eq!(
-        (parked.phase, parked.ended),
-        (Phase::Parked, Some(Label::Refused))
-    );
+    // No tenure was served, so the park published nothing: the cell still holds the `Starting` status.
+    let last = link.status.take().expect("the Starting status");
+    assert_eq!((last.phase, last.ended), (Phase::Starting, None));
 }
 
 /// An attach error that names no driver condition reaches the result as the refused open's cause with its exact
@@ -1399,7 +1397,8 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
 }
 
 /// STOP-BEFORE-WAIT for an end that took no custody: a retired role connects nothing, so no stop runs, the
-/// transport returns in the result, and the process parks behind its parked status until its stop request.
+/// transport returns in the result, and the process parks until its stop request. It served no tenure, so its
+/// park publishes nothing behind its `Starting` status.
 #[test]
 fn a_retired_role_parks_with_nothing_to_stop_and_returns_its_transport() {
     let (world, link) = (World::retired(), Link::default());
@@ -1414,11 +1413,32 @@ fn a_retired_role_parks_with_nothing_to_stop_and_returns_its_transport() {
     assert_eq!(ran.events, ["told", "park", "park"]);
     assert!(ending.client.is_some());
     assert!(commands(&world.registry).is_empty());
+    let last = link.status.take().expect("the Starting status");
+    assert_eq!((last.phase, last.ended), (Phase::Starting, None));
+    assert!(ending.unpublished.is_none());
+}
+
+/// A fresh acquisition that ends with a request to retire served no tenure and still publishes: its park
+/// publishes a parked status with the exit's label and no entry. The connect refuses here, so the acquisition
+/// retires behind its bump with nothing to stop.
+#[test]
+fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_label_and_no_entry() {
+    let (world, link) = (World::fresh(), Link::default());
+    let drive = Drive {
+        refused: Some(SpdkAttachError::Connect),
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a fresh role runs its sequence");
+    assert!(matches!(ending.exit, Exit::Retire(_)), "{:?}", ending.exit);
+    assert_eq!(ending.left, Some(Exit::Stopped));
     let parked = link.status.take().expect("the parked status");
     assert_eq!(
         (parked.phase, parked.ended),
         (Phase::Parked, Some(Label::from(&ending.exit)))
     );
+    assert!(parked.entry.is_none());
+    assert!(ending.unpublished.is_none());
 }
 
 /// The serving inputs of a tenure that takes the link builder and a listing that names a foreign attachment on
