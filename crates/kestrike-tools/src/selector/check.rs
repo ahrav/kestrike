@@ -2407,6 +2407,8 @@ fn path_mount(line: &Line, base: &str, file: &str, beside: LineRule<'_>) -> Opti
 /// file declaration, `tree.own` checks them when `file` equals `{module}.rs` or `{module}/mod.rs`,
 /// and [`path_mount`] checks the item for every other `file`. `chain` keeps the first broken link's
 /// diagnostic and reads the deeper links.
+/// A segment that [`declaration`] finds as `Renamed`, `Unread` or `Several` ends the read at its
+/// link: `chain` returns `Mount::Declared` with the first broken link's diagnostic.
 fn chain(tree: &Tree, module: &str, file: &str, parents: &mut Parents) -> Result<Mount, Error> {
     let segments: Vec<&str> = module.split('/').collect();
     let (mut parent, mut inline): (PathBuf, Vec<usize>) = (PathBuf::from("mod.rs"), Vec::new());
