@@ -179,7 +179,9 @@ pub(super) fn scene_over(
 
 /// What a scene draws from a run's chooser: the owner's and two clients'
 /// boot nonces, in that order, and its two links' faults at the sites of
-/// the named link actors.
+/// the named link actors. Each nonce is nonzero, and so is client 0's with
+/// its first byte flipped, which the spare takes ([`spare_nonce`]): a
+/// scene's build panics on a zero nonce.
 pub(super) struct Drawn<'d> {
     pub(super) nonces: [[u8; 16]; 3],
     pub(super) draws: &'d super::link::Draws,
@@ -268,7 +270,16 @@ pub(super) struct Successor {
 
 /// [`scene_drawn`] beside the resources of one more scene per entry of
 /// `successors`; client 1 of the first scene holds `second_sources` source
-/// slots.
+/// slots. A successor's resources fit the owner and the clients the
+/// restart fixture starts over them
+/// ([`restart::incarnate`](super::restart::incarnate)): an owner under
+/// `config`, or under [`OWNER`] where the fixture launches it by itself,
+/// client 0 under [`client_config`] with [`SOURCES`] source slots, and
+/// client 1 with none. The call drops the pending commands of the first
+/// scene's device as it ends, and of no other: a device `body` attaches
+/// over a successor's resources keeps its pending commands, which name
+/// memory the call unmaps as it returns, so `body` keeps no control of such
+/// a device past the call.
 pub(super) fn scene_relaunching(
     storage: Storage<TestPlatform>,
     (config, second_sources): (OwnerConfig, u32),
@@ -297,7 +308,8 @@ pub(super) fn spare_nonce(drawn: [u8; 16]) -> [u8; 16] {
 /// [`scene_built`] that also builds each successor's [`Fresh`](super::restart::Fresh)
 /// resources in the scene's scope, after the scene's own links. At its end
 /// it drops the pending commands of the scene's device, ahead of the arenas
-/// they name.
+/// they name; [`scene_relaunching`] states what that leaves to a body that
+/// attaches a device of its own.
 fn scene_incarnations(
     storage: Storage<TestPlatform>,
     (config, formatted): (OwnerConfig, bool),
@@ -307,15 +319,16 @@ fn scene_incarnations(
     body: impl for<'s, 'm> FnOnce(Scene<'s, 'm>, Vec<super::restart::Fresh<'s, 'm>>),
 ) {
     let later = successors.len();
-    // A successor's owner arena holds sixteen read-response buffers and the four receive-write buffers of `arena`, or the receive-write buffers its attach requires where those are more.
+    // A successor's owner starts under the first scene's configuration, or under `OWNER` where the restart fixture launches it by itself. Its arena holds the read-response buffers the first scene's configuration needs, whose floor of sixteen serves `OWNER` too, and the four receive-write buffers of `arena` or the count its attach requires where that is more.
     let later_buffers: Vec<_> = successors
         .iter()
         .map(|successor| {
             let receive = attach_floor(&successor.storage).max(4);
-            crate::storage::volume_fixture::arena_with(16, receive)
+            crate::storage::volume_fixture::arena_with(read_buffers(&config), receive)
         })
         .collect();
-    let later_sourcing: Vec<_> = (0..later).map(|_| arena(sources.max(1))).collect();
+    // A successor's client 0 runs under `client_config(0)` and holds `SOURCES` source slots, whatever the first scene's client 0 runs under and holds.
+    let later_sourcing: Vec<_> = (0..later).map(|_| arena(SOURCES)).collect();
     let later_packets: Vec<_> = (0..3 * later)
         .map(|_| super::packet::test_arena(32, 16384))
         .collect();
@@ -330,7 +343,7 @@ fn scene_incarnations(
         .collect();
     let later_releases: Vec<[Releases; 2]> = (0..later)
         .map(|_| {
-            [first.caps.slots, 4]
+            [client_config(0).caps.slots, 4]
                 .map(|slots| Releases::new(slots, &mut EngineBudget::new(1 << 20)).unwrap())
         })
         .collect();
@@ -383,15 +396,17 @@ fn scene_incarnations(
 /// is built whole as `body` takes it: its links launch, its owner starts
 /// and its clients open their sessions after everything `body` did with
 /// the scene before it. Every scene's arenas and pools are made before the
-/// first scene is taken, each arena with a maintenance buffer of the
-/// thread's device unit, and a scene's device reads that unit when the
-/// scene is taken: the unit must stay as it is from this call until the
-/// last scene is taken. At its end the call drops the pending commands of
-/// every scene's device, ahead of the arenas they name.
+/// first scene is taken. The maintenance buffer of each owner's buffer
+/// arena is sized then, from the thread's device unit, and a scene's device
+/// reads that unit when the scene is taken: the unit must stay as it is
+/// from this call until the last scene is taken. At its end the call drops
+/// the pending commands of every scene's device, ahead of the arenas they
+/// name.
 ///
 /// # Panics
 ///
-/// If `body` returns with a scene left untaken, or with a link still
+/// As `body` takes a scene whose [`Drawn`] holds a nonce its doc rules
+/// out. If `body` returns with a scene left untaken, or with a link still
 /// holding a draw the chooser refused. A body that reports the refusal as
 /// its run's defect takes it from the link first.
 pub(super) fn scenes_drawn(
@@ -456,13 +471,18 @@ fn attach_floor(storage: &Storage<TestPlatform>) -> u32 {
     u32::try_from(records + 1).expect("a fixture storage's fill records fit a buffer count")
 }
 
+/// The read-response buffers an owner under `config` needs over a volume that reads no command ahead: `BUFFERS_PER_READ` a request slot, and at least sixteen.
+fn read_buffers(config: &OwnerConfig) -> u32 {
+    (super::BUFFERS_PER_READ * config.request_slots).max(16)
+}
+
 /// The arenas one scene takes its memory from.
 struct Arenas {
     /// The owner's buffer arena.
     buffers: BufferArena<TestPlatform>,
     /// The packet arenas of the owner, client 0, client 1 and the spare, in that order.
     packets: [BufferArena<TestPlatform>; 4],
-    /// Client 0's source arena, of one buffer where it holds no source slot.
+    /// Client 0's source arena. Its read-response pool, which the source slots take their buffers from, holds one buffer where client 0 holds no source slot.
     sourcing: BufferArena<TestPlatform>,
     /// The spare's source arena, sized as client 0's.
     spare_sourcing: BufferArena<TestPlatform>,
@@ -479,16 +499,17 @@ impl Arenas {
         config: &OwnerConfig,
         [sources, second_sources]: [u32; 2],
     ) -> Self {
+        // Two receive-write buffers for each fill the storage admits at once, so each upload stages a segment while another is at the device. A fill holds two lease credits, so the fills admitted at once are at most half the lease limit and the doubling fits a `usize`.
+        let staged = u32::try_from(2 * storage.fill_capacity())
+            .expect("a fixture storage's fill capacity fits a buffer count");
         Self {
-            // `BUFFERS_PER_READ` read-response buffers a request slot, which an owner over a volume that reads no command ahead needs, and at least sixteen. Two receive-write buffers for each fill the storage admits at once, so each upload stages a segment while another is at the device; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
+            // The read-response buffers the owner needs. The receive-write buffers that stage the fills; at least the count attach requires, one more than the fill records, which is the greater where the fill records reach twice the fills admitted at once; and at least the four of `arena`.
             buffers: crate::storage::volume_fixture::arena_with(
-                (super::BUFFERS_PER_READ * config.request_slots).max(16),
-                (2 * storage.fill_capacity() as u32)
-                    .max(attach_floor(storage))
-                    .max(4),
+                read_buffers(config),
+                staged.max(attach_floor(storage)).max(4),
             ),
             packets: [0; 4].map(|_| super::packet::test_arena(32, 16384)),
-            // A pool of no buffers is refused, so the arena of a client with no source slot holds one.
+            // A pool of no buffers is refused, so the read-response pool of the source arena of a client with no source slot holds one.
             sourcing: arena(sources.max(1)),
             spare_sourcing: arena(sources.max(1)),
             second_sourcing: (second_sources > 0).then(|| arena(second_sources)),
@@ -12436,8 +12457,8 @@ fn a_scene_attaches_over_fill_records_at_the_lease_limit() {
 
 /// A scene whose client 0 and its spare hold no source slot builds, and
 /// client 0 reads the published object: a client with no source slot still
-/// has a source arena, which holds one buffer, since a pool of no buffers is
-/// refused.
+/// has a source arena, whose read-response pool holds one buffer, since a
+/// pool of no buffers is refused.
 #[test]
 fn a_scene_builds_for_a_client_0_with_no_source_slot() {
     scene_with_client(OWNER, client_config(0), 0, &PRINCIPALS, |mut scene| {
@@ -12448,8 +12469,9 @@ fn a_scene_builds_for_a_client_0_with_no_source_slot() {
 }
 
 /// Leaves `scene` with both writes of an upload accepted by its device and
-/// held there, and returns the device's control.
-fn pending_at_the_scenes_end(scene: &mut Scene<'_, '_>) -> SimControl {
+/// held there, and returns the device's control with the count of events
+/// the device has logged.
+fn pending_at_the_scenes_end(scene: &mut Scene<'_, '_>) -> (SimControl, u64) {
     let object = payload(2 * FRAGMENT_LEN as usize, 47);
     let (at, serial) = ready_upload(scene, &object);
     for token in send_all(scene, at, serial, &object, 0..2) {
@@ -12459,20 +12481,32 @@ fn pending_at_the_scenes_end(scene: &mut Scene<'_, '_>) -> SimControl {
         scene.control.pending() > 0,
         "the scene ends with a command pending at its device"
     );
-    scene.control.clone()
+    (scene.control.clone(), scene.control.logged())
+}
+
+/// Asserts that the builder of `kept`'s scene dropped the device's commands
+/// as it ended and ran none: the device holds no pending command and no
+/// posted completion, it is gone, and it has logged no event since the
+/// scene's body kept the control. An executed or posted command, a written
+/// back cache and a stop each log one.
+fn dropped_unrun((kept, logged): &(SimControl, u64)) {
+    assert_eq!(kept.pending(), 0);
+    assert_eq!(kept.outstanding(), 0);
+    assert!(kept.gone());
+    assert_eq!(kept.logged(), *logged);
 }
 
 /// A device control kept past its scene's builder holds no pending command.
 /// A pending command names memory of the scene's arenas, which the builder
 /// unmaps as it returns, so the builder drops the device's pending commands
-/// first and the kept control has none to run.
+/// first, without running them, and the kept control has none to run.
 #[test]
 fn a_control_kept_past_its_scene_holds_no_pending_command() {
     let mut kept = None;
     scene(&PRINCIPALS, |mut scene| {
         kept = Some(pending_at_the_scenes_end(&mut scene));
     });
-    assert_eq!(kept.unwrap().pending(), 0);
+    dropped_unrun(&kept.unwrap());
 }
 
 /// A control kept past a builder whose body unwound holds no pending
@@ -12488,7 +12522,22 @@ fn a_control_kept_past_an_unwound_builder_holds_no_pending_command() {
         });
     }));
     assert!(unwound.is_err(), "the body unwound through its builder");
-    assert_eq!(kept.unwrap().pending(), 0);
+    dropped_unrun(&kept.unwrap());
+}
+
+/// Two cells for [`scenes_drawn`] over the link actors 5 to 8, with fixed
+/// nonces. Their links are clean and draw at no site of `draws`.
+fn two_cells(draws: &super::link::Draws) -> Vec<(Storage<TestPlatform>, Drawn<'_>)> {
+    [([5, 6], 16), ([7, 8], 32)]
+        .map(|(links, cell)| {
+            let drawn = Drawn {
+                nonces: [1, 2, 3].map(|actor| [cell + actor; 16]),
+                draws,
+                links,
+            };
+            (storage(8), drawn)
+        })
+        .into()
 }
 
 /// The controls of two scenes of one [`scenes_drawn`] call, kept past the
@@ -12496,30 +12545,146 @@ fn a_control_kept_past_an_unwound_builder_holds_no_pending_command() {
 /// commands of every scene's device before it unmaps the scenes' arenas.
 #[test]
 fn controls_kept_past_scenes_drawn_hold_no_pending_command() {
-    let links = [[5, 6], [7, 8]];
-    let sites: Vec<_> = links
-        .iter()
-        .flatten()
-        .flat_map(|&link| super::link::sites(link))
-        .collect();
-    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &sites)));
-    let cells = links
-        .iter()
-        .zip([16, 32])
-        .map(|(&links, cell)| {
-            let drawn = Drawn {
-                nonces: [1, 2, 3].map(|actor| [cell + actor; 16]),
-                draws: &draws,
-                links,
-            };
-            (storage(8), drawn)
-        })
-        .collect();
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
     let mut kept = Vec::new();
-    scenes_drawn(cells, OWNER, &PRINCIPALS, |scenes| {
+    scenes_drawn(two_cells(&draws), OWNER, &PRINCIPALS, |scenes| {
         let mut scenes: Vec<_> = scenes.collect();
         kept.extend(scenes.iter_mut().map(pending_at_the_scenes_end));
     });
-    let pending: Vec<_> = kept.iter().map(SimControl::pending).collect();
-    assert_eq!(pending, [0, 0]);
+    assert_eq!(kept.len(), 2);
+    kept.iter().for_each(dropped_unrun);
+}
+
+/// The control of a scene of a [`scenes_drawn`] call whose body unwound
+/// with the next scene untaken holds no pending command either: the call
+/// drops the pending commands of every scene the body took as its frame
+/// unwinds, ahead of the arenas.
+#[test]
+fn a_control_kept_past_an_unwound_scenes_drawn_holds_no_pending_command() {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let mut kept = None;
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        scenes_drawn(two_cells(&draws), OWNER, &PRINCIPALS, |scenes| {
+            let mut scene = scenes.next().unwrap();
+            kept = Some(pending_at_the_scenes_end(&mut scene));
+            panic!("a body that unwinds with a scene untaken and a command pending");
+        });
+    }));
+    assert!(unwound.is_err(), "the body unwound through its builder");
+    dropped_unrun(&kept.unwrap());
+}
+
+/// Runs `body` over the resources of one successor over `later`, built
+/// beside a first scene whose owner runs under `config` over `first` and
+/// whose client 0 runs under `client` and holds `sources` source slots.
+fn successor_beside(
+    (first, later): (Storage<TestPlatform>, Storage<TestPlatform>),
+    config: OwnerConfig,
+    (client, sources): (ClientConfig, u32),
+    body: impl for<'s, 'm> FnOnce(super::restart::Fresh<'s, 'm>),
+) {
+    let draws = Rc::new(RefCell::new(crate::sim::choice::Chooser::record(1, &[])));
+    let drawn = Drawn {
+        nonces: [1, 2, 3].map(|actor| [16 + actor; 16]),
+        draws: &draws,
+        links: [5, 6],
+    };
+    let successor = Successor {
+        storage: later,
+        nonces: [1, 2, 3].map(|actor| [32 + actor; 16]),
+        links: [7, 8],
+        relaunched: false,
+    };
+    scene_incarnations(
+        first,
+        (config, true),
+        (client, [sources, 0], &PRINCIPALS),
+        Some(drawn),
+        vec![successor],
+        |_, mut fresh| body(fresh.pop().expect("the successor's resources")),
+    );
+}
+
+/// A successor's owner starts under the first scene's configuration where
+/// that asks for more read-response buffers than sixteen: nine request
+/// slots need eighteen, and an owner refuses to start over fewer.
+#[test]
+fn a_successor_starts_under_the_first_scenes_request_slots() {
+    use crate::storage::owner_fixture::storage_filling;
+
+    let config = OwnerConfig {
+        request_slots: 9,
+        ..OWNER
+    };
+    let storages = (storage_filling(9, 2), storage_filling(9, 2));
+    successor_beside(storages, config, (client_config(0), SOURCES), |fresh| {
+        let buffers = fresh.buffers;
+        let device = Device::new(fresh.storage, buffers);
+        let ((owner, _), ..) = super::restart::incarnate(device, fresh, (config, SOURCES));
+        assert!(owner.quiesce().is_none(), "the successor's owner serves");
+        let reads = buffers
+            .config()
+            .pool(crate::storage::PoolKind::ReadResponse)
+            .count;
+        assert_eq!(reads, super::BUFFERS_PER_READ * config.request_slots);
+    });
+}
+
+/// A successor's client 0 runs under its own configuration and holds its
+/// [`SOURCES`] source slots beside a first scene whose client 0 runs under
+/// fewer request slots and holds fewer source slots, or none: the
+/// successor's source arena and its client 0's release set are sized for
+/// the successor's client, which the first scene's client does not shape.
+#[test]
+fn a_successor_holds_its_source_slots_beside_a_client_0_with_fewer() {
+    let narrow = ClientConfig {
+        caps: super::session::Caps {
+            slots: 2,
+            ..client_config(0).caps
+        },
+        ..client_config(0)
+    };
+    for sources in [0, SOURCES - 1] {
+        successor_beside(
+            (storage(8), storage(8)),
+            OWNER,
+            (narrow, sources),
+            |fresh| {
+                let slots = client_config(0).caps.slots;
+                assert!(
+                    fresh.links.releases[0].check(slots).is_ok(),
+                    "client 0's release set holds a slot for each of its request slots"
+                );
+                let device = Device::new(fresh.storage, fresh.buffers);
+                let (_, _, clients) = super::restart::incarnate(device, fresh, (OWNER, SOURCES));
+                assert_eq!(clients[0].sources().len(), SOURCES as usize);
+            },
+        );
+    }
+}
+
+/// A successor's device attaches over a storage whose fill records reach
+/// its lease limit: the successor's arena holds the receive-write buffers
+/// attach asks for, one more than the fill records, where the four of a
+/// plain arena fall short.
+#[test]
+fn a_successor_attaches_over_fill_records_at_the_lease_limit() {
+    let later = crate::storage::owner_fixture::storage_filling(4, 16);
+    let records: usize = later.index_geometry().unwrap().fills().iter().sum();
+    successor_beside(
+        (storage(8), later),
+        OWNER,
+        (client_config(0), SOURCES),
+        |fresh| {
+            let buffers = fresh.buffers;
+            let device = Device::new(fresh.storage, buffers);
+            let ((owner, _), ..) = super::restart::incarnate(device, fresh, (OWNER, SOURCES));
+            assert!(owner.quiesce().is_none(), "the successor's owner serves");
+            let receive = buffers
+                .config()
+                .pool(crate::storage::PoolKind::ReceiveWrite)
+                .count;
+            assert_eq!(receive as usize, records + 1);
+        },
+    );
 }
