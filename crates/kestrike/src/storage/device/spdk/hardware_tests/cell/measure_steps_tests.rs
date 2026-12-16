@@ -1242,7 +1242,7 @@ fn a_stale_mappings_file_is_discarded_in_the_locked_directory_behind_a_re_pointe
     let lock = lock.unwrap();
     std::fs::rename(&state, &aside).unwrap();
     std::fs::create_dir(&state).unwrap();
-    Record::sample().write(&state);
+    Record::sample().write(&scratch.held_at(&state));
     let stand_in = std::fs::read(super::binding::mappings_path(&state)).unwrap();
     assert_eq!(cleared(Binding::RemoveThenBind, &lock), Ok(()));
     assert!(!super::binding::mappings_path(&aside).exists());
