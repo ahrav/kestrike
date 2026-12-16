@@ -1348,13 +1348,33 @@ fn recorded(file: &Path) -> Result<(crate::json::Object, u32), String> {
 
 /// Both readers open a regular file with `O_NONBLOCK` set, so the open of a FIFO with no writer returns at once.
 /// Each read-write peer supplies a writer so the reader can reach the file-type check even if it opens the FIFO in blocking mode.
+/// The rerun child opens each FIFO with no writer, so a blocking open runs into the `rerun` time limit and fails the case.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_fifo_at_a_trace_or_model_path_is_refused_with_no_block() {
+    use crate::restart::{rerun, started_again};
     use rustix::fs::{CWD, Mode, OFlags, fcntl_getfl, mkfifoat};
     use std::cell::RefCell;
 
+    const START: &str = "KESTRIKE_WRITER_FIFO_START";
     let scratch = Scratch::new("read-fifo");
+    let (file, model) = (scratch.0.join("t.itf.json"), scratch.0.join("m.qnt"));
+    for fifo in [&file, &model] {
+        mkfifoat(CWD, fifo, Mode::from_raw_mode(0o600)).expect("the FIFO is made");
+    }
+    let refused = || {
+        let refusal = format!("{}: the entry is no regular file", file.display());
+        assert_eq!(recorded(&file), Err(refusal));
+        let refusal = format!("{}: the entry is no regular file", model.display());
+        assert_eq!(
+            super::write::read_model(&model, crate::fixtures::close),
+            Err(refusal)
+        );
+    };
+    if started_again(START).is_some() {
+        refused();
+        return;
+    }
     let regular = scratch.0.join("r.itf.json");
     fs::write(&regular, "{}").expect("the regular trace is written");
     let flags = RefCell::new(Vec::new());
@@ -1364,8 +1384,8 @@ fn a_fifo_at_a_trace_or_model_path_is_refused_with_no_block() {
     };
     let trace = read_trace(&regular, &seeded("t", 0), Style::Record, &mut flagged);
     assert!(trace.is_ok(), "the regular trace is read: {trace:?}");
-    let model = super::write::read_model(&regular, flagged);
-    assert_eq!(model, Ok(b"{}".to_vec()));
+    let whole = super::write::read_model(&regular, flagged);
+    assert_eq!(whole, Ok(b"{}".to_vec()));
     let flags = flags.into_inner();
     assert_eq!(flags.len(), 2, "each reader closes its one descriptor");
     for flag in flags {
@@ -1374,11 +1394,6 @@ fn a_fifo_at_a_trace_or_model_path_is_refused_with_no_block() {
             "the open sets O_NONBLOCK: {flag:?}"
         );
     }
-    for name in ["t.itf.json", "m.qnt"] {
-        let file = scratch.0.join(name);
-        mkfifoat(CWD, &file, Mode::from_raw_mode(0o600)).expect("the FIFO is made");
-    }
-    let (file, model) = (scratch.0.join("t.itf.json"), scratch.0.join("m.qnt"));
     let peers = [&file, &model].map(|fifo| {
         fs::OpenOptions::new()
             .read(true)
@@ -1386,14 +1401,99 @@ fn a_fifo_at_a_trace_or_model_path_is_refused_with_no_block() {
             .open(fifo)
             .expect("the case holds the FIFO open")
     });
-    let refusal = format!("{}: the entry is no regular file", file.display());
-    assert_eq!(recorded(&file), Err(refusal));
-    let refusal = format!("{}: the entry is no regular file", model.display());
+    refused();
+    drop(peers);
+    let launcher = Command::new(std::env::current_exe().expect("the test executable"));
+    rerun(
+        launcher,
+        module_path!(),
+        "a_fifo_at_a_trace_or_model_path_is_refused_with_no_block",
+        START,
+    );
+}
+
+/// A reader can open `/dev/null` and immediately reach EOF, just as with an empty regular file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_device_at_a_trace_or_model_path_is_refused() {
+    use std::os::unix::fs::FileTypeExt;
+
+    let null = Path::new("/dev/null");
+    let kind = fs::metadata(null)
+        .expect("the null device has a status")
+        .file_type();
+    assert!(kind.is_char_device(), "{kind:?}");
+    let refusal = format!("{}: the entry is no regular file", null.display());
+    assert_eq!(recorded(null), Err(refusal.clone()));
     assert_eq!(
-        super::write::read_model(&model, crate::fixtures::close),
+        super::write::read_model(null, crate::fixtures::close),
         Err(refusal)
     );
-    drop(peers);
+}
+
+/// When a session leader has no controlling terminal, opening an unclaimed PTY slave without `O_NOCTTY` makes the slave its controlling terminal.
+/// Opening `/dev/tty` succeeds when the caller has a controlling terminal and fails with `ENXIO` when it has none.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_terminal_at_a_trace_or_model_path_does_not_become_the_controlling_terminal() {
+    use crate::restart::{rerun, started_again};
+    use rustix::process::{getpgid, getppid, setpgid, setsid};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    const START: &str = "KESTRIKE_WRITER_TERMINAL_START";
+    if started_again(START).is_none() {
+        let launcher = Command::new(std::env::current_exe().expect("the test executable"));
+        rerun(
+            launcher,
+            module_path!(),
+            "a_terminal_at_a_trace_or_model_path_does_not_become_the_controlling_terminal",
+            START,
+        );
+        return;
+    }
+    // Joining the parent's process group satisfies the `setsid` precondition: `setsid` fails with `EPERM` for a process-group leader.
+    let parent = getppid().expect("the rerun case has a parent");
+    let group = getpgid(Some(parent)).expect("the parent's group reads");
+    setpgid(None, Some(group)).expect("the case joins its parent's group");
+    setsid().expect("the case leads a new session");
+    let controlling = || {
+        fs::File::open("/dev/tty")
+            .map(drop)
+            .map_err(|error| error.raw_os_error())
+    };
+    let none = Err(Some(libc::ENXIO));
+    assert_eq!(controlling(), none, "the new session has a terminal");
+    let (mut controller, mut terminal) = (-1, -1);
+    // SAFETY: `controller` and `terminal` each provide writable storage for one descriptor. `openpty` accepts null pointers for the three optional arguments.
+    let opened = unsafe {
+        libc::openpty(
+            &raw mut controller,
+            &raw mut terminal,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
+    // The process keeps `controller` open until exit to prevent a PTY hangup after the session acquires the slave as its controlling terminal.
+    // SAFETY: `openpty` returned 0, so `terminal` is an open descriptor that this call alone owns.
+    let terminal = unsafe { OwnedFd::from_raw_fd(terminal) };
+    let file = fs::read_link(format!("/proc/self/fd/{}", terminal.as_raw_fd()))
+        .expect("the terminal's path reads");
+    let refusal = format!("{}: the entry is no regular file", file.display());
+    assert_eq!(
+        super::write::read_model(&file, crate::fixtures::close),
+        Err(refusal.clone())
+    );
+    assert_eq!(controlling(), none, "the model's open took the terminal");
+    assert_eq!(recorded(&file), Err(refusal));
+    assert_eq!(controlling(), none, "the trace's open took the terminal");
+    let _taken = fs::File::open(&file).expect("the terminal opens");
+    assert_eq!(
+        controlling(),
+        Ok(()),
+        "an open without O_NOCTTY gives this session the terminal"
+    );
 }
 
 #[test]
@@ -1468,7 +1568,49 @@ fn a_link_at_a_trace_or_model_path_fails_the_open() {
         missing.display(),
         std::io::Error::from_raw_os_error(libc::ENOENT)
     );
-    assert_eq!(recorded(&missing), Err(absent));
+    assert_eq!(recorded(&missing), Err(absent.clone()));
+    assert_eq!(
+        super::write::read_model(&missing, crate::fixtures::close),
+        Err(absent)
+    );
+}
+
+/// For `ENOENT`, `read_trace` prefixes the error with the file path for readable traces in `Format`, `Record`, `FormatRecord`, and `Recipe`.
+/// It uses the trace name for `KEPT`, `RecipeWithTraceCount`, and unreadable `Record` traces; `RecipeWithTraceCount` also includes the path.
+#[test]
+fn an_absent_trace_is_refused_in_the_words_of_its_style() {
+    let scratch = Scratch::new("read-words");
+    let file = scratch.0.join("t.itf.json");
+    let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
+    let read = |trace: &Trace, style| read_trace(&file, trace, style, &mut crate::fixtures::close);
+    let by_file = format!("{}: {absent}", file.display());
+    for style in [
+        Style::Format,
+        Style::Record,
+        Style::FormatRecord,
+        Style::Recipe,
+    ] {
+        assert_eq!(
+            read(&seeded("t", 0), style),
+            Err(by_file.clone()),
+            "{style:?}"
+        );
+    }
+    assert_eq!(
+        read(&seeded("t", 0).unreadable(), Style::Record),
+        Err(format!("t: the trace is unreadable: {absent}"))
+    );
+    assert_eq!(
+        read(&seeded("t", 0), KEPT),
+        Err(format!("t: Quint wrote no readable trace: {absent}"))
+    );
+    assert_eq!(
+        read(&seeded("t", 0), Style::RecipeWithTraceCount),
+        Err(format!(
+            "t: Quint wrote no readable trace: {}: {absent}",
+            file.display()
+        ))
+    );
 }
 
 #[test]
