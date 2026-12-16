@@ -32,11 +32,20 @@
 //! intentionally changes its expected result, and document why.
 //!
 //! [`DEPARTED`] lists the rows whose frozen evidence the tool refuses where the script credited it.
+//!
+//! Where the checkout's registry declares a case that the recorded fixture lacks, [`started`]
+//! makes each row's files from the fixture as [`completed`]: with a made result of that case,
+//! which this module builds from the runner's declaration of the case. No start recorded a made
+//! result, the document holds nothing of one, and it is no evidence of a model run or of a lane.
+//! [`started`] returns the tool's end without what the made cases add to it
+//! ([`Completed::taken_out`]), so each row's comparison holds for every other line of the end.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -45,10 +54,12 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use kestrike_tools::environ::Environ;
+use kestrike_tools::json::Integer;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::judge_quint::{model_digests, model_files, with_judge};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::DISPATCH;
+use kestrike_tools::quint_check::{Case, Expected, LoadedCases};
 use kestrike_tools::temp_dir::make_temp_dir;
 
 use crate::quint_replay_report::swept;
@@ -1298,9 +1309,508 @@ impl Drop for Scratch {
     }
 }
 
+/// The cases the checkout's registry declares, as the judge reads them: the runner's listing held
+/// to the registry, the registry's `cases` map and the names each shard selects.
+struct Declared {
+    loaded: LoadedCases<'static>,
+    pins: Object,
+    shards: Vec<BTreeSet<String>>,
+}
+
+/// The checkout's [`Declared`], read once a process through the functions the judge reads it by.
+fn declared() -> &'static Declared {
+    use kestrike_tools::judge_quint::{Pinned, SHARDS, declared_cases, read_json, shard_cases};
+    static DECLARED: OnceLock<Declared> = OnceLock::new();
+    DECLARED.get_or_init(|| {
+        let loaded = DISPATCH
+            .load_cases(&top().join("quint"))
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let (registry, _) =
+            read_json(top(), Path::new(REGISTRY)).unwrap_or_else(|error| panic!("{error}"));
+        let cases = declared_cases(&registry, loaded.cases(), Pinned::Checked)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let shards = SHARDS
+            .iter()
+            .map(|index| {
+                shard_cases(&cases, *index as u64)
+                    .unwrap_or_else(|error| panic!("{error}"))
+                    .into_iter()
+                    .map(|case| case.fields().name.clone())
+                    .collect()
+            })
+            .collect();
+        let Some(Value::Object(pins)) = registry.get("cases") else {
+            panic!("the registry's cases are no object");
+        };
+        Declared {
+            loaded,
+            pins: pins.clone(),
+            shards,
+        }
+    })
+}
+
+/// `sole` returns the place of `part` in `text`, which holds it once.
+fn sole(text: &str, part: &str) -> usize {
+    let mut found = text.match_indices(part);
+    match (found.next(), found.next()) {
+        (Some((at, _)), None) => at,
+        _ => panic!("{part} stands other than once in {:?}", shown(text)),
+    }
+}
+
+/// `swapped` returns `text` with `now` in the place of `was`, which `text` holds once.
+fn swapped(text: &str, was: &str, now: &str) -> String {
+    let at = sole(text, was);
+    format!("{}{now}{}", &text[..at], &text[at + was.len()..])
+}
+
+/// `closed` reads the JSON object or array whose opening bracket is the byte at `open` of `text`,
+/// and returns the place of its closing bracket with its value.
+fn closed(text: &str, open: usize) -> (usize, Value) {
+    let (opening, closing) = match text.as_bytes()[open] {
+        b'{' => ('{', '}'),
+        b'[' => ('[', ']'),
+        other => panic!("{} opens no object and no array", char::from(other)),
+    };
+    let mut depth = 0usize;
+    let close = text[open..].find(|c| {
+        depth += usize::from(c == opening);
+        depth -= usize::from(c == closing);
+        depth == 0
+    });
+    let close = open + close.expect("the bracket closes");
+    let value = json::parse(&text[open..=close])
+        .unwrap_or_else(|error| panic!("{:?} is no JSON: {error:?}", shown(&text[open..=close])));
+    (close, value)
+}
+
+/// `parted` widens the item at `from..to` of a JSON object or array by one separator: the comma
+/// behind it with the white space that follows, or else the comma ahead of it with the white
+/// space between, so that the text without the range lists the other items as before.
+fn parted(text: &str, from: usize, to: usize) -> (usize, usize) {
+    if let Some(behind) = text[to..].strip_prefix(',') {
+        return (from, text.len() - behind.trim_start().len());
+    }
+    let ahead = text[..from].trim_end();
+    assert!(ahead.ends_with(','), "the item stands alone in its list");
+    (ahead.len() - 1, to)
+}
+
+/// A range of a text with the text that takes its place.
+type Cut = (usize, usize, String);
+
+/// `cut` returns `text` with each of `cuts` made, none of which overlaps another.
+fn cut(text: &str, mut cuts: Vec<Cut>) -> String {
+    cuts.sort_unstable_by_key(|at| std::cmp::Reverse(at.0));
+    let mut text = text.to_owned();
+    let mut floor = text.len();
+    for (from, to, with) in cuts {
+        assert!(to <= floor, "two cuts of a text overlap");
+        text.replace_range(from..to, &with);
+        floor = from;
+    }
+    text
+}
+
+/// One case that [`completed`] gives a made result.
+struct Completion {
+    name: String,
+    /// The fixture's case whose form the made result takes.
+    like: String,
+    /// The members the made result states behind its inputs: its trace and action counts.
+    stated: Object,
+    /// The constants the runner gives the case.
+    constants: Object,
+}
+
+/// A fixture completed with a made result of each case that the checkout's registry declares and
+/// the fixture lacks. The replay builds a made result itself, so no start recorded it and the
+/// recorded document holds nothing of it; it shows nothing about the case's model or its test.
+struct Completed {
+    fixture: Fixture,
+    made: Vec<Completion>,
+    /// For each shard a made case joins: the digest of the shard's logs with the count of its
+    /// cases, in the fixture as given and then in the completed one.
+    shards: Vec<[(String, usize); 2]>,
+}
+
+/// `completed` returns `fixture` with a made result of each case that the registry declares and
+/// `fixture` lacks, so that the judge finds a result, a log and the retained inputs of every case
+/// it asks for, and each shard's recorded command names the shard's cases.
+///
+/// A made result takes its command from the runner's argv of the case, its shard from the judge's
+/// selection and its input texts from the runner's listing, as every case's do. Its log and its
+/// counts take the form of the fixture's first passing replay of committed traces, with the trace
+/// and action counts the runner's judge holds the case's log to in their place.
+///
+/// # Panics
+///
+/// `completed` panics, naming the case, for a declared case that the fixture lacks and that is no
+/// passing replay of committed traces: it derives no log for another kind of case.
+fn completed(fixture: &Fixture) -> Completed {
+    let declared = declared();
+    let listed = declared.loaded.cases();
+    let held: BTreeSet<&str> = fixture
+        .cases
+        .iter()
+        .map(|case| case.name.as_str())
+        .collect();
+    let steps = |case: &Case| match DISPATCH.replay_steps(case) {
+        Ok(Some(steps)) if case.fields().expected == Expected::Ok => Some(steps),
+        _ => None,
+    };
+    let counts = |steps: &[Integer]| {
+        let actions = Integer::sum(steps).expect("the steps sum");
+        (steps.len().to_string(), actions.to_string())
+    };
+    let like = || {
+        let like = fixture.cases.iter().find_map(|held| {
+            let case = listed.iter().find(|case| case.fields().name == held.name)?;
+            Some((held, counts(&steps(case)?)))
+        });
+        like.expect("the fixture holds a passing replay of committed traces")
+    };
+    let mut whole = fixture.clone();
+    let mut made = Vec::new();
+    let absent = |case: &&Case| !held.contains(case.fields().name.as_str());
+    for case in listed.iter().filter(absent) {
+        let name = &case.fields().name;
+        let Some(own) = steps(case) else {
+            panic!(
+                "the registry declares {name}, which the recorded fixture lacks, and the replay \
+                 makes a result of a passing replay of committed traces alone"
+            );
+        };
+        let (traces, actions) = counts(&own);
+        let (like, (like_traces, like_actions)) = like();
+        let swap = |text: &str, member: [&str; 2], close: &str| {
+            let [lead, actions_lead] = member;
+            let text = swapped(
+                text,
+                &format!("{lead}{like_traces}{close}"),
+                &format!("{lead}{traces}{close}"),
+            );
+            swapped(
+                &text,
+                &format!("{actions_lead}{like_actions}{close}"),
+                &format!("{actions_lead}{actions}{close}"),
+            )
+        };
+        let log = swap(&fixture.logs[like.log], [" traces=", " actions="], " ");
+        let tail = format!("{}, ", fixture.tails[like.tail]);
+        let tail = swap(&tail, ["\"traces\": ", "\"actions\": "], ", ");
+        let tail = tail.strip_suffix(", ").expect("the tail's close");
+        let members = tail
+            .strip_prefix(", ")
+            .expect("the tail opens with a comma");
+        let Ok(Value::Object(stated)) = json::parse(&format!("{{{members}}}")) else {
+            panic!("{name}: {tail:?} holds no members");
+        };
+        let argv = declared
+            .loaded
+            .command(case, OsStr::new("quint"), Path::new("<case>"), None)
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let word = |word: &OsString| Value::String(word.to_str().expect("a UTF-8 word").into());
+        let shard = declared
+            .shards
+            .iter()
+            .position(|names| names.contains(name));
+        whole.commands.push(json::line(&Value::Array(
+            argv.iter().skip(1).map(word).collect(),
+        )));
+        whole.logs.push(log);
+        whole.tails.push(tail.to_owned());
+        whole.cases.push(Made {
+            name: name.clone(),
+            shard: shard.unwrap_or_else(|| panic!("no shard selects {name}")),
+            violation: case.fields().expected != Expected::Ok,
+            port: None,
+            command: whole.commands.len() - 1,
+            tail: whole.tails.len() - 1,
+            log: whole.logs.len() - 1,
+        });
+        let settings = DISPATCH
+            .constants(case)
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let mut constants = Object::new();
+        for (constant, value) in settings.entries() {
+            constants.insert(constant.as_str(), Value::String(value.as_str().into()));
+        }
+        made.push(Completion {
+            name: name.clone(),
+            like: like.name.clone(),
+            stated,
+            constants,
+        });
+    }
+    let joined: BTreeSet<usize> = whole.cases[fixture.cases.len()..]
+        .iter()
+        .map(|case| case.shard)
+        .collect();
+    let of = |fixture: &Fixture, shard: usize| {
+        let cases = fixture.cases.iter().filter(|case| case.shard == shard);
+        (shard_logs(fixture, shard), cases.count())
+    };
+    let shards = joined
+        .into_iter()
+        .map(|shard| [of(fixture, shard), of(&whole, shard)])
+        .collect();
+    Completed {
+        fixture: whole,
+        made,
+        shards,
+    }
+}
+
+impl Completion {
+    /// `taken` takes the made case's entry out of a listing of cases: it pushes onto `cuts` the
+    /// range of `text` that holds the entry with one separator. `members` are the listing's
+    /// members by name with the range of each value, and `pin` tells a listing of the registry's
+    /// entries from one of credited bounds. A listing without the case [`Completion::like`] holds
+    /// no made case and gives no cut.
+    ///
+    /// # Panics
+    ///
+    /// `taken` panics unless a listing that holds the like case holds the made case once, between
+    /// the names that order around its own, with its whole value: the registry's entry of the
+    /// case, or the like case's bounds with the made case's constants and stated counts.
+    fn taken(
+        &self,
+        text: &str,
+        members: &[(String, Range<usize>)],
+        pin: bool,
+        cuts: &mut Vec<Cut>,
+    ) {
+        let name = self.name.as_str();
+        let value = |range: &Range<usize>| {
+            json::parse(&text[range.clone()]).expect("a member's value is JSON")
+        };
+        let held: Vec<usize> = (0..members.len())
+            .filter(|at| members[*at].0 == name)
+            .collect();
+        let Some((_, like)) = members.iter().find(|(key, _)| *key == self.like) else {
+            assert!(held.is_empty(), "{name} stands without {}", self.like);
+            return;
+        };
+        let [at] = held[..] else {
+            panic!("a listing of the cases holds {name} other than once");
+        };
+        assert!(
+            (at == 0 || members[at - 1].0.as_str() < name)
+                && members
+                    .get(at + 1)
+                    .is_none_or(|next| name < next.0.as_str()),
+            "{name} stands out of its place by name"
+        );
+        let expected = if pin {
+            declared().pins.get(name).cloned()
+        } else {
+            let Value::Object(like) = value(like) else {
+                panic!("the bounds of {} are no object", self.like);
+            };
+            let mut bounds = Object::new();
+            for (member, of_like) in like.iter() {
+                let own = match member.to_str() {
+                    Some("constants") => Value::Object(self.constants.clone()),
+                    _ => self.stated.get_text(member).unwrap_or(of_like).clone(),
+                };
+                bounds.insert(member.clone(), own);
+            }
+            Some(Value::Object(bounds))
+        };
+        let range = &members[at].1;
+        assert_eq!(
+            Some(json::line_sorted(&value(range))),
+            expected.as_ref().map(json::line_sorted),
+            "the tool's end holds another entry of {name}"
+        );
+        let lead = format!("\"{name}\": ");
+        let from = range.start - lead.len();
+        assert_eq!(&text[from..range.start], lead, "{name}");
+        let (from, to) = parted(text, from, range.end);
+        cuts.push((from, to, String::new()));
+    }
+}
+
+/// `spans` returns the members of the JSON object whose `{` is the byte at `open` of `text`, each
+/// by its name with the range of its value's text, or `None` where no such object stands there.
+fn spans(text: &str, open: usize) -> Option<Vec<(String, Range<usize>)>> {
+    let members = json::member_spans(text, open).ok()?;
+    let named = |(name, range): (_, Range<usize>)| (format!("{name}"), range);
+    Some(members.into_iter().map(named).collect())
+}
+
+impl Completed {
+    /// `shard` reads the object at `open` of `text` as an entry of a shard manifest and pushes
+    /// onto `cuts` the change of its `case_logs_sha256` and of its `cases`: for `written`, from
+    /// the digest and the count of a shard of the fixture as given to those of the completed
+    /// shard, and otherwise back. An object that is no such entry, and an entry of a shard that
+    /// no made case joins, gives no cut.
+    ///
+    /// # Panics
+    ///
+    /// `shard` panics for an entry that holds the digest it changes beside another count than
+    /// that digest's shard has, and, where it changes an entry back, for an entry that holds the
+    /// digest of a joined shard's logs without the made logs.
+    fn shard(&self, text: &str, open: usize, written: bool, cuts: &mut Vec<Cut>) {
+        let Some(members) = spans(text, open) else {
+            return;
+        };
+        let range = |name: &str| members.iter().find(|(key, _)| key == name);
+        let (Some((_, logs)), Some((_, cases))) = (range("case_logs_sha256"), range("cases"))
+        else {
+            return;
+        };
+        for [given, whole] in &self.shards {
+            let (was, now) = if written {
+                (given, whole)
+            } else {
+                (whole, given)
+            };
+            let held = &text[logs.clone()];
+            assert!(
+                written || held != format!("\"{}\"", now.0),
+                "the tool's end holds the digest of a shard's logs without its made cases"
+            );
+            if held != format!("\"{}\"", was.0) {
+                continue;
+            }
+            assert_eq!(
+                &text[cases.clone()],
+                was.1.to_string(),
+                "the shard of the logs {} counts other cases",
+                was.0
+            );
+            cuts.push((logs.start + 1, logs.end - 1, now.0.clone()));
+            cuts.push((cases.start, cases.end, now.1.to_string()));
+        }
+    }
+
+    /// `as_written` returns the shard manifest `text`, stated for the fixture as given, as the
+    /// judge derives it from the completed evidence: each shard a made case joins holds the digest
+    /// of its logs with the made logs among them, and counts the made cases.
+    fn as_written(&self, text: &str) -> String {
+        let mut cuts = Vec::new();
+        for (_, entry) in spans(text, 0).unwrap_or_default() {
+            self.shard(text, entry.start, true, &mut cuts);
+        }
+        cut(text, cuts)
+    }
+
+    /// `places` walks the object at `open` of `text`, a report, a receipt, a shard manifest or an
+    /// object that holds one, and pushes onto `cuts` what the made cases add to it: each made
+    /// case's entry in a `cases` object, by [`Completion::taken`]; in a receipt each made case's
+    /// name in `executed` with their number in `executions`; and the digest and the count of a
+    /// manifest's entry of a completed shard, by [`Completed::shard`].
+    ///
+    /// # Panics
+    ///
+    /// `places` panics for an `executed` list that holds a like case and lacks its made case,
+    /// holds the made case out of its place by name or more than once, or whose length the
+    /// receipt's `executions` do not state.
+    fn places(&self, text: &str, open: usize, cuts: &mut Vec<Cut>) {
+        let Some(members) = spans(text, open) else {
+            return;
+        };
+        let object = |at: &Range<usize>| text[at.start..].starts_with('{');
+        for (name, at) in members.iter().filter(|(_, at)| object(at)) {
+            match name.as_str() {
+                "cases" => {
+                    let listing = spans(text, at.start).expect("the cases are an object");
+                    for made in &self.made {
+                        made.taken(text, &listing, false, cuts);
+                    }
+                }
+                "bounds" | "receipt" | "report" | "shards" => self.places(text, at.start, cuts),
+                _ => self.shard(text, at.start, false, cuts),
+            }
+        }
+        let range = |name: &str| members.iter().find(|(key, _)| key == name);
+        let (Some((_, list)), Some((_, count))) = (range("executed"), range("executions")) else {
+            return;
+        };
+        let (_, Value::Array(executed)) = closed(text, list.start) else {
+            panic!("the executed cases are no list");
+        };
+        let at = |name: &str| {
+            executed
+                .iter()
+                .position(|item| *item == Value::String(name.into()))
+        };
+        let before = |one: usize, other: usize| match (&executed[one], &executed[other]) {
+            (Value::String(one), Value::String(other)) => one < other,
+            _ => false,
+        };
+        let mut taken = 0;
+        for made in &self.made {
+            let name = made.name.as_str();
+            let Some(_) = at(&made.like) else {
+                assert!(at(name).is_none(), "{name} ran without {}", made.like);
+                continue;
+            };
+            let at = at(name).unwrap_or_else(|| panic!("the receipt lists no run of {name}"));
+            assert!(
+                (at == 0 || before(at - 1, at)) && (at + 1 == executed.len() || before(at, at + 1)),
+                "{name} stands out of its place by name among the executed cases"
+            );
+            let item = format!("\"{name}\"");
+            let from = list.start + sole(&text[list.clone()], &item);
+            let (from, to) = parted(text, from, from + item.len());
+            cuts.push((from, to, String::new()));
+            taken += 1;
+        }
+        if taken > 0 {
+            assert_eq!(
+                &text[count.clone()],
+                executed.len().to_string(),
+                "the receipt counts other executions than it lists"
+            );
+            let without = (executed.len() - taken).to_string();
+            cuts.push((count.start, count.end, without));
+        }
+    }
+
+    /// `taken_out` returns `text`, a stream or a file of the tool's end on the completed
+    /// evidence, without what the made cases add to it, so that the rest compares with the end
+    /// recorded on evidence that lacks them. It reaches each addition by its place and takes it
+    /// out by its whole text: a made case's entry in the `cases` of a report or of a receipt's
+    /// bounds, its name in a receipt's `executed` with one from the receipt's `executions`, and
+    /// its entry in a listing of the registry's entries, the output of `pins`. In a shard
+    /// manifest's entry that holds the digest of the completed shard's logs it puts back the
+    /// digest and the count of the shard as given. A text that holds none of these places, or a
+    /// listing without cases, returns as it stands.
+    ///
+    /// # Panics
+    ///
+    /// `taken_out` panics as [`Completion::taken`], [`Completed::places`] and
+    /// [`Completed::shard`] do.
+    fn taken_out(&self, text: &str) -> String {
+        let mut cuts = Vec::new();
+        if text.starts_with('{') {
+            self.places(text, 0, &mut cuts);
+            return cut(text, cuts);
+        }
+        let listing = format!("{{{text}}}");
+        if let Some(members) = spans(&listing, 0) {
+            for made in &self.made {
+                made.taken(&listing, &members, true, &mut cuts);
+            }
+        }
+        let listing = cut(&listing, cuts);
+        listing[1..listing.len() - 1].to_owned()
+    }
+}
+
 /// Runs `judge-quint` with the row's files, arguments and environment.
+///
+/// The files are made from the document's fixture as [`completed`], with a made result of each
+/// case the registry declares and the recorded fixture lacks, and each stream and file the start
+/// gave returns as [`Completed::taken_out`] leaves it, without that case's entries and counts.
 fn started(row: &Row, document: &Document) -> Given {
     let fixture = &document.fixture;
+    let completed = completed(fixture);
+    let fixture = &completed.fixture;
     let root = scratch_root()
         .canonicalize()
         .expect("the scratch root resolves");
@@ -1327,6 +1837,7 @@ fn started(row: &Row, document: &Document) -> Given {
     };
     for (name, text) in &row.derived {
         let text = expanded(text, scratch, fixture);
+        let text = completed.as_written(&text);
         named(
             hexdigest(text.as_bytes()),
             format!("<sha256:derived/{name}>"),
@@ -1337,6 +1848,7 @@ fn started(row: &Row, document: &Document) -> Given {
         named(hexdigest(&read), format!("<sha256:{path}>"));
     }
     let text = |bytes: &[u8]| normalized(&String::from_utf8_lossy(bytes), scratch, row, &digests);
+    let text = |bytes: &[u8]| completed.taken_out(&text(bytes));
     let (mut written, mut other) = (BTreeMap::new(), Vec::new());
     for (path, state) in &after {
         if before.get(path) == Some(state) {
