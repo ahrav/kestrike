@@ -1939,38 +1939,72 @@ fn a_publisher_s_sample_gives_each_acknowledgment_with_no_end_yet_the_journal_en
 }
 
 #[test]
-fn each_publisher_of_the_owner_s_record_reads_the_journal_through_the_one_sample() {
-    let source = include_str!("instants.rs");
-    // The body of one method of the watch, up to the line that closes it.
-    let body = |method: &str| {
-        let (_, behind) = source.split_once(method).expect("the method");
-        let (body, _) = behind.split_once("\n    }\n").expect("the method's end");
-        body
-    };
-    for publisher in [
-        "    fn hold(&mut self, turn: &Turn<'_>) -> bool {",
-        "    fn asked(&mut self, turn: &Turn<'_>) {",
-    ] {
-        let body = body(publisher);
+fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_found_the_mutex_held() {
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
+    for held in [None, Some(Instant::PayloadWrite)] {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let storage = crate::storage::owner_fixture::storage(8);
+        let written = storage.with_suffix(|log| {
+            let opened = opened(log);
+            log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+            log.seal_cut();
+            let (lsn, _) = take(log).expect("a sealed block");
+            log.written(lsn);
+            (opened, log.durable(), log.head())
+        });
+        assert_eq!(written.ok(), Some((true, 1, 1)), "the journal is written");
+        let parks = Rc::new(Cell::new(0));
+        let parking = Rc::clone(&parks);
+        let park = Box::new(move || parking.set(parking.get() + 1));
+        let mut watch = Watch::of(&dir, &base, (1, 2), held, park).unwrap();
+        let publish =
+            |name: &str, bytes: &[u8]| super::super::cell::state::publish(&dir, name, bytes);
+        let turn = Turn {
+            now_us: ASK_PERIOD_US,
+            acts: Counts {
+                taken: 2,
+                acked: 2,
+                flight: None,
+            },
+            report: VolumeReport {
+                writes_submitted: 1,
+                ..VolumeReport::default()
+            },
+            table_commands: 0,
+            storage: &storage,
+            session: (7 << 32) + 1,
+            ending: false,
+            stopped: &|| false,
+            dir: &dir,
+            publish: &publish,
+        };
+        // The acknowledgment's own try runs while the capture mutex is held, so neither act takes an end.
+        let contended = storage.with_suffix(|_| watch.acknowledged(&turn));
+        assert_eq!(contended.ok(), Some(()));
+        // The publisher's try of the same turn finds the mutex free.
+        let record = match held {
+            None => {
+                assert_eq!(ask(&dir, &base, 1), Ok(1));
+                watch.asked(&turn);
+                Record::read(&dir, &base, 1).unwrap().expect("the answer")
+            }
+            Some(_) => {
+                assert!(watch.hold(&turn), "the watch holds at the payload write");
+                Record::read(&dir, &base, 1).unwrap().expect("the hold")
+            }
+        };
         assert_eq!(
-            (
-                body.matches("self.sampled(turn)").count(),
-                body.matches("self.published(turn, ").count()
-            ),
-            (1, 1),
-            "{publisher}: one sample ahead of the one publication"
+            (record.ask, parks.get()),
+            (held.is_none().then_some(1), u32::from(held.is_some())),
+            "{record:?}"
         );
-        let (ahead, _) = body.split_once("self.published(turn, ").unwrap();
-        assert!(ahead.contains("self.sampled(turn)"), "{publisher}");
+        assert_eq!(
+            (record.acked, record.owed, record.journal.persisted),
+            (2, 2, 1),
+            "the record counts both acts, whose journal block is written, as owed: {record:?}"
+        );
     }
-    assert_eq!(
-        source.matches(".with_suffix(").count(),
-        2,
-        "the journal is read under a try of the acknowledgment's own and under the publishers' sample"
-    );
-    let sample = body("    fn sampled(&mut self, turn: &Turn<'_>) -> Option<(Journal, bool)> {");
-    assert!(
-        sample.contains("sampled(turn.storage, &mut self.ends, turn.acts.acked)"),
-        "the sample gives the turn's acknowledged acts their ends: {sample}"
-    );
 }

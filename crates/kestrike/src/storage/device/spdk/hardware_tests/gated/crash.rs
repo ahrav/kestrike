@@ -52,7 +52,7 @@ use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Opening, follows, unwritten};
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
-use super::super::cell::units::{Live, Stopped, Systemd, Units};
+use super::super::cell::units::{Live, Stopped, Systemd, Units, ended};
 use super::commands::usage;
 use super::instants::{self, Armed, Given, Instant, Record, recorded};
 
@@ -161,12 +161,16 @@ fn answer(
 
 /// What the connection of a `fill` notes for its command: the connection itself, kept for the stream behind the
 /// standing fill, with the pattern and the session it was made under; the count of the owner's acknowledgments;
-/// and the error of the first call that returned one.
+/// and the first call error, paired with the value of `relayed` that [`Relay`] reads after the call returns.
+/// [`Relay`] raises `sent` before it calls the connection. The fill's watcher raises `relayed` after it wrote
+/// and flushed the `HELD` line and the `INSTANT` line.
 pub(super) struct Noted<C> {
     call: RefCell<Option<C>>,
     under: RefCell<Option<(Pattern, Option<u64>)>>,
     acked: Cell<u64>,
-    failed: RefCell<Option<String>>,
+    sent: AtomicBool,
+    relayed: AtomicBool,
+    failed: RefCell<Option<(String, bool)>>,
 }
 
 impl<C> Noted<C> {
@@ -176,6 +180,8 @@ impl<C> Noted<C> {
             call: RefCell::new(Some(call)),
             under: RefCell::new(Some((pattern, Some(session)))),
             acked: Cell::new(0),
+            sent: AtomicBool::new(false),
+            relayed: AtomicBool::new(false),
             failed: RefCell::new(None),
         }
     }
@@ -190,6 +196,10 @@ impl<C> Noted<C> {
 
 /// `Relay` is the `Call` the standing fill sends through. Beside `streaming` it publishes the fill's one ask
 /// behind the acknowledgment that `ask` counts, and stores the ask's number where the watcher reads it.
+///
+/// The fill's stream sends refills through `Relay`. `Relay` sets [`Noted::sent`] before calling the connection,
+/// so the flag is set while the first call awaits its reply. `Relay` records the first call error together with
+/// the value of [`Noted::relayed`] read after the call returns.
 struct Relay<'n, C> {
     noted: &'n Noted<C>,
     ask: Option<(At<'n>, u64, &'n AtomicU64)>,
@@ -200,6 +210,7 @@ impl<C: Call> Call for Relay<'_, C> {
         let noted = self.noted;
         let mut held = noted.call.borrow_mut();
         let call = held.as_mut().ok_or("the fill holds no connection")?;
+        noted.sent.store(true, Ordering::Release);
         let reply = call.call(request);
         match &reply {
             Ok(reply) if reply.replied == Replied::Acked => {
@@ -215,7 +226,9 @@ impl<C: Call> Call for Relay<'_, C> {
             }
             Ok(_) => {}
             Err(why) => {
-                noted.failed.borrow_mut().get_or_insert_with(|| why.clone());
+                let behind = noted.relayed.load(Ordering::Acquire);
+                let mut failed = noted.failed.borrow_mut();
+                failed.get_or_insert_with(|| (why.clone(), behind));
             }
         }
         reply
@@ -248,13 +261,19 @@ impl Drop for Ended<'_> {
 /// the record beside `streaming` answers the fill's one ask, whose number `asked` holds once it is published.
 /// `watched` relays a matching record only when `session` is `Some(record.session)`.
 ///
+/// `watched` sets `relayed` only after both `tagged` calls succeed. It requires `sent` before reading a record
+/// or writing either line.
+/// It returns `Ok(false)` with no line written when `done` is raised while `sent` is unset: the fill was
+/// refused ahead of its first request, whatever record stands for its start.
+///
 /// # Errors
 ///
 /// `watched` returns the refusal of the owner's record and the failure of a line's write.
 fn watched(
     (dir, base, ordinal): At<'_>,
     (instant, session): (Instant, Option<u64>),
-    (asked, done): (&AtomicU64, &AtomicBool),
+    (asked, sent): (&AtomicU64, &AtomicBool),
+    (done, relayed): (&AtomicBool, &AtomicBool),
     out: &mut impl Write,
 ) -> Result<bool, String> {
     loop {
@@ -267,11 +286,20 @@ fn watched(
             };
             named && Some(record.session) == session
         };
-        if let Some(record) = Record::read(dir, base, ordinal)?.filter(fits) {
-            let relayed = tagged(out, "HELD", instants::line(&record).trim_end())
+        let read = match sent.load(Ordering::Acquire) {
+            true => Record::read(dir, base, ordinal)?.filter(fits),
+            false => None,
+        };
+        if let Some(record) = read {
+            let written = tagged(out, "HELD", instants::line(&record).trim_end())
                 .and_then(|()| tagged(out, "INSTANT", instant.word()));
-            return (relayed.map(|()| true))
-                .map_err(|error| format!("standard output: {:?}", error.kind()));
+            return match written {
+                Ok(()) => {
+                    relayed.store(true, Ordering::Release);
+                    Ok(true)
+                }
+                Err(error) => Err(format!("standard output: {:?}", error.kind())),
+            };
         }
         if last {
             return Ok(false);
@@ -354,9 +382,10 @@ pub(super) fn streamed<C: Call>(
 }
 
 /// `settled` asks for the owner's record, at most once in `ASK_AGAIN`, until it counts each of the `acked` acts
-/// as owed. It waits by its `pause` alone: one between two asks, of `ASK_AGAIN` or of the time left to the limit
-/// where that is shorter, beside those of [`answer`].
-/// `settled` retries only if the clock still reads below `limit_us` after that pause.
+/// as owed. It waits by its `pause` alone: one of `ASK_AGAIN` between two asks, beside those of [`answer`].
+/// Where less than `ASK_AGAIN` is left to the limit it waits that time and asks no more: the wait then ends at
+/// the limit, and `settled` returns the error of the count that stands.
+/// `settled` retries only if the clock still reads below `limit_us` after its pause.
 pub(super) fn settled(
     at: At<'_>,
     (acked, session): (u64, u64),
@@ -418,8 +447,14 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// streaming ask could not be published, the relay's line cannot be written or the watcher ended in a panic.
 /// The call's error is told on the error stream in the channel's own words, behind the `INSTANT` line, so a
 /// reader of the fill's output tells a call that ended with no reply from one that ended at its limit.
+/// A call error counts as an unanswered call only if [`Relay`] records the error while [`Noted::relayed`] is
+/// set.
+/// A fill that is refused ahead of its first request prints neither line.
 /// With none it exits as the standing fill, and 1 where the acts are not owed at the limit, where the clock
 /// cannot be read, and where an ask cannot be published or is answered under another session.
+/// `filling` exits 2 before connecting if the cycle already has a pattern record or if reading the workload or
+/// that record returns an error. The pattern record marks an earlier fill of the cycle that connected: the
+/// owner may count one more acknowledgment of that fill than the ledger holds rows.
 pub(crate) fn filling<C: Call>(
     exercise: &Exercise,
     owner: u32,
@@ -476,11 +511,14 @@ pub(crate) fn filling<C: Call>(
         call: RefCell::new(None),
         under: RefCell::new(None),
         acked: Cell::new(0),
+        sent: AtomicBool::new(false),
+        relayed: AtomicBool::new(false),
         failed: RefCell::new(None),
     };
     let at: At<'_> = (dir, base, last);
     let (asked, finished) = (AtomicU64::new(0), AtomicBool::new(false));
     let (asking, done) = (&asked, &finished);
+    let (sent, flushed) = (&noted.sent, &noted.relayed);
     let half = (exercise.keys / 2).max(1);
     let ask = (given.instant == Some(Instant::Streaming)).then_some((at, half, asking));
     let any_launch = Base {
@@ -491,6 +529,19 @@ pub(crate) fn filling<C: Call>(
         Ok(open) => open.and_then(|(open, _)| open.session),
         Err(why) => return usage(&why),
     };
+    let begun = exercise
+        .snapshot()
+        .and_then(|workload| commands::patterned(exercise, &workload));
+    match begun {
+        Ok((_, false)) => {}
+        Ok((_, true)) => {
+            return usage(
+                "the cycle's pattern record stands: an earlier fill connected, and the owner may count one \
+                 acknowledgment more than the ledger holds rows",
+            );
+        }
+        Err(why) => return usage(&why),
+    }
     let noting = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
         let armed = opened(dir, last, &any_launch)?.map(|(open, _)| open.session);
         if armed != Some(opening.session) || opening.session != session {
@@ -505,7 +556,8 @@ pub(crate) fn filling<C: Call>(
     let (standing, behind, relayed) = std::thread::scope(|threads| {
         let ended = Ended(done);
         let watcher = (given.instant).map(|instant| {
-            threads.spawn(move || watched(at, (instant, session), (asking, done), out))
+            let (asks, ends) = ((asking, sent), (done, flushed));
+            threads.spawn(move || watched(at, (instant, session), asks, ends, out))
         });
         let standing = commands::filled(exercise, noting);
         let behind = match (standing, given.instant) {
@@ -539,7 +591,8 @@ pub(crate) fn filling<C: Call>(
         Ok(relayed) => relayed,
         Err(why) => return failed(&why),
     };
-    let cut = noted.failed.borrow().as_deref().is_some_and(unanswered);
+    let cut =
+        (noted.failed.borrow().as_ref()).is_some_and(|(why, behind)| *behind && unanswered(why));
     match (given.instant, standing, behind) {
         (None, 0, Err(why)) => failed(&why),
         (None, exit, _) => exit,
@@ -1123,8 +1176,8 @@ pub(super) fn in_flight(
     (!parked).then_some((rows, act.key))
 }
 
-/// The verdict of a judged cycle: the `RESULT` object with the `CLOCK` text to print, or the reason the cycle is
-/// no result, which its report holds already.
+/// `Ok` pairs the `RESULT` object with the `CLOCK` text to print. `Err` carries [`ruled`]'s reason or the
+/// report publication error.
 type Verdict = Result<(Value, String), String>;
 
 /// `read_start` returns the ordinal judged by the standing check. `start` is the last start before the check.
@@ -1211,14 +1264,20 @@ pub(super) fn read_start(
 /// report `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT` object and the `CLOCK` text
 /// to print.
 ///
+/// A failed [`Verdict`] carries [`ruled`]'s reason if publication succeeds or the publication error if it fails.
+/// `judged` returns that error inside `Ok`: [`checking`] calls [`void`] for an `Err` of `judged`, and a
+/// second publication under the report's name would begin by unlinking the staging entry, which can be another
+/// writer's.
+/// A publication error leaves the report's bytes unconfirmed because [`state::publish`] can fail after the rename.
+///
 /// # Errors
 ///
-/// `judged` returns the reason a cycle is no result: [`ruled`]'s reason, behind the rewritten report; that the
+/// `judged` returns an outer `Err` before publication in the following cases: that the
 /// last start was given an instant and stands behind no interrupted start; that the cycle's last start is
 /// another than `read`, or answered under another session than its accepted open names (behind a refused open
 /// the standing check adopts an owner, whose session is not compared); that the standing report is not the
 /// judged start's own, as [`reported`] reads it; or the refusal of a record, the ledger or the report's
-/// publication.
+/// read.
 fn judged(
     exercise: &Exercise,
     read: u64,
@@ -1274,8 +1333,9 @@ fn judged(
     let standing = (parsed(&result)?, report);
     let read = (&ledger, stream, flight);
     let (report, verdict) = ruled(&interrupted, reused.as_ref(), read, missed, standing);
-    state::publish(dir, &name, format!("{report}\n").as_bytes())
-        .map_err(|error| format!("{name}: {:?}", error.kind()))?;
+    if let Err(error) = state::publish(dir, &name, format!("{report}\n").as_bytes()) {
+        return Ok(Some(Err(format!("{name}: {:?}", error.kind()))));
+    }
     Ok(Some(verdict.map(|result| (result, clock))))
 }
 
@@ -1476,7 +1536,9 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 /// input that lies inside it and for a start history it cannot read ahead of the standing check. It exits as
 /// the standing check where that exits above 0, and passes that check's lines through. It exits 1 and prints
 /// no `RESULT` for a cycle that is no result and where a line cannot be written, and else exits 0 behind
-/// `RESULT` and `CLOCK`.
+/// `RESULT` and `CLOCK`. The `Err` of [`judged`]'s [`Verdict`] carries [`ruled`]'s reason or the report
+/// publication error. `checking` returns `failed(&why)` for either cause and publishes no more under the
+/// report's name. It calls [`void`], which publishes the report, only for an outer `Err` of [`judged`].
 pub(crate) fn checking<C: Call>(
     mut exercise: Exercise,
     owner: u32,
@@ -1534,6 +1596,7 @@ pub(crate) fn checking<C: Call>(
         Ok(Some(Ok((result, clock)))) => {
             tagged(out, "RESULT", &result.to_string()).and_then(|()| tagged(out, "CLOCK", &clock))
         }
+        // `judged` has already attempted to publish the report.
         Ok(Some(Err(why))) => return failed(&why),
         Err((read, why)) => {
             if let Some(read) = read {
@@ -1643,10 +1706,11 @@ type Identified = (std::fs::File, bool, Result<String, String>);
 
 /// `kill_run` runs the standing stop's parts over units that kill, in the stop's order: the stop's lifecycle
 /// lock ([`commands::alone`]), and its wait for each unit's end, its release and its final scan of the start
-/// history ([`commands::stopped`]). It reads the identity record once, under the lock. Where none stands it
-/// drops the lock and hands the run to the standing stop whole ([`commands::stop_run`]), which releases nothing
-/// there: that stop's exit 2 stays 2 where no unit took the signal, and every other outcome of that path is a
-/// cut.
+/// history ([`commands::stopped`]). `kill_run` selects its path with a single identity-record read under the
+/// lock, and `release` runs on the identified path alone. If the read finds no identity for the cycle,
+/// `kill_run` holds the lock while waiting for each unit's end ([`ended`]). Like the standing stop, `kill_run`
+/// exits 2 on this path when no unit took the signal, the wait passed and the standing custody rule
+/// ([`commands::custody_exit`]) keeps 2; every other outcome of this path is a cut.
 ///
 /// The standing stop exits 1 behind a start that left no clean end record, as every killed start does, so
 /// `kill_run` reads its own exit: 0 where a unit took the signal, the last listing shows no live unit, the
@@ -1697,14 +1761,21 @@ pub(crate) fn kill_run<S: Signals>(
                 commands::stopped(base, &mut killing, timed, |limit| noting(&serial, limit));
             (Some(cycle), stopped.err())
         }
-        Ok((cycle, _, Err(why))) => {
-            drop(cycle);
-            let whole = commands::stop_run(base, &mut killing, clock, noting, (boot, no_iommu));
-            if whole == 2 && killed.borrow().units.is_empty() {
-                return 2;
+        Ok((cycle, before, Err(why))) => {
+            let waited = window(clock, base.limit_s)
+                .and_then(|limit| ended(base, &mut killing, (&mut *clock, limit)));
+            let none = matches!(waited, Ok(now) if !(before || now));
+            if none
+                && killed.borrow().units.is_empty()
+                && commands::custody_exit(2, &base.state, boot, no_iommu) == 2
+            {
+                return usage(&why);
             }
-            let cut = format!("{why}: the standing stop exited {whole} and kill released nothing");
-            (None, Some(cut))
+            let cut = match waited {
+                Ok(_) => format!("{why}: kill released nothing"),
+                Err(error) => format!("{why}; {error}"),
+            };
+            (Some(cycle), Some(cut))
         }
     };
     let killed = killed.into_inner();

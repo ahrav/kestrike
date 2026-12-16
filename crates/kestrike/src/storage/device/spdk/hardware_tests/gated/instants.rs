@@ -610,8 +610,10 @@ pub(crate) struct Reuse {
 
 /// The owner's record `cell-instant.<ordinal>`, written at a hold and when a command asks.
 ///
-/// `owed` counts the acknowledged acts whose sample of the journal's end, taken on the turn of the acknowledgment,
-/// lies at or below `journal.persisted`. That end is at or past the end of the act's journal record, so `owed` may
+/// `owed` counts the acknowledged acts whose sample of the journal's end lies at or below `journal.persisted`.
+/// An act's sample is taken on the turn of its acknowledgment or, where that turn's try of the capture mutex
+/// failed, under the first later try that succeeded, the try of the record's own publisher included. That end is
+/// at or past the end of the act's journal record, so `owed` may
 /// leave out an act whose blocks are written and never counts one whose blocks are not. `ranges` holds, for a fill
 /// in flight under an armed held instant, the device byte ranges of the held extents whose slot is not resident
 /// and whose holder was not held when the fill was taken; `unlisted_rise` is the rise of the held-extent lens's
@@ -897,16 +899,14 @@ impl Watch {
 
     /// Each acknowledgment takes the journal end of its turn: the head, and one block past it where the open
     /// block holds a record. The act's journal record lies below that end, whether its block is sealed or open.
-    /// Where the turn's try of the capture mutex fails, the acknowledgment takes the end of the first later try
+    /// It reads that end through [`Watch::sampled`], the one reader of the journal the watch has. Where the
+    /// turn's try of the capture mutex fails, the acknowledgment takes the end of the first later try
     /// that succeeds, which is no earlier an end: the try of a later turn, or the try of a publisher of the
-    /// owner's record on this turn, as [`Watch::sampled`] takes it.
-    fn acknowledged(&mut self, turn: &Turn<'_>) {
+    /// owner's record on this turn.
+    pub(super) fn acknowledged(&mut self, turn: &Turn<'_>) {
         let acked = usize::try_from(turn.acts.acked).unwrap_or(usize::MAX);
-        if self.ends.len() >= acked {
-            return;
-        }
-        if let Ok(end) = turn.storage.with_suffix(|log| end(log)) {
-            late(&mut self.ends, turn.acts.acked, end);
+        if self.ends.len() < acked {
+            let _ = self.sampled(turn);
         }
     }
 
@@ -932,7 +932,7 @@ impl Watch {
     /// no record stands, the command that waits for it ends at its limit: that command is the crash exercise's
     /// `fill`, which the exercise's cases add. Behind a publication that failed earlier in the tenure, the hold
     /// parks with no further publication tried and writes at once that its record is not written.
-    fn hold(&mut self, turn: &Turn<'_>) -> bool {
+    pub(super) fn hold(&mut self, turn: &Turn<'_>) -> bool {
         let armed = self.armed(turn.acts.acked);
         let Some(instant) = self.instant.filter(|_| armed) else {
             return false;
@@ -970,7 +970,7 @@ impl Watch {
     /// it answered. Where the try of the capture mutex fails, the ask stands for the next look. An answer is
     /// written and synced on the owner's thread, inside the turn, so a tenure that is asked pays one publication
     /// of its record a look.
-    fn asked(&mut self, turn: &Turn<'_>) {
+    pub(super) fn asked(&mut self, turn: &Turn<'_>) {
         if turn.now_us.saturating_sub(self.looked_us) < ASK_PERIOD_US {
             return;
         }
