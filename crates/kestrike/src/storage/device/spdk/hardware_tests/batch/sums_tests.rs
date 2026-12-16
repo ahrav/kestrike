@@ -8,6 +8,7 @@ use super::super::cell::owner::{Cut, Storages, open, stop, zero};
 use super::super::cell::sim::Sim;
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
 use super::requests::{Row, fills, hits, work};
+use super::run::served;
 use super::sums::{Room, Slot, Slotted, Summed, Sums};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
@@ -231,7 +232,7 @@ fn a_read_that_fails_behind_a_prefix_leaves_its_sum_to_no_hit_of_its_key() {
     }
 }
 
-/// A hit takes the sum of a read at its own version alone. A complete read of key 3 returned the record of version 2: the slot of a get of version 1 that ends hit stays empty, so its batch has no digest, and the sum stands for a get of version 2.
+/// A hit takes the sum of a read at its own version alone, and a hit with no sum is handed on as an error. A complete read of key 3 returned the record of version 2: the slot of a get of version 1 that ends hit stays empty, so its batch has no digest, the get's end is handed on as an error in the place of the hit, and the read's sum is dropped from the pool, where it would serve no request of the stretch.
 #[test]
 fn a_hit_takes_the_sum_of_a_read_at_its_own_version_alone() {
     let sums = RefCell::new(Sums::new());
@@ -240,11 +241,154 @@ fn a_hit_takes_the_sum_of_a_read_at_its_own_version_alone() {
         fed.chunk(read(0), (key_bytes(3), 2), b"second");
         fed.done(read(0), ReadStatus::Complete);
     }
-    let slots = settled(&sums, &[3], &[(3, Outcome::Hit)]);
-    assert_eq!(slots, [None]);
-    assert_eq!(work(&slots), None);
-    let second = Crc32c::detect().checksum(b"second");
-    assert_eq!(sums.borrow_mut().taken(3, 2), Some((6, second)));
+    let ops = Ended {
+        flights: Vec::new(),
+        ends: vec![(3, Outcome::Hit)],
+    };
+    let mut ops = Slotted::over(ops, &sums, &CLASSES);
+    assert_eq!(ops.start(0, get(3)), None);
+    let mut ended = Vec::new();
+    ops.settle(&mut ended);
+    assert_eq!(
+        ended,
+        [(0, Outcome::Error)],
+        "the hit is handed on in error"
+    );
+    assert_eq!(ops.slots(), [None]);
+    assert_eq!((work(ops.slots()), ops.digest(1)), (None, None));
+    assert!(!sums.borrow().untaken(), "the unusable sum is dropped");
+    assert_eq!(sums.borrow_mut().taken(3, 2), None);
+}
+
+/// A get of `key` at `version`.
+fn get_at(key: u64, version: u64) -> Request {
+    Request {
+        version,
+        ..get(key)
+    }
+}
+
+/// Feeds `sums` a complete read `op` that returned `bytes` as the record of `key` at `version`.
+fn returned(sums: &RefCell<Sums>, op: u32, (key, version): (u64, u64), bytes: &[u8]) {
+    let mut fed = sums.borrow_mut();
+    fed.chunk(read(op), (key_bytes(key), version), bytes);
+    fed.done(read(op), ReadStatus::Complete);
+}
+
+/// The gets of one stretch ask one version, so no get takes the sum of a read that another get of its key asked at another version. Two gets of key 3 ask versions 1 and 2, and their reads returned the records of versions 2 and 1, each the other's. The second get asks another version than the stretch's first: it ends at its start in error, its place stays empty and the operations below are not called for it. The stretch has no digest, though the first get ends hit with a sum at its version.
+#[test]
+fn gets_of_two_versions_in_one_stretch_leave_no_digest() {
+    let sums = RefCell::new(Sums::new());
+    returned(&sums, 0, (3, 2), b"second");
+    returned(&sums, 1, (3, 1), b"first");
+    let ops = Ended {
+        flights: Vec::new(),
+        ends: vec![(3, Outcome::Hit)],
+    };
+    let mut ops = Slotted::over(ops, &sums, &CLASSES);
+    assert_eq!(ops.start(0, get_at(3, 1)), None);
+    let crossed = ops.start(1, get_at(3, 2));
+    assert_eq!(crossed, Some(Outcome::Error), "another version");
+    let mut ended = Vec::new();
+    ops.settle(&mut ended);
+    assert_eq!(ended, [(0, Outcome::Hit)], "one get reached the operations");
+    assert_eq!(ops.slots(), [hit(3, b"first"), None]);
+    assert_eq!(ops.digest(2), None);
+}
+
+/// A complete read that no request of the stretch took leaves the stretch no digest. A read of key 3 returned the record of version 1 and belongs to no request, and the stretch's one get asks key 3 at version 2 and ends hit with the sum of its own read. Every place holds its slot, and the slots alone would fold into a digest; the stretch has none, since the sums do not know that read from a request's own. Once that sum is gone, the same slots give their digest.
+#[test]
+fn a_complete_read_that_no_request_took_leaves_the_stretch_no_digest() {
+    let sums = RefCell::new(Sums::new());
+    returned(&sums, 0, (3, 1), b"unowned");
+    returned(&sums, 1, (3, 2), b"second");
+    let ops = Ended {
+        flights: Vec::new(),
+        ends: vec![(3, Outcome::Hit)],
+    };
+    let mut ops = Slotted::over(ops, &sums, &CLASSES);
+    assert_eq!(ops.start(0, get_at(3, 2)), None);
+    let mut ended = Vec::new();
+    ops.settle(&mut ended);
+    assert_eq!(ended, [(0, Outcome::Hit)]);
+    assert_eq!(ops.slots(), [hit(3, b"second")]);
+    assert!(work(ops.slots()).is_some(), "premise: every place is full");
+    assert!(sums.borrow().untaken());
+    assert_eq!(ops.digest(1), None, "a read of no request");
+    let unowned = Crc32c::detect().checksum(b"unowned");
+    assert_eq!(sums.borrow_mut().taken(3, 1), Some((7, unowned)));
+    assert_eq!(ops.digest(1), work(ops.slots()), "every sum taken");
+    assert_eq!(ops.digest(2), None, "another count of starts");
+}
+
+/// Operations that take every start in flight and end each flight hit at the next settle, behind a complete read that returned the record of the flight's key at `version`.
+struct Reading<'s> {
+    sums: &'s RefCell<Sums>,
+    version: u64,
+    flights: Vec<(u64, u64)>,
+    starts: u32,
+}
+
+impl Ops for Reading<'_> {
+    fn start(&mut self, id: u64, request: Request) -> Option<Outcome> {
+        self.flights.push((id, request.key));
+        self.starts += 1;
+        None
+    }
+
+    fn settle(&mut self, ended: &mut Vec<(u64, Outcome)>) {
+        for (id, key) in self.flights.drain(..) {
+            returned(self.sums, self.starts, (key, self.version), b"a record");
+            ended.push((id, Outcome::Hit));
+        }
+    }
+}
+
+/// A hit whose read returned another version than the get asks cuts the stretch at that get's end, ahead of the next start. At one request in flight, two gets of key 3 ask version 1 and each read returns the record of version 2. The first get ends hit below, its place stays empty, and the loop's taker reads its end as an error: the loop is cut there with the get's key, not at the limit, the second get is never started, and no sum is left in the pool. The same gets over reads of version 1 run whole and leave their digest.
+#[test]
+fn a_hit_whose_read_returned_another_version_cuts_the_loop_ahead_of_the_next_start() {
+    let rows: Vec<timed::Row> = [3, 3]
+        .map(|key| timed::Row {
+            offset_us: None,
+            request: get_at(key, 1),
+        })
+        .to_vec();
+    let run = |version: u64| {
+        let sums = RefCell::new(Sums::new());
+        let ops = Reading {
+            sums: &sums,
+            version,
+            flights: Vec::new(),
+            starts: 0,
+        };
+        let mut ops = Slotted::over(ops, &sums, &CLASSES);
+        let bounds = Bounds {
+            concurrency: NonZeroUsize::new(1).unwrap(),
+            cut_us: u64::MAX,
+            cut: "limit",
+            phase: "hit",
+            filling: false,
+            ends: Ends::AtPoll,
+        };
+        let mut now = 0u64;
+        let mut clock = || {
+            now += 1;
+            Some(now)
+        };
+        let mut take = |sample: Sample| served("hit", &sample);
+        let rows = (rows.as_slice(), CLASSES.as_slice());
+        let ran = timed::run(&mut ops, &mut clock, rows, Mode::Closed, bounds, &mut take);
+        let left = sums.borrow().untaken();
+        (ran.err(), ops.slots().to_vec(), ops.digest(2), left)
+    };
+    let (cut, slots, digest, left) = run(2);
+    assert_eq!(cut, Some(Cut::new("hit: get of key 3 error")));
+    assert_eq!(slots, [None], "one start");
+    assert_eq!((digest, left), (None, false), "no digest and no sum left");
+    let (cut, slots, digest, left) = run(1);
+    assert_eq!(cut, None);
+    assert_eq!(slots, [hit(3, b"a record"); 2]);
+    assert_eq!((digest, left), (work(&slots), false));
 }
 
 /// Runs `rows` over `ops` in the timed loop's closed mode with `slots` requests in flight, under a clock that ticks at each reading, and hands each ended request's key to `ended`.

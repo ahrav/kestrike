@@ -1135,6 +1135,69 @@ fn a_batch_that_does_not_fit_starts_no_stretch() {
     assert_eq!(ran.lines.len(), 2, "{out}");
 }
 
+/// A bench that notes every call the runner makes on it and runs none: each stretch and each draw answers with the cut `called`.
+#[derive(Default)]
+struct Noting(Vec<&'static str>);
+
+impl<'a> Bench<'a> for Noting {
+    fn admits(&mut self, dir: &Path) -> Result<PathBuf, Cut> {
+        self.0.push("admits");
+        Ok(dir.to_owned())
+    }
+
+    fn held(&mut self) -> Option<PathBuf> {
+        self.0.push("held");
+        None
+    }
+
+    fn over<C: FnMut() -> Option<u64>>(
+        &mut self,
+        _: &mut Runner<'_, C>,
+        _: Stretch,
+    ) -> Result<(), Cut> {
+        self.0.push("over");
+        Err(Cut::new("called"))
+    }
+
+    fn draw(&mut self, _: usize) -> Result<(), Cut> {
+        self.0.push("draw");
+        Err(Cut::new("called"))
+    }
+}
+
+/// A row `hit` that cannot run is cut by its fit, ahead of any call on the bench, whatever built the batch. A row of one hit whose fills and whose pattern's keys are both 0 would draw its hit below no fill: it is the cut `counts`. A row whose shape has no warm guard, and one whose guard cannot be computed, would be zeroed and filled ahead of a second open that cannot read warm: each is the cut `guard`. The bench notes every call and is called by none of them. The same batch with its fills, and with a shape that has a warm guard, reaches the bench, and a row `fill` over the shape with no warm guard does as well, since it opens cold alone.
+#[test]
+fn a_row_hit_with_no_fill_or_no_warm_guard_is_cut_ahead_of_any_call_on_the_bench() {
+    let sent_over = |batch: &Batch| {
+        let scratch = Scratch::new();
+        let (mut bench, mut out) = (Noting::default(), Vec::new());
+        let ran = sent(&mut bench, scratch.path(), batch, ticking(), &mut out);
+        assert!(ran.opens.is_empty() && ran.lines.is_empty() && out.is_empty());
+        (ran.cut.map(|cut| cut.what), bench.0)
+    };
+    let cut = |what: &str| (Some(what.to_owned()), Vec::new());
+    let mut unfilled = batch(Row::Hit, 7, (24, 1), 8);
+    (unfilled.fills, unfilled.pattern.keys) = (0, 0);
+    assert_eq!(unfilled.count(), 1, "one hit");
+    assert_eq!(sent_over(&unfilled), cut("counts"), "no fill");
+    let mut cold = batch(Row::Hit, 7, (24, 8), 8);
+    cold.shape.bytes = 3 << 40;
+    assert_eq!(cold.shape.guard(), Ok(None), "premise: no warm guard");
+    assert_eq!(sent_over(&cold), cut("guard"), "no warm guard");
+    let mut tiny = batch(Row::Hit, 7, (24, 8), 8);
+    tiny.shape.bytes = 4096;
+    assert!(tiny.shape.guard().is_err(), "premise: no guard computed");
+    assert_eq!(sent_over(&tiny), cut("guard"), "no guard computed");
+    let reached = |batch: &Batch| {
+        let (cut, calls) = sent_over(batch);
+        assert_eq!(cut.as_deref(), Some("called"), "{:?}", batch.row);
+        assert_eq!(calls.first(), Some(&"admits"), "{:?}", batch.row);
+    };
+    reached(&batch(Row::Hit, 7, (24, 1), 8));
+    cold.row = Row::Fill;
+    reached(&cold);
+}
+
 /// A count whose room passes the address space is refused with the cut `memory` ahead of the allocator: the rows of the fills, the rows of the hits, the slots of a room and the sums of its reads. A count that fits is given room for every row, slot and flight, and holds none yet.
 #[test]
 fn a_count_whose_room_passes_the_address_space_is_the_cut_memory() {

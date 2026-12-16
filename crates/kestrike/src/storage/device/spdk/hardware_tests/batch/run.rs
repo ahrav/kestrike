@@ -13,7 +13,7 @@ use super::super::cell::owner::{
     zero_held,
 };
 use super::super::cell::timed::{self, Bounds, Ends, Mode, Sample};
-use super::requests::{Batch, Row, fills, hits, work};
+use super::requests::{Batch, Row, fills, hits};
 use super::sums::{Room, Slotted, Summed};
 
 /// A part of the run that one rig carries from its first step to its last. The bench's draw stands between two stretches.
@@ -193,13 +193,10 @@ impl<C: FnMut() -> Option<u64>> Runner<'_, C> {
             bounds,
             &mut take,
         )?;
-        let digest = Some(ops.slots())
-            .filter(|slots| slots.len() == rows.len())
-            .and_then(work);
-        let Some(digest) = digest else {
+        let Some(digest) = ops.digest(rows.len()) else {
             let count = rows.len();
             return Err(Cut::new(format!(
-                "{phase}: fewer than {count} requests ended as the row asks"
+                "{phase}: no digest of {count} requests: a request left no work, or a complete read is no request's"
             )));
         };
         match counted {
@@ -288,7 +285,7 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     }
 }
 
-/// The slots of a batch that fits, or the cut that names what does not fit: `concurrency` where the shape's concurrency is 0, `staged` with the counts where that many fills of the shape's largest class in flight would pass the cell's bound on staged bytes, `class <index>: a body of 0 bytes` for the first class of the shape whose body holds no byte, in the words of the cell's five-phase runner, `classes` where the pattern stands over other classes than the shape's, in their order, and `counts` where the count of fills differs from the pattern's count of keys or the row counts 0 requests. The pattern gives each request its class and the shape that class's lengths, and the pattern holds its keys to 1 or more, so a batch that fits sends every row in the class of its pattern and draws each hit below a count of fills of 1 or more.
+/// The slots of a batch that fits, or the cut that names what does not fit: `concurrency` where the shape's concurrency is 0, `staged` with the counts where that many fills of the shape's largest class in flight would pass the cell's bound on staged bytes, `class <index>: a body of 0 bytes` for the first class of the shape whose body holds no byte, in the words of the cell's five-phase runner, `classes` where the pattern stands over other classes than the shape's, in their order, `counts` where the batch counts 0 fills, where the count of fills differs from the pattern's count of keys, or where the row counts 0 requests, and `guard` where the row is `hit` and the shape has no warm guard or its guard cannot be computed, since that row's second open must read warm. The pattern gives each request its class and the shape that class's lengths. The check holds the fills to 1 or more itself, whatever built the pattern, so a batch that fits sends every row in the class of its pattern and draws each hit below a count of fills of 1 or more.
 fn fitted(batch: &Batch) -> Result<NonZeroUsize, Cut> {
     let slots = NonZeroUsize::new(batch.shape.concurrency as usize);
     let slots = slots.ok_or_else(|| Cut::new("concurrency"))?;
@@ -305,8 +302,12 @@ fn fitted(batch: &Batch) -> Result<NonZeroUsize, Cut> {
     if batch.pattern.classes() != batch.shape.classes.as_slice() {
         return Err(Cut::new("classes"));
     }
-    if batch.fills != batch.pattern.keys || batch.count() == 0 {
+    if batch.fills == 0 || batch.fills != batch.pattern.keys || batch.count() == 0 {
         return Err(Cut::new("counts"));
+    }
+    let guarded = || batch.shape.guard().is_ok_and(|guard| guard.is_some());
+    if batch.row == Row::Hit && !guarded() {
+        return Err(Cut::new("guard"));
     }
     Ok(slots)
 }
