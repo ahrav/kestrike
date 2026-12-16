@@ -1426,13 +1426,24 @@ fn negative_control_a_record_of_the_removed_identity_that_carries_the_refills_by
 }
 
 /// The load's judgment holds the certified ends the load raised as the whole list. Under the pinned root whose
-/// drawn certified end is the LSN of the removal's block, the damaged run raises no end and passes the judgment.
-/// The same run with one raised pair of another session, and with a pair of the tenure's session beside a second
-/// pair, fails the judgment by the load's assertion each time.
+/// drawn certified end is the LSN of the removal's block, the damaged run raises no end and the intact run raises
+/// the one pair of the tenure's session and the block behind the removal's, and each passes the judgment. The
+/// damaged run with one raised pair of another session, and with two pairs, fails the judgment by the load's
+/// assertion each time. So does the intact run with a pair of another session in the place of its own, which
+/// differs from the expected list in the session alone, and with its own pair beside a second pair, which differs
+/// in the further pair alone.
 #[test]
 fn the_load_judgment_of_the_damaged_remove_block_history_rejects_a_raised_end_of_another_session_and_a_second_raised_end()
  {
     let draw = RemovalDraw::of(REMOVAL_ROOTS[2]);
+    let session = predecessor_session().get();
+    let other = session + 1;
+    let rejected = |seen: &RemovalSeen| {
+        std::panic::catch_unwind(|| judge_removal(seen))
+            .err()
+            .and_then(|panic| panic.downcast::<String>().ok())
+            .is_some_and(|words| words.contains("the load ends open and reports no suffix damage"))
+    };
     let mut seen = damaged_removal(Removal::EvictedRefilled, AtRest::Damaged, &draw);
     assert_eq!(
         (draw.certified, &seen.raised),
@@ -1440,21 +1451,31 @@ fn the_load_judgment_of_the_damaged_remove_block_history_rejects_a_raised_end_of
         "premise: the root draws the certified end at the removal's block and the load raised no end: {seen:?}"
     );
     judge_removal(&seen);
-    let session = predecessor_session().get();
-    let other = session + 1;
     for raised in [
         vec![(other, seen.r)],
         vec![(session, seen.r + 1), (other, seen.r + 1)],
     ] {
         seen.raised = Some(raised);
-        let words = std::panic::catch_unwind(|| judge_removal(&seen))
-            .err()
-            .and_then(|panic| panic.downcast::<String>().ok());
         assert!(
-            words.is_some_and(
-                |words| words.contains("the load ends open and reports no suffix damage")
-            ),
+            rejected(&seen),
             "the load's judgment rejects the raised ends by its own assertion: {seen:?}"
+        );
+    }
+    let mut whole = damaged_removal(Removal::EvictedRefilled, AtRest::Intact, &draw);
+    let own = (session, whole.r + 1);
+    assert_eq!(
+        whole.raised,
+        Some(vec![own]),
+        "premise: the intact run's load raised the one pair of the tenure's session and the block behind the \
+         removal's: {whole:?}"
+    );
+    judge_removal(&whole);
+    for raised in [vec![(other, own.1)], vec![own, (other, own.1)]] {
+        whole.raised = Some(raised);
+        assert!(
+            rejected(&whole),
+            "the load's judgment rejects, by its own assertion, a list that differs from the raised pair in \
+             the session alone or in a further pair alone: {whole:?}"
         );
     }
 }
