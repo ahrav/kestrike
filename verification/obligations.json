@@ -3970,6 +3970,38 @@
         }
       ],
       "reference": "each distinct request field of the PUT BEGIN frames in flight toward the owner, decoded from the link after every turn of the driver and apart from the driver's own state, with each row's terminal; the control ends a cancelled put NotStarted whatever the engine sent (Plant::CancelledPutNotStarted), and the cancelled row, whose BEGIN the link carried, fails; the runs are over the simulated link and the simulated owner on heap arenas, and no device, no stop of a hosted shell, no slot move and no containment is part of this record"
+    },
+    {
+      "id": "b-handle-completes-each-request-once",
+      "property": "b-handle-completes-each-request-once",
+      "transition": "the calls of a hosted handle's lock (native/hosted/lock.rs Shared) over the completion table (net/driver/table.rs Table), under Loom's mutex and conditions and the model's timer, which lets a wait's deadline come or not as one choice a history: two callers that each submit two gets to a table of one entry and wait for each, beside a polling actor on the production polling side that answers each started request Complete with its retirement, beside none, and beside one while the deadlines come; two waiters of one ticket whose terminal a polling turn or a take at the deadline writes; two callers on a table of two entries beside a close and a stop; and a second caller's submits beside the return and the retirement of the entry's first request",
+      "invariant": "a completion leaves the table at most once: each request a caller submitted is read by exactly one wait or take as the terminal of its own request with its instants in order, a second take of its ticket and every other waiter of it reads Gone; a stop answers every waiter Stopped and every later submit is refused Stopped; with no polling side a submit returns, refused Busy at a full table, and a wait returns Expired at its deadline, while a terminal published before the deadline is what a wait at or after it reads; a result published behind an expiry is dropped, never read, and counted as late exactly once; an entry takes its next request, at the next generation, only behind both the return of its terminal and the report of its retirement, and a submit ahead of either is refused Busy; the histories of the callers, of the two waiters and of the reuse end with no entry in use but one whose request stands unread, and the callers' with the Busy count the model kept",
+      "job": "loom",
+      "module": "hosted_model",
+      "tests": [
+        "native::hosted::lock::hosted_model::a_completion_leaves_the_table_at_most_once_for_its_own_caller",
+        "native::hosted::lock::hosted_model::one_reader_of_a_ticket_takes_its_terminal_and_every_other_reads_gone",
+        "native::hosted::lock::hosted_model::a_stop_answers_every_waiter_and_refuses_every_later_submit",
+        "native::hosted::lock::hosted_model::with_no_polling_side_a_submit_returns_and_a_wait_expires_at_its_deadline",
+        "native::hosted::lock::hosted_model::a_terminal_published_before_the_deadline_is_what_a_later_wait_reads",
+        "native::hosted::lock::hosted_model::a_late_result_is_dropped_and_counted",
+        "native::hosted::lock::hosted_model::an_entry_is_used_again_only_once_returned_and_retired"
+      ],
+      "controls": [
+        {
+          "test": "native::hosted::lock::hosted_model::negative_control_a_publish_that_signals_no_waiter_leaves_a_waiter_blocked",
+          "violation": "deadlock; threads"
+        },
+        {
+          "test": "native::hosted::lock::hosted_model::negative_control_a_stop_that_wakes_one_entry_leaves_the_other_waiter_blocked",
+          "violation": "deadlock; threads"
+        },
+        {
+          "test": "native::hosted::lock::hosted_model::negative_control_a_wait_with_no_deadline_never_returns_with_no_polling_side",
+          "violation": "deadlock; threads"
+        }
+      ],
+      "reference": "the mark each request carries in its intended instant, the clock read behind its submit and its deadline, which the model keeps apart from the table, against the terminal each reader takes; the model's own counts of the submits refused Busy, of the completions published behind an expiry and of the terminals each reader took, against the table's counters at the end of the callers', the waiters' and the reuse histories, the stop's history checking no counter; the marks of the first request's return and of the section that reported its retirement, against each submit of the second caller; witnesses that some schedule shows each ending a kernel allows; each control writes one faulty step over the wrapper's own fields in place of the production call, a publish that signals no waiter, a stop that wakes the waiters of one entry of two, and a wait that gives its timer no deadline, and ends in Loom's deadlock report; the bounds are Loom 0.7.2 with at most three threads beside the model's own, every schedule of at most three preemptions for the callers beside a polling actor and for the stop, and every schedule for the other kernels; the model leaves out lend, put, unlend and cancel, the admission report, the polling side's expiry of a queued request and its wake, the production timer, a wake without a signal and a poisoned lock, runs no driver and no engine, and moves its clock past a deadline only in the section of the wait that writes the expiry, which holds the lock from its look to that deadline, so no polling thread, no dataplane and no device is part of this record"
     }
   ]
 }

@@ -70,6 +70,17 @@ use crate::storage::{
     PoolKind, PoolSpec,
 };
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the lock's callers in this crate are its Loom model and its cases"
+    )
+)]
+mod lock;
+#[cfg(all(test, not(loom)))]
+mod lock_tests;
+
 /// The usage line of every refused command line.
 pub const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <state dir>/mappings --peer <IPv4>:<port>... --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       --state and --mappings take absolute paths; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation";
 
