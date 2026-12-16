@@ -4,8 +4,8 @@
 //! reached through no link and read under [`READ_LIMIT`]. A file of a commit is read as the one
 //! blob its path names, by [`bound_blob`], and a file that the tree lists as a regular file and
 //! Git cannot print is a crash, never an absence. A [`Tree`] is the working tree's side with the
-//! reads that only a tree answers. The commit a check names is judged in the checkout's own
-//! repository alone: [`Tree::reached`] ends Git's search at the checkout's top.
+//! reads that only a tree answers. Every Git child of the rule is asked of the checkout's own
+//! repository alone: `Side::own` ends Git's search at the checkout's top for each of them.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -111,7 +111,7 @@ pub(super) struct Side<'a> {
     top: &'a Path,
     environ: &'a Environ,
     /// The commit this side reads, and `None` for the working tree.
-    commit: Option<&'a str>,
+    pub(super) commit: Option<&'a str>,
 }
 
 impl Side<'_> {

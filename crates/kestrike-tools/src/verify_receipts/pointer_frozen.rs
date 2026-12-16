@@ -61,8 +61,8 @@ pub(super) fn frozen_paths(text: &str) -> Result<Vec<String>, String> {
                 "its line {line:?} opens with white space other than a space, which the list's two readers read differently"
             ));
         }
-        let key = line.split(':').next().unwrap_or_default();
-        let named = key.trim_matches(|c: char| spaced(c) || c == '"' || c == '\'') == KEY;
+        let key = line.split(':').next().unwrap_or(line).trim_matches(spaced);
+        let named = [KEY, "\"frozen_paths\"", "'frozen_paths'"].contains(&key);
         if first.is_some_and(|c| c != ' ' && c != '#') && line.contains(':') && named {
             openers.push(line);
         }

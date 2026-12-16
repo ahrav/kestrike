@@ -445,6 +445,17 @@ fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
     let mut items = Vec::new();
     record_items(&side, Some("r"), &mut items).unwrap();
     assert_eq!(items.len(), 3, "{items:?}");
+    // The working tree's side crashes on a case with no expected outcome whichever way it was
+    // made: a side with no commit is the working tree's, with or without a catalog lent to it.
+    fs::write(
+        top.join("verification/obligations.json"),
+        json::line(&again),
+    )
+    .unwrap();
+    let unlent = Registered::at(tree.side);
+    let lacked = r#"{"cases": {}}"#;
+    fs::write(&expected, lacked).unwrap();
+    assert!(record_items(&unlent, Some("r"), &mut Vec::new()).is_err());
 }
 
 /// The list is read where both of its readers give the same entries, each as it is written, and
@@ -461,6 +472,11 @@ fn the_frozen_paths_are_read_only_in_a_form_both_list_readers_give_alike() {
     );
     let other = "not_frozen_paths:\n  - x\nfrozen_paths:\n  - a\nfrozen_paths_old:\n  - y\n";
     assert_eq!(frozen_paths(other), Ok(vec!["a".to_owned()]));
+    // A quoted key that only holds the list's key, with a space or a colon inside its quotes,
+    // is another key to both readers and opens no second list.
+    let quoted =
+        "' frozen_paths ':\n  - x\nfrozen_paths:\n  - a\n\"frozen_paths: previous\":\n  - y\n";
+    assert_eq!(frozen_paths(quoted), Ok(vec!["a".to_owned()]));
     let long = format!("frozen_paths:\n  - {}\n", "a".repeat(1025));
     let many = format!("frozen_paths:\n{}", "  - a\n".repeat(513));
     for (text, part) in [
@@ -485,6 +501,10 @@ fn the_frozen_paths_are_read_only_in_a_form_both_list_readers_give_alike() {
         ("frozen_paths:\n  - a\nfrozen_paths:\n  - b\n", "on 2 lines"),
         (
             "frozen_paths:\n  - a\n\"frozen_paths\":\n  - b\n",
+            "on 2 lines",
+        ),
+        (
+            "frozen_paths:\n  - a\n'frozen_paths':\n  - b\n",
             "on 2 lines",
         ),
         ("frozen_paths :\n  - a\n", "spells it otherwise"),

@@ -1,12 +1,13 @@
 //! The pointer rule's comparison with the merge base: what stands under a credit. A row
 //! `credited` at the base and a lane-backed property `held-bounded` there keep each compared item
 //! as the base has it, unless the head resets the status or, for a property, names another
-//! commit in its `check`, which the head's own rule holds to the working tree. An entry the base
-//! lacks enters `open` or `unchecked`, a row comes to read `credited` over the record and the
-//! expected outcomes the base holds, a status rises beside no other edit of an entry of a
-//! ledger the run reads, and no row reads `credited` where a file under the base's
-//! `frozen_paths` differs. Each of the five is one function, called in that order; the rise is
-//! judged over the ledgers of one run together.
+//! commit in its `check`, which the head's own rule holds to the working tree. A row or a linked
+//! property the base lacks enters `open` or `unchecked`, a row comes to read `credited` over the
+//! record, the expected outcomes and the blocks the base holds, a status rises beside no other
+//! edit of an entry of a ledger the run reads, and no row reads `credited` where a file under the
+//! base's `frozen_paths` is not held as the base holds it or the head's list lacks one of its
+//! entries. Each of the five is one function, called in that order; the rise is judged over the
+//! ledgers of one run together.
 
 use super::fault::Fault;
 use super::pointer::shown;

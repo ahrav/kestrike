@@ -94,7 +94,7 @@ impl<'a> Registered<'a> {
             .expect("the Quint lane has a checker")
             .declaration();
         let expected = self.registry(&self.expected, declared)?;
-        if expected.is_none() && self.lent.is_some() {
+        if expected.is_none() && self.side.commit.is_none() {
             return Err(Crash::new(text!("unreadable ", *declared, " in the working tree")).into());
         }
         let member = match expected {
@@ -121,7 +121,7 @@ impl<'a> Registered<'a> {
         let held = cases.and_then(|cases| cases.get_text(case));
         let pinned = |held: &&Value| matches!(held, Value::Object(pin) if matches!(pin.get("outcome"), Some(Value::String(_))));
         let held = held.filter(pinned);
-        if held.is_none() && self.lent.is_some() {
+        if held.is_none() && self.side.commit.is_none() {
             let sentence = format!(
                 "the expected-outcome file of the working tree holds no outcome of the case {case}, which an entry under a credit names"
             );
@@ -252,8 +252,8 @@ pub(super) fn record_items(
     Ok(())
 }
 
-/// `row_items` is what the rule compares of a credited row: the record its judge names and that
-/// record's expected outcomes.
+/// `row_items` is the items of a row's link: the record its judge names and, for a Quint
+/// record, the expected outcome and the block of each case it names.
 pub(super) fn row_items(side: &Registered, row: &Object) -> Result<Items, Fault> {
     let mut items = Vec::new();
     record_items(side, judge(row).map(|named| named.record), &mut items)?;
@@ -262,8 +262,8 @@ pub(super) fn row_items(side: &Registered, row: &Object) -> Result<Items, Fault>
 
 /// `property_items` is what the rule compares of a held property of `ledger`: its `intent.ref`,
 /// `name` and `target`, the target's `artifact`, `bounds` and `paths`, the record it names with
-/// that record's expected outcomes, and the file at each of the target's paths where those are
-/// an array of texts.
+/// the expected outcome and the block of each of that record's cases, and the file at each of
+/// the target's paths where those are an array of texts.
 pub(super) fn property_items(
     side: &Registered,
     ledger: &Value,
