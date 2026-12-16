@@ -2009,6 +2009,7 @@ fn open_suffix(log: &mut super::suffix::SuffixLog) {
     };
     let limits = super::suffix::SuffixLimits {
         flush_ns: 1,
+        insert_flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 2,
         uncertified: 1 << 20,

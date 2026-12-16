@@ -934,6 +934,7 @@ fn an_open_block_wakes_the_tick_once_its_flush_interval_passes_and_no_earlier_ca
     let mut dev = tenure(&storage, &buffers, 16);
     let limits = SuffixLimits {
         flush_ns: 10,
+        insert_flush_ns: 10,
         ..SUFFIX_LIMITS
     };
     let own = Suffix {
@@ -4193,6 +4194,7 @@ fn tries_after_a_stage_whose_clock_sample_was(second: Option<u64>) -> usize {
     let mut dev = tenure(&storage, &buffers, 16);
     let limits = SuffixLimits {
         flush_ns: 10,
+        insert_flush_ns: 10,
         ..SUFFIX_LIMITS
     };
     let own = Suffix {

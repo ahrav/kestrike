@@ -24,6 +24,7 @@ const UNBOUNDED: u64 = 1 << 40;
 fn limits(queue_blocks: usize, uncertified: u64) -> SuffixLimits {
     SuffixLimits {
         flush_ns: FLUSH_NS,
+        insert_flush_ns: FLUSH_NS,
         queue_blocks,
         oldest_ns: OLDEST_NS,
         uncertified,

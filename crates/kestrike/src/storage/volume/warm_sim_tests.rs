@@ -64,6 +64,7 @@ pub(in crate::storage::volume) fn predecessor_session() -> crate::storage::Sessi
 /// one-sample clock no record stalls.
 pub(in crate::storage::volume) const SUFFIX_LIMITS: SuffixLimits = SuffixLimits {
     flush_ns: 0,
+    insert_flush_ns: 0,
     queue_blocks: 8,
     oldest_ns: 1 << 40,
     uncertified: 16,
@@ -666,6 +667,7 @@ pub(crate) fn append_suffix_to(
         settled_floor(&possible, reserved.value()).expect("the reservation settled the set");
     let limits = SuffixLimits {
         flush_ns: 1,
+        insert_flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,

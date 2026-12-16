@@ -26,6 +26,7 @@ use crate::storage::seeded::SplitMix64;
 
 const LIMITS: SuffixLimits = SuffixLimits {
     flush_ns: 100_000_000,
+    insert_flush_ns: 100_000_000,
     queue_blocks: 4,
     oldest_ns: 1_000_000_000,
     uncertified: 1 << 40,
@@ -70,7 +71,8 @@ pub(super) fn opened(
     let valid = blocks > 0
         && limits.queue_blocks > 0
         && limits.uncertified > 0
-        && limits.oldest_ns > limits.flush_ns;
+        && limits.insert_flush_ns >= limits.flush_ns
+        && limits.oldest_ns > limits.insert_flush_ns;
     assert_eq!(opened, valid, "open reports whether admission opened");
     log
 }
@@ -123,6 +125,20 @@ fn limits_with_no_queue_or_region_or_a_stall_bound_within_the_flush_interval_lea
         (
             SuffixLimits {
                 oldest_ns: LIMITS.flush_ns,
+                ..LIMITS
+            },
+            10,
+        ),
+        (
+            SuffixLimits {
+                insert_flush_ns: LIMITS.flush_ns - 1,
+                ..LIMITS
+            },
+            10,
+        ),
+        (
+            SuffixLimits {
+                insert_flush_ns: LIMITS.oldest_ns,
                 ..LIMITS
             },
             10,
@@ -773,6 +789,102 @@ fn the_flush_interval_seals_the_open_block() {
     assert_eq!(take(&mut log), None);
     log.flush_due(5 + LIMITS.flush_ns);
     assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
+}
+
+const HELD: SuffixLimits = SuffixLimits {
+    insert_flush_ns: 4 * LIMITS.flush_ns,
+    ..LIMITS
+};
+
+fn written(log: &mut SuffixLog, lsn: u64) {
+    assert_eq!(take(log).map(|(lsn, _)| lsn), Some(lsn));
+    log.written(lsn);
+}
+
+#[test]
+fn a_block_of_inserts_alone_seals_at_the_insert_interval() {
+    let mut log = opened((HELD, 10), (0, 10), 0);
+    log.append(5, &insert(0, 0)).unwrap();
+    assert_eq!(log.due(), Some(5 + HELD.insert_flush_ns));
+    log.flush_due(5 + HELD.insert_flush_ns - 1);
+    assert_eq!(take(&mut log), None);
+    log.flush_due(5 + HELD.insert_flush_ns);
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
+}
+
+#[test]
+fn a_remove_or_a_replace_seals_its_block_at_the_flush_interval_with_the_inserts_before_it() {
+    let replace = Record::Replace {
+        old: identity_of(&wide(1, 10, 1)),
+        cause: Cause::Evict,
+        new: wide(2, 20, 1),
+    };
+    for record in [remove(&wide(1, 10, 1), Cause::Evict), replace] {
+        let mut log = opened((HELD, 10), (0, 10), 0);
+        log.append(5, &insert(0, 0)).unwrap();
+        let late = 5 + 2 * HELD.flush_ns;
+        log.flush_due(late);
+        assert_eq!(take(&mut log), None, "the insert waits its own interval");
+        log.append(late, &record).unwrap();
+        assert_eq!(log.due(), Some(5 + HELD.flush_ns));
+        log.flush_due(late);
+        written(&mut log, 0);
+        assert!(log.idle(), "block 0 holds both records");
+    }
+}
+
+#[test]
+fn the_block_behind_a_removes_block_waits_the_insert_interval() {
+    let mut log = opened((HELD, 10), (0, 10), 0);
+    log.append(5, &remove(&wide(0, 0, 1), Cause::Evict))
+        .unwrap();
+    log.flush_due(5 + HELD.flush_ns - 1);
+    assert_eq!(take(&mut log), None);
+    log.flush_due(5 + HELD.flush_ns);
+    written(&mut log, 0);
+    let later = 6 + HELD.flush_ns;
+    log.append(later, &insert(1, 10)).unwrap();
+    assert_eq!(log.due(), Some(later + HELD.insert_flush_ns));
+    log.flush_due(later + HELD.flush_ns);
+    assert_eq!(take(&mut log), None);
+}
+
+#[test]
+fn a_full_block_of_inserts_seals_ahead_of_its_interval() {
+    let mut log = opened((HELD, 10), (0, 10), 0);
+    let mut slot = 0;
+    while log.head() == 0 {
+        log.append(5, &insert(slot, 2 * slot as u64)).unwrap();
+        slot += 1;
+    }
+    assert_eq!(take(&mut log).map(|(lsn, _)| lsn), Some(0));
+}
+
+#[test]
+fn the_last_block_of_a_spanning_replace_seals_at_the_flush_interval() {
+    let limits = SuffixLimits {
+        queue_blocks: 8,
+        ..HELD
+    };
+    let mut log = opened((limits, 10), (0, 10), 0);
+    assert_eq!(log.append(5, &widest()), Ok(position(4, 0)));
+    (0..4).for_each(|lsn| written(&mut log, lsn));
+    assert_eq!(log.due(), Some(5 + limits.flush_ns));
+}
+
+#[test]
+fn the_tail_of_an_insert_that_sealed_a_removes_block_waits_the_insert_interval() {
+    let mut log = opened((HELD, 10), (0, 10), 0);
+    log.append(5, &remove(&wide(0, 0, 1), Cause::Evict))
+        .unwrap();
+    log.append(6, &Record::Insert(wide(1, 100, 600))).unwrap();
+    assert_eq!(
+        log.head(),
+        1,
+        "the insert sealed block 0 and continues in block 1"
+    );
+    written(&mut log, 0);
+    assert_eq!(log.due(), Some(6 + HELD.insert_flush_ns));
 }
 
 /// The delta region of a volume: `J` units, each holding at most one block, with the write attempts that may still

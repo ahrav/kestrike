@@ -1147,6 +1147,7 @@ fn checkpoint_units_wait_for_the_recovery_io_share_and_still_verify() {
     let mut log = super::super::recovery::suffix::SuffixLog::default();
     let limits = super::super::recovery::suffix::SuffixLimits {
         flush_ns: 1,
+        insert_flush_ns: 1,
         queue_blocks: 4,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,
@@ -1303,6 +1304,7 @@ fn suffix_blocks_keep_their_reserve_while_checkpoint_units_take_the_bulk_room() 
         // The log seals one block per interval, a rate the reserve holds.
         let limits = SuffixLimits {
             flush_ns: 10,
+            insert_flush_ns: 10,
             queue_blocks: 4,
             oldest_ns: 30,
             uncertified: 1 << 40,

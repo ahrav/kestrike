@@ -3799,6 +3799,7 @@ fn open_bounds() -> SuffixBounds {
     SuffixBounds {
         limits: SuffixLimits {
             flush_ns: 0,
+            insert_flush_ns: 0,
             queue_blocks: 8,
             oldest_ns: 1 << 40,
             uncertified: 16,

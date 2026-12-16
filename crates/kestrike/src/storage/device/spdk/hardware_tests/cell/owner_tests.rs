@@ -5345,6 +5345,7 @@ fn a_pending_operation_reads_error_on_a_tenure_whose_suffix_log_is_open() {
     let session = tenure.volume().session();
     let limits = SuffixLimits {
         flush_ns: 1,
+        insert_flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 2,
         uncertified: 1 << 20,

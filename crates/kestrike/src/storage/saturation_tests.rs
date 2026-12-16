@@ -166,6 +166,7 @@ fn an_indefinite_store_outage_refuses_new_history_and_keeps_the_named_checkpoint
         let mut log = SuffixLog::default();
         let limits = SuffixLimits {
             flush_ns: 100,
+            insert_flush_ns: 100,
             queue_blocks: 4,
             oldest_ns: 1_000,
             uncertified: 1 << 40,
@@ -444,6 +445,7 @@ fn a_side_list_at_its_cap_abandons_the_pass_and_keeps_the_named_checkpoint_case(
     s.platform.ticks(&[Some(1)]);
     let limits = SuffixLimits {
         flush_ns: 1 << 40,
+        insert_flush_ns: 1 << 40,
         queue_blocks: 4,
         oldest_ns: 1 << 41,
         uncertified: 1 << 40,
@@ -522,6 +524,7 @@ fn the_suffix_queue_and_age_caps_hold_at_every_step_of_a_stalled_writer_case() {
     ] {
         let limits = SuffixLimits {
             flush_ns: 300,
+            insert_flush_ns: 300,
             queue_blocks: 4,
             oldest_ns: 400,
             uncertified: 1 << 40,
@@ -653,6 +656,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
         // The tenure appends two inserts, which reach the medium before it fails.
         let limits = SuffixLimits {
             flush_ns: 1,
+            insert_flush_ns: 1,
             queue_blocks: 4,
             oldest_ns: 1 << 40,
             uncertified: 1 << 40,
@@ -712,6 +716,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
             if reserved.is_ok() {
                 let limits = SuffixLimits {
                     flush_ns: 1,
+                    insert_flush_ns: 1,
                     queue_blocks: 4,
                     oldest_ns: 1 << 40,
                     uncertified: 1 << 40,
@@ -779,6 +784,7 @@ fn failed_tenures_fill_the_ancestry_and_the_next_suffix_refuses_before_any_write
 fn a_record_spilling_past_the_open_block_counts_against_the_queue_bound() {
     let limits = SuffixLimits {
         flush_ns: 1 << 40,
+        insert_flush_ns: 1 << 40,
         queue_blocks: 2,
         oldest_ns: 1 << 41,
         uncertified: 1 << 40,
@@ -847,6 +853,7 @@ fn suffix_blocks_drain_one_per_interval_under_the_recovery_io_share() {
     let layout = wide();
     let limits = SuffixLimits {
         flush_ns: 1,
+        insert_flush_ns: 1,
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 1 << 40,

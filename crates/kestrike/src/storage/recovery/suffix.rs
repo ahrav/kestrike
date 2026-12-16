@@ -34,6 +34,10 @@
 //! - HOLD-UNTIL-DURABLE, the caller's obligation: an append returns the position of its record's last block, and the
 //!   caller holds a retired slot until [`reusable`](super::reusable) admits that position against
 //!   [`durable`](SuffixLog::durable). A refused removal removes nothing, so its entry stays live.
+//! - REMOVES-SEAL-FIRST: an open block seals when it is full, at a cut, or once its oldest record has waited the
+//!   block's interval: `flush_ns` while the block holds a part of a REMOVE or a REPLACE, whose position a retired
+//!   slot's return waits on, and `insert_flush_ns` while it holds INSERT records alone. A crash before a block's
+//!   write leaves the block's records in the unflushed tail.
 
 use std::collections::VecDeque;
 
@@ -53,11 +57,16 @@ use crate::failover::records::{Layout, Suffix};
 /// blocks already pending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SuffixLimits {
-    /// An open block is sealed once its oldest record is this old.
+    /// `flush_due` seals an open block that holds a part of a REMOVE or a REPLACE once its oldest record reaches this
+    /// age.
     pub flush_ns: u64,
+    /// `flush_due` seals an open block of INSERT records alone once its oldest record reaches this age, at least
+    /// `flush_ns`.
+    pub insert_flush_ns: u64,
     /// Most blocks not yet durable, the open block included.
     pub queue_blocks: usize,
-    /// An append is refused while a block older than this is not durable; above `flush_ns`.
+    /// The log refuses an append while a block awaiting durability is older than this. `bounded` requires it above
+    /// `insert_flush_ns`.
     pub oldest_ns: u64,
     /// Most blocks above the certified end: an append whose last block would lie at or past the certified end plus
     /// this is refused, so the acknowledged records a replay could count as an unflushed tail stay bounded.
@@ -66,7 +75,10 @@ pub struct SuffixLimits {
 
 impl SuffixLimits {
     pub fn bounded(&self) -> bool {
-        self.queue_blocks > 0 && self.uncertified > 0 && self.oldest_ns > self.flush_ns
+        self.queue_blocks > 0
+            && self.uncertified > 0
+            && self.insert_flush_ns >= self.flush_ns
+            && self.oldest_ns > self.insert_flush_ns
     }
 }
 
@@ -175,6 +187,8 @@ pub struct SuffixLog {
     durable: u64,
     /// The end the store records as certified for this tenure's suffix.
     certified: u64,
+    /// The open block uses `flush_ns` while it holds a part of a REMOVE or a REPLACE.
+    removes: bool,
 }
 
 impl SuffixLog {
@@ -410,13 +424,17 @@ impl SuffixLog {
 
     /// When the delta writer must next look at the log: now for a sealed block waiting for its write, the open
     /// block's flush time once it holds records, and `None` while the log holds no record or only the outstanding
-    /// write, whose terminal wakes the writer.
+    /// write, whose terminal wakes the writer. The flush time lies `flush_ns` past the open block's oldest record
+    /// while the block holds a part of a REMOVE or a REPLACE, and `insert_flush_ns` past it otherwise.
     pub fn due(&self) -> Option<u64> {
         if self.pending() {
             return Some(0);
         }
-        self.opened
-            .map(|opened| opened.saturating_add(self.flush_ns()))
+        let wait = match self.open {
+            Some((limits, _)) if !self.removes => limits.insert_flush_ns,
+            _ => self.flush_ns(),
+        };
+        self.opened.map(|opened| opened.saturating_add(wait))
     }
 
     /// Whether the tenure should publish a checkpoint: the reserved end reached the capacity a settled floor
@@ -526,7 +544,11 @@ impl SuffixLog {
         self.packer
             .push(self.seq, (kind, len), |out| change.write(out));
         self.seq += 1;
+        let head = self.head;
         self.collect(now);
+        // If the record seals a block, only its tail, if any, can contribute to `removes` in the next open block.
+        let carried = self.removes && self.head == head;
+        self.removes = carried || (change.removed.is_some() && self.opened.is_some());
         Ok(position(last, 0))
     }
 
@@ -543,6 +565,7 @@ impl SuffixLog {
             self.head += 1;
         }
         self.opened = self.opened.filter(|_| !self.packer.open.is_empty());
+        self.removes &= self.opened.is_some();
     }
 
     /// Seals the open block and returns the cut: the head, which every later record lies at or above.
@@ -552,12 +575,17 @@ impl SuffixLog {
         self.head
     }
 
-    /// Seals the open block when its oldest record has waited the flush interval.
+    /// Seals the open block when its oldest record has waited `flush_ns` and the block holds a part of a REMOVE or a
+    /// REPLACE, or has waited `insert_flush_ns`.
     pub fn flush_due(&mut self, now: u64) {
-        if let (Some((limits, _)), Some(opened)) = (self.open, self.opened)
-            && now.saturating_sub(opened) >= limits.flush_ns
-        {
-            self.seal_cut();
+        if let (Some((limits, _)), Some(opened)) = (self.open, self.opened) {
+            let wait = match self.removes {
+                true => limits.flush_ns,
+                false => limits.insert_flush_ns,
+            };
+            if now.saturating_sub(opened) >= wait {
+                self.seal_cut();
+            }
         }
     }
 

@@ -582,6 +582,7 @@ fn an_open_suffix_log_gives_the_entry_its_backlog() {
         let now = viewed(&mut scene, active());
         let limits = SuffixLimits {
             flush_ns: 0,
+            insert_flush_ns: 0,
             queue_blocks: 8,
             oldest_ns: 1 << 40,
             uncertified: 16,
