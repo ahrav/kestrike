@@ -6,7 +6,11 @@
 //!
 //! - `boundary-collision` hashes a key nothing was published under to the
 //!   resident object's word, and the GET client reads that key once an
-//!   upload published.
+//!   upload published. Its tests run a second form on each root, the
+//!   warm-load family's `stranger_behind_restart`: a tenure publishes a
+//!   checkpoint that holds the resident object and closes, its successor
+//!   loads the checkpoint warm and serves the resident object, and the GET
+//!   client then reads the stranger key from that successor.
 //! - `boundary-fragmentation` publishes a local object, then the upload
 //!   after it; the local object's lease is released and the owner's
 //!   maintenance expires it at its deadline, so pressure reserves fills of
