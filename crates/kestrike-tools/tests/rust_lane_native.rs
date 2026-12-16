@@ -1317,7 +1317,11 @@ fn a_header_beside_an_include_root_with_a_dot_stays_out_of_the_digest() {
 /// it is the last name of the listing, so its backslash ends the last line, where a script that
 /// read it as the end of a line that goes on would hash the file `tail.h` beside it. In the
 /// fourth the header is `ha#sh.h`, listed as `ha\#sh.h`. In each row the script exits 1, prints
-/// no digest and names the header as `cc` lists it, without the two prefixes and with them.
+/// no digest and names the header as `cc` lists it, without the two prefixes and with them. The
+/// last four runs hand the script an include root that itself holds such a byte: the install
+/// under a second name of the lane with a space, a backslash, a dollar sign or a `#` in it. `cc`
+/// then lists every header of the root with that byte, and the script refuses the listing by a
+/// name under the root as `cc` writes it.
 #[test]
 fn a_listed_header_whose_name_cc_escapes_is_refused_and_no_file_of_another_name_is_hashed() {
     let lane = Lane::new();
@@ -1347,6 +1351,31 @@ fn a_listed_header_whose_name_cc_escapes_is_refused_and_no_file_of_another_name_
             refused(&step, &reason);
             assert_eq!(step.stdout, "", "{header}: {}", step.stderr);
         }
+    }
+    written(&root.join("spdk/version.h"), "#define PLAIN 1\n");
+    let named = [
+        ("ro ot", "ro\\ ot"),
+        ("ro\\ot", "ro\\ot"),
+        ("ro$ot", "ro$$ot"),
+        ("ro#ot", "ro\\#ot"),
+    ];
+    for (name, listed) in named {
+        let link = lane.path(name);
+        symlink(&install, &link).unwrap_or_else(|error| panic!("{}: {error}", link.display()));
+        let root = link.join("include");
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/header-digest.sh"))
+            .arg(&root)
+            .arg(format!("-I{}", root.display()))
+            .args(RELOCATABLE_FLAGS.split(' '));
+        let step = lane.run(command);
+        let reason = format!(
+            "which the digest does not read: {}/{listed}/include/",
+            shown(lane.dir())
+        );
+        refused(&step, &reason);
+        assert_eq!(step.stdout, "", "{name}: {}", step.stderr);
     }
 }
 
