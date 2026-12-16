@@ -48,8 +48,10 @@
 //! unreaped children where the kernel refuses the kill or where no exit
 //! record comes inside [`GRACE`] behind the kill. If the launch
 //! fails, `start` returns its error. If the first wait for the child
-//! fails, `start` keeps the child in that list, sends it no signal and
-//! returns the error. A child can remain running after a wait error.
+//! fails, `start` waits for it once more at the handoff to that list,
+//! keeps the child there where that wait returns `Ok(None)` or an error
+//! other than `ECHILD`, and returns the first wait's error. A child can
+//! remain running after a wait error.
 //!
 //! A child's process descriptor is a number in the descriptor table of
 //! the thread that ran [`Launch::spawn`]. Each thread resolves the
@@ -378,9 +380,10 @@ impl ExactChild {
     ///
     /// - If the current executable's path cannot be resolved.
     /// - If the child process fails to spawn.
-    /// - If the first wait for the child fails. The module then keeps the
-    ///   child, and a later start reaps it once a wait returns its exit
-    ///   record.
+    /// - If the first wait for the child fails. The module then waits once
+    ///   more at the handoff, and [`UNREAPED`] keeps the child where that
+    ///   wait returns `Ok(None)` or an error other than `ECHILD`; a later
+    ///   start reaps a kept child once a wait returns its exit record.
     pub fn spawn(id: &str, env: &[(&str, &str)]) -> io::Result<Self> {
         Self::spawn_through(Launch::spawn, id, env)
     }
@@ -437,7 +440,8 @@ impl ExactChild {
         let settled = match launched.try_wait() {
             Ok(status) => status.is_some(),
             // The child may still run. The module's list retains it with
-            // its descriptor until a wait returns its exit record.
+            // its descriptor where the handoff's wait returns `Ok(None)` or
+            // an error other than `ECHILD`.
             Err(error) => {
                 drop(launched.pipes());
                 reap_unreaped(Some(launched));
@@ -622,8 +626,6 @@ impl ExactChild {
         !reap_unreaped(self.started.take())
     }
 
-    /// `signal` counts one attempt and sends `SIGKILL` through the child's
-    /// process descriptor.
     fn signal(&mut self) -> io::Result<()> {
         let sent = self.child().kill();
         let gone = sent
