@@ -723,7 +723,9 @@ pub enum Incarnated<S, L, Z, T> {
 /// between the two the turn's exit is the duties', or else the hook's, behind the exit the owner's state names
 /// and ahead of the stop flag, as [`turn`] orders them. A turn the hook ended, by its exit or by the state it
 /// left the owner in, publishes its ending status behind the hook ([`Duties::end_turn`]), so a park behind it
-/// carries that turn's entry; a tenure that ends on the stop flag alone keeps the turn's own last status.
+/// carries that turn's entry. A turn that reads the stop flag set behind the hook publishes its ending status
+/// too, so a status the held cell refused on that turn comes back unpublished; a flag set behind that read and
+/// ahead of the serving turn's own ends the tenure on the turn's own last status.
 /// `stop` is the caller's proven stop of the custody the incarnation leaves (STOP-BEFORE-WAIT): it runs exactly
 /// once on each path that took a custody or that parks, ahead of the lane's end and of a park, and on no path
 /// that took none and does not park. A path that parks with no custody of a disk hands the stop its transport
@@ -973,9 +975,12 @@ where
             let duty = duties.turn(owner, now);
             let hooked = hook(owner, &duties, now);
             // A turn that the hook ended, by its exit or by the state it left the owner in, publishes its
-            // ending status from the owner as the hook left it. A turn the duties ended published theirs, and a
-            // turn that ends on the stop flag alone keeps the turn's own last status: `Stopped` does not park.
-            if duty.is_none() && (hooked.is_some() || ended(owner).is_some()) {
+            // ending status from the owner as the hook left it, and so does a turn that reads the stop flag set
+            // behind the hook, which the serving turn's own read then ends. A turn the duties ended published
+            // theirs. A flag that is set behind this read and ahead of the turn's own ends the tenure on the
+            // turn's own last status: `Stopped` does not park.
+            let ends = hooked.is_some() || ended(owner).is_some();
+            if duty.is_none() && (ends || stopping.load(Ordering::Acquire)) {
                 duties.end_turn(owner, now);
             }
             duty.or(hooked)

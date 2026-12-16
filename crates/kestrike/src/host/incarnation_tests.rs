@@ -21,6 +21,7 @@ use crate::failover::records::{
 use crate::failover::report::{Ended as Label, Phase, Reader, RecoveryKind, RecoveryStatus};
 use crate::failover::restart;
 use crate::failover::restart::tests::{own, shard_now};
+use crate::failover::retire::Target;
 use crate::failover::serving::{Cause as Withdrawal, Event, State};
 use crate::failover::sim::host;
 use crate::failover::single_reach::{HoldRecords, HoldSource};
@@ -1038,7 +1039,7 @@ fn row(exit: Exit, again: bool) -> Row {
 
 /// The eight kinds of exit, as a serving turn can return them.
 fn exits() -> [Exit; 8] {
-    let target = crate::failover::retire::Target::of(&shard_now(&World::warm(false).store));
+    let target = Target::of(&shard_now(&World::warm(false).store));
     [
         Exit::Stopped,
         Exit::Rerun(Rerun::Planned),
@@ -2337,6 +2338,58 @@ fn a_tenure_its_hook_ends_parks_on_the_status_of_that_turn_behind_the_hook() {
             false => (Some(State::Serving), false),
         };
         assert_eq!((entry.serving, entry.flip), behind, "{row:?}");
+        let read = Target::of(&shard_now(&world.store));
+        assert_eq!(
+            parked.target,
+            Some(read),
+            "{row:?}: the record the tenure read"
+        );
+    }
+}
+
+/// A tenure that ends on its stop request publishes the status of the turn that read the request set, behind
+/// the hook: where the link side holds the cell from the lane's start, that status comes back unpublished with
+/// the turn's entry, for the supervisor's hand-over; where the cell is free it takes the status and none comes
+/// back. The exit is `Stopped`, and nothing parks.
+#[test]
+fn a_tenure_that_ends_on_its_stop_request_keeps_the_status_of_that_turn_for_the_hand_over() {
+    for held in [true, false] {
+        let world = World::warm(false);
+        let link: &'static Link = Box::leak(Box::default());
+        let hold: Rc<RefCell<Option<Hold>>> = Rc::default();
+        let holding = Rc::clone(&hold);
+        let drive = Drive {
+            entered: true,
+            started: Box::new(move || {
+                if held {
+                    *holding.borrow_mut() = Some(Box::new(link.status.hold()));
+                }
+            }),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, link, drive);
+        drop(hold.borrow_mut().take());
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert_eq!(
+            (&ending.exit, ending.left),
+            (&Exit::Stopped, None),
+            "{held}"
+        );
+        let last = match held {
+            true => *(ending.unpublished).expect("the stop turn's status returns unpublished"),
+            false => {
+                assert!(ending.unpublished.is_none());
+                link.status
+                    .take()
+                    .expect("the cell took the stop turn's status")
+            }
+        };
+        let entry = (last.entry).expect("the status of the turn that read the stop request");
+        assert_eq!(
+            (last.phase, last.ended, entry.serving),
+            (Phase::Serving, None, Some(State::Serving)),
+            "{held}"
+        );
     }
 }
 
