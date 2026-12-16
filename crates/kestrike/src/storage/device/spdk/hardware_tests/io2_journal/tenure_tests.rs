@@ -71,11 +71,11 @@ fn admitted() -> Result<(), Cut> {
     Ok(())
 }
 
-/// The cold open leaves no log open and seeds no store. Behind the first pass and its Publish the store's record names a checkpoint of the volume's session and one suffix of that session, reserved from the cut over the layout's journal blocks and certified nowhere past its start, and the log reads open with no record and no block. A second opening is refused.
+/// The cold open leaves no log open and seeds no store. Behind the first pass and its Publish the store's record names a checkpoint of the volume's session and one suffix of that session, reserved from the cut over the layout's journal blocks and certified nowhere past its start, the pass is ended in the storage, and the log reads open with no record and no block. The plan's journal blocks are twice the units of the cell's whole prefix, so the reservation fits the plan's layout and not the cell's. A second opening is refused.
 #[test]
 fn the_log_reads_open_behind_the_first_publish() {
     let dir = Dir::new();
-    let plan = plan(RECORDS);
+    let plan = Planned::new(&shape(), 2 * shape().layout().unwrap().units).unwrap();
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, plan.shape.bytes);
     let storage = plan.storage().unwrap();
@@ -91,7 +91,11 @@ fn the_log_reads_open_behind_the_first_publish() {
     let named = record
         .checkpoint
         .expect("the record names the first checkpoint");
-    assert_eq!((named.session, record.attempts > 0), (session, true));
+    assert_eq!(
+        (named.session, named.capture, record.attempts > 0),
+        (session, 1, true)
+    );
+    assert_eq!(storage.capture_side_len(1), Err(CaptureError::Idle));
     let chain = record.ancestry.as_slice();
     assert_eq!(chain.len(), 1, "{chain:?}");
     let reserved = (chain[0].session, chain[0].start, chain[0].certified);
@@ -147,7 +151,7 @@ fn a_tenure_whose_log_is_not_open_ends_with_exit_1() {
     assert_eq!((rig.attached(), rig.stops), (false, 1));
 }
 
-/// The open removes an owner file of the state directory and the device's authorization ahead of the driver's attach, so a device this tenure formats is opened cold by the next open of the cell.
+/// The open removes an owner file of the state directory and the device's authorization ahead of the driver's attach, so no later open of the device by the cell is warm.
 #[test]
 fn the_open_retires_the_owner_file_ahead_of_its_attach() {
     let dir = Dir::new();
@@ -183,7 +187,7 @@ fn the_open_retires_the_owner_file_ahead_of_its_attach() {
     shut(&mut rig, tenure.unwrap().volume).unwrap();
 }
 
-/// A state directory that is no absolute path, a capacity other than the shape's, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached. An open refused behind its draw hands back the session it drew.
+/// A state directory that is no absolute path, a capacity other than the shape's, a storage whose metadata prefix is another plan's, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached. An open refused behind its draw hands back the session it drew.
 #[test]
 fn the_open_refuses_ahead_of_the_sessions_draw() {
     let dir = Dir::new();
@@ -211,6 +215,10 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     );
 
     rig.cap = None;
+    let wider = Planned::new(&plan.shape, 40).unwrap();
+    let (session, opened) = open(&mut rig, dir.path(), &wider, &storage, &mut admitted);
+    let units = format!("shape metadata units {}", { plan.layout.units });
+    assert_eq!((session, opened.err().map(|cut| cut.what)), undrawn(&units));
     let mut gate = || Err(Cut::new("limit"));
     assert_eq!(refused(&mut rig, dir.path(), &mut gate), undrawn("limit"));
 

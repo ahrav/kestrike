@@ -2,13 +2,13 @@
 
 use super::super::cell::ops::Class;
 use super::super::cell::owner::Shape;
-use super::layout::{Planned, blocks, extents};
+use super::layout::{Planned, blocks};
 use super::tenure_tests::shape;
-use crate::storage::IO_UNIT;
 use crate::storage::recovery::delta::{Cause, Record, identity_of};
 use crate::storage::recovery::delta_tests::{packed, packed_sectored, wide};
+use crate::storage::{EXTENT_PAYLOAD, IO_UNIT};
 
-/// At the cell's thirty-two delta units the plan's layout is the cell's. At every count the slots, slot units and entries are the cell's, and the prefix is the floor of the cell's slots, the journal blocks and the rounding to a root block.
+/// At the cell's thirty-two delta units the plan's layout is the cell's. At each count from 1 to 40 and at 1,000 the slots, slot units and entries are the cell's, and the prefix is the floor of the cell's slots, the journal blocks and the rounding to a root block.
 #[test]
 fn the_layout_is_the_cells_with_journal_blocks_in_the_place_of_its_delta_units() {
     let shape = shape();
@@ -46,11 +46,12 @@ fn the_bounds_reserve_the_whole_journal_in_one_step() {
     assert_eq!(working, (1, 64));
 }
 
-/// `blocks` is at or above the blocks the product's packer fills with that many REPLACE records of the entry it counts, under both block encodings, and above them by no more than a block and a tenth. A count of none takes one block, and a count whose bytes pass `u64` is refused.
+/// For a shape whose widest class fills four extents, the four extent words of its entry counted here from the class's bytes: at each sampled count, `blocks` is at or above the larger of the block counts the product's packer fills with that many REPLACE records of that entry under the two block encodings, and above that larger count by no more than one block and a tenth of the count, rounded down. A count of none takes one block, and a count whose bytes pass `u64` is refused.
 #[test]
 fn the_blocks_of_a_count_hold_that_many_replace_records_as_the_product_packs_them() {
-    let shape = shape();
-    let entry = wide(0, 8, extents(&shape).unwrap());
+    let mut shape = shape();
+    (shape.classes[1].metadata, shape.classes[1].body) = (0, 4 * EXTENT_PAYLOAD as usize);
+    let entry = wide(0, 8, 4);
     let replace = Record::Replace {
         old: identity_of(&entry),
         cause: Cause::Evict,
@@ -68,7 +69,7 @@ fn the_blocks_of_a_count_hold_that_many_replace_records_as_the_product_packs_the
     assert!(blocks(&shape, u64::MAX).is_err());
 }
 
-/// At the sizes of the workload of the binder's kind `ebs`, which the kind `io2` shares, a tenure of the population and of both spans' misses is planned with journal blocks for the load's records and both spans': 600,000 objects on 64 GiB, and 18,000 misses a span at 1,200 requests a second over 300 s with a miss share of 0.05. The plan is admitted, its prefix holds the cell's slots and the journal where the cell's layout holds 33 blocks, and its payload is the volume less that prefix.
+/// At the sizes of the workload of the binder's kind `ebs`, which the kind `io2` shares, and at the request rate of `ebs`, a tenure of the population and of both spans' misses is planned with journal blocks for the load's records and both spans': 600,000 objects on 64 GiB, and 18,000 misses a span, the mean count at 1,200 requests a second over 300 s with a miss share of 0.05. The kind `io2` takes its rate from a workload file of its own, which this case reads no line of. The plan is admitted, its prefix holds the cell's slots and the journal where the cell's layout holds 33 blocks, and its payload is the volume less that prefix.
 #[test]
 fn the_workloads_population_and_both_spans_fit_one_journal() {
     const POPULATION: u64 = 600_000;

@@ -4,16 +4,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::super::cell::ops::{Class, Local, Op, Ops, Outcome, Request, Verified, content};
-use super::super::cell::owner::{Opened, Shape, Storages, open as cell_open, stop};
+use super::super::cell::owner::{Cut, Opened, Shape, Storages, open as cell_open, stop};
 use super::super::cell::sim::Sim;
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::tenure::{Logged, Tenure, logged, open, shut, tenured};
 use super::tenure_tests::{Dir, RECORDS, plan, shape};
-use crate::storage::IO_UNIT;
-use crate::storage::device::sim::{Capture, SimControl, Stage};
+use crate::storage::device::sim::{Capture, Fault, SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::Rig;
+use crate::storage::{DeviceStatus, EXTENT_PAYLOAD, IO_UNIT};
 
 const SEED: u64 = 6;
 
@@ -35,7 +35,7 @@ fn get(key: u64) -> Request {
     request(Op::Get, key, 1)
 }
 
-/// Starts `requests` together and steps `ops` until each has ended. Returns the outcomes in the requests' order and the steps taken.
+/// Starts `requests` together and steps `ops` until each has ended, each under its own id and once. Returns the outcomes in the requests' order and the steps taken.
 fn stepped(ops: &mut impl Ops, requests: &[Request]) -> (Vec<Outcome>, usize) {
     let mut ended: Vec<(u64, Outcome)> = Vec::new();
     for (id, &request) in (0..).zip(requests) {
@@ -48,6 +48,8 @@ fn stepped(ops: &mut impl Ops, requests: &[Request]) -> (Vec<Outcome>, usize) {
         steps += 1;
     }
     ended.sort_unstable_by_key(|&(id, _)| id);
+    let ids = ended.iter().map(|&(id, _)| id);
+    assert!(ids.eq(0..requests.len() as u64), "{ended:?}");
     let outcomes = ended.into_iter().map(|(_, outcome)| outcome);
     (outcomes.collect(), steps)
 }
@@ -178,10 +180,8 @@ fn with_no_log_open_the_operations_give_the_cells_outcomes_and_device_acts() {
     let outcomes: Vec<_> = cell.iter().map(|(outcomes, _)| outcomes.clone()).collect();
     assert_eq!(outcomes, expected);
     assert_eq!(own, cell, "the outcomes and the steps of each batch");
-    assert!(
-        cell_acts.events.len() > 64,
-        "the sequence reached the device"
-    );
+    let reached = cell_acts.events.len() > 64;
+    assert!(reached, "the sequence reached the device");
     assert!(own_acts == cell_acts, "the two devices' captures differ");
 }
 
@@ -204,10 +204,8 @@ fn each_acknowledged_fill_appends_one_record_ahead_of_its_blocks_write() {
         let together = sent(&mut ops, &[fill(3, 1), fill(4, 1)]);
         assert_eq!(together, [Outcome::Acked; 2]);
         assert_eq!(ops.logged().map(|log| log.records), Some(appended + 2));
-        assert_eq!(
-            sent(&mut ops, &[request(Op::Invalidate, 0, 1)]),
-            [Outcome::Error]
-        );
+        let ended = sent(&mut ops, &[request(Op::Invalidate, 0, 1)]);
+        assert_eq!(ended, [Outcome::Error]);
         assert_eq!(ops.logged().map(|log| log.records), Some(appended + 2));
     });
 }
@@ -234,6 +232,28 @@ fn a_fill_is_acknowledged_while_an_earlier_blocks_write_is_outstanding() {
     });
 }
 
+/// A sealed block whose write fails past its retries ends the volume's metadata behind the acknowledgment of its fill, with no fill in flight to read `Error`. The frame cuts the run that returned and exits 1.
+#[test]
+fn a_block_write_that_fails_past_its_retries_cuts_the_run_that_returned() {
+    let (dir, plan) = (Dir::new(), &plan(RECORDS));
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, plan.shape.bytes);
+    let ended = tenured(&mut rig, dir.path(), plan, &mut || Ok(()), |rig, tenure| {
+        let (control, storage) = (rig.control().unwrap().clone(), tenure.volume.storage());
+        let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
+        assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
+        storage.with_suffix(|log| log.seal_cut()).unwrap();
+        let fail = |write| control.fault(write, Fault::Status(DeviceStatus::Kernel(-5)));
+        for _ in 0..64 {
+            ops.step(&mut Vec::new());
+            control.ready(Stage::Execute).into_iter().for_each(&fail);
+        }
+        Ok(ops.logged())
+    });
+    let cut = Cut::new("volume lost false, metadata MetadataFailed");
+    assert_eq!((ended.exit(), ended.cut, ended.ran), (1, Some(cut), None));
+}
+
 /// With the log open, a hit hands back the bytes of the pattern of the version last filled, in both classes, and a get whose bytes are another seed's pattern reads `Error`.
 #[test]
 fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
@@ -242,10 +262,8 @@ fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
     over(&plan, |rig, tenure| {
         let mut ops = Journaled::new(rig, tenure, SEED, classes).unwrap();
         ops.keep_hits = true;
-        assert_eq!(
-            sent(&mut ops, &[fill(0, 1), fill(1, 1)]),
-            [Outcome::Acked; 2]
-        );
+        let both = sent(&mut ops, &[fill(0, 1), fill(1, 1)]);
+        assert_eq!(both, [Outcome::Acked; 2]);
         assert_eq!(sent(&mut ops, &[fill(1, 2)]), [Outcome::Acked]);
         for (key, version) in [(0, 1), (1, 2)] {
             assert_eq!(sent(&mut ops, &[get(key)]), [Outcome::Hit]);
@@ -272,6 +290,18 @@ fn fresh(nth: u64) -> Request {
     fill(2 * nth, 1)
 }
 
+/// A class above one extent takes its sequence arena from the plan's payload: under one journal block its fill is acknowledged on a volume where the cell's layout leaves under one extent of payload and the cell counts no arena.
+#[test]
+fn a_class_above_one_extent_is_filled_where_the_cells_layout_counts_no_arena() {
+    let mut shape = shape();
+    (shape.bytes, shape.classes[1].body) = (100 * IO_UNIT as u64, EXTENT_PAYLOAD as usize);
+    assert_eq!(shape.roots(), Ok(0));
+    over(&Planned::new(&shape, 1).unwrap(), |rig, tenure| {
+        let mut ops = Journaled::new(rig, tenure, SEED, &shape.classes).unwrap();
+        assert_eq!(sent(&mut ops, &[fill(1, 1)]), [Outcome::Acked]);
+    });
+}
+
 /// A tenure planned for a count of fill records acknowledges that many fills of new keys, and the volume's own writer writes each block the log seals to the block's unit of the layout's journal region. The log's open block is not written, and a shut writes nothing more.
 #[test]
 fn the_volumes_writer_writes_each_block_the_log_seals() {
@@ -295,11 +325,8 @@ fn the_volumes_writer_writes_each_block_the_log_seals() {
 
     let mut ops = Journaled::new(&mut rig, &mut tenure, SEED, &shape.classes).unwrap();
     for nth in 0..FILLS {
-        assert_eq!(
-            sent(&mut ops, &[fresh(nth)]),
-            [Outcome::Acked],
-            "fill {nth}"
-        );
+        let acked = sent(&mut ops, &[fresh(nth)]);
+        assert_eq!(acked, [Outcome::Acked], "fill {nth}");
     }
     let sealed = ops.logged().expect("the log is open").sealed;
     assert!((2..journal).contains(&sealed), "{sealed} of {journal}");
@@ -343,7 +370,7 @@ fn a_fill_the_log_refuses_reads_refused_and_changes_no_membership() {
     });
 }
 
-/// On the tenure's clock the log's open block seals when it is full or at a capture pass's start, and at no age. A replacement's record holds the slot it replaced until the record's block is written, so replacements past the pool's spare slots are refused while their records wait in the open block, however often the volume is polled, and are acknowledged again once the block is sealed, as a pass's start seals it, and the volume wrote it.
+/// On the tenure's clock the log's open block seals when it is full or at a capture pass's start, and at no age. A replacement's record holds the slot it replaced until the record's block is written, so replacements past the pool's spare slots are refused while their records wait in the open block, through 256 polls of the volume, and are acknowledged again once the block is sealed, as a pass's start seals it, and the volume wrote it.
 #[test]
 fn a_replaced_slot_waits_for_the_write_of_its_records_block() {
     let plan = plan(RECORDS);

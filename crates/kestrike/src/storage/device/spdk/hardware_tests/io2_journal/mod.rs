@@ -1,6 +1,6 @@
 //! A tenure of the kind `io2` whose suffix log, the journal above a checkpoint's cut, is open, for a measure of fills and hits in such a tenure. The module opens a tenure of its own through a rig, since the cell's tenure hands its mutable volume to the cell alone: `layout` plans the tenure's storage with journal blocks for its fills' records, `tenure` opens it cold, opens its log behind a first capture pass and Publish over a simulated store of its own, and shuts it, and `ops` runs gets and fills over it.
 //!
-//! Each fill's publication appends its INSERT or REPLACE record through the product's publication, and the volume's own writer writes the record's block. With no log open the module's open and operations send a device the commands of the cell's cold open and operations, in their order, which a case over the simulated rig holds.
+//! Each fill's publication appends its INSERT or REPLACE record through the product's publication, and a block that seals is queued for the volume's own writer, which writes it on a poll whose stage takes it. With no log open and a plan whose layout is the cell's, the module's open and operations send a device the commands of the cell's cold open and operations, in their order, which a case over the simulated rig holds; a plan of another prefix places its payload commands at other device ranges.
 
 pub(super) mod layout;
 mod layout_tests;

@@ -1,7 +1,7 @@
 //! The operations of a journal tenure: gets and fills over the tenure's open volume, made as the cell's operations make them, with a settle that holds for an open suffix log.
 //!
-//! - ACK-AT-PUBLICATION: with the log open, a fill reads `Acked` in the settle that published it, while the volume is live and its metadata open. The publication appended the fill's record under the capture mutex ahead of its return; the record's block is written when the block seals, and the acknowledgment does not wait for it.
-//! - AS-THE-CELL: with no log open, a fill is acknowledged once its publication returned and the journal cell settled, as the cell's operations acknowledge it, so a sequence of gets and fills ends with the cell's outcomes over the cell's device commands.
+//! - ACK-AT-PUBLICATION: with the log open, a fill reads `Acked` in the settle that published it, while the volume is live, its metadata is open and one try of the capture mutex reads the log open; a settle whose try does not take the mutex leaves the fill for the next settle. The publication appended the fill's record under the capture mutex ahead of its return. The record's block is queued for the volume's writer when it seals, and the acknowledgment does not wait for its write.
+//! - AS-THE-CELL: with no log open, a fill is acknowledged once its publication returned and the journal cell settled, as the cell's operations acknowledge it, so over a plan whose layout is the cell's a sequence of gets and fills ends with the cell's outcomes over the cell's device commands.
 //! - HIT-IS-THE-PATTERN: a get reads `Hit` only on a complete read under the requested key whose every byte is the pattern's.
 //!
 //! The module sends no invalidation: one ends `Error` at its start, ahead of every storage call. A fill's body is the pattern's bytes, allocated when the fill is prepared; an allocation that fails there aborts the process.
@@ -163,7 +163,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         self.drained
     }
 
-    /// The reading of the tenure's suffix log, or `None` where it is not open.
+    /// The reading of the tenure's suffix log, as [`logged`] reads it: `None` where the log is not open, the storage is no longer live or one try of the capture mutex does not take it.
     pub(crate) fn logged(&self) -> Option<Logged> {
         logged(self.storage)
     }

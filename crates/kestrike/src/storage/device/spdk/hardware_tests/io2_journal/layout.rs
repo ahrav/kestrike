@@ -1,12 +1,13 @@
 //! The plan of the journal tenure: its layout, the storage over it and the bounds of its suffix. The layout is the cell's with journal blocks for a stated count of fill records in the place of the cell's delta units, the volume is planned over that layout's units, and the pool over the shape's keys.
 //!
-//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so a tenure planned for a count acknowledges that many fills with no refusal of its log for room. A capture pass that starts while the log's open block holds a record seals that block short, and each such pass takes at most one block above [`blocks`].
+//! - JOURNAL-HOLDS-ITS-RECORDS: [`blocks`] is at or above the delta blocks that a count of fill records takes, whatever keys they fill, so the journal region of a tenure planned for a count has room for the records of that many fills. The log also refuses a fill while `QUEUE_BLOCKS` blocks stand unwritten, whatever room the region has. A capture pass that starts while the log's open block holds a record seals that block short, and each such pass takes at most one block above [`blocks`].
 //! - ONE-RESERVATION: the reserved step and the uncertified bound of [`Planned::bounds`] are the layout's journal blocks, so the suffix's opening reserves the whole region, and the tenure certifies and extends nothing behind it.
 
 use super::super::cell::ops::SHARDS;
 use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, delta_blocks, prefix_floor};
 use crate::index::{IndexConfig, Ratio, ShardLimits, ValidatedIndex};
+use crate::storage::block_order::{ROOT_BYTES, block_bytes, block_order};
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::device::BlockWrite;
 use crate::storage::owner_fixture::TestPlatform;
@@ -15,14 +16,14 @@ use crate::storage::{
     EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
 };
 
-/// The bytes of a REMOVE body and of an INSERT body ahead of its extent words, as the delta codec writes them. A fill that replaces a member appends both in one REPLACE, the widest record of a fill; a fill of a new key appends the INSERT alone. Working values: a case holds [`blocks`] to the product's packing of REPLACE records.
+/// The bytes of a REMOVE body and of an INSERT body ahead of its extent words, as the delta codec writes them. A fill that displaces a member, the visible object of its key's fingerprint, appends both in one REPLACE, the widest record of a fill; a fill that displaces none appends the INSERT alone. Working values: a case holds [`blocks`] to the product's packing of REPLACE records.
 const REMOVE_BYTES: usize = 57;
 const INSERT_BYTES: usize = 72;
 
 /// The payload bytes of a block that [`blocks`] counts for no record: the block's ten bytes ahead of its first part, one more part's header where a record continues into the block, and a tail too short for a part's header and a byte.
 const BLOCK_SPARE: usize = 10 + 2 * PART_HEADER;
 
-/// The flush interval of the tenure's log, in nanoseconds of the storage's clock. The tenure's storage reads a clock that stands still, so no open block reaches this age: a block seals when it is full or at a capture pass's start. A working value.
+/// The flush interval of the tenure's log, in nanoseconds of the storage's clock. The tenure's storage reads a clock that stands still, so no open block reaches this age: a block seals when it is full or at a capture pass's start. The volume's writer sets the retry of a stage that took no block, for want of a checkpoint unit's authorization, of a maintenance buffer or of the recovery I/O share, one interval ahead, a reading this clock never gives: that sealed block and each block behind it then stay unwritten for the rest of the tenure, and the log refuses a fill once [`QUEUE_BLOCKS`] blocks stand unwritten. A block whose write failed is staged again with no wait. A working value.
 const FLUSH_NS: u64 = 1;
 
 /// The blocks the tenure's log holds unwritten at once, the open one among them; an append past them is refused. A working value.
@@ -32,7 +33,7 @@ const QUEUE_BLOCKS: usize = 64;
 const STALL_NS: u64 = 1 << 40;
 
 /// One above the extent words of the widest entry a fill of `shape` records: the rows the cell's layout counts for one key.
-pub(super) fn extents(shape: &Shape) -> Result<usize, String> {
+fn extents(shape: &Shape) -> Result<usize, String> {
     Ok(shape.largest()?.div_ceil(EXTENT_PAYLOAD as usize) + 1)
 }
 
@@ -89,7 +90,7 @@ impl Planned {
         delta_blocks(&self.layout)
     }
 
-    /// The storage and index configurations of the tenure's cold open: the cell's cold plan of the shape, with the volume's metadata units and its payload taken from this plan's layout.
+    /// The storage and index configurations of the tenure's cold open: the cell's cold plan of the shape, with the volume's metadata units and its payload taken from this plan's layout, and its sequence arena counted over that payload.
     fn configs(&self) -> Result<(ValidatedConfig, ValidatedIndex), String> {
         let (shape, layout) = (&self.shape, self.layout);
         let payload = shape.payload(&layout)?;
@@ -105,7 +106,13 @@ impl Planned {
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;
         volume.metadata_commands = values.metadata_commands;
-        volume.block_roots = shape.roots()?;
+        let widest = (largest as u64).div_ceil(EXTENT_PAYLOAD);
+        let objects = (slots as u64).min(payload as u64 / EXTENT_PAYLOAD);
+        let large = if widest > 1 { objects } else { 0 };
+        let roots = large.checked_mul(block_bytes(block_order(widest.max(2))));
+        let roots = roots.and_then(|bytes| usize::try_from(bytes.div_ceil(ROOT_BYTES)).ok());
+        let roots = roots.filter(|&roots| roots <= crate::storage::blocks::ROOT_LIMIT);
+        volume.block_roots = roots.ok_or("classes: the sequence arena")?;
         let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
         (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
         if let Some(cpus) = shape.cpus {
