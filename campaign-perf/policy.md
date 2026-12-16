@@ -221,7 +221,8 @@ holds.
   the busy turns of the owner's thread over the saturation phase. Work that a change
   moves outside it is no saving, though `busy_ns_per_hit` falls by it: work moved to
   another thread or process, into a turn whose poll hands the loop no read event, or
-  outside the phase.
+  outside the phase. The audit's lens on a kept change reads whether the change moves a
+  verification out of a busy turn, and the audit refuses a change that does.
 - The owner's thread polls the volume with no sleep between polls, and the volume
   keeps its limit of 16,000 operations a second. A change of either reopens what the
   metric reads.
