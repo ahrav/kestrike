@@ -64,7 +64,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::action::ActionKind;
 use super::bounds::{HISTORY_BOUND, SEARCH_BOUND, SearchBudget};
-use super::candidates::{ConstraintsOf, Derived, constraints, key_ops, searched_keys};
+use super::candidates::{ConstraintsOf, Derived, Start, constraints, key_ops, searched_keys};
 use super::checker::{implied_ends, judge_rows};
 use super::content::Geometry;
 use super::history::admit_rows;
@@ -589,8 +589,11 @@ impl Continuation {
         }
         let all: Vec<&Row> = self.rows.iter().collect();
         let initial = Frontier::default();
-        let search = |key: KeyId, ops: &[&Row], constrain: ConstraintsOf<'_>| {
-            let carried = self.keys.get(&key).unwrap_or(&initial);
+        let search = |key: KeyId, ops: &[&Row], constrain: ConstraintsOf<'_>, start: Start| {
+            let carried = match start {
+                Start::Carried => self.keys.get(&key).unwrap_or(&initial),
+                Start::Fresh => &initial,
+            };
             if let Some(violation) = carried.failed {
                 return Ok(Err(named_at_judgment(violation, ops, constrain)));
             }
