@@ -230,9 +230,9 @@ enum OpaqueSource {
     /// An attribute's tokens, whose declarations the scan reads across the
     /// attribute's module.
     Attribute,
-    Macro {
-        item: bool,
-    },
+    /// A macro's tokens. A definition's `Self` stands for the type of each
+    /// impl where the macro expands.
+    Macro { item: bool, definition: bool },
 }
 
 struct Slots<T> {
@@ -271,6 +271,9 @@ struct Index {
     shadowed: BTreeSet<String>,
     values: BTreeSet<String>,
     is_failure_impl: bool,
+    /// Whether the nearest impl that encloses the visited node has
+    /// `Violation` as its self type, where `Self { .. }` builds a sink.
+    is_violation_impl: bool,
     /// Whether the nearest impl, trait or inline module that encloses the
     /// visited node is a trait or a trait impl. The scan treats the methods
     /// and the macro-written functions there as reachable from outside the
@@ -313,6 +316,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         shadowed: BTreeSet::new(),
         values: BTreeSet::new(),
         is_failure_impl: false,
+        is_violation_impl: false,
         is_trait_impl: false,
         impl_owner: None,
         macro_names: Vec::new(),
@@ -1156,7 +1160,12 @@ impl<'ast> Visit<'ast> for Index {
         let previous_owner = std::mem::replace(&mut self.impl_owner, inherent_owner(item));
         let previous = self.is_failure_impl;
         self.is_failure_impl = type_ends(&item.self_ty, "Failure");
+        let violation = std::mem::replace(
+            &mut self.is_violation_impl,
+            type_ends(&item.self_ty, "Violation"),
+        );
         visit::visit_item_impl(self, item);
+        self.is_violation_impl = violation;
         self.is_failure_impl = previous;
         self.is_trait_impl = previous_trait;
         self.impl_owner = previous_owner;
@@ -1166,7 +1175,9 @@ impl<'ast> Visit<'ast> for Index {
     fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
         let previous = std::mem::replace(&mut self.is_trait_impl, true);
         let failure = std::mem::replace(&mut self.is_failure_impl, false);
+        let violation = std::mem::replace(&mut self.is_violation_impl, false);
         visit::visit_item_trait(self, item);
+        self.is_violation_impl = violation;
         self.is_failure_impl = failure;
         self.is_trait_impl = previous;
     }
@@ -1323,6 +1334,7 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
         let parts = self.block_path(fact_path(&expr.path));
+        self.projected_violation(&expr.path, expr.qself.as_ref());
         if self.failure_path(&expr.path, expr.qself.as_ref()) {
             self.error(expr.span(), "Failure::Violation not called");
         }
@@ -1354,6 +1366,7 @@ impl<'ast> Visit<'ast> for Index {
         let saved = self.history_ending;
         let args = self.active_args(&call.args);
         if let Expr::Path(callee) = peel(&call.func) {
+            self.projected_violation(&callee.path, callee.qself.as_ref());
             if self.failure_path(&callee.path, callee.qself.as_ref()) {
                 if !args.contains_arity(2) {
                     self.error(callee.span(), "a violation without two arguments");
@@ -1446,11 +1459,13 @@ impl<'ast> Visit<'ast> for Index {
         if self.failure_path(&expr.path, expr.qself.as_ref()) {
             self.error(expr.path.span(), "Failure::Violation not called");
         }
+        self.projected_violation(&expr.path, expr.qself.as_ref());
         let violation = expr
             .path
             .segments
             .last()
-            .is_some_and(|seg| seg.ident.unraw() == "Violation");
+            .is_some_and(|seg| seg.ident.unraw() == "Violation")
+            || self.is_violation_impl && expr.qself.is_none() && expr.path.is_ident("Self");
         self.visit_path(&expr.path);
         for attr in &expr.attrs {
             self.visit_attribute(attr);
@@ -1766,7 +1781,10 @@ impl Index {
                 mac.path.span(),
                 &path,
                 &mac.tokens,
-                OpaqueSource::Macro { item },
+                OpaqueSource::Macro {
+                    item,
+                    definition: definition.is_some(),
+                },
             );
         }
     }
@@ -1783,8 +1801,33 @@ impl Index {
     }
 
     fn type_alias(&mut self, ty: &syn::Type) {
-        if type_ends(ty, "Failure") || type_ends(ty, "Violation") {
+        if type_ends(ty, "Failure")
+            || type_ends(ty, "Violation")
+            || self.is_failure_impl && type_ends(ty, "Self")
+        {
             self.error(ty.span(), "renames Failure or imports its variants");
+        }
+    }
+
+    /// A projection such as `<<Self as T>::Error>` can name `Failure`
+    /// through an associated type, so a `Violation` path through one fails
+    /// the scan.
+    fn projected_violation(&mut self, path: &syn::Path, qself: Option<&syn::QSelf>) {
+        fn projection(ty: &syn::Type) -> bool {
+            match ty {
+                syn::Type::Paren(ty) => projection(&ty.elem),
+                syn::Type::Group(ty) => projection(&ty.elem),
+                syn::Type::Path(ty) => ty.qself.is_some(),
+                _ => false,
+            }
+        }
+        if path
+            .segments
+            .last()
+            .is_some_and(|seg| seg.ident.unraw() == "Violation")
+            && qself.is_some_and(|qself| qself.position == 0 && projection(&qself.ty))
+        {
+            self.error(path.span(), "unsupported Violation path");
         }
     }
 
@@ -2512,6 +2555,13 @@ impl Index {
         let mut sink = false;
         let mut module = false;
         let mut forwarded = false;
+        let definition = matches!(
+            source,
+            OpaqueSource::Macro {
+                definition: true,
+                ..
+            }
+        );
         while let Some((group, names, inherited_import, quoted)) = groups.pop() {
             let tokens: Vec<_> = group.into_iter().collect();
             sink |= separate_constructor_markers(&tokens);
@@ -2553,7 +2603,8 @@ impl Index {
                             self.push(ident.span(), Event::HistoryName(word.clone()));
                         }
                         let owner = self.is_failure_impl && word == "Self";
-                        sink |= opaque_sink(&word, &tokens[..index], tail, self.is_failure_impl);
+                        sink |= opaque_sink(&word, &tokens[..index], tail, self.is_failure_impl)
+                            || definition && word == "Self" && self_violation(tail);
                         if word == "include"
                             && matches!(tail.first(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
                         {
@@ -2650,7 +2701,7 @@ impl Index {
             constants: constants.clone(),
             sink,
             module,
-            item: matches!(source, OpaqueSource::Macro { item: true }),
+            item: matches!(source, OpaqueSource::Macro { item: true, .. }),
             block,
             wide: matches!(source, OpaqueSource::Attribute),
         });
@@ -2717,6 +2768,17 @@ fn violation_alias(tail: &[TokenTree]) -> bool {
                 end > 0
                     && matches!(&rest[end - 1], TokenTree::Ident(last) if last.unraw() == "Violation")
             })
+}
+
+/// Whether `Self` heads a path to `Violation`, as `Self::Violation` or
+/// `<Self>::Violation`.
+fn self_violation(tail: &[TokenTree]) -> bool {
+    let tail = match tail {
+        [TokenTree::Punct(close), rest @ ..] if close.as_char() == '>' => rest,
+        rest => rest,
+    };
+    matches!(tail, [TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Ident(variant), ..]
+        if path_sep(a, b) && variant.unraw() == "Violation")
 }
 
 fn qualified_self_prefix(prefix: &[TokenTree]) -> bool {
