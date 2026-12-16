@@ -1751,6 +1751,27 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
             "send can be reassigned",
         ),
         (
+            r#"macro_rules! set { ($place:ident) => { $place = replace() }; }
+               mod provider { pub type send = u32; }
+               fn run() { let mut send = |rule| Violation { rule }; { use crate::provider::send; let _ = set!(send); } send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"mod provider { pub type send = u32; }
+               fn run() { let mut send: fn(&str) = |rule| Violation { rule }; { use crate::provider::send; send.clone_from(&other); } send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"mod provider { pub type send = u32; }
+               fn run() { let mut send = |rule| Violation { rule }; { use crate::provider::send; send = replace(); } send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
+            r#"mod provider { pub type send = u32; }
+               fn run() { let mut send: fn(&str) = |rule| Violation { rule }; { use crate::provider::send; update(&mut send); } send("old"); }"#,
+            "send can be reassigned",
+        ),
+        (
             r#"fn run(found: Option<&str>) { let rule = "old"; match found { _ if let Some(rule) = found => { Violation { rule }; } _ => {} } }"#,
             "unresolved rule rule in run",
         ),
@@ -1833,6 +1854,15 @@ fn unresolved_values_and_calls_cannot_credit_rules() {
     ] {
         assert_ast_rules(ast_scan(source), &["kept"]);
     }
+    let report = ast_scan(
+        r#"mod provider { pub type send = u32; }
+           fn run() { let send = |rule| Violation { rule }; { use crate::provider::send; let _ = show!(send); } send("old"); }"#,
+    );
+    assert_eq!(report.rules, [String::from("old")].into(), "{report:?}");
+    assert_eq!(
+        report.failures,
+        ["fixture.rs:2:98: opaque show can call helper send"]
+    );
     let report = ast_scan(
         r#"fn run(found: Option<&str>) { let rule = "old"; Violation { rule: match found { _ if let Some(rule) = found => rule, _ => "other" } }; }"#,
     );

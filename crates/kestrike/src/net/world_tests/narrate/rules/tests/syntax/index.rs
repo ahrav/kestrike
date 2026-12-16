@@ -1269,11 +1269,28 @@ impl Index {
     }
 
     fn mark_name(&mut self, name: &str) {
-        match self.lookup(name) {
-            Some(Binding::Rule(bound, _)) => bound.changed.store(true, Relaxed),
-            Some(&Binding::Callable(id, Callee::Closure { .. })) => self.mark_reassigned(id),
-            Some(Binding::Callable(_, Callee::Item) | Binding::Undetermined(_)) | None => {}
+        if let Some(Binding::Rule(bound, _)) = self.lookup(name) {
+            bound.changed.store(true, Relaxed);
+        } else if let Some((id, _)) = self.bound_closure(name) {
+            self.mark_reassigned(id);
         }
+    }
+
+    fn bound_closure(&self, name: &str) -> Option<(usize, bool)> {
+        let id = match self.lookup(name)? {
+            &Binding::Callable(id, Callee::Closure { mutable }) => return Some((id, mutable)),
+            &Binding::Undetermined(id) => id,
+            _ => return None,
+        };
+        self.scopes
+            .iter()
+            .flat_map(BTreeMap::values)
+            .find_map(|binding| match binding {
+                &Binding::Callable(found, Callee::Closure { mutable }) if found == id => {
+                    Some((id, mutable))
+                }
+                _ => None,
+            })
     }
 
     fn mark_reassigned(&mut self, id: usize) {
@@ -1332,7 +1349,7 @@ impl Index {
 
     /// A method call or an expression macro can replace a closure that a `let mut` binds.
     fn mark_closure(&mut self, name: &str) {
-        if let Some(&Binding::Callable(id, Callee::Closure { mutable: true })) = self.lookup(name) {
+        if let Some((id, true)) = self.bound_closure(name) {
             self.mark_reassigned(id);
         }
     }
