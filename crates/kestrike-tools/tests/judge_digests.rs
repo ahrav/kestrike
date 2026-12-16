@@ -3802,8 +3802,9 @@ fn the_inventory_of_the_chaos_digests_names_each_build_input_and_derives_each_di
         [".github/workflows/agent-checks.yml", "Cargo.lock"],
         "the digests hold the workflow as its pin line and the lock file as its closure"
     );
-    let bytes_at =
-        |path: &str| fs::read(top().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let bytes_at = |path: &str| {
+        checkout(&format!("../../{path}")).unwrap_or_else(|| panic!("{path} is a file"))
+    };
     for path in CONTRACT {
         rows.push((path.to_owned(), hexdigest(&bytes_at(path))));
     }
