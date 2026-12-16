@@ -36,16 +36,15 @@ fn a_bare_constant_reads_its_import_and_never_its_ancestry() {
         &scan("fn run() { Failure::Violation(0, RULE_TEXT); }"),
         &["parent/child.rs:1:12: ambiguous rule constant RULE_TEXT"],
     );
-    for child in ["use crate::absent::RULE_TEXT;\nfn run() { Failure::Violation(0, RULE_TEXT); }"] {
-        let report = scan(child);
-        assert!(report.rules.is_empty(), "{child}: {report:?}");
-        assert_eq!(report.failures.len(), 1, "{child}: {report:?}");
-        assert!(
-            report.failures[0].starts_with("parent/child.rs:2:12: cannot resolve")
-                && report.failures[0].ends_with("imported rule constant RULE_TEXT"),
-            "{child}: {report:?}"
-        );
-    }
+    let child = "use crate::absent::RULE_TEXT;\nfn run() { Failure::Violation(0, RULE_TEXT); }";
+    let report = scan(child);
+    assert!(report.rules.is_empty(), "{child}: {report:?}");
+    assert_eq!(report.failures.len(), 1, "{child}: {report:?}");
+    assert!(
+        report.failures[0].starts_with("parent/child.rs:2:12: cannot resolve")
+            && report.failures[0].ends_with("imported rule constant RULE_TEXT"),
+        "{child}: {report:?}"
+    );
     assert_ast_refusals(
         &scan(
             "const RULE_TEXT: &str = concat!(\"own\");\nfn run() { Failure::Violation(0, RULE_TEXT); }",

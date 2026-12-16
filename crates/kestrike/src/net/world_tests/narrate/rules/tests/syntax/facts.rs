@@ -126,10 +126,15 @@ pub(super) enum Event {
     },
     Call(Call),
     Reference(Vec<String>, Option<usize>),
+    /// A `use` binding: the name it binds, the path it names from the
+    /// import's module, a leading empty segment for a rooted path, and the
+    /// block it stands in, if any.
     PathImport {
         name: String,
         source: Vec<String>,
         block: Option<(Place, Place)>,
+        /// Whether the binding names a module or a type alone, as an alias
+        /// of `self`, `crate` or `super` does.
         type_only: bool,
         /// Whether the import stands under a `cfg` predicate the scan
         /// cannot decide.

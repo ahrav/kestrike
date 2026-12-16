@@ -3677,7 +3677,7 @@ fn a_use_item_the_parser_keeps_verbatim_fails_the_scan() {
         "const RULE_TEXT: &str = \"own\";\nuse {::std::fmt, crate::sibling::{self}};\nfn run() { Failure::Violation(0, sibling::RULE_TEXT); }".to_owned(),
         format!("{helper}\nuse {{::std::fmt, crate::sibling::{{self as send}}}};\nfn run() {{ send(\"actual\"); }}"),
         format!("{helper}\nfn run() {{ {{ use {{::std::fmt, crate::wire::send}}; send(\"actual\"); }} }}"),
-        format!("fn run() {{ let rule = \"outer\"; {{ use {{::std::fmt, crate::wire::rule}}; Violation {{ rule }}; }} }}"),
+        "fn run() { let rule = \"outer\"; { use {::std::fmt, crate::wire::rule}; Violation { rule }; } }".to_owned(),
     ] {
         let report = ast_fixture(&[("fixture.rs", &source), sibling], false).scan();
         assert!(
@@ -3878,7 +3878,8 @@ fn a_conditional_block_binding_leaves_the_outer_helper_reported() {
 fn a_dead_route_contributes_no_owner_and_drops_its_children() {
     let live = "pub fn raise() { Failure::Violation(0, \"live\"); }";
     let raise = |rule: &str| format!("pub fn raise() {{ Failure::Violation(0, \"{rule}\"); }}");
-    let cases: Vec<(Vec<(&str, String)>, &[&str])> = vec![
+    type Case<'a> = (Vec<(&'a str, String)>, &'a [&'a str]);
+    let cases: Vec<Case<'_>> = vec![
         (
             vec![
                 ("lib.rs", "#[cfg(any())] mod dead; mod live;".into()),
