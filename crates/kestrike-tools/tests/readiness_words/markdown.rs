@@ -194,6 +194,7 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
             None if !text.is_empty() => brackets.first = Some((marks, column)),
             Some(first) if tabled || !continues(text, (marks, column), first) => {
                 brackets.carried = brackets.open;
+                brackets.first = Some((marks, column));
             }
             _ => {}
         }
@@ -208,6 +209,9 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
             brackets = Brackets::default();
         } else if line.bytes().find(|byte| !CONTAINER.contains(byte)) == Some(b'#') {
             brackets.carried = brackets.open;
+        }
+        if marks > 0 && closed(text) {
+            brackets.first = None;
         }
         if blank {
             width = None;
@@ -337,22 +341,32 @@ fn quotes(line: &str, listed: bool) -> (usize, usize, &str) {
     (count, column, rest)
 }
 
+fn content(text: &str) -> Option<&str> {
+    let rest = &text[item(text)?..];
+    (rest.is_empty() || rest.starts_with([' ', '\t'])).then(|| rest.trim_start_matches([' ', '\t']))
+}
+
+fn closed(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(inner) = content(rest) {
+        rest = inner;
+    }
+    let ruled = |mark: u8| {
+        rest.bytes()
+            .all(|byte| byte == mark || matches!(byte, b' ' | b'\t'))
+    };
+    match rest.bytes().next() {
+        None | Some(b'#') => true,
+        Some(mark @ (b'=' | b'-' | b'*' | b'_')) => ruled(mark),
+        Some(_) => false,
+    }
+}
+
 fn continues(text: &str, marks: (usize, usize), first: (usize, usize)) -> bool {
     if marks.0 > first.0 || (marks.0 > 0 && marks.1 != first.1) {
         return false;
     }
-    let bytes = text.as_bytes();
-    let ruled = |mark: u8| {
-        bytes
-            .iter()
-            .all(|&byte| byte == mark || matches!(byte, b' ' | b'\t'))
-    };
-    let apart = |at: usize| matches!(bytes.get(at), None | Some(b' ' | b'\t'));
-    match bytes.first() {
-        None | Some(b'>' | b'#') => false,
-        Some(&mark @ (b'=' | b'-' | b'*' | b'_')) if ruled(mark) => false,
-        Some(_) => item(text).is_none_or(|length| !apart(length)),
-    }
+    !(closed(text) || text.starts_with('>') || content(text).is_some())
 }
 
 /// `opens` returns the fence that `line`, a line outside a fenced block, opens, and `None` for a

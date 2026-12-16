@@ -1843,11 +1843,15 @@ and closes on one line, and it refuses:
   quote, or the mark of a block behind more than three spaces or a tab. So the reader refuses a
   `](` whose `[` stands ahead of such a line, or in another cell of its table's row, since a
   page can show the parentheses of that `](` as text. It takes a line as text of its paragraph
-  where the line stands outside a table, holds at most the quote marks of the paragraph's first
-  line with the first mark at the same place, and opens its text with a character other than
+  where the line stands outside a table, holds at most the quote marks of the line that opens
+  that text with the first mark at the same place, and opens its text with a character other than
   `>` and `#`, with no list mark ahead of white space and with no line of `=`, `-`, `*` or `_`
   among blanks and tabs; a line that opens with `#` behind such marks also ends the text of
-  its own `[`. Inside a link's parentheses it also
+  its own `[`. Every other line opens a text of its own, and the reader holds the lines below
+  it to that line's quote marks. Behind a line with a quote mark whose text, behind its list
+  marks, is empty, opens with `#` or is such a line of `=`, `-`, `*` or `_`, the next line that
+  holds text opens one, since a page ends an empty list item, a heading, a thematic break and
+  a line under a heading with the line. Inside a link's parentheses it also
   refuses a backtick, `<`, `$`, `![` and an unescaped `[`, which a page that shows the
   parentheses reads as the opener of a link behind them. It refuses a `](` whose `]` closes a
   `[` ahead of a closed link where a later `[` of the paragraph stands behind that link, since a

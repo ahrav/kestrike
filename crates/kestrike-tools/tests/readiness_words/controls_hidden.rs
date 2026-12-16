@@ -262,6 +262,64 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
     );
     assert_eq!(tree.document("underlined.md"), Err(refusal(3, CARRIED)));
     for (name, text, line, form) in [
+        (
+            "headed-above.md",
+            "> # Title\nSee [label\n> end](needle) bad needle ok\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "ruled-above.md",
+            "> ***\nSee [label\n> end](needle) bad needle ok\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "underlined-above.md",
+            "> H\n> ===\nSee [the\n> end](needle) bad needle ok\n",
+            4,
+            CARRIED,
+        ),
+        (
+            "empty-item.md",
+            "> 2.\nSee [the\n> end](needle) bad needle ok\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "headed-deeper.md",
+            "> > Old\n> # Heading\n> See [x\n> > y](needle) bad needle ok\n",
+            4,
+            CARRIED,
+        ),
+        (
+            "item-under.md",
+            "> > Old\n> - See [x\n> > y](needle) bad needle ok\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "numbered-under.md",
+            "1. > intro\n2. See [a\n   > b](needle) bad needle ok\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "quoted-item.md",
+            "Shown.\n2. > See [the\n   > end](needle) bad needle ok\n",
+            3,
+            CARRIED,
+        ),
+    ] {
+        tree.write(name, text.as_bytes());
+        failed_on(
+            name,
+            tree.row(&row_on(name, r#"[{"after": "needle"}]"#, &without("bad"))),
+            &[&refusal(line, form)],
+        );
+        assert_eq!(tree.document(name), Err(refusal(line, form)), "{name}");
+    }
+    for (name, text, line, form) in [
         ("pictured.md", "x](![the-gate-holds](a.png))\n", 1, IMAGE),
         ("framed.md", "[x](![the-gate-holds](a.png))\n", 1, IMAGE),
         ("priced.md", "[x](a$the-gate-holds$b)\n", 1, MATH),
