@@ -16,10 +16,10 @@ use super::placement::{Place, Required, Resolved};
 use super::quint_cases::Runner;
 use super::records::{keyed, malformed, records_of};
 use super::report::Refusal;
+use super::rooting::{Rooting, rooting};
 use super::shared::nonblank;
 use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
-use super::witnesses::{Rooting, rooting};
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
 use crate::control_text::{Reader, Start};
@@ -503,7 +503,7 @@ impl<'a> Catalog<'a> {
             Rooting::First | Rooting::Binary if holder => Origin::Roots,
             Rooting::First => Origin::Library,
             Rooting::Binary => Origin::Binary,
-            Rooting::Tests | Rooting::Elsewhere(_) | Rooting::Unbuilt => {
+            Rooting::Tests | Rooting::Elsewhere(_) | Rooting::Unbuilt | Rooting::Unread(_) => {
                 Origin::Target(target.to_owned())
             }
         }))

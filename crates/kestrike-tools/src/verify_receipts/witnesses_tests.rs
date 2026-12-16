@@ -12,7 +12,7 @@ use crate::paths::tests::Scratch;
 use crate::selector::parse_listing;
 use crate::text::Text;
 
-fn written(top: &Path, files: &[(&str, &[u8])]) {
+pub(super) fn written(top: &Path, files: &[(&str, &[u8])]) {
     for (name, bytes) in files {
         let path = top.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

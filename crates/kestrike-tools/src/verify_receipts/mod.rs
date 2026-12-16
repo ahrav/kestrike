@@ -67,6 +67,7 @@ mod regression;
 mod rejudge;
 mod report;
 mod results;
+mod rooting;
 mod rows;
 #[cfg(target_os = "linux")]
 mod saved;

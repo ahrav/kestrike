@@ -15,6 +15,7 @@ use regex::Regex;
 use super::evidence::read_committed;
 use super::fault::Fault;
 use super::lane::{Arch, LaneRoot};
+use super::rooting::rooting;
 use super::shared::{READ_LIMIT, spelled};
 use super::values::listed;
 use crate::classes::{WORD, compiled, is_word};
@@ -37,7 +38,7 @@ static TREE_TARGET: LazyLock<Regex> = LazyLock::new(|| {
 ///
 /// `component` returns a `ValueError` fault if `name` is empty, equals `.` or `..`, or contains
 /// `/` or NUL.
-fn component<'n>(name: &'n str, what: &str) -> Result<&'n str, Fault> {
+pub(super) fn component<'n>(name: &'n str, what: &str) -> Result<&'n str, Fault> {
     if matches!(name, "" | "." | "..") || name.contains(['/', '\0']) {
         let shown = python::repr_3_9(&Value::String(Text::from(name)));
         return Err(Fault::new(
@@ -55,7 +56,7 @@ fn component<'n>(name: &'n str, what: &str) -> Result<&'n str, Fault> {
 ///
 /// `source_text` returns the fault of [`read_committed`], and a `UnicodeDecodeError` fault for
 /// bytes outside UTF-8.
-fn source_text(path: &Path) -> Result<String, Fault> {
+pub(super) fn source_text(path: &Path) -> Result<String, Fault> {
     decoded(path).map(newlines)
 }
 
@@ -90,8 +91,7 @@ fn root_text(path: &Path) -> Result<String, Fault> {
 }
 
 /// `tree_targets` collects names from `crates/<crate>/Cargo.toml` wherever a matching `name`
-/// line directly precedes a `path` line for a file `src/<word>.rs`. Such a target compiles the
-/// library's module tree under its own root.
+/// line directly precedes a `path` line for `src/<word>.rs`.
 ///
 /// # Errors
 ///
@@ -177,122 +177,6 @@ pub fn rooted_in_tests(top: &Path, krate: &str, target: &str) -> Result<bool, Fa
     Ok(!library && !tree_targets(top, krate)?.contains(target))
 }
 
-/// Where the sources of a required target that another crate's record cites are read from, by
-/// the crate's manifest.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Rooting {
-    /// The crate's first root, `lib.rs` ahead of `main.rs`: the library target, and a target of
-    /// [`tree_targets`] whose manifest path is not the crate's binary root.
-    First,
-    /// The crate's binary root: a target of [`tree_targets`] whose manifest path is `src/main.rs`.
-    Binary,
-    /// `tests/<target>.rs`: a `[[test]]` table of the target's name with that path or with none,
-    /// or no such table where the manifest leaves automatic discovery on and the file stands.
-    Tests,
-    /// A `[[test]]` table of the target's name roots it at the path held here, which is not
-    /// `tests/<target>.rs`.
-    Elsewhere(String),
-    /// The manifest builds no test target of the name: no `[[test]]` table names it, and
-    /// automatic discovery is off or no file `tests/<target>.rs` stands.
-    Unbuilt,
-}
-
-/// What `line` of a manifest assigns to `key` as a string: `Some(Some(text))` for a basic or a
-/// literal string, with any spaces around the key and the `=` and with a comment behind the
-/// value, `Some(None)` for a value of another form, and `None` for a line that does not assign
-/// the key.
-impl Rooting {
-    /// Why a reader that takes `tests/<target>.rs` for the root of `target` of the crate `krate`
-    /// reads no test there: the words for a target the manifest roots at another file, with
-    /// `read` for what the reader takes from the flat file, and for a target the manifest does
-    /// not build. `None` for every other rooting. The admission and the listing reader refuse
-    /// by these words, so neither takes a flat file for a target declared elsewhere.
-    pub fn refusal(&self, krate: &str, target: &str, read: &str) -> Option<String> {
-        match self {
-            Self::Elsewhere(path) => Some(format!(
-                "the manifest of {krate} roots {target} at {path}, and {read} is read from \
-                 tests/{target}.rs alone"
-            )),
-            Self::Unbuilt => Some(format!(
-                "the manifest of {krate} builds no test target {target} at tests/{target}.rs"
-            )),
-            Self::First | Self::Binary | Self::Tests => None,
-        }
-    }
-}
-
-fn assigned<'l>(line: &'l str, key: &str) -> Option<Option<&'l str>> {
-    let value = line.trim_start().strip_prefix(key)?;
-    let value = value.trim_start().strip_prefix('=')?.trim();
-    let quoted = ['"', '\''].into_iter().find_map(|quote| {
-        let (text, behind) = value.strip_prefix(quote)?.split_once(quote)?;
-        let behind = behind.trim_start();
-        (behind.is_empty() || behind.starts_with('#')).then_some(text)
-    });
-    Some(quoted)
-}
-
-/// `rooting` returns how the manifest of the crate `krate` roots `target`. It reads the tables
-/// of the manifest by their lines: a table opens at a line that starts with `[`, and holds the
-/// lines that assign its `name` and its `path` a string and, for `[package]`, a line that sets
-/// `autotests` to `false`. A `path` of a `[[test]]` table that names the target and is written
-/// in another form than one string counts as a path elsewhere. The library target reads no
-/// manifest. It resolves no root
-/// beyond these: a target the manifest roots at another file is told apart, not followed.
-///
-/// # Errors
-///
-/// `rooting` propagates manifest read faults and the fault of the status lookup of
-/// `tests/<target>.rs`, and returns a `ValueError` if `krate` or `target` is empty, equals `.`
-/// or `..`, or contains `/` or NUL.
-pub fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, Fault> {
-    let target = component(target, "target")?;
-    if target == component(krate, "crate")?.replace('-', "_") {
-        return Ok(Rooting::First);
-    }
-    let package = top.join("crates").join(krate);
-    let text = source_text(&package.join("Cargo.toml"))?;
-    let (mut automatic, mut binary, mut test) = (true, false, None);
-    let (mut table, mut name, mut path) = ("", None, None);
-    for line in text.lines().chain(["["]) {
-        let line = line.trim();
-        if line.starts_with('[') {
-            if name == Some(target) {
-                binary |= path == Some("src/main.rs");
-                if table == "[[test]]" {
-                    test = Some(path.map(str::to_owned));
-                }
-            }
-            (table, name, path) = (line, None, None);
-        } else if let Some(found) = assigned(line, "name") {
-            name = found;
-        } else if let Some(found) = assigned(line, "path") {
-            path = Some(found.unwrap_or(line));
-        } else if table == "[package]" {
-            let spaced = |letter: &char| !letter.is_whitespace();
-            let set: String = line.chars().filter(spaced).collect();
-            automatic &= !set.starts_with("autotests=false");
-        }
-    }
-    if TREE_TARGET
-        .captures_iter(&text)
-        .any(|found| &found[1] == target)
-    {
-        return Ok(if binary {
-            Rooting::Binary
-        } else {
-            Rooting::First
-        });
-    }
-    let flat = format!("tests/{target}.rs");
-    Ok(match test {
-        Some(Some(path)) if path != flat => Rooting::Elsewhere(path),
-        Some(_) => Rooting::Tests,
-        None if automatic && ownership::is_file(&package.join(&flat))? => Rooting::Tests,
-        None => Rooting::Unbuilt,
-    })
-}
-
 /// The library target, the crate's name with `_` for each `-`, and a target of [`tree_targets`]
 /// root in the crate's first root, `lib.rs` ahead of `main.rs`, with each sibling `include!`
 /// spliced, and resolve their modules under `crates/<crate>/src`. Any other target is
@@ -309,9 +193,10 @@ pub fn rooting(top: &Path, krate: &str, target: &str) -> Result<Rooting, Fault> 
 ///
 /// `libtest_root` propagates manifest and source read faults. It returns `IndexError` if a
 /// library or tree target lacks a crate root file, and `ValueError` if `krate` or `target` is
-/// empty, equals `.` or `..`, or contains `/` or NUL, or with the words of
-/// [`Rooting::refusal`] if the file `tests/<target>.rs` stands and the manifest does not build
-/// the target there. A target with no such file keeps the fault of the file's read. For the
+/// empty, equals `.` or `..`, or contains `/` or NUL. An existing `tests/<target>.rs` triggers
+/// a `ValueError` with [`super::rooting::Rooting::refusal`]'s message when the manifest
+/// omits the target or builds it from another path. If `tests/<target>.rs` is missing, the
+/// function propagates the read fault. For the
 /// root `tests/tools.rs` of a tools
 /// package it returns the faults of [`spliced`], each with the path it implicates: the listed
 /// directory for a listing that fails, the entry for one the build script refuses or whose

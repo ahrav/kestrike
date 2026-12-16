@@ -1,0 +1,227 @@
+//! A matching `[[test]]` table takes precedence over `package.autotests`.
+
+use super::{Rooting, rooting};
+use crate::paths::tests::Scratch;
+use crate::verify_receipts::fault::Fault;
+use crate::verify_receipts::witnesses_tests::written;
+
+const OPEN: &str = "[package]\nname = \"far\"\n";
+const CLOSED: &str = "[package]\nname = \"far\"\nautotests = false\n";
+const FLAT: &[&str] = &["tests/probe.rs"];
+
+fn rooted(manifest: &str, files: &[&str]) -> Result<Rooting, Fault> {
+    let scratch = Scratch::new("rooting");
+    let top = &scratch.0;
+    written(top, &[("crates/far/Cargo.toml", manifest.as_bytes())]);
+    for file in files {
+        let name = format!("crates/far/{file}");
+        written(top, &[(name.as_str(), b"#[test]\nfn runs() {}\n")]);
+    }
+    rooting(top, "far", "probe")
+}
+
+fn table(kind: &str, path: &str) -> String {
+    format!("\n[[{kind}]]\nname = \"probe\"\npath = {path}\n")
+}
+
+fn elsewhere(path: &str) -> Rooting {
+    Rooting::Elsewhere(path.to_owned())
+}
+
+fn unread(clause: &str) -> Rooting {
+    Rooting::Unread(clause.to_owned())
+}
+
+#[test]
+fn a_target_no_table_declares_is_rooted_by_discovery_alone() {
+    let metadata = "\n[package.metadata.x]\nname = \"probe\"\npath = \"src/main.rs\"\n";
+    let others = "\n[[bench]]\nname = \"probe\"\npath = \"benches/probe.rs\"\n\n\
+                  [[example]]\nname = \"probe\"\npath = \"src/main.rs\"\n\n\
+                  [[bin]]\nname = \"probe\"\n\n\
+                  [[test]]\nname = \"other\"\npath = \"tests/other.rs\"\n";
+    let rows = [
+        (OPEN.to_owned(), FLAT, Rooting::Tests),
+        (OPEN.to_owned(), &[][..], Rooting::Unbuilt),
+        (CLOSED.to_owned(), FLAT, Rooting::Unbuilt),
+        (format!("{OPEN}autotests = true\n"), FLAT, Rooting::Tests),
+        (format!("{OPEN}{metadata}{others}"), FLAT, Rooting::Tests),
+        (format!("{CLOSED}{metadata}"), FLAT, Rooting::Unbuilt),
+        (format!("{CLOSED}{others}"), FLAT, Rooting::Unbuilt),
+    ];
+    for (manifest, files, expected) in rows {
+        assert_eq!(rooted(&manifest, files), Ok(expected), "{manifest}");
+    }
+    let spelled = [
+        "[package] # note\nautotests = false\n",
+        "\u{feff}[ package ]\nautotests = false\n",
+        "[package]\nautotests = false # off\n",
+        "[package]\n  autotests=false\n",
+        "package.autotests = false\n",
+        "package = { autotests = false }\n",
+    ];
+    for manifest in spelled {
+        assert_eq!(rooted(manifest, FLAT), Ok(Rooting::Unbuilt), "{manifest}");
+    }
+}
+
+#[test]
+fn a_target_one_table_declares_is_rooted_by_that_table() {
+    let nested = "tests/nested/main.rs";
+    let rows = [
+        (
+            format!("{OPEN}\n[[test]] # note\nname = \"probe\"\npath = \"{nested}\"\n"),
+            elsewhere(nested),
+        ),
+        (
+            format!("{OPEN}\n[[ test ]]\n  name='probe'\n  path = '{nested}' # its root\n"),
+            elsewhere(nested),
+        ),
+        (
+            format!("test = [{{ name = \"probe\", path = \"{nested}\" }}]\n\n{OPEN}"),
+            elsewhere(nested),
+        ),
+        (
+            format!(
+                "{CLOSED}\n# [[test]]\n[[test]] # note\npath = \"tests/probe.rs\"\nname = \"probe\"\n"
+            ),
+            Rooting::Tests,
+        ),
+        (
+            format!("{CLOSED}\n[[test]]\nname = \"probe\"\n"),
+            Rooting::Tests,
+        ),
+        (
+            format!("{CLOSED}{}", table("bin", "\"tools/probe.rs\"")),
+            elsewhere("tools/probe.rs"),
+        ),
+        (
+            format!("{CLOSED}{}", table("bin", "\"tests/probe.rs\"")),
+            elsewhere("tests/probe.rs"),
+        ),
+        (
+            format!("{OPEN}{}", table("test", "\"src/lib.rs\"")),
+            Rooting::First,
+        ),
+        (
+            format!("{OPEN}{}", table("test", "\"src/unit.rs\"")),
+            Rooting::First,
+        ),
+        (
+            format!("{OPEN}{}", table("bin", "\"src/main.rs\"")),
+            Rooting::Binary,
+        ),
+        (
+            format!("{OPEN}{}", table("test", "\"./src//main.rs\"")),
+            Rooting::Binary,
+        ),
+    ];
+    for (manifest, expected) in rows {
+        assert_eq!(rooted(&manifest, FLAT), Ok(expected), "{manifest}");
+    }
+}
+
+#[test]
+fn a_path_names_the_flat_root_by_its_package_relative_components() {
+    let same = [
+        r#""tests/probe.rs""#,
+        r#""./tests/probe.rs""#,
+        r#""tests//probe.rs""#,
+        r#""tests/./probe.rs""#,
+        r#""tests\u002Fprobe.rs""#,
+        "'tests/probe.rs'",
+        r#""""tests/probe.rs""""#,
+    ];
+    for path in same {
+        let manifest = format!("{CLOSED}{}", table("test", path));
+        assert_eq!(rooted(&manifest, FLAT), Ok(Rooting::Tests), "{path}");
+    }
+    let other = [
+        "/tests/probe.rs",
+        "tests/../tests/probe.rs",
+        "../far/tests/probe.rs",
+        "tests/probe.rs/",
+        "tests/probe.rs/.",
+        "tests/other.rs",
+        "tests/probe/main.rs",
+        "Tests/probe.rs",
+        "src/deep/unit.rs",
+        "src/unit",
+        "",
+    ];
+    for path in other {
+        let manifest = format!("{OPEN}{}", table("test", &format!("\"{path}\"")));
+        assert_eq!(rooted(&manifest, FLAT), Ok(elsewhere(path)), "{path}");
+    }
+    let quoted = format!("{OPEN}{}", table("test", r#""""tests/other.rs""""#));
+    assert_eq!(rooted(&quoted, FLAT), Ok(elsewhere("tests/other.rs")));
+}
+
+#[test]
+fn a_declaration_that_roots_no_reader_is_refused_beside_a_flat_file() {
+    let untyped = "gives the target probe a path that is no string";
+    let twice = "declares the target probe more than once";
+    let flat = table("test", "\"tests/probe.rs\"");
+    let rows = [
+        (table("test", "[\"tests/probe.rs\"]"), untyped),
+        (table("test", "5"), untyped),
+        (table("bin", "{ file = \"src/main.rs\" }"), untyped),
+        (format!("{flat}{flat}"), twice),
+        (format!("{flat}\n[[test]]\nname = \"probe\"\n"), twice),
+        (format!("{flat}{}", table("bin", "\"src/main.rs\"")), twice),
+    ];
+    for (tables, clause) in rows {
+        let manifest = format!("{OPEN}{tables}");
+        let found = rooted(&manifest, FLAT).unwrap();
+        assert_eq!(found, unread(clause), "{manifest}");
+        let words = found.refusal("far", "probe", "a cited test");
+        assert_eq!(words, Some(format!("the manifest of far {clause}")));
+    }
+}
+
+#[test]
+fn a_manifest_that_is_no_package_s_declaration_is_a_fault() {
+    let unread = [
+        ("[package\n", ""),
+        ("name = \"far\"\n", "the manifest holds no [package] table"),
+        (
+            "package = \"far\"\n",
+            "the manifest holds no [package] table",
+        ),
+        (
+            "[package]\nautotests = \"false\"\n",
+            "package.autotests is no boolean",
+        ),
+        (
+            "test = [\"probe\"]\n\n[package]\n",
+            "test is no array of tables",
+        ),
+        (
+            "[package]\n\n[test]\nname = \"probe\"\n",
+            "test is no array of tables",
+        ),
+        ("bin = 5\n\n[package]\n", "bin is no array of tables"),
+        (
+            "[package]\n\n[[test]]\nname = 5\n",
+            "a [[test]] table holds no name that is a string",
+        ),
+        (
+            "[package]\n\n[[bin]]\npath = \"src/main.rs\"\n",
+            "a [[bin]] table holds no name that is a string",
+        ),
+    ];
+    for (manifest, words) in unread {
+        let fault = rooted(manifest, FLAT).unwrap_err();
+        assert_eq!(fault.class(), "ValueError", "{manifest:?}: {fault}");
+        let reason = fault.reason().to_str().unwrap();
+        let tail = format!("crates/far/Cargo.toml: {words}");
+        assert!(reason.contains(&tail), "{manifest:?}: {reason}");
+    }
+    let scratch = Scratch::new("rooting-names");
+    written(&scratch.0, &[("crates/far/Cargo.toml", OPEN.as_bytes())]);
+    for (krate, target) in [("..", "probe"), ("far", ""), ("far", "a/b")] {
+        let fault = rooting(&scratch.0, krate, target).unwrap_err();
+        assert_eq!(fault.class(), "ValueError", "{krate} {target}");
+    }
+    let fault = rooting(&scratch.0, "absent", "probe").unwrap_err();
+    assert_eq!(fault.class(), "FileNotFoundError");
+}

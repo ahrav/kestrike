@@ -1033,6 +1033,186 @@ fn a_test_another_crate_lists_is_read_from_the_one_root_of_its_target() {
     );
 }
 
+/// Crate `k` supplies the workspace catalog entry. A case replaces `TARGET` with a target from
+/// crate `far`.
+const FAR: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {}, "ordinary": {
+  "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
+  "far": {"required": {"TARGET": {"tests": ["c::t"]}}, "ignored": {}}}}"#;
+
+fn declaring(call: &str) -> String {
+    format!("mod c {{\n    #[test]\n    fn t() {{\n        assert!({call}())\n    }}\n}}\n")
+}
+
+fn far(target: &str, files: &[(&str, &str)], call: &str) -> Result<Vec<(String, String)>, Fault> {
+    let named: Vec<(String, &str)> = files
+        .iter()
+        .map(|(name, text)| (format!("crates/far/{name}"), *text))
+        .collect();
+    let mut sources = ROOTED_SOURCES[..2].to_vec();
+    sources.extend(named.iter().map(|(name, text)| (name.as_str(), *text)));
+    let inventory = json::parse(&FAR.replace("TARGET", target)).unwrap();
+    let control = control("c::t", &format!("assert!({call}())"));
+    let found = judging(&sources, &inventory, &[cites("a", &[], &[control])])?;
+    let own = found
+        .into_iter()
+        .filter(|(record, ..)| *record == Value::String(Text::from("a")));
+    Ok(own.map(|(_, code, reason)| (code, reason)).collect())
+}
+
+fn unrooted(target: &str, words: &str) -> Result<Vec<(String, String)>, Fault> {
+    let listed = format!("c::t is listed for the target {target} of crate far");
+    let reason = format!("{listed}, and the manifest of far {words}");
+    Ok(vec![("nonexistent-test".to_owned(), reason)])
+}
+
+fn lacking(call: &str) -> Result<Vec<(String, String)>, Fault> {
+    let reason = format!("'assert!({call}())' is absent from the attributes and body of c::t");
+    Ok(vec![("missing-violation".to_owned(), reason)])
+}
+
+#[test]
+fn a_table_header_roots_its_target_in_each_form_toml_gives_it() {
+    let spelled = "\u{feff}[ package ] # the package\nname = \"kit\"\nautotests = false\n\n\
+                   [[test]] # the cases\nname = \"cases\"\npath = \"tests/cases.rs\"\n\n\
+                   [[ test ]] # a nested root\nname = 'nested'\npath = 'tests/nested/main.rs'\n";
+    let inventory = json::parse(ROOTED).unwrap();
+    let judged = |manifest: &str, records: &[String]| -> Vec<(String, String)> {
+        let sources: Vec<(&str, &str)> = ROOTED_SOURCES
+            .iter()
+            .map(|&(name, text)| match name {
+                "crates/kit/Cargo.toml" => (name, manifest),
+                _ => (name, text),
+            })
+            .collect();
+        judged_in(&sources, &inventory, records)
+            .into_iter()
+            .filter(|(record, ..)| *record == Value::String(Text::from("a")))
+            .map(|(_, code, reason)| (code, reason))
+            .collect()
+    };
+    let built = [cites(
+        "a",
+        &["c::t"],
+        &[control("c::t", "assert!(cases())")],
+    )];
+    assert_eq!(judged(spelled, &built), []);
+    let controls = [
+        control("l::t", "assert!(launcher())"),
+        control("n::t", "assert!(flat())"),
+        control("q::t", "x"),
+    ];
+    let unbuilt = [cites("a", &[], &controls)];
+    let launcher = "l::t is listed for the target launcher of crate kit, and the manifest of kit \
+                    builds no test target launcher at tests/launcher.rs";
+    let nested = "n::t is listed for the target nested of crate kit, and the manifest of kit \
+                  roots nested at tests/nested/main.rs, and a cited test is read from \
+                  tests/nested.rs alone";
+    let ghost = "q::t is listed for the target ghost of crate kit, and the manifest of kit builds \
+                 no test target ghost at tests/ghost.rs";
+    let refused = |reasons: &[&str]| -> Vec<(String, String)> {
+        let reasons = reasons.iter();
+        reasons
+            .map(|reason| ("nonexistent-test".to_owned(), (*reason).to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        judged(spelled, &unbuilt),
+        refused(&[launcher, nested, ghost])
+    );
+    let discovering = spelled.replace("autotests = false\n", "");
+    assert_ne!(discovering, spelled);
+    assert_eq!(judged(&discovering, &unbuilt), refused(&[nested, ghost]));
+}
+
+#[test]
+fn a_table_that_declares_no_test_or_binary_target_roots_none() {
+    let lookalikes = "\n[package.metadata.audit]\nname = \"probe\"\npath = \"src/main.rs\"\n\n\
+                      [[example]]\nname = \"probe\"\npath = \"src/main.rs\"\n\n\
+                      [[bench]]\nname = \"probe\"\npath = \"src/main.rs\"\n\n\
+                      [dependencies.helper]\nname = \"probe\"\npath = \"src/main.rs\"\n";
+    let (binary, integration) = (declaring("binary"), declaring("integration"));
+    let declared = format!(
+        "[package]\nname = \"far\"\n\n[[test]]\nname = \"probe\"\npath = \
+         \"tests/probe.rs\"\n{lookalikes}"
+    );
+    let files = [
+        ("Cargo.toml", declared.as_str()),
+        ("src/main.rs", binary.as_str()),
+        ("tests/probe.rs", integration.as_str()),
+    ];
+    assert_eq!(far("probe", &files, "integration"), Ok(Vec::new()));
+    assert_eq!(far("probe", &files, "binary"), lacking("binary"));
+    let undeclared = format!("[package]\nname = \"far\"\nautotests = false\n{lookalikes}");
+    let files = [("Cargo.toml", undeclared.as_str()), files[1], files[2]];
+    let unbuilt = unrooted("probe", "builds no test target probe at tests/probe.rs");
+    for call in ["integration", "binary"] {
+        assert_eq!(far("probe", &files, call), unbuilt, "{call}");
+    }
+}
+
+#[test]
+fn a_manifest_path_names_the_flat_root_by_its_components() {
+    let manifest = |path: &str| {
+        let package = "[package]\nname = \"far\"\nautotests = false\n";
+        format!("{package}\n[[test]]\nname = \"probe\"\npath = {path}\n")
+    };
+    let flat = declaring("flat");
+    let judged = |path: &str, call: &str| {
+        let manifest = manifest(path);
+        let files = [
+            ("Cargo.toml", manifest.as_str()),
+            ("tests/probe.rs", flat.as_str()),
+        ];
+        far("probe", &files, call)
+    };
+    let same = [
+        r#""./tests/probe.rs""#,
+        r#""tests//probe.rs""#,
+        r#""tests/./probe.rs""#,
+        r#""tests\u002Fprobe.rs""#,
+        "'tests/probe.rs'",
+    ];
+    for path in same {
+        assert_eq!(judged(path, "flat"), Ok(Vec::new()), "{path}");
+        assert_eq!(judged(path, "other"), lacking("other"), "{path}");
+    }
+    let other = [
+        "/tests/probe.rs",
+        "tests/../tests/probe.rs",
+        "tests/probe.rs/",
+        "tests/probe.rs/.",
+        "tests/nested/main.rs",
+    ];
+    for path in other {
+        let words =
+            format!("roots probe at {path}, and a cited test is read from tests/probe.rs alone");
+        let written = format!("\"{path}\"");
+        assert_eq!(judged(&written, "flat"), unrooted("probe", &words));
+    }
+}
+
+#[test]
+fn a_manifest_the_reader_cannot_read_as_a_package_ends_the_judgment() {
+    let flat = declaring("flat");
+    let unread = [
+        "[package\n",
+        "name = \"far\"\n",
+        "package = \"far\"\n",
+        "[package]\nautotests = \"false\"\n",
+        "test = [\"probe\"]\n\n[package]\n",
+        "[package]\n\n[test]\nname = \"probe\"\n",
+        "[package]\n\n[[test]]\nname = 5\n",
+        "[package]\n\n[[bin]]\npath = \"src/main.rs\"\n",
+    ];
+    for manifest in unread {
+        let files = [("Cargo.toml", manifest), ("tests/probe.rs", flat.as_str())];
+        let fault = far("probe", &files, "flat").unwrap_err();
+        assert_eq!(fault.class(), "ValueError", "{manifest:?}: {fault}");
+        let words = fault.to_string();
+        assert!(words.contains("crates/far/Cargo.toml: "), "{words}");
+    }
+}
+
 /// The source reader takes the crate name `*` for every crate. An ordinary crate of that name
 /// that requires tests ends the judgment with a fault, so its list places no test: the cited
 /// test is a test of the library of `duo` with the control's text, no other list names it, and a
