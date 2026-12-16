@@ -56,17 +56,25 @@ pub(super) fn given(row: Row, state: &Path) -> Given {
     }
 }
 
+/// A `BATCH` line of `row` in the form `measure` prints, at the seed and the concurrency of the batch of [`given`], with `count` as the text of its count.
+fn stating(row: Row, count: &str) -> String {
+    let word = row.word();
+    format!("BATCH {{\"row\": \"{word}\", \"seed\": 7, \"count\": {count}, \"concurrency\": 8}}")
+}
+
+/// The `BATCH` line of [`stating`] with no count.
+fn countless(row: Row) -> String {
+    let word = row.word();
+    format!("BATCH {{\"row\": \"{word}\", \"seed\": 7, \"concurrency\": 8}}")
+}
+
 /// The `BATCH` line `measure` prints for `row` over the batch of [`given`], and a `WORK` line.
 pub(super) fn lines(row: Row) -> (String, &'static str) {
     let count = match row {
         Row::Fill => 24,
         Row::Hit => 64,
     };
-    let word = row.word();
-    let batch = format!(
-        "BATCH {{\"row\": \"{word}\", \"seed\": 7, \"count\": {count}, \"concurrency\": 8}}"
-    );
-    (batch, "WORK 0a1b2c3d")
+    (stating(row, &count.to_string()), "WORK 0a1b2c3d")
 }
 
 /// The record `measure` writes for a whole run of `row` whose counted work stood behind an open of `open`.
@@ -173,18 +181,20 @@ fn an_output_that_refuses_the_result_line_exits_1() {
     assert_eq!(judging(&var, &mut Shut), 1);
 }
 
-/// The reason `judged:lines`: a record that lacks a printed line, whose `BATCH` line holds no object of the record's row, or whose `WORK` line holds another text than eight lowercase hexadecimal digits reads not ok at exit 0, and that reason stands ahead of the open's. A digest of eight zeros is a digest.
+/// The reason `judged:lines`: a record that lacks a printed line, whose `BATCH` line holds no object of the record's row, or whose `WORK` line holds another text than eight lowercase hexadecimal digits reads not ok at exit 0, and that reason stands ahead of the open's. Each refused `BATCH` text that holds an object states the record's own count of 64 hits, so its row or its form alone refuses it. A digest of eight zeros is a digest.
 #[test]
 fn a_record_with_a_line_absent_or_an_empty_work_digest_reads_judged_lines() {
+    let rowless = "BATCH {\"seed\": 7, \"count\": 64, \"concurrency\": 8}";
+    let unspaced = stating(Row::Hit, "64").replacen("BATCH ", "BATCH", 1);
     let lacking: [(&str, Value); 17] = [
         ("batch", Value::Null),
         ("batch", "WORK 0a1b2c3d".into()),
         ("batch", "BATCH ".into()),
         ("batch", "BATCH 7".into()),
         ("batch", "BATCH [\"hit\"]".into()),
-        ("batch", "BATCH {\"seed\": 7}".into()),
-        ("batch", "BATCH {\"row\": \"fill\"}".into()),
-        ("batch", "BATCH{\"row\": \"hit\"}".into()),
+        ("batch", rowless.into()),
+        ("batch", stating(Row::Fill, "64").into()),
+        ("batch", unspaced.into()),
         ("work", Value::Null),
         ("work", "WORK ".into()),
         ("work", "WORK".into()),
@@ -218,6 +228,97 @@ fn a_record_with_a_line_absent_or_an_empty_work_digest_reads_judged_lines() {
         (status, &printed(&out)["reason_code"]),
         (0, &"judged:lines".into())
     );
+}
+
+/// The status, `ok` and the reason code that the checker prints for `record`.
+fn judged_of(record: &Value) -> (i32, Value, Value) {
+    let (_scratch, status, out) = judged(Some(&format!("{record}\n")));
+    let result = printed(&out);
+    (status, result["ok"].clone(), result["reason_code"].clone())
+}
+
+/// Each row with the open it asks, the record's member that holds its own count, that count in the batch of [`given`] and the batch's other count.
+const COUNTED: [(Row, Opened, &str, u64, u64); 2] = [
+    (Row::Fill, Opened::Cold, "fills", 24, 64),
+    (Row::Hit, Opened::Warm, "hits", 64, 24),
+];
+
+/// The `BATCH` line is held to the count of the record's own row, its fills for row `fill` and its hits for row `hit`, so a record whose line states a count that the row did not reach does not read as a whole run's. For each row, the line that states the record's count, which is the count of the requests the batch's row counts, reads ok, also in a record that counts 8. A line that states one more or one less, the record's other count, 0 or 9999, no count, or a count that is a string, a number with a fraction, an exponent or a sign, an array or null reads `judged:lines` at exit 0, and that reason stands ahead of the open's.
+#[test]
+fn a_batch_line_of_another_count_than_the_record_s_own_reads_judged_lines() {
+    let ok = (0, Value::from(true), Value::from("Open"));
+    let lines = (0, Value::from(false), Value::from("judged:lines"));
+    for (row, open, counted, own, other) in COUNTED {
+        let whole = written(row, open);
+        let counts = given(row, Path::new("/var/lib/kestrike/batch"))
+            .batch
+            .count();
+        let fixture = (counts, &whole[counted], &whole["batch"]);
+        let line = Value::from(stating(row, &own.to_string()));
+        assert_eq!(fixture, (own, &own.into(), &line), "{row:?}: the fixture");
+        assert_eq!(judged_of(&whole), ok, "{row:?}: the record's count");
+        let refused = [
+            (own + 1).to_string(),
+            (own - 1).to_string(),
+            other.to_string(),
+            "0".to_owned(),
+            "9999".to_owned(),
+            format!("\"{own}\""),
+            format!("{own}.0"),
+            format!("{own}.5"),
+            format!("{own}e0"),
+            format!("-{own}"),
+            format!("[{own}]"),
+            "null".to_owned(),
+        ];
+        for count in &refused {
+            let mut record = whole.clone();
+            record["batch"] = stating(row, count).into();
+            assert_eq!(judged_of(&record), lines, "{row:?}: count {count}");
+        }
+        let mut uncounted = whole.clone();
+        uncounted["batch"] = countless(row).into();
+        assert_eq!(judged_of(&uncounted), lines, "{row:?}: no count");
+        let other_open = match open {
+            Opened::Cold => Opened::Warm,
+            _ => Opened::Cold,
+        };
+        let mut unasked = written(row, other_open);
+        unasked["batch"] = stating(row, &(own + 1).to_string()).into();
+        assert_eq!(judged_of(&unasked), lines, "{row:?}: ahead of the open");
+        let mut short = whole.clone();
+        short[counted] = 8.into();
+        assert_eq!(judged_of(&short), lines, "{row:?}: 8 beside {own}");
+        short["batch"] = stating(row, "8").into();
+        assert_eq!(judged_of(&short), ok, "{row:?}: 8 and its line");
+        short["batch"] = stating(row, "9999").into();
+        assert_eq!(judged_of(&short), lines, "{row:?}: 8 beside 9999");
+    }
+}
+
+/// A record that holds no count of its own row reads as one that lacks its `BATCH` line: for each row, a record whose member of that count is absent, null, a string, a negative number or a number with a fraction reads `judged:lines` at exit 0 beside the line of a whole run, and a record with neither the member nor a count in its line reads the same.
+#[test]
+fn a_record_with_no_count_of_its_own_row_reads_judged_lines() {
+    let lines = (0, Value::from(false), Value::from("judged:lines"));
+    for (row, open, counted, own, _) in COUNTED {
+        let whole = written(row, open);
+        let no_number = [
+            Value::Null,
+            own.to_string().into(),
+            (-(own as i64)).into(),
+            (own as f64).into(),
+        ];
+        for value in no_number {
+            let mut record = whole.clone();
+            record[counted] = value.clone();
+            assert_eq!(judged_of(&record), lines, "{row:?}: {counted} {value}");
+        }
+        let mut uncounted = whole.clone();
+        uncounted.as_object_mut().unwrap().remove(counted);
+        assert_eq!(judged_of(&uncounted), lines, "{row:?}: no {counted}");
+        uncounted["batch"] = countless(row).into();
+        assert_eq!(judged_of(&uncounted), lines, "{row:?}: no count at all");
+    }
 }
 
 /// The reason `judged:open`: row `hit` behind another open than warm, and row `fill` behind another than cold, read not ok at exit 0 with the open's word and format version.

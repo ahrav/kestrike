@@ -13,7 +13,7 @@ use super::super::cell::pattern::Pattern;
 use super::super::cell::tools::sha256_of;
 use super::given::{given, held_inputs};
 use super::requests::{Batch, Row};
-use super::run_tests::{Scratch, start_form};
+use super::run_tests::Scratch;
 
 /// The cell's fixture workload: two classes with the weights 1 and 3, 8 objects and 2 requests in flight.
 const WORKLOAD: &str = include_str!("../cell/fixtures/workload.json");
@@ -216,9 +216,6 @@ fn the_inputs_are_read_again_against_the_directory_the_lock_holds() {
     assert_eq!(held_inputs(&given, &held), named("WC_MANIFEST"));
     std::fs::remove_file(state.join("cell-samples")).unwrap();
     assert_eq!(held_inputs(&given, &held), Ok(()));
-    if start_form() {
-        return;
-    }
     let aside = inputs.dir().join("aside");
     std::fs::rename(&state, &aside).unwrap();
     std::fs::create_dir(&state).unwrap();

@@ -288,7 +288,7 @@ fn ordered<'a, B: Bench<'a>, C: FnMut() -> Option<u64>>(
     }
 }
 
-/// The slots of a batch that fits, or the cut that names what does not fit: `concurrency` where the shape's concurrency is 0, `staged` with the counts where that many fills of the shape's largest class in flight would pass the cell's bound on staged bytes, `classes` where the pattern stands over other classes than the shape's, in their order, and `counts` where the count of fills differs from the pattern's count of keys or the row counts 0 requests. The pattern gives each request its class and the shape that class's lengths, and the pattern holds its keys to 1 or more, so a batch that fits sends every row in the class of its pattern and draws each hit below a count of fills of 1 or more.
+/// The slots of a batch that fits, or the cut that names what does not fit: `concurrency` where the shape's concurrency is 0, `staged` with the counts where that many fills of the shape's largest class in flight would pass the cell's bound on staged bytes, `class <index>: a body of 0 bytes` for the first class of the shape whose body holds no byte, in the words of the cell's five-phase runner, `classes` where the pattern stands over other classes than the shape's, in their order, and `counts` where the count of fills differs from the pattern's count of keys or the row counts 0 requests. The pattern gives each request its class and the shape that class's lengths, and the pattern holds its keys to 1 or more, so a batch that fits sends every row in the class of its pattern and draws each hit below a count of fills of 1 or more.
 fn fitted(batch: &Batch) -> Result<NonZeroUsize, Cut> {
     let slots = NonZeroUsize::new(batch.shape.concurrency as usize);
     let slots = slots.ok_or_else(|| Cut::new("concurrency"))?;
@@ -297,6 +297,10 @@ fn fitted(batch: &Batch) -> Result<NonZeroUsize, Cut> {
         return Err(Cut::new(format!(
             "staged: {slots} fills of {largest} bytes pass {STAGED_LIMIT}"
         )));
+    }
+    let bodiless = (batch.shape.classes.iter()).position(|class| class.body == 0);
+    if let Some(class) = bodiless {
+        return Err(Cut::new(format!("class {class}: a body of 0 bytes")));
     }
     if batch.pattern.classes() != batch.shape.classes.as_slice() {
         return Err(Cut::new("classes"));

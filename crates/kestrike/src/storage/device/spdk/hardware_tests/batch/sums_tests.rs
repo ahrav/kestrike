@@ -1,4 +1,4 @@
-//! The slots of [`Slotted`] over operations that end their requests in another order than they started them, the sums a hit takes by its key and version, and the failed read step that [`Slotted`] and [`Summed`] hand on.
+//! The slots of [`Slotted`] over operations that end their requests in another order than they started them, the sums a hit takes by its key and version, the failed read step that [`Slotted`] and [`Summed`] hand on, and the events of a step that [`Summed`] folds.
 
 use std::cell::RefCell;
 use std::num::NonZeroUsize;
@@ -487,4 +487,120 @@ fn a_step_folds_its_own_events_alone_where_the_output_holds_an_earlier_step_s() 
     );
     drop(ops);
     stop(&mut sim, tenure).unwrap();
+}
+
+/// A rig over the rig `R` in which the first read to return a chunk ends in a device error behind that chunk, as a read does whose later command fails at the device. It hands that chunk on, keeps each later chunk of the read from its caller, and hands the read's end on with the status [`ReadStatus::DeviceError`]. The read itself runs whole on the volume, so the volume serves the reads behind it. Every other event and every other call goes on as `R` gives it.
+struct Severed<R> {
+    rig: R,
+    /// The read that fails, and the count of the bytes of its one chunk that went on.
+    failed: Option<(ReadOp, u64)>,
+    /// Whether the failed read's end went on.
+    ended: bool,
+}
+
+impl<'a, R: Rig<'a>> Rig<'a> for Severed<R> {
+    type Disk = R::Disk;
+
+    const PATIENCE: Patience = R::PATIENCE;
+
+    fn attach<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'s, 'a, Self::Disk> {
+        self.rig.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        let from = out.len();
+        self.rig.step(volume, out);
+        for event in out.split_off(from) {
+            let failed = self.failed.map(|(op, _)| op);
+            match event {
+                ReadEvent::Chunk { op, chunk, .. } if failed == Some(op) => {
+                    drop(chunk);
+                    // The operations grant a read one command for each chunk they see, so this rig grants in their place for a chunk it keeps from them.
+                    let _ = volume.grant_read(op);
+                }
+                ReadEvent::Done { op, info, .. } if failed == Some(op) => {
+                    self.ended = true;
+                    out.push(ReadEvent::Done {
+                        op,
+                        info,
+                        status: ReadStatus::DeviceError,
+                    });
+                }
+                event => {
+                    if let (ReadEvent::Chunk { op, chunk, .. }, None) = (&event, failed) {
+                        self.failed = Some((*op, chunk.bytes().len() as u64));
+                    }
+                    out.push(event);
+                }
+            }
+        }
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.rig.read_failure()
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Captured) {
+        self.rig.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.rig.close(volume);
+    }
+}
+
+/// [`Summed`] hands the status of a read's end on to the sums with the read's chunks, so a read that a step ends otherwise than complete leaves its sum to no hit of its key. Over the simulated rig, two gets of the key of a long record run one behind the other: the first get's read returns one chunk and ends in a device error, and the second's returns the record whole. The first get's place stays empty, the second's slot holds the count and the checksum of the whole record, and no sum of the key is left.
+#[test]
+fn a_read_that_a_step_ends_in_a_device_error_leaves_its_chunk_to_no_hit_of_its_key() {
+    let batch = super::run_tests::batch(Row::Hit, 7, (6, 12), 1);
+    let (shape, pattern) = (&batch.shape, &batch.pattern);
+    let (seed, classes) = (pattern.seed, shape.classes.as_slice());
+    let long = |key: &u64| classes[pattern.class(*key)].body > 100_000;
+    let key = (0..batch.fills)
+        .find(long)
+        .expect("a key of the long class");
+    let scratch = super::run_tests::Scratch::new();
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut sim = Sim::shaped(&arena, shape);
+    let mut admit = || -> Result<(), Cut> { Ok(()) };
+    zero(&mut sim, scratch.path(), shape, &mut admit).unwrap();
+    let storages = Storages::default();
+    let (_, tenure) = open(&mut sim, scratch.path(), shape, &storages, &mut admit);
+    let mut tenure = tenure.expect("a cold open");
+    let mut rows = fills(pattern, batch.fills).unwrap();
+    let request = Request {
+        class: pattern.class(key),
+        ..get(key)
+    };
+    let row = timed::Row {
+        offset_us: None,
+        request,
+    };
+    rows.extend([row, row]);
+    let sums = RefCell::new(Sums::new());
+    let mut severed = Severed {
+        rig: sim,
+        failed: None,
+        ended: false,
+    };
+    let mut summed = Summed::over(&mut severed, &sums);
+    let local = Local::new(&mut summed, &mut tenure, seed, classes).expect("a reader");
+    let mut ops = Slotted::over(local, &sums, classes);
+    let ran = looped_in(&mut ops, (&rows, classes), 1, &mut Vec::new());
+    assert!(ran.is_ok(), "{ran:?}");
+    let class = classes[pattern.class(key)];
+    let whole = content(seed, key, 1, class.metadata + class.body);
+    let gets = &ops.slots()[batch.fills as usize..];
+    assert_eq!(gets, [None, hit(key, &whole)]);
+    let left = sums.borrow_mut().taken(key, 1);
+    assert_eq!(left, None, "the chunk's sum is dropped");
+    drop(ops);
+    let (_, chunk) = severed.failed.expect("a read that failed");
+    assert!(severed.ended, "the failed read's end went on");
+    assert!(0 < chunk && chunk < whole.len() as u64, "{chunk}");
+    stop(&mut severed.rig, tenure).unwrap();
 }

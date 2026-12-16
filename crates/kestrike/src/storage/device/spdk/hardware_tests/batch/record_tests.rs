@@ -6,7 +6,7 @@ use std::path::Path;
 use super::super::cell::owner::Opened;
 use super::super::cell::state;
 use super::judged::judging;
-use super::judged_tests::{given, opened};
+use super::judged_tests::{given, lines, opened};
 use super::record::{self, published, retired};
 use super::requests::Row;
 use super::run_tests::Scratch;
@@ -59,8 +59,8 @@ fn an_earlier_record_is_retired_and_an_entry_that_is_no_file_is_refused() {
     let (dir, name) = (scratch.path(), record::name(RUN, 4));
     assert_eq!(retired(dir, &name), Ok(()), "no record stands");
     let whole = given(Row::Hit, dir);
-    let lines = ("BATCH {\"row\": \"hit\"}", "WORK 0a1b2c3d");
-    let line = record::line(&whole, &opened(Opened::Warm), lines, false);
+    let (batch, work) = lines(Row::Hit);
+    let line = record::line(&whole, &opened(Opened::Warm), (&batch, work), false);
     let other = record::name(RUN, 5);
     assert_eq!(published(dir, &name, &line), Ok(()));
     assert_eq!(published(dir, &other, &line), Ok(()));
@@ -85,8 +85,8 @@ fn a_refused_publication_leaves_no_record() {
     assert_eq!(published(dir, &name, "[]\n"), Ok(()));
     assert_eq!(state::read(dir, &name).unwrap().as_deref(), Some("[]\n"));
     let whole = given(Row::Hit, dir);
-    let lines = ("BATCH {\"row\": \"hit\"}", "WORK 0a1b2c3d");
-    let line = record::line(&whole, &opened(Opened::Warm), lines, false);
+    let (batch, work) = lines(Row::Hit);
+    let line = record::line(&whole, &opened(Opened::Warm), (&batch, work), false);
     assert_eq!(published(dir, &name, &line), Ok(()));
     assert_eq!(judged(dir), 0);
     std::fs::create_dir(dir.join(format!("{name}.tmp"))).unwrap();
@@ -118,8 +118,8 @@ fn another_writer_s_file_at_the_name_stays_behind_a_refused_publication() {
     let scratch = Scratch::new();
     let (dir, name) = (scratch.path().to_owned(), record::name(RUN, 4));
     let whole = given(Row::Hit, &dir);
-    let lines = ("BATCH {\"row\": \"hit\"}", "WORK 0a1b2c3d");
-    let line = record::line(&whole, &opened(Opened::Warm), lines, false);
+    let (batch, work) = lines(Row::Hit);
+    let line = record::line(&whole, &opened(Opened::Warm), (&batch, work), false);
     let staged = dir.join(format!("{name}.tmp"));
     let observe = Box::new(move |at: RecordStep| {
         if at == RecordStep::Rename {
@@ -140,8 +140,8 @@ fn a_publication_that_fails_behind_its_rename_leaves_no_record() {
     let scratch = Scratch::new();
     let (dir, name) = (scratch.path(), record::name(RUN, 4));
     let whole = given(Row::Hit, dir);
-    let lines = ("BATCH {\"row\": \"hit\"}", "WORK 0a1b2c3d");
-    let line = record::line(&whole, &opened(Opened::Warm), lines, false);
+    let (batch, work) = lines(Row::Hit);
+    let line = record::line(&whole, &opened(Opened::Warm), (&batch, work), false);
     let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
     let observe = Box::new(|_: RecordStep| {});
     let (refused, reached) = scripted(unsynced, observe, || published(dir, &name, &line));

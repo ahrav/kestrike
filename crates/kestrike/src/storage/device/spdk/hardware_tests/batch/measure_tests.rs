@@ -23,7 +23,7 @@ use super::measure::{Closing, Rigs, bound, measured, recorded, sealed, tenures};
 use super::record;
 use super::requests::Row;
 use super::run::{self, Bench};
-use super::run_tests::{Entry, Scratch, Swapped, batch, entries, start_form};
+use super::run_tests::{Entry, Scratch, Swapped, batch, entries};
 use crate::exact_child::{self, ExactChild};
 use crate::native::Environment;
 use crate::oracle::guard_tests::tokens;
@@ -123,8 +123,9 @@ const LINES: [&str; 2] = [
 #[test]
 fn the_record_of_a_whole_run_holds_the_stated_members() {
     let state = std::path::Path::new("/var/lib/kestrike/batch");
-    let lines = LINES.map(str::to_owned);
     for (row, open) in [(Row::Hit, Opened::Warm), (Row::Fill, Opened::Cold)] {
+        let (batch, work) = judged_tests::lines(row);
+        let lines = [batch, work.to_owned()];
         let given = judged_tests::given(row, state);
         let open = opened(open);
         let closing = Closing {
@@ -147,8 +148,8 @@ fn the_record_of_a_whole_run_holds_the_stated_members() {
                 "open": open.open.word(),
                 "reason_code": "Open",
                 "format_version": crate::storage::recovery::BLOCK_VERSION,
-                "batch": LINES[0],
-                "work": LINES[1],
+                "batch": lines[0],
+                "work": lines[1],
                 "shipped_tick": shipped_tick,
                 "workload": {"kind": "ebs", "sha256": "5".repeat(64)},
             });
@@ -671,9 +672,6 @@ fn the_custody_mark_goes_by_the_held_directory_where_another_took_the_state_path
         "the_custody_mark_goes_by_the_held_directory_where_another_took_the_state_path",
     );
     if !exact_child::is_child(id) {
-        if start_form() {
-            return;
-        }
         for early in ["1", "0"] {
             let child = ExactChild::spawn(id, &[("KESTRIKE_ALLOW_NO_IOMMU", early)]);
             let outcome = child

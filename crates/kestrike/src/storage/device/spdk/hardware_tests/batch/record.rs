@@ -76,10 +76,11 @@ pub(super) fn line(
     format!("{record}\n")
 }
 
-/// What `judged` reads of a record: the row, the open ahead of the counted work and the two lines. A line is `None` where the record holds no string for it.
+/// What `judged` reads of a record: the row, the count of the row's own requests, the open ahead of the counted work and the two lines. `count` is the record's `fills` for row `fill` and its `hits` for row `hit`, and `None` where the record holds no unsigned whole number for it. A line is `None` where the record holds no string for it.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Read {
     pub(super) row: Row,
+    pub(super) count: Option<u64>,
     pub(super) open: String,
     pub(super) reason_code: String,
     pub(super) format_version: u64,
@@ -92,11 +93,18 @@ pub(super) fn read(text: &str) -> Option<Read> {
     let value: Value = serde_json::from_str(text).ok()?;
     let record = value.as_object()?;
     let word = |name: &str| record.get(name).and_then(Value::as_str).map(str::to_owned);
+    let number = |name: &str| record.get(name).and_then(Value::as_u64);
+    let row = Row::parse(&word("row")?)?;
+    let counted = match row {
+        Row::Fill => "fills",
+        Row::Hit => "hits",
+    };
     Some(Read {
-        row: Row::parse(&word("row")?)?,
+        row,
+        count: number(counted),
         open: word("open")?,
         reason_code: word("reason_code")?,
-        format_version: record.get("format_version").and_then(Value::as_u64)?,
+        format_version: number("format_version")?,
         batch: word("batch"),
         work: word("work"),
     })

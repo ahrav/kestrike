@@ -1085,7 +1085,7 @@ fn a_row_of_hits_at_concurrency_8_holds_more_reads_in_flight_than_at_concurrency
     assert_eq!(first, second);
 }
 
-/// A batch that does not fit is cut ahead of its first stretch, with no driver started, no open and no line: a batch of no concurrency; one of 5362 fills in flight, the least count at which fills of the largest class, each with its metadata and its body, would stage past the cell's bound of 1 GiB; one whose shape holds another length in a class than its pattern does, at an index both hold; a row `hit` of no fills, whose first draw would be below 0; one whose count of fills is past its pattern's keys; and a row `hit` of no hits. A row `fill` counts its fills alone, so it runs whole with a count of hits of 0.
+/// A batch that does not fit is cut ahead of its first stretch, with no driver started, no open and no line: a batch of no concurrency; one of 5362 fills in flight, the least count at which fills of the largest class, each with its metadata and its body, would stage past the cell's bound of 1 GiB; one whose shape and pattern hold a class with a body of 0 bytes, the first class or the second, cut in the words of the cell's five-phase runner with the class's index; one whose shape holds another length in a class than its pattern does, at an index both hold; a row `hit` of no fills, whose first draw would be below 0; one whose count of fills is past its pattern's keys; and a row `hit` of no hits. A row `fill` counts its fills alone, so it runs whole with a count of hits of 0.
 #[test]
 fn a_batch_that_does_not_fit_starts_no_stretch() {
     let fill = || batch(Row::Fill, 7, (24, 8), 8);
@@ -1093,6 +1093,13 @@ fn a_batch_that_does_not_fit_starts_no_stretch() {
     none.shape.concurrency = 0;
     let mut wide = fill();
     wide.shape.concurrency = 5362;
+    let bodiless = |class: usize| {
+        let mut unfit = fill();
+        unfit.shape.classes[class].body = 0;
+        let classes = unfit.shape.classes.clone();
+        unfit.pattern = Pattern::new(7, 24, classes, &WEIGHTS).unwrap();
+        unfit
+    };
     let mut resized = fill();
     resized.shape.classes[0].body += 1;
     let mut unfilled = batch(Row::Hit, 7, (24, 8), 8);
@@ -1103,6 +1110,8 @@ fn a_batch_that_does_not_fit_starts_no_stretch() {
     let cases = [
         (none, "concurrency"),
         (wide, "staged: 5362 fills of 200256 bytes pass 1073741824"),
+        (bodiless(0), "class 0: a body of 0 bytes"),
+        (bodiless(1), "class 1: a body of 0 bytes"),
         (resized, "classes"),
         (unfilled, "counts"),
         (more, "counts"),
@@ -1223,11 +1232,6 @@ pub(super) fn furnished(dir: &Path, word: &str) {
     for (path, mode) in [(store.clone(), 0o700), (store.join("watermark"), 0o600)] {
         std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
     }
-}
-
-/// Whether the cell's binding file stands in its start form, where the path a lock holds is its state path and every act goes by name.
-pub(super) fn start_form() -> bool {
-    include_str!("../cell/binding.rs") == include_str!("../cell/binding_start.rs")
 }
 
 /// Two private directories of a case, each furnished as a cell's state directory: `state`, whose owner lock the case takes, and another. [`Swapped::swap`] renames the state directory aside and the other one to its path. The drop puts both back under their own names, where each is removed.
@@ -1393,9 +1397,6 @@ fn moved(batch: &Batch, at: At) -> Moved {
 #[test]
 fn a_directory_that_takes_the_state_path_behind_the_draw_keeps_every_entry_and_the_run_stays_in_the_held_one()
  {
-    if start_form() {
-        return;
-    }
     let batch = batch(Row::Hit, 7, (6, 8), 2);
     let work = format!("WORK {}", expected(&batch));
     let whole = moved(&batch, At::Never);
