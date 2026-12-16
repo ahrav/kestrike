@@ -15,10 +15,16 @@
 //! - HELD-DIRECTORY: Behind the cell's rule the command opens the state directory once, following no final link,
 //!   and takes the owner lock, writes and reads back through that descriptor. Ahead of the lock file the
 //!   opened directory passes the rule again, read from the directory itself: its owner and mode, its own path
-//!   outside `/run`, ancestors of that path that no other user can write, and the device directory's exclusion.
-//!   So the directory that takes the lock file and the record is one the rule's checks passed: a directory the
-//!   path comes to name behind the open takes no entry, and one it comes to name between the rule's read and
-//!   the open is the one opened and checked.
+//!   outside `/run`, ancestors of that path that no other user can write, and the device directory's exclusion;
+//!   and the route of the path as configured is read again behind the open, so no other user can write a
+//!   directory on it or retarget a link of it. So the directory that takes the lock file and the record is one
+//!   the rule's checks passed: a directory the path comes to name behind the open takes no entry, and one it
+//!   comes to name between the rule's read and the open is the one opened and checked.
+//! - SYNC-LAST: The command syncs, behind those checks and ahead of the lock file, each directory that holds a
+//!   name of the opened directory's own path, the link-free path its descriptor gives. It opens each as a
+//!   directory and waits on none, so an entry of another kind at such a name refuses the hold and holds no
+//!   command. The sync makes the opened directory's own chain of names durable; it reads no link of the path
+//!   as configured, which may lead elsewhere by then.
 //! - OWN-WRITER: The record reaches the directory through `OwnerLock::persist_local` alone, under the owner lock.
 //! - READ-BACK: The command reports a record laid only where the local source of the same lock, behind the
 //!   writer's return, reads the record it wrote.
@@ -27,9 +33,9 @@ use std::path::{Path, PathBuf};
 
 use super::super::cell::binding::{Host, OwnerLock, private_state_dir};
 use super::super::cell::channel::SOCKET;
-use super::super::cell::commands::{Var, own_euid, pinned, ruled, state_held, told};
+use super::super::cell::commands::{Var, own_euid, pinned, ruled, told};
 use super::super::cell::inputs::{Base, Placed, Reader, placed};
-use super::super::cell::measure::{state_rule, tagged};
+use super::super::cell::measure::{persisted_by, state_rule, tagged};
 use super::super::cell::owner::Overlap;
 use super::super::cell::tools::Printed;
 use super::commands::{demanded, usage};
@@ -189,44 +195,92 @@ pub(crate) fn based(state: PathBuf) -> Base {
     }
 }
 
-/// `held_by` opens the state directory once through the cell's `state_held`, the open by which the cell's
-/// `start` and `check` hold it, and returns the descriptor. [`locked`] takes the owner lock, writes and reads
-/// back through it, so each acts in the directory `held_by` checked, whatever `state` names later. The open
-/// follows no final link, checks the directory's owner and mode on the descriptor and syncs each directory
-/// that holds a name of the path, which makes the state directory's own name durable and writes no entry.
-///
-/// The open takes the path as it resolves at that moment, so a last name that another directory took, or a
-/// link above it that was retargeted, behind the rule's read leads it to a directory the rule never read. The
-/// cell's `start` and `check` hold the directory they open under the open's checks, its owner and mode.
-/// `held_by` applies the rule's remaining checks to the opened directory as well, by the path the descriptor
-/// itself gives: that path stands outside `/run`, no other user can write one of its ancestors, and `placed`
-/// finds it apart from the cell's device directory.
+/// `holder_synced` syncs `holder`, a directory that holds a name of the held directory's path. It opens the
+/// entry as a directory and waits on nothing, so a FIFO or another entry that took the name is refused at once.
 ///
 /// # Errors
 ///
-/// The state variable's name with the cause: for a path that names no directory or a link, for a directory of
-/// another owner than `owner` or another mode than 0700 and for a sync that fails; and, for the opened
-/// directory, where its own path stands under `/run` or does not resolve, and where another user can write an
-/// ancestor of it. The state variable's name alone where the opened directory's place overlaps the cell's
-/// device directory or cannot be read, and `device-directory view <kind>` as [`stated_by`] gives it.
+/// The error of the open, `NotADirectory` for an entry of another kind among them, or of the sync.
+pub(crate) fn holder_synced(holder: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK)
+        .open(holder)?
+        .sync_all()
+}
+
+/// `held_by` is [`held_synced`] with [`holder_synced`] as the sync of each holder.
+///
+/// # Errors
+///
+/// As [`held_synced`].
 pub(crate) fn held_by(
     state: &Path,
     owner: u32,
     placed: Placed<'_>,
 ) -> Result<std::fs::File, String> {
+    held_synced(state, owner, placed, &mut holder_synced)
+}
+
+/// `held_synced` opens the state directory once and returns the descriptor. [`locked`] takes the owner lock,
+/// writes and reads back through it, so each acts in the directory `held_synced` checked, whatever `state`
+/// names later. The open follows no final link and waits on nothing.
+///
+/// The open takes the path as it resolves at that moment, so a last name that another directory took, or a
+/// link above it that was retargeted, behind the rule's read leads it to a directory the rule never read. The
+/// cell's `start` and `check` hold the directory they open under the open's checks, its owner and mode.
+/// `held_synced` applies the whole rule to the opened directory, in this order and each ahead of any sync:
+/// its owner and mode; its own path, the link-free one its descriptor gives, outside `/run`, with no ancestor
+/// another user can write; the route of `state` as configured, read again, with no directory another user can
+/// write and no link another user can retarget; and `placed`, which finds the opened directory apart from the
+/// cell's device directory.
+///
+/// Behind those checks it has `sync` sync each directory that holds a name of the opened directory's own
+/// path, which makes that directory's own name durable and writes no entry. The cell's `state_held` syncs
+/// ahead of every such check, along the path as configured, through an open that can wait on a FIFO; this
+/// function therefore opens and checks by itself and syncs last. The sync follows the opened directory's own
+/// chain of names and no link of the path as configured.
+///
+/// # Errors
+///
+/// The state variable's name with the cause: for a path that names no directory or a link, for a directory of
+/// another owner than `owner` or another mode than 0700; for the opened directory, where its own path stands
+/// under `/run` or does not resolve, and where another user can write an ancestor of it; for the path as
+/// configured, where another user can write a directory on its route or retarget a link of it; and for a sync
+/// that fails, an entry that is no directory at a holder's name among them. The state variable's name alone
+/// where the opened directory's place overlaps the cell's device directory or cannot be read, and
+/// `device-directory view <kind>` as [`stated_by`] gives it.
+pub(crate) fn held_synced(
+    state: &Path,
+    owner: u32,
+    placed: Placed<'_>,
+    sync: &mut dyn FnMut(&Path) -> std::io::Result<()>,
+) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
     let refusal = |why: String| format!("{}: {why}", Reader::name("STATE"));
-    let held = state_held(state, owner)?;
+    let cause = |error: std::io::Error| refusal(format!("{:?}", error.kind()));
+    let private = |route: &Path| {
+        private_state_dir(route, owner)
+            .map_err(|shared| refusal(format!("{} is writable by another user", shared.display())))
+    };
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(state)
+        .map_err(cause)?;
     let opened = pinned(&held);
     state_rule(&opened, owner).map_err(refusal)?;
-    let own =
-        std::fs::canonicalize(&opened).map_err(|error| refusal(format!("{:?}", error.kind())))?;
-    private_state_dir(&own, owner)
-        .map_err(|shared| refusal(format!("{} is writable by another user", shared.display())))?;
+    let own = std::fs::canonicalize(&opened).map_err(cause)?;
+    private(&own)?;
+    private(state)?;
     match placed(&opened) {
-        Overlap::Apart => Ok(held),
-        Overlap::DeviceUnread(kind) => Err(format!("device-directory view {kind:?}")),
-        Overlap::Overlapping | Overlap::StateUnread(_) => Err(Reader::name("STATE")),
+        Overlap::Apart => {}
+        Overlap::DeviceUnread(kind) => return Err(format!("device-directory view {kind:?}")),
+        Overlap::Overlapping | Overlap::StateUnread(_) => return Err(Reader::name("STATE")),
     }
+    persisted_by(&own, sync).map_err(cause)?;
+    Ok(held)
 }
 
 /// `unlocked` words an owner lock the command did not take. `WouldBlock` shows a command or an owner that holds

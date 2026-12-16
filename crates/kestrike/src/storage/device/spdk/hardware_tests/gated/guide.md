@@ -49,9 +49,8 @@ the cache's own owner.
   | `KESTRIKE_CELL_VOLUME` | the volume's ID as the mappings file records it: `vol-` and 1 to 17 lowercase hexadecimal digits. The cell's other kinds read the same variable in their own forms. |
   | `KESTRIKE_CELL_ATTACHMENT` | the control-plane attachment ID: 1 to 63 bytes of ASCII letters, digits and `-_:./` |
 
-  The case opens the state directory once, behind the cell's rule and following no final link, as `start` does,
-  and syncs each directory that holds a name of its path, so the directory's own name is durable ahead of the
-  record. Through that descriptor it takes the state directory's owner lock and lays the record with the
+  The case opens the state directory once, behind the cell's rule, following no final link and waiting on
+  nothing. Through that descriptor it takes the state directory's owner lock and lays the record with the
   repository's own writer, under the pair a gated open demands, the gate fixture's own. It reads the record
   back from the same directory, releases the lock, prints one line, `AUTHORITY` and the binding it laid as a
   JSON object, and exits 0. The record is laid where the case exits 0 and its line stands in its output. Where
@@ -60,9 +59,16 @@ the cache's own owner.
   the last name, or a link above it that was retargeted, between the rule's read and the open leads it to a
   directory the rule never read. The case therefore checks the opened directory itself ahead of the lock file:
   its owner and mode, its own path outside `/run`, ancestors of that path that no other user can write, and
-  the device directory's exclusion. `start` and the cell's `check` hold the directory they open by its owner
-  and mode: a directory that passes both, and that the path came to name between the rule's read and their
-  open, takes their records.
+  the device directory's exclusion. It also reads the route of the path as configured again behind the open:
+  no other user may write a directory on it or retarget a link of it. Behind those checks, and ahead of the
+  lock file, it syncs each directory that holds a name of the opened directory's own path, the link-free path
+  its descriptor gives, so that directory's own name is durable ahead of the record. It opens each of them
+  as a directory and waits on none, so an entry of another kind at such a name ends the case with 2 and
+  holds it at no open. The sync follows the opened directory's own chain of names; it reads no link of the
+  path as configured, so where that path leads elsewhere by then, the names synced are the opened
+  directory's and not the ones the path would reach. `start` and the cell's `check` hold the directory they
+  open by its owner and mode: a directory that passes both, and that the path came to name between the rule's
+  read and their open, takes their records.
 
   It lays once: beside an `authority` entry that stands when it looks, readable or not, it leaves that entry as
   it stood and exits 1. The second `start` of a cycle so meets the record the first met, and a record lost
@@ -95,8 +101,10 @@ the cache's own owner.
   `/var/lib` for a cause other than an absent entry, for a caller that is not root or whose PID namespace does
   not read as the host's, a lookup that fails included, and for a state directory the cell's rule refuses or
   the case's hold refuses: a path that names a link or no directory by then, a directory of another owner or
-  mode, a failed sync of a directory that holds one of the path's names, and an opened directory whose own
-  path stands under `/run`, has an ancestor another user can write, or overlaps the device directory. These
+  mode, an opened directory whose own path stands under `/run`, has an ancestor another user can write, or
+  overlaps the device directory, a path as configured on whose route another user can write a directory or
+  retarget a link, and a failed sync of a directory that holds one of the opened directory's names, an entry
+  that is no directory at such a name among them. These
   checks come first, so a word the case cannot take exits 2 beside a standing record as well. Taking the
   owner lock can create `bind.lock`, which stays.
 
