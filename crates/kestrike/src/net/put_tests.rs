@@ -12468,18 +12468,19 @@ fn a_scene_builds_for_a_client_0_with_no_source_slot() {
     });
 }
 
-/// Leaves `scene` with both writes of an upload accepted by its device and
-/// held there, and returns the device's control with the count of events
-/// the device has logged.
+/// A tick skips held commands. Keeping the writes runnable lets
+/// [`dropped_unrun`] detect whether the builder ticks the device at scene
+/// end.
 fn pending_at_the_scenes_end(scene: &mut Scene<'_, '_>) -> (SimControl, u64) {
     let object = payload(2 * FRAGMENT_LEN as usize, 47);
     let (at, serial) = ready_upload(scene, &object);
-    for token in send_all(scene, at, serial, &object, 0..2) {
-        scene.control.hold(token);
-    }
+    let writes = send_all(scene, at, serial, &object, 0..2);
+    let ready = scene
+        .control
+        .ready(crate::storage::device::sim::Stage::Execute);
     assert!(
-        scene.control.pending() > 0,
-        "the scene ends with a command pending at its device"
+        writes.iter().all(|write| ready.contains(write)),
+        "the scene ends with each write pending at its device and free to run"
     );
     (scene.control.clone(), scene.control.logged())
 }
@@ -12621,7 +12622,11 @@ fn a_successor_starts_under_the_first_scenes_request_slots() {
         let buffers = fresh.buffers;
         let device = Device::new(fresh.storage, buffers);
         let ((owner, _), ..) = super::restart::incarnate(device, fresh, (config, SOURCES));
-        assert!(owner.quiesce().is_none(), "the successor's owner serves");
+        assert_eq!(
+            owner.readiness(),
+            crate::storage::Readiness::Live,
+            "the successor's owner serves"
+        );
         let reads = buffers
             .config()
             .pool(crate::storage::PoolKind::ReadResponse)
@@ -12679,7 +12684,11 @@ fn a_successor_attaches_over_fill_records_at_the_lease_limit() {
             let buffers = fresh.buffers;
             let device = Device::new(fresh.storage, buffers);
             let ((owner, _), ..) = super::restart::incarnate(device, fresh, (OWNER, SOURCES));
-            assert!(owner.quiesce().is_none(), "the successor's owner serves");
+            assert_eq!(
+                owner.readiness(),
+                crate::storage::Readiness::Live,
+                "the successor's owner serves"
+            );
             let receive = buffers
                 .config()
                 .pool(crate::storage::PoolKind::ReceiveWrite)
