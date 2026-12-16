@@ -37,6 +37,9 @@ pub(super) struct Listed {
     pub property: Option<String>,
     /// Whether the case is a `tlc` or `simulate` case that expects `ok` and applies no mutation.
     pub passes: bool,
+    /// Whether the case is a `tlc` case among those: a check of every state within its bounds,
+    /// where a `simulate` case samples them.
+    pub exhaustive: bool,
 }
 
 /// The texts a passing case checks.
@@ -111,6 +114,7 @@ fn case(listed: &Value) -> Result<(Listed, Option<Passing>), Fault> {
         family: word(case, "family")?,
         property: invariant.or(optional(case, "temporal")?),
         passes: checks && mutations.is_empty(),
+        exhaustive: command == "tlc" && expected == "ok" && mutations.is_empty(),
         expected,
     };
     let texts = fields.passes.then(|| passing(case)).transpose()?;

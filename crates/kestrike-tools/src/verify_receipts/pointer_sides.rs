@@ -63,9 +63,16 @@ pub(super) struct Side<'a> {
 }
 
 impl Side<'_> {
+    /// `own` is the environment of each Git child of the rule: the side's, [`confined`] to the
+    /// checkout's top, so the rule reads no commit, no list and no ledger of a repository that
+    /// stands above a checkout with none of its own.
+    fn own(&self) -> Result<Environ, Fault> {
+        confined(self.top, self.environ)
+    }
+
     fn git(&self, words: &[&str]) -> Result<Option<Vec<u8>>, Fault> {
         let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
-        Ok(git_read(self.top, self.environ, &words)?)
+        Ok(git_read(self.top, &self.own()?, &words)?)
     }
 
     /// `answer` is what Git says to a question it answers by its exit status: its output for
@@ -77,7 +84,7 @@ impl Side<'_> {
     /// that a failed question is never read as the answer no.
     fn answer(&self, words: &[&str]) -> Result<Option<Vec<u8>>, Fault> {
         let asked: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
-        let done = git_ended(self.top, self.environ, &asked)?;
+        let done = git_ended(self.top, &self.own()?, &asked)?;
         match done.status.code() {
             Some(0) => Ok(Some(done.stdout)),
             Some(1) => Ok(None),
@@ -136,7 +143,7 @@ impl Side<'_> {
         if !entry.regular {
             return Ok(None);
         }
-        let blob = bound_blob(self.top, self.environ, commit, path, entry)?;
+        let blob = bound_blob(self.top, &self.own()?, commit, path, entry)?;
         Ok(Some(blob))
     }
 
@@ -178,19 +185,15 @@ impl<'a> Tree<'a> {
     /// commit the checkout's `HEAD` reaches, and `None` for any other id: an id the repository
     /// lacks, an annotated tag's, and a part of an id where the repository's ids hold more
     /// digits. Git resolves the text as a commit, and only an answer that repeats the text is the
-    /// commit it names. Both questions are asked of the checkout's own repository, with Git's
-    /// search ended at the checkout's top, so no repository above it vouches for the commit.
+    /// commit it names. Both questions are asked of the checkout's own repository, as every Git
+    /// child of the rule is, so no repository above it vouches for the commit.
     ///
     /// # Errors
     ///
     /// `reached` returns the crash of a question Git cannot answer, and of a checkout whose top
     /// cannot end Git's search.
     pub(super) fn reached(self, commit: &'a str) -> Result<Option<Side<'a>>, Fault> {
-        let environ = &confined(self.side.top, self.side.environ)?;
-        let own = Side {
-            environ,
-            ..self.side
-        };
+        let own = self.side;
         let named = format!("{commit}^{{commit}}");
         let resolving = [
             "rev-parse",

@@ -161,7 +161,7 @@ fn family() -> String {
 }
 
 /// A case passes where it is a `tlc` or `simulate` case that expects `ok` and applies no
-/// mutation. The runner reads the texts of the passing cases it is given from one start that
+/// mutation, and is an exhaustive check where it is the `tlc` case of those. The runner reads the texts of the passing cases it is given from one start that
 /// names each of them, in their order, and an empty selection starts nothing.
 #[test]
 fn the_runner_reads_the_texts_of_the_passing_cases_it_names_in_one_start() {
@@ -170,14 +170,14 @@ fn the_runner_reads_the_texts_of_the_passing_cases_it_names_in_one_start() {
     let cases = runner.cases().unwrap();
     let passes: Vec<_> = cases
         .iter()
-        .map(|case| (case.name.as_str(), case.passes))
+        .map(|case| (case.name.as_str(), case.passes, case.exhaustive))
         .collect();
     let expected = [
-        ("kept", true),
-        ("simulated", true),
-        ("violated", false),
-        ("mutated", false),
-        ("typed", false),
+        ("kept", true, true),
+        ("simulated", true, false),
+        ("violated", false, false),
+        ("mutated", false, false),
+        ("typed", false, false),
     ];
     assert_eq!(passes, expected);
     assert!(runner.passing(&[]).unwrap().is_empty());

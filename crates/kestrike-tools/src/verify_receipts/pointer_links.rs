@@ -111,9 +111,10 @@ pub(super) fn linked(property: &Object) -> Option<&str> {
 }
 
 /// `names_catalog` holds where `named`, an `intent.ref` that [`linked`] does not read, holds the
-/// catalog's path as a path of its own: no part of a longer path stands ahead of it, and none of
-/// a longer name behind it, an extension among them. A text that names another file whose path
-/// only holds the catalog's is none of the rule's.
+/// catalog's path as a path of its own: no part of a longer path stands ahead of it but a `./`
+/// that opens the path, and none of a longer name behind it, an extension among them. A text
+/// that names another file whose path only holds the catalog's, a file of another directory or
+/// of an address among them, is none of the rule's.
 pub(super) fn names_catalog(named: &Text) -> bool {
     let held: Vec<u32> = named.code_points().collect();
     let path: Vec<u32> = CATALOG.chars().map(u32::from).collect();
@@ -125,8 +126,10 @@ pub(super) fn names_catalog(named: &Text) -> bool {
         let behind = at + path.len();
         let longer = joined(held.get(behind), "_-/")
             || (held.get(behind) == Some(&u32::from('.')) && joined(held.get(behind + 1), "_-"));
-        let ahead = at.checked_sub(1).and_then(|before| held.get(before));
-        held[at..].starts_with(&path) && !longer && !joined(ahead, "._-/")
+        let ahead = |back: usize| at.checked_sub(back).and_then(|before| held.get(before));
+        let is = |back: usize, c: char| ahead(back) == Some(&u32::from(c));
+        let opened = is(1, '/') && is(2, '.') && !joined(ahead(3), "._-/");
+        held[at..].starts_with(&path) && !longer && (opened || !joined(ahead(1), "._-/"))
     };
     (0..held.len()).any(stands)
 }

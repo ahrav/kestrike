@@ -142,8 +142,9 @@ fn a_property_links_a_record_by_the_one_form_of_its_intent_ref() {
     assert_eq!(linked(&object(r#"{"intent": "a text"}"#)), None);
 }
 
-/// A text names the catalog where it holds the catalog's path as a path of its own, and not
-/// where that path is a part of another file's path or name.
+/// A text names the catalog where it holds the catalog's path as a path of its own, with or
+/// without a `./` that opens it, and not where that path is a part of another file's path or
+/// name: a file of another directory, of a parent directory or of an address.
 #[test]
 fn a_text_names_the_catalog_by_its_whole_path_alone() {
     for named in [
@@ -153,6 +154,9 @@ fn a_text_names_the_catalog_by_its_whole_path_alone() {
         "the catalog (verification/obligations.json).",
         "verification/obligations.json.",
         "verification/obligations.json.md and verification/obligations.json",
+        "./verification/obligations.json",
+        "see ./verification/obligations.json, record a-record",
+        "(./verification/obligations.json)",
     ] {
         assert!(names_catalog(&Text::from(named)), "{named}");
     }
@@ -166,6 +170,13 @@ fn a_text_names_the_catalog_by_its_whole_path_alone() {
         "docs/verification/obligations.json",
         "old-verification/obligations.json",
         "verification/obligations.jso",
+        "../verification/obligations.json",
+        "docs/./verification/obligations.json",
+        "docs./verification/obligations.json",
+        ".../verification/obligations.json",
+        "https://example.com/verification/obligations.json",
+        "https://example.com/repository/blob/main/verification/obligations.json",
+        "file:///srv/verification/obligations.json",
     ] {
         assert!(!names_catalog(&Text::from(other)), "{other}");
     }
@@ -264,36 +275,37 @@ fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
 const LIST: &str = "verification/ledgers.txt";
 const LINE: &str = "verification/e/ledger.json";
 
-/// `dropped` is what the rule says, with no ledger named, of a head whose list is empty where
-/// the list of the commit `base` names one path: each refusal as its code and its reason.
-fn dropped(top: &Path, environ: &Environ, base: &str) -> Result<Vec<String>, Fault> {
+/// `said` is what the rule says of a head against the commit `base`, with the ledgers `named`
+/// or, with none named, the list's: each refusal as its code and its reason.
+fn said(top: &Path, environ: &Environ, named: &[&str], base: &str) -> Result<Vec<String>, Fault> {
     let quint = Runner::new(Starts::own(top));
-    let pointed = judgment(top, environ, &Value::Null, &quint, &[], Some(base))?;
+    let named: Vec<OsString> = named.iter().map(OsString::from).collect();
+    let pointed = judgment(top, environ, &Value::Null, &quint, &named, Some(base))?;
     let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
     Ok(pointed.refusals.iter().map(said).collect())
 }
 
 /// The rule reads a file of a commit only as the one blob its path names, and a read that fails
-/// is a crash and never an absence, which would pass a line dropped from the base's list. The
-/// stand-in for Git gives the listing of the base's list file a second entry, another file's
-/// blob, an annotated tag of the blob, no size and a size past the read limit, and fails the
-/// listing and the print of the blob.
+/// is a crash and never an absence, which would pass a line dropped from the base's list and a
+/// ledger the head deletes. For each of the two reads, the base's list file and a named ledger
+/// that the base holds and the head lacks, the stand-in for Git gives the listing of the file a
+/// second entry, another file's blob, an annotated tag of the blob, no size and a size past the
+/// read limit, and fails the listing and the print of the blob. A path the base lacks is an
+/// absence under Git's own listing and a crash under a failed one.
 #[test]
 fn a_commit_s_file_is_read_as_the_one_blob_its_path_names_or_is_a_crash() {
-    let files: [(&str, &[u8]); 2] = [
+    const ABSENT: &str = "verification/n/ledger.json";
+    let files: [(&str, &[u8]); 3] = [
         (LIST, b"verification/e/ledger.json\n"),
+        (LINE, br#"{"rows": []}"#),
         ("other.txt", b"another file\n"),
     ];
     let scratch = repository("pointer-bound", &files);
     let top = &scratch.0;
     let base = commit(top, "base");
     fs::write(top.join(LIST), "").unwrap();
-    let (held, other) = (blob_id(top, &base, LIST), blob_id(top, &base, "other.txt"));
-    let author = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
-    let tagging = ["tag", "-a", "-m", "note", "tagged", held.as_str()];
-    git(top, &[&author[..], &tagging[..]].concat());
-    let tag = String::from_utf8(git(top, &["rev-parse", "tagged"]).stdout).unwrap();
-    let tag = tag.trim();
+    fs::remove_file(top.join(LINE)).unwrap();
+    let other = blob_id(top, &base, "other.txt");
     let bin = Scratch::new("pointer-bound-bin");
     let (log, listed, named, failing) = (
         bin.0.join("git.log"),
@@ -301,51 +313,80 @@ fn a_commit_s_file_is_read_as_the_one_blob_its_path_names_or_is_a_crash() {
         bin.0.join("named"),
         bin.0.join("failing"),
     );
-    let path = format!("rev-parse --verify --quiet --end-of-options {base}:{LIST}");
+    let asked = |path: &str| {
+        let line = format!("rev-parse --verify --quiet --end-of-options {base}:{path}");
+        shell_word(&line)
+    };
     let answers = format!(
-        "*) if /usr/bin/grep -q -x -F -e \"$line\" {failing}; then exit 3; fi\ncase \"$line\" in\n'--literal-pathspecs ls-tree '*) if [ -s {listed} ]; then exec /usr/bin/cat {listed}; fi;;\n{path}) if [ -s {named} ]; then exec /usr/bin/cat {named}; fi;;\nesac;;",
+        "*) if /usr/bin/grep -q -x -F -e \"$line\" {failing}; then exit 3; fi\ncase \"$line\" in\n'--literal-pathspecs ls-tree '*) if [ -s {listed} ]; then exec /usr/bin/cat {listed}; fi;;\n{list}|{ledger}) if [ -s {named} ]; then exec /usr/bin/cat {named}; fi;;\nesac;;",
         failing = shell_word(&failing),
         listed = shell_word(&listed),
-        path = shell_word(&path),
+        list = asked(LIST),
+        ledger = asked(LINE),
         named = shell_word(&named),
     );
     let environ = stand_in(&bin.0, &log, &answers);
-    let record = |id: &str, size: &str| format!("100644 blob {id} {size}\t{LIST}\0");
-    let read = |listing: &str, answer: &str, fails: &str| {
+    let read = |names: &[&str], listing: &str, answer: &str, fails: &str| {
         fs::write(&listed, listing).unwrap();
         fs::write(&named, answer).unwrap();
         fs::write(&failing, format!("{fails}\n")).unwrap();
-        dropped(top, &environ, &base)
+        said(top, &environ, names, &base)
     };
-    let unreadable = |reason: &str| format!("Crash: unreadable {LIST} at {base}{reason}");
-
-    let sound = read("", "", "").unwrap();
-    let refused =
+    let listing =
+        |path: &str| format!("--literal-pathspecs ls-tree -z -l --full-tree {base} -- {path}");
+    let deleted = format!(
+        "ledger-deleted: {LINE}: the base holds this ledger and the head holds no file there"
+    );
+    let dropped =
         format!("ledger-list: {LIST}: the base's list names {LINE} and the head's does not");
-    assert_eq!(sound, [refused]);
-    let twice = [record(&held, "27"), record(&held, "27")].concat();
-    let reason = ": the tree lists it twice";
-    assert_eq!(crash(read(&twice, "", "")), unreadable(reason));
-    let reason = ": its path names another object than its listed entry";
-    assert_eq!(
-        crash(read(&record(&other, "13"), "", "")),
-        unreadable(reason)
+    let reads: [(&str, &[&str], String); 2] = [(LIST, &[], dropped), (LINE, &[LINE], deleted)];
+    for (path, names, sound) in reads {
+        let read = |listing: &str, answer: &str, fails: &str| read(names, listing, answer, fails);
+        let held = blob_id(top, &base, path);
+        let size = fs::metadata(top.join("other.txt")).unwrap().len();
+        let author = ["-c", "user.name=case", "-c", "user.email=case@example.com"];
+        let name = format!("tagged-{}", held.get(..8).unwrap());
+        let tagging = ["tag", "-a", "-m", "note", name.as_str(), held.as_str()];
+        git(top, &[&author[..], &tagging[..]].concat());
+        let tag = String::from_utf8(git(top, &["rev-parse", name.as_str()]).stdout).unwrap();
+        let tag = tag.trim();
+        let record = |id: &str, size: &str| format!("100644 blob {id} {size}\t{path}\0");
+        let unreadable = |reason: &str| format!("Crash: unreadable {path} at {base}{reason}");
+
+        assert_eq!(read("", "", "").unwrap(), [sound], "{path}");
+        let twice = [record(&held, "27"), record(&held, "27")].concat();
+        let reason = ": the tree lists it twice";
+        assert_eq!(crash(read(&twice, "", "")), unreadable(reason));
+        let reason = ": its path names another object than its listed entry";
+        assert_eq!(
+            crash(read(&record(&other, &size.to_string()), "", "")),
+            unreadable(reason)
+        );
+        let reason = ": its listed object is no blob";
+        assert_eq!(crash(read(&record(tag, "27"), tag, "")), unreadable(reason));
+        let reason = ": its entry in the tree lists no size";
+        assert_eq!(
+            crash(read(&record(&held, "BAD"), "", "")),
+            unreadable(reason)
+        );
+        let past = (READ_LIMIT + 1).to_string();
+        let reason = format!(": it holds more than {READ_LIMIT} bytes");
+        assert_eq!(
+            crash(read(&record(&held, &past), "", "")),
+            unreadable(&reason)
+        );
+        assert_eq!(crash(read("", "", &listing(path))), unreadable(""));
+        let printing = format!("cat-file blob {held}");
+        assert_eq!(crash(read("", "", &printing)), unreadable(""));
+    }
+    let lacked = read(&[ABSENT], "", "", "").unwrap();
+    let argument = format!(
+        "ledger-argument: {ABSENT}: --ledger names it, and it is no regular file below the top of the tree and no ledger of the base"
     );
-    let reason = ": its listed object is no blob";
-    assert_eq!(crash(read(&record(tag, "27"), tag, "")), unreadable(reason));
-    let reason = ": its entry in the tree lists no size";
+    assert_eq!(lacked, [argument]);
+    let failed = read(&[ABSENT], "", "", &listing(ABSENT));
     assert_eq!(
-        crash(read(&record(&held, "BAD"), "", "")),
-        unreadable(reason)
+        crash(failed),
+        format!("Crash: unreadable {ABSENT} at {base}")
     );
-    let past = (READ_LIMIT + 1).to_string();
-    let reason = format!(": it holds more than {READ_LIMIT} bytes");
-    assert_eq!(
-        crash(read(&record(&held, &past), "", "")),
-        unreadable(&reason)
-    );
-    let listing = format!("--literal-pathspecs ls-tree -z -l --full-tree {base} -- {LIST}");
-    assert_eq!(crash(read("", "", &listing)), unreadable(""));
-    let printing = format!("cat-file blob {held}");
-    assert_eq!(crash(read("", "", &printing)), unreadable(""));
 }

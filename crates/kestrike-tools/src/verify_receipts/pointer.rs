@@ -226,14 +226,14 @@ fn quint_target_gap(
 /// that a file's name may be. An `unchecked` property carries no `check`, no `bounds` and
 /// nothing at that path. A `held-bounded` one carries the `check` `quint:<record>@<commit>`, its
 /// target's `bounds` text and a record file of exactly its `status`, `bounds` and `check`; its
-/// record holds no case the lane withholds from credit, and the head reaches the commit. Any
-/// other status is refused.
+/// record `record`, which its link names as `linked`, holds no case the lane withholds from
+/// credit and names a test that the Quint runner lists as an exhaustive check that passes, and
+/// the head reaches the commit. Any other status is refused.
 fn held_gap(
     head: &Head,
     ledger: &Ledger,
-    id: &str,
-    property: &Object,
-    linked: &str,
+    (id, property): (&str, &Object),
+    (linked, record): (&str, &Object),
 ) -> Result<Option<String>, Fault> {
     let tree = &head.tree;
     let file = ledger.beside(&format!("records/properties/{id}.json"));
@@ -287,6 +287,18 @@ fn held_gap(
             cases.join(", ")
         ));
     }
+    let listed = head.quint.cases()?;
+    let tests = texts(record.get("tests")).unwrap_or_default();
+    let checks = |test: &&str| {
+        listed
+            .iter()
+            .any(|case| case.exhaustive && case.name == *test)
+    };
+    if !tests.iter().any(checks) {
+        return gap(format!(
+            "its record {linked} names no test that the Quint runner lists as an exhaustive check that passes: a tlc case that expects ok and applies no mutation"
+        ));
+    }
     if tree.reached(commit)?.is_none() {
         return gap(format!(
             "its check names {commit}, which is no commit the head reaches"
@@ -330,7 +342,7 @@ fn property_gap(
     if let Some(reason) = quint_target_gap(head, ledger, property, record)? {
         return refused(LINK, reason);
     }
-    let held = held_gap(head, ledger, id, property, named)?;
+    let held = held_gap(head, ledger, (id, property), (named, record))?;
     Ok(held.map(|reason| Gap::Refused(HELD, reason)))
 }
 

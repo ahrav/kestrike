@@ -8,7 +8,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::json::{self, Object, Value};
 use super::runner::{Seam, document, git, plant, snapshot};
@@ -49,6 +49,29 @@ fn planted(top: &Path, path: &str, value: Value) {
 
 fn write(top: &Path, path: &str, text: &str) {
     planted(top, path, Value::String(text.into()));
+}
+
+/// `beneath` is the place of `path` below `top`, reached through no symbolic link, so an edit
+/// of a case reads and opens no file outside the scratch checkout, as [`planted`] writes none
+/// there. A link at the path itself is refused where `whole` holds; an edit that removes or
+/// replaces the entry at the path takes a link there as that entry.
+fn beneath(top: &Path, path: &str, whole: bool) -> PathBuf {
+    let parts: Vec<_> = Path::new(path).components().collect();
+    let mut place = top.to_path_buf();
+    for (at, part) in parts.iter().enumerate() {
+        let named = matches!(part, std::path::Component::Normal(_));
+        assert!(named, "{path} names no place below the checkout's top");
+        place.push(part);
+        let status = fs::symlink_metadata(&place);
+        let linked = status.is_ok_and(|status| status.file_type().is_symlink());
+        let taken = at + 1 == parts.len() && !whole;
+        assert!(
+            !linked || taken,
+            "{path} is reached through the symbolic link {}",
+            place.display()
+        );
+    }
+    place
 }
 
 fn copied(top: &Path, path: &str) {
@@ -189,7 +212,8 @@ fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
         let place = |text: String, (name, id): &(&str, String)| text.replace(name, id);
         commits.iter().fold(text.to_owned(), place)
     };
-    let read = |path: &str| fs::read_to_string(top.join(path)).expect("the edited file reads");
+    let read =
+        |path: &str| fs::read_to_string(beneath(top, path, true)).expect("the edited file reads");
     let parsed = |text: &str| json::parse(text).expect("an edit's value is JSON");
     for edit in edits.iter().copied().flatten() {
         match *edit {
@@ -204,7 +228,7 @@ fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
                 planted(top, path, parsed(&format!("[{}]", listed.join(", "))));
             }
             Remove(path) => {
-                let stood = fs::symlink_metadata(top.join(path)).is_ok();
+                let stood = fs::symlink_metadata(beneath(top, path, false)).is_ok();
                 assert!(stood, "{path}: the removed file stood");
                 planted(top, path, Value::Null);
             }
@@ -214,7 +238,9 @@ fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
             }
             Sparse(path, length) => {
                 write(top, path, "");
-                let file = fs::File::options().write(true).open(top.join(path));
+                let file = fs::File::options()
+                    .write(true)
+                    .open(beneath(top, path, true));
                 let sized = file.and_then(|file| file.set_len(length));
                 sized.expect("the sparse file takes its length");
             }
@@ -877,6 +903,30 @@ const CASES: &[Case] = &[
         falsifier: "a line the base's list never named as a path is held as one, and a head that keeps each path is refused",
         base: &[&[Bytes(LIST, b"verification/e/ledger.json\nverification/b\xff/ledger.json\nverification/b/ledger.json\r\n")]],
         head: &[&[Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E], ..GOOD },
+    Case { name: "a base's list with a line that is no UTF-8 beside a path the head drops",
+        falsifier: "a base's list with a line that is no UTF-8 holds none of its lines, or holds a path it never named",
+        base: &[&[Bytes(LIST, b"verification/e/ledger.json\nverification/b\xff/ledger.json\nverification/b/ledger.json\n")]],
+        head: &[&[Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E],
+        refused: &[("ledger-list", LIST, "the base's list names verification/b/ledger.json and the head's does not$")], ..GOOD },
+    Case { name: "a property whose intent.ref names the catalog behind ./",
+        falsifier: "PT2: the catalog's path behind ./ is read as another file's, and the property is left to the formal validator",
+        head: &[&[Set(F, REF, r#""./verification/obligations.json, record binder-unlink-only-after-restores-model""#)]],
+        refused: &[("ledger-no-link", P, "its intent.ref names the catalog and is not")], ..ON_F },
+    Case { name: "a property whose intent.ref names a file of an address that ends in the catalog's path",
+        falsifier: "a text that names another file is refused as a link to the catalog",
+        head: &[&[Set(F, REF, r#""https://example.com/verification/obligations.json""#)]],
+        notice: "the formal validator: e-unlink-only-after-restores", ..ON_F },
+    Case { name: "a held status on a record whose one test is a replay",
+        falsifier: "PT2: a held status stands on a record with no exhaustive check that passes",
+        head: &[CREDIT, &[Set(CATALOG, "records/4/tests", r#"["standbys-replay"]"#), Set(F, "targets/0/paths/2", r#""quint/standbys.qnt""#)]],
+        refused: &[("ledger-held", P, "names no test that the Quint runner lists as an exhaustive check that passes")], ..ON_F },
+    Case { name: "a held status on a record whose tests are witnesses of a reached state alone",
+        falsifier: "PT2: a held status stands on cases that expect a violation",
+        head: &[CREDIT, &[Set(CATALOG, "records/4/tests", r#"["binder-reach-guarded-unlink", "binder-reach-unlink-with-nothing-to-unbind"]"#)]],
+        refused: &[("ledger-held", P, "names no test that the Quint runner lists as an exhaustive check that passes")], ..ON_F },
+    Case { name: "an unchecked property on a record whose one test is a replay",
+        falsifier: "an unchecked property is held to the form of a credit",
+        head: &[&[Set(CATALOG, "records/4/tests", r#"["standbys-replay"]"#), Set(F, "targets/0/paths/2", r#""quint/standbys.qnt""#)]], ..ON_F },
     Case { name: "an unchecked property whose target holds a file past the read limit",
         falsifier: "a file's presence is judged by reading it whole, and a large file ends the judgment with no report",
         head: &[&[Sparse("formal/large.bin", PAST_LIMIT), Set(F, "targets/0/paths/2", r#""formal/large.bin""#)]], ..ON_F },
@@ -1027,9 +1077,9 @@ fn a_run_that_departs_from_its_case_is_a_difference() {
     }
     let left = CASES.iter().find(|case| !case.notice.is_empty());
     let left = left.expect("a case states a notice");
-    let run = ran(left);
-    assert_eq!(difference(left, &run), None);
-    let twice = Ran(run.0, run.1.clone(), format!("{0}{0}", run.2));
+    let noted = ran(left);
+    assert_eq!(difference(left, &noted), None);
+    let twice = Ran(noted.0, noted.1.clone(), format!("{0}{0}", noted.2));
     assert!(difference(left, &twice).is_some());
     const SWAPPED: &[(&str, &str, &str)] = &[
         ("ledger-link", ROW, "holds no record unit-nine"),
@@ -1039,13 +1089,13 @@ fn a_run_that_departs_from_its_case_is_a_difference() {
         .iter()
         .find(|case| case.name == "two rows refused in the ledger's order");
     let two = two.expect("a case states two refusals");
-    let run = ran(two);
-    assert_eq!(difference(two, &run), None);
+    let ordered = ran(two);
+    assert_eq!(difference(two, &ordered), None);
     let swapped = Case {
         refused: SWAPPED,
         ..*two
     };
-    assert!(difference(&swapped, &run).is_some());
+    assert!(difference(&swapped, &ordered).is_some());
 }
 
 /// With no ledger named and no list file, or an empty one, the tool's exit status and both its
@@ -1069,7 +1119,9 @@ fn a_tree_whose_ledgers_are_not_named_reports_as_the_tree_without_them() {
 
 /// The fixture's writer leaves the scratch checkout through no link. An edit below a linked
 /// directory is refused before it writes or removes anything, and a write at a link replaces the
-/// link, so the file the link names stands as it was.
+/// link, so the file the link names stands as it was. An edit that changes a file in place reads
+/// it through no link either: one below a linked directory and one at a link are refused by the
+/// read, before any byte of a file outside the checkout is taken.
 #[test]
 fn the_fixture_s_writer_leaves_the_checkout_through_no_link() {
     let (scratch, _removed) = CommandLine.scratch();
@@ -1079,11 +1131,29 @@ fn the_fixture_s_writer_leaves_the_checkout_through_no_link() {
     }
     let kept = outside.join("kept.txt");
     fs::write(&kept, "kept").expect("the file outside is written");
+    fs::write(outside.join("kept.json"), "{}").expect("the file outside is written");
     let link = |target: &str, name: &str| {
         std::os::unix::fs::symlink(target, top.join(name)).expect("the link is made");
     };
     link("../outside", "formal");
     link("../outside/kept.txt", "leaf");
+    link("../outside/kept.json", "leaf.json");
+    for edit in [
+        Set("formal/kept.json", "member", "1"),
+        Set("leaf.json", "member", "1"),
+    ] {
+        let refused = std::panic::catch_unwind(|| apply(&top, &[&[edit]], &[]));
+        let refused = refused.expect_err("a read through a link is refused");
+        let said = refused.downcast_ref::<String>().map(String::as_str);
+        let by_read =
+            said.is_some_and(|said| said.contains("is reached through the symbolic link"));
+        assert!(by_read, "the read refuses the edit: {said:?}");
+    }
+    let linked = fs::symlink_metadata(top.join("leaf.json")).expect("the link stands");
+    assert!(
+        linked.file_type().is_symlink(),
+        "the refused edit left the link"
+    );
     let below = [
         Write("formal/ledger.json", "{}"),
         Bytes("formal/bytes", b"\xff"),
@@ -1096,13 +1166,14 @@ fn the_fixture_s_writer_leaves_the_checkout_through_no_link() {
         assert!(refused.is_err(), "an edit below a link is refused");
     }
     let held = fs::read_dir(&outside).expect("the directory outside lists");
-    assert_eq!(held.count(), 1, "the directory outside holds its one file");
+    assert_eq!(held.count(), 2, "the directory outside holds its two files");
     write(&top, "leaf", "new");
     let read = |file: &Path| fs::read_to_string(file).expect("the file reads");
     assert_eq!(
         (read(&kept), read(&top.join("leaf"))),
         ("kept".into(), "new".into())
     );
+    assert_eq!(read(&outside.join("kept.json")), "{}");
     let leaf = fs::symlink_metadata(top.join("leaf")).expect("the leaf stands");
     assert!(leaf.is_file(), "the write replaced the link");
 }
@@ -1141,6 +1212,46 @@ fn a_checkout_inside_another_repository_is_judged_by_no_commit_of_it() {
     let crash = json::line(member(&report, "crash"));
     assert!(
         code == 2 && crash.contains("git rev-parse"),
+        "exit {code}, report {stdout}"
+    );
+}
+
+/// The same holds for the comparison's base. The enclosing repository holds the fixture at its
+/// own top as well, so the contract comparison, whose reader resolves the base as it always
+/// did, finds its catalog there. No Git child of the rule reads that commit: its first read of
+/// the base, the list of ledgers, ends the run with a crash, where a read through the enclosing
+/// repository would find no list and pass.
+#[test]
+fn a_base_of_an_enclosing_repository_is_read_by_no_child_of_the_rule() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    fixture(&top);
+    fixture(&scratch);
+    let run = |words: &[&str]| {
+        let printed = git(&scratch, words).expect("git runs in the enclosing directory");
+        String::from_utf8(printed).expect("git prints UTF-8")
+    };
+    run(&[
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--object-format=sha1",
+        "--template=",
+    ]);
+    run(&["add", "-A"]);
+    run(&["commit", "-q", "-m", "the enclosing repository's commit"]);
+    let root = run(&["rev-parse", "HEAD"]).trim().to_owned();
+    let args = ["admit", "--base", root.as_str()].map(OsString::from);
+    let (code, stdout, _) =
+        CommandLine.run(&top, &args, &[("PATH".into(), "/usr/bin:/bin".into())]);
+    let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
+    let report = json::parse(&stdout).unwrap_or(Value::Null);
+    let crash = json::line(member(&report, "crash"));
+    let unread = format!("unreadable {LIST} at {root}");
+    assert!(
+        code == 2 && crash.contains(&unread),
         "exit {code}, report {stdout}"
     );
 }
