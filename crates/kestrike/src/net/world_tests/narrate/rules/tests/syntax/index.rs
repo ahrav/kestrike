@@ -2489,7 +2489,11 @@ impl Index {
                 _ => continue,
             };
             if !disabled(attrs) {
-                let identity = if conditional(attrs) {
+                // A block type alias can name any type, a helper's impl
+                // owner among them, so a path through it stays
+                // undetermined.
+                let alias = matches!(stmt, Stmt::Item(Item::Type(_)));
+                let identity = if alias || conditional(attrs) {
                     undetermined_module(&name(ident))
                 } else {
                     self.module_identity(ident)

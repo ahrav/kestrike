@@ -1276,7 +1276,8 @@ impl<'a> Solver<'a> {
                         let unplaced = in_group
                             && (function.method && namespace.is_none()
                                 || prefix == ["Self"] && target.is_none()
-                                || matches!(prefix, [root] if root.is_empty()));
+                                || matches!(prefix, [root] if root.is_empty())
+                                || prefix.first().is_some_and(|first| first.ends_with("@?")));
                         if unplaced || namespace.is_some() && aliases.contains(&namespace) {
                             let reason = if function.method && call.is_some() {
                                 format!("{last} used as a qualified method call")

@@ -4343,6 +4343,10 @@ fn helper_and_constant_reads_resolve_where_rust_places_them() {
             "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { pub fn run() { emit(\"unimported\"); } } }",
             "emit names no import of its helper's module",
         ),
+        (
+            "struct S; impl S { fn send(rule: &'static str) { Failure::Violation(0, rule); } } pub fn run() { type T = S; T::send(\"real\"); }",
+            "cannot resolve helper path T@?::send",
+        ),
     ] {
         assert_ast_refusal(&ast_scan(source), ending);
     }
