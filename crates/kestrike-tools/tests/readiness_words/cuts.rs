@@ -14,6 +14,7 @@ use std::ops::Range;
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::python;
 use kestrike_tools::text::{self, Text};
+use kestrike_tools::tools::activation_records::{field_span, step_span};
 
 use super::markdown;
 use super::texts::{joined, table_lines};
@@ -365,9 +366,8 @@ fn cut_text(reading: &Reading, each: &Cut) -> Result<Found, Failure> {
         Cut::Step(step) => reading.slice(step_at(reading, step)?).joined(),
         Cut::Field { step, field } => {
             let step = reading.slice(step_at(reading, step)?);
-            let mark = format!("- **{field}:** ");
-            let begin = opening(&step, &mark)? + mark.len();
-            step.slice(begin..next_line(&step, begin, "- **")).joined()
+            let span = field_span(&step.mask, field).map_err(|opened| opened.to_string())?;
+            step.slice(span).joined()
         }
         Cut::Section(heading) => {
             let start = heading_line(reading, heading)?;
@@ -436,10 +436,10 @@ fn found(at: Option<usize>) -> Result<usize, String> {
     at.ok_or_else(|| "the mark is absent".to_owned())
 }
 
+/// `reading.mask` preserves the text's byte offsets, and `Reading::slice` applies the range that
+/// [`step_span`] returns to the text and to the mask.
 fn step_at(reading: &Reading, step: &str) -> Result<Range<usize>, String> {
-    let mark = format!("### Step {step}: ");
-    let start = opening(reading, &mark)?;
-    Ok(start..next_line(reading, start + mark.len(), "#"))
+    step_span(&reading.mask, step).map_err(|opened| opened.to_string())
 }
 
 fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
