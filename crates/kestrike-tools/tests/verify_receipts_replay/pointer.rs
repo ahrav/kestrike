@@ -8,7 +8,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::json::{self, Object, Value};
 use super::runner::{Seam, document, git, plant, snapshot};
@@ -52,6 +52,29 @@ fn planted(top: &Path, path: &str, value: Value) {
 
 fn write(top: &Path, path: &str, text: &str) {
     planted(top, path, Value::String(text.into()));
+}
+
+/// `beneath` is the place of `path` below `top`, reached through no symbolic link, so an edit
+/// of a case reads and opens no file outside the scratch checkout, as [`planted`] writes none
+/// there. A link at the path itself is refused where `whole` holds; an edit that removes or
+/// replaces the entry at the path takes a link there as that entry.
+fn beneath(top: &Path, path: &str, whole: bool) -> PathBuf {
+    let parts: Vec<_> = Path::new(path).components().collect();
+    let mut place = top.to_path_buf();
+    for (at, part) in parts.iter().enumerate() {
+        let named = matches!(part, std::path::Component::Normal(_));
+        assert!(named, "{path} names no place below the checkout's top");
+        place.push(part);
+        let status = fs::symlink_metadata(&place);
+        let linked = status.is_ok_and(|status| status.file_type().is_symlink());
+        let taken = at + 1 == parts.len() && !whole;
+        assert!(
+            !linked || taken,
+            "{path} is reached through the symbolic link {}",
+            place.display()
+        );
+    }
+    place
 }
 
 fn copied(top: &Path, path: &str) {
@@ -206,7 +229,8 @@ fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
         let place = |text: String, (name, id): &(&str, String)| text.replace(name, id);
         commits.iter().fold(text.to_owned(), place)
     };
-    let read = |path: &str| fs::read_to_string(top.join(path)).expect("the edited file reads");
+    let read =
+        |path: &str| fs::read_to_string(beneath(top, path, true)).expect("the edited file reads");
     let parsed = |text: &str| json::parse(text).expect("an edit's value is JSON");
     for edit in edits.iter().copied().flatten() {
         match *edit {
@@ -222,17 +246,25 @@ fn apply(top: &Path, edits: &[&[Edit]], commits: &[(&str, String)]) {
                 planted(top, path, parsed(&format!("[{}]", listed.join(", "))));
             }
             Remove(path) => {
-                let stood = fs::symlink_metadata(top.join(path)).is_ok();
-                assert!(stood, "{path}: the removed file stood");
+                let stood = fs::symlink_metadata(beneath(top, path, false));
+                let file = stood.is_ok_and(|status| !status.is_dir());
+                assert!(file, "{path}: the removed entry stood and is no directory");
                 planted(top, path, Value::Null);
             }
             Link(path, target) => {
+                let stood = fs::symlink_metadata(beneath(top, path, false));
+                let directory = stood.is_ok_and(|status| status.is_dir());
+                assert!(!directory, "{path}: a link replaces no directory");
                 planted(top, path, Value::Null);
-                planted(top, path, parsed(&format!(r#"{{"link": "{target}"}}"#)));
+                let mut link = Object::new();
+                link.insert("link", Value::String(target.into()));
+                planted(top, path, Value::Object(link));
             }
             Sparse(path, length) => {
                 write(top, path, "");
-                let file = fs::File::options().write(true).open(top.join(path));
+                let file = fs::File::options()
+                    .write(true)
+                    .open(beneath(top, path, true));
                 let sized = file.and_then(|file| file.set_len(length));
                 sized.expect("the sparse file takes its length");
             }
@@ -279,7 +311,7 @@ struct Case {
     refused: &'static [(&'static str, &'static str, &'static str)],
     /// The report's `ledgers`, and none for a report without the member.
     read: &'static [&'static str],
-    /// A part of the notice the run prints, and empty for a run that prints no `ledger-left`.
+    /// The end of the one notice line the run prints, and empty for a run that prints none.
     notice: &'static str,
 }
 
@@ -352,12 +384,15 @@ fn ran(case: &Case) -> Ran {
     for path in case.assumed {
         run(&["update-index", "--assume-unchanged", path]);
     }
-    apply(&top, case.head, &commits);
     // A reader leaves the checkout as it found it. A sparse file past the read limit is not
-    // read here either.
+    // read here either: it is written behind the first snapshot and taken away ahead of the
+    // second, so every other file of the checkout is compared around the run.
     let sparse = |edit: &Edit| matches!(edit, Sparse(..));
-    let watched = !case.head.iter().copied().flatten().any(sparse);
-    let before = watched.then(|| snapshot(&top));
+    let edits = case.head.iter().copied().flatten().copied();
+    let (large, rest): (Vec<Edit>, Vec<Edit>) = edits.partition(sparse);
+    apply(&top, &[&rest], &commits);
+    let before = snapshot(&top);
+    apply(&top, &[&large], &commits);
     let word = |word: &str| match word {
         NO_UTF8 => OsString::from_vec(b"verification/e/ledger\xff.json".to_vec()),
         word => OsString::from(word),
@@ -368,14 +403,13 @@ fn ran(case: &Case) -> Ran {
         .collect();
     let (code, stdout, stderr) =
         CommandLine.run(&top, &args, &[("PATH".into(), "/usr/bin:/bin".into())]);
-    if let Some(before) = before {
-        let after = snapshot(&top);
-        assert!(
-            after == before,
-            "{}: the run changed the checkout",
-            case.name
-        );
+    for edit in &large {
+        if let Sparse(path, _) = edit {
+            planted(&top, path, Value::Null);
+        }
     }
+    let unchanged = snapshot(&top) == before;
+    assert!(unchanged, "{}: the run changed the checkout", case.name);
     let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
     Ran(
         code,
@@ -388,13 +422,17 @@ fn ran(case: &Case) -> Ran {
 /// holds each of the case's refusals in order, by code, record and reason, and no other. The
 /// report is the admission's: its `command`, the exit status as its `code`, `credited` for a run
 /// with no refusal alone and `refusals` as an array. No reason holds a control character, so
-/// each refusal prints as one line, and a stated notice is the run's one `ledger-left` line.
+/// each refusal prints as one line, and a reason is a text. A stated notice is the end of the
+/// run's one notice line, a line of standard error that opens with the tool's name and
+/// `ledger-left`, so the properties a notice names are held to their last. A case that reads no
+/// ledger holds no `ledgers` member, a null one among them.
 fn difference(case: &Case, Ran(code, stdout, stderr): &Ran) -> Option<String> {
     let report = &json::parse(stdout).unwrap_or(Value::Null);
     let text = |value: &Value| match value {
         Value::String(text) => text.to_str().unwrap_or_default().to_owned(),
         other => json::line(other),
     };
+    let keyed = |name: &str| matches!(report, Value::Object(report) if report.get(name).is_some());
     let list = |name: &str| match member(report, name) {
         Value::Array(items) => items.clone(),
         _ => Vec::new(),
@@ -425,16 +463,22 @@ fn difference(case: &Case, Ran(code, stdout, stderr): &Ran) -> Option<String> {
     let reasons = refusals
         .iter()
         .zip(case.refused)
-        .all(|(refusal, (_, _, part))| held(&text(member(refusal, "reason")), part));
+        .all(|(refusal, (_, _, part))| {
+            let reason = member(refusal, "reason");
+            matches!(reason, Value::String(_)) && held(&text(reason), part)
+        });
     let lined = refusals
         .iter()
         .all(|refusal| !text(member(refusal, "reason")).contains(char::is_control));
     let read: Vec<String> = list("ledgers").iter().map(text).collect();
-    let unread = case.read.is_empty() && member(report, "ledgers") != &Value::Null;
-    let left = stderr.lines().filter(|line| line.contains("ledger-left"));
+    let unread = case.read.is_empty() && keyed("ledgers");
+    let left: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with("verify-receipts: ledger-left: "))
+        .collect();
     let noticed = match case.notice {
-        "" => left.count() == 0,
-        part => stderr.contains(part) && left.count() == 1,
+        "" => left.is_empty(),
+        end => left.len() == 1 && left[0].ends_with(end),
     };
     let holds = found == stated
         && reasons
@@ -485,6 +529,14 @@ const PAST_LIMIT: u64 = (1 << 30) + 1;
 /// An id whose record file's name passes the length a file's name may have.
 const LONG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const LONG_ID: &str = "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"";
+/// A path of more characters than a refusal shows, each of its parts a name a directory takes.
+const LONG_PATH: &str = "verification/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ledger.json";
+/// A target's path of 306 bytes, 50 past what a refusal shows, that names no file.
+const LONG_MISSING: &str = r#""formal/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md""#;
+/// The longest id whose record file's name is a file's name, 250 bytes, and one byte more.
+const ID_FITS: &str = r#""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#;
+const ID_PAST: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const ID_PAST_SET: &str = r#""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#;
 /// The argument that stands for a path of the fixture that is no UTF-8.
 const NO_UTF8: &str = "{no-utf8}";
 const REF_UNREAD: &str =
@@ -596,7 +648,8 @@ const J_UNREAD: &str = r#""scripts/tool.sh verify-receipts row --ledger verifica
 const J_OWN: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one""#;
 const J_RENAMED: &str = r#""scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-renamed --job workspace --record unit-one""#;
 
-/// The table: each falsifier of the rule's four properties, refused by name.
+/// The table: each falsifier of PT1 to PT3 and of the readings beside them (what a named file
+/// is, the list of ledgers, the entries the rule cannot read as a link), refused by name.
 #[rustfmt::skip]
 const CASES: &[Case] = &[
     Case { name: "every link of a row and of a property resolves",
@@ -1075,7 +1128,7 @@ const CASES: &[Case] = &[
     Case { name: "a reset that drops the link and keeps the record file",
         falsifier: "PT4: a held property sheds its standing by giving up its link",
         base: &[CREDIT], head: &[MODEL_EDIT, &[Set(F, REF, UNLINKED), Set(F, STATUS, r#""unchecked""#), Set(F, NOTED, "null")]],
-        refused: &[("ledger-change", P, "its intent.ref differs from the base's")], notice: "ledger-left", ..BASE_F },
+        refused: &[("ledger-change", P, "its intent.ref differs from the base's")], notice: "the formal validator: e-unlink-only-after-restores", ..BASE_F },
     Case { name: "a property's status rises alone",
         falsifier: "PT4: the credit of a property is refused as an edit beside its own status",
         head: &[CREDIT], ..BASE_F },
@@ -1189,7 +1242,7 @@ const CASES: &[Case] = &[
         falsifier: "PT4: a property that reads unchecked with no check, bounds or record file is held to its old link",
         base: &[CREDIT], head: &[MODEL_EDIT, &[Set(F, REF, UNLINKED), Set(F, STATUS, r#""unchecked""#), Set(F, NOTED, "null"),
             Set(F, BOUNDS, "null"), Remove(FILED)]],
-        notice: "ledger-left", ..BASE_F },
+        notice: "the formal validator: e-unlink-only-after-restores", ..BASE_F },
     Case { name: "a changed runner file under a standing held status",
         falsifier: "PT4: the runner's bytes change while it stays present and the status stands",
         base: &[CREDIT], head: &[&[Append(RUNNER, "// a changed runner\n")]],
@@ -1243,7 +1296,7 @@ const CASES: &[Case] = &[
         falsifier: "PT4: a property the rule leaves to the formal validator is held to the low status",
         base: &[&[Set(F, "properties", "[]")]],
         head: &[&[Write(F, FORMAL), Set(F, REF, UNLINKED), Set(F, STATUS, r#""proved-model""#)]],
-        notice: "ledger-left", ..BASE_F },
+        notice: "the formal validator: e-unlink-only-after-restores", ..BASE_F },
     Case { name: "a fresh credit at a commit that does not hold the change",
         falsifier: "PT4: a credit written again at the old commit passes as a fresh credit",
         base: &[CREDIT], tip: &[MODEL_EDIT, RESET], head: &[CREDIT], refused: MODEL_REFUSED, ..BASE_F },
@@ -1340,13 +1393,83 @@ const CASES: &[Case] = &[
         falsifier: "a line the base's list never named as a path is held as one, and a head that keeps each path is refused",
         base: &[&[Bytes(LIST, b"verification/e/ledger.json\nverification/b\xff/ledger.json\nverification/b/ledger.json\r\n")]],
         head: &[&[Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E], ..GOOD },
+    Case { name: "a base's list with a line that is no UTF-8 beside a path the head drops",
+        falsifier: "a base's list with a line that is no UTF-8 holds none of its lines, or holds a path it never named",
+        base: &[&[Bytes(LIST, b"verification/e/ledger.json\nverification/b\xff/ledger.json\nverification/b/ledger.json\n")]],
+        head: &[&[Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E],
+        refused: &[("ledger-list", LIST, "the base's list names verification/b/ledger.json and the head's does not$")], ..GOOD },
+    Case { name: "a property whose intent.ref names the catalog behind ./",
+        falsifier: "PT2: the catalog's path behind ./ is read as another file's, and the property is left to the formal validator",
+        head: &[&[Set(F, REF, r#""./verification/obligations.json, record binder-unlink-only-after-restores-model""#)]],
+        refused: &[("ledger-no-link", P, "its intent.ref names the catalog and is not")], ..ON_F },
+    Case { name: "a property whose intent.ref names a file of an address that ends in the catalog's path",
+        falsifier: "a text that names another file is refused as a link to the catalog",
+        head: &[&[Set(F, REF, r#""https://example.com/verification/obligations.json""#)]],
+        notice: "the formal validator: e-unlink-only-after-restores", ..ON_F },
+    Case { name: "a held status on a record whose one test is a replay",
+        falsifier: "PT2: a held status stands on a record with no exhaustive check that passes",
+        head: &[CREDIT, &[Set(CATALOG, "records/4/tests", r#"["standbys-replay"]"#), Set(F, "targets/0/paths/2", r#""quint/standbys.qnt""#)]],
+        refused: &[("ledger-held", P, "names no test that the Quint runner lists as an exhaustive check that passes")], ..ON_F },
+    Case { name: "a held status on a record whose tests are witnesses of a reached state alone",
+        falsifier: "PT2: a held status stands on cases that expect a violation",
+        head: &[CREDIT, &[Set(CATALOG, "records/4/tests", r#"["binder-reach-guarded-unlink", "binder-reach-unlink-with-nothing-to-unbind"]"#)]],
+        refused: &[("ledger-held", P, "names no test that the Quint runner lists as an exhaustive check that passes")], ..ON_F },
+    Case { name: "an unchecked property on a record whose one test is a replay",
+        falsifier: "an unchecked property is held to the form of a credit",
+        head: &[&[Set(CATALOG, "records/4/tests", r#"["standbys-replay"]"#), Set(F, "targets/0/paths/2", r#""quint/standbys.qnt""#)]], ..ON_F },
+    Case { name: "a record names a case the Quint runner does not list beside cases it lists",
+        falsifier: "PT2: a record with one stale case passes on the models of its other cases",
+        head: &[&[Set(CATALOG, "records/4/tests/3", r#""binder-no-such-case""#)]],
+        refused: &[("nonexistent-test", RECORD, "binder-no-such-case is not in the inventory"),
+            ("ledger-link", P, r#"its record names the case "binder-no-such-case", which the Quint runner does not list"#)], ..ON_F },
+    Case { name: "a record whose cases are of two families, on a target that holds one model",
+        falsifier: "PT2: a target holds the model of one of its record's families alone",
+        head: &[&[Set(CATALOG, "records/4/tests/3", r#""standbys-replay""#)]],
+        refused: &[("ledger-link", P, "its target's paths hold no quint/standbys.qnt, the model that a case of its record checks")], ..ON_F },
+    Case { name: "a record with a case of the joined model, on a target without it",
+        falsifier: "PT2: a case of a projection is held to a file named for its family",
+        head: &[&[Set(CATALOG, "records/4/tests/3", r#""join-typecheck""#)]],
+        refused: &[("ledger-link", P, "its target's paths hold no quint/joins.qnt, the model that a case of its record checks")], ..ON_F },
+    Case { name: "a held status beside a record of another shape",
+        falsifier: "a record the admission refuses by name ends the run with a crash where a property is held",
+        head: &[CREDIT, &[Set(CATALOG, "records/5", r#"{"id": "of-another-shape", "job": "quint"}"#)]],
+        refused: &[("malformed-record", "of-another-shape", "")], ..ON_F },
+    Case { name: "a named path longer than a refusal shows",
+        falsifier: "one long path grows the refusal of each entry that names its ledger",
+        args: &["--ledger", LONG_PATH],
+        refused: &[("ledger-argument", LONG_PATH, r#"" and 73 more bytes: --ledger names it, and it is no regular file"#)], ..GOOD },
+    Case { name: "a named path with a space, where a ledger stands at it",
+        falsifier: "a path of two words is refused where no file stands at it and read where one does",
+        head: &[&[Write("verification/e e/ledger.json", r#"{"rows": []}"#)]], args: &["--ledger", "verification/e e/ledger.json"],
+        refused: &[("ledger-argument", "verification/e e/ledger.json", "is no path below the checkout's top")], ..GOOD },
+    Case { name: "two properties share a target whose missing path is longer than a refusal shows",
+        falsifier: "one long path of a target is copied whole into the refusal of each property that names it",
+        head: &[&[Set(F, "properties/1", SECOND), Set(F, "targets/0/paths/2", LONG_MISSING)]],
+        refused: &[("ledger-link", P, r#"" and 50 more bytes is no file of the tree$"#),
+            ("ledger-link", "e-second", r#"" and 50 more bytes is no file of the tree$"#)], ..ON_F },
+    Case { name: "a base's list of three paths, one of them twice, beside a head's list that keeps one",
+        falsifier: "the base's list is held by its first dropped line alone, or by a line once for each time it stands",
+        base: &[&[Write(LIST, "verification/b/ledger.json\nverification/e/ledger.json\nformal/ledger.json\nverification/b/ledger.json\n")]],
+        head: &[&[Write(LIST, "verification/e/ledger.json\n")]], args: BASE, read: &[E],
+        refused: &[("ledger-list", LIST, "the base's list names verification/b/ledger.json and the head's does not$"),
+            ("ledger-list", LIST, "the base's list names formal/ledger.json and the head's does not$")], ..GOOD },
+    Case { name: "an unchecked property whose id gives a record file's name of 255 bytes",
+        falsifier: "PT2: the bound of a record file's name counts its characters, or leaves out its extension",
+        head: &[&[Set(F, "properties/0/id", ID_FITS)]], ..ON_F },
+    Case { name: "an unchecked property whose id gives a record file's name of 256 bytes",
+        falsifier: "PT2: the bound of a record file's name counts its characters, or leaves out its extension",
+        head: &[&[Set(F, "properties/0/id", ID_PAST_SET)]],
+        refused: &[("ledger-held", ID_PAST, "which is no path the rule reads")], ..ON_F },
     Case { name: "an unchecked property whose target holds a file past the read limit",
         falsifier: "a file's presence is judged by reading it whole, and a large file ends the judgment with no report",
         head: &[&[Sparse("formal/large.bin", PAST_LIMIT), Set(F, "targets/0/paths/2", r#""formal/large.bin""#)]], ..ON_F },
     Case { name: "the target states another backend than the lane of its property's record",
         falsifier: "PT2: a property passes on a Quint record while its target is another backend's",
-        head: &[&[Set(F, "targets/0/backend", r#""kani""#), Set(F, "targets/0/kind", r#""code""#)]],
+        head: &[&[Set(F, "targets/0/backend", r#""kani""#)]],
         refused: &[("ledger-link", P, "its target's backend is not quint")], ..ON_F },
+    Case { name: "the target states another kind than a model",
+        falsifier: "the rule's stated limit: a target's kind is the formal validator's, and the rule refuses on it",
+        head: &[&[Set(F, "targets/0/kind", r#""code""#)]], ..ON_F },
     Case { name: "the target holds another model than the one its record's cases check",
         falsifier: "PT2: a property passes on a target that holds no model of its record",
         head: &[&[Set(F, "targets/0/paths/0", r#""quint/keyops.qnt""#)]],
@@ -1434,10 +1557,11 @@ fn the_pointer_rule_refuses_each_falsifier_by_name() {
 }
 
 /// The table's control: a run that holds another refusal than its case states, or none where the
-/// case states one, the same refusals in another order, another list of ledgers or an empty one
-/// where the case reads none, a notice
-/// the case does not state or lacks one it states, another exit status or no report is a
-/// difference.
+/// case states one, the same refusals in another order, a reason that is no text, another list
+/// of ledgers or an empty or null one where the case reads none, a notice the case does not
+/// state, lacks one it states or names a property more, another exit status, refusals that are
+/// no array or no report is a difference. A line of standard error that only holds the
+/// notice's word is no notice.
 #[test]
 fn a_run_that_departs_from_its_case_is_a_difference() {
     let case = CASES[1];
@@ -1459,14 +1583,26 @@ fn a_run_that_departs_from_its_case_is_a_difference() {
     }
     assert!(difference(&Case { read: &[], ..case }, &run).is_some());
     let noticed = Case {
-        notice: "ledger-left",
+        notice: "e-unlink-only-after-restores",
         ..case
     };
     assert!(difference(&noticed, &run).is_some());
     let passed = Ran(0, run.1.clone(), run.2.clone());
     assert!(difference(&case, &passed).is_some());
-    let left = Ran(run.0, run.1.clone(), format!("{}ledger-left", run.2));
+    let line = "verify-receipts: ledger-left: formal/ledger.json: a notice\n";
+    let left = Ran(run.0, run.1.clone(), format!("{}{line}", run.2));
     assert!(difference(&case, &left).is_some());
+    let named = "verify-receipts: ledger-link: a refusal's line that holds ledger-left\n";
+    let named = Ran(run.0, run.1.clone(), format!("{}{named}", run.2));
+    assert_eq!(difference(&case, &named), None);
+    let mut listed = json::parse(&run.1).expect("the report is JSON");
+    let Value::Array(refusals) = member(&listed, "refusals") else {
+        panic!("the report holds its refusals");
+    };
+    let reason = member(&refusals[0], "reason").clone();
+    set(&mut listed, "refusals/0/reason", Value::Array(vec![reason]));
+    let listed = Ran(run.0, json::line(&listed), run.2.clone());
+    assert!(difference(&case, &listed).is_some(), "a reason is a text");
     let unread = run.1.replace(
         r#""ledgers": ["verification/e/ledger.json"]"#,
         r#""ledgers": []"#,
@@ -1476,6 +1612,29 @@ fn a_run_that_departs_from_its_case_is_a_difference() {
     assert!(difference(&Case { read: &[], ..case }, &unread).is_some());
     let silent = Ran(0, "no report".into(), String::new());
     assert!(difference(&GOOD, &silent).is_some());
+    let argued = CASES
+        .iter()
+        .find(|case| case.name == "a named path with a line feed");
+    let argued = argued.expect("a case refuses with no ledger read");
+    let unnamed = ran(argued);
+    assert_eq!(difference(argued, &unnamed), None);
+    let null = unnamed.1.replacen('{', r#"{"ledgers": null, "#, 1);
+    let null = Ran(unnamed.0, null, unnamed.2.clone());
+    assert!(
+        difference(argued, &null).is_some(),
+        "a null member is a member"
+    );
+    let good = ran(&CASES[0]);
+    assert_eq!(difference(&CASES[0], &good), None);
+    for (was, is) in [
+        (r#""refusals": []"#, r#""refusals": null"#),
+        (r#""refusals": []"#, r#""refused": []"#),
+    ] {
+        let other = good.1.replace(was, is);
+        assert_ne!(other, good.1, "{was}");
+        let other = Ran(good.0, other, good.2.clone());
+        assert!(difference(&CASES[0], &other).is_some(), "{is}");
+    }
     for (was, is) in [
         (r#""code": 1"#, r#""code": 0"#),
         (r#""credited": false"#, r#""credited": true"#),
@@ -1490,10 +1649,13 @@ fn a_run_that_departs_from_its_case_is_a_difference() {
     }
     let left = CASES.iter().find(|case| !case.notice.is_empty());
     let left = left.expect("a case states a notice");
-    let run = ran(left);
-    assert_eq!(difference(left, &run), None);
-    let twice = Ran(run.0, run.1.clone(), format!("{0}{0}", run.2));
+    let noted = ran(left);
+    assert_eq!(difference(left, &noted), None);
+    let twice = Ran(noted.0, noted.1.clone(), format!("{0}{0}", noted.2));
     assert!(difference(left, &twice).is_some());
+    let more = noted.2.trim_end().to_owned() + ", e-another\n";
+    let more = Ran(noted.0, noted.1.clone(), more);
+    assert!(difference(left, &more).is_some(), "a notice names no other");
     const SWAPPED: &[(&str, &str, &str)] = &[
         ("ledger-link", ROW, "holds no record unit-nine"),
         ("ledger-no-link", "e-release-keeps-the-record", ""),
@@ -1502,13 +1664,13 @@ fn a_run_that_departs_from_its_case_is_a_difference() {
         .iter()
         .find(|case| case.name == "two rows refused in the ledger's order");
     let two = two.expect("a case states two refusals");
-    let run = ran(two);
-    assert_eq!(difference(two, &run), None);
+    let ordered = ran(two);
+    assert_eq!(difference(two, &ordered), None);
     let swapped = Case {
         refused: SWAPPED,
         ..*two
     };
-    assert!(difference(&swapped, &run).is_some());
+    assert!(difference(&swapped, &ordered).is_some());
 }
 
 /// With no ledger named and no list file, or an empty one, the tool's exit status and both its
@@ -1572,7 +1734,9 @@ fn an_expected_outcome_file_behind_a_link_is_a_crash_beside_a_credit() {
 
 /// The fixture's writer leaves the scratch checkout through no link. An edit below a linked
 /// directory is refused before it writes or removes anything, and a write at a link replaces the
-/// link, so the file the link names stands as it was.
+/// link, so the file the link names stands as it was. An edit that changes a file in place reads
+/// it through no link either: one below a linked directory and one at a link are refused by the
+/// read, before any byte of a file outside the checkout is taken.
 #[test]
 fn the_fixture_s_writer_leaves_the_checkout_through_no_link() {
     let (scratch, _removed) = CommandLine.scratch();
@@ -1582,11 +1746,33 @@ fn the_fixture_s_writer_leaves_the_checkout_through_no_link() {
     }
     let kept = outside.join("kept.txt");
     fs::write(&kept, "kept").expect("the file outside is written");
+    fs::write(outside.join("kept.json"), "{}").expect("the file outside is written");
     let link = |target: &str, name: &str| {
         std::os::unix::fs::symlink(target, top.join(name)).expect("the link is made");
     };
     link("../outside", "formal");
     link("../outside/kept.txt", "leaf");
+    link("../outside/kept.json", "leaf.json");
+    for edit in [
+        Set("formal/kept.json", "member", "1"),
+        Set("leaf.json", "member", "1"),
+        Append("formal/kept.txt", "more"),
+        Append("leaf", "more"),
+        Aside("formal/kept.txt"),
+        Aside("leaf"),
+    ] {
+        let refused = std::panic::catch_unwind(|| apply(&top, &[&[edit]], &[]));
+        let refused = refused.expect_err("a read through a link is refused");
+        let said = refused.downcast_ref::<String>().map(String::as_str);
+        let by_read =
+            said.is_some_and(|said| said.contains("is reached through the symbolic link"));
+        assert!(by_read, "the read refuses the edit: {said:?}");
+    }
+    let linked = fs::symlink_metadata(top.join("leaf.json")).expect("the link stands");
+    assert!(
+        linked.file_type().is_symlink(),
+        "the refused edit left the link"
+    );
     let below = [
         Write("formal/ledger.json", "{}"),
         Bytes("formal/bytes", b"\xff"),
@@ -1599,13 +1785,14 @@ fn the_fixture_s_writer_leaves_the_checkout_through_no_link() {
         assert!(refused.is_err(), "an edit below a link is refused");
     }
     let held = fs::read_dir(&outside).expect("the directory outside lists");
-    assert_eq!(held.count(), 1, "the directory outside holds its one file");
+    assert_eq!(held.count(), 2, "the directory outside holds its two files");
     write(&top, "leaf", "new");
     let read = |file: &Path| fs::read_to_string(file).expect("the file reads");
     assert_eq!(
         (read(&kept), read(&top.join("leaf"))),
         ("kept".into(), "new".into())
     );
+    assert_eq!(read(&outside.join("kept.json")), "{}");
     let leaf = fs::symlink_metadata(top.join("leaf")).expect("the leaf stands");
     assert!(leaf.is_file(), "the write replaced the link");
 }
@@ -1644,6 +1831,86 @@ fn a_checkout_inside_another_repository_is_judged_by_no_commit_of_it() {
     let crash = json::line(member(&report, "crash"));
     assert!(
         code == 2 && crash.contains("git rev-parse"),
+        "exit {code}, report {stdout}"
+    );
+}
+
+/// The same holds for the comparison's base. The enclosing repository holds the fixture at its
+/// own top as well, so the contract comparison, whose reader resolves the base as it always
+/// did, finds its catalog there. No Git child of the rule reads that commit: its first read of
+/// the base, the list of ledgers, ends the run with a crash, where a read through the enclosing
+/// repository would find no list and pass.
+#[test]
+fn a_base_of_an_enclosing_repository_is_read_by_no_child_of_the_rule() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("checkout");
+    fs::create_dir(&top).expect("the checkout's directory is made");
+    fixture(&top);
+    fixture(&scratch);
+    let run = |words: &[&str]| {
+        let printed = git(&scratch, words).expect("git runs in the enclosing directory");
+        String::from_utf8(printed).expect("git prints UTF-8")
+    };
+    run(&[
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--object-format=sha1",
+        "--template=",
+    ]);
+    run(&["add", "-A"]);
+    run(&["commit", "-q", "-m", "the enclosing repository's commit"]);
+    let root = run(&["rev-parse", "HEAD"]).trim().to_owned();
+    let args = ["admit", "--base", root.as_str()].map(OsString::from);
+    let (code, stdout, _) =
+        CommandLine.run(&top, &args, &[("PATH".into(), "/usr/bin:/bin".into())]);
+    let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
+    let report = json::parse(&stdout).unwrap_or(Value::Null);
+    let crash = json::line(member(&report, "crash"));
+    let unread = format!("unreadable {LIST} at {root}");
+    assert!(
+        code == 2 && crash.contains(&unread),
+        "exit {code}, report {stdout}"
+    );
+}
+
+/// A checkout below a directory whose name holds a colon cannot end Git's search at its top,
+/// since the variable that ends it separates its entries by colons. A held status there, whose
+/// commit the rule would ask Git about, ends the run with a crash that names the directory, and
+/// with no pass and no refusal.
+#[test]
+fn a_checkout_whose_top_cannot_end_git_s_search_is_a_crash_where_git_is_asked() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = scratch.join("a:b").join("checkout");
+    fs::create_dir_all(&top).expect("the checkout's directory is made");
+    fixture(&top);
+    let run = |words: &[&str]| {
+        let printed = git(&top, words).expect("git runs in the checkout");
+        String::from_utf8(printed).expect("git prints UTF-8")
+    };
+    run(&[
+        "init",
+        "-q",
+        "-b",
+        "main",
+        "--object-format=sha1",
+        "--template=",
+    ]);
+    run(&["add", "-A"]);
+    run(&["commit", "-q", "-m", "the root"]);
+    let root = run(&["rev-parse", "HEAD"]).trim().to_owned();
+    let path: OsString = "/usr/bin:/bin".into();
+    let unheld = ["admit", "--ledger", F].map(OsString::from);
+    let (code, ..) = CommandLine.run(&top, &unheld, &[("PATH".into(), path.clone())]);
+    assert_eq!(code, 0, "a run that asks Git nothing passes");
+    apply(&top, &[CREDIT], &[("{root}", root)]);
+    let (code, stdout, _) = CommandLine.run(&top, &unheld, &[("PATH".into(), path)]);
+    let stdout = String::from_utf8(stdout).expect("the report is UTF-8");
+    let report = json::parse(&stdout).unwrap_or(Value::Null);
+    let crash = json::line(member(&report, "crash"));
+    assert!(
+        code == 2 && crash.contains("holds a colon"),
         "exit {code}, report {stdout}"
     );
 }

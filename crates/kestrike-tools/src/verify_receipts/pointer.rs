@@ -13,7 +13,7 @@ use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::path::Path;
 
-use super::admit::{CATALOG, quint_blocks};
+use super::admit::{CATALOG, admitted, quint_blocks};
 use super::checker::QUINT;
 use super::fault::Fault;
 use super::pointer_frozen::frozen;
@@ -52,7 +52,7 @@ const JOINS: &str = "joins";
 /// The most bytes a file's name holds, which bounds a property id by its record file's name.
 const NAME_MOST: usize = 255;
 /// The most characters of a path that a refusal shows.
-const SHOWN: usize = 256;
+pub(super) const SHOWN: usize = 256;
 
 /// What the rule found: its refusals, its notice lines and the paths of the ledgers it read.
 #[derive(Default)]
@@ -78,12 +78,15 @@ struct Head<'a> {
 
 impl<'a> Head<'a> {
     /// `blocked` is the mapping of the blocked cases of the Quint record `id` to their gates,
-    /// by [`quint_blocks`], and `None` for a record with no blocked case.
+    /// by [`quint_blocks`], and `None` for a record with no blocked case. That reader is handed
+    /// the records of the catalog's shape alone, which it reads without a fault: a record of
+    /// another shape is the admission's to refuse by name, and it ends no run here.
     fn blocked(&self, id: &str) -> Result<Option<&Object>, Fault> {
         let blocks = match self.blocks.get() {
             Some(blocks) => blocks,
             None => {
-                let read = quint_blocks(self.tree.top(), self.catalog)?;
+                let shaped = admitted(self.catalog, &[]);
+                let read = quint_blocks(self.tree.top(), &shaped)?;
                 self.blocks.get_or_init(|| read)
             }
         };
@@ -162,8 +165,12 @@ fn row_gap(
 
 /// `record_models` is the model file of each family that a case of `record` belongs to, by the
 /// Quint runner's listing of its cases: `quint/<family>.qnt`, and the one file of the joined
-/// model for the family of its projections. A case the runner does not list names no model.
-fn record_models(quint: &Runner, record: &Object) -> Result<Vec<String>, Fault> {
+/// model for the family of its projections. A test or a control's test that the runner does not
+/// list names no model: the first of them, in the record's order, is the error.
+fn record_models<'a>(
+    quint: &Runner,
+    record: &'a Object,
+) -> Result<Result<Vec<String>, &'a str>, Fault> {
     let controls = match record.get("controls") {
         Some(Value::Array(controls)) => controls.as_slice(),
         _ => &[],
@@ -177,7 +184,7 @@ fn record_models(quint: &Runner, record: &Object) -> Result<Vec<String>, Fault> 
     let mut models = Vec::new();
     for case in tests.into_iter().chain(controls) {
         let Some(found) = listed.iter().find(|listed| listed.name == case) else {
-            continue;
+            return Ok(Err(case));
         };
         let stem = if found.family == JOIN {
             JOINS
@@ -189,7 +196,7 @@ fn record_models(quint: &Runner, record: &Object) -> Result<Vec<String>, Fault> 
             models.push(model);
         }
     }
-    Ok(models)
+    Ok(Ok(models))
 }
 
 /// `quint_target_gap` says why the target of a property that links the Quint record `record`
@@ -238,7 +245,15 @@ fn quint_target_gap(
             "its target's paths hold no .qnt model directly under {MODELS}/ beside a file under {QUINT_RUNNER}"
         ));
     }
-    let models = record_models(head.quint, record)?;
+    let models = match record_models(head.quint, record)? {
+        Ok(models) => models,
+        Err(case) => {
+            let case = shown(case);
+            return gap(format!(
+                "its record names the case {case}, which the Quint runner does not list"
+            ));
+        }
+    };
     if models.is_empty() {
         return gap("its record names no case that the Quint runner lists");
     }
@@ -253,15 +268,15 @@ fn quint_target_gap(
 /// that a file's name may be. An `unchecked` property carries no `check`, no `bounds` and
 /// nothing at that path. A `held-bounded` one carries the `check` `quint:<record>@<commit>`, its
 /// target's `bounds` text and a record file of exactly its `status`, `bounds` and `check`; its
-/// record holds no case the lane withholds from credit; the head reaches the commit, and each
-/// item [`property_items`] compares equals the working tree's there. Any other status is
-/// refused.
+/// record `record`, which its link names as `linked`, holds no case the lane withholds from
+/// credit and names a test that the Quint runner lists as an exhaustive check that passes; the
+/// head reaches the commit, and each item [`property_items`] compares equals the working
+/// tree's there. Any other status is refused.
 fn held_gap<'a>(
     head: &mut Head<'a>,
     ledger: &Ledger,
-    id: &str,
-    property: &'a Object,
-    linked: &str,
+    (id, property): (&str, &'a Object),
+    (linked, record): (&str, &Object),
 ) -> Result<Option<String>, Fault> {
     let (tree, registered) = (head.tree, head.registered);
     let file = ledger.beside(&format!("records/properties/{id}.json"));
@@ -309,10 +324,26 @@ fn held_gap<'a>(
         ));
     }
     if let Some(gates) = head.blocked(linked)? {
-        let cases: Vec<&str> = gates.iter().filter_map(|(case, _)| case.to_str()).collect();
+        let first = gates
+            .iter()
+            .next()
+            .map(|(case, _)| shown(&case.to_string()));
         return gap(format!(
-            "its record {linked} holds a blocked case, which the lane withholds from credit: {}",
-            cases.join(", ")
+            "its record {linked} holds a blocked case, which the lane withholds from credit: {} of {} such cases",
+            first.unwrap_or_default(),
+            gates.len()
+        ));
+    }
+    let listed = head.quint.cases()?;
+    let tests = texts(record.get("tests")).unwrap_or_default();
+    let checks = |test: &&str| {
+        listed
+            .iter()
+            .any(|case| case.exhaustive && case.name == *test)
+    };
+    if !tests.iter().any(checks) {
+        return gap(format!(
+            "its record {linked} names no test that the Quint runner lists as an exhaustive check that passes: a tlc case that expects ok and applies no mutation"
         ));
     }
     let Some(at) = head.side(commit)? else {
@@ -371,7 +402,7 @@ fn property_gap<'a>(
     if let Some(reason) = quint_target_gap(head, ledger, property, record)? {
         return refused(LINK, reason);
     }
-    let held = held_gap(head, ledger, id, property, named)?;
+    let held = held_gap(head, ledger, (id, property), (named, record))?;
     Ok(held.map(|reason| Gap::Refused(HELD, reason)))
 }
 

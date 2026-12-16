@@ -71,8 +71,9 @@ block device.
   the `project.yaml` beside a verification ledger or a file under its
   `frozen_paths`, to the list of ledgers `verification/ledgers.txt`, to the
   record file of a formal property (`records/properties/<id>.json` beside its
-  ledger), or to an obligation record, an expected outcome, a model or a
-  runner file that a ledger's entry names, run
+  ledger), or to an obligation record a ledger's entry names, a file at a
+  path of a formal target or the Quint lane's
+  `verification/quint/expected.json`, run
   `bash scripts/tool.sh verify-receipts admit --base origin/main`. With no
   `--ledger` it reads each ledger the list names, one path a line, and none
   while the list is empty; `--ledger <path>`, once for each, names the
@@ -84,8 +85,9 @@ block device.
   `bash scripts/tool.sh verify-receipts -h` states what the two kinds of
   ledger hold. The pointer rule refuses, by name, an entry whose link to a
   record of `verification/obligations.json` does not resolve, a held status
-  of a lane-backed formal property without its bounds, its record file and
-  its check at a commit the head reaches, a held property one of whose
+  of a lane-backed formal property without its bounds, its record file, its
+  check at a commit the head reaches and, among its record's tests, a `tlc`
+  case that passes with no mutation, a held property one of whose
   compared items differs from that commit's, a ledger the base holds and the
   head lacks, and a line the base's list holds and the head's lacks. Against
   the merge base it also refuses a change under a standing credit: a

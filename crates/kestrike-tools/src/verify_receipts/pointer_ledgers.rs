@@ -9,6 +9,7 @@ use std::ffi::OsString;
 
 use super::contract::held_json;
 use super::fault::Fault;
+use super::pointer::{SHOWN, shown};
 use super::pointer_links::text;
 use super::pointer_sides::{Side, Tree, plain};
 use super::report::Refusal;
@@ -25,7 +26,7 @@ const DELETED: &str = "ledger-deleted";
 /// A list that is malformed, names a missing path or drops a path the base's list holds.
 const LISTED: &str = "ledger-list";
 const NO_LEDGER: &str = "it is no ledger: a verification ledger holds rows, and a formal ledger holds targets and properties";
-const NO_PATH: &str = "is no path below the checkout's top: parts joined by `/`, none of them empty, `.` or `..`, and no white space or control character";
+const NO_PATH: &str = "is no path below the checkout's top: parts joined by `/`, none of them empty, `.`, `..` or `.git`, no white space or control character, and no more than 4,096 bytes";
 const NO_FILE: &str = "is no regular file below the top of the tree";
 const NO_TEXT: &str =
     "--ledger names a path that is no UTF-8, shown with its unread bytes replaced";
@@ -64,11 +65,13 @@ pub(super) struct Ledger {
     pub doc: Value,
 }
 
-/// `refusal` is a refusal whose record is `record` and whose reason opens with `ledger`, in its
-/// quoted form where it holds a control character, so that the reason is one line.
+/// `refusal` is a refusal whose record is `record` and whose reason opens with `ledger`: in its
+/// quoted form where it holds a control character, so that the reason is one line, and cut as
+/// [`shown`] cuts a path where it is longer than that, so that one long path does not grow the
+/// refusal of each entry of its ledger.
 fn refusal(code: &'static str, record: &str, ledger: &str, reason: &str) -> Refusal {
-    let reason = if ledger.contains(char::is_control) {
-        format!("{ledger:?}: {reason}")
+    let reason = if ledger.contains(char::is_control) || ledger.len() > SHOWN {
+        format!("{}: {reason}", shown(ledger))
     } else {
         format!("{ledger}: {reason}")
     };
@@ -278,7 +281,11 @@ pub(super) fn read(
     };
     for path in named {
         match path.to_str() {
-            Some(path) => paths.push(path.to_owned()),
+            Some(path) if plain(path) => paths.push(path.to_owned()),
+            Some(path) => {
+                let reason = format!("--ledger names it, and it {NO_PATH}");
+                refusals.push(refused(ARGUMENT, path, &reason));
+            }
             None => refusals.push(refused(ARGUMENT, &path.to_string_lossy(), NO_TEXT)),
         }
     }
@@ -299,7 +306,6 @@ pub(super) fn read(
             Some(Err(reason)) => (FILE, reason),
             None if deleted => (DELETED, GONE.into()),
             None if listing => (LISTED, format!("{LIST} names it, and it {NO_FILE}")),
-            None if !plain(&path) => (ARGUMENT, format!("--ledger names it, and it {NO_PATH}")),
             None if base.is_none() => (ARGUMENT, format!("--ledger names it, and it {NO_FILE}")),
             None => (
                 ARGUMENT,
