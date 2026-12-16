@@ -5,6 +5,8 @@
 //! - CAPTURE-HELD: the capture span's lines stand only where the pass held the span by the io2 case's rule ([`Spanned::held`]: in flight for 95 percent of the span or more and released for none of it), ran to its end intact, and the log recorded every fill of the span.
 //!
 //! The run writes a samples file a span, each with the tape's header and the five phases the judge reads: the first holds the load's fills under `load` and the span "journal" under `steady`, the second the span "journal-capture" under `steady`, and every other phase is opened and closed with no row.
+//!
+//! The zeroing is the cell's, over the cell's prefix of the tenure's shape: the roots, the checkpoint slots and the journal's first blocks. A journal block of the tenure's plan past that prefix keeps what the device held; the run writes each block it seals and reads none back.
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
@@ -46,7 +48,7 @@ pub(crate) struct Closed {
     pub(crate) span: Spanned,
     /// The acknowledged fills among the rows the stretch sampled.
     pub(crate) fills: u64,
-    /// The log as it read at the stretch's opening reading and at its close.
+    /// The log as it read at the stretch's opening reading and at its close. The capture span's opening reading lies behind its pass's start, which seals the log's open block.
     pub(crate) opened: Logged,
     pub(crate) closed: Logged,
 }
@@ -63,11 +65,13 @@ pub(crate) struct Measured {
     pub(crate) journal: Samples,
     pub(crate) capture: Samples,
     pub(crate) session: Option<u64>,
-    /// The tenure opened and its log read open: the load began.
+    /// The tenure opened with its log open, and the run over it was called.
     pub(crate) logged: bool,
     pub(crate) closed: Vec<Closed>,
     pub(crate) units: u32,
     pub(crate) pace_us: u64,
+    /// The microseconds from the step that encoded the pass's cut to the step behind it.
+    pub(crate) encode_us: Option<u64>,
     /// The pass ran to its end with its cut proven intact.
     pub(crate) intact: bool,
     /// What ended the pass early, where the run itself went on to its shut.
@@ -128,7 +132,7 @@ fn charged<'r>(charges: &[u64], mut rows: impl Iterator<Item = &'r Row>) -> Opti
 ///
 /// # Errors
 ///
-/// `tape` for a tape of another rate, a load of another count than the population or an open section short of the steady rows; `tape: a row fills a filled key` where a load row is not the fill of the next key or a steady row is neither a get of a loaded key nor a get of the next new key; and `shape` with the reason for a volume past its first 64 GiB, for a tenure the shape's volume does not admit, or for one whose payload does not hold the load and both spans' new keys, so that every key the run fills lies inside the shape's volume.
+/// `tape` for a tape of another rate, a load of another count than the population or an open section short of the steady rows; `tape: a row fills a filled key` where a load row is not the fill of the next key or a steady row is neither a get of a loaded key nor a get of the next new key; `tape: a row of a class the shape does not hold`; and `shape` with the reason for a volume past its first 64 GiB, for a tenure the shape's volume does not admit, or for one whose payload does not hold the load and both spans' new keys, so that every key the run fills lies inside the shape's volume.
 fn fitted(plan: &Plan, tape: &Tape) -> Result<(Planned, u64), Cut> {
     let same = tape.rate() == plan.rate && tape.load().len() as u64 == plan.population;
     let steady = steady(plan, tape).filter(|_| same);
@@ -162,12 +166,13 @@ fn fitted(plan: &Plan, tape: &Tape) -> Result<(Planned, u64), Cut> {
         .filter(|row| row.request.key >= plan.population);
     let need = (charged(&charges, tape.load().iter()).zip(charged(&charges, new)))
         .and_then(|(load, new)| load.checked_add(new.checked_mul(2)?));
-    match need {
-        Some(need) if need <= u128::from(offered) => Ok((planned, misses)),
-        _ => Err(shaped(format!(
-            "payload: the load and both spans' new keys charge {need:?} units of {offered}"
-        ))),
+    let need = need.ok_or_else(|| Cut::new("tape: a row of a class the shape does not hold"))?;
+    if need > u128::from(offered) {
+        return Err(shaped(format!(
+            "payload: the load and both spans' new keys charge {need} units of {offered}"
+        )));
     }
+    Ok((planned, misses))
 }
 
 impl Arm<'_> {
@@ -200,7 +205,7 @@ impl Arm<'_> {
         }
     }
 
-    /// Closes the phases of a samples file that its span does not measure, each opened and closed at `at_us` with no row.
+    /// Closes the three phases behind `steady` of a samples file, which no span of the run measures, each opened and closed at `at_us` with no row.
     fn rest(samples: &mut Samples, at_us: u64) -> Result<(), Cut> {
         for phase in ["saturation", "restart", "refill"] {
             samples.begin(phase, at_us, (phase != "saturation").then_some(at_us))?;
@@ -209,7 +214,7 @@ impl Arm<'_> {
         Ok(())
     }
 
-    /// Runs `rows` through the timed loop over `volume` as the stretch `name`, whose phase of its samples file its caller opened at `begin_us`, samples each row, closes the phase and keeps the stretch as it closed. A fill that is not acknowledged cuts the stretch, as does a hit reported from the draining state; a cut stretch writes the rows it staged ahead of its cut. Returns the stretch's end.
+    /// Runs `rows` through the timed loop over `volume` as the stretch `name`, whose phase of its samples file its caller opened at `begin_us`, samples each row, closes the phase and keeps the stretch as it closed. A fill that is not acknowledged cuts the stretch, as do a hit reported from the draining state and a log that reads not open at the stretch's close; a stretch cut by one of the three writes the rows it staged ahead of its cut. Returns the stretch's end.
     fn timed<'s, 'a, G: Rig<'a>>(
         &mut self,
         rig: &mut G,
@@ -259,8 +264,8 @@ impl Arm<'_> {
             ))),
         });
         drop(ops);
-        let end_us = ended.map_err(|cut| unwritten(cut, samples.rows()))?;
-        let closed = logged(storage).ok_or_else(unopened)?;
+        let ended = ended.and_then(|end_us| Ok((end_us, logged(storage).ok_or_else(unopened)?)));
+        let (end_us, closed) = ended.map_err(|cut| unwritten(cut, samples.rows()))?;
         samples.end(end_us)?;
         self.left.closed.push(Closed {
             span: Spanned {
@@ -342,28 +347,29 @@ impl Arm<'_> {
         let pass = pass.into_inner();
         let left = &mut self.left;
         (left.units, left.pace_us, left.intact) = (pass.units(), pass.pace_us(), pass.intact());
+        left.encode_us = pass.encode_us();
         left.pass_cut = pass.ended_early().cloned();
-        let at_us = ended?;
+        ended?;
+        let at_us = self.now()?;
         Self::rest(&mut self.left.capture, at_us)
     }
 
-    /// Runs the pass to its end with no pace, behind the capture span's close at `closed_us`: each turn reads the clock inside the run's limit and steps the owner's loop once. The pace leaves the stage's last units behind that close, and unpaced they are staged back to back, so a pass that has not ended at the first reading [`GAP_S`] or more behind `closed_us` is cut with its turn, ahead of the run's limit. Returns the last reading.
+    /// Runs the pass to its end with no pace, behind the capture span's close at `closed_us`: each turn reads the clock inside the run's limit and steps the owner's loop once. The pace leaves the stage's last units behind that close, and unpaced they are staged back to back, so a pass that has not ended at the first reading [`GAP_S`] or more behind `closed_us` is cut with its turn, ahead of the run's limit.
     fn finished<'s, 'a, G: Rig<'a>>(
         &self,
         paced: &mut G,
         volume: &mut RigVolume<'s, 'a, G::Disk>,
         pass: &RefCell<Pass<'s, '_>>,
         closed_us: u64,
-    ) -> Result<u64, Cut> {
+    ) -> Result<(), Cut> {
         pass.borrow_mut().unpace();
         let until_us = after(closed_us, GAP_S)?;
         let (classes, seed) = (&self.plan.shape.classes, self.tape.header().seed);
         let ops = Journaled::over(paced, volume, seed, classes);
         let mut ops = ops.ok_or_else(|| Cut::new("reader"))?;
-        let (mut ended, mut at_us) = (Vec::new(), closed_us);
+        let mut ended = Vec::new();
         while !pass.borrow().ended() {
-            at_us = self.now()?;
-            if at_us >= until_us {
+            if self.now()? >= until_us {
                 let turn = pass.borrow().turn();
                 return Err(Cut::new(format!(
                     "capture-end: the pass stood at {turn:?} {GAP_S} s behind the capture span"
@@ -375,11 +381,11 @@ impl Arm<'_> {
             }
             ended.clear();
         }
-        Ok(at_us)
+        Ok(())
     }
 }
 
-/// `measured` runs the journal tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open with its log, the load, the two spans, the pass's end and the shut. `plan` and `tape` are of one workload; a tape the run cannot play as [`fitted`] states cuts it ahead of the stand's admission and the zeroing. `Measured.cut` names the step that ended the run early.
+/// `measured` runs the journal tenure over `stand` in the state directory `dir`: the zeroing, the draw, then the open with its log, the load, the two spans, the pass's end and the shut. `plan` and `tape` are of one workload; a tape the run cannot play as [`fitted`] states cuts it ahead of the stand's admission and the zeroing, with the tape's header in both samples files. `Measured.cut` names the step that ended the run early.
 pub(crate) fn measured<'a, S: Stand<'a>>(
     stand: &mut S,
     dir: &Path,
@@ -397,13 +403,19 @@ pub(crate) fn measured<'a, S: Stand<'a>>(
         closed: Vec::new(),
         units: 0,
         pace_us: 0,
+        encode_us: None,
         intact: false,
         pass_cut: None,
         cut: None,
     };
-    let slots = NonZeroUsize::new(plan.shape.concurrency as usize);
-    let slots = slots.ok_or_else(|| Cut::new("concurrency"));
-    let (slots, (tenure, misses)) = match slots.and_then(|slots| Ok((slots, fitted(plan, tape)?))) {
+    let headed = |left: &mut Measured| -> Result<_, Cut> {
+        left.journal.header(tape.header(), &plan.run)?;
+        left.capture.header(tape.header(), &plan.run)?;
+        let slots = NonZeroUsize::new(plan.shape.concurrency as usize);
+        let slots = slots.ok_or_else(|| Cut::new("concurrency"))?;
+        Ok((slots, fitted(plan, tape)?))
+    };
+    let (slots, (tenure, misses)) = match headed(&mut left) {
         Ok(fitted) => fitted,
         Err(cut) => {
             left.cut = Some(cut);
@@ -422,8 +434,6 @@ pub(crate) fn measured<'a, S: Stand<'a>>(
         left,
     };
     let mut ordered = |arm: &mut Arm<'_>| {
-        arm.left.journal.header(tape.header(), &plan.run)?;
-        arm.left.capture.header(tape.header(), &plan.run)?;
         arm.dir = stand.admits(&arm.dir)?;
         stand.over(arm, Stretch::Zero)?;
         stand.draw()?;
