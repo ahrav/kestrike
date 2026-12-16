@@ -32,8 +32,23 @@ pub(crate) struct Copies {
 
 /// `copies` gives each judge run the rows of a targets file that its arm measures, by their `id`: a row of a measure in [`NONE`] goes to the arm "none"'s copy as it stands, and a row of a measure in [`CAPTURED`] with `-capture` behind it goes to the capture arm's copy under the id without the suffix, its other members as they stand. Every other row is another case's and stands in neither copy, whatever its id ends in. Both copies hold the two root keys `kind` and `targets` alone, so a file whose root holds another key is refused here, as the judge refuses it.
 ///
-/// The file is read once, by the cell's reader, whose grammar is the judge's: a file with a key twice in one object, at the root or in any row, or with an integer past 64 bits, is refused here as the judge refuses it, and a file that reader takes is refused for no number or key in it. Each copy is written from the reader's tree by [`written`]: a row's members stand in the file's order, and an integer and a decimal stand as the file spelled them, in a row of either arm, so no figure of a row passes through a binary float.
+/// The file is read by the cell's reader, once for each copy, whose grammar is the judge's: a file with a key twice in one object, at the root or in any row, or with an integer past 64 bits, is refused here as the judge refuses it, and a file that reader takes is refused for no number or key in it. Each copy is written from the reader's tree by [`written`]: a row's members stand in the file's order, and an integer and a decimal stand as the file spelled them, in a row of either arm, so no figure of a row passes through a binary float.
 pub(crate) fn copies(targets: &[u8]) -> Result<Copies, String> {
+    Ok(Copies {
+        none: copy_of(targets, Copied::None)?,
+        capture: copy_of(targets, Copied::Capture)?,
+    })
+}
+
+/// The arm whose rows a targets copy holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Copied {
+    None,
+    Capture,
+}
+
+/// One arm's copy of a targets file, by the rule of [`copies`], which is this for each arm. The whole file is read and held to the same grammar for either arm, so a file is refused for both or for neither; of the rows, only the arm's own are taken up and written. A run makes the arm "none"'s copy ahead of that arm's judge run and the capture arm's behind its verdict, so no row of the capture arm is written inside the arm "none"'s window.
+pub(crate) fn copy_of(targets: &[u8], arm: Copied) -> Result<Vec<u8>, String> {
     use json::Value as Read;
     let unread =
         || "the targets file: no object of a kind and of rows that each hold an id".to_owned();
@@ -46,7 +61,7 @@ pub(crate) fn copies(targets: &[u8]) -> Result<Copies, String> {
     else {
         return Err(unread());
     };
-    let (mut none, mut capture) = (Vec::new(), Vec::new());
+    let mut own = Vec::new();
     for row in rows {
         let Read::Object(members) = row else {
             return Err(unread());
@@ -62,32 +77,26 @@ pub(crate) fn copies(targets: &[u8]) -> Result<Copies, String> {
         else {
             continue;
         };
-        match name.strip_suffix(SUFFIX) {
-            Some(twin) if CAPTURED.contains(&twin) => {
+        match (arm, name.strip_suffix(SUFFIX)) {
+            (Copied::Capture, Some(twin)) if CAPTURED.contains(&twin) => {
                 let twin = Read::Text(format!("{kind}.{twin}"));
                 let renamed = members.iter().map(|(name, value)| match name == "id" {
                     true => (name.clone(), twin.clone()),
                     false => (name.clone(), value.clone()),
                 });
-                capture.push(Read::Object(renamed.collect()));
+                own.push(Read::Object(renamed.collect()));
             }
-            None if NONE.contains(&name) => none.push(row.clone()),
+            (Copied::None, None) if NONE.contains(&name) => own.push(row.clone()),
             _ => {}
         }
     }
-    let copy = |rows: Vec<Read>| {
-        let root = vec![
-            ("kind".to_owned(), Read::Text(kind.clone())),
-            ("targets".to_owned(), Read::Array(rows)),
-        ];
-        let mut text = String::new();
-        written(&Read::Object(root), &mut text);
-        text.into_bytes()
-    };
-    Ok(Copies {
-        none: copy(none),
-        capture: copy(capture),
-    })
+    let root = vec![
+        ("kind".to_owned(), Read::Text(kind.clone())),
+        ("targets".to_owned(), Read::Array(own)),
+    ];
+    let mut text = String::new();
+    written(&Read::Object(root), &mut text);
+    Ok(text.into_bytes())
 }
 
 /// Writes `value`, a tree of the cell's reader, behind `text` as JSON with no space between its tokens: an integer in its decimal digits and a decimal by the token the reader kept, each as its file spelled it, a text and a key with the escapes a JSON string needs, and an object's members in the tree's order. The reader bounds the tree's depth, which bounds this function's.

@@ -91,7 +91,7 @@ pub(crate) struct Pass<'s> {
     ended_early: Option<Cut>,
     /// A step over another volume than the pass's cut the pass short of its end: each later step over the pass's own volume takes the way of [`cut_short`](Self::cut_short).
     cut: bool,
-    /// The reading of the start that started the pass.
+    /// The reading a span counts from behind the pass's start: the reading the start was handed, moved up to the clock's first reading behind the start's return where [`live`](Self::live) took one.
     started_us: Option<u64>,
     span: Option<Span>,
 }
@@ -184,6 +184,18 @@ impl<'s> Pass<'s> {
             }
             Ok(None) => Err(Cut::new("capture-start: no pass is due")),
             Err(error) => Err(Cut::new(format!("capture-start {error:?}"))),
+        }
+    }
+
+    /// Takes `at_us`, the clock's first reading behind the start's return. The start is handed a reading that was taken ahead of it, and the pass is in flight only from the start itself, so a span counts nothing ahead of `at_us`: an open span's last read moves up to it, and a span opened later reads from the later of its begin and this reading. The time between the two readings is credited to no word. A pass that has not started takes nothing, and a reading ahead of the one it holds changes nothing.
+    pub(crate) fn live(&mut self, at_us: u64) {
+        let Some(started_us) = self.started_us.as_mut() else {
+            return;
+        };
+        *started_us = (*started_us).max(at_us);
+        let from_us = *started_us;
+        if let Some(span) = self.span.as_mut() {
+            span.read_us = span.read_us.max(from_us);
         }
     }
 
