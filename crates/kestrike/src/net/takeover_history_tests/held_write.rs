@@ -16,26 +16,29 @@
 //! its own unit commands and the world wrote the record that names it.
 //!
 //! Each kind runs three arms ([`Arm`]). `Completed`, the sibling, holds nothing: the picked write ends written and
-//! the device is quiet at the kill. `Landed` holds the picked write with the simulated device's `hold` and, as the
-//! owner's last act, moves its bytes with the device's direct `execute`, which posts no completion: the owner dies
-//! with the write's terminal outstanding. `Lost` returns with the hold standing, so no byte moves. The killed owner
-//! is never stepped behind D's fence, so the world's reservation script ends no command of it: the lost write ends
-//! with the drop of the owner's volume and device.
+//! the device is quiet at the kill. `Landed` holds the picked write with the simulated device's `hold` and, behind
+//! the owner's last round, moves its bytes with the device's direct `execute`, which posts no completion: the owner
+//! dies with the write's terminal outstanding. `Lost` returns with the hold standing, so no byte moves. The killed
+//! owner is never stepped behind D's fence, so the world's reservation script ends no command of it: the lost write
+//! ends with the drop of the owner's volume and device.
 //!
 //! A root picks only where the hold falls ([`Pick`]): which write of the kind is the picked one, and how many rounds
 //! the owner serves ahead of it. The world takes no root.
 //!
-//! The judgment. Every arm passes the world's judge, and its successor's load is clean: it ends open with no failed
-//! and no unread unit, no suffix damage and nothing dropped or unread in the suffix. Every arm shows a completed
-//! cut: the record names the capturing tenure's checkpoint, and the successor serves objects 1 to 4, which no suffix
-//! record holds. Every hit returns its label's exact bytes. `Landed` and `Lost` serve what `Completed` serves, save
-//! the held operation whole or absent. A journal block that is lost ends the suffix's unflushed tail: the fills
-//! recorded in it answer missing, though each was acknowledged at its publication, which waits for no block. That is
-//! the bound `SuffixLimits::uncertified` states and the recovery catalog's row `suffix-tail` applies, and no finding.
-//! A checkpoint unit of a stage that never published changes nothing the successor serves. A payload unit of a fill
-//! that never became ready leaves its key missing. On the media the picked unit holds, when the owner's `serve` call
-//! returns and at the history's end, the bytes the sibling's write left or, in `Lost`, the bytes it held before the
-//! owner attached.
+//! The judgment. In a held arm, when the owner's last round has ended, the owner counts the picked write as not
+//! ended: the journal block is not durable, the checkpoint unit's write has returned no result, and the fill is not
+//! ready and the owner refuses its publication as incomplete. Every arm passes the world's judge, and its
+//! successor's load is clean: it ends open with no failed and no unread unit, no suffix damage and nothing dropped
+//! or unread in the suffix. Every arm shows a completed cut: the record names the capturing tenure's checkpoint, and
+//! the successor serves objects 1 to 4, which no suffix record holds. Every hit returns its label's exact bytes, in
+//! the control's history too, where a stray landing lies under an installed entry. `Landed` and `Lost` serve what
+//! `Completed` serves, save the held operation whole or absent. A journal block that is lost ends the suffix's
+//! unflushed tail: the fills recorded in it answer missing, though each was acknowledged at its publication, which
+//! waits for no block. That is the bound `SuffixLimits::uncertified` states and the recovery catalog's row
+//! `suffix-tail` applies, and no finding. A checkpoint unit of a stage that never published changes nothing the
+//! successor serves. A payload unit of a fill that never became ready leaves its key missing. On the media the
+//! picked unit holds, when the owner's `serve` call returns and at the history's end, the bytes the sibling's write
+//! left or, in `Lost`, the bytes it held before the owner attached.
 //!
 //! What the arms cannot tell. The staged checkpoint holds the entries of the named one on the same payload units, so
 //! the served objects do not show which slot a load read; the checkpoint arms show that the record still names the
@@ -46,6 +49,7 @@
 use std::ops::Range;
 
 use super::*;
+use crate::storage::FillPublishError;
 use crate::storage::UnitDone;
 use crate::storage::checkpoint::{Checkpoint, PossiblyNamed, StagedCheckpoint};
 use crate::storage::device::BlockWrite;
@@ -83,7 +87,7 @@ enum Kind {
 enum Arm {
     /// No hold: the write ends written and the device is quiet at the kill.
     Completed,
-    /// The held write's bytes move as the owner's last act and its completion is never posted.
+    /// The held write's bytes move behind the owner's last round and its completion is never posted.
     Landed,
     /// The hold stands at the kill and no byte moves.
     Lost,
@@ -257,11 +261,11 @@ fn gets(world: &World, tenure: Tenure) -> Gets {
     gets
 }
 
-/// The owner's last act in a held arm. It steps until a write whose first unit lies in `units` waits on its device,
-/// holds that write, serves [`HELD_ROUNDS`] rounds with the hold standing and ends the write as `arm` states. Its
-/// premises: the picked write is the one command the device holds at the hold and at the kill, and the owner dies
-/// with that write's terminal outstanding, its bytes moved in `Landed` alone and its completion not posted.
-/// Returns the write's first device unit.
+/// The owner's last rounds in a held arm. It steps until a write whose first unit lies in `units` waits on its
+/// device, holds that write, serves [`HELD_ROUNDS`] rounds with the hold standing and ends the write as `arm`
+/// states. Its premises: the picked write is the one command the device holds at the hold and at the kill, and
+/// the owner dies with that write's terminal outstanding, its bytes moved in `Landed` alone and its completion not
+/// posted. Returns the write's first device unit.
 fn hold_to_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>, arm: Arm) -> u32 {
     let mut held = serving.hold_write(units.clone());
     for _ in 0..4 {
@@ -315,8 +319,9 @@ fn hold_to_the_kill(world: &World, serving: &mut Serving<'_>, units: Range<u32>,
 
 /// The owner publishes [`FILLS`], each acknowledged at its publication, and a capture pass seals their records in
 /// one block or in two, as `pick` draws: the first fill alone in a block the owner writes, or none. The last block
-/// is the picked write, which a tick stages behind the pass. The fills whose block reached the media join the
-/// retained set; a fill of a lost block has no captured row. Returns the picked block's device unit and LSN.
+/// is the picked write, which a tick stages behind the pass. In a held arm the block is not durable when the owner's
+/// last round ends. The fills whose block reached the media join the retained set; a fill of a lost block has no
+/// captured row. Returns the picked block's device unit and LSN.
 fn journal(
     world: &mut World,
     serving: &mut Serving<'_>,
@@ -343,7 +348,11 @@ fn journal(
     } else {
         let held = hold_to_the_kill(world, serving, journal_units(), arm);
         assert_eq!(held, unit, "premise: the held write is block {lsn}'s");
-        assert_eq!(durable(serving), lsn, "premise: the block is not durable");
+        assert_eq!(
+            durable(serving),
+            lsn,
+            "the block of a held journal write is never durable"
+        );
     }
     let landed = if arm == Arm::Lost { below } else { FILLS.len() };
     for n in &FILLS[..landed] {
@@ -374,8 +383,9 @@ fn slot_units() -> Range<u32> {
 
 /// The pass driver. The owner starts a capture pass, walks its membership and stages the cut as a checkpoint in a
 /// free slot, then writes and reads back the stage's units one command at a time, as the serving duties' pass does.
-/// The picked write is the write of the unit `pick` draws; a held arm ends at it, and the sibling ends with every
-/// unit read back equal. Every arm ends ahead of the Publish. Returns the picked unit's device unit.
+/// The picked write is the write of the unit `pick` draws; a held arm ends at it, with no result of that write for
+/// the owner to take, and the sibling ends with every unit read back equal. Every arm ends ahead of the Publish.
+/// Returns the picked unit's device unit.
 fn checkpoint(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick) -> u32 {
     let storage = serving.storage;
     let tenure = serving.tenure;
@@ -411,6 +421,11 @@ fn checkpoint(world: &mut World, serving: &mut Serving<'_>, arm: Arm, pick: Pick
         if at == picked && arm != Arm::Completed {
             let held = hold_to_the_kill(world, serving, slot_units(), arm);
             assert_eq!(held, unit, "premise: the held write is unit {at}'s");
+            let ended = serving.owner.take_unit_for(&mut staged);
+            assert!(
+                ended.is_none(),
+                "the unit of a held checkpoint write never ends: {ended:?}"
+            );
             return unit;
         }
         let done = unit_done(serving, &mut staged);
@@ -447,8 +462,9 @@ fn unit_done(serving: &mut Serving<'_>, staged: &mut StagedCheckpoint) -> UnitDo
 
 /// The owner takes a fill of [`FILL`]. The sibling publishes it, seals its record and runs until the block is
 /// durable, and the fill joins the retained set. A held arm hands the owner the fill's bytes, whose one unit write
-/// then waits on the device, and holds that write: the fill is never ready, published or acknowledged, and the
-/// successor is asked for a key no tenure published. Returns the fill's payload unit.
+/// then waits on the device, and holds that write: the fill is never ready, the owner refuses its publication as
+/// incomplete, so it is never published or acknowledged, and the successor is asked for a key no tenure published.
+/// Returns the fill's payload unit.
 fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
     if arm == Arm::Completed {
         let published = serving.fill(world, FILL);
@@ -480,6 +496,18 @@ fn payload(world: &mut World, serving: &mut Serving<'_>, arm: Arm) -> u32 {
     let unit = hold_to_the_kill(world, serving, PREFIX as u32..u32::MAX, arm);
     let ready = serving.owner.fill_progress(&fill).is_ready();
     assert!(!ready, "the fill of a held payload write is never ready");
+    let mut budget = WorkBudget::new(1024);
+    let refused = (serving.owner.publish_fill(fill, u64::MAX, 2, &mut budget)).err();
+    assert_eq!(
+        refused,
+        Some(FillPublishError::Incomplete),
+        "the fill of a held payload write is never published"
+    );
+    assert_eq!(
+        serving.control.held().len(),
+        1,
+        "premise: the refused publication leaves the picked write alone on the owner's device"
+    );
     world.objects.push(Object {
         n: FILL,
         units: None,
@@ -666,10 +694,17 @@ fn payload_arms(root: u64) -> String {
 /// The control under `root`: the payload history's `Landed` arm with the late write's bytes planted on the payload
 /// unit of [`VICTIM`], an object of the named checkpoint, and no damage row. The successor's load opens over the
 /// intact checkpoint and installs the object's entry, its GET of the object answers missing with no byte, and the
-/// history ends in the oracle's rule for a retained entry outside every damage set that was never served. Returns
-/// the rule the history's violation names.
+/// history ends in the oracle's rule for a retained entry outside every damage set that was never served. A hit
+/// whose bytes are not its label's fails the control as a judgment, ahead of its premises: the stray landing is the
+/// one place of these histories where bytes of another record lie under an installed entry. Returns the rule the
+/// history's violation names.
 fn control(root: u64) -> &'static str {
     let seen = run(Kind::Payload, Arm::Strayed, Pick::of(root, Kind::Payload));
+    assert!(
+        seen.gets.inexact.is_empty(),
+        "the control under root {root}: every hit returns its label's exact bytes: {:?}",
+        seen.gets.inexact
+    );
     assert_eq!(
         (
             seen.outcome,
