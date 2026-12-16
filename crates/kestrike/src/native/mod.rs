@@ -56,16 +56,18 @@
 //!   everything held and behind the release, and the records a host
 //!   exercise reads.
 //! - Memory falls in three accounts:
-//!   - The engine budget holds the Rust heap state the transport retains:
+//!   - The engine budget holds the Rust heap state that [`PacketMempool`]'s
+//!     constructors, [`Wire::new`] and [`Burst::over`] retain:
 //!     each packet mempool's boxed ops state and a payload pool's
 //!     descriptor stack, out flags and descriptor memory, the burst logic's
-//!     translations, routes, batch arrays and boxed registration callbacks,
-//!     the addressing's source table and header templates, and the peers'
-//!     station table. The wire stage of [`bring_up`] charges the boxed
-//!     station slice, behind its allocation: the stations stage builds the
-//!     table ahead of the wire's peer limit and of that charge, so a start
-//!     that either refuses has allocated the table and drops it. Each other
-//!     constructor charges its state to a
+//!     translations, routes and batch arrays,
+//!     the addressing's source table and header templates, and, for a
+//!     [`bring_up`], the peers' station table. The wire stage of
+//!     [`bring_up`] charges the boxed station slice, behind its allocation:
+//!     the stations stage builds the table ahead of the wire's peer limit
+//!     and of that charge, so a start that either refuses has allocated the
+//!     table and drops it. Each of
+//!     these constructors charges its state to a
 //!     copy of the caller's [`EngineBudget`](crate::storage::EngineBudget)
 //!     before it allocates, claims a pool kind or creates a native pool, and
 //!     commits the copy on success, so a composition that passes one budget
@@ -74,10 +76,16 @@
 //!     come from the host's hugepage pool, which every owner process on the
 //!     host shares; the host's hugepage reservation must cover the native
 //!     use of every owner process, which [`EnvConfig`] leaves unbounded per
-//!     process.
+//!     process. The transmit submission ring is not part of that queue
+//!     memory: under the low-latency placement an [`EnaPort`] requires,
+//!     that ring lives in the device's memory, and the host allocates its
+//!     bookkeeping, its bounce buffers and a header staging buffer.
 //!   - Process-level work allocates from the process heap uncharged:
 //!     environment initialization and teardown, the environment's arguments,
-//!     its captured probe log, each watchdog's thread and each
+//!     its captured probe log, an [`ArenaRegistration`]'s per-page IOVA table
+//!     and readiness flag, an [`EnaPort`]'s claim of its PCI address and its
+//!     reset flag, which stays allocated for the process's life, each
+//!     watchdog's thread and each
 //!     [`ControllerSupervisor`]'s id, expected acknowledgement and frame
 //!     buffer of up to [`FRAME`] bytes.
 //! - Teardown runs under a [`Watchdog`]. Its expiry asks the [`Supervisor`]
