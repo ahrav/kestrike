@@ -5859,8 +5859,8 @@ impl Written {
     /// they were, and raises no certified end, the one change of the shard record a warm load asks of its owner. The
     /// shard record is a value the attach reads through its warm source, with no store behind it, so its equality
     /// before and after holds by construction. The load [`Given::decoded`] reads from the same medium counts the
-    /// suffix's holes, dropped inserts, unread markers and missed blocks as the attach's report does, so the first
-    /// hole it gives is a hole of a decode that agrees with the attach in every count both expose.
+    /// suffix's damage holes, tails, dropped inserts, unread markers and missed blocks as the attach's report does,
+    /// so the first hole it gives is a hole of a decode that agrees with the attach in those five counts.
     fn attach(&self, given: &Given) -> Shown {
         let before = self.store.borrow().clone();
         let record = manifest(given.named, 0, &[given.suffix], 1);
