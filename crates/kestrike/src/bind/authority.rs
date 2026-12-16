@@ -133,14 +133,24 @@ pub(crate) fn authority_directory(state_dir: &Path) -> Result<u32, AdmissionErro
 
 /// [`authority_directory`]'s rule with the directory's type, owner and mode taken from `meta`; the ancestors and
 /// the canonical form are those of `state_dir`.
-fn admitted_directory(state_dir: &Path, meta: &fs::Metadata) -> Result<u32, AdmissionError> {
+pub(super) fn admitted_directory(
+    state_dir: &Path,
+    meta: &fs::Metadata,
+) -> Result<u32, AdmissionError> {
     let owner = fs::metadata("/proc/self")
         .map_err(|_| AdmissionError::StateDirectory)?
         .uid();
-    if meta.uid() != owner || !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
+    let trusted =
+        super::binder::Trusted::read(owner).map_err(|_| AdmissionError::StateDirectory)?;
+    if meta.uid() != owner
+        || !trusted.admits(meta.uid())
+        || !meta.is_dir()
+        || meta.mode() & 0o777 != 0o700
+    {
         return Err(AdmissionError::StateDirectory);
     }
-    let path = super::binder::private_canonical(state_dir, owner)
+    let path = trusted
+        .canonical(state_dir)
         .map_err(|_| AdmissionError::StateDirectory)?;
     durable(volatile(&path))?;
     Ok(owner)

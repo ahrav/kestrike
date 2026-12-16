@@ -4468,6 +4468,30 @@ fn the_authority_rule_refuses_a_state_directory_whose_owner_reads_as_the_overflo
 }
 
 #[test]
+fn the_directory_check_refuses_held_metadata_whose_owner_reads_as_the_overflow_user_id() {
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let held = fs::symlink_metadata(&setup.state).unwrap();
+    let root = fs::symlink_metadata("/").unwrap();
+    assert_eq!(
+        (root.uid(), root.mode() & 0o022),
+        (0, 0),
+        "the premise: / is root's and neither its group nor others can write it"
+    );
+    let judged = |overflow: u32| {
+        let _overflow =
+            super::fixture::StandInOverflow::holding(&setup.root, &format!("{overflow}\n"));
+        super::authority::admitted_directory(Path::new("/"), &held)
+    };
+    assert_eq!(
+        [judged(u32::MAX), judged(owner)],
+        [Ok(owner), Err(AdmissionError::StateDirectory)],
+        "admitted_directory of / with the state directory's metadata, with the overflow user ID no file carries, \
+         then with the state directory's owner"
+    );
+}
+
+#[test]
 fn the_directory_check_admits_a_private_locked_directory_while_a_stand_in_of_another_mode_holds_its_path()
  {
     use std::os::unix::fs::DirBuilderExt;

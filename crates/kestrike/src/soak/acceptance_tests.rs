@@ -2052,19 +2052,19 @@ fn the_owner_lock_refuses_a_state_directory_whose_owner_reads_as_the_overflow_us
         (locked, listed)
     };
     assert_eq!(
-        [locked(u32::MAX), locked(owner)],
+        [locked(owner), locked(u32::MAX)],
         [
-            (
-                Ok(state.clone()),
-                vec!["bind.lock".to_owned(), "mappings".to_owned()]
-            ),
             (
                 Err(format!("{RULE}: {state:?}")),
                 vec!["mappings".to_owned()]
+            ),
+            (
+                Ok(state.clone()),
+                vec!["bind.lock".to_owned(), "mappings".to_owned()]
             )
         ],
-        "(the lock's state directory, the state directory's entries) with the overflow user ID no file carries, \
-         then with this user"
+        "(the lock's state directory, the state directory's entries) with the overflow user ID set to this \
+         user, then to one no file carries"
     );
     std::fs::remove_file(state.join("mappings")).unwrap();
     for dir in [&state, &base] {

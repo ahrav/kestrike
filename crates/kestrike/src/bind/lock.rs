@@ -383,29 +383,39 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Reads the user ID in `path` as decimal digits and one line feed. A failed read keeps its kind, and every
-/// error's message names `path`.
+/// A regular file at `path` must contain ASCII decimal digits representing a `u32`, followed by one line feed. The
+/// function reports `InvalidData` for input longer than [`OVERFLOW_BYTES`] bytes. A failed open or read keeps its
+/// kind, and every error's message names `path`.
 pub(super) fn overflow_uid_at(path: &Path) -> io::Result<u32> {
-    let text = fs::read_to_string(path).map_err(|error| {
+    let unread = |error: io::Error| {
         OverflowUserRefusal::error(
             path,
             OverflowUserCause::Unread(error.kind()),
             error.kind(),
             format!("{}: {error}", path.display()),
         )
-    })?;
+    };
+    let malformed = |shown: String| {
+        OverflowUserRefusal::error(
+            path,
+            OverflowUserCause::Malformed,
+            io::ErrorKind::InvalidData,
+            format!("{} reads {shown}", path.display()),
+        )
+    };
+    let bytes = super::host::Host::regular(path)
+        .and_then(|file| super::host::Host::bytes_within(file, OVERFLOW_BYTES))
+        .map_err(unread)?
+        .ok_or_else(|| malformed(format!("more than {OVERFLOW_BYTES} bytes")))?;
+    let text = String::from_utf8(bytes).map_err(|error| malformed(format!("{error}")))?;
     text.strip_suffix('\n')
         .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
         .and_then(|digits| digits.parse().ok())
-        .ok_or_else(|| {
-            OverflowUserRefusal::error(
-                path,
-                OverflowUserCause::Malformed,
-                io::ErrorKind::InvalidData,
-                format!("{} reads {text:?}", path.display()),
-            )
-        })
+        .ok_or_else(|| malformed(format!("{text:?}")))
 }
+
+/// The length of `u32::MAX` in decimal digits with its line feed, the longest text of a valid overflow user ID.
+const OVERFLOW_BYTES: u64 = 11;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OverflowUserCause {

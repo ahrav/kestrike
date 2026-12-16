@@ -645,6 +645,40 @@ fn a_failed_read_of_the_overflow_user_id_names_its_path_and_keeps_its_kind() {
 }
 
 #[test]
+fn the_overflow_user_id_read_refuses_a_fifo_without_a_writer_at_once_and_bounds_a_long_file() {
+    let base = scratch("lock-directory-overflow-bounds");
+    let fifo = base.join("fifo");
+    super::fixture::make_fifo(&fifo);
+    let long = base.join("long");
+    fs::write(&long, "7".repeat(1 << 20) + "\n").unwrap();
+    let longest = base.join("longest");
+    fs::write(&longest, "4294967295\n").unwrap();
+    let (sent, received) = std::sync::mpsc::channel();
+    let reader = fifo.clone();
+    std::thread::spawn(move || {
+        let _ = sent.send(overflow_uid_at(&reader).map_err(|error| error.kind()));
+    });
+    let from_fifo = received.recv_timeout(std::time::Duration::from_secs(10));
+    let from_long = overflow_uid_at(&long).map_err(|error| (error.kind(), error.to_string().len()));
+    let from_longest = overflow_uid_at(&longest).map_err(|error| error.kind());
+    fs::remove_dir_all(&base).unwrap();
+    assert_eq!(
+        (
+            from_fifo,
+            from_long.map_err(|(kind, length)| (kind, length < 4096)),
+            from_longest
+        ),
+        (
+            Ok(Err(io::ErrorKind::InvalidInput)),
+            Err((io::ErrorKind::InvalidData, true)),
+            Ok(u32::MAX)
+        ),
+        "(a FIFO without a writer within ten seconds, a file of one MiB of digits as (kind, a message under 4096 \
+         bytes), u32::MAX with its line feed)"
+    );
+}
+
+#[test]
 fn the_attach_s_error_tells_an_overflow_user_id_refusal_from_another_owner_s_directory() {
     use crate::storage::SpdkAttachError;
     let _live = Live::enter();

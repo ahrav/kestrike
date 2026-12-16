@@ -3120,6 +3120,17 @@ fn euid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+fn private_scratch(name: &str) -> super::fixture::ReplayScratch {
+    let base = std::env::var_os("HOME")
+        .map_or_else(
+            || std::env::current_dir().unwrap(),
+            std::path::PathBuf::from,
+        )
+        .join(".tmp/kestrike-binder-tests");
+    prepare_state_dir(&base, euid()).unwrap();
+    super::fixture::ReplayScratch::create(&fs::canonicalize(&base).unwrap(), name)
+}
+
 /// The controls' overflow user ID. `chown` treats `u32::MAX`, `(uid_t)-1`, as a request to keep a file's owner.
 const UNBORNE: u32 = u32::MAX;
 
@@ -3128,19 +3139,13 @@ const UNBORNE: u32 = u32::MAX;
 /// [`UNBORNE`] as the ID, all four admit the directory.
 #[test]
 fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
-    use std::os::unix::fs::DirBuilderExt;
-    let fixture = Fixture::new(4096);
-    let state = fs::canonicalize(&fixture.root).unwrap().join("state");
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let scratch = private_scratch("overflow");
+    let state = scratch.path().join("state");
     fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
     let owner = euid();
-    type Judged = (
-        Result<(), std::path::PathBuf>,
-        Result<(), std::path::PathBuf>,
-        Result<(), std::path::PathBuf>,
-        Result<(), (io::ErrorKind, String)>,
-    );
-    let judged = |overflow: u32| -> Judged {
-        let _overflow = StandInOverflow::holding(&fixture.root, &format!("{overflow}\n"));
+    let judged = |overflow: u32| {
+        let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
         (
             private_state_dir(&state, owner),
             super::binder::private_canonical(&state, owner).map(drop),
@@ -3174,6 +3179,26 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
              the overflow user ID {overflow}"
         );
     }
+    let rooted = 4242;
+    let root = fs::symlink_metadata("/").unwrap();
+    assert_eq!(
+        (root.uid(), root.mode() & 0o022),
+        (0, 0),
+        "the premise: / is root's and neither its group nor others can write it"
+    );
+    let _overflow = StandInOverflow::holding(scratch.path(), &format!("{rooted}\n"));
+    let slash = Path::new("/");
+    assert_eq!(
+        (
+            private_state_dir(slash, rooted),
+            super::binder::private_canonical(slash, rooted).map(drop),
+            super::binder::private_canonical_outside_proc(slash, rooted, &[]).map(drop),
+            prepare_state_dir(slash, rooted).map_err(|error| error.kind()),
+        ),
+        (Ok(()), Ok(()), Ok(()), Ok(())),
+        "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir) of root's / \
+         with an expected owner equal to the overflow user ID"
+    );
 }
 
 /// When an owner on the path reads as the overflow user ID, `prepare_state_dir` refuses and leaves the nearest
@@ -3181,8 +3206,8 @@ fn the_state_dir_rule_refuses_an_owner_that_reads_as_the_overflow_user_id() {
 #[test]
 fn a_preparation_refused_for_an_owner_that_reads_as_the_overflow_user_id_creates_nothing() {
     use std::os::unix::fs::DirBuilderExt;
-    let fixture = Fixture::new(4096);
-    let base = fs::canonicalize(&fixture.root).unwrap().join("base");
+    let scratch = private_scratch("overflow");
+    let base = scratch.path().join("base");
     fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
     let state = base.join("missing").join("state");
     let owner = euid();
@@ -3193,7 +3218,7 @@ fn a_preparation_refused_for_an_owner_that_reads_as_the_overflow_user_id_creates
             .collect::<Vec<_>>()
     };
     let prepared = |overflow: u32| {
-        let _overflow = StandInOverflow::holding(&fixture.root, &format!("{overflow}\n"));
+        let _overflow = StandInOverflow::holding(scratch.path(), &format!("{overflow}\n"));
         prepare_state_dir(&state, owner).map_err(|error| (error.kind(), error.to_string()))
     };
     for overflow in aliased(owner) {
@@ -3227,8 +3252,8 @@ fn a_preparation_refused_for_an_owner_that_reads_as_the_overflow_user_id_creates
 #[test]
 fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed() {
     use std::os::unix::fs::DirBuilderExt;
-    let fixture = Fixture::new(4096);
-    let base = fs::canonicalize(&fixture.root).unwrap().join("base");
+    let scratch = private_scratch("overflow");
+    let base = scratch.path().join("base");
     fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
     let state = base.join("state");
     let owner = euid();
@@ -3237,7 +3262,12 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
             private_state_dir(&base, owner),
             super::binder::private_canonical(&base, owner).map(drop),
             super::binder::private_canonical_outside_proc(&base, owner, &[]).map(drop),
-            prepare_state_dir(&state, owner).map_err(|error| error.kind()),
+            prepare_state_dir(&state, owner).map_err(|error| {
+                (
+                    error.kind(),
+                    super::OverflowUserRefusal::of(&error).is_some(),
+                )
+            }),
             fs::read_dir(&base).unwrap().count(),
         );
         drop(overflow);
@@ -3245,12 +3275,12 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
     };
     let refused = || Err(base.clone());
     assert_eq!(
-        judged(StandInOverflow::reading(&fixture.root.join("absent"))),
+        judged(StandInOverflow::reading(&scratch.path().join("absent"))),
         (
             refused(),
             refused(),
             refused(),
-            Err(io::ErrorKind::NotFound),
+            Err((io::ErrorKind::NotFound, true)),
             0
         ),
         "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir, the entries \
@@ -3258,12 +3288,12 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
     );
     for text in ["", "65534", "65534\n\n", " 65534\n", "-1\n", "4294967296\n"] {
         assert_eq!(
-            judged(StandInOverflow::holding(&fixture.root, text)),
+            judged(StandInOverflow::holding(scratch.path(), text)),
             (
                 refused(),
                 refused(),
                 refused(),
-                Err(io::ErrorKind::InvalidData),
+                Err((io::ErrorKind::InvalidData, true)),
                 0
             ),
             "(private_state_dir, private_canonical, private_canonical_outside_proc, prepare_state_dir, the \
