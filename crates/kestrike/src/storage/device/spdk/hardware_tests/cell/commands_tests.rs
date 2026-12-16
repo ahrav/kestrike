@@ -1653,7 +1653,9 @@ fn a_superseded_owner_ends_with_its_refusal_and_hands_nothing_back() {
             "{code}: the lock is free"
         );
         if !early {
-            let released = bound.binder().release(SERIAL, None);
+            let released = bound
+                .binder()
+                .release(SERIAL, None, &|| std::time::Duration::from_secs(10));
             assert!(
                 released.is_ok(),
                 "{code}: the control releases: {released:?}"
@@ -3578,7 +3580,7 @@ fn a_parent_change_on_low_cpus() {
     launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let exercise = Exercise::read(&var).unwrap();
-    let shaped = |text: &str| exercise.shaped(text.as_bytes()).unwrap();
+    let shaped = |text: &str| exercise.shaped(text.as_bytes(), None).unwrap();
     assert_ne!(shaped(first).0, shaped(&second).0, "two valid workloads");
     let substituted = || {
         let (inputs, other, aside) = (at("inputs"), at("other"), at("aside"));
@@ -3665,7 +3667,7 @@ fn a_parent_swap_on_low_cpus() {
     launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
     let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
     let exercise = Exercise::read(&var).unwrap();
-    let shaped = |text: &str| exercise.shaped(text.as_bytes()).unwrap();
+    let shaped = |text: &str| exercise.shaped(text.as_bytes(), None).unwrap();
     assert_ne!(shaped(first).0, shaped(&second).0, "two valid workloads");
     let turned = |aside: &str, back: &str| -> Step {
         let (inputs, aside, back) = (at("inputs"), at(aside), at(back));
@@ -3741,9 +3743,16 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
     let set = [
         "let pair = cpus()?;",
         "startable(&pair)?;",
-        "shape.cpus = Some(pair);",
+        "let (word, _, shape) = exercise.kinded(&workload, Some(pair))?;",
     ];
     assert_eq!((&held[..], body.matches("cpus()").count()), (&set[..], 1));
+    assert_eq!(body.matches("shape.cpus").count(), 0);
+    let entry = "let held = entered_state(&exercise.base.state, owner, launch)?;";
+    let entry = body.find(entry).unwrap();
+    assert!(
+        read_at < entry,
+        "the pair is read ahead of the owner's entry"
+    );
     let _quiet = super::binding::spawn_quiet();
     let host = super::binding::Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
@@ -3804,6 +3813,137 @@ fn the_owner_s_input_check_refuses_a_thread_that_may_use_one_cpu_alone() {
         "the served pair's owner is a CPU of the serving thread's mask and its recovery the mask's other CPUs: {pair:?}"
     );
     assert!(!pair.recovery().is_empty(), "{pair:?}");
+}
+
+/// The owner reports `recovery-cpus` before comparing a well-formed `KESTRIKE_CELL_STATE_ID` with the state directory if the affinity read fails or the mask permits only one CPU. With two permitted CPUs, the owner serves valid inputs and reports `KESTRIKE_CELL_STATE_ID` if the ID identifies another directory.
+#[test]
+fn the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_exit_2() {
+    const ROW: &str = "KESTRIKE_CELL_CASE_UNREAD_OWNER";
+    const PLANTED: &str = "failed-skip";
+    const UNRECORDED: &str = "unrecorded";
+    let limit = std::time::Duration::from_secs(CHILD_LIMIT_S);
+    if let Err(premise) = super::tools_tests::filter_premise(limit) {
+        eprintln!("skipped: {premise}");
+        return;
+    }
+    let quiet = super::binding::spawn_quiet();
+    let host = super::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the owner's rows need the host's PID namespace");
+        return;
+    }
+    if let Some(row) = std::env::var_os(ROW) {
+        use std::os::unix::fs::MetadataExt;
+        let row = row.into_string().unwrap();
+        let (flags, ended) = row.split_once(':').unwrap();
+        if flags == PLANTED {
+            let text = "skipped: this row's child fails behind its skip text";
+            super::owner_tests::put(&Path::new(ended).join("ended"), text.as_bytes()).unwrap();
+            panic!("{text}");
+        }
+        if flags == UNRECORDED {
+            return;
+        }
+        let (scratch, mut vars) = launchable_in(private_scratch());
+        let state = scratch.path().join("state");
+        launch_data(&mut vars, include_bytes!("fixtures/workload.json"));
+        let given = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let base = super::inputs::Reader(&given).base().unwrap();
+        let identity = super::record::identity(&base, "vol-held", "nvme1n1");
+        state::publish(&state, super::record::IDENTITY, identity.as_bytes()).unwrap();
+        let start = start_record(&base, 1, BOOT, (1_000_000, None, None), true);
+        state::publish(&state, &record_name("start", 1), start.as_bytes()).unwrap();
+        if flags.ends_with('1') {
+            let other = std::fs::metadata(scratch.path()).unwrap();
+            let other = format!("{}:{}", other.dev(), other.ino());
+            vars.insert("KESTRIKE_CELL_STATE_ID".to_owned(), other);
+        }
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let stood = tree(&state);
+        let owner = || {
+            let answer = match flags.as_bytes()[0] {
+                b'1' => super::measure_tests::unread_affinity(),
+                b'2' => {
+                    use crate::storage::CpuSet;
+                    let lowest: Vec<usize> = CpuSet::current().unwrap().cpus().take(1).collect();
+                    let mask = CpuSet::from_cpus(&lowest).unwrap();
+                    mask.apply_current().unwrap();
+                    None
+                }
+                _ => None,
+            };
+            let mut served = 0;
+            let exit = owner_as(&var, (euid(), (0, &host)), |_, _, _, _| {
+                served += 1;
+                0
+            });
+            format!("{answer:?} {exit} {served}")
+        };
+        let ran = on_two_low_cpus(owner).unwrap_or_else(|premise| format!("skipped: {premise}"));
+        let kept = tree(&state) == stood;
+        let text = format!("{ran} {kept}");
+        super::owner_tests::put(&Path::new(ended).join("ended"), text.as_bytes()).unwrap();
+        return;
+    }
+    drop(quiet);
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::cell::commands_tests::",
+        "the_owner_s_input_check_refuses_a_failed_read_of_the_thread_s_affinity_with_exit_2",
+    );
+    let unread = "cell: recovery-cpus: the read of the thread's permitted CPUs: InvalidInput";
+    let lowest = crate::storage::CpuSet::current().unwrap().cpus().next();
+    let lowest = lowest.unwrap();
+    let alone = format!("cell: recovery-cpus: the thread may use the owner's CPU {lowest} alone");
+    let other = "cell: KESTRIKE_CELL_STATE_ID: the state directory is not the one start holds";
+    let einval = format!("{:?} 2 0 true", Some(libc::EINVAL));
+    let rows = [
+        ("00", None, "None 0 1 "),
+        ("10", Some(unread), einval.as_str()),
+        ("20", Some(alone.as_str()), "None 2 0 true"),
+        ("01", Some(other), "None 2 0 true"),
+        ("11", Some(unread), einval.as_str()),
+        ("21", Some(alone.as_str()), "None 2 0 true"),
+    ];
+    let told = |flags: &str| {
+        let dir = scratch.path().join(flags);
+        std::fs::create_dir(&dir).unwrap();
+        let said = dir.join("stderr");
+        let status = child_of(case, |child| {
+            let stream = std::fs::File::create_new(&said).unwrap();
+            let row = format!("{flags}:{}", dir.display());
+            child.env(ROW, row).stderr(stream);
+        });
+        let said = std::fs::read_to_string(&said).unwrap();
+        let read = std::fs::read_to_string(dir.join("ended"));
+        if !status.success() {
+            let read = read.unwrap_or_default();
+            return Err(format!("{flags}: {status}: {read:?}\n{said}"));
+        }
+        let read = read.map_err(|error| format!("{flags}: the child's record: {error}\n{said}"))?;
+        Ok((read, said))
+    };
+    // A row's `skipped: ` text is a skip only when the row's child exits successfully.
+    let failed = told(PLANTED).unwrap_err();
+    let behind_its_skip_text = format!("{PLANTED}: exit status: 101: \"skipped: ");
+    assert!(failed.starts_with(&behind_its_skip_text), "{failed}");
+    let unrecorded = told(UNRECORDED).expect_err("a child that records nothing fails its row");
+    let named = unrecorded.starts_with("unrecorded: the child's record: ");
+    assert!(named, "{unrecorded}");
+    for (flags, first, ended) in rows {
+        let (read, said) = told(flags).unwrap_or_else(|failed| panic!("{failed}"));
+        if read.starts_with("skipped: ") {
+            eprintln!("{read}");
+            return;
+        }
+        assert!(read.starts_with(ended), "{flags}: {read:?}\n{said}");
+        let told = match first {
+            Some(_) => said.lines().next(),
+            None => said.lines().find(|line| line.starts_with("cell: ")),
+        };
+        assert_eq!(told, first, "{flags}: the owner's own line\n{said}");
+    }
 }
 
 /// `chosen` admits the digest `start` passed where it equals the digest of the bytes the owner admitted. An unset
@@ -3876,7 +4016,7 @@ fn the_owner_refuses_another_workload_than_start_chose_it_by_ahead_of_its_entry_
         "letworkload=admitted_workload(&exercise)?;",
         "letloaded=sha256_of(&workload);",
         "chosen(var,ordinal,&loaded)?;",
-        "let(word,_,mutshape)=exercise.kinded(&workload)?;",
+        "let(word,_,shape)=exercise.kinded(&workload,Some(pair))?;",
         "letbinder=kind(binder(&exercise.base),Some(&word))?;",
     ];
     let places: Vec<usize> = (order.iter())
@@ -3909,7 +4049,7 @@ fn the_owner_s_digest_check_on_low_cpus() {
     let exercise = Exercise::read(&var).unwrap();
     let (first, second) = of_one_kind_and_capacity();
     let kinded = |text: &str| {
-        let (word, _, shape) = exercise.kinded(text.as_bytes()).unwrap();
+        let (word, _, shape) = exercise.kinded(text.as_bytes(), None).unwrap();
         (word, shape)
     };
     // The medium is a simulated disk of 64 MiB, so each open takes the admitted workload's keys and classes at
@@ -4362,10 +4502,10 @@ fn stop_takes_the_lifecycle_lock_behind_the_start_and_releases_under_it() {
 fn the_pattern_and_its_records_digest_come_from_one_snapshot_of_the_workload() {
     let cell = Cell::new(Opened::Warm);
     let first = cell.exercise.snapshot().unwrap();
-    let (pattern, _) = cell.exercise.shaped(&first).unwrap();
+    let (pattern, _) = cell.exercise.shaped(&first, None).unwrap();
     let other = include_str!("fixtures/workload.json").replace("[1, 3]", "[3, 1]");
     std::fs::write(&cell.exercise.workload, &other).unwrap();
-    assert_eq!(cell.exercise.shaped(&first).unwrap().0, pattern);
+    assert_eq!(cell.exercise.shaped(&first, None).unwrap().0, pattern);
     assert_ne!(cell.exercise.loaded().unwrap().0, pattern);
     let (record, standing) = patterned(&cell.exercise, &first).unwrap();
     assert!(!standing);
@@ -12455,7 +12595,7 @@ fn the_pid_namespace_skip_stands_ahead_of_the_private_scratch_selection_at_every
             sites.push(name);
         }
     }
-    assert_eq!(sites.len(), 23, "{sites:?}");
+    assert_eq!(sites.len(), 24, "{sites:?}");
     for name in rows_ahead {
         assert!(sites.contains(&name), "{name}");
     }
@@ -12919,7 +13059,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     let once = concat!(
         "fnworded(exercise:&Exercise)->Result<(String,String),String>{",
         "letworkload=admitted_workload(exercise)?;",
-        "let(word,_,_)=exercise.kinded(&workload)?;",
+        "let(word,_,_)=exercise.kinded(&workload,None)?;",
         "Ok((word,sha256_of(&workload)))",
     );
     assert_eq!(
@@ -16169,7 +16309,7 @@ fn a_check_whose_ledger_creation_fails_behind_its_link_exits_1_and_names_the_led
         cell.pattern_published();
         let dir = cell.dir();
         let workload = cell.exercise.snapshot().unwrap();
-        let (pattern, _) = cell.exercise.shaped(&workload).unwrap();
+        let (pattern, _) = cell.exercise.shaped(&workload, None).unwrap();
         let (_, opening) = last_open(&cell.exercise, &workload).unwrap();
         hooked(dir);
         let refused = ledgered(&cell.exercise, &pattern, &opening, None).map(drop);
@@ -16206,7 +16346,7 @@ fn a_check_whose_ledger_creation_fails_behind_its_link_exits_1_and_names_the_led
     let cell = Cell::new(Opened::Warm);
     cell.pattern_published();
     let workload = cell.exercise.snapshot().unwrap();
-    let (pattern, _) = cell.exercise.shaped(&workload).unwrap();
+    let (pattern, _) = cell.exercise.shaped(&workload, None).unwrap();
     let (_, opening) = last_open(&cell.exercise, &workload).unwrap();
     unsettled();
     let refused = ledgered(&cell.exercise, &pattern, &opening, None).map(drop);
@@ -17935,22 +18075,25 @@ fn the_measure_command_holds_native_lines_until_its_queue_is_written() {
         return;
     }
     if let Some(root) = stalled_child_root(ROOT) {
-        let asked = std::cell::Cell::new(false);
-        let var = |_: &str| {
-            if !asked.replace(true) {
-                super::owner_tests::put(&root.join("held"), b"").unwrap();
-                let mut id = spdk_sys::spdk_nvme_transport_id::default();
-                let text = c"traddr".as_ptr();
-                // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
-                let parse =
-                    || unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text) } != 0;
-                let mut logged = std::iter::repeat_with(parse).take(NATIVE_PARSES);
-                let logged = logged.all(|refused| refused).to_string();
-                super::owner_tests::put(&root.join("logged"), logged.as_bytes()).unwrap();
-            }
-            None
-        };
-        let exit = super::measure::command(&var, &|_| Err("the row names no kind".to_owned()));
+        let exit = super::measure_tests::on_low_cpus(|| {
+            let asked = std::cell::Cell::new(false);
+            let var = |_: &str| {
+                if !asked.replace(true) {
+                    super::owner_tests::put(&root.join("held"), b"").unwrap();
+                    let mut id = spdk_sys::spdk_nvme_transport_id::default();
+                    let text = c"traddr".as_ptr();
+                    // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
+                    let parse = || unsafe {
+                        spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text)
+                    } != 0;
+                    let mut logged = std::iter::repeat_with(parse).take(NATIVE_PARSES);
+                    let logged = logged.all(|refused| refused).to_string();
+                    super::owner_tests::put(&root.join("logged"), logged.as_bytes()).unwrap();
+                }
+                None
+            };
+            super::measure::command(&var, &|_| Err("the row names no kind".to_owned()))
+        });
         super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
         return;
     }
