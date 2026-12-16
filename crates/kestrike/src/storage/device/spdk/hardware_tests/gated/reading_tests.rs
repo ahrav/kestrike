@@ -116,6 +116,7 @@ fn settled_as(write: u64, start: u64, bytes: &[u8]) -> Judged {
         settled: Some(stated_as(write, start, bytes)),
         later: Vec::new(),
         whole: false,
+        unqualified: false,
     }
 }
 
@@ -486,6 +487,7 @@ fn the_read_function_holds_each_settled_piece_to_its_digest_and_a_short_read_as_
     assert_eq!(settled.len(), 5);
     let whole = Observed {
         read: 5,
+        neither: 0,
         failed: None,
         unread: None,
     };
@@ -553,6 +555,7 @@ fn observing(read: u64, failed: Option<Failed>, unread: Option<&str>) -> Report 
         by_piece: Vec::new(),
         observed: Observed {
             read,
+            neither: 0,
             failed,
             unread,
         },
@@ -640,8 +643,8 @@ fn a_report_passes_only_its_own_start_with_every_settled_piece_read_back() {
         "record": "cell-reading", "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2,
         "started": launch(2),
         "authority": "gated", "coverage": "store", "road": "kernel", "writer": 1, "writes": record,
-        "settled": 9, "unjudged": 0, "whole": [], "by_piece": [], "read": 9, "failed": null,
-        "unread": null,
+        "settled": 9, "unjudged": 0, "whole": [], "by_piece": [], "read": 9, "neither": 0,
+        "failed": null, "unread": null,
     });
     assert_eq!(stated, members, "the report's members");
     let lost: Value = serde_json::from_str(failing_reports()[0].1.line().trim_end()).unwrap();
@@ -1594,15 +1597,21 @@ fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_eit
 }
 
 /// One row of a write with no recorded terminal over a completed write of the same range: what it shows, the
-/// range's start, the completed write's bytes, the later write's and the image the medium holds, and the first
-/// piece that fails, by its write and its place, or none.
-type Landed<'r> = (&'r str, u64, [&'r [u8]; 3], Option<(u64, u64)>);
+/// range's start, the completed write's bytes, the later write's and the image the medium holds, the first
+/// piece that fails, by its write and its place, or none, and the count of the pieces that read as neither
+/// image and are not judged.
+type Landed<'r> = (&'r str, u64, [&'r [u8]; 3], Option<(u64, u64)>, u64);
 
 /// The rule that judges a write with no recorded terminal is the profile's of the attach that passed it on, and
 /// no length of a buffer. A write of 16,384 bytes that starts half its length off a multiple of it is not
 /// qualified: it is judged piece by piece, so its first half as the write's beside its second half as it
 /// stood passes. The same write at a multiple of its length is qualified and compared whole: the same mix
 /// reads `check:completed-write`. A write of 12,288 bytes is no unit at any start and is judged by piece.
+///
+/// A third image at a settled piece follows the same line. Under the write the profile does not qualify, which
+/// may leave arbitrary bytes in its range, it fails nothing: the piece is counted as unjudged, in the report's
+/// `unjudged` and `neither`, and the check passes. Under the qualified write it reads `check:completed-write`,
+/// as a mix does. A short read of such a piece is no image, and fails under either.
 #[test]
 fn a_write_with_no_recorded_terminal_is_compared_whole_only_where_the_profile_qualifies_it() {
     let laid = |lines: &[Value]| {
@@ -1617,27 +1626,64 @@ fn a_write_with_no_recorded_terminal_is_compared_whole_only_where_the_profile_qu
     let (off, on) = (73_728, 65_536);
     let (c, d) = (pieces_of(0x30, 3), pieces_of(0x40, 3));
     let third = [&d[..PIECE], &c[PIECE..]].concat();
-    let rows: [Landed<'_>; 3] = [
+    let mut other = half.clone();
+    other[3 * PIECE] ^= 1;
+    let mut two_other = other.clone();
+    two_other[0] ^= 1;
+    let mut neither = third.clone();
+    neither[2 * PIECE + 7] ^= 1;
+    let rows: [Landed<'_>; 7] = [
         (
             "16,384 bytes at byte 73,728, the first half landed",
             off,
             [&a, &b, &half],
             None,
+            0,
         ),
         (
             "16,384 bytes at byte 65,536, the first half landed",
             on,
             [&a, &b, &half],
             Some((0, on)),
+            0,
         ),
         (
             "12,288 bytes at byte 0, the first piece landed",
             0,
             [&c, &d, &third],
             None,
+            0,
+        ),
+        (
+            "16,384 bytes at byte 73,728, a third image at the last piece",
+            off,
+            [&a, &b, &other],
+            None,
+            1,
+        ),
+        (
+            "16,384 bytes at byte 73,728, a third image at two pieces",
+            off,
+            [&a, &b, &two_other],
+            None,
+            2,
+        ),
+        (
+            "16,384 bytes at byte 65,536, a third image at the last piece",
+            on,
+            [&a, &b, &other],
+            Some((0, on)),
+            0,
+        ),
+        (
+            "12,288 bytes at byte 0, a third image at the last piece",
+            0,
+            [&c, &d, &neither],
+            None,
+            1,
         ),
     ];
-    for (what, at, [under, over, image], fails) in rows {
+    for (what, at, [under, over, image], fails, unjudged) in rows {
         let lines = [write(0, at, under), completed(0, true), write(1, at, over)];
         let scratch = laid(&lines);
         let (report, (ok, reason)) = read_back(scratch.path(), (at, image), None);
@@ -1646,6 +1692,9 @@ fn a_write_with_no_recorded_terminal_is_compared_whole_only_where_the_profile_qu
         assert_eq!(read, (pieces, pieces), "{what}");
         let failed = (report.observed.failed.as_ref()).map(|piece| (piece.write, piece.start));
         assert_eq!(failed, fails, "{what}");
+        let counted = (report.unjudged, report.observed.neither);
+        assert_eq!(counted, (unjudged, unjudged), "{what}: unjudged");
+        assert_eq!(standing(scratch.path()), Ok(Some(report.clone())), "{what}");
         let verdict = match fails {
             None => (true, "Warm"),
             Some(_) => (false, UNSTORED),
@@ -1658,11 +1707,32 @@ fn a_write_with_no_recorded_terminal_is_compared_whole_only_where_the_profile_qu
         };
         assert_eq!((report.whole, report.by_piece), rules, "{what}");
     }
+    // A short read is no image: it fails under the write the profile does not qualify as under the qualified
+    // one, and is not counted as unjudged.
+    for at in [off, on] {
+        let lines = [write(0, at, &a), completed(0, true), write(1, at, &b)];
+        let (_, judged, _) = replayed(&record(&lines)).unwrap();
+        let unqualified = !qualified(at, b.len() as u64);
+        let flagged = judged.iter().all(|piece| piece.unqualified == unqualified);
+        assert!(judged.len() == 4 && flagged, "{at}: {judged:?}");
+        let mut short = Stored::of(&[&vec![0xee; at as usize][..], &a[..]].concat());
+        short.short = Some((at + UNIT, PIECE - 1));
+        let cut = observed(&mut short, &judged);
+        let failed = cut
+            .failed
+            .map(|piece| (piece.write, piece.start, piece.given));
+        let given = (PIECE - 1) as u32;
+        assert_eq!(
+            (cut.neither, failed),
+            (0, Some((0, at + UNIT, given))),
+            "{at}"
+        );
+    }
 }
 
 /// What the replay admits beside the one unit. A write with no seen terminal that is longer than the judged
-/// unit is judged at each settled piece alone: a mix of the two writes' pieces passes and a third image at a
-/// piece fails. Two writes with no seen terminal over one piece are judged the same way, and that piece may read
+/// unit is judged at each settled piece alone: a mix of the two writes' pieces passes, and a third image at a
+/// piece fails nothing and is counted, since the profile does not qualify the write. Two writes with no seen terminal over one piece are judged the same way, and that piece may read
 /// as either's. A unit's pieces that no completed write stands under are read with it: they pass with any
 /// bytes beside the settled pieces as they stood, and must read as the later write's beside settled pieces
 /// that do. A write with no seen terminal over no settled piece settles nothing and is not read.
@@ -1691,7 +1761,9 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
         })
         .collect();
     let (judged, failed) = read(&longer, &alternating);
-    let alone = |piece: &Judged| !piece.whole && piece.settled.is_some() && piece.later.len() == 1;
+    let alone = |piece: &Judged| {
+        !piece.whole && piece.unqualified && piece.settled.is_some() && piece.later.len() == 1
+    };
     assert!(judged.len() == 8 && judged.iter().all(alone), "{judged:?}");
     assert_eq!(
         failed, None,
@@ -1699,7 +1771,14 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
     );
     let mut third = alternating.clone();
     third[5 * PIECE] ^= 1;
-    assert_eq!(read(&longer, &third).1, Some((0, 5 * UNIT)));
+    assert_eq!(
+        read(&longer, &third).1,
+        None,
+        "a third image under a write the profile does not qualify fails nothing"
+    );
+    let (_, pieces, _) = replayed(&record(&longer)).unwrap();
+    let counted = observed(&mut Stored::of(&third), &pieces);
+    assert_eq!((counted.read, counted.neither), (8, 1), "and is counted");
 
     let (a, b) = (pieces_of(0x10, 4), pieces_of(0x20, 4));
     let last = piece(0x33);
@@ -2034,6 +2113,7 @@ fn whole_of(dir: &Path, settled: &[Judged], road: Road) -> Report {
         by_piece,
         observed: Observed {
             read: count,
+            neither: 0,
             failed: None,
             unread: None,
         },
@@ -2414,6 +2494,7 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
     let report = standing(&state).unwrap().expect("the start's report");
     let every = Observed {
         read: 3,
+        neither: 0,
         failed: None,
         unread: None,
     };

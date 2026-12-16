@@ -29,7 +29,10 @@
 //!   passed the write on qualifies its start and length, which the write's line states, its pieces are one
 //!   unit, which reads whole as it stood or whole as that write's; a third image and a mix of the two fail.
 //!   Every other write with no recorded terminal is judged piece by piece, whatever its length: no length of a
-//!   buffer makes a unit. No piece under such a write passes unread, and a record in which a shorter piece of
+//!   buffer makes a unit. Under such a write, which the profile does not qualify, the piece passes as it stood
+//!   and as that write's, and bytes that are neither are no failure: the cache's landing rule lets such a
+//!   write leave arbitrary bytes in its range until a successful completion, so the reading counts the piece
+//!   as unjudged. No piece under such a write passes unread, and a record in which a shorter piece of
 //!   a write of any fate but a refusal lies over a longer settled one at its end does not replay. The report
 //!   lists the writes compared
 //!   whole and those compared by piece apart, and counts each piece under a write of the record that the
@@ -107,6 +110,12 @@ pub(crate) struct Judged {
     /// as that write's, or all as they stood under it. Only a write that the profile of its attach qualifies,
     /// and that shares no piece with another unresolved write, is one unit.
     pub(crate) whole: bool,
+    /// Whether a write that the profile of its attach does not qualify lies over the piece with no recorded
+    /// terminal. Such a write may leave arbitrary bytes in its range until a successful completion (the
+    /// landing rule at the head of `storage/device/profile.rs`), so bytes that are neither what the piece
+    /// stood as nor a later write's are no evidence of a lost completed write: the reading fails no such
+    /// piece and counts it as unjudged.
+    pub(crate) unqualified: bool,
 }
 
 impl Judged {
@@ -344,11 +353,13 @@ fn settled(writes: &[Stated]) -> Option<(Vec<Judged>, u64)> {
     let touched = pieces.len();
     let judged = pieces.into_iter().filter_map(|(start, stood)| {
         let whole = unit(&stood.later);
+        let unqualified = (stood.numbers()).any(|write| !writes[write as usize].qualified);
         (stood.settled.is_some() || whole).then_some(Judged {
             start,
             settled: stood.settled,
             later: stood.later,
             whole,
+            unqualified,
         })
     });
     let judged: Vec<Judged> = judged.collect();
@@ -418,11 +429,13 @@ pub(crate) struct Failed {
 }
 
 /// What one road read of the pieces a record has the reading read: the count the medium gave a read of, the
-/// first of them that read short or as no image the record admits, and the reason the reads ended ahead of the
-/// last piece.
+/// count of them that read whole as neither what the piece stood as nor a later write's under a write the
+/// profile does not qualify, which the reading does not judge, the first of them that read short or as no
+/// image the record admits, and the reason the reads ended ahead of the last piece.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Observed {
     pub(crate) read: u64,
+    pub(crate) neither: u64,
     pub(crate) failed: Option<Failed>,
     pub(crate) unread: Option<String>,
 }
@@ -442,7 +455,9 @@ impl Observed {
 /// also for a piece of a unit that no completed write stands under.
 /// The pieces of a later write judged as one unit pass only where all of them read as that write's or all as
 /// they stood under it; the first of them that reads as other than it stood fails once another reads as other
-/// than the later write's. The reads end at the first unit the medium gives no read of.
+/// than the later write's. A piece under a write the profile does not qualify that reads whole as neither
+/// image fails nothing and is counted ([`Observed::neither`]); read short, it fails as any piece does. The
+/// reads end at the first unit the medium gives no read of.
 pub(crate) fn observed(medium: &mut dyn Medium, judged: &[Judged]) -> Observed {
     watched(medium, judged, &mut |_| true)
 }
@@ -491,6 +506,12 @@ fn watched(
                 moved.clone().filter(|_| *unlanded)
             }
             _ if stood || landed => None,
+            // The landing rule lets a write that does not qualify leave arbitrary bytes in its range, so a
+            // third image there is unjudged; a short read is no image at all.
+            _ if piece.unqualified && !short => {
+                observed.neither += 1;
+                None
+            }
             _ => piece.failed(given),
         };
         if observed.failed.is_none() {
@@ -535,8 +556,10 @@ pub(crate) struct Start {
 /// own start record (`started`), and its road, the start whose
 /// tenure the replayed record states with the SHA-256 of that record's bytes as the reading read them, the
 /// count of the pieces that record has the reading read (`settled`: the settled pieces, and those of a judged
-/// unit that no completed write stands under), the count of the pieces under a write of the record that the
-/// reading does not judge (`unjudged`), the unresolved writes those pieces are compared with, by the rule that
+/// unit that no completed write stands under), the count of the pieces that the reading does not judge
+/// (`unjudged`: those under a write of the record that the replay leaves out, and those the reads found to
+/// hold neither image under a write the profile does not qualify, which `neither` counts by themselves), the
+/// unresolved writes those pieces are compared with, by the rule that
 /// judges each (`whole`: as one unit, by the profile of the attach that passed the write on; `by_piece`: at
 /// each piece alone), and what the road read of the first count. `writer` and `writes` are `None` where the
 /// record did not replay; `observed.unread` then holds the reason.
@@ -582,6 +605,7 @@ impl Report {
             "whole": self.whole,
             "by_piece": self.by_piece,
             "read": self.observed.read,
+            "neither": self.observed.neither,
             "failed": failed,
             "unread": self.observed.unread,
         });
@@ -589,7 +613,8 @@ impl Report {
     }
 
     /// `parse` reads a report's line, with its line feed: `None` for a line that is not, byte for byte, the line
-    /// [`Report::line`] writes for the report it states.
+    /// [`Report::line`] writes for the report it states, and for one that counts more pieces as read as
+    /// neither image than it counts as unjudged.
     pub(crate) fn parse(line: &str) -> Option<Self> {
         let value: Value = serde_json::from_str(line.strip_suffix('\n')?).ok()?;
         let whole = |member: &Value| member.as_u64();
@@ -635,6 +660,7 @@ impl Report {
             by_piece: numbers(&value["by_piece"])?,
             observed: Observed {
                 read: whole(&value["read"])?,
+                neither: whole(&value["neither"])?,
                 failed,
                 unread: match unread.is_null() {
                     true => None,
@@ -642,7 +668,7 @@ impl Report {
                 },
             },
         };
-        (report.line() == line).then_some(report)
+        (report.line() == line && report.observed.neither <= report.unjudged).then_some(report)
     }
 
     /// Whether the reading left something unread: its record did not replay, its reads ended ahead of the last
@@ -801,7 +827,8 @@ pub(crate) fn taken(
             let stated = (replay.header.ordinal, replay.sha256);
             let count = replay.judged.len() as u64;
             let ruled = compared(&replay.judged);
-            (Some(stated), count, replay.unjudged, ruled, observed)
+            let unjudged = replay.unjudged + observed.neither;
+            (Some(stated), count, unjudged, ruled, observed)
         }
         Err(why) => (None, 0, 0, Default::default(), Observed::unread(why)),
     };
@@ -839,9 +866,11 @@ fn told_of(taken: &io::Result<Report>) {
                 .map_or_else(String::new, |why| format!("; unread: {why}"));
             let road = road.word();
             let unjudged = report.unjudged;
+            let neither = report.observed.neither;
             let (whole, by_piece) = (report.whole.len(), report.by_piece.len());
             told(format_args!(
-                "{READING}: {read} of {settled} pieces read by the road {road}, {unjudged} unjudged; \
+                "{READING}: {read} of {settled} pieces read by the road {road}, {unjudged} unjudged, \
+                 {neither} of them read as neither image under a write the profile does not qualify; \
                  {whole} writes compared whole by the profile, {by_piece} by piece{failed}{unread}"
             ));
         }

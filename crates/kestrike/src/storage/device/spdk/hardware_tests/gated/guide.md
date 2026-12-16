@@ -241,8 +241,9 @@ profile, a qualified write is a command of 4,096, 8,192 or 16,384 bytes whose fi
 multiple of its own length and that crosses no kept boundary.
 
 A piece under a write of the record that the reading does not judge is counted as unjudged, and the report
-states the count: an open piece, and a piece under unresolved writes that no completed write stands under,
-outside a judged unit. An unjudged piece changes no verdict; the count says how much of what the tenure
+states the count: an open piece, a piece under unresolved writes that no completed write stands under,
+outside a judged unit, and a settled piece that read whole as neither image under a write the profile does
+not qualify (below). An unjudged piece changes no verdict; the count says how much of what the tenure
 wrote the reading left without a judgment.
 
 A settled piece under no later write must read as its completed write's bytes. A write that completes over a
@@ -257,7 +258,14 @@ content for them, so the reading cannot
 tell that write's bytes there from bytes an earlier cycle left. Every other write with no recorded terminal,
 whatever its length, and two unresolved
 writes over one piece, are judged at each settled piece alone: the piece reads as its completed write's bytes
-or as one of those writes'. A range so judged is the application's verdict on its bytes and no trial of a
+or as one of those writes'. Under a write with no recorded terminal that the profile does not qualify, a
+piece that read whole as neither of those images is no failure. The cache's landing rule (the head of
+`crates/kestrike/src/storage/device/profile.rs`) gives all old or all new bytes only for a write whose range
+qualifies, and lets any other write leave arbitrary bytes in its range until a successful completion, so
+such bytes are no evidence of a lost completed write: the reading counts the piece as unjudged, and the
+report's `neither` states how many it found. A piece that read short fails under any write. A qualified
+write keeps the whole rule: old or new, and a third image or a mix fails.
+A range so judged is the application's verdict on its bytes and no trial of a
 write unit. The report lists the unresolved writes it compared by the rule that judged each, the whole ones
 apart from those judged by piece. An unresolved write that covers no settled piece settles nothing and is not
 read; its pieces are unjudged.
@@ -333,10 +341,11 @@ removal fails as well, and `check` then judges it.
 | `writer` | the start whose tenure `cell-writes` states; null where the record did not replay |
 | `writes` | the SHA-256 of the bytes of `cell-writes` as the reading read them, a torn last line among them; null where the record did not replay |
 | `settled` | the count of the pieces the reading must read: the settled pieces, and the pieces of a judged unit that no completed write stands under |
-| `unjudged` | the count of the pieces under a write of the record that the reading does not judge: the pieces a failed write opened, and the pieces under unresolved writes that no completed write stands under, outside a judged unit |
+| `unjudged` | the count of the pieces that the reading does not judge: the pieces a failed write opened, the pieces under unresolved writes that no completed write stands under, outside a judged unit, and the pieces `neither` counts |
 | `whole` | the numbers of the unresolved writes that the reading compared as one unit, each qualified by the profile of its attach; their count is the count of trials of a write unit |
 | `by_piece` | the numbers of the unresolved writes that the reading compared at each settled piece alone: a write the profile does not qualify, and one that shares a piece with another unresolved write. Such a range is the application's verdict on its bytes and no trial of a write unit |
 | `read` | the count of those pieces the road gave a read of |
+| `neither` | the count of the pieces read whole as neither what they stood as nor an unresolved write's, under a write with no recorded terminal that the profile does not qualify. They fail nothing and are among `unjudged` |
 | `failed` | null, or the first piece that read short or as no image the record admits: `write` (the number of the completed write over the piece, or of the later write where none stands under it), `start` and `len` (bytes on the device) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes). For a unit that read as a mix it is the first piece that read as other than it stood |
 | `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table or passes 1 MiB; a shorter piece lies over a settled one at the record's end, with no later whole write over the piece; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read |
 
@@ -376,7 +385,7 @@ the case prints `ok` false with that fact as `reason_code`:
 | Code | The fact that fails |
 | --- | --- |
 | `check:reading` | the state directory is not one the cell's rule admits; the cell's check left no report of the held directory's last start with its printed result since the case opened the directory, as a check that judged another directory or another start does not, or a later start stands there; no report stands; the entry is no report's line; the report is of another run, cycle or start, or does not state the digest of the start record that stands for its start, as a report that another start of the same ordinal left does not; the record did not replay for the reading, or does not replay for the check, or is not, byte for byte, the record the report states the reading replayed, or states another start or count of pieces than the report, or another instant than the check's words name, or a writer that left no start record or no tenure record; or neither road gave a read of a piece the reading must read |
-| `check:completed-write` | a settled piece read short or with other bytes than the record admits for it, or a judged unit read as a mix of its two writes' pieces |
+| `check:completed-write` | a settled piece read short or with other bytes than the record admits for it, or a judged unit read as a mix of its two writes' pieces. A piece read whole as neither image under a write with no recorded terminal that the profile does not qualify is no such piece: it is unjudged |
 
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
 unread. Where the cell's `ok` is false, the cell's `reason_code` stands. Under `control`, and with no instant,
