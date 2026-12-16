@@ -96,6 +96,8 @@ enum Planted {
     DurableBlock,
     /// The cut's copy of the media holds flipped bytes in the first sector of every payload unit.
     Payload,
+    /// The cut's copy of the store holds each coverage page at the page's first version.
+    Pages,
 }
 
 thread_local! {
@@ -134,6 +136,26 @@ fn damage(left: &Left) {
                     *byte ^= 0x5a;
                 }
             }
+        }
+        Some(Planted::Pages) => {
+            use crate::storage::store::Store;
+            use crate::storage::store::sim::SimStore;
+            let held = left.store.0.borrow().clone();
+            let mut rebuilt = SimStore::new();
+            rebuilt.namespace = held.namespace;
+            for key in held.keys() {
+                let versions = held.versions(key);
+                let item = match key {
+                    Key::Page(..) => versions.first(),
+                    _ => versions.last(),
+                };
+                let value = item
+                    .expect("a key of the store holds a version")
+                    .value
+                    .clone();
+                let _ = rebuilt.write(key, &crate::storage::store::Write::Create(value));
+            }
+            *left.store.0.borrow_mut() = rebuilt;
         }
         Some(Planted::Replay(_)) | None => {}
     }
@@ -1751,6 +1773,12 @@ fn control_each_planted_defect_behind_a_cut_is_marked() {
     assert!(lost.marked("DURABLE") > 0 && lost.marked("OPENS") > 0);
     let flipped = under(Planted::Payload);
     assert_eq!(flipped.marked("GET"), flipped.rows.len());
+    let covering = Shape {
+        cover: true,
+        ..PLAIN
+    };
+    let paged = planted(Planted::Pages, || swept(1, 0, 4, covering, Base::Warm));
+    assert!(paged.marked("COVERED") > 0);
     assert_eq!(
         swept(1, 0, 4, PLAIN, Base::Warm).marked,
         0,
