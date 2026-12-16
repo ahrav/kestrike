@@ -16,13 +16,14 @@ use crate::failover::fresh::{self, Refusals};
 use crate::failover::planned::{Deadline, RequestKey};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    EXECUTION, Execution, Namespace, ShardRecord, VolumeRecord, VolumeState,
+    EXECUTION, Execution, Namespace, Reach, ShardRecord, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Ended as Label, Phase, Reader, RecoveryKind, RecoveryStatus};
 use crate::failover::restart;
 use crate::failover::restart::tests::{own, shard_now};
 use crate::failover::serving::{Cause as Withdrawal, Event, State};
 use crate::failover::sim::host;
+use crate::failover::single_reach::{HoldRecords, HoldSource};
 use crate::failover::takeover::tests::{c_host, c_pair, rewrite};
 use crate::host::agent::tests::{boot_of, keys, reader_key, reporting};
 use crate::host::agent::{Agent, Inputs as Turn, STALE_US, Synced};
@@ -2213,9 +2214,9 @@ struct Unstarted {
 
 /// [`begin`] over `store` and `local`, with a connect that returns `refused` in place of a driver and a turn
 /// clock that counts its readings.
-fn started(
+fn started<R: HoldSource + HoldRecords>(
     store: impl crate::storage::store::Store,
-    mut local: fresh_tests::Records,
+    local: &mut R,
     refused: SpdkAttachError,
 ) -> Unstarted {
     use crate::storage::device::connect::Connected;
@@ -2242,7 +2243,7 @@ fn started(
         (&inputs(), &unbound, Execution::new([0; EXECUTION])),
         Sources {
             client: &mut client,
-            local: &mut local,
+            local,
             plane: &mut plane,
             refusals: &mut refusals,
         },
@@ -2275,12 +2276,20 @@ fn started(
 #[test]
 fn an_end_with_no_held_status_reads_the_turn_clock_at_its_start_alone() {
     let world = World::fresh();
-    let fresh = started(world.store.clone(), world.local(), SpdkAttachError::Connect);
+    let fresh = started(
+        world.store.clone(),
+        &mut world.local(),
+        SpdkAttachError::Connect,
+    );
     assert!(matches!(fresh.exit, Exit::Retire(_)), "{:?}", fresh.exit);
     assert_eq!((fresh.reads, fresh.connects), (1, 1));
 
     let world = World::warm(false);
-    let held = started(world.store.clone(), world.local(), SpdkAttachError::Connect);
+    let held = started(
+        world.store.clone(),
+        &mut world.local(),
+        SpdkAttachError::Connect,
+    );
     assert!(matches!(held.exit, Exit::Held { .. }), "{:?}", held.exit);
     assert_eq!((held.reads, held.connects), (2, 1));
 }
@@ -2294,7 +2303,7 @@ fn a_role_read_that_unwinds_ends_the_incarnation_unwound_with_no_connect() {
     let volume = Key::Volume(inputs().holder().volume);
     let unwinds = || panic!("the role read unwinds");
     let store = hooked(&world.store, volume, At::AfterRead, unwinds);
-    let start = started(store, world.local(), SpdkAttachError::Connect);
+    let start = started(store, &mut world.local(), SpdkAttachError::Connect);
     let unwound = Exit::Rerun(Rerun::Unwound);
     assert_eq!(start.cause, Cause::Exit(unwound.clone()));
     assert_eq!(start.exit, unwound);
@@ -2308,25 +2317,39 @@ fn a_role_read_that_unwinds_ends_the_incarnation_unwound_with_no_connect() {
 #[test]
 fn a_record_of_another_reach_is_refused_ahead_of_its_sequence_with_no_write_and_no_connect() {
     use crate::failover::single_reach::SingleReachCheck;
-    use crate::failover::single_reach::tests::{instance, restart_store, single};
-    let record = single(restart::tests::shard_record(3), instance());
-    let recorder = Recorder::new(&restart_store(record));
-    let log = fresh_tests::Log::default();
-    let local = fresh_tests::holding(&log, crate::failover::assignment_tests::record());
-    let start = started(recorder.clone(), local, SpdkAttachError::Connect);
-    let check = SingleReachCheck::Reach(record.reach);
-    assert_eq!(
-        start.exit,
-        Exit::Refused(Refusal::SingleReach(check.clone()))
-    );
-    assert!(start.exit.parks());
-    assert_eq!(start.cause, Cause::Open(OpenReason::SingleReach(check)));
-    assert_eq!((start.connects, start.unconnected), (0, true));
-    let requests = recorder.take();
-    let reads = requests
-        .iter()
-        .all(|request| matches!(request, Request::Read(_)));
-    assert!(reads && !requests.is_empty(), "{requests:?}");
+    use crate::failover::single_reach::tests::{
+        Locals, fresh_store, instance, restart_store, single,
+    };
+    let restarting = single(restart::tests::shard_record(3), instance());
+    let fresh = single(fresh_tests::shard_record(0), Reach::Attached);
+    let holding = Locals::holding(crate::failover::assignment_tests::record(), false);
+    for (record, store, mut local) in [
+        (restarting, restart_store(restarting), holding),
+        (fresh, fresh_store(fresh), Locals::default()),
+    ] {
+        let recorder = Recorder::new(&store);
+        let start = started(recorder.clone(), &mut local, SpdkAttachError::Connect);
+        let reach = record.reach;
+        assert_eq!(
+            (local.persists, local.markers, local.held.get()),
+            (0, 0, false),
+            "{reach:?}: the local record and the hold stay unwritten"
+        );
+        let check = SingleReachCheck::Reach(reach);
+        assert_eq!(
+            start.exit,
+            Exit::Refused(Refusal::SingleReach(check.clone())),
+            "{reach:?}"
+        );
+        assert!(start.exit.parks());
+        assert_eq!(start.cause, Cause::Open(OpenReason::SingleReach(check)));
+        assert_eq!((start.connects, start.unconnected), (0, true), "{reach:?}");
+        let requests = recorder.take();
+        let reads = requests
+            .iter()
+            .all(|request| matches!(request, Request::Read(_)));
+        assert!(reads && !requests.is_empty(), "{reach:?}: {requests:?}");
+    }
 }
 
 /// A report of the open that unwinds drops no custody. Behind an accepted open the tenure serves no turn and ends
