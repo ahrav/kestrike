@@ -122,15 +122,20 @@ impl Desk {
     }
 }
 
-/// The lines of a driver's samples file for [`WORKLOAD`] and [`SEED`], made from the workload's
+/// The lines of a driver's samples file for [`WORKLOAD`] and [`SEED`]: [`driver_of`] that seed.
+pub(crate) fn driver() -> Vec<String> {
+    driver_of(SEED)
+}
+
+/// The lines of a driver's samples file for [`WORKLOAD`] and `seed`, made from the workload's
 /// tape: each load fill acknowledged, four in flight; each steady GET of a key of the population
 /// a hit and every other one a miss with its acknowledged fill behind it, no two steady GETs of
 /// one latency; and 392 saturation hits, four in flight, that end inside a phase of exactly
 /// `saturation_s`.
-pub(crate) fn driver() -> Vec<String> {
+pub(crate) fn driver_of(seed: u64) -> Vec<String> {
     let workload = workload();
     let mut tape_text = Vec::new();
-    tape::write(&workload, SEED, &mut tape_text).expect("the tape is written");
+    tape::write(&workload, seed, &mut tape_text).expect("the tape is written");
     let tape_text = String::from_utf8(tape_text).expect("the tape is UTF-8");
     let mut sections: Vec<Vec<(u64, u64, usize)>> = Vec::new();
     for line in tape_text.lines().skip(1) {
@@ -158,7 +163,7 @@ pub(crate) fn driver() -> Vec<String> {
         |name: &str, edge: &str, at: u64| format!("{{\"phase\":\"{name}\",\"{edge}_us\":{at}}}");
     let digest = workload.sha256();
     let mut lines = vec![format!(
-        "{{\"form\":2,\"kind\":\"io2\",\"seed\":{SEED},\"workload_sha256\":\"{digest}\",\
+        "{{\"form\":2,\"kind\":\"io2\",\"seed\":{seed},\"workload_sha256\":\"{digest}\",\
          \"run\":\"fixture\",\"members\":{{}},\"zero_unix_us\":1700000000000000}}"
     )];
     let (mut hits, mut compared, mut fills, mut read_back) = (0u64, 0u64, 0u64, 0u64);

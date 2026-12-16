@@ -55,27 +55,34 @@ pub(super) struct Run {
     pub(super) requests: Vec<Request>,
 }
 
-/// What an edge of a request does to the count in flight. At one stamp the ends are applied
-/// first, then the requests of no length, then the starts, which is the variants' order.
+/// An edge of a request in the sweep of the count in flight. At one stamp the ends are applied
+/// first, then the starts in the order of their rows, which is the variants' order.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Edge {
+    /// A request that spans time ends.
     End,
-    Instant,
-    Start,
+    /// The request of the row `row` starts; where `instant` holds it ends at the same stamp.
+    Start { row: usize, instant: bool },
 }
 
 /// The largest count of requests in flight at one instant among `spans`, each a request's
-/// `start_us` and `end_us` with the start at or ahead of the end, as far as the stamps force it.
+/// `start_us` and `end_us` with the start at or ahead of the end, in the order of the file's
+/// rows, as far as the stamps and that order force it.
 /// A request that spans time is in flight from its start to the instant before its end, so a
 /// request that starts where another ends takes that one's place. A request that starts and
-/// ends at one stamp holds one slot at that stamp beside the requests that span it; several such
-/// requests at one stamp may have run one behind another, so together they count as one.
+/// ends at one stamp holds one slot at that stamp beside the requests that span it and beside
+/// each request that starts at that stamp on an earlier row: a closed loop admits its requests
+/// in the order of their rows, so the earlier row's request was in flight as the later one
+/// started. It holds no slot beside a request that starts at its stamp on a later row, and
+/// several such requests at one stamp may have run one behind another, so together they count
+/// as one.
 pub(super) fn in_flight(spans: impl Iterator<Item = (u64, u64)>) -> u64 {
-    let mut edges: Vec<(u64, Edge)> = Vec::new();
-    for (start, end) in spans {
-        match start == end {
-            true => edges.push((start, Edge::Instant)),
-            false => edges.extend([(start, Edge::Start), (end, Edge::End)]),
+    let mut edges: Vec<(u64, Edge)> = Vec::with_capacity(spans.size_hint().0.saturating_mul(2));
+    for (row, (start, end)) in spans.enumerate() {
+        let instant = start == end;
+        edges.push((start, Edge::Start { row, instant }));
+        if !instant {
+            edges.push((end, Edge::End));
         }
     }
     edges.sort_unstable();
@@ -83,8 +90,8 @@ pub(super) fn in_flight(spans: impl Iterator<Item = (u64, u64)>) -> u64 {
     for (_, edge) in edges {
         match edge {
             Edge::End => now -= 1,
-            Edge::Instant => most = most.max(now + 1),
-            Edge::Start => {
+            Edge::Start { instant: true, .. } => most = most.max(now + 1),
+            Edge::Start { .. } => {
                 now += 1;
                 most = most.max(now);
             }
