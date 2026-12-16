@@ -1576,7 +1576,7 @@ fn a_shared_mapping_reaches_the_receipt_s_callback_ahead_of_its_store_and_of_a_m
 fn the_first_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s_session() {
     use super::bound::{begun, receipted};
     use super::policy::tests::mapped;
-    use super::run_line::run_line;
+    use super::run_lines::run_line;
     use crate::bind::authority_tests::Setup;
     let mut setup = Setup::new();
     let host = setup.host().clone();
@@ -1611,26 +1611,124 @@ fn the_first_line_names_the_host_of_the_checked_record_its_entry_and_the_store_s
     }
 }
 
+/// A receipt that refuses each flush, and each write unless `writes` is set.
+struct Refusing {
+    writes: bool,
+}
+
+impl std::io::Write for Refusing {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        match self.writes {
+            true => Ok(bytes.len()),
+            false => Err(std::io::Error::from_raw_os_error(libc::ENOSPC)),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::from_raw_os_error(libc::EIO))
+    }
+}
+
 #[test]
 fn a_receipt_that_refuses_its_first_line_returns_the_write_s_or_the_flush_s_error() {
     use super::bound::begun;
-    struct Refusing {
-        writes: bool,
-    }
-    impl std::io::Write for Refusing {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            match self.writes {
-                true => Ok(bytes.len()),
-                false => Err(std::io::Error::from_raw_os_error(libc::ENOSPC)),
-            }
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Err(std::io::Error::from_raw_os_error(libc::EIO))
-        }
-    }
     for (writes, code) in [(false, libc::ENOSPC), (true, libc::EIO)] {
         let refused = begun(Refusing { writes }, "the first line").err();
         let expected = format!("receipt: {}", std::io::Error::from_raw_os_error(code));
         assert_eq!(refused, Some(expected), "writes: {writes}");
     }
+}
+
+#[test]
+fn the_receipt_s_last_line_states_the_outcome_the_run_returns() {
+    use super::bound::concluded;
+    let failed = Some(SoakFailure::Interrupted);
+    let error = "finalize: Blocked".to_owned();
+    let rows = [
+        (Ok(None), "\"concluded\": \"passed\"}}\n"),
+        (
+            Ok(failed),
+            "\"concluded\": \"failed\", \"failure\": \"Interrupted\"}}\n",
+        ),
+        (
+            Err(error),
+            "\"concluded\": \"error\", \"error\": \"finalize: Blocked\"}}\n",
+        ),
+    ];
+    for (outcome, tail) in rows {
+        let mut receipt = b"the lifecycle line\n".to_vec();
+        assert_eq!(concluded(&mut receipt, outcome.clone()), outcome);
+        let text = String::from_utf8(receipt).unwrap();
+        let last = text.strip_prefix("the lifecycle line\n").unwrap();
+        assert!(
+            last.starts_with("{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {")
+                && last.ends_with(tail)
+                && last.matches('\n').count() == 1,
+            "{outcome:?}: {last}"
+        );
+    }
+}
+
+#[test]
+fn a_receipt_that_refuses_its_last_line_fails_a_run_that_recorded_no_failure() {
+    use super::bound::concluded;
+    let failed = Some(SoakFailure::Interrupted);
+    let error = "finalize: Blocked".to_owned();
+    for writes in [false, true] {
+        let mut receipt = Refusing { writes };
+        assert_eq!(
+            concluded(&mut receipt, Ok(None)),
+            Ok(Some(SoakFailure::Receipt)),
+            "writes: {writes}"
+        );
+        for outcome in [Ok(failed), Err(error.clone())] {
+            assert_eq!(concluded(&mut receipt, outcome.clone()), outcome);
+        }
+    }
+}
+
+#[test]
+fn a_soak_with_no_failure_whose_storage_does_not_drain_ends_its_receipt_in_the_drain_s_error() {
+    use super::bound::concluded;
+    let (mut storage, _log) = logged_storage(Some(REFUSED_UNMAP));
+    let arena = arena_on(TestPlatform::heap(4096), 16, 8);
+    let mut receipt = Vec::new();
+    let failure = {
+        let Device { volume, control } = Device::new(&storage, &arena);
+        let reader = storage.register().unwrap();
+        let config = SoakConfig {
+            body_cap: 40_000,
+            capacity: 8,
+            pressure: 2,
+            cut_every: 8,
+            ..PATIENT
+        };
+        let mut soak = Soak::new(&storage, volume, reader, config, &mut receipt);
+        soak.device = Some(control);
+        for _ in 0..500 {
+            let _ = soak.step();
+        }
+        let ended = soak.close();
+        assert!(matches!(ended.closed, Closed::Drained(_)));
+        ended.failure
+    };
+    assert_eq!(failure, None, "premise: the soak recorded no failure");
+    let drained = drain(&mut storage);
+    let error = drained.clone().expect_err("premise: the refused unmap");
+    let outcome = concluded(&mut receipt, conclude(Ok(failure), drained));
+    assert_eq!(outcome, Err(error.clone()));
+    let text = String::from_utf8(receipt).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let [.., lifecycle, last] = lines.as_slice() else {
+        panic!("the receipt holds a lifecycle line and a last line: {text}");
+    };
+    assert!(
+        lifecycle.contains("\"lifecycle\": \"drained\"")
+            && lifecycle.contains("\"failure\": \"None\""),
+        "premise: the lifecycle line reads as a run with no failure: {lifecycle}"
+    );
+    assert!(
+        last.contains("\"concluded\": \"error\"") && last.contains(&error),
+        "{last}"
+    );
 }

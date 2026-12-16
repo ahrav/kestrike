@@ -1,8 +1,8 @@
 use std::num::NonZeroU8;
 use std::time::Duration;
 
-use super::SoakConfig;
-use super::run_line::{RecordedHost, json_string, run_line};
+use super::run_lines::{RecordedHost, conclusion_line, json_string, run_line};
+use super::{SoakConfig, SoakFailure};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::records::Reach;
 
@@ -114,4 +114,29 @@ fn a_text_member_stands_as_one_json_string() {
         "the serial's text adds no member: {line}"
     );
     assert!(line.contains("\"reach\": \"Instance\""), "{line}");
+}
+
+#[test]
+fn the_last_line_states_a_pass_a_failure_by_its_kind_and_an_error_by_its_text() {
+    const HEAD: &str = "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {";
+    assert_eq!(
+        conclusion_line(&Ok(None)),
+        format!("{HEAD}\"concluded\": \"passed\"}}}}")
+    );
+    assert_eq!(
+        conclusion_line(&Ok(Some(SoakFailure::Bytes {
+            key: 2,
+            generation: 9
+        }))),
+        format!(
+            "{HEAD}\"concluded\": \"failed\", \"failure\": \"Bytes {{ key: 2, generation: 9 }}\"}}}}"
+        )
+    );
+    let error = "mappings: Io(Os { code: 2, message: \"No such file or directory\" })";
+    assert_eq!(
+        conclusion_line(&Err(error.to_owned())),
+        format!(
+            "{HEAD}\"concluded\": \"error\", \"error\": \"mappings: Io(Os {{ code: 2, message: \\\"No such file or directory\\\" }})\"}}}}"
+        )
+    );
 }

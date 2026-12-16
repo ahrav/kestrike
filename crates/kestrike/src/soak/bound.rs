@@ -4,7 +4,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::run_line::{RecordedHost, run_line};
+use super::run_lines::{RecordedHost, conclusion_line, run_line};
 use super::store::Opened;
 use super::{Closed, Ended, Soak, SoakConfig, SoakFailure};
 use crate::bind::{
@@ -489,7 +489,29 @@ pub fn soak_bound<W: Write>(
         reach,
         opened.session.get(),
     );
-    let receipt = begun(receipt, &first)?;
+    let mut receipt = begun(receipt, &first)?;
+    let opened = (nvme, reach, opened, claim);
+    let outcome = bound_run(
+        &lock,
+        config,
+        &bound,
+        opened,
+        (reservations, serving),
+        &mut receipt,
+    );
+    concluded(&mut receipt, outcome).map(|failure| failure.map(|failure| (failure, reach)))
+}
+
+/// The run from the store's client to the teardown's end, with every cut line and the lifecycle line written to
+/// `receipt`.
+fn bound_run<W: Write>(
+    lock: &OwnerLock,
+    config: SoakConfig,
+    bound: &BoundConfig,
+    (nvme, reach, opened, claim): StoreOpened,
+    (reservations, serving): (Option<ReservationLimits>, Bounds),
+    receipt: W,
+) -> Outcome {
     let Opened {
         session,
         mut client,
@@ -500,7 +522,7 @@ pub fn soak_bound<W: Write>(
     let core = current_cpu().ok_or("the current CPU")?;
     // The storage and the arena come before the native environment, so a
     // configuration they refuse leaves the environment uninitialized.
-    let mut storage = storage(&config, &bound, core)?;
+    let mut storage = storage(&config, bound, core)?;
     let arena = match arena_with(LinuxPlatform, &mut EngineBudget::new(usize::MAX), limits) {
         Ok(arena) => arena,
         Err(error) => return Err(early_exit(error, &mut storage, None)),
@@ -536,7 +558,7 @@ pub fn soak_bound<W: Write>(
     let disk = connect::attach_or_hold(&mut registration, |registration| {
         SpdkDisk::<crate::storage::device::Spdk>::attach_mapped(
             &Host::system(),
-            &lock,
+            lock,
             &metadata,
             registration,
             SPDK,
@@ -551,11 +573,22 @@ pub fn soak_bound<W: Write>(
         disk,
         config,
         (serving, session, records.as_mut()),
-        &bound,
+        bound,
         receipt,
     )?;
     let finished = torn_down(watchdog, |watchdog| env.finish(watchdog), || release(arena));
-    conclude(outcome, finished).map(|failure| failure.map(|failure| (failure, reach)))
+    conclude(outcome, finished)
+}
+
+/// Writes [`conclusion_line`] of `outcome` to `receipt`. A write or flush error of that line turns an outcome
+/// with no failure into [`SoakFailure::Receipt`] and leaves a failure or an error as it is.
+pub(super) fn concluded<W: Write>(receipt: &mut W, outcome: Outcome) -> Outcome {
+    let line = conclusion_line(&outcome);
+    let written = writeln!(receipt, "{line}").and_then(|()| receipt.flush());
+    match (written, outcome) {
+        (Err(_), Ok(None)) => Ok(Some(SoakFailure::Receipt)),
+        (_, outcome) => outcome,
+    }
 }
 
 pub(super) fn composed<'c>(

@@ -1,9 +1,9 @@
-//! The first receipt line identifies the bound soak run and its device.
+//! The first and the last receipt line of a bound soak run state its identity and its conclusion.
 
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use super::SoakConfig;
+use super::{SoakConfig, SoakFailure};
 use crate::bind::NvmeBinding;
 use crate::failover::records::Reach;
 
@@ -56,5 +56,22 @@ pub(super) fn run_line(
         json_string(&nvme.bdf),
         json_string(&host.instance),
         json_string(&host.boot),
+    )
+}
+
+pub(super) fn conclusion_line(outcome: &Result<Option<SoakFailure>, String>) -> String {
+    let conclusion = match outcome {
+        Ok(None) => "\"concluded\": \"passed\"".to_owned(),
+        Ok(Some(failure)) => format!(
+            "\"concluded\": \"failed\", \"failure\": {}",
+            json_string(&format!("{failure:?}"))
+        ),
+        Err(error) => format!(
+            "\"concluded\": \"error\", \"error\": {}",
+            json_string(error)
+        ),
+    };
+    format!(
+        "{{\"envelope\": {{\"version\": 1, \"section\": \"soak\"}}, \"soak\": {{{conclusion}}}}}"
     )
 }
