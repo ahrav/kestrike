@@ -1732,6 +1732,83 @@ fn a_fill_with_no_instant_fails_at_its_limit_where_no_record_answers_its_ask() {
     );
 }
 
+#[test]
+fn a_fill_at_an_instant_exits_1_with_no_record_and_relays_a_record_behind_its_last_act() {
+    for late in [false, true] {
+        let instant = Instant::PayloadWrite;
+        let (held, unheld) = (
+            Given {
+                instant: Some(instant),
+                ..Given::default()
+            },
+            Given::default(),
+        );
+        let cycle = Cycle::new();
+        let (exercise, dir) = (&cycle.exercise, cycle.dir());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (first, (exit, out, rows), parks) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
+                assert_eq!(super::commands::armed(exercise, &held), 0);
+                let (mut now, mut readings, mut rows) = (0, 0, None);
+                let mut clock = || {
+                    readings += 1;
+                    now += if late { 1_000_000 } else { 200_000_000 };
+                    if late && readings == 3 {
+                        let ledger = Book::open(dir, &exercise.header()).unwrap();
+                        rows = ledger.map(|(ledger, _)| ledger.lines.len() as u64);
+                        let record = held_record(instant.word(), (1, 0), &[]);
+                        let name = record_name("instant", 1);
+                        state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+                    }
+                    Some(now)
+                };
+                let mut out = Vec::new();
+                let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
+                let exit = filling(exercise, &held, commands::remote, timing, &mut out);
+                kill.store(true, Ordering::Release);
+                (exit, String::from_utf8(out).unwrap(), rows)
+            });
+        assert_eq!(
+            (first.open, parks),
+            (Opened::Cold, 0),
+            "the owner's watch holds at no instant: {first:?}"
+        );
+        let sent = cycle.acts.steps().count() as u64;
+        assert_eq!(
+            cycle.ledger().lines.len() as u64,
+            sent,
+            "the owner acknowledged every act of the pattern"
+        );
+        if !late {
+            assert_eq!(
+                (exit, out.as_str()),
+                (1, ""),
+                "a whole pattern and no record of the instant inside the limit"
+            );
+            assert!(cycle.record(1).is_none(), "the owner stated no record");
+            continue;
+        }
+        assert_eq!(
+            rows,
+            Some(sent),
+            "the record is published at the clock's third reading, in the fill's wait behind its last acknowledgment"
+        );
+        let record = cycle.record(1).expect("the published record");
+        let lines: Vec<&str> = out.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(exit, 0, "{out}");
+        assert_eq!(
+            lines,
+            [
+                format!("HELD {}", line(&record).trim_end()),
+                format!("INSTANT {}", instant.word())
+            ],
+            "a record that stands while the fill waits behind its last act is relayed"
+        );
+    }
+}
+
 /// The cycle's units as a `kill` meets them: the live units, and whether each ends once it takes the signal.
 struct Signalled(Vec<String>, bool);
 
