@@ -1030,12 +1030,18 @@ when the step's test selection or the nightly pin changes.
   Re-measure on the runner at the lane's first
   dispatch and whenever the suite or toolchain grows, and update the record.
   The runner's install is the portable sanitized one, built with
-  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`.
-  The command runs as a user who has `rustup` with the pinned stable toolchain, into a directory
-  that user can write. Root makes the empty directory for that user first
-  (`install -d -o <user> -m 0755 /opt/spdk-v25.05.1-asan`), since `build` refuses an absent PREFIX
-  under a parent its user cannot write, as
-  [The tool native-install](tools.md#the-tool-native-install) states. The install's
+  `crates/spdk-sys/native/install.sh build /opt/spdk-v25.05.1-asan --target-arch=x86-64-v2 --enable-asan`
+  under the trust model of
+  [Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): the build runs as
+  one user, into a PREFIX that user owns; under `/opt`, a directory of root, root's one act is
+  `mkdir -m 0755 -- /opt/spdk-v25.05.1-asan` and then
+  `chown -h -- <user> /opt/spdk-v25.05.1-asan`, which makes the empty directory and gives it to
+  that user, and fails on a name that stands; each process of that user is inside the trust boundary; and an install that the
+  account of the runner's jobs must not write is made read-only for that account by the
+  operator's own means once `build` has exited 0, an act of the operator outside `install.sh`.
+  `build` configures under the prefix as spelled, and the record's header digest was
+  taken from an install configured with that prefix, so the command names
+  `/opt/spdk-v25.05.1-asan` whether or not `/opt` or that name is a link on the runner. The install's
   flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
   under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
   the record of a native sanitized install,
@@ -5528,9 +5534,20 @@ jobs needs the portable SPDK install at
 `/opt/spdk-v25.05.1-x86-64-v2`, built as `crates/spdk-sys/src/lib.rs`
 describes; the AArch64
 barrier job and the arm64 hardware leg keep the native install under `/usr/local`. Where
-`crates/spdk-sys/native/install.sh build` makes the install, root first makes the empty directory
-for the build's user, and that user, who has `rustup` with the pinned stable toolchain, runs `build`
-into it. Build native
+`crates/spdk-sys/native/install.sh build` makes an install under `/opt`, it holds to
+[Who the controlled build trusts](tools.md#who-the-controlled-build-trusts): one user runs the
+build into a PREFIX that user owns, at the path the record's install was configured with; root's
+one act is to make that empty directory and give it to the user
+(`mkdir -m 0755 -- PREFIX` and then `chown -h -- <user> PREFIX`, which fails on a name that
+stands); and each process of that user is inside the trust
+boundary. The lanes link whatever stands at that path, and the committed records hold no archive
+digest. Where an account that runs jobs must not write an install, the operator makes it
+read-only for that account by the operator's own means before a registration takes jobs,
+whether `build` made the install or the commands of `crates/spdk-sys/src/lib.rs` by hand; that
+act is the operator's and stands outside `install.sh`. The install under
+`/usr/local` is outside a controlled build: `build` refuses `/usr/local`, which holds other entries, as
+occupied, and that install is made from the SPDK tree as `crates/spdk-sys/src/lib.rs` describes.
+Build native
 dependencies inside the guests for their architecture. `crates/spdk-sys/native/install.sh` is the one writer
 of an install record's lineage, and the `spdk-sys` build script, the native
 lanes, and the envelope and receipt scripts verify it. Provision the install
