@@ -1,7 +1,8 @@
 //! Every serving tenure's duties list their volume's attachments through a [`FleetPlane`] (`host::lane::Plane`),
 //! which reads the [`Listings`] the fleet published last: in a fleet whose reconcilers run, each zone double's
 //! per-volume attachment listing, which the zone loop reads and its attach and detach requests change; in any other
-//! fleet, each cell's seeded attachments, which no actor of such a fleet changes.
+//! fleet, each cell's seeded attachments, which no actor of such a fleet changes. A fleet whose reconcilers run also
+//! publishes the volumes its zone doubles list in state `error`, which [`ControlPlane::lost`] reads.
 //!
 //! The fleet publishes the listings once a round, after the hosts' and the reconcilers' turns and before the
 //! tenures step, and when it builds a tenure's duties, so a listing call reads the zone as the round's earlier actors
@@ -23,6 +24,8 @@ pub(crate) struct Listed {
     /// Each listed volume's attachment records, as the zone double returns them, or `Unlisted` where its listing
     /// fails.
     volumes: BTreeMap<VolumeId, Result<Vec<String>, Unlisted>>,
+    /// The listed volumes whose state reads `error` at the published round.
+    lost: BTreeSet<VolumeId>,
     /// The members inside an outage window of the fault script at the published round.
     out: BTreeSet<u32>,
     /// The listing calls of every tenure's duties, by volume: those answered with a listing, then those that failed.
@@ -49,6 +52,11 @@ impl Listings {
         listed.volumes.clear();
         listed.volumes.extend(volumes);
         listed.out = out;
+    }
+
+    /// Replaces the volumes whose state reads `error` with `lost`.
+    pub(crate) fn publish_lost(&self, lost: BTreeSet<VolumeId>) {
+        self.lock().lost = lost;
     }
 
     /// The listing calls answered so far, by volume: those that returned a listing, then those that failed.
@@ -91,5 +99,14 @@ impl ControlPlane for FleetPlane {
             Err(_) => calls.1 += 1,
         }
         answer
+    }
+
+    fn lost(&mut self, volume: &VolumeId) -> Option<bool> {
+        let listed = self.listings.lock();
+        let out = (self.holder).is_some_and(|holder| listed.out.contains(&holder));
+        #[cfg(test)]
+        let out = out && !super::listed_loss_tests::plane_answers();
+        let answered = !out && matches!(listed.volumes.get(volume), Some(Ok(_)));
+        answered.then(|| listed.lost.contains(volume))
     }
 }

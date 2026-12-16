@@ -5672,6 +5672,14 @@ impl<'c> Fleet<'c> {
                 })
             });
             self.listings.publish(listed, out);
+            use crate::failover::zone_loop::evidence::ListedVolumeState;
+            let lost = (self.zones.iter()).flat_map(|double| {
+                let lost = |listed: &&crate::failover::zone_loop::sources::ListedVolume| {
+                    listed.condition.state == ListedVolumeState::Error
+                };
+                (double.volumes.iter().filter(lost)).map(|listed| listed.volume)
+            });
+            self.listings.publish_lost(lost.collect());
             return;
         }
         let members = &self.topology.members;

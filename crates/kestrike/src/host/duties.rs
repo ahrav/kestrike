@@ -126,6 +126,12 @@
 //!   withdrawn owner, follows the acknowledged certify and carries no set; a second such job while the set is away
 //!   fails the single-holder check. A capture encode takes a slot reservation the owner thread made in the set and
 //!   leaves the set with the duties.
+//! - LISTED-LOSS-WITHDRAWS: each adopted listing inside its deadline carries
+//!   [`ControlPlane::lost`](crate::failover::attachments::ControlPlane::lost) of the tenure's volume. A reading of
+//!   `true` raises the duties' run count by one, a reading of `false` sets it to zero, and a listing past its
+//!   deadline or with no reading keeps it. In a test build whose thread arms a run length, a listing adopted with
+//!   the count at or above that length withdraws the owner with [`Cause::Unheld`] and ends the tenure with
+//!   [`Rerun::Withdrawn`]. The listing takes no store read.
 //! - READ-ORDER: a poll judges a Report and a listing that the duties took before they submitted the view whose
 //!   volume record and shard record it reads. A binding of standbys is as old as the view whose volume record
 //!   produced it, so a view whose volume read fails judges the whole listing against the last binding only when the
@@ -420,6 +426,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     stamp: u64,
     /// A listing call completed.
     listing_returned: bool,
+    /// The run count of LISTED-LOSS-WITHDRAWS.
+    lost_run: u32,
     /// The outstanding view's snapshot holds no listing, and a listing call completed before it.
     unlisted: bool,
     /// The listing result of the last poll, unavailable when the poll left a listed record unjudged and found no
@@ -515,6 +523,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             listed: None,
             stamp: 0,
             listing_returned: false,
+            lost_run: 0,
             unlisted: false,
             enumeration: Enumeration::Unavailable,
             baseline: None,
@@ -844,15 +853,28 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Done::Listing {
                 plane,
                 listed,
+                lost,
                 sent_at,
             } => {
                 self.plane = Some(plane);
                 self.listing_returned = true;
                 self.stamp += 1;
+                let timely = now.saturating_sub(sent_at) <= self.periods.listing_deadline_us;
                 self.listed = listed
                     .ok()
-                    .filter(|_| now.saturating_sub(sent_at) <= self.periods.listing_deadline_us)
+                    .filter(|_| timely)
                     .map(|listed| (listed, now, self.stamp));
+                self.lost_run = match lost.filter(|_| timely) {
+                    Some(true) => self.lost_run.saturating_add(1),
+                    Some(false) => 0,
+                    None => self.lost_run,
+                };
+                // LISTED-LOSS-WITHDRAWS.
+                #[cfg(test)]
+                if listed_loss::armed().is_some_and(|run| self.lost_run >= run) {
+                    owner.authority_event(Event::Withdraw(Cause::Unheld), now);
+                    return Some(Exit::Rerun(Rerun::Withdrawn));
+                }
             }
             Done::Transfer { gate, transferred } => {
                 self.standby = Some(gate);
@@ -1573,6 +1595,24 @@ fn unbounded() -> bool {
 
 #[cfg(test)]
 use tests::unbounded;
+
+/// The run length of LISTED-LOSS-WITHDRAWS that a test arms for its thread.
+#[cfg(test)]
+pub(crate) mod listed_loss {
+    use std::cell::Cell;
+
+    thread_local! {
+        static RUN: Cell<Option<u32>> = const { Cell::new(None) };
+    }
+
+    pub(crate) fn arm(run: Option<u32>) {
+        RUN.with(|armed| armed.set(run));
+    }
+
+    pub(super) fn armed() -> Option<u32> {
+        RUN.with(Cell::get)
+    }
+}
 
 /// The records of `listed` that no standby binding admits: the own instance, a record that is no instance ID, and
 /// every record listed more than once, since a binding admits each standby once.

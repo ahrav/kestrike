@@ -182,6 +182,8 @@ pub enum Done {
     Listing {
         plane: Plane,
         listed: Result<Vec<String>, Unlisted>,
+        /// [`ControlPlane::lost`] of the job's volume, read after the listing.
+        lost: Option<bool>,
         sent_at: u64,
     },
     Page {
@@ -280,9 +282,11 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             sent_at,
         } => {
             let listed = plane.0.attachments(&volume);
+            let lost = plane.0.lost(&volume);
             Done::Listing {
                 plane,
                 listed,
+                lost,
                 sent_at,
             }
         }

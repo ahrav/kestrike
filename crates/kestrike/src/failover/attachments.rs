@@ -101,6 +101,12 @@ pub trait ControlPlane {
     /// complete listing yields one entry per attachment record; a record whose instance ID the class cannot read
     /// yields an empty entry, which [`check`] treats as foreign, so one unreadable record hides no other.
     fn attachments(&mut self, volume: &VolumeId) -> Result<Vec<String>, Unlisted>;
+
+    /// Whether the control plane lists `volume` in state `error`; `None` when the class reads no state.
+    fn lost(&mut self, volume: &VolumeId) -> Option<bool> {
+        let _ = volume;
+        None
+    }
 }
 
 /// The checks rely on the caller to verify that `instance` identifies the standby `host`.

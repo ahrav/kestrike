@@ -87,7 +87,7 @@ fn run(case: Case) -> (Run, Report) {
     LISTED.with(|listed| listed.set(false));
     PLANE_ANSWERS.with(|answers| answers.set(case.plane));
     PEERS.with(|peers| peers.set(case.peers));
-    assert_eq!(case.arm, None, "this tree holds no arm");
+    crate::host::duties::listed_loss::arm(case.arm);
     let config = Config::lost_alone(1);
     let mut draws = Draws::record(config.root);
     let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
@@ -201,6 +201,7 @@ fn run(case: Case) -> (Run, Report) {
         });
         Ok(())
     });
+    crate::host::duties::listed_loss::arm(None);
     (out, ran.expect("a run inside the limits"))
 }
 
@@ -411,4 +412,88 @@ fn the_withhold_needs_a_peer_read_the_fleet_hands_to_no_tenure() {
         handed.ended
     );
     assert!(handed.misses > 0 && handed.hits < dropped.hits);
+}
+
+#[test]
+fn a_run_of_error_listings_withdraws_the_tenure_where_its_listing_answers() {
+    for run in [2, 1] {
+        for idle in [0, 40] {
+            let armed = Case {
+                arm: Some(run),
+                idle,
+                ..BASE
+            };
+            let (present, answered) = (printed(Case { idle, ..BASE }), printed(armed));
+            assert_eq!(answered.steps, present.steps, "run {run} idle {idle}");
+            assert_eq!(answered.hits, 0, "run {run} idle {idle}");
+            let through = Case {
+                plane: true,
+                arm: Some(run),
+                idle,
+                ..OUT
+            };
+            let (present, out) = (
+                printed(Case {
+                    arm: None,
+                    ..through
+                }),
+                printed(through),
+            );
+            assert_eq!(out.steps, present.steps, "run {run} idle {idle}");
+            let (ended, exit, cause) = out.ended.clone().expect("the tenure's exit");
+            assert_eq!(
+                (exit.as_str(), cause.as_str()),
+                ("Rerun(Withdrawn)", "Some(Unheld)")
+            );
+            // One listing period is five views of three rounds.
+            assert!(
+                ended <= 15 * i64::from(run),
+                "run {run} idle {idle}: {ended}"
+            );
+            assert!(
+                out.hits <= 8 && out.hits < present.hits,
+                "run {run} idle {idle}"
+            );
+            assert!(!out.serving_at_end && !out.fired.contains_key("stale-serving/page"));
+        }
+    }
+}
+
+#[test]
+fn the_armed_run_changes_no_row_whose_listing_fails_or_flaps() {
+    let unlisted = Case {
+        store: Store::OutAtListing,
+        ..BASE
+    };
+    assert_eq!(
+        printed(Case {
+            arm: Some(1),
+            ..unlisted
+        }),
+        printed(unlisted)
+    );
+    for arm in [None, Some(2)] {
+        let flapped = printed(Case {
+            flap: Some(8),
+            idle: 40,
+            arm,
+            ..BASE
+        });
+        assert_eq!(
+            flapped.steps[3], None,
+            "{arm:?}: no flip behind a listing that recovered"
+        );
+        assert!(flapped.serving_at_end && flapped.ended.is_none(), "{arm:?}");
+    }
+    let once = printed(Case {
+        flap: Some(8),
+        idle: 40,
+        arm: Some(1),
+        ..BASE
+    });
+    assert_eq!(once.steps[3], None);
+    assert!(
+        !once.serving_at_end,
+        "one `error` listing withdraws under a run of one"
+    );
 }
