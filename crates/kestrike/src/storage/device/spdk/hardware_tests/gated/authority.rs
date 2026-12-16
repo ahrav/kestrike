@@ -49,9 +49,15 @@ const VOLUME_RULE: &str = "the volume's ID, vol- and 1 to 17 lowercase hexadecim
 const ATTACHMENT_RULE: &str =
     "the control-plane attachment ID, 1 to 63 bytes of ASCII letters, digits and -_:./";
 
-/// What a wipe of the state directory waits for. Each reason of an exit of 1 that names a wipe states it in
-/// these words, and the gated guide states the same rule for the step `wipe`.
-pub(crate) const QUIET: &str = "once no command or owner still uses the state directory";
+/// What a wipe of the state directory waits for, with the one mark it never clears. Each reason of an exit of 1
+/// that names a wipe states it in these words, and the gated guide states the same rule for the step `wipe`.
+/// A `stop` that ended with 0 freed the device and found no custody mark of its boot; one whose release did not
+/// free the device ends with 1 behind its unit's end and keeps the mappings record for its next run, which a
+/// wipe would remove under a device still bound.
+pub(crate) const QUIET: &str = "once no command or owner still uses the state directory and the device of an \
+                                earlier cycle is confirmed handed back, by a stop of the cell that ended \
+                                with 0 or by a directory that holds no mappings record; a custody mark of \
+                                this boot is no wipe's to clear, and the cell answers it with a reboot";
 
 /// Why [`laid`] did not report a record laid.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,13 +230,14 @@ pub(crate) fn held_by(
 }
 
 /// `unlocked` words an owner lock the command did not take. `WouldBlock` shows a command or an owner that holds
-/// the lock, so the words name that holder and send the cell to no wipe: a wipe beside a held lock removes the
-/// lock's name under its holder, and the next command locks a new file that does not exclude it.
+/// the lock, so the words name that holder, send the cell to wait for a command and to the cell's `stop` for
+/// an owner, and send it to no wipe: a wipe beside a held lock removes the lock's name under its holder, and
+/// the next command locks a new file that does not exclude it.
 pub(crate) fn unlocked(kind: std::io::ErrorKind) -> String {
     let holder = match kind {
         std::io::ErrorKind::WouldBlock => {
-            ": a command or an owner holds the state directory; end it or wait for it, and wipe nothing \
-             while it holds"
+            ": a command or an owner holds the state directory; wait for the command, or end the owner \
+             with the cell's stop, and wipe nothing while it holds"
         }
         _ => "",
     };
@@ -238,20 +245,20 @@ pub(crate) fn unlocked(kind: std::io::ErrorKind) -> String {
 }
 
 /// `reason` words a refusal of [`laid`] for the error stream. A reason that names a wipe states what the wipe
-/// waits for, [`QUIET`].
+/// waits for and the custody mark it never clears, [`QUIET`].
 pub(crate) fn reason(unlaid: &Unlaid) -> String {
     match unlaid {
         Unlaid::Directory(refused) => format!("the state directory: {refused}"),
         Unlaid::Standing(found) => format!(
             "the state directory's authority record does not read as absent ({found}): prepare lays one once \
-             in a cycle, behind a wipe, which runs {QUIET}"
+             in a cycle, behind a wipe, which runs only {QUIET}"
         ),
         Unlaid::Unwritten(refused) => format!(
-            "the authority record: {refused}; its entry may stand, and a wipe removes it {QUIET}"
+            "the authority record: {refused}; its entry may stand, and a wipe removes it, only {QUIET}"
         ),
         Unlaid::Unread(found) => format!(
             "the authority record does not read back as laid ({found}); its entry may stand, and a wipe \
-             removes it {QUIET}"
+             removes it, only {QUIET}"
         ),
     }
 }
@@ -304,9 +311,10 @@ pub(crate) fn locked(
     }
 }
 
-/// `prepared` lays the record of the three words, under the pair a gated open demands, in the state directory,
-/// for the caller `(owner, (euid, host))`: `owner` is the user the cell's rule demands of the state directory.
-/// It returns the command's exit status:
+/// `prepared_by` lays the record of the three words, under the pair a gated open demands, in the state
+/// directory, for the caller `(owner, (euid, host))`: `owner` is the user the cell's rule demands of the state
+/// directory. `placed` classifies the overlap with the cell's device directory, of the state path as the
+/// words give it and then of the directory the hold opened. It returns the command's exit status:
 ///
 /// - 2, with the case's inputs and the cell's usage text, for a word the command cannot take; for an overlap
 ///   check that cannot read the cell's device directory or that directory's parent, for a cause other than an
@@ -314,21 +322,31 @@ pub(crate) fn locked(
 ///   that fails included; and for a state directory the cell's rule refuses or [`held_by`] refuses. These
 ///   checks run ahead of the owner lock and write no entry, beside a standing record as well;
 /// - the status of [`locked`] otherwise, over the directory [`held_by`] opened.
-pub(crate) fn prepared(
+pub(crate) fn prepared_by(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
     out: &mut impl std::io::Write,
+    placed: Placed<'_>,
 ) -> i32 {
-    let (state, record) = match stated(var) {
+    let (state, record) = match stated_by(var, placed) {
         Ok(stated) => stated,
         Err(why) => return refused(&why),
     };
     let base = based(state);
-    let held = ruled(&base, owner, caller).and_then(|()| held_by(&base.state, owner, &placed));
+    let held = ruled(&base, owner, caller).and_then(|()| held_by(&base.state, owner, placed));
     match held {
         Ok(held) => locked(&held, &record, out),
         Err(why) => refused(&why),
     }
+}
+
+/// `prepared` is [`prepared_by`] under the cell's own classifier of the state path.
+pub(crate) fn prepared(
+    var: Var<'_>,
+    caller: (u32, (u32, &Host)),
+    out: &mut impl std::io::Write,
+) -> i32 {
+    prepared_by(var, caller, out, &placed)
 }
 
 pub(super) fn prepare_command(var: Var<'_>) -> i32 {

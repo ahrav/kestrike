@@ -148,9 +148,13 @@ fn a_command_arms_first_beside_no_writes_record_and_later_beside_its_own_cycle_s
     drop(Writes::begin(dir, &header("made-run-1", 4, held)).unwrap());
     let later = Armed::Later(held, 1);
     assert_eq!(armed(&event, dir, own), Ok(later));
-    // The refusal of another cycle's record names the wipe with what a wipe waits for.
-    let foreign = "of run made-run-1 and cycle 4: a wipe removes it ahead of a cycle's first start, once no \
-                   command or owner still uses the state directory";
+    // The refusal of another cycle's record names the wipe with what a wipe waits for, the custody mark it
+    // never clears among it, in this case's own words.
+    let foreign = "of run made-run-1 and cycle 4: a wipe removes it ahead of a cycle's first start, only once \
+                   no command or owner still uses the state directory and the device of an earlier cycle is \
+                   confirmed handed back, by a stop of the cell that ended with 0 or by a directory that \
+                   holds no mappings record; a custody mark of this boot is no wipe's to clear, and the \
+                   cell answers it with a reboot";
     let refusals = [
         (
             words(None, Some("header-landed")),

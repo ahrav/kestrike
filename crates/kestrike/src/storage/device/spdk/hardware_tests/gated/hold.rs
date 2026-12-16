@@ -156,9 +156,10 @@ pub(crate) fn armed(
     match standing(dir)? {
         None => Ok(Armed::First(instant)),
         Some(header) if (header.run.as_str(), header.cycle) != (run, cycle) => Err(format!(
-            "{WRITES} is of run {} and cycle {}: a wipe removes it ahead of a cycle's first start, once no \
-             command or owner still uses the state directory",
-            header.run, header.cycle
+            "{WRITES} is of run {} and cycle {}: a wipe removes it ahead of a cycle's first start, only {}",
+            header.run,
+            header.cycle,
+            super::authority::QUIET
         )),
         Some(header) if header.instant != instant => Err(format!(
             "{WRITES} states the instant {}: both starts of a cycle take the same words",

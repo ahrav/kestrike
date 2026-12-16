@@ -22,13 +22,21 @@ the cache's own owner.
 - **`wipe`** removes every entry of the state directory: the host-local record `authority`, the cache's other
   entries beside it (a retained refusal `authority-refused-*` among them), the records `cell-writes` and
   `cell-reading`, the cell's own records and the soak store's directory. It runs only once no command or owner
-  still uses the state directory: no unit of the cycle is active, no command holds the owner lock, and the
-  cell's `stop` and `release` have ended as the cell's usage text states them. A custody mark that holds `stop`
-  at 1 is that text's to clear, and no wipe's. A wipe beside a held owner lock removes the lock's name,
-  `bind.lock`, under its holder, and the next command then locks a new file that does not exclude that holder;
-  beside an owner that records, it removes the record that owner still writes. Where the cell cannot establish
-  that the directory is unused, it leaves every entry as it stands. The state directory stands on the host's
-  system disk.
+  still uses the state directory and the device of an earlier cycle is confirmed handed back, by a `stop` of
+  the cell that ended with 0 or by a directory that holds no mappings record; a custody mark of this boot is
+  no wipe's to clear, and the cell answers it with a reboot. No command or owner uses the directory where no
+  unit of the cycle is active and no command holds the owner lock. A directory that no cycle has bound holds
+  no mappings record and stays open to a wipe. Where an earlier cycle bound the device, the wipe waits for
+  that cycle's `stop` to end with 0: a `stop` whose release did not free the device ends with 1 behind its
+  unit's end and keeps the mappings record for its next run, and a wipe there would remove the record of a
+  device the host still holds bound. The cell then runs `stop` again, and where a custody mark of this boot
+  holds `stop` at 1 it reboots the host first, as the cell's own text for that mark orders. `stop`'s handback
+  of the device is another act than `release`, the cycle's last step, which gives up the reservation that the
+  cache's owner left on the volume; the end of a `release` says nothing of the handback. A wipe beside a held
+  owner lock removes the lock's name, `bind.lock`, under its holder, and the next command then locks a new
+  file that does not exclude that holder; beside an owner that records, it removes the record that owner
+  still writes. Where the cell cannot establish each of these, it leaves every entry as it stands. The state
+  directory stands on the host's system disk.
 - **`prepare`** runs the case `storage::device::spdk::hardware_tests::gated::commands::prepare` once in a cycle,
   behind `wipe` and ahead of the first `start`. A gated open reads the state directory's host-local record in its
   preflight and is refused `local` without it; this case is the one command that lays that record on a cell.
@@ -69,10 +77,12 @@ the cache's own owner.
   does not print the record is laid; behind a record that does not read back, and behind a write error, the
   entry may stand. A second `prepare` then exits 1 beside that entry until `wipe` runs. On an exit of 1 the
   cell cuts the cycle. It begins the next at `wipe` only once no command or owner still uses the state
-  directory, as that step demands. An exit of 1 for an owner lock the case cannot take, which prints
-  `the owner lock: WouldBlock`, shows a command or an owner that holds the directory: the cell ends that
-  holder or waits for it, by the `stop` and the `release` of the cell's usage text, and wipes nothing while it
-  holds.
+  directory and the device of an earlier cycle is confirmed handed back, by a `stop` of the cell that ended
+  with 0 or by a directory that holds no mappings record; a custody mark of this boot is no wipe's to clear,
+  and the cell answers it with a reboot. That is the whole condition of the step `wipe`, which states its
+  grounds. An exit of 1 for an owner lock the case cannot take, which prints
+  `the owner lock: WouldBlock`, shows a command or an owner that holds the directory: the cell waits for that
+  command, or ends that owner with the cell's `stop`, and wipes nothing while it holds.
 
   A record does not read back in three cases. The case ran under a file creation mask that clears an owner
   bit, which leaves the entry another mode than 0600. Or a retained refusal of the cache for the same words,
