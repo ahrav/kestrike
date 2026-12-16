@@ -8,7 +8,9 @@
 //! - STANDING-FIRST: `fill` and `check` run the cell's standing fill and check through the seams those take, and
 //!   `kill` runs the standing stop over units that kill. No file of the cell changes.
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
-//!   unchanged, in the order they were asked.
+//!   unchanged, in the order they were asked. One request is the exception: a relay of a fill that leaves its
+//!   tail answers the first act of that tail itself, with an error that ends the standing fill, and sends it to
+//!   no connection.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
 //!   acknowledgment under the open record's session.
 //! - NO-RESULT: `check` prints `RESULT` only for a cycle whose interrupted start reached its instant and whose
@@ -41,19 +43,19 @@ use super::super::cell::ledger::{Book, Ledger, Line};
 use super::super::cell::measure::{clock_us, marked, tagged};
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::{FORM, Opened};
-use super::super::cell::pattern::Pattern;
+use super::super::cell::pattern::{Act, Pattern};
 use super::super::cell::rules::{Opening, follows, unwritten};
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units};
 use super::commands::usage;
-use super::instants::{self, Armed, Checkpoint, Given, Instant, Loaded, Record, recorded};
+use super::instants::{self, Armed, Checkpoint, Given, Instant, Loaded, Record, Want, recorded};
 use super::passes::Removal;
 
 /// The period at which a command reads the state directory for the owner's record.
 pub(super) const WATCH: Duration = Duration::from_millis(10);
-/// The least time between two asks of a `fill` that waits for every acknowledged act to be owed.
-const ASK_AGAIN: Duration = Duration::from_millis(100);
+/// The least time between two asks of a command that waits for the owner's record to show a state.
+pub(super) const ASK_AGAIN: Duration = Duration::from_millis(100);
 /// `reuse` reserves 8 state-directory entries: its record, its asks and a staging name for each.
 const REUSE_RESERVE: usize = 8;
 /// The name of the cell's stop mark in the state directory, which holds the id of the boot that set it.
@@ -112,26 +114,112 @@ pub(crate) type Timing<'t> = (
     &'t mut dyn FnMut(Duration),
 );
 
-/// `answer` publishes an ask for the owner of the start `at` names and waits for the record that states it.
+/// The short name of the variable of `fill` that names what a fill leaves unsent.
+pub(crate) const LEAVE: &str = "LEAVE";
+/// The word of `KESTRIKE_CELL_LEAVE` under which a fill leaves the last key's fill and every act behind it.
+pub(crate) const MUTATION: &str = "mutation";
+
+/// `word` reads the optional variable `short`: `None` where it is unset or empty.
 ///
 /// # Errors
 ///
-/// `answer` returns [`instants::ask`]'s error, the refusal of the owner's record, and an error where no record
-/// states the ask ahead of `limit_us`.
-fn answer(at: At<'_>, (clock, limit_us): Clock<'_>) -> Result<Record, String> {
+/// `word` returns the variable's name for a value that is no UTF-8 text.
+pub(crate) fn word(var: Var<'_>, short: &str) -> Result<Option<String>, String> {
+    Ok(Reader(var).set(short)?.filter(|text| !text.is_empty()))
+}
+
+/// `leaves` reads `KESTRIKE_CELL_LEAVE`: whether the fill leaves its tail to `mutate`.
+///
+/// # Errors
+///
+/// `leaves` returns the variable's name for another word than [`MUTATION`].
+pub(crate) fn leaves(var: Var<'_>) -> Result<bool, String> {
+    match word(var, LEAVE)?.as_deref() {
+        None => Ok(false),
+        Some(MUTATION) => Ok(true),
+        Some(_) => Err(Reader::name(LEAVE)),
+    }
+}
+
+/// `armed_start` returns the cycle's last start where `given` is what that start was armed with: the same
+/// instant, and beside `streaming` the same rounds and pace, or no instant for a start that wrote no armed record.
+///
+/// # Errors
+///
+/// `armed_start` returns the refusal of the start history or of the armed record, and the name of the instant's
+/// variable where the last start was armed with another instant or stream, or with none.
+pub(super) fn armed_start(dir: &Path, base: &Base, given: &Given) -> Result<u64, String> {
+    let last =
+        last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
+    let same = match Armed::read(dir, base, last)? {
+        None => given.instant.is_none(),
+        Some(armed) => armed.holds(given),
+    };
+    match same {
+        true => Ok(last),
+        false => Err(format!(
+            "{}: the last start was armed with another instant or stream, or with none",
+            Reader::name(instants::INSTANT)
+        )),
+    }
+}
+
+/// `wanted` publishes an ask of `want` for the owner of the start `at` names and waits for a record that states
+/// that ask, or a later one, as answered.
+///
+/// # Errors
+///
+/// `wanted` returns [`instants::ask_for`]'s error, the refusal of the owner's record, and an error where no
+/// record states the ask ahead of `limit_us`.
+pub(super) fn wanted(
+    at: At<'_>,
+    want: Want,
+    (clock, limit_us): Clock<'_>,
+) -> Result<Record, String> {
     let (dir, base, ordinal) = at;
-    let number = instants::ask(dir, base, ordinal)?;
+    let number = instants::ask_for(dir, base, ordinal, want)?;
+    let answers = |record: &Record| record.ask.is_some_and(|answered| answered >= number);
+    shown(at, (clock, limit_us), answers)?.map_err(|last| {
+        format!("the owner of start {ordinal} stated no record for ask {number} inside the limit: {last}")
+    })
+}
+
+/// `shown` reads the owner's record of the start `at` names until one `fits`. At `limit_us` it returns, as the
+/// inner error, the line of the record that stands.
+///
+/// # Errors
+///
+/// `shown` returns the refusal of the record.
+pub(super) fn shown(
+    (dir, base, ordinal): At<'_>,
+    (clock, limit_us): Clock<'_>,
+    fits: impl Fn(&Record) -> bool,
+) -> Result<Result<Record, String>, String> {
     loop {
         match Record::read(dir, base, ordinal)? {
-            Some(record) if record.ask == Some(number) => return Ok(record),
-            _ if !inside(clock, limit_us) => {
-                return Err(format!(
-                    "the owner of start {ordinal} stated no record for ask {number} inside the limit"
-                ));
+            Some(record) if fits(&record) => return Ok(Ok(record)),
+            last if !inside(clock, limit_us) => {
+                let line = |last: Record| instants::line(&last).trim_end().to_owned();
+                return Ok(Err(last.map_or("no record".to_owned(), line)));
             }
             _ => std::thread::sleep(WATCH),
         }
     }
+}
+
+/// `relayed` prints `HELD` with `record` and then `INSTANT` with the word of `instant` on a line of its own.
+///
+/// # Errors
+///
+/// `relayed` returns the failure of a line's write.
+pub(super) fn relayed(
+    out: &mut impl Write,
+    record: &Record,
+    instant: Instant,
+) -> Result<(), String> {
+    tagged(out, "HELD", instants::line(record).trim_end())
+        .and_then(|()| tagged(out, "INSTANT", instant.word()))
+        .map_err(|error| format!("standard output: {:?}", error.kind()))
 }
 
 /// What the connection of a `fill` notes for its command: the connection itself, kept for the stream behind the
@@ -214,10 +302,7 @@ fn watched(
             false => record.ask == Some(asked.load(Ordering::Acquire)),
         };
         if let Some(record) = Record::read(dir, base, ordinal)?.filter(fits) {
-            let relayed = tagged(out, "HELD", instants::line(&record).trim_end())
-                .and_then(|()| tagged(out, "INSTANT", instant.word()));
-            return (relayed.map(|()| true))
-                .map_err(|error| format!("standard output: {:?}", error.kind()));
+            return relayed(out, &record, instant).map(|()| true);
         }
         if last {
             return Ok(false);
@@ -226,12 +311,29 @@ fn watched(
     }
 }
 
-/// `refill` sends the fill of `key` at `version` and appends its ledger row behind the owner's acknowledgment.
+/// `acted` sends `act` and appends its ledger row behind the owner's acknowledgment under `session`.
 ///
 /// # Errors
 ///
-/// `refill` returns the ledger's refusal of the row, the channel's error, and an error for an answer that is no
+/// `acted` returns the ledger's refusal of the row, the channel's error, and an error for an answer that is no
 /// acknowledgment under `session`.
+pub(super) fn acted(
+    call: &mut dyn Call,
+    book: &mut Book,
+    pattern: &Pattern,
+    act: Act,
+    session: u64,
+) -> Result<(), String> {
+    book.room(act.op, act.key, act.version, session)?;
+    let reply = call.call(asked(pattern, act.op, act.key, act.version))?;
+    if reply.replied != Replied::Acked {
+        return Err(format!("the owner answered {:?} to {act:?}", reply.replied));
+    }
+    sessioned(&reply, session)?;
+    book.append(act.op, act.key, act.version, session).map(drop)
+}
+
+/// `refill` is [`acted`] for the fill of `key` at `version`.
 fn refill(
     call: &mut dyn Call,
     book: &mut Book,
@@ -239,16 +341,8 @@ fn refill(
     (key, version): (u64, u64),
     session: u64,
 ) -> Result<(), String> {
-    book.room(Op::Fill, key, version, session)?;
-    let reply = call.call(asked(pattern, Op::Fill, key, version))?;
-    if reply.replied != Replied::Acked {
-        return Err(format!(
-            "the owner answered {:?} to the refill of key {key}",
-            reply.replied
-        ));
-    }
-    sessioned(&reply, session)?;
-    book.append(Op::Fill, key, version, session).map(drop)
+    let op = Op::Fill;
+    acted(call, book, pattern, Act { op, key, version }, session)
 }
 
 /// `streamed` refills, behind the pattern's last act, each key that [`filled`] reads from the ledger, at its row's
@@ -296,7 +390,7 @@ pub(super) fn settled(
 ) -> Result<(), String> {
     let limit_us = window(clock, at.1.limit_s)?;
     loop {
-        let record = answer(at, (&mut *clock, limit_us))?;
+        let record = wanted(at, Want::Record, (&mut *clock, limit_us))?;
         if (record.acked, record.owed) == (acked, acked) {
             return Ok(());
         }
@@ -314,30 +408,19 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
     let read = stated_as(var, caller).and_then(|exercise| {
         let given = Given::read(var)?;
-        Ok((exercise, given, super::capture::leaves(var)?))
+        Ok((exercise, given, leaves(var)?))
     });
     match read {
         Ok((exercise, given, leave)) => {
             let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-            let given = (&given, leave);
-            filling_left(&exercise, given, commands::remote, timing, &mut Printed)
+            let connect = commands::remote;
+            filling(&exercise, &given, leave, connect, timing, &mut Printed)
         }
         Err(why) => usage(&why),
     }
 }
 
-/// `filling` is [`filling_left`] for a fill that leaves no tail.
-pub(crate) fn filling<C: Call>(
-    exercise: &Exercise,
-    given: &Given,
-    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    timing: Timing<'_>,
-    out: &mut (impl Write + Send),
-) -> i32 {
-    filling_left(exercise, (given, false), connect, timing, out)
-}
-
-/// `filling_left` sends the cycle's pattern through the standing fill and goes on as `given`'s instant says.
+/// `filling` sends the cycle's pattern through the standing fill and goes on as `given`'s instant says.
 ///
 /// At a held instant a watcher relays the owner's record while the act in flight waits for its reply; the fill
 /// sends nothing more, and its wait ends with the channel or at the limit. Beside `streaming` the fill asks for
@@ -352,21 +435,23 @@ pub(crate) fn filling<C: Call>(
 /// tail is left under a held instant or `streaming`. With a held instant or `streaming` it exits 0 where the
 /// instant was relayed and the fill sent every act or ended on a call with no reply, and 1 otherwise; else it
 /// exits as the standing fill, and 1 where the acts are not owed at the limit.
-pub(crate) fn filling_left<C: Call>(
+pub(crate) fn filling<C: Call>(
     exercise: &Exercise,
-    (given, leave): (&Given, bool),
+    given: &Given,
+    leave: bool,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (clock, pause): Timing<'_>,
     out: &mut (impl Write + Send),
 ) -> i32 {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let last = match super::capture::armed_start(dir, base, given) {
+    let last = match armed_start(dir, base, given) {
         Ok(last) => last,
         Err(why) => return usage(&why),
     };
+    // A pass instant is held by `capture`, behind the fill: the fill itself goes on as with no instant.
     let instant = given.instant.filter(|instant| !instant.pass());
     if leave && instant.is_some() {
-        let name = Reader::name(super::capture::LEAVE);
+        let name = Reader::name(LEAVE);
         return usage(&format!(
             "{name}: a fill leaves its tail under a pass instant or none"
         ));
@@ -375,7 +460,7 @@ pub(crate) fn filling_left<C: Call>(
         Ok(earlier) => earlier.is_some(),
         Err(why) => return usage(&why),
     };
-    if behind_earlier && given.instant.is_some_and(Instant::held) {
+    if behind_earlier && instant.is_some_and(Instant::held) {
         let name = Reader::name(instants::INSTANT);
         return usage(&format!(
             "{name}: start {last} stands behind an earlier start of the cycle and arms no hold"
@@ -410,11 +495,11 @@ pub(crate) fn filling_left<C: Call>(
         let tail = last_key
             .and_then(|at| pattern.steps().nth(at))
             .filter(|_| leave);
-        let leave = tail.map(|act| asked(pattern, act.op, act.key, act.version));
+        let tail = tail.map(|act| asked(pattern, act.op, act.key, act.version));
         Ok(Relay {
             noted: &noted,
             ask,
-            leave,
+            leave: tail,
         })
     };
     let (standing, behind, relayed) = std::thread::scope(|threads| {
@@ -431,8 +516,7 @@ pub(crate) fn filling_left<C: Call>(
             (0, Some(Instant::Streaming)) => streamed(exercise, given, &noted, pause),
             _ => Ok(()),
         };
-        let awaited =
-            given.instant.is_some_and(Instant::held) || asking.load(Ordering::Acquire) != 0;
+        let awaited = instant.is_some_and(Instant::held) || asking.load(Ordering::Acquire) != 0;
         if let (0, Ok(()), Some(watcher), true) = (standing, &behind, &watcher, awaited) {
             let limit_us = window(clock, base.limit_s).unwrap_or(0);
             while !watcher.is_finished() && inside(clock, limit_us) {
@@ -606,7 +690,7 @@ fn tried(
         refill(call, book, pattern, (key, version), session)?;
         if let Some((at, clock)) = covering.as_mut() {
             let limit_us = window(&mut **clock, at.1.limit_s)?;
-            let record = answer(*at, (&mut **clock, limit_us))?;
+            let record = wanted(*at, Want::Record, (&mut **clock, limit_us))?;
             tally.covered = record.reuse.map_or(0, |reuse| reuse.covered);
             if tally.covered >= tally.ranges {
                 return Ok(());
@@ -764,7 +848,8 @@ fn covered(interrupted: &Interrupted, reused: Option<&Reused>) -> u64 {
 /// `unreached` names why a cycle behind `interrupted` is no result, where it is none: the start was armed with an
 /// instant and its owner left no record; the instant is a held one and the record names another word or 0
 /// device operations of the instant's kind; the instant is a pass instant and the record does not show the pass
-/// held at its stage; the reuse record covers fewer ranges than the record names and names
+/// held at its stage, or shows it released with no Publish committed, behind which a recovery may load either
+/// checkpoint; the reuse record covers fewer ranges than the record names and names
 /// no hit with other bytes, at which a reuse ends; or the instant is `streaming` and the interrupted session's
 /// rows behind the pattern's `acts` number the stream's rounds times the `refilled` keys, so the kill interrupted
 /// no refill.
@@ -794,10 +879,15 @@ pub(super) fn unreached(
             record.instant
         ));
     }
-    let held_pass = (record.pass.as_ref()).is_some_and(|pass| pass.reached);
-    if instant.pass() && !held_pass {
+    let pass = record.pass.as_ref().filter(|pass| pass.reached);
+    if instant.pass() && pass.is_none() {
         return Some(format!(
             "the record of start {start} does not show the pass held at {word}"
+        ));
+    }
+    if instant.pass() && pass.is_some_and(|pass| !pass.held && pass.committed.is_none()) {
+        return Some(format!(
+            "the record of start {start} shows the pass released at {word} with no Publish committed"
         ));
     }
     if record.outstanding.of_kind(instant) == Some(0) {
@@ -949,8 +1039,14 @@ fn judged(
         open: opening.open,
         loaded,
     };
-    let cycle = (interrupted.as_slice(), &recovered);
-    let (report, verdict) = ruled(cycle, reused.as_ref(), read, missed, standing);
+    let (report, verdict) = ruled(
+        &interrupted,
+        &recovered,
+        reused.as_ref(),
+        read,
+        missed,
+        standing,
+    );
     state::publish(dir, &name, format!("{report}\n").as_bytes())
         .map_err(|error| format!("{name}: {:?}", error.kind()))?;
     Ok(Some(verdict.map(|result| (result, clock))))
@@ -965,11 +1061,18 @@ pub(super) struct Recovered {
 
 /// What the rules of a pass instant read of a cycle: the checkpoint the interrupted owner's record names last,
 /// whether the last start recovered from another or did not open warm, and the invalidation that stood taken
-/// and not acknowledged, with whether its key answered a hit.
+/// and not acknowledged.
 struct Passed {
     named: Option<Checkpoint>,
     strayed: bool,
-    removal: Option<(Removal, bool)>,
+    stood: Option<Stood>,
+}
+
+/// An invalidation that stood taken and not acknowledged, and whether its key answered a hit behind the recovery.
+#[derive(Clone, Copy)]
+struct Stood {
+    removal: Removal,
+    hit: bool,
 }
 
 /// `passed` reads a cycle whose interrupted start was armed with a pass instant and whose owner's record states
@@ -980,18 +1083,22 @@ struct Passed {
 /// the first four pass instants held to the kill, and the new one at `publish-committed` and behind a Publish
 /// that a release let commit. Every key is read by the standing check, so a key outside `missed` answered a hit.
 fn passed(
-    (interrupted, recovered): (&Interrupted, &Recovered),
+    interrupted: &Interrupted,
+    recovered: &Recovered,
     missed: &BTreeSet<u64>,
 ) -> Option<Passed> {
     let record = interrupted.record.as_ref()?;
     let armed = interrupted.instant().filter(|instant| instant.pass());
     let pass = armed.and(record.pass.as_ref())?;
     let named = pass.committed.or(pass.before);
-    let removal = record.removal;
+    let stood = |removal: Removal| Stood {
+        removal,
+        hit: !missed.contains(&removal.key),
+    };
     Some(Passed {
         named,
         strayed: recovered.open != Opened::Warm || recovered.loaded != Some(named),
-        removal: removal.map(|removal| (removal, !missed.contains(&removal.key))),
+        stood: record.removal.map(stood),
     })
 }
 
@@ -1000,7 +1107,9 @@ fn passed(
 ///
 /// `interrupted` holds every interrupted start of the cycle, oldest first, and is not empty; its last start is
 /// the one the judged start stands behind, whose instant and reuse [`unreached`] judges. The cycle is no result
-/// where `unreached` names a reason; where an interrupted session holds ledger rows and its owner left no
+/// where `unreached` names a reason; where the interrupted start was armed with a pass instant and the judged
+/// start left no record of the checkpoint it loaded; where an interrupted session holds ledger rows and its
+/// owner left no
 /// record, so what that session owes is unknown; where an interrupted session's rows number fewer than its
 /// record's acknowledged acts less one, since a kill can cost the ledger the row of the last acknowledgment and
 /// no other, so the rows of a shorter ledger cannot be placed; and where the count of filled keys among `missed`
@@ -1014,36 +1123,43 @@ fn passed(
 /// the report states which the key answered. `check:missed-fill`: [`misses`] counts a miss that fails, over the
 /// missed keys without that invalidation's key, which the record judges and the missed-fill rule leaves out.
 ///
-/// `flight` is the invalidation in flight that [`misses`] takes, for a fill that the kill cut. Behind a pass
-/// instant no fill is cut: the pattern's first act with no row was either never sent or is the invalidation the
-/// owner's record names, so `misses` takes none there.
+/// `flight` is the invalidation in flight that [`misses`] takes, for a fill that the kill cut: behind a held
+/// instant and beside `streaming`. Behind a pass instant and with no instant the fill ends ahead of the kill, so
+/// the pattern's first act with no row was either never sent or is the invalidation the owner's record names,
+/// and `misses` takes none there.
 pub(super) fn ruled(
-    cycle: (&[Interrupted], &Recovered),
+    interrupted: &[Interrupted],
+    recovered: &Recovered,
     reused: Option<&Reused>,
     (ledger, stream, flight): (&Ledger, (u64, u64), Option<(usize, u64)>),
     missed: &BTreeSet<u64>,
     (mut result, mut report): (Value, Value),
 ) -> (Value, Result<Value, String>) {
-    let (interrupted, recovered) = cycle;
     let latest = interrupted.last().expect("an interrupted start");
     let owed = |start: &Interrupted| start.record.as_ref().map_or(0, |record| record.owed);
     let sessions: Vec<(u64, u64)> = (interrupted.iter())
         .filter_map(|start| Some((start.session?, owed(start))))
         .collect();
-    let passed = passed((latest, recovered), missed);
-    let removal = passed.as_ref().and_then(|passed| passed.removal);
-    let taken = removal.map(|(removal, _)| removal.key);
+    let passed = passed(latest, recovered, missed);
+    let stood = passed.as_ref().and_then(|passed| passed.stood);
+    let taken = stood.map(|stood| stood.removal.key);
     let judged: BTreeSet<u64> = (missed.iter().copied())
         .filter(|key| Some(*key) != taken)
         .collect();
-    let flight = flight.filter(|_| passed.is_none());
+    // A kill cuts a fill behind a held instant and beside `streaming` alone: elsewhere the fill ended ahead of
+    // the kill, and the pattern's first act with no row was never sent or is the one the record names.
+    let cut_fill = latest.instant().is_some_and(|instant| !instant.pass());
+    let flight = flight.filter(|_| cut_fill);
     let (failing, passing) = misses(ledger, &sessions, &judged, flight);
-    let left_out = (missed.len() - judged.len()) as u64;
-    let excused = match taken {
-        Some(key) if filled(ledger).iter().any(|(filled, _)| *filled == key) => left_out,
-        _ => 0,
-    };
-    let (noted, counted) = (failing + passing + excused, report["missed_fills"].as_u64());
+    // The key the record judges counts with the standing check's missed fills where it is filled and missed.
+    let excused = stood.is_some_and(|stood| {
+        let key = stood.removal.key;
+        !stood.hit && filled(ledger).iter().any(|(filled, _)| *filled == key)
+    });
+    let noted = failing + passing + u64::from(excused);
+    let counted = report["missed_fills"].as_u64();
+    let unloaded = (passed.is_some() && recovered.loaded.is_none())
+        .then(|| "the judged start left no record of the checkpoint it loaded".to_owned());
     let unrecorded = interrupted.iter().find(|start| {
         let acted = |line: &Line| Some(line.session) == start.session;
         start.record.is_none() && ledger.lines.iter().any(acted)
@@ -1068,19 +1184,27 @@ pub(super) fn ruled(
         })
     });
     let cut = unreached(latest, reused, stream, ledger)
+        .or(unloaded)
         .or(unrecorded)
         .or(short)
         .or(differ);
     let other = reused.is_some_and(|reused| !reused.other.is_empty());
     let holds = result["ok"].as_bool() == Some(true);
     let strayed = passed.as_ref().is_some_and(|passed| passed.strayed);
-    let served = removal.is_some_and(|(removal, hit)| removal.persisted && hit);
-    let rule = match (other, holds) {
-        (true, _) => Some("check:1"),
-        (false, true) if strayed => Some("check:checkpoint"),
-        (false, true) if served => Some("check:persisted-removal-served"),
-        (false, true) if failing > 0 => Some("check:missed-fill"),
-        _ => None,
+    let served = stood.is_some_and(|stood| stood.removal.persisted && stood.hit);
+    // The first rule that fails names the result, in this order.
+    let rule = if other {
+        Some("check:1")
+    } else if !holds {
+        None
+    } else if strayed {
+        Some("check:checkpoint")
+    } else if served {
+        Some("check:persisted-removal-served")
+    } else if failing > 0 {
+        Some("check:missed-fill")
+    } else {
+        None
     };
     if let Some(rule) = rule {
         (result["ok"], result["reason_code"]) = (false.into(), rule.into());
@@ -1089,12 +1213,12 @@ pub(super) fn ruled(
         None => result.clone(),
         Some(_) => Value::Null,
     };
-    let removal = removal.map(|(removal, hit)| {
+    let removal = stood.map(|stood| {
         json!({
-            "key": removal.key,
-            "version": removal.version,
-            "persisted": removal.persisted,
-            "answered": if hit { "hit" } else { "miss" },
+            "key": stood.removal.key,
+            "version": stood.removal.version,
+            "persisted": stood.removal.persisted,
+            "answered": if stood.hit { "hit" } else { "miss" },
         })
     });
     let members = json!({

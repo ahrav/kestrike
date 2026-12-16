@@ -14,9 +14,9 @@ use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Act, Fate, Pattern as Acts};
 use super::super::cell::sim::{CYCLE, RUN};
 use super::super::cell::state;
-use super::capture::{Form, capturing, held_at, leaves, mutating, mutation, settling};
+use super::capture::{Form, Mutation, capturing, held_at, mutating, mutation, settling};
 use super::commands_tests::rebooted;
-use super::crash::{Interrupted, Recovered, Timing, filling_left, ruled, unreached};
+use super::crash::{Interrupted, Recovered, Timing, filling, leaves, ruled, unreached};
 use super::crash_tests::{Cycle, KEYS, SESSION, armed, check, rows_of, tagged, tenure};
 use super::instants::{Checkpoint, Given, Instant, Loaded, Record, line};
 use super::ops::{PLANT, Plant};
@@ -56,7 +56,7 @@ fn given(instant: Instant) -> Given {
 fn fill(exercise: &Exercise, given: &Given, leave: bool) -> i32 {
     let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
     let mut out = Vec::new();
-    let exit = filling_left(exercise, (given, leave), commands::remote, timing, &mut out);
+    let exit = filling(exercise, given, leave, commands::remote, timing, &mut out);
     assert_eq!(
         out, b"",
         "a fill under a pass instant or none relays nothing"
@@ -119,7 +119,13 @@ fn rows(ledger: &Ledger) -> Vec<Act> {
 
 #[test]
 fn a_crash_at_a_held_pass_relays_the_hold_and_the_check_reads_the_checkpoint_the_record_names() {
-    for instant in [Instant::WalkDone, Instant::PublishCommitted] {
+    for instant in [
+        Instant::WalkDone,
+        Instant::UnitWritten,
+        Instant::UnitsVerified,
+        Instant::PublishSubmitted,
+        Instant::PublishCommitted,
+    ] {
         let (word, given) = (instant.word(), given(instant));
         let cycle = Cycle::new();
         let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
@@ -249,6 +255,11 @@ fn a_mutation_under_a_held_pass_lands_a_row_for_each_act_and_a_settled_publish_i
         assert_eq!(rows(&left), first_fills, "{word}: the fill left its tail");
         assert_eq!((mutated, settled), (0, 0), "{word}: {first:?}");
         let sent = mutation(&cycle.acts, &left, Some(instant)).unwrap();
+        assert_eq!(
+            sent.unanswered, None,
+            "{word}: a running lane answers each act"
+        );
+        let sent = sent.acked;
         let fate = |act: &Act| cycle.acts.fate(act.key);
         let last_fill = sent[0] == cycle.acts.steps().nth(KEYS as usize - 1).unwrap();
         let refill = (sent.iter()).any(|act| act.op == Op::Fill && fate(act) == Fate::Twice);
@@ -329,10 +340,10 @@ fn a_mutation_under_a_held_lane_leaves_its_invalidation_taken_with_no_row_and_a_
             let filled = fill(exercise, &given, true);
             let (captured, _) = capture(exercise, &given);
             let mutated = mutate(exercise, &given);
-            let (taken, rows) = (record(exercise), ledger(exercise));
+            let (taken, left) = (record(exercise), ledger(exercise));
             let settled = settle(exercise, form);
             kill.store(true, Ordering::Release);
-            (filled, captured, mutated, taken, rows, settled)
+            (filled, captured, mutated, taken, left, settled)
         });
         let (filled, captured, mutated, taken, left, settled) = done;
         assert_eq!(
@@ -415,8 +426,8 @@ fn a_mutation_under_a_held_lane_leaves_its_invalidation_taken_with_no_row_and_a_
         let (exit, result, report) = served;
         let result = result.expect("a RESULT line");
         assert_eq!(
-            (exit, &result["reason_code"]),
-            (0, &json!("check:persisted-removal-served")),
+            (exit, &result["ok"], &result["reason_code"]),
+            (0, &json!(false), &json!("check:persisted-removal-served")),
             "{form:?}: a hit of a key whose removal the record names persisted: {report}"
         );
         assert_eq!(report["removal"]["answered"], json!("hit"), "{report}");
@@ -535,14 +546,9 @@ fn verdict_beside(
     let missed: BTreeSet<u64> = missed.iter().copied().collect();
     let result = json!({"ok": true, "reason_code": "opened warm"});
     let report = json!({"missed_fills": missed.len(), "result": result});
-    let cycle = (std::slice::from_ref(&interrupted), &recovered);
-    let (report, verdict) = ruled(
-        cycle,
-        None,
-        (&ledger, (2, 2), flight),
-        &missed,
-        (result, report),
-    );
+    let cut = std::slice::from_ref(&interrupted);
+    let read = (&ledger, (2, 2), flight);
+    let (report, verdict) = ruled(cut, &recovered, None, read, &missed, (result, report));
     let reason = |result: Value| result["reason_code"].as_str().unwrap().to_owned();
     (verdict.map(reason), report)
 }
@@ -588,10 +594,10 @@ fn a_recovery_from_another_checkpoint_than_the_record_names_or_with_no_warm_open
             fails,
             "{word}: none loaded"
         );
-        assert_eq!(
-            reason(held(word), warm(None)),
-            fails,
-            "{word}: no loaded record"
+        let unloaded = reason(held(word), warm(None)).unwrap_err();
+        assert!(
+            unloaded.contains("left no record of the checkpoint it loaded"),
+            "{word}: a judged start with no loaded record is no result: {unloaded}"
         );
         let cold = Recovered {
             open: Opened::Cold,
@@ -642,6 +648,32 @@ fn a_recovery_from_another_checkpoint_than_the_record_names_or_with_no_warm_open
     );
     let (unrecorded, _) = verdict(("walk-done", None), warm(Some(Some(earlier))), &[]);
     assert!(unrecorded.unwrap_err().contains("left no record"));
+    let mut released = held("walk-done");
+    released.pass.as_mut().unwrap().held = false;
+    let (unsettled, _) = verdict(
+        ("walk-done", Some(released)),
+        warm(Some(Some(earlier))),
+        &[],
+    );
+    let why = unsettled.unwrap_err();
+    assert!(
+        why.contains("released at walk-done with no Publish committed"),
+        "a recovery behind a released pass that committed nothing may load either checkpoint: {why}"
+    );
+    // The rules in their order: a strayed load is named ahead of a served removal and of a missed fill.
+    let removal = Removal {
+        key: 1,
+        version: 1,
+        persisted: true,
+    };
+    let served = pass_record(
+        ("publish-submitted", true),
+        (Some(earlier), None),
+        Some(removal),
+    );
+    let strayed = warm(Some(Some(new)));
+    let (first, _) = verdict(("publish-submitted", Some(served)), strayed, &[0]);
+    assert_eq!(first, fails, "ahead of both other rules");
     let payload = "payload-write-outstanding";
     let mut parked = pass_record((payload, true), (Some(earlier), None), None);
     parked.instant = payload.to_owned();
@@ -725,6 +757,26 @@ fn a_key_whose_invalidation_stood_taken_is_judged_by_the_record_and_left_out_of_
         Ok("check:missed-fill".to_owned()),
         "behind a pass instant an invalidation with no row was never sent, and excuses no miss: {report}"
     );
+    let mut unarmed = pass_record(("idle", false), (None, None), None);
+    unarmed.pass = None;
+    let no_instant = Interrupted {
+        ordinal: 1,
+        session: Some(SESSION),
+        armed: None,
+        record: Some(unarmed),
+    };
+    let ledger = rows_of(&[(Op::Fill, 0, 1, SESSION), (Op::Fill, 1, 1, SESSION)]);
+    let result = json!({"ok": true, "reason_code": "opened warm"});
+    let report = json!({"missed_fills": 1, "result": result});
+    let read = (&ledger, (2, 2), Some((2, 1)));
+    let cut = std::slice::from_ref(&no_instant);
+    let missed = BTreeSet::from([1]);
+    let (_, verdict) = ruled(cut, &warm(None), None, read, &missed, (result, report));
+    assert_eq!(
+        verdict.map(|result| result["reason_code"].clone()),
+        Ok(json!("check:missed-fill")),
+        "with no instant the fill ended ahead of the kill, so no invalidation was in flight"
+    );
     let (reason, report) = rule(taken(1, false), &[0, 1]);
     assert_eq!(
         reason, "check:missed-fill",
@@ -757,7 +809,9 @@ fn a_mutation_is_the_last_key_s_fill_and_the_acts_behind_it_through_both_fates_o
     let all = acts.acts();
     let ledger = left(&acts, 5);
     for instant in [None, Some(Instant::WalkDone), Some(Instant::UnitsVerified)] {
-        let sent = mutation(&acts, &ledger, instant).unwrap();
+        let Mutation { acked, unanswered } = mutation(&acts, &ledger, instant).unwrap();
+        assert_eq!(unanswered, None, "each act is acknowledged");
+        let sent = acked;
         assert_eq!(
             sent[..],
             all[5..5 + sent.len()],
@@ -774,8 +828,16 @@ fn a_mutation_is_the_last_key_s_fill_and_the_acts_behind_it_through_both_fates_o
         );
     }
     let sent = mutation(&acts, &ledger, Some(Instant::PublishSubmitted)).unwrap();
-    assert_eq!(sent, all[5..7], "the fill and the next invalidation");
-    assert_eq!((sent[0].op, sent[1].op), (Op::Fill, Op::Invalidate));
+    assert_eq!(
+        (&sent.acked[..], sent.unanswered),
+        (&all[5..6], Some(all[6])),
+        "the fill, and the next invalidation unanswered"
+    );
+    assert_eq!((all[5].op, all[6].op), (Op::Fill, Op::Invalidate));
+    for stage in [Instant::UnitWritten, Instant::Streaming] {
+        let refused = mutation(&acts, &ledger, Some(stage)).unwrap_err();
+        assert!(refused.contains("no mutation lands at"), "{refused}");
+    }
     for rows in [0, 4, 6, all.len()] {
         let refused = mutation(&acts, &left(&acts, rows), None).unwrap_err();
         let ends = refused.contains("does not end ahead of the last key's fill");
@@ -795,15 +857,64 @@ fn a_mutation_is_the_last_key_s_fill_and_the_acts_behind_it_through_both_fates_o
     assert!(refused.contains("hold no key"), "{refused}");
     let next = mutation(&lacking, &ledger, Some(Instant::PublishSubmitted));
     assert_eq!(
-        next.map(|sent| sent.len()),
-        Ok(2),
+        next.map(|sent| (sent.acked.len(), sent.unanswered.is_some())),
+        Ok((1, true)),
         "the next invalidation needs one fate"
     );
     let once = |acts: &Acts| fates(acts).iter().all(|fate| *fate == Fate::Once);
     let kept = (0..64).map(|seed| pattern(seed, 2)).find(once);
     let kept = kept.expect("a seed whose pattern invalidates nothing");
     let none = mutation(&kept, &left(&kept, 1), Some(Instant::PublishSubmitted));
-    assert!(none.is_err(), "no act stands behind the last key's fill");
+    let none = none.unwrap_err();
+    assert!(none.contains("no invalidation stands behind"), "{none}");
+}
+
+#[test]
+fn a_mutation_under_a_held_lane_ends_once_the_record_names_its_invalidation_inside_the_prefix_or_taken_at_the_limit()
+ {
+    let gone = Act {
+        op: Op::Invalidate,
+        key: 4,
+        version: 1,
+    };
+    let record = |removal: Option<(u64, bool)>| {
+        let removal = removal.map(|(key, persisted)| Removal {
+            key,
+            version: 1,
+            persisted,
+        });
+        pass_record(
+            ("publish-submitted", true),
+            (Some(checkpoint(1)), None),
+            removal,
+        )
+    };
+    let left = |removal: Option<(u64, bool)>, at_limit: bool| {
+        super::capture::left(&record(removal), gone, at_limit).map(|ended| ended.is_ok())
+    };
+    assert_eq!(
+        left(Some((4, true)), false),
+        Some(true),
+        "inside the prefix"
+    );
+    assert_eq!(left(Some((4, true)), true), Some(true));
+    assert_eq!(left(Some((4, false)), false), None, "the command waits on");
+    assert_eq!(
+        left(Some((4, false)), true),
+        Some(true),
+        "at the limit the record names the act as taken, above the prefix"
+    );
+    assert_eq!(left(None, false), None);
+    assert_eq!(
+        left(None, true),
+        Some(false),
+        "at the limit the owner took no invalidation"
+    );
+    assert_eq!(
+        [left(Some((5, true)), false), left(Some((5, true)), true)],
+        [None, Some(false)],
+        "another key's removal is not the act's"
+    );
 }
 
 fn var(held: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> {
@@ -869,7 +980,7 @@ fn the_words_of_leave_and_form_are_read_and_a_command_given_no_word_or_another_i
         assert_eq!(exit, 2, "{}: no mutation lands there", stage.word());
     }
     let timing: Timing<'_> = (&mut clock_us, &mut |_| ());
-    let left = filling_left(exercise, (&parked, true), unreachable, timing, &mut out);
+    let left = filling(exercise, &parked, true, unreachable, timing, &mut out);
     assert_eq!(
         left, 2,
         "a fill given another instant than its start was armed with"
@@ -881,13 +992,7 @@ fn the_words_of_leave_and_form_are_read_and_a_command_given_no_word_or_another_i
     let held = Cycle::new();
     held.started(1, &parked);
     let timing: Timing<'_> = (&mut clock_us, &mut |_| ());
-    let left = filling_left(
-        &held.exercise,
-        (&parked, true),
-        unreachable,
-        timing,
-        &mut out,
-    );
+    let left = filling(&held.exercise, &parked, true, unreachable, timing, &mut out);
     assert_eq!(
         left, 2,
         "a fill leaves its tail under a pass instant or none"

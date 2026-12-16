@@ -129,11 +129,6 @@ impl Instant {
             Self::PayloadWrite | Self::SuffixWrite | Self::Streaming => false,
         }
     }
-
-    /// Whether the instant holds the lane thread at the pass's Publish.
-    pub(crate) fn lane(self) -> bool {
-        matches!(self, Self::PublishSubmitted | Self::PublishCommitted)
-    }
 }
 
 impl TryFrom<String> for Instant {

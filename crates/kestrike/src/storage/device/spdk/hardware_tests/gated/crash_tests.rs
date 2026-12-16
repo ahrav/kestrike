@@ -181,7 +181,11 @@ pub(super) fn tenure<T: Send>(
             requested: Some(&requested),
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
-            threaded: ordinal == 1 && given.instant.is_some_and(Instant::lane),
+            threaded: ordinal == 1
+                && matches!(
+                    given.instant,
+                    Some(Instant::PublishSubmitted | Instant::PublishCommitted)
+                ),
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(rig, doubled, &cycle.setup, run);
@@ -195,7 +199,7 @@ pub(super) fn tenure<T: Send>(
 fn fill(exercise: &Exercise, given: &Given) -> (i32, String) {
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-    let exit = filling(exercise, given, commands::remote, timing, &mut out);
+    let exit = filling(exercise, given, false, commands::remote, timing, &mut out);
     (exit, String::from_utf8(out).unwrap())
 }
 
@@ -419,7 +423,7 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
                     std::thread::sleep(pace);
                 };
                 let timing: Timing<'_> = (&mut clock_us, &mut pause);
-                let exit = filling(exercise, &given, connect, timing, &mut out);
+                let exit = filling(exercise, &given, false, connect, timing, &mut out);
                 let ledger = Book::open(&exercise.base.state, &exercise.header());
                 let first = filled(&ledger.unwrap().unwrap().0)[0];
                 let unkilled = whole.then(|| check(exercise));
@@ -1027,8 +1031,8 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         let result = json!({"ok": standing == "opened warm", "reason_code": standing});
         let report = json!({"missed_fills": counted, "result": result});
         let read = (&ledger, (1, 1), None);
-        let cycle = (std::slice::from_ref(&interrupted), &WARM);
-        let (report, verdict) = ruled(cycle, reused, read, &missed, (result, report));
+        let cut = std::slice::from_ref(&interrupted);
+        let (report, verdict) = ruled(cut, &WARM, reused, read, &missed, (result, report));
         let reason = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
         (reason, report)
     };
@@ -1072,8 +1076,8 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
     let report = json!({"missed_fills": 1, "result": result});
     let read = (&ledger, (1, 1), None);
     let held = [held];
-    let cycle = (&held[..], &WARM);
-    let (report, verdict) = ruled(cycle, Some(&ended), read, &missed, (result, report));
+    let standing = (result, report);
+    let (report, verdict) = ruled(&held, &WARM, Some(&ended), read, &missed, standing);
     assert_eq!(
         verdict.map(|result| result["reason_code"].clone()),
         Ok(json!("check:1")),
@@ -1094,14 +1098,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
         let read = (ledger, (1, 1), None);
-        ruled(
-            (&[silent()], &WARM),
-            None,
-            read,
-            &unmissed,
-            (result, report),
-        )
-        .1
+        ruled(&[silent()], &WARM, None, read, &unmissed, (result, report)).1
     };
     let unrecorded = rule(&ledger).unwrap_err();
     assert!(
@@ -1118,7 +1115,7 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
         let report = json!({"missed_fills": 0, "result": result});
         let read = (&ledger, (1, 1), None);
         let recorded = std::slice::from_ref(&interrupted);
-        ruled((recorded, &WARM), None, read, &unmissed, (result, report)).1
+        ruled(recorded, &WARM, None, read, &unmissed, (result, report)).1
     };
     assert!(
         counted(4).is_ok() && counted(3).is_ok(),

@@ -13,52 +13,29 @@
 //!   at the instant's stage, and nothing where the acts left to it lack one of the two fates it lands.
 
 use std::io::Write;
-use std::path::Path;
 
 use super::super::cell::binding::Host;
 use super::super::cell::channel::{Call, Replied};
 use super::super::cell::commands::{self, Var, last_open, outside_state, own_euid, stated_as};
-use super::super::cell::exercise::{Exercise, last_start};
-use super::super::cell::inputs::{Base, Reader};
+use super::super::cell::exercise::Exercise;
+use super::super::cell::inputs::Reader;
 use super::super::cell::ledger::{Book, Ledger};
-use super::super::cell::measure::{clock_us, tagged};
+use super::super::cell::measure::clock_us;
 use super::super::cell::ops::Op;
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::{Act, Fate, Pattern};
 use super::super::cell::rules::Opening;
-use super::super::cell::tools::{Clock, Printed};
+use super::super::cell::tools::Printed;
 use super::commands::usage;
-use super::crash::{At, WATCH, asked, failed, inside, sessioned, settled, window};
-use super::instants::{self, Armed, Given, Instant, Record, Want};
+use super::crash::{
+    ASK_AGAIN, At, LEAVE, MUTATION, WATCH, acted, armed_start, asked, failed, inside, relayed,
+    sessioned, settled, shown, wanted, window, word,
+};
+use super::instants::{self, Given, Instant, Record, Want};
 use super::passes::Removal;
 
-/// The short names of the variables of `fill` and `settle`: what a fill leaves unsent, and the cycle's form.
-pub(crate) const LEAVE: &str = "LEAVE";
+/// The short name of the variable of `settle`: the cycle's form.
 pub(crate) const FORM: &str = "FORM";
-/// The word of `KESTRIKE_CELL_LEAVE` under which a fill leaves the last key's fill and every act behind it.
-pub(crate) const MUTATION: &str = "mutation";
-
-/// `word` reads the optional variable `short`: `None` where it is unset or empty.
-///
-/// # Errors
-///
-/// `word` returns the variable's name for a value that is no UTF-8 text.
-pub(crate) fn word(var: Var<'_>, short: &str) -> Result<Option<String>, String> {
-    Ok(Reader(var).set(short)?.filter(|text| !text.is_empty()))
-}
-
-/// `leaves` reads `KESTRIKE_CELL_LEAVE`: whether the fill leaves its tail to `mutate`.
-///
-/// # Errors
-///
-/// `leaves` returns the variable's name for another word than [`MUTATION`].
-pub(crate) fn leaves(var: Var<'_>) -> Result<bool, String> {
-    match word(var, LEAVE)?.as_deref() {
-        None => Ok(false),
-        Some(MUTATION) => Ok(true),
-        Some(_) => Err(Reader::name(LEAVE)),
-    }
-}
 
 /// The form of a cycle's interruption: the kill lands on the held pass, or behind the Publish that a release let
 /// commit.
@@ -80,71 +57,6 @@ impl Form {
             Some("held") => Ok(Some(Self::Held)),
             Some("published") => Ok(Some(Self::Published)),
             Some(_) => Err(Reader::name(FORM)),
-        }
-    }
-}
-
-/// `armed_start` returns the cycle's last start where `given` is what that start was armed with: the same
-/// instant, and beside `streaming` the same rounds and pace, or no instant for a start that wrote no armed record.
-///
-/// # Errors
-///
-/// `armed_start` returns the refusal of the start history or of the armed record, and the name of the instant's
-/// variable where the last start was armed with another instant or stream, or with none.
-pub(super) fn armed_start(dir: &Path, base: &Base, given: &Given) -> Result<u64, String> {
-    let last =
-        last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
-    let same = match Armed::read(dir, base, last)? {
-        None => given.instant.is_none(),
-        Some(armed) => armed.holds(given),
-    };
-    match same {
-        true => Ok(last),
-        false => Err(format!(
-            "{}: the last start was armed with another instant or stream, or with none",
-            Reader::name(instants::INSTANT)
-        )),
-    }
-}
-
-/// `wanted` publishes an ask of `want` for the owner of the start `at` names and waits for a record that states
-/// that ask, or a later one, as answered.
-///
-/// # Errors
-///
-/// `wanted` returns [`instants::ask_for`]'s error, the refusal of the owner's record, and an error where no
-/// record states the ask ahead of `limit_us`.
-pub(super) fn wanted(
-    at: At<'_>,
-    want: Want,
-    (clock, limit_us): Clock<'_>,
-) -> Result<Record, String> {
-    let (dir, base, ordinal) = at;
-    let number = instants::ask_for(dir, base, ordinal, want)?;
-    let answers = |record: &Record| record.ask.is_some_and(|answered| answered >= number);
-    shown(at, (clock, limit_us), answers).map_err(|last| {
-        format!("the owner of start {ordinal} stated no record for ask {number} inside the limit: {last}")
-    })
-}
-
-/// `shown` reads the owner's record of the start `at` names until one `fits`.
-///
-/// # Errors
-///
-/// `shown` returns the refusal of the record, and at `limit_us` the record that stands, as its line.
-fn shown(
-    (dir, base, ordinal): At<'_>,
-    (clock, limit_us): Clock<'_>,
-    fits: impl Fn(&Record) -> bool,
-) -> Result<Record, String> {
-    loop {
-        let record = Record::read(dir, base, ordinal)?;
-        match record {
-            Some(record) if fits(&record) => return Ok(record),
-            last if !inside(clock, limit_us) => {
-                return Err(last.map_or("no record".to_owned(), |last| instants::line(&last)));
-            }
-            _ => std::thread::sleep(WATCH),
         }
     }
 }
@@ -198,7 +110,7 @@ pub(crate) fn capturing(
         }
         let held = shown(at, (&mut *clock, limit_us), |record| {
             held_at(record, instant)
-        });
+        })?;
         let held = held.map_err(|last| {
             format!(
                 "the pass did not hold at {} inside the limit: {last}",
@@ -211,10 +123,8 @@ pub(crate) fn capturing(
         Ok(held) => held,
         Err(why) => return failed(&why),
     };
-    let relayed = tagged(out, "HELD", instants::line(&held).trim_end())
-        .and_then(|()| tagged(out, "INSTANT", instant.word()));
-    if let Err(error) = relayed {
-        return failed(&format!("standard output: {:?}", error.kind()));
+    if let Err(why) = relayed(out, &held, instant) {
+        return failed(&why);
     }
     while inside(clock, limit_us) {
         std::thread::sleep(WATCH);
@@ -222,23 +132,31 @@ pub(crate) fn capturing(
     0
 }
 
+/// The acts of a mutation: those the owner acknowledges, in the pattern's order, and behind them the
+/// invalidation that a held lane leaves unanswered, where the mutation lands under one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Mutation {
+    pub(super) acked: Vec<Act>,
+    pub(super) unanswered: Option<Act>,
+}
+
 /// `mutation` returns the acts a mutation sends behind the rows of `ledger`, which must end directly ahead of the
 /// fill of the pattern's last key: that fill, and behind it the pattern's acts in order.
 ///
-/// Under `publish-submitted` it is the next invalidation alone. Else it is every act through the first refill
-/// and through the first invalidation of a key that takes no refill, whichever comes later, so a fill, an
-/// invalidation and a refill land.
+/// Under `publish-submitted` the acts end with the next invalidation, which stays unanswered. Else they run
+/// through the first refill and through the first invalidation of a key that takes no refill, whichever comes
+/// later, so a fill, an invalidation and a refill land, each acknowledged.
 ///
 /// # Errors
 ///
-/// `mutation` returns an error where the ledger's rows are not the pattern's acts up to the last key's fill,
-/// and where the acts behind that fill hold no invalidation or, outside `publish-submitted`, no key of one of
-/// the two fates.
+/// `mutation` returns an error for another instant; where the ledger's rows are not the pattern's acts up to the
+/// last key's fill; under `publish-submitted` where no invalidation stands behind that fill; and else where the
+/// acts behind it hold no key of one of the two fates.
 pub(super) fn mutation(
     pattern: &Pattern,
     ledger: &Ledger,
     instant: Option<Instant>,
-) -> Result<Vec<Act>, String> {
+) -> Result<Mutation, String> {
     let acts = pattern.acts();
     let rows = (ledger.lines.iter()).map(|line| (line.op, line.key, line.version));
     let sent = acts.iter().map(|act| (act.op, act.key, act.version));
@@ -249,45 +167,37 @@ pub(super) fn mutation(
             Reader::name(LEAVE)
         ));
     }
-    let rest = &acts[ledger.lines.len()..];
-    let behind = rest.get(1..).unwrap_or_default();
+    let (fill, behind) = acts[ledger.lines.len()..]
+        .split_first()
+        .ok_or("the pattern ends ahead of the last key's fill")?;
     let gone = |act: &Act| act.op == Op::Invalidate;
-    let through = match instant {
-        Some(Instant::PublishSubmitted) => behind.iter().position(gone),
-        _ => {
+    let through = |last: usize| [&[*fill], &behind[..last]].concat();
+    match instant {
+        Some(Instant::PublishSubmitted) => {
+            let next = behind.iter().position(gone);
+            let next = next.ok_or("no invalidation stands behind the last key's fill")?;
+            Ok(Mutation {
+                acked: through(next),
+                unanswered: Some(behind[next]),
+            })
+        }
+        None | Some(Instant::WalkDone | Instant::UnitsVerified) => {
             let refill = behind.iter().position(|act| act.op == Op::Fill);
             let unfilled = |act: &Act| gone(act) && pattern.fate(act.key) == Fate::Invalidated;
-            refill
+            let last = refill
                 .zip(behind.iter().position(unfilled))
-                .map(|(refill, gone)| refill.max(gone))
+                .map(|(refill, gone)| refill.max(gone));
+            let last = last.ok_or(
+                "the acts behind the last key's fill hold no key that is refilled or none that is \
+                 invalidated for good",
+            )?;
+            Ok(Mutation {
+                acked: through(last + 1),
+                unanswered: None,
+            })
         }
-    };
-    let through = through.ok_or(
-        "the acts behind the last key's fill hold no key that is refilled or none that is invalidated for good",
-    )?;
-    Ok(rest[..through + 2].to_vec())
-}
-
-/// `acted` sends `act` and appends its ledger row behind the owner's acknowledgment under `session`.
-///
-/// # Errors
-///
-/// `acted` returns the ledger's refusal of the row, the channel's error, and an error for an answer that is no
-/// acknowledgment under `session`.
-fn acted(
-    call: &mut dyn Call,
-    book: &mut Book,
-    pattern: &Pattern,
-    act: Act,
-    session: u64,
-) -> Result<(), String> {
-    book.room(act.op, act.key, act.version, session)?;
-    let reply = call.call(asked(pattern, act.op, act.key, act.version))?;
-    if reply.replied != Replied::Acked {
-        return Err(format!("the owner answered {:?} to {act:?}", reply.replied));
+        Some(other) => Err(format!("no mutation lands at {}", other.word())),
     }
-    sessioned(&reply, session)?;
-    book.append(act.op, act.key, act.version, session).map(drop)
 }
 
 /// What a command reads of its cycle ahead of its first send: the pattern, the last start with its accepted
@@ -304,20 +214,25 @@ struct Cycle {
 impl Cycle {
     /// # Errors
     ///
-    /// `read` returns the refusal of an input or of a record of the cycle, and an error for a last start whose
-    /// open was refused and for a cycle that holds no ledger.
-    fn read(exercise: &Exercise) -> Result<Self, String> {
+    /// `read` returns the exit with its reason: 2 for the refusal of an input or of a record of the cycle, and
+    /// 1 for a last start whose open was refused and for a cycle that holds no ledger, as `reuse` exits for both.
+    fn read(exercise: &Exercise) -> Result<Self, (i32, String)> {
         let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-        outside_state(&base.state, &[("WORKLOAD", exercise.workload.as_path())])?;
-        let workload = exercise.snapshot()?;
-        let (pattern, _) = exercise.shaped(&workload)?;
-        let (last, opening) = last_open(exercise, &workload)?;
+        let read = || {
+            outside_state(&base.state, &[("WORKLOAD", exercise.workload.as_path())])?;
+            let workload = exercise.snapshot()?;
+            let (pattern, _) = exercise.shaped(&workload)?;
+            let (last, opening) = last_open(exercise, &workload)?;
+            let held = Book::open(dir, &exercise.header())?;
+            Ok::<_, String>((pattern, last, opening, held))
+        };
+        let (pattern, last, opening, held) = read().map_err(|why| (2, why))?;
         let session = match (opening.open, opening.session) {
             (Opened::Warm | Opened::Cold, Some(session)) => session,
-            _ => return Err("the last start's open was refused".to_owned()),
+            _ => return Err((1, "the last start's open was refused".to_owned())),
         };
-        let (ledger, book) = Book::open(dir, &exercise.header())?
-            .ok_or("the cycle holds no ledger: a fill writes it")?;
+        let unfilled = || (1, "the cycle holds no ledger: a fill writes it".to_owned());
+        let (ledger, book) = held.ok_or_else(unfilled)?;
         Ok(Self {
             pattern,
             last,
@@ -326,6 +241,14 @@ impl Cycle {
             ledger,
             book,
         })
+    }
+}
+
+/// `ended` tells `why` and returns `exit`: 2 with the usage text, else 1.
+fn ended((exit, why): (i32, String)) -> i32 {
+    match exit {
+        2 => usage(&why),
+        _ => failed(&why),
     }
 }
 
@@ -345,12 +268,14 @@ pub(crate) fn mutate_command(var: Var<'_>) -> i32 {
 /// of every fill it sent lies inside the persisted prefix. At `publish-submitted` it sends the fill, waits until
 /// the record counts it as owed, and sends the invalidation, which a held lane leaves unacknowledged and without
 /// a row; it returns once the record shows that invalidation taken with its removal's journal record inside the
-/// persisted prefix, or at its limit with the record as it stands.
+/// persisted prefix, or at its limit where the record names the invalidation as taken ([`left`]).
 ///
 /// It exits 2, ahead of its first send, for another instant, where `given` is not what the last start was armed
-/// with, for a refused input or record, and where [`mutation`] names no acts. It exits 1 where the record does
-/// not show the pass held at the instant's stage, where the owner refuses an act or acknowledges the
-/// invalidation of `publish-submitted`, and where the acts are not owed at the limit.
+/// with, for a refused input or record, and where [`mutation`] names no acts. It exits 1 for a last start whose
+/// open was refused and for a cycle with no ledger; where the record does not show the pass held at the
+/// instant's stage; where the owner refuses an act or a call ends with no reply; where the acts are not owed at
+/// the limit; and at `publish-submitted` where the owner acknowledges the invalidation, whose row it then
+/// appends, or the record at the limit does not name it as taken.
 pub(crate) fn mutating<C: Call>(
     exercise: &Exercise,
     given: &Given,
@@ -372,14 +297,14 @@ pub(crate) fn mutating<C: Call>(
         ));
     }
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let read = armed_start(dir, base, given).and_then(|_| {
+    let read = (armed_start(dir, base, given).map_err(|why| (2, why))).and_then(|_| {
         let cycle = Cycle::read(exercise)?;
-        let acts = mutation(&cycle.pattern, &cycle.ledger, given.instant)?;
-        Ok((cycle, acts))
+        let acts = mutation(&cycle.pattern, &cycle.ledger, given.instant);
+        Ok((cycle, acts.map_err(|why| (2, why))?))
     });
     let (mut cycle, acts) = match read {
         Ok(read) => read,
-        Err(why) => return usage(&why),
+        Err(refused) => return ended(refused),
     };
     let at: At<'_> = (dir, base, cycle.last);
     let landed = window(clock, base.limit_s).and_then(|limit_us| {
@@ -394,9 +319,7 @@ pub(crate) fn mutating<C: Call>(
             }
         }
         let mut call = connect(exercise, &cycle.pattern, &cycle.opening)?;
-        let held_lane = given.instant == Some(Instant::PublishSubmitted);
-        let (acknowledged, unanswered) = acts.split_at(acts.len() - usize::from(held_lane));
-        for act in acknowledged {
+        for act in &acts.acked {
             acted(
                 &mut call,
                 &mut cycle.book,
@@ -405,53 +328,69 @@ pub(crate) fn mutating<C: Call>(
                 cycle.session,
             )?;
         }
-        let acked = (cycle.ledger.lines.len() + acknowledged.len()) as u64;
+        let acked = (cycle.ledger.lines.len() + acts.acked.len()) as u64;
         settled(at, acked, clock)?;
-        match unanswered.first() {
+        match acts.unanswered {
             None => Ok(()),
-            Some(act) => taken(at, (&mut call, &mut cycle), *act, clock),
+            Some(act) => taken(at, (&mut call, &mut cycle), act, clock),
         }
     });
     landed.map_or_else(|why| failed(&why), |()| 0)
 }
 
-/// `taken` sends the invalidation `act` to an owner whose lane is held and waits, to the command's limit, for the
-/// record that shows it taken with its removal's journal record inside the persisted prefix. The call returns
-/// once the owner gives the unacknowledged act up.
+/// `left` judges the record a mutation under a held lane reads behind its unanswered invalidation `act`: `None`
+/// while the command waits on; `Ok` once the record names the act as taken with its removal's journal record
+/// inside the persisted prefix, and at the command's limit where it names the act as taken; an error at the
+/// limit where it names no such act, since the owner then took none.
+pub(super) fn left(record: &Record, act: Act, at_limit: bool) -> Option<Result<(), String>> {
+    let taken =
+        (record.removal).filter(|taken| (taken.key, taken.version) == (act.key, act.version));
+    match taken {
+        Some(Removal {
+            persisted: true, ..
+        }) => Some(Ok(())),
+        Some(_) if at_limit => Some(Ok(())),
+        None if at_limit => Some(Err(format!(
+            "the owner's record does not name {act:?} as taken at the limit: {}",
+            instants::line(record).trim_end()
+        ))),
+        _ => None,
+    }
+}
+
+/// `taken` sends the invalidation `act` to an owner whose lane is held and asks for the record, at most once in
+/// `ASK_AGAIN` and each ask under a limit of its own, until [`left`] ends the wait. The call returns once the
+/// owner gives the unacknowledged act up.
 ///
 /// # Errors
 ///
-/// `taken` returns the ledger's refusal of a row for the act and the refusal of the owner's record. Where the
-/// owner acknowledges the act, its lane is not held: `taken` appends the row and returns an error.
+/// `taken` returns the ledger's refusal of a row for the act, the channel's error, the refusal of the owner's
+/// record and [`left`]'s error. Where the owner acknowledges the act, its lane is not held: `taken` appends the
+/// row under the open record's session and returns an error.
 fn taken<C: Call>(
     at: At<'_>,
     (call, cycle): (&mut C, &mut Cycle),
     act: Act,
     clock: &mut dyn FnMut() -> Option<u64>,
 ) -> Result<(), String> {
-    let (book, pattern) = (&mut cycle.book, &cycle.pattern);
-    book.room(act.op, act.key, act.version, cycle.session)?;
-    let reply = call.call(asked(pattern, act.op, act.key, act.version));
-    if let Ok(reply) = &reply
-        && reply.replied == Replied::Acked
-    {
-        book.append(act.op, act.key, act.version, reply.session)?;
+    let (book, pattern, session) = (&mut cycle.book, &cycle.pattern, cycle.session);
+    book.room(act.op, act.key, act.version, session)?;
+    let reply = call.call(asked(pattern, act.op, act.key, act.version))?;
+    if reply.replied == Replied::Acked {
+        sessioned(&reply, session)?;
+        book.append(act.op, act.key, act.version, session)?;
         return Err(format!(
             "the owner acknowledged {act:?}: its lane is not held"
         ));
     }
-    let inside_prefix = Removal {
-        key: act.key,
-        version: act.version,
-        persisted: true,
-    };
     let limit_us = window(clock, at.1.limit_s)?;
     loop {
-        let record = wanted(at, Want::Record, (&mut *clock, limit_us))?;
-        if record.removal == Some(inside_prefix) || !inside(clock, limit_us) {
-            return Ok(());
+        let ask_limit_us = window(clock, at.1.limit_s)?;
+        let record = wanted(at, Want::Record, (&mut *clock, ask_limit_us))?;
+        if let Some(ended) = left(&record, act, !inside(clock, limit_us)) {
+            return ended;
         }
-        std::thread::sleep(WATCH);
+        std::thread::sleep(ASK_AGAIN);
     }
 }
 
@@ -467,10 +406,11 @@ pub(crate) fn settle_command(var: Var<'_>) -> i32 {
 /// `settling` ends the hold in the cycle's `form`. With no form and in the form `held` it does nothing and exits
 /// 0: the kill lands on the held pass.
 ///
-/// In the form `published` it asks the owner of the cycle's last start to release the hold and waits until the
-/// record shows the pass's Publish committed. Where the record names an invalidation that stands taken and not
-/// acknowledged, it sends that invalidation again, appends its ledger row behind the acknowledgment and asks for
-/// the record once more, which then names none. It exits 2 for a refused input or record of the cycle, and 1
+/// In the form `published` it asks the owner of the cycle's last start to release the hold and asks for the
+/// record, at most once in `ASK_AGAIN`, until it shows the pass's Publish committed. Where the record names an
+/// invalidation that stands taken and not acknowledged, it sends that invalidation again, appends its ledger row
+/// behind the acknowledgment and asks for the record once more, which then names none. It exits 2 for a refused
+/// input or record of the cycle, and 1 for a last start whose open was refused, for a cycle with no ledger, and
 /// where the owner holds no pass, the Publish is not committed inside the limit or the owner does not
 /// acknowledge the invalidation sent again.
 pub(crate) fn settling<C: Call>(
@@ -485,7 +425,7 @@ pub(crate) fn settling<C: Call>(
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let mut cycle = match Cycle::read(exercise) {
         Ok(cycle) => cycle,
-        Err(why) => return usage(&why),
+        Err(refused) => return ended(refused),
     };
     let at: At<'_> = (dir, base, cycle.last);
     let settled = window(clock, base.limit_s).and_then(|limit_us| {
@@ -501,7 +441,7 @@ pub(crate) fn settling<C: Call>(
                     "the released pass committed no Publish inside the limit: {line}"
                 ));
             }
-            std::thread::sleep(WATCH);
+            std::thread::sleep(ASK_AGAIN);
             record = wanted(at, Want::Record, (&mut *clock, limit_us))?;
         }
         let Some(removal) = record.removal else {
