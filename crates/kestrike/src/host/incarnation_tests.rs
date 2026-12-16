@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{
     Announce, Begun, Composition, Device, Ending, Fell, Held, Incarnated, Opening, Point, Serving,
-    Stopped, UNANNOUNCED, begin, dutied, incarnate,
+    Stopped, UNANNOUNCED, UNWINDOWED, begin, dutied, incarnate,
 };
 use crate::failover::evidence::Pair;
 use crate::failover::fresh::Refusals;
@@ -21,9 +21,10 @@ use crate::failover::serving::{Cause as Withdrawal, Event, State};
 use crate::failover::takeover::tests::{c_host, c_pair, rewrite};
 use crate::host::cause::Cause;
 use crate::host::duties::tests::periods;
-use crate::host::duties::{Open, Records, STATUS_US};
+use crate::host::duties::{Open, Periods, Records, STATUS_US};
 use crate::host::fallback::Fallback;
 use crate::host::fencer_tests::{Driving, commands, shared_table};
+use crate::host::inputs::Inputs;
 use crate::host::lane::{Lane, Plane};
 use crate::host::link::tests::run;
 use crate::host::link::{Link, Status};
@@ -38,7 +39,9 @@ use crate::net::Owner;
 use crate::net::owner_tests::Mux;
 use crate::storage::device::connect::ConnectError;
 use crate::storage::device::sim::{Media, SimControl, Unwind};
-use crate::storage::gate_fixture::{Control, Reserving, Ticking, ZeroClock, arena_with};
+use crate::storage::gate_fixture::{
+    Control, Reserving, Ticking, ZeroClock, arena_with, bounds_with, limits,
+};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store_tests::shard;
@@ -163,6 +166,8 @@ struct Drive<'d> {
     crowded: bool,
     /// The drain bound of the incarnation's teardowns.
     patience_us: u64,
+    /// The window of the bounds the incarnation's inputs hold, in place of the fixtures' unbounded one.
+    window: Option<u64>,
     /// Runs at each reading of the turn clock behind the point where the bring-up ended short, with the device's
     /// control and the reading's count from one. The first is the reading a volume's drain starts at.
     drain: Box<dyn FnMut(&SimControl, u32)>,
@@ -196,6 +201,7 @@ impl Drive<'_> {
             closed: false,
             crowded: false,
             patience_us: u64::MAX,
+            window: None,
             drain: Box::new(|_, _| {}),
             serving: linked(),
             log: MemLog::default(),
@@ -275,6 +281,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         closed,
         crowded,
         patience_us,
+        window,
         mut drain,
         serving,
         log,
@@ -308,7 +315,14 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     let mut budget = EngineBudget::new(1 << 26);
     let stop = AtomicBool::new(false);
     let (mut record, mut sink) = (Vec::new(), std::io::sink());
-    let (gate, inputs) = (HostGate::qualified(), inputs());
+    let gate = HostGate::qualified();
+    let inputs = match window {
+        Some(window) => {
+            let (fixed, bounds) = (inputs(), bounds_with(limits(), window, 0));
+            Inputs::new(fixed.shard(), *fixed.holder(), bounds, limits(), 4).unwrap()
+        }
+        None => inputs(),
+    };
     let unbound = |_| None;
     let halting = &stop;
     let connect = move || {
@@ -497,6 +511,58 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         status,
         recorder,
         custody: custody.get(),
+    }
+}
+
+/// Serving periods are checked against the bounds the tenure serves under, the bounds of the incarnation's
+/// inputs, ahead of its `Starting` status. Periods validated under a window one microsecond above their sum,
+/// composed with inputs whose window equals the sum, start no incarnation: the caller is told of a refused open,
+/// no status is published, no store request is issued, nothing connects, no stop and no lane run, and the client
+/// returns. The same periods under other bounds that hold them run their incarnation to its stop.
+#[test]
+fn serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnation() {
+    let (view_us, store_us, listing_us) = (2_500, 500, 1_000);
+    // The sum POLL-WITHIN-WINDOW keeps below the window: the Report deadline, the view period, the longer of the
+    // listing deadline and two store calls, and the two store calls of a view.
+    let sum = limits().report_timeout() + view_us + listing_us.max(2 * store_us) + 2 * store_us;
+    let above = bounds_with(limits(), sum + 1, 0);
+    let periods = Periods::new(&above, view_us, 50 * view_us, (store_us, listing_us))
+        .expect("a window one microsecond above the sum admits the periods");
+    for window in [Some(sum), None] {
+        let (world, link) = (World::warm(false), Link::default());
+        let connected = Rc::new(Cell::new(false));
+        let connecting = Rc::clone(&connected);
+        let drive = Drive {
+            window,
+            serving: Serving {
+                periods,
+                ..linked()
+            },
+            connecting: Box::new(move || connecting.set(true)),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("an owner role ends its incarnation");
+        if window.is_none() {
+            assert_eq!(ending.exit, Exit::Stopped, "bounds that hold the periods");
+            assert!(connected.get());
+            continue;
+        }
+        let fault = Exit::Fault(UNWINDOWED.to_owned());
+        assert_eq!(ending.open, Opening::Refused(Cause::Exit(fault.clone())));
+        assert_eq!(ran.opened, Some(ending.open));
+        assert_eq!(
+            (ending.exit, ending.stopped, ending.left),
+            (fault, Stopped::Nothing(()), None)
+        );
+        assert_eq!(ran.events, ["told"], "no stop, no lane and no turn");
+        assert!(ran.opening.is_empty(), "the lane did not start");
+        assert_eq!(link.status.take(), None, "no Starting status");
+        let requests = ran.recorder.take();
+        assert!(requests.is_empty(), "no store request: {requests:?}");
+        assert!(!connected.get(), "no connect");
+        assert!(ending.client.is_some(), "the client returns");
+        assert_eq!(ran.status, RecoveryStatus::NO_ATTEMPT);
     }
 }
 

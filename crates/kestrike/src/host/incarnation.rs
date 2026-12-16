@@ -82,6 +82,9 @@ pub use super::serve::{turn, unwound};
 pub const UNANNOUNCED: &str = "incarnation: the status cell refused the Starting status";
 /// The fault of an incarnation whose volume read returned another volume's record.
 pub const MISREAD: &str = "incarnation: the volume read returned another volume's record";
+/// The fault of an incarnation whose serving periods do not keep their window under the bounds of its inputs.
+pub const UNWINDOWED: &str =
+    "incarnation: the serving periods pass the window of the inputs' bounds";
 
 /// The run an incarnation publishes as, and the link it publishes to.
 pub struct Announce<'l> {
@@ -689,10 +692,13 @@ pub enum Incarnated<S, L, Z, T> {
 ///
 /// The open is accepted once the owner is `Live` and its duties are built, as [`Opening::accepted`] states.
 /// Every other end is a refused open with its [`Cause`]: the one [`begin`] or [`settle`] returned, or else the
-/// fault that kept the duties from their build. A restart held behind a bump of unknown reply hands over as
-/// [`begin`] states, a bring-up that ended short hands over as [`settle`] states, and a serving tenure hands over
-/// the status its last turn left unpublished; each that fails on every try comes back in
-/// [`Ending::unpublished`].
+/// fault that kept the duties from their build. Serving periods that do not keep POLL-WITHIN-WINDOW under the
+/// bounds of `inputs` ([`Periods::within`]) are such a refused open too, ahead of [`begin`]: the incarnation ends
+/// with the fault [`UNWINDOWED`], publishes no `Starting` status, issues no store request, connects nothing and
+/// starts no lane, and its client and its transport return with no stop. A restart held behind a bump of unknown
+/// reply hands over as [`begin`] states, a bring-up that ended short hands over as [`settle`] states, and a
+/// serving tenure hands over the status its last turn left unpublished; each that fails on every try comes back
+/// in [`Ending::unpublished`].
 pub fn incarnate<'s, 'a, 'm, 'l, P, D, C, T, S, L, R, K, Z>(
     (gate, standby): (&HostGate, StandbyGate),
     incarnation: Composition<'_, 's, 'a, 'm, 'l, P, C, T, S, L, R, K>,
@@ -742,6 +748,21 @@ where
     let starting = Status::idle(shard, holder.volume, run, Phase::Starting);
     let mut refusal = None;
     let unstopped = 'ended: {
+        // The serving periods were validated under bounds of the caller's choosing. A tenure serves under the
+        // bounds of its inputs, so periods that pass that window start no incarnation: nothing is published,
+        // read, written or connected, and the client and the transport return.
+        if serving.periods.within(&inputs.bounds()).is_err() {
+            let fault = Exit::Fault(UNWINDOWED.to_owned());
+            break 'ended Unstopped {
+                open: Opening::Refused(Cause::Exit(fault.clone())),
+                exit: fault,
+                fallback: None,
+                unpublished: None,
+                held: Err(endpoint.transport),
+                store: Kept::Client(client),
+                parks_on: None,
+            };
+        }
         let sources = Sources {
             client: &mut client,
             local,
