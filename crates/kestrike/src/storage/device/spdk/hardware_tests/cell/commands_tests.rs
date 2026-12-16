@@ -16220,38 +16220,34 @@ fn fill_and_check_refuse_another_seed_or_key_count_than_the_gated_start_s_record
 
 #[test]
 fn fill_and_check_refuse_a_gated_successor_as_an_unsupported_input_ahead_of_any_connect() {
-    use super::exercise::{composed, composing, opening, successor_pattern};
+    use super::exercise::{composed, opening, successor_pattern};
     use super::ledger::Ledger;
     use super::rules::{Answer, Arm, Case, Composition, OPENED_WARM, Peer};
     let (mut cell, mut mem) = gated_cell(Opened::Warm);
     gated_noted(&cell, &gated_start(&cell, true));
     cell.pattern_published();
     let (base, header) = (cell.exercise.base.clone(), cell.exercise.header());
-    let root = cell.exercise.workload.parent().unwrap().to_owned();
-    let (open_dir, ledger_dir) = (root.join("peer-open"), root.join("peer-ledger"));
-    std::fs::create_dir(&open_dir).unwrap();
-    std::fs::create_dir(&ledger_dir).unwrap();
-    let former = OpenRecord {
-        reason_code: OPENED_WARM.to_owned(),
-        owner_file: false,
-        generation: Some(FORMER >> 32),
-        session: Some(FORMER),
-        ..opened(Opened::Warm)
-    };
-    let words = composing(Composition::Cache { named: None });
-    let line = open_record(&base, 1, &former);
-    drop(words);
-    state::publish(&open_dir, "open", line.as_bytes()).unwrap();
-    let mut book = Book::create(&ledger_dir, &header).unwrap();
-    book.append(Op::Fill, 0, 1, FORMER).unwrap();
-    drop(book);
-    let peered = Some((open_dir.join("open"), ledger_dir.join(LEDGER)));
-    cell.exercise.event = Event::Successor;
-    cell.exercise.peer = peered.clone();
+    gated_former(&mut cell);
+    let peered = cell.exercise.peer.clone();
     mem.held.insert(0, 1);
 
     let (theirs, acknowledged) = peer(&cell.exercise).unwrap().unwrap();
-    assert_eq!(theirs.composition, Composition::Cache { named: None });
+    assert_eq!(
+        (theirs.composition, theirs.open, theirs.session),
+        (
+            Composition::Cache { named: None },
+            Opened::Warm,
+            Some(FORMER)
+        )
+    );
+    let fills: Vec<_> = (acknowledged.lines.iter())
+        .map(|line| (line.op, line.key, line.version, line.session))
+        .collect();
+    assert_eq!(
+        fills,
+        [(Op::Fill, 0, 1, FORMER)],
+        "the former's one acknowledged fill"
+    );
     let (parsed, _) = opening(cell.dir(), 1, &base).unwrap().unwrap();
     let judged = composed(cell.dir(), 1, parsed, &base, (SEED, KEYS)).unwrap();
     let former = Peer {
