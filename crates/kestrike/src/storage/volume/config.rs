@@ -139,7 +139,7 @@ pub struct TickConfig {
     pub submit_burst: u32,
     /// Terminals the tick may apply; also the capacity of the terminal scratch vector.
     pub terminal_burst: u32,
-    /// Bytes the tick may fold into checksums.
+    /// Bytes of arrived reads one `Volume::poll_storage` call may fold into their running header and chunk checksums.
     pub validate_bytes: usize,
 }
 
