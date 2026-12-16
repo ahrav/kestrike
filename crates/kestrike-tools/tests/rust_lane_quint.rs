@@ -571,12 +571,13 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
         ("inner", &["quint"]),
         ("between", &["quint", "1"]),
         ("worktree", &["quint", "1"]),
+        ("configured", &["quint", "1"]),
     ] {
         let lane = Lane::new();
         let root = rooted(&lane, false);
         let held = match arm {
             "top" => root.clone(),
-            "tracked" | "worktree" => root.join("held"),
+            "tracked" | "worktree" | "configured" => root.join("held"),
             "alias" => root.join("real/held"),
             "named" => root.join("verification"),
             "other" => lane.path("other/held"),
@@ -668,15 +669,19 @@ fn a_run_ends_at_an_evidence_directory_it_may_not_clear() {
                 (held.clone(), reason)
             }
             _ => {
-                git(&lane, &root, &["add", "held/quint.argv"]);
-                if arm == "worktree" {
-                    let above = root.parent().expect("the top has a parent");
+                let above = root.parent().expect("the top has a parent");
+                if arm == "configured" {
                     git(&lane, &root, &["config", "core.worktree", utf8(above)]);
                 }
-                let reason = format!(
-                    "{lead} Git tracks held/quint.argv under {}\n",
-                    held.display()
-                );
+                git(&lane, &root, &["add", "held/quint.argv"]);
+                if arm == "worktree" {
+                    git(&lane, &root, &["config", "core.worktree", utf8(above)]);
+                }
+                let listed = match arm {
+                    "configured" => "root/held/quint.argv",
+                    _ => "held/quint.argv",
+                };
+                let reason = format!("{lead} Git tracks {listed} under {}\n", held.display());
                 (held.clone(), reason)
             }
         };
@@ -1434,6 +1439,7 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
         ("summary", "config.txt"),
         ("ampersand", "exit.txt"),
         ("worktree", "report.json"),
+        ("configured", "report.json"),
     ];
     arms.extend(
         JOIN_REMOVES
@@ -1502,13 +1508,20 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
                     .expect("the directory stands under the top")
                     .join(name);
                 let tracked = utf8(&tracked);
+                let above = root.parent().expect("the top has a parent");
+                if arm == "configured" {
+                    git(&lane, &root, &["config", "core.worktree", utf8(above)]);
+                }
                 git(&lane, &root, &["add", tracked]);
                 if arm == "worktree" {
-                    let above = root.parent().expect("the top has a parent");
                     git(&lane, &root, &["config", "core.worktree", utf8(above)]);
                 }
                 written(&held.join(name), "edited\n");
-                let reason = format!("{lead} Git tracks {tracked} under {}\n", held.display());
+                let listed = match arm {
+                    "configured" => format!("root/{tracked}"),
+                    _ => tracked.to_owned(),
+                };
+                let reason = format!("{lead} Git tracks {listed} under {}\n", held.display());
                 (held.clone(), reason)
             }
         };
@@ -1534,7 +1547,10 @@ fn a_join_ends_at_an_evidence_directory_it_may_not_write() {
         }
         assert_eq!(entries(&held), before, "{row}");
         for kept in JOIN_REMOVES.iter().chain(&JUDGE_WRITES) {
-            let edited = matches!(arm, "tracked" | "summary" | "ampersand" | "worktree");
+            let edited = matches!(
+                arm,
+                "tracked" | "summary" | "ampersand" | "worktree" | "configured"
+            );
             let bytes = if edited && *kept == name {
                 "edited\n"
             } else {

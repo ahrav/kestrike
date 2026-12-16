@@ -2259,7 +2259,7 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix workers code=0 shard=$1 names name resolved tracked above nested refusal= made head
+  local prefix workers code=0 shard=$1 names name resolved tracked configured above nested refusal= made head
   local kind=run lead word found
   local -a argv identity=() artifact=() sources=() inputs=() built old=() paths=()
   # The lane must read HEAD from the checkout that `judge-quint sources` checks.
@@ -2317,10 +2317,13 @@ quint() {
         done
         if [ -n "$refusal" ]; then
           break
-        # `--work-tree=.` overrides `core.worktree` and sets `${above:-/}` as Git's work tree.
-        elif ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" --work-tree=. ls-files --full-name -- "${paths[@]}"); then
+        # `--work-tree=.` overrides `core.worktree` and sets `${above:-/}` as Git's work tree. The second listing
+        # reads the index against the work tree the repository is configured with.
+        elif ! tracked=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" --work-tree=. ls-files --full-name -- "${paths[@]}") \
+          || ! configured=$("${own[@]}" git --literal-pathspecs -C "${above:-/}" ls-files --full-name -- "${paths[@]}"); then
           refusal="git ls-files could not list $EVIDENCE, whose earlier records a Quint $kind removes"
-        elif [ -n "$tracked" ]; then
+        elif [ -n "$tracked$configured" ]; then
+          tracked=${tracked:-$configured}
           refusal="$lead, and Git tracks ${tracked%%$'\n'*} under $EVIDENCE"
         fi
       fi
