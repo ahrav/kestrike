@@ -3301,12 +3301,19 @@ fn quoted_and_metavariable_names_are_no_history_evidence() {
 fn opaque_violation_aliases_are_marked_as_sinks() {
     for payload in [
         "tag, use crate::oracle::Violation as Hidden;",
+        "tag, use crate::oracle::Violation as Hidden",
         "tag, use crate::oracle::{Verdict, Violation as Hidden};",
         "tag, type Hidden = crate::oracle::Violation;",
     ] {
         let source = format!("fn run() {{ wrap!({payload}); Hidden {{ rule: \"x\" }}; }}");
         assert_one_failure(&ast_scan(&source), "opaque wrap can hide a rule sink");
     }
+    assert_one_failure(
+        &ast_scan(
+            "#[alias(use crate::oracle::Violation as Hidden;)] fn run() { Hidden { rule: \"x\" }; }",
+        ),
+        "opaque attribute alias can hide a rule sink",
+    );
     for payload in [
         "tag, type Hidden = crate::oracle::Verdict;",
         "tag, matches!(verdict, Verdict::Violation)",

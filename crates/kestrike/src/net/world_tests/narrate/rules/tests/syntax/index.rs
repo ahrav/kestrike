@@ -2864,6 +2864,7 @@ impl Index {
             stream.clone(),
             history && !self.history_ending && !quoting,
             false,
+            false,
             quoting,
         )];
         let mut sink = false;
@@ -2876,7 +2877,7 @@ impl Index {
                 ..
             }
         );
-        while let Some((group, names, inherited_import, quoted)) = groups.pop() {
+        while let Some((group, names, inherited_import, inherited_use, quoted)) = groups.pop() {
             let tokens: Vec<_> = group.into_iter().collect();
             sink |= separate_constructor_markers(&tokens);
             let imports = if names {
@@ -2889,6 +2890,10 @@ impl Index {
                 BTreeSet::new()
             };
             let mut in_import = inherited_import;
+            // The sink test treats each `use` token as a possible import
+            // that runs to its `;`. In a possible import, `opaque_sink`
+            // flags `Violation as` as a potential constructor rename.
+            let mut after_use = inherited_use;
             for (index, token) in tokens.iter().enumerate() {
                 match token {
                     TokenTree::Group(group) => {
@@ -2900,6 +2905,7 @@ impl Index {
                                 && !declared_ending_group(&tokens[..index], group.delimiter())
                                 && !stringified,
                             in_import,
+                            after_use,
                             quoted || stringified,
                         ));
                     }
@@ -2909,6 +2915,7 @@ impl Index {
                         let metavariable = index > 0
                             && matches!(&tokens[index - 1], TokenTree::Punct(dollar) if dollar.as_char() == '$');
                         in_import |= imports.contains(&index);
+                        after_use |= word == "use";
                         if names
                             && !metavariable
                             && (!in_import
@@ -2922,7 +2929,7 @@ impl Index {
                             &tokens[..index],
                             tail,
                             self.is_failure_impl,
-                            in_import,
+                            in_import || after_use,
                         ) || definition && word == "Self" && self_violation(tail);
                         if word == "include"
                             && matches!(tail.first(), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
@@ -2955,7 +2962,8 @@ impl Index {
                         }
                     }
                     TokenTree::Punct(punct) if punct.as_char() == ';' => {
-                        in_import = inherited_import
+                        in_import = inherited_import;
+                        after_use = inherited_use;
                     }
                     TokenTree::Punct(_) => {}
                 }
