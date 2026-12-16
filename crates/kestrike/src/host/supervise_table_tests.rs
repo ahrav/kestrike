@@ -409,6 +409,12 @@ fn early_rows() -> Vec<Row> {
             (runs(), end(u64::MAX - S + 1, held, None)),
             (core(backoff(None), 7, 1, held), None),
         ),
+        row(
+            "an end that reads earlier than its child's start backs off from the start",
+            (rules::BACKOFF, Arm::End),
+            (runs(), end(3, held, None)),
+            (core(backoff(Some(7 + S)), 7, 1, held), wake(7 + S)),
+        ),
         stay(
             "an answer while an incarnation runs is ignored",
             (CELL, Arm::Keep),
@@ -526,6 +532,24 @@ fn waiting_rows() -> Vec<Row> {
             (rules::BACKOFF, Arm::Start),
             (core(backoff(None), 7, 1, held), tick(u64::MAX)),
             None,
+        ),
+        row(
+            "the tick at the clock's last reading ends a backoff that ends there",
+            (rules::BACKOFF, Arm::Start),
+            (core(backoff(Some(u64::MAX)), 7, 1, held), tick(u64::MAX)),
+            (
+                core(begun(u64::MAX, u64::MAX), u64::MAX, 1, held),
+                start(u64::MAX, held),
+            ),
+        ),
+        stay(
+            "a tick one microsecond short of a backoff that ends at the clock's last reading answers with the end",
+            (rules::BACKOFF, Arm::Start),
+            (
+                core(backoff(Some(u64::MAX)), 7, 1, held),
+                tick(u64::MAX - 1),
+            ),
+            wake(u64::MAX),
         ),
         stay(
             "a last incarnation of u64::MAX has no successor",
@@ -833,7 +857,9 @@ fn refused(pairs: &[(Event, Option<Output>)]) -> Result<(), &'static str> {
 
 /// Control of rule 3's two comparisons of time: the judge refuses a start that answers a tick one microsecond
 /// short of the first backoff past the last end, a wake at the end's own time and a wake one microsecond past
-/// the cap, and passes the same run with the wake and the start at the first backoff.
+/// the cap, and passes the same run with the wake and the start at the first backoff. Behind an end that reads
+/// earlier than its child's start it refuses a wake one first backoff past the end's reading and passes the
+/// wake one first backoff past the start.
 #[test]
 fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_rule() {
     let fault = Some(Ended::Fault);
@@ -854,12 +880,20 @@ fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_r
         );
     }
     assert_eq!(refused(&[begun, (ended, wake(13 * S))]), Ok(()));
+    let backdated = end(2 * S, fault, None);
+    assert_eq!(
+        refused(&[begun, (backdated, wake(3 * S))]),
+        Err("a backoff above zero precedes each start")
+    );
+    assert_eq!(refused(&[begun, (backdated, wake(4 * S))]), Ok(()));
 }
 
 /// Control of rule 4's publish window: the judge refuses a publish try that answers neither a refused try nor
-/// the running child's end with an unpublished status of that incarnation. The refused tries answer a status
-/// of the successor, a tick, an accepted try, an end that returned no status and a stopped child's end, and
-/// one names another incarnation than the ended one. The judge passes the hand-over the core makes.
+/// the running child's end with an unpublished status of that incarnation, and one behind a stop request. The
+/// refused tries answer a status of the successor, a tick, an accepted try, an end that returned no status, an
+/// end that names another incarnation's status, a stopped child's end and a refused try behind the stop request
+/// that abandoned its hand-over, and one names another incarnation than the ended one. The judge passes the
+/// hand-over the core makes.
 #[test]
 fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_hand_over_rule() {
     let held = Some(Ended::Held);
@@ -877,37 +911,144 @@ fn control_a_publish_try_out_of_its_place_or_for_another_incarnation_fails_the_h
         incarnation: inc(6 * S),
         phase: Phase::Starting,
     };
+    // An end that returned no status opens no hand-over, so the wake answers it.
+    let quiet = (end(5 * S, held, None), wake(6 * S));
     let late = [
         begun,
-        (ended, wake(6 * S)),
+        quiet,
         (tick(6 * S), start(6 * S, held)),
         (successor, publish(3 * S)),
     ];
-    let on_a_tick = [
-        begun,
-        (ended, wake(6 * S)),
-        (tick(5 * S + 1), publish(3 * S)),
-    ];
+    let on_a_tick = [begun, quiet, (tick(5 * S + 1), publish(3 * S))];
     let behind_an_accepted_try = [begun, tried, (taken, publish(3 * S))];
     let with_no_status = [begun, (end(5 * S, held, None), publish(3 * S))];
+    let with_another_s_status = [begun, (end(5 * S, held, Some(2 * S)), publish(3 * S))];
     let behind_a_stop = [
         begun,
         (Event::Stop, Some(Output::Forward)),
         (ended, publish(3 * S)),
     ];
+    let refused_behind_a_stop = [
+        begun,
+        tried,
+        (Event::Stop, Some(Output::Exit)),
+        (published(3 * S, false), publish(3 * S)),
+    ];
     let for_another = [begun, (ended, publish(2 * S))];
-    let out_of_place: [&[(Event, Option<Output>)]; 6] = [
+    let out_of_place: [&[(Event, Option<Output>)]; 8] = [
         &late,
         &on_a_tick,
         &behind_an_accepted_try,
         &with_no_status,
+        &with_another_s_status,
         &behind_a_stop,
+        &refused_behind_a_stop,
         &for_another,
     ];
     for (index, pairs) in out_of_place.into_iter().enumerate() {
         assert_eq!(
             refused(pairs),
             Err("hand-over precedes Starting"),
+            "run {index}"
+        );
+    }
+}
+
+/// Control of rule 4's tries: the judge refuses a wake that answers the end of a child that returned its final
+/// status unpublished, where the first try is due, and a wake that answers the first or the second refused try
+/// of the policy's three, and passes the wake behind the third refused try.
+#[test]
+fn control_a_hand_over_abandoned_short_of_its_tries_fails_each_of_its_tries() {
+    let publish = Some(Output::Publish {
+        incarnation: inc(3 * S),
+    });
+    let begun = (tick(3 * S), start(3 * S, None));
+    let ended = end(5 * S, Some(Ended::Held), Some(3 * S));
+    let tried = (ended, publish);
+    let again = (published(3 * S, false), publish);
+    let abandoned = (published(3 * S, false), wake(6 * S));
+    let short: [&[(Event, Option<Output>)]; 3] = [
+        &[begun, (ended, wake(6 * S))],
+        &[begun, tried, abandoned],
+        &[begun, tried, again, abandoned],
+    ];
+    for (index, pairs) in short.into_iter().enumerate() {
+        assert_eq!(
+            refused(pairs),
+            Err("a hand-over makes each of its tries"),
+            "run {index}"
+        );
+    }
+    assert_eq!(refused(&[begun, tried, again, again, abandoned]), Ok(()));
+}
+
+/// A start the caller could not carry out is answered with an end under the label that start carried, so the
+/// label of the volume's last exit, here a held end, stands for the start behind it, and the end counts as one
+/// more without `Serving`.
+#[test]
+fn an_end_under_the_label_its_start_carried_keeps_the_last_exit_label() {
+    let held = Some(Ended::Held);
+    let mut run = Run::new(None, None);
+    assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
+    assert_eq!(run.step(end(5 * S, held, None)), Ok(wake(6 * S)));
+    let Ok(Some(Output::Start { ended, .. })) = run.step(tick(6 * S)) else {
+        panic!("the tick at the backoff's end starts the next incarnation");
+    };
+    assert_eq!(ended, held);
+    assert_eq!(run.step(end(6 * S, ended, None)), Ok(wake(8 * S)));
+    assert_eq!(run.step(tick(8 * S)), Ok(start(8 * S, held)));
+}
+
+/// A child that dies by a signal before its first status ends under no label, so the restart behind it carries
+/// none, where the restart behind a start that could not be carried out keeps the label before it.
+#[test]
+fn a_death_by_signal_before_any_status_leaves_no_exit_label() {
+    let held = Some(Ended::Held);
+    let mut run = Run::new(None, None);
+    assert_eq!(run.step(tick(3 * S)), Ok(start(3 * S, None)));
+    assert_eq!(run.step(end(5 * S, held, None)), Ok(wake(6 * S)));
+    assert_eq!(run.step(tick(6 * S)), Ok(start(6 * S, held)));
+    assert_eq!(run.step(end(7 * S, None, None)), Ok(wake(9 * S)));
+    assert_eq!(run.step(tick(9 * S)), Ok(start(9 * S, None)));
+    assert_eq!(run.subject.core.ended(), None);
+}
+
+/// Rule 3 behind an end that reads earlier than the tick that started its child: the backoff counts from that
+/// tick, so a tick at the start's own reading answers with the wake one first backoff past it and the tick at
+/// the wake starts the next incarnation. The judge passes every step.
+#[test]
+fn an_end_that_reads_earlier_than_its_start_backs_off_from_the_start() {
+    let mut run = Run::new(None, None);
+    assert_eq!(run.step(tick(10 * S)), Ok(start(10 * S, None)));
+    assert_eq!(run.step(end(0, None, None)), Ok(wake(11 * S)));
+    assert_eq!(run.step(tick(10 * S)), Ok(wake(11 * S)));
+    assert_eq!(run.step(tick(11 * S)), Ok(start(11 * S, None)));
+}
+
+/// Control of rule 6's clause for a closed hand-over: the judge refuses an accepted answer to the pending try,
+/// and a last refused one, that no wake follows, and an end with no status that no wake follows.
+#[test]
+fn control_a_closed_hand_over_or_an_end_with_no_wake_fails_every_end_starts_a_backoff() {
+    let held = Some(Ended::Held);
+    let publish = Some(Output::Publish {
+        incarnation: inc(3 * S),
+    });
+    let begun = (tick(3 * S), start(3 * S, None));
+    let tried = (end(5 * S, held, Some(3 * S)), publish);
+    let accepted = [begun, tried, (published(3 * S, true), None)];
+    let abandoned = [
+        begun,
+        tried,
+        (published(3 * S, false), publish),
+        (published(3 * S, false), publish),
+        (published(3 * S, false), None),
+    ];
+    let ended = [begun, (end(5 * S, held, None), None)];
+    let unanswered: [&[(Event, Option<Output>)]; 3] = [&accepted, &abandoned, &ended];
+    for (index, pairs) in unanswered.into_iter().enumerate() {
+        assert_eq!(
+            refused(pairs),
+            Err("every end of a child starts a backoff"),
             "run {index}"
         );
     }
