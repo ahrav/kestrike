@@ -1738,6 +1738,51 @@ fn a_last_start_behind_a_clean_stop_and_an_entered_start_with_no_open_stands_beh
     );
 }
 
+fn carried(dir: &Path, kind: &str, (from, to): (u64, u64)) {
+    let text = state::read(dir, &record_name(kind, from)).unwrap();
+    let mut value: Value = serde_json::from_str(text.expect("the record").trim_end()).unwrap();
+    value["ordinal"] = to.into();
+    let name = record_name(kind, to);
+    state::publish(dir, &name, format!("{value}\n").as_bytes()).unwrap();
+}
+
+#[test]
+fn the_interruptions_of_a_distant_last_start_are_read_from_the_open_records_that_stand() {
+    // Scanning every ordinal through `1 << 40` would exceed the child's 120-second timeout.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::crash_tests::the_interruptions_of_a_distant_last_start_are_read_from_the_open_records_that_stand",
+        Duration::from_secs(120),
+        || {
+            let given = Given::default();
+            let cycle = Cycle::new();
+            let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let (mut rig, _) = rig(&arena);
+            let mut doubled = Doubled::new();
+            let (_, filled, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+                let filled = fill(exercise, &given);
+                kill.store(true, Ordering::Release);
+                filled
+            });
+            assert_eq!(filled, (0, String::new()), "the fill of start 1");
+            let far = 1 << 40;
+            cycle.started(far, &given);
+            for kind in ["gated", "open"] {
+                carried(dir, kind, (1, far));
+            }
+            let admitted = last_open(exercise, &exercise.snapshot().unwrap());
+            let (last, opening) = admitted.expect("the records of the distant start are admitted");
+            let all = Interrupted::all(dir, base, (last, &opening)).unwrap();
+            let found: Vec<u64> = all.iter().map(|start| start.ordinal).collect();
+            assert_eq!(
+                (last, found),
+                (far, vec![1]),
+                "the list reads the open records that stand, whatever the last start's ordinal"
+            );
+        },
+    );
+}
+
 /// A connection that hands each call on and changes the answer to a fill: a refusal where `refused`, and else
 /// the owner's acknowledgment under another session than the owner's.
 struct Unacked<C> {
