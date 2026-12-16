@@ -727,7 +727,9 @@ where
             Stopped::Unfinished(what) | Stopped::Unproven(what) => Stopped::Unproven(what),
         };
     }
-    let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
+    // The loss record is its tenure's one write of that name: an entry that stands there is another writer's and
+    // stays.
+    let published = |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::First);
     super::instants::stopped(&tenured.stopped, &published);
     tenured
 }
@@ -1490,9 +1492,7 @@ where
                     return Some(Exit::Fault(why.clone()));
                 }
                 let exit = duties.turn(owner, now);
-                if let Err(why) = serving.turn(&gated, storage, now) {
-                    return Some(turned(exit, why));
-                }
+                let served = serving.turn(&gated, storage, now);
                 let lost = || owner.lost();
                 super::instants::turned(|| super::instants::Turn {
                     now_us: now,
@@ -1505,10 +1505,14 @@ where
                         || serving.drain.is_some()
                         || gated.requested.load(Ordering::Acquire)
                         || gated.stop.load(Ordering::Acquire),
+                    faulted: served.is_err(),
                     dir: &scope.dir,
                     publish: &published,
                     lost: &lost,
                 });
+                if let Err(why) = served {
+                    return Some(turned(exit, why));
+                }
                 match write {
                     Write::Idle => {
                         let checkpoint = (duties.open() == Open::Opened)

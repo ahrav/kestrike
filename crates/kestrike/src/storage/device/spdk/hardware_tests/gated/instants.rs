@@ -630,8 +630,9 @@ impl Lost {
     ///
     /// # Errors
     ///
-    /// `read` returns [`recorded`]'s error, an error for a record whose word is another than `loss`, and an
-    /// error for one that states one of `journal` and `owed` and not the other.
+    /// `read` returns [`recorded`]'s error, an error for a record whose word is another than `loss`, an error
+    /// for one that states one of `journal` and `owed` and not the other, and an error for a record no watch
+    /// writes: more owed acts than acknowledged ones, or an unproven stop with no cut.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let record: Option<Self> = recorded(dir, "loss", ordinal, base)?;
         let name = || record_name("loss", ordinal);
@@ -645,6 +646,13 @@ impl Lost {
                 "{} states one of its journal and its owed acts alone",
                 name()
             )),
+            Some(record) if record.owed.is_some_and(|owed| owed > record.acked) => Err(format!(
+                "{} states more owed acts than acknowledged ones",
+                name()
+            )),
+            Some(record) if record.stop.unproven && record.stop.cut.is_none() => {
+                Err(format!("{} states an unproven stop with no cut", name()))
+            }
             record => Ok(record),
         }
     }
@@ -671,8 +679,10 @@ enum Cause {
 /// What one serving turn shows its watch: the turn clock's reading, the wire's acts, the volume's report and the
 /// command table's outstanding commands, the storage whose journal and lenses the watch reads, the tenure's
 /// session, whether the tenure is stopping (the duties' turn chose an exit, the drain is latched, or a stop is
-/// requested or raised), the directory and the publisher of the tenure's records, and `lost`, the owner's reading
-/// of whether its device is lost, which a watch calls only where it was given `loss`.
+/// requested or raised), whether the turn's serving turn failed, the directory and the publisher of the tenure's
+/// records, and `lost`, the owner's reading of whether its device is lost, which a watch calls only where it was
+/// given `loss`. On a turn whose serving turn failed the tenure ends with that fault, and a watch takes its
+/// counts and a loss's sample and neither holds nor answers an ask.
 pub(super) struct Turn<'t> {
     pub(super) now_us: u64,
     pub(super) acts: Counts,
@@ -681,6 +691,7 @@ pub(super) struct Turn<'t> {
     pub(super) storage: &'t Storage<TestPlatform>,
     pub(super) session: u64,
     pub(super) stopping: bool,
+    pub(super) faulted: bool,
     pub(super) dir: &'t Path,
     pub(super) publish: &'t dyn Fn(&str, &[u8]) -> io::Result<()>,
     pub(super) lost: &'t dyn Fn() -> bool,
@@ -858,7 +869,7 @@ impl Watch {
         self.taken(turn);
         self.acknowledged(turn);
         self.lost(turn);
-        if !self.hold(turn) {
+        if !turn.faulted && !self.hold(turn) {
             self.asked(turn);
         }
     }
@@ -871,16 +882,25 @@ impl Watch {
 
     /// A watch that [`asks`](Self::asks) samples the first turn on which the owner reads its device as lost. The
     /// serving loop ends on that turn, so the sample takes one try of the capture mutex and no later turn takes
-    /// another.
+    /// another. Under that one try it reads the journal's words and gives each acknowledgment that has no end
+    /// yet the journal's end, as [`Watch::acknowledged`] does on a turn whose own try succeeds, so the count of
+    /// owed acts is over every act the turn counts as acknowledged.
     fn lost(&mut self, turn: &Turn<'_>) {
         if !self.asks() || !(turn.lost)() {
             return;
         }
-        let journal = journal(turn.storage).map(|(journal, _)| journal);
+        let read = turn.storage.with_suffix(|log| (words(log), end(log)));
+        let journal = read.ok().map(|(journal, end)| {
+            let acked = usize::try_from(turn.acts.acked).unwrap_or(usize::MAX);
+            if self.ends.len() < acked {
+                self.ends.resize(acked, end);
+            }
+            (journal, owed(&self.ends, journal.persisted))
+        });
         self.loss = Some(Loss {
             session: turn.session,
             outstanding: Outstanding::of(&turn.report, turn.table_commands),
-            journal: journal.map(|journal| (journal, owed(&self.ends, journal.persisted))),
+            journal,
             acked: turn.acts.acked,
             exit: None,
         });
@@ -1112,17 +1132,19 @@ pub(super) fn owed(ends: &[u64], persisted: u64) -> u64 {
     ends.iter().filter(|end| **end <= persisted).count() as u64
 }
 
+/// The journal's words, of one borrow of the log.
+fn words(log: &SuffixLog) -> Journal {
+    Journal {
+        certified: log.recorded().certified,
+        persisted: log.durable(),
+        head: log.head(),
+    }
+}
+
 /// `journal` reads the journal's words, and whether a sealed block waits for its write, under one try of the
 /// capture mutex. `None` where the try finds the mutex held or the storage closed.
 fn journal(storage: &Storage<TestPlatform>) -> Option<(Journal, bool)> {
-    let read = storage.with_suffix(|log| {
-        let words = Journal {
-            certified: log.recorded().certified,
-            persisted: log.durable(),
-            head: log.head(),
-        };
-        (words, log.pending())
-    });
+    let read = storage.with_suffix(|log| (words(log), log.pending()));
     read.ok()
 }
 

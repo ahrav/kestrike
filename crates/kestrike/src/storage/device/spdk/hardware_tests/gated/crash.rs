@@ -6,8 +6,8 @@
 //! Invariants:
 //!
 //! - STANDING-FIRST: `fill` and `check` run the cell's standing fill and check through the seams those take, `kill`
-//!   runs the standing stop over units that kill, and `loss` runs it over units that it leaves to end by
-//!   themselves. No file of the cell changes.
+//!   runs the standing stop over units that kill, and `loss` runs that stop's lock, wait and release over units
+//!   that it leaves to end by themselves. No file of the cell changes.
 //! - PASS-THROUGH: [`Relay`] and [`Tap`] hand each request to the connection they hold and return its reply
 //!   unchanged, in the order they were asked.
 //! - ROW-BEHIND-ACK: the stream of `fill` and the refills of `reuse` append a ledger row only behind the owner's
@@ -39,7 +39,8 @@ use super::super::cell::commands::{
 };
 use super::super::cell::device::no_iommu_allowed;
 use super::super::cell::exercise::{
-    Exercise, clean, end_status, in_host_time, last_start, opening as opened, record_name, reserved,
+    Exercise, clean, end_status, identity_serial, in_host_time, last_start, opening as opened,
+    ordinals, record_name, reserved,
 };
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, Ledger, Line};
@@ -48,6 +49,7 @@ use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Opening, follows, unwritten};
+use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::{Clock, Printed};
 use super::super::cell::units::{Live, Stopped, Systemd, Units};
@@ -536,11 +538,20 @@ impl Interrupted {
 
     /// The count of the start's acknowledged acts that a recovery owes, and `None` where no record of the start
     /// states one. For a start that was armed with `loss` it is the loss record's count, of the turn of the
-    /// loss; where that record states none, and for every other start, it is the count of the owner's record of
-    /// an instant or an ask, which is of that turn or an earlier one of the same session and so no greater.
+    /// loss. Where that record states none, the owner's answer to an ask states it only where its `owed` equals
+    /// the loss record's `acked`: the answer is of the same session and of that turn or an earlier one, so every
+    /// act acknowledged at the loss was owed already and the count is the one at the loss. A lower answer is a
+    /// lower bound, under which a missed fill that the loss owed would pass, so it states no count. For every
+    /// other start it is the count of the owner's record of an instant or an ask.
     fn owed(&self) -> Option<u64> {
-        let lost = self.lost().and_then(|loss| loss.owed);
-        lost.or(self.record.as_ref().map(|record| record.owed))
+        let record = self.record.as_ref();
+        match self.lost() {
+            None => record.map(|record| record.owed),
+            Some(loss) => loss.owed.or_else(|| {
+                let exact = |record: &&Record| record.ask.is_some() && record.owed == loss.acked;
+                record.filter(exact).map(|record| record.owed)
+            }),
+        }
     }
 
     /// The count of acts the start's owner recorded as acknowledged, and `None` where it left no record: the
@@ -770,8 +781,8 @@ fn covered(interrupted: &Interrupted, reused: Option<&Reused>) -> u64 {
 /// no hit with other bytes, at which a reuse ends; or the instant is `streaming` and the interrupted session's
 /// rows behind the pattern's `acts` number the stream's rounds times the `refilled` keys, so the kill interrupted
 /// no refill. A start that was armed with `loss` owes no instant, no range and no stream: its cycle is no result
-/// where the loss record is absent, and where neither that record nor the owner's record of an ask states a
-/// count of owed acts.
+/// where the loss record is absent, and where neither that record nor an answer of the owner to an ask that
+/// counts every act the loss record acknowledges as owed states a count of owed acts.
 pub(super) fn unreached(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -787,7 +798,8 @@ pub(super) fn unreached(
             )),
             (Some(_), None) => Some(format!(
                 "no record of start {start} states a count of owed acts: the turn of the loss \
-                 read no journal, and the owner answered no ask"
+                 read no journal, and no answer of the owner to an ask counts every acknowledged \
+                 act as owed"
             )),
             (Some(_), Some(_)) => None,
         };
@@ -888,20 +900,56 @@ pub(super) fn misses(
 /// no result, which its report holds already.
 type Verdict = Result<(Value, String), String>;
 
-/// `judged` judges the cycle behind the standing check's verdict, which `printed` holds as that check printed
-/// it, with `missed`, the keys whose first read by that check missed.
-///
-/// It returns `None` where the cycle's last start stands behind no interruption (no earlier accepted open, or
-/// one whose tenure ended in a clean stop) and was given no instant. Else it reads the records of every
-/// interrupted start of the cycle, the reuse record, the ledger and the standing check's report, rewrites the
-/// report `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT` object and the `CLOCK` text
-/// to print.
+/// `witnessed` holds the cycle's loss records to its armed records, whatever ended each start's tenure: every
+/// start below `last` that was armed with `loss` left a loss record, and every loss record stands beside its
+/// start's armed record of `loss`. The judged start `last` owes no loss record: it is the restart, whose owner
+/// serves.
 ///
 /// # Errors
 ///
-/// `judged` returns the reason a cycle is no result: [`ruled`]'s reason, behind the rewritten report; that the
-/// last start was given an instant and stands behind no interrupted start; or the refusal of a record, the
-/// ledger or the report's publication.
+/// `witnessed` names the start that was armed with `loss` and left no loss record, and the loss record whose
+/// start was armed with another word or with none. It returns the failure of the directory's scan and the refusal
+/// of a record it reads.
+fn witnessed(dir: &Path, base: &Base, last: u64) -> Result<(), String> {
+    let listed = |kind: &str| {
+        ordinals(dir, kind).map_err(|error| format!("the {kind} records: {:?}", error.kind()))
+    };
+    let armed = |ordinal: u64| {
+        let armed = Armed::read(dir, base, ordinal)?;
+        Ok::<_, String>(armed.is_some_and(|armed| armed.instant == Instant::Loss))
+    };
+    for ordinal in listed("armed")? {
+        if ordinal < last && armed(ordinal)? && Lost::read(dir, base, ordinal)?.is_none() {
+            return Err(format!(
+                "start {ordinal} was armed with loss and its owner left no loss record"
+            ));
+        }
+    }
+    for ordinal in listed("loss")? {
+        if !armed(ordinal)? {
+            let name = record_name("loss", ordinal);
+            return Err(format!("{name} stands beside no armed record of loss"));
+        }
+    }
+    Ok(())
+}
+
+/// `judged` judges the cycle behind the standing check's verdict, which `printed` holds as that check printed
+/// it, with `missed`, the keys whose first read by that check missed.
+///
+/// It first holds the cycle's loss records to its armed records, as [`witnessed`] does, also for a start whose
+/// tenure ended in a clean stop. It returns `None` where the cycle's last start stands behind no interruption
+/// (no earlier accepted open, or one whose tenure ended in a clean stop) and was given no instant. Else it reads
+/// the records of every interrupted start of the cycle, the reuse record, the ledger and the standing check's
+/// report, rewrites the report `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT` object
+/// and the `CLOCK` text to print.
+///
+/// # Errors
+///
+/// `judged` returns the reason a cycle is no result: [`ruled`]'s reason, behind the rewritten report;
+/// [`witnessed`]'s; that the last start was given an instant and stands behind no interrupted start; that it was
+/// given `loss` and the start it stands behind was not armed with it; or the refusal of a record, the ledger or
+/// the report's publication.
 fn judged(
     exercise: &Exercise,
     start: u64,
@@ -919,15 +967,23 @@ fn judged(
             "start {last} is another start than the one the standing check read"
         ));
     }
+    witnessed(dir, base, last)?;
     let interrupted = Interrupted::all(dir, base, (last, &opening))?;
-    if interrupted.is_empty() {
-        return match Armed::read(dir, base, last)? {
+    let given = Armed::read(dir, base, last)?.map(|armed| armed.instant);
+    let Some(latest) = interrupted.last() else {
+        return match given {
             None => Ok(None),
-            Some(armed) => Err(format!(
+            Some(instant) => Err(format!(
                 "start {last} was given {} and stands behind no interrupted start",
-                armed.instant.word()
+                instant.word()
             )),
         };
+    };
+    if given == Some(Instant::Loss) && latest.instant() != Some(Instant::Loss) {
+        return Err(format!(
+            "start {last} was given loss and start {}, which it stands behind, was not armed with it",
+            latest.ordinal
+        ));
     }
     let line_of = |tag: &str| {
         let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);
@@ -1054,8 +1110,8 @@ pub(super) fn ruled(
 
 /// `void` rewrites the standing check's report of start `start` for a cycle that [`judged`] refused ahead of
 /// [`ruled`]: its `result` reads null and its `no_result` names `why`. A report it cannot rewrite is told and
-/// stays.
-fn void(dir: &Path, start: u64, why: &str) {
+/// stays, one that is no JSON object among them.
+pub(super) fn void(dir: &Path, start: u64, why: &str) {
     let unread = |error: std::io::Error| format!("{:?}", error.kind());
     let voided: Result<(), String> = Ok(start).and_then(|last| {
         let name = record_name("check", last);
@@ -1063,6 +1119,9 @@ fn void(dir: &Path, start: u64, why: &str) {
         let text = text.ok_or_else(|| format!("{name} is absent"))?;
         let mut report: Value =
             serde_json::from_str(text.trim_end()).map_err(|error| error.to_string())?;
+        if !report.is_object() {
+            return Err(format!("{name} is no object"));
+        }
         (report["result"], report["no_result"]) = (Value::Null, why.into());
         state::publish(dir, &name, format!("{report}\n").as_bytes()).map_err(unread)
     });
@@ -1330,17 +1389,12 @@ pub(crate) fn kill_run<S: Signals>(
 
 /// `Waiting` stands for the cycle's units inside the standing stop. It lists them as they are and stops none: an
 /// owner whose device is lost ends by itself, so the stop's wait for a unit that it asked to end is the wait for
-/// that end, and `stop` answers that it ended no unit. It notes the count of live units in the last listing.
-struct Waiting<'w, U> {
-    units: U,
-    live: &'w Cell<Option<usize>>,
-}
+/// that end, and `stop` answers that it ended no unit.
+struct Waiting<U>(U);
 
-impl<U: Units> Units for Waiting<'_, U> {
+impl<U: Units> Units for Waiting<U> {
     fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
-        let live = self.units.active(prefix, limit_us)?;
-        self.live.set(Some(live.len()));
-        Ok(live)
+        self.0.active(prefix, limit_us)
     }
 
     fn stop(&mut self, _: &str, _: u64) -> Result<Stopped, String> {
@@ -1349,7 +1403,8 @@ impl<U: Units> Units for Waiting<'_, U> {
 }
 
 /// `awaited` reads for the loss record of the start `at` names until it stands or `limit_s` seconds have passed
-/// on `clock`.
+/// on `clock`. It reads the clock behind each read of the record, so a record that a read first finds at or past
+/// the limit is no record of this watch, and it sleeps no longer than the time the limit leaves.
 ///
 /// # Errors
 ///
@@ -1361,13 +1416,14 @@ fn awaited(
 ) -> Result<Option<Lost>, String> {
     let limit_us = window(clock, limit_s)?;
     loop {
-        if let Some(record) = Lost::read(dir, base, ordinal)? {
-            return Ok(Some(record));
-        }
-        if !inside(clock, limit_us) {
+        let record = Lost::read(dir, base, ordinal)?;
+        let Some(now) = clock().filter(|now| *now < limit_us) else {
             return Ok(None);
+        };
+        if record.is_some() {
+            return Ok(record);
         }
-        std::thread::sleep(WATCH);
+        std::thread::sleep(WATCH.min(Duration::from_micros(limit_us - now)));
     }
 }
 
@@ -1392,20 +1448,27 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
 }
 
 /// `loss_run` watches for the loss record of the cycle's last start for `limit_s` seconds, prints it under `LOSS`
-/// and then runs the standing stop's run over units that it leaves to end by themselves, so the stop's lifecycle
-/// lock, its wait for each unit's end, its release with the `RELEASE` line and its order are the standing ones.
-/// Behind that wait and ahead of the release it prints `MARK` with the words of the custody mark that stands,
-/// null where none stands. It reads the mark and writes none, and the release prints its line as it ends.
+/// and then runs the standing stop's phases over units that it leaves to end by themselves: the stop's lifecycle
+/// lock (`commands::alone`), its wait for each unit's end and its release with the `RELEASE` line
+/// (`commands::stopped`), in the standing order. Behind that wait and ahead of the release it prints `MARK` with
+/// the words of the custody mark that stands, null where none stands. It reads the mark and writes none, and the
+/// release prints its line as it ends.
 ///
-/// It exits 2 where the last start was not armed with `loss`, where the start history or the armed record is
-/// refused and where the stop exits 2; 1 with no line where no loss record stands inside the limit or the record
-/// is refused; 0 where its own two lines, `LOSS` and `MARK`, are printed, the last listing shows no live unit and
-/// the stop reached its release, which prints `RELEASE`; and 1 otherwise, with each reason told: a unit that
-/// stays live, a stop that ended ahead of its release, or one of its own two lines unprinted. A mark that stands
-/// and what the release answers leave exit 0 as it is: behind a device that is gone the driver's stop is
-/// unproven, so the owner parts with its mark standing and the release is refused. A stop that refuses ahead of
-/// its release exits 2, and 1 beside a custody mark that stands, and `loss_run` exits the same, behind its
-/// `LOSS` line.
+/// It takes the wait's result apart from the release's answer. The standing stop's own exit reads 1 behind a
+/// refused release, a standing mark and a start with no clean end record, which a loss leaves, so `loss_run`
+/// reads no exit of it: the wait succeeded where the stop's last listing showed no live unit inside its limit and
+/// the start history reads as the standing stop admits it, and it failed otherwise, with the wait's own words.
+///
+/// It exits 2 where the cycle holds no start, where its last start was not armed with `loss` and where the start
+/// history or the armed record is refused; 1 with no line where no loss record stands inside the limit or the
+/// record is refused; 0 where its own two lines, `LOSS` and `MARK`, are printed, the wait succeeded, the stop
+/// reached its release, which prints `RELEASE`, and the start whose record is printed is still the cycle's last
+/// under the stop's lock; and 1 otherwise, with each reason told: a wait that failed, a later start, a stop that
+/// ended ahead of its release, or one of its own two lines unprinted. A mark that stands and what the release
+/// answers leave exit 0 as it is: behind a device that is gone the driver's stop is unproven, so the owner parts
+/// with its mark standing and the release is refused. Where the cycle's device identity cannot be read,
+/// `loss_run` hands the rest to the standing stop's run, which refuses ahead of its release with exit 2, or 1
+/// beside a custody mark that stands, and exits the same, behind its `LOSS` line.
 pub(crate) fn loss_run<U: Units>(
     base: &Base,
     units: U,
@@ -1417,7 +1480,7 @@ pub(crate) fn loss_run<U: Units>(
 ) -> i32 {
     let dir = base.state.as_path();
     let last = match last_armed(dir, base) {
-        Ok((last, Some(armed))) if armed.instant == Instant::Loss => last,
+        Ok((last, Some(armed))) if last > 0 && armed.instant == Instant::Loss => last,
         Ok(_) => {
             let name = Reader::name(instants::INSTANT);
             return usage(&format!("{name}: the last start was not armed with loss"));
@@ -1443,22 +1506,38 @@ pub(crate) fn loss_run<U: Units>(
     };
     let lined = printed("LOSS", instants::line(&record).trim_end());
     // `marking` holds whether the `MARK` line was printed, once the standing stop has reached its release.
-    let (live, marking) = (Cell::new(None), Cell::new(None));
+    let marking = Cell::new(None);
     let releasing = |serial: &str, limit: u64| {
         let line = json!({"mark": standing_mark(base, custody)}).to_string();
         marking.set(Some(printed("MARK", &line)));
         release(serial, limit)
     };
-    let mut waiting = Waiting { units, live: &live };
-    if commands::stop_run(base, &mut waiting, clock, releasing, custody) == 2 {
-        return 2;
-    }
+    let mut waiting = Waiting(units);
+    let Ok(serial) = identity_serial(dir, base) else {
+        // The standing stop words this refusal; an exit 0 of it would be of a cycle this read refused.
+        return commands::stop_run(base, &mut waiting, clock, releasing, custody).max(1);
+    };
+    let waited = {
+        let _said = Deferred::begin();
+        commands::alone(base, &mut waiting, clock).and_then(|(_cycle, before)| {
+            let release = |limit: u64| releasing(&serial, limit);
+            commands::stopped(base, &mut waiting, (&mut *clock, before), release)?;
+            // Under the lifecycle lock still: the units that ended are those of the start whose record is printed.
+            match last_start(dir) {
+                Ok(later) if later == last => Ok(()),
+                _ => Err(format!(
+                    "another start stands behind start {last}, whose loss record is printed"
+                )),
+            }
+        })
+    };
+    let unprinted = !lined || marking.get() == Some(false);
     let cuts = [
-        (live.get() != Some(0)).then_some("a unit stayed live behind the loss"),
-        (marking.get().is_none()).then_some("the stop ended ahead of its release"),
-        (!lined || marking.get() == Some(false)).then_some("a line of loss stayed unprinted"),
+        waited.err(),
+        (marking.get().is_none()).then(|| "the stop ended ahead of its release".to_owned()),
+        unprinted.then(|| "a line of loss stayed unprinted".to_owned()),
     ];
-    let cuts: Vec<&str> = cuts.into_iter().flatten().collect();
+    let cuts: Vec<String> = cuts.into_iter().flatten().collect();
     for why in &cuts {
         told(format_args!("{why}"));
     }
