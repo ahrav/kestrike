@@ -188,15 +188,30 @@ fn an_output_that_refuses_the_result_line_exits_1() {
 fn a_record_with_a_line_absent_or_an_empty_work_digest_reads_judged_lines() {
     let rowless = "BATCH {\"seed\": 7, \"count\": 64, \"concurrency\": 8}";
     let unspaced = stating(Row::Hit, "64").replacen("BATCH ", "BATCH", 1);
-    let lacking: [(&str, Value); 17] = [
+    let whole = stating(Row::Hit, "64");
+    let broken = |from: &str, to: &str| {
+        assert_eq!(whole.matches(from).count(), 1, "{from}");
+        Value::from(whole.replacen(from, to, 1))
+    };
+    let lacking: Vec<(&str, Value)> = vec![
         ("batch", Value::Null),
         ("batch", "WORK 0a1b2c3d".into()),
         ("batch", "BATCH ".into()),
         ("batch", "BATCH 7".into()),
         ("batch", "BATCH [\"hit\"]".into()),
+        ("batch", "BATCH [\"hit\", 7, 64, 8]".into()),
         ("batch", rowless.into()),
         ("batch", stating(Row::Fill, "64").into()),
         ("batch", unspaced.into()),
+        ("batch", broken("BATCH ", "BATCH \n")),
+        ("batch", broken("BATCH ", "BATCH \r\n")),
+        ("batch", broken("BATCH ", "BATCH  ")),
+        ("batch", broken(", \"count\"", ",\n\"count\"")),
+        ("batch", broken(", \"count\"", ",\r\"count\"")),
+        ("batch", broken("\"count\": 64", "\"count\":\n64")),
+        ("batch", broken("8}", "8}\n")),
+        ("batch", broken("8}", "8}\r\n")),
+        ("batch", broken("8}", "8\n}")),
         ("work", Value::Null),
         ("work", "WORK ".into()),
         ("work", "WORK".into()),
@@ -320,6 +335,110 @@ fn a_record_with_no_count_of_its_own_row_reads_judged_lines() {
         assert_eq!(judged_of(&uncounted), lines, "{row:?}: no {counted}");
         uncounted["batch"] = countless(row).into();
         assert_eq!(judged_of(&uncounted), lines, "{row:?}: no count at all");
+    }
+}
+
+/// The `BATCH` line is held to the record's seed and concurrency, as it is to the count of the record's own row: a line that states another seed or another concurrency than the record holds, that states none, or that states one that is no unsigned whole number reads `judged:lines`, for each row, and so does a record that holds no number for its seed or for its concurrency beside the line of a whole run. The line of the record's own seed and concurrency reads ok.
+#[test]
+fn a_batch_line_of_another_seed_or_concurrency_than_the_record_s_own_reads_judged_lines() {
+    let ok = (0, Value::from(true), Value::from("Open"));
+    let lines = (0, Value::from(false), Value::from("judged:lines"));
+    for (row, open, _, own, _) in COUNTED {
+        let whole = written(row, open);
+        assert_eq!(
+            (&whole["seed"], &whole["concurrency"]),
+            (&7.into(), &8.into())
+        );
+        assert_eq!(judged_of(&whole), ok, "{row:?}: the record's own");
+        let line = stating(row, &own.to_string());
+        let changed = [
+            ("\"seed\": 7, ", "\"seed\": 8, "),
+            ("\"seed\": 7, ", "\"seed\": 0, "),
+            ("\"seed\": 7, ", "\"seed\": \"7\", "),
+            ("\"seed\": 7, ", "\"seed\": -7, "),
+            ("\"seed\": 7, ", "\"seed\": null, "),
+            ("\"seed\": 7, ", ""),
+            ("\"concurrency\": 8}", "\"concurrency\": 0}"),
+            ("\"concurrency\": 8}", "\"concurrency\": 9}"),
+            ("\"concurrency\": 8}", "\"concurrency\": \"8\"}"),
+            ("\"concurrency\": 8}", "\"concurrency\": 8.0}"),
+            ("\"concurrency\": 8}", "\"concurrency\": [8]}"),
+            ("\"concurrency\": 8}", "\"concurrency\": null}"),
+            (", \"concurrency\": 8}", "}"),
+        ];
+        for (from, to) in changed {
+            assert_eq!(line.matches(from).count(), 1, "{from}");
+            let mut record = whole.clone();
+            record["batch"] = line.replacen(from, to, 1).into();
+            assert_eq!(judged_of(&record), lines, "{row:?}: {from} as {to}");
+        }
+        for member in ["seed", "concurrency"] {
+            let no_number = [Value::Null, "7".into(), (-7).into(), 7.5.into()];
+            for value in no_number {
+                let mut record = whole.clone();
+                record[member] = value.clone();
+                assert_eq!(judged_of(&record), lines, "{row:?}: {member} {value}");
+            }
+            let mut record = whole.clone();
+            record.as_object_mut().unwrap().remove(member);
+            assert_eq!(judged_of(&record), lines, "{row:?}: no {member}");
+            let mut other = whole.clone();
+            other[member] = 5.into();
+            assert_eq!(judged_of(&other), lines, "{row:?}: {member} 5");
+        }
+    }
+}
+
+/// The JSON text of the private object that the JSON library reads as the raw value `inner` where it decodes into its own value type.
+fn raw(inner: &str) -> String {
+    format!("{{\"$serde_json::private::RawValue\": \"{inner}\"}}")
+}
+
+/// The `BATCH` line and the record are read member by member, by name and by type. A line that repeats its count reads `judged:lines` whichever of the two is the record's, 9999 and then the record's or the record's and then 9999, and so does one that repeats its row. A count that is the library's private raw-value object around the record's count is no number, in the line and in the record. A record that repeats the count of its own row, or its open, is no readable record: the checker prints no line and exits 1. The plain line reads ok.
+#[test]
+fn a_repeated_member_or_an_object_in_a_count_s_place_is_refused() {
+    let ok = (0, Value::from(true), Value::from("Open"));
+    let lines = (0, Value::from(false), Value::from("judged:lines"));
+    for (row, open, counted, own, _) in COUNTED {
+        let whole = written(row, open);
+        assert_eq!(judged_of(&whole), ok, "{row:?}: the plain line");
+        let word = row.word();
+        let twice = [
+            format!("\"count\": 9999, \"count\": {own}"),
+            format!("\"count\": {own}, \"count\": 9999"),
+            format!("\"count\": {own}, \"count\": {own}"),
+            format!("\"row\": \"other\", \"count\": {own}, \"row\": \"{word}\""),
+            format!("\"count\": {}", raw(&own.to_string())),
+        ];
+        let plain = format!("\"count\": {own}");
+        let line = stating(row, &own.to_string());
+        assert_eq!(line.matches(&plain).count(), 1);
+        for members in &twice {
+            let mut record = whole.clone();
+            record["batch"] = line.replacen(&plain, members, 1).into();
+            assert_eq!(judged_of(&record), lines, "{row:?}: {members}");
+        }
+        let text = whole.to_string();
+        let member = format!("\"{counted}\":{own}");
+        assert_eq!(text.matches(&member).count(), 1, "{text}");
+        let object = format!("\"{counted}\":{}", raw(&own.to_string()));
+        let (_scratch, status, out) = judged(Some(&text.replacen(&member, &object, 1)));
+        let result = printed(&out);
+        let read = (status, result["ok"].clone(), result["reason_code"].clone());
+        assert_eq!(read, lines, "{row:?}: the record's count as an object");
+        let repeated = [
+            format!("\"{counted}\":9999,\"{counted}\":{own}"),
+            format!("\"{counted}\":{own},\"{counted}\":9999"),
+        ];
+        for members in &repeated {
+            let (_scratch, status, out) = judged(Some(&text.replacen(&member, members, 1)));
+            assert_eq!((status, out.is_empty()), (1, true), "{row:?}: {members}");
+        }
+        let again = text.replacen("{", "{\"open\":\"cold\",", 1);
+        let (_scratch, status, out) = judged(Some(&again));
+        assert_eq!((status, out.is_empty()), (1, true), "{row:?}: two opens");
+        let (_scratch, status, _) = judged(Some(&format!("[{text}]")));
+        assert_eq!(status, 1, "{row:?}: an array around the record");
     }
 }
 

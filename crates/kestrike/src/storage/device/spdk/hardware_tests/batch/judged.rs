@@ -1,10 +1,11 @@
 //! The checker of one run of `measure`: it reads the run's record and prints the cell's result line from it.
 //!
-//! `RESULT` holds the six members of the cell's `check`, written in its order. The run measures no recovery, so `first_hit_ms` and `refill_s` are null. `ok` is false under `judged:lines` where the record lacks one of the two printed lines, its `BATCH` line holds no object that states the record's row and that row's own count (the record's fills for row `fill`, its hits for row `hit`) or its `WORK` line holds no digest of eight hexadecimal digits, and under `judged:open` where row `hit` opened otherwise than warm or row `fill` otherwise than cold. Where no readable record of the run and cycle stands the checker prints no line, says `judged:cut` and exits 1.
+//! `RESULT` holds the six members of the cell's `check`, written in its order. The run measures no recovery, so `first_hit_ms` and `refill_s` are null. `ok` is false under `judged:lines` where the record lacks one of the two printed lines, its `BATCH` line is no single line with an object that states the record's row, seed and concurrency and that row's own count (the record's fills for row `fill`, its hits for row `hit`) or its `WORK` line holds no digest of eight hexadecimal digits, and under `judged:open` where row `hit` opened otherwise than warm or row `fill` otherwise than cold. Where no readable record of the run and cycle stands the checker prints no line, says `judged:cut` and exits 1.
 
 use std::io::Write;
 use std::path::Path;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::super::cell::commands::Var;
@@ -27,11 +28,14 @@ Required variables:
   KESTRIKE_CELL_STATE        the state directory of the run, an absolute path
 The checker runs as a user that reads the state directory: root, for a directory the batch measure admitted.
 It reads the record that stands at the name. A measure that is admitted removes the earlier record of its run and
-cycle; one that exits 2 leaves it, so a caller takes a result for a measure only where that measure exited 0.
+cycle. One that exits 2 ahead of that removal leaves it, and one whose removal fails behind its unlink, at the
+directory's sync, exits 2 with the record gone, so a caller takes a result for a measure only where that measure
+exited 0.
 Exit 0: RESULT was printed, an object of ok, open, reason_code, format_version, first_hit_ms and refill_s. ok is
-false with the reason code judged:lines where the record lacks a printed line, its BATCH line holds no object that
-states the record's row and that row's own count (the record's fills for row fill, its hits for row hit) or its
-WORK line holds no digest of eight lowercase hexadecimal digits, and with judged:open where row hit opened
+false with the reason code judged:lines where the record lacks a printed line, its BATCH line is no single line
+with an object that states, each once, the record's row, seed and concurrency and that row's own count (the
+record's fills for row fill, its hits for row hit), or its WORK line holds no digest of eight lowercase
+hexadecimal digits, and with judged:open where row hit opened
 otherwise than warm or row fill otherwise than cold; else reason_code is the open's. Exit 1: no readable record
 cell-batch.<run>.<cycle> stands (judged:cut, with the kind of the read's error where the read failed), or standard
 output refused the line. Exit 2: this text.";
@@ -44,12 +48,23 @@ fn asked(row: Row) -> Opened {
     }
 }
 
-/// Whether `line` is the `BATCH` line of a run of `row` that counted `count` requests, as `measure` prints one: the tag, a space and a JSON object whose `row` is the row's word and whose `count` is that number, an unsigned whole number written with no sign, fraction or exponent. An object with another count, or with none, is no such line. The check reads the object's `row` and `count` alone.
-fn batch_of(line: &str, row: Row, count: u64) -> bool {
+/// The members of a `BATCH` line, decoded by their names and their types: the row's word and three unsigned whole numbers, each a JSON integer token with no sign, fraction or exponent. The decoding refuses an object that lacks one of them or repeats one, where a map of JSON values would keep the last, and takes no object in a number's place.
+#[derive(Deserialize)]
+struct Line {
+    row: String,
+    seed: u64,
+    count: u64,
+    concurrency: u64,
+}
+
+/// Whether `line` is the `BATCH` line of a run of `row` with the seed, the count of requests and the concurrency of `stated`, as `measure` prints one: on one line, the tag, a space and a JSON object whose `row` is the row's word and whose `seed`, `count` and `concurrency` are those numbers. A text that holds a carriage return or a line feed is no such line, whatever stands on its lines, and neither is one whose object does not start directly behind the tag's space, one that holds an array in the object's place, or one whose object lacks a member, repeats one or states another value.
+fn batch_of(line: &str, row: Row, stated: (u64, u64, u64)) -> bool {
     let body = line.strip_prefix("BATCH ");
-    let object = body.and_then(|body| serde_json::from_str::<Value>(body).ok());
+    let body = body.filter(|body| body.starts_with('{') && !line.contains(['\r', '\n']));
+    let object = body.and_then(|body| serde_json::from_str::<Line>(body).ok());
     object.is_some_and(|object| {
-        object.is_object() && object["row"] == row.word() && object["count"].as_u64() == Some(count)
+        let numbers = (object.seed, object.count, object.concurrency);
+        object.row == row.word() && numbers == stated
     })
 }
 
@@ -60,10 +75,13 @@ fn work_of(line: &str) -> bool {
     digest.is_some_and(|digest| digest.len() == 8 && digest.bytes().all(digit))
 }
 
-/// The result object of `read`, with the members of the cell's `check` in the order it writes them. The `BATCH` line is held to the count of the record's own row, and a record that holds no such count reads as one that lacks the line.
+/// The result object of `read`, with the members of the cell's `check` in the order it writes them. The `BATCH` line is held to the record's seed and concurrency and to the count of the record's own row, and a record that holds no number for one of the three reads as one that lacks the line.
 pub(super) fn result(read: &Read) -> Value {
-    let stated = read.batch.as_deref().zip(read.count);
-    let batch = stated.is_some_and(|(line, count)| batch_of(line, read.row, count));
+    let numbers = (read.seed.zip(read.count)).zip(read.concurrency);
+    let stated = read.batch.as_deref().zip(numbers);
+    let batch = stated.is_some_and(|(line, ((seed, count), concurrency))| {
+        batch_of(line, read.row, (seed, count, concurrency))
+    });
     let lines = batch && read.work.as_deref().is_some_and(work_of);
     let failed = match (lines, read.open == asked(read.row).word()) {
         (false, _) => Some("judged:lines"),

@@ -60,7 +60,9 @@ refuses a route any level of which is, by device and inode, an entry the state d
 below a directory it keeps: a hard link of such a file or of such a link, and a second mount of such a
 directory. Those entries are listed with no link followed, to 4 levels of directories below the state
 directory and 4096 entries in all, the state directory's own among them; a state directory that holds more
-is refused under KESTRIKE_CELL_STATE, in words that name the bound it passes. A state directory that is yet
+is refused under KESTRIKE_CELL_STATE, in words that name the bound it passes. Each run that ran whole leaves one
+record cell-batch.<run>.<cycle> there, which counts against that bound; a record whose line the checker has
+printed is read by no later run and may be removed. A state directory that is yet
 to be made keeps nothing: an input is then refused by its own last name alone.
 The name of the run's record and that name's staging name, the two names the command removes or replaces an
 entry at, are also looked up through any link there: an input that either resolves to is refused, as in a
@@ -78,10 +80,12 @@ limit and the record cell-batch.<run>.<cycle> was published in the state directo
 behind the inputs, with no record published; a publication that fails is said and removes the file it installed
 and no other: a file that stood at the record's name ahead of it, or that another writer put there, stays.
 Exit 2: this text, with no act on the device. A refusal of the inputs leaves nothing. A refusal of the state
-directory, of the admission, of an input read again against the admitted directory or of the earlier record's
-retirement can leave the state directory made with its lock
-file and its identity record, and leaves cell-record, cell-samples and the record of an earlier run of this run and
-cycle as they stood: the checker then still reads that earlier record. The gate of the
+directory, of the admission or of an input walked again against the admitted directory can leave the state
+directory made with its lock file and its identity record, and leaves cell-record, cell-samples and the record
+of an earlier run of this run and cycle as they stood: the checker then still reads that earlier record. So
+does a retirement of that earlier record that is refused ahead of its unlink, as at an entry that is no regular
+file. A retirement that fails behind its unlink, at the directory's sync, is the one refusal with exit 2 behind
+which the earlier record is gone: the checker then reads none. The gate of the
 device kind refuses a workload of another kind than ebs, and a set KESTRIKE_CELL_ENI, with exit 2 in the words and
 under the usage text of the cell's measure command.
 Behind a driver stop that is unproven the command holds, past its limit, until the stop mark is written in the

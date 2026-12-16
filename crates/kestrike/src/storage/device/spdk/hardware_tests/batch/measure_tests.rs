@@ -16,6 +16,7 @@ use super::super::cell::measure::{
 };
 use super::super::cell::owner::{Cpus, Cut, Opened, Refused};
 use super::super::cell::state;
+use super::super::cell::tools::children_awaited;
 use super::given::given;
 use super::given_tests::Inputs;
 use super::judged_tests::{self, opened};
@@ -37,13 +38,14 @@ fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String
     }
 }
 
-/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals.
+/// A missing variable, an unknown row and a refused count exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child.
 #[test]
 fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     let id = concat!(
         "storage::device::spdk::hardware_tests::batch::measure_tests::",
         "a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act",
     );
+    assert_eq!(children_awaited(), Ok(()));
     crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
         let refused = [
             Inputs::new("ebs").without("ROW"),

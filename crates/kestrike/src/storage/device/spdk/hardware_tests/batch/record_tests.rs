@@ -245,6 +245,33 @@ fn a_publication_that_fails_behind_its_rename_leaves_no_record() {
     assert_eq!(state::read(dir, &name).unwrap().as_ref(), Some(&line));
 }
 
+/// A retirement that fails behind its unlink leaves no record. The earlier record stands and reads ok; the retirement's unlink runs and the directory's sync behind it fails. `retired` hands that error on, which the command returns with exit 2, and the record is gone: the checker finds none. A retirement whose unlink fails is refused with the record standing, and the checker still reads it.
+#[test]
+fn a_retirement_that_fails_behind_its_unlink_leaves_no_record() {
+    let scratch = Scratch::new();
+    let (dir, name) = (scratch.path(), record::name(RUN, 4));
+    let line = line_of(dir);
+    let observe = || Box::new(|_: RecordStep| {});
+    assert_eq!(published(dir, &name, &line), Ok(()));
+    assert_eq!(judged(dir), 0, "the earlier record reads ok");
+    let kept = vec![(RecordStep::Unlink, Scripted::Errno(libc::EACCES))];
+    let (refused, reached) = scripted(kept, observe(), || retired(dir, &name));
+    assert!(!reached.contains(&RecordStep::DirectorySync), "{reached:?}");
+    assert_eq!(refused, Err(format!("{name}: PermissionDenied")));
+    assert_eq!(judged(dir), 0, "refused ahead of the unlink: it stands");
+    let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (refused, reached) = scripted(unsynced, observe(), || retired(dir, &name));
+    let unlinked = reached.iter().position(|at| *at == RecordStep::Unlink);
+    let synced = reached
+        .iter()
+        .position(|at| *at == RecordStep::DirectorySync);
+    assert!(unlinked.is_some() && unlinked < synced, "{reached:?}");
+    let failed = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    assert_eq!(refused, Err(format!("{name}: {failed:?}")));
+    assert_eq!(state::read(dir, &name).unwrap(), None, "the record is gone");
+    assert_eq!(judged(dir), 1, "the checker reads no record");
+}
+
 /// An observer that runs `act` the first time the script reaches `at`, and nothing at any other step.
 fn once_at(at: RecordStep, act: impl FnOnce() + 'static) -> Box<dyn FnMut(RecordStep)> {
     let mut act = Some(act);

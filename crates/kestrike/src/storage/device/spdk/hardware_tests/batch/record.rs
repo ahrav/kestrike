@@ -5,7 +5,9 @@
 use std::io;
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde_json::json;
 
 use super::super::cell::owner::OpenRecord;
 use super::super::cell::state;
@@ -20,6 +22,8 @@ pub(super) fn name(run: &str, cycle: u64) -> String {
 }
 
 /// `retired` removes the record an earlier run left at `name` in `dir`, so that a run that is cut leaves none. An entry at the name that is no regular file stays and is refused. Where no entry stands at the name, `retired` unlinks nothing by it: it syncs the directory, which carries an unlink that an earlier call made and no sync followed, and hands on the sync's error.
+///
+/// A retirement that is refused ahead of its unlink, at an entry that is no regular file or at an unlink that fails, leaves the record standing. One that fails behind its unlink, at the directory's sync, leaves no record at the name and hands on the sync's error.
 pub(super) fn retired(dir: &Path, name: &str) -> Result<(), String> {
     let failed = |error: io::Error| format!("{name}: {:?}", error.kind());
     match std::fs::symlink_metadata(dir.join(name)) {
@@ -116,11 +120,13 @@ pub(super) fn line(
     format!("{record}\n")
 }
 
-/// What `judged` reads of a record: the row, the count of the row's own requests, the open ahead of the counted work and the two lines. `count` is the record's `fills` for row `fill` and its `hits` for row `hit`, and `None` where the record holds no unsigned whole number for it. A line is `None` where the record holds no string for it.
+/// What `judged` reads of a record: the row, the count of the row's own requests, the seed and the concurrency, the open ahead of the counted work and the two lines. `count` is the record's `fills` for row `fill` and its `hits` for row `hit`. `count`, `seed` and `concurrency` are each `None` where the record holds no unsigned whole number for it, and a line is `None` where the record holds no string for it.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Read {
     pub(super) row: Row,
     pub(super) count: Option<u64>,
+    pub(super) seed: Option<u64>,
+    pub(super) concurrency: Option<u64>,
     pub(super) open: String,
     pub(super) reason_code: String,
     pub(super) format_version: u64,
@@ -128,24 +134,79 @@ pub(super) struct Read {
     pub(super) work: Option<String>,
 }
 
-/// `read` returns `None` for a text that is no JSON object with a row of `fill` or `hit`, the open's word and reason code as strings and its format version as an unsigned whole number.
+/// A member of the record that is judged as an unsigned whole number: a JSON integer token with no sign. Any other value in its place is no number, and is not read further.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Whole {
+    Number(u64),
+    Other(IgnoredAny),
+}
+
+impl Whole {
+    fn number(member: Option<Self>) -> Option<u64> {
+        match member {
+            Some(Self::Number(number)) => Some(number),
+            Some(Self::Other(_)) | None => None,
+        }
+    }
+}
+
+/// A member of the record that is judged as a string. Any other value in its place is no string.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Text {
+    Text(String),
+    Other(IgnoredAny),
+}
+
+impl Text {
+    fn text(member: Option<Self>) -> Option<String> {
+        match member {
+            Some(Self::Text(text)) => Some(text),
+            Some(Self::Other(_)) | None => None,
+        }
+    }
+}
+
+/// The members of a record that the checker reads, decoded by their names and their types. The decoding refuses a record that repeats one of them, where a map of JSON values would keep the last, and takes no object in a number's or a string's place.
+#[derive(Deserialize)]
+struct Stored {
+    row: String,
+    open: String,
+    reason_code: String,
+    format_version: u64,
+    #[serde(default)]
+    fills: Option<Whole>,
+    #[serde(default)]
+    hits: Option<Whole>,
+    #[serde(default)]
+    seed: Option<Whole>,
+    #[serde(default)]
+    concurrency: Option<Whole>,
+    #[serde(default)]
+    batch: Option<Text>,
+    #[serde(default)]
+    work: Option<Text>,
+}
+
+/// `read` returns `None` for a text that is no JSON object with a row of `fill` or `hit`, the open's word and reason code as strings and its format version as an unsigned whole number, and for an object that repeats a member the checker reads.
 pub(super) fn read(text: &str) -> Option<Read> {
-    let value: Value = serde_json::from_str(text).ok()?;
-    let record = value.as_object()?;
-    let word = |name: &str| record.get(name).and_then(Value::as_str).map(str::to_owned);
-    let number = |name: &str| record.get(name).and_then(Value::as_u64);
-    let row = Row::parse(&word("row")?)?;
+    let object = text.trim_start().starts_with('{');
+    let stored: Stored = serde_json::from_str(text).ok().filter(|_| object)?;
+    let row = Row::parse(&stored.row)?;
     let counted = match row {
-        Row::Fill => "fills",
-        Row::Hit => "hits",
+        Row::Fill => stored.fills,
+        Row::Hit => stored.hits,
     };
     Some(Read {
         row,
-        count: number(counted),
-        open: word("open")?,
-        reason_code: word("reason_code")?,
-        format_version: number("format_version")?,
-        batch: word("batch"),
-        work: word("work"),
+        count: Whole::number(counted),
+        seed: Whole::number(stored.seed),
+        concurrency: Whole::number(stored.concurrency),
+        open: stored.open,
+        reason_code: stored.reason_code,
+        format_version: stored.format_version,
+        batch: Text::text(stored.batch),
+        work: Text::text(stored.work),
     })
 }
