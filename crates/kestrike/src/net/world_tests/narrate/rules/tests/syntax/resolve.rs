@@ -1019,7 +1019,8 @@ impl<'a> Solver<'a> {
                     // through an import of the helper's own path. An import
                     // of another path can bind a module or a type and leave
                     // the call on the helper, so such a call fails the scan.
-                    let through = !function.associated
+                    let through = self.corpus.same_root(file, owner)
+                        && !function.associated
                         && namespace.is_some()
                         && imports.all(|(at, source)| {
                             source.split_last().is_some_and(|(imported, path)| {

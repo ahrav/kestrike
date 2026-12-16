@@ -4825,6 +4825,21 @@ fn binary_roots_and_forwarding_entries_name_one_item() {
     );
 }
 
+/// In `bin/tool.rs`, `crate::rules::send` resolves to the binary's
+/// `send`, so the scan attributes only `"actual"` to the library's helper.
+#[test]
+fn a_binary_root_import_names_the_binary_item() {
+    let library = (
+        "lib.rs",
+        "mod rules { fn send(rule: &'static str) { Failure::Violation(0, rule); } pub fn run() { send(\"actual\"); } }",
+    );
+    let tool = (
+        "bin/tool.rs",
+        "mod rules { pub(super) fn send(_: &str) {} }\nuse crate::rules::send;\nfn main() { send(\"decoy\"); }",
+    );
+    assert_ast_rules(ast_fixture(&[library, tool], false).scan(), &["actual"]);
+}
+
 /// The scan refuses a bare `send` call inside the block of a glob import,
 /// since the glob can rebind `send` over the module's or an outer block's
 /// function. The scan credits a bare `send` call outside the importing
