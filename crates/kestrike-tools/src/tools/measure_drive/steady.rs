@@ -6,7 +6,8 @@
 //! row from its intended time on, and behind a GET that missed the PUT of the same key with the
 //! key's content. A call answered `busy` keeps its place and is offered again on the next turn. A
 //! fill's row holds its GET's `intended_us`, the first offer of the PUT as `attempted_us`, the
-//! admission of the PUT as `start_us` and the turn that reads it published as `end_us`.
+//! admission of the PUT as `start_us` and the turn that reads it published as `end_us`. Both
+//! stamps of an offer are read behind the generation of the fill's content.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -43,9 +44,13 @@ impl<C: Client, W: Write> Run<'_, C, W> {
                 due += 1;
             }
             waiting.retain(|&at, attempted_us| {
-                let (request, start_us) = (&requests[at / 2], self.now());
-                let attempted_us = *attempted_us.get_or_insert(start_us);
+                let request = &requests[at / 2];
                 let op = if at % 2 == 0 { Op::Get } else { Op::Fill };
+                if op == Op::Fill {
+                    self.hold(request);
+                }
+                let start_us = self.now();
+                let attempted_us = *attempted_us.get_or_insert(start_us);
                 let Some(token) = self.offer(request, op) else {
                     return true;
                 };

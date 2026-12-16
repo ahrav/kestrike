@@ -11,15 +11,17 @@ pub const CONCURRENCY_MAX: u64 = 1024;
 pub const DURATION_MAX_S: u64 = 86_400;
 
 /// Every `Plan` holds values inside the bounds above, and one metadata size for each body size.
+/// The fields are private, so a `Plan` comes from [`Plan::new`] and [`Plan::read`] alone and no
+/// sibling file holds one outside those bounds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
-    pub(super) run: String,
+    run: String,
     /// The body size of each class, in the order of the tape's class numbers.
-    pub(super) object_bytes: Vec<usize>,
-    pub(super) metadata_bytes: Vec<usize>,
-    pub(super) concurrency: usize,
-    pub(super) steady_s: u64,
-    pub(super) saturation_s: u64,
+    object_bytes: Vec<usize>,
+    metadata_bytes: Vec<usize>,
+    concurrency: usize,
+    steady_s: u64,
+    saturation_s: u64,
 }
 
 fn bounded<T: TryFrom<u64>>(name: &str, value: u64, low: u64, high: u64) -> Result<T, String> {
@@ -61,6 +63,32 @@ impl Plan {
             steady_s: bounded("steady_s", steady_s, 1, DURATION_MAX_S)?,
             saturation_s: bounded("saturation_s", saturation_s, 1, DURATION_MAX_S)?,
         })
+    }
+
+    pub(super) fn run(&self) -> &str {
+        &self.run
+    }
+
+    /// The metadata size and the body size of `class`, and `None` for a class the plan holds no
+    /// size for.
+    pub(super) fn sizes(&self, class: u64) -> Option<(usize, usize)> {
+        let class = usize::try_from(class).ok()?;
+        Some((
+            *self.metadata_bytes.get(class)?,
+            *self.object_bytes.get(class)?,
+        ))
+    }
+
+    pub(super) fn concurrency(&self) -> usize {
+        self.concurrency
+    }
+
+    pub(super) fn steady_s(&self) -> u64 {
+        self.steady_s
+    }
+
+    pub(super) fn saturation_s(&self) -> u64 {
+        self.saturation_s
     }
 
     pub fn text(&self) -> String {

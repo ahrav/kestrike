@@ -13,7 +13,8 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// Runs the requests `next(at, now_us)` for `at` from 0, in that order, until `next` gives
     /// none and no request is in flight. The load puts each request's content and the other loops
     /// GET it. A request the client answers `busy` is offered again on the next turn. Row `at` of
-    /// `rows` is request `at`, with `intended_us` and `attempted_us` equal to its `start_us`.
+    /// `rows` is request `at`, with `intended_us` and `attempted_us` equal to its `start_us`. A
+    /// fill's `start_us` is read behind the generation of its content.
     ///
     /// # Errors
     ///
@@ -33,10 +34,15 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         let mut at = 0;
         loop {
             while flights.len() < concurrency {
-                let start_us = self.now();
-                let request = next(at, start_us);
-                let token = request.and_then(|request| self.offer(request, op));
-                let (Some(request), Some(token)) = (request, token) else {
+                let mut start_us = self.now();
+                let Some(request) = next(at, start_us) else {
+                    break;
+                };
+                if op == Op::Fill {
+                    self.hold(request);
+                    start_us = self.now();
+                }
+                let Some(token) = self.offer(request, op) else {
                     break;
                 };
                 let flight = Flight {
