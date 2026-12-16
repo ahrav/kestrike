@@ -61,10 +61,14 @@
 //! (`waitid` with `P_PIDFD`, which needs Linux 5.4), and only an exit or a
 //! death report settles the tool. The drop's
 //! reap of a killed tool blocks in `waitid` until the exit. Behind a failed
-//! read of standard output, a tool the run killed by PID while the open of
-//! its descriptor stays refused is awaited by PID, in waits that do not
-//! block, a millisecond apart, until its exit or the cleanup bound: that
-//! run answers the read's error, which records no tool left unreaped.
+//! read of standard output, the run awaits the tool it killed in `poll` on
+//! the confirmed descriptor, as a stop does. Where that wait cannot be
+//! made, the run waits on without blocking, a millisecond apart, until the
+//! tool's exit or the cleanup bound: through the confirmed descriptor
+//! where `poll` on it fails, with no wait by PID while that descriptor
+//! stands, and by PID where the kill went by PID and the open of the
+//! descriptor stays refused. That run answers the read's error, which
+//! records no tool left unreaped.
 //! After a wait
 //! error other than `ECHILD`, the runner stops signaling and waiting for
 //! the tool. Subsequent wait calls return that error.
@@ -386,8 +390,9 @@ impl Running {
     /// was observed; a run that returns on a [`pidfd`], `poll` or `fcntl`
     /// error keeps an unsettled tool for the drop's kill and reap, and a
     /// run whose read of standard output fails kills the tool and awaits its
-    /// reap inside the cleanup bound, as a stop does, and by PID where the
-    /// kill went by PID and the descriptor stays refused
+    /// reap inside the cleanup bound, as a stop does, and in waits that do
+    /// not block where `poll` on the confirmed descriptor fails or the kill
+    /// went by PID and the descriptor stays refused
     /// ([`settle_unread`](Self::settle_unread)), before it answers the
     /// read's error.
     /// Once its pipes close, a run whose tool a failed wait settled, at
@@ -474,11 +479,13 @@ impl Running {
     /// awaits its reap for the cleanup bound, as [`stop`](Self::stop) does,
     /// and gives up the runner's handle. A stop's refusal records whether
     /// the tool was reaped, and the read's error this run answers records
-    /// nothing of the tool. So where the kill went by PID and the open of
-    /// the descriptor is refused again, where a stop gives the tool up
-    /// behind one wait, the wait by PID is repeated until the exit or the
-    /// bound ([`Tool::reap_by_pid`]). A tool no signal reaches, and one a
-    /// failed wait settled, stay as they are.
+    /// nothing of the tool. So where that wait answers an error with the
+    /// tool unsettled, and a stop gives the tool up, the run waits on
+    /// without blocking until the exit or the bound
+    /// ([`Tool::reap_unpolled`]): through the confirmed descriptor where
+    /// `poll` on it failed, and by PID where the kill went by PID and the
+    /// open of the descriptor is refused again. A tool no signal reaches,
+    /// and one a failed wait settled, stay as they are.
     fn settle_unread(&mut self) {
         let Some(mut tool) = self.tool.take() else {
             return;
@@ -487,8 +494,9 @@ impl Running {
             return;
         }
         let until = Instant::now() + LIMITS.cleanup;
-        let _ended = tool.exit(until);
-        tool.reap_by_pid(until);
+        if tool.exit(until).is_err() {
+            tool.reap_unpolled(until);
+        }
     }
 }
 
@@ -610,18 +618,27 @@ impl Tool {
         }
     }
 
-    /// Waits by PID for the exit of a tool whose descriptor is
-    /// [`Process::Refused`] behind [`terminate`](Self::terminate), which
-    /// then sent its signal by PID: one wait that does not block each
+    /// Waits, without `poll`, for the exit of a tool that
+    /// [`exit`](Self::exit) left unsettled with an error behind
+    /// [`terminate`](Self::terminate): one wait that does not block each
     /// millisecond, until a wait settles the tool or fails, or `deadline`
-    /// passes. It sends no signal. The signal went out only while the
-    /// `SIGCHLD` disposition kept exited children waitable, so the tool
-    /// stays a child of this process until one of these waits reaps it,
-    /// under the conditions [`kill_by_pid`] states. A tool in any other
-    /// state gets no wait.
-    fn reap_by_pid(&mut self, deadline: Instant) {
-        while let Process::Refused(_) = self.process {
-            match settled_by(wait(&self.child, None, false)) {
+    /// passes. It sends no signal. A tool whose descriptor is
+    /// [`Process::Confirmed`], where `poll` on it failed, is awaited
+    /// through that descriptor alone, which names the tool whatever its
+    /// PID names by then. A tool whose descriptor is [`Process::Refused`]
+    /// got its signal by PID and is awaited by PID: the signal went out
+    /// only while the `SIGCHLD` disposition kept exited children waitable,
+    /// so the tool stays a child of this process until one of these waits
+    /// reaps it, under the conditions [`kill_by_pid`] states. A tool in any
+    /// other state gets no wait.
+    fn reap_unpolled(&mut self, deadline: Instant) {
+        loop {
+            let waited = match &self.process {
+                Process::Confirmed(descriptor) => wait(&self.child, Some(descriptor), false),
+                Process::Refused(_) => wait(&self.child, None, false),
+                Process::Unwaited(_) | Process::Reaped(_) | Process::Released(_) => return,
+            };
+            match settled_by(waited) {
                 Ok(Some(settled)) => self.process = settled,
                 Err(error) => self.process = Process::Unwaited(error),
                 Ok(None) => {
@@ -761,6 +778,10 @@ fn poll<const N: usize>(
     fds: [(Option<RawFd>, libc::c_short); N],
     left: Duration,
 ) -> io::Result<[bool; N]> {
+    #[cfg(test)]
+    if let Some(errno) = refused_poll() {
+        return Err(io::Error::from_raw_os_error(errno));
+    }
     let mut polled = fds.map(|(fd, events)| libc::pollfd {
         fd: fd.unwrap_or(-1),
         events,
@@ -1109,6 +1130,9 @@ thread_local! {
     /// answer that the tool runs, with no wait made, once the runner has recorded a signal, and
     /// whether it has recorded one since the hook was set.
     static HELD: std::cell::Cell<(usize, bool)> = const { std::cell::Cell::new((0, false)) };
+    /// The cases' hook on the calling thread: the error number each `poll` fails with, with no
+    /// call made, once the runner has recorded a signal.
+    static UNPOLLED: std::cell::Cell<Option<libc::c_int>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -1124,6 +1148,22 @@ pub(crate) fn acts() -> Vec<Act> {
 #[cfg(test)]
 pub(crate) fn hold_behind_signal(waits: usize) {
     HELD.set((waits, false));
+}
+
+/// Makes each `poll` of the runner on the calling thread fail with `errno`,
+/// with no call made, from the next signal [`hold_behind_signal`] counts
+/// from: the runner's wait in `poll` for the tool it signalled fails, and
+/// the polls of its capture ahead of the signal are the kernel's. `None`
+/// leaves every `poll` to the kernel again.
+#[cfg(test)]
+pub(crate) fn refuse_polls_behind_signal(errno: Option<libc::c_int>) {
+    UNPOLLED.set(errno);
+}
+
+/// The error number the hook answers this `poll` with.
+#[cfg(test)]
+fn refused_poll() -> Option<libc::c_int> {
+    UNPOLLED.get().filter(|_| HELD.get().1)
 }
 
 /// Whether the hook answers this wait, and counts the wait where it does.

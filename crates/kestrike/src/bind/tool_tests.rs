@@ -493,6 +493,50 @@ fn a_run_whose_output_read_fails_kills_a_live_tool_and_reaps_it_by_descriptor_or
     );
 }
 
+/// Behind a failed read of its standard output the run kills the tool and
+/// waits for it in `poll` on its confirmed descriptor. Where that `poll`
+/// fails with an error that is no interrupted call, the run waits on
+/// through the descriptor, without blocking, until the exit: it reaps the
+/// tool inside the cleanup bound, behind its one signal, and makes no wait
+/// and no signal by PID while the confirmed descriptor stands. The case's
+/// hooks answer the run's first wait behind its signal as a tool that
+/// still runs and fail each `poll` behind that signal with `ENOMEM`, so a
+/// run that gave the tool up at the failed `poll` leaves it a child of
+/// this process.
+#[test]
+fn a_run_whose_output_read_fails_reaps_a_killed_tool_whose_descriptor_poll_fails() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_output_read_fails_reaps_a_killed_tool_whose_descriptor_poll_fails",
+        CHILD_DEADLINE,
+        || {
+            let mut child = spawn_sh("exec sleep 60");
+            let pid = child.id();
+            let directory: OwnedFd = std::fs::File::open("/").expect("open /").into();
+            child.stdout = Some(directory.into());
+            let mut running = Running::new(child);
+            assert_eq!(tool::acts(), [OPENED, RUNNING], "new");
+            running.feed("");
+            tool::hold_behind_signal(1);
+            tool::refuse_polls_behind_signal(Some(libc::ENOMEM));
+            let started = Instant::now();
+            let error = (running.run()).expect_err("a run whose standard output cannot be read");
+            let took = started.elapsed();
+            tool::refuse_polls_behind_signal(None);
+            assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
+            let acts = tool::acts();
+            assert!(!is_child(pid), "the run left {pid} unreaped: {acts:?}");
+            let held = polled(By::Descriptor, Found::Running);
+            assert!(
+                acts.starts_with(&[BY_DESCRIPTOR, held]) && reaped_through_descriptor(&acts[1..]),
+                "one signal, then waits through the descriptor alone: {acts:?}"
+            );
+            assert!(took < LIMITS.cleanup, "the run took {took:?}");
+            drop(running);
+            assert_eq!(tool::acts(), [], "the drop acted on a tool the run settled");
+        },
+    );
+}
+
 fn assert_unstopped(error: &std::io::Error, pid: u32, stream: &str, errno: libc::c_int) {
     let cause = std::io::Error::from_raw_os_error(errno);
     assert_eq!(error.kind(), cause.kind(), "{error}");
