@@ -1176,6 +1176,34 @@ fn the_loader_reads_through_the_descriptor_it_judged_in_its_source() {
     assert_eq!(opens(&entry_of_the_name), (1, 0, 1));
 }
 
+/// The file rules run on the look ahead of the open that reads. The lease's case of them holds that only
+/// where a file system grants a lease: with no lease to keep, a file the caller can open is refused by the
+/// same rule behind the open. So the rule is held in the reader's source: one call of the rules on the look,
+/// whose refusal the reader returns, on a line above the one open of the held descriptor's entry. Each control
+/// is the same source with the call taken out, with its refusal dropped, and with the call behind that open.
+#[test]
+fn the_loader_runs_the_file_rules_on_the_look_ahead_of_the_open_that_reads_in_its_source() {
+    const LOOK: &str = "admit(look.uid(), look.mode(), look.len(), user)?;";
+    const HELD: &str = ".open(held);";
+    // The code lines that call the rules on the look and return a refusal, and whether the first of them
+    // stands above the first open of the held descriptor's entry.
+    let rules = |source: &str| {
+        let first = |text: &str| source.lines().position(|line| code_lines(line, text) == 1);
+        let above = first(LOOK)
+            .zip(first(HELD))
+            .is_some_and(|(look, held)| look < held);
+        (code_lines(source, LOOK), above)
+    };
+    let source = include_str!("config.rs");
+    assert_eq!(rules(source), (1, true));
+    let unjudged = source.replace(LOOK, "");
+    assert_eq!(rules(&unjudged), (0, false));
+    let unreturned = source.replace(LOOK, &LOOK.replace("?;", ";"));
+    assert_eq!(rules(&unreturned), (0, false));
+    let late = unjudged.replace(HELD, &format!("{HELD}\n    {LOOK}"));
+    assert_eq!(rules(&late), (1, false));
+}
+
 /// The directories above a file decide which file its name leads to, so the file's parent passes the crate's
 /// rule for a private directory ahead of any look at the file: a parent that its group or others can write
 /// is refused with the path that failed, for the configuration and for the key file alike.
