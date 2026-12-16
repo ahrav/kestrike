@@ -2,6 +2,9 @@
 //! expected revision, compares the saved receipt with it, and gives the derived receipt to
 //! credit. The saved receipt earns credit only where it is the derived one, so the judgment
 //! reads the lane's saved `credit.json` at no point.
+//!
+//! The judgment starts a judge only for a saved receipt that passes [`receipt_object_gap`] and a
+//! catalog whose every record passes the catalog's shape rule.
 
 use std::path::Path;
 
@@ -11,6 +14,7 @@ use super::credit::Refused;
 use super::evidence::named;
 use super::fault::Fault;
 use super::receipt::{LaneRun, build_receipt, declared_lanes, selection_args};
+use super::shapes::receipt_object_gap;
 use super::shared::{Crash, same_json};
 use crate::json::{Object, Text, Value};
 use crate::ownership;
@@ -21,6 +25,15 @@ const QUINT_SHARDS: &str = "shards";
 
 /// The judgments a lane's second judgment calls outside this module.
 pub trait LaneJudges {
+    /// `malformed_records` returns one `malformed-record` refusal for each item of the
+    /// checkout's catalog that the catalog's shape rule fails, in the catalog's order.
+    ///
+    /// # Errors
+    ///
+    /// `malformed_records` returns a fault where the checkout's committed inputs or the
+    /// catalog's records cannot be read.
+    fn malformed_records(&self) -> Result<Vec<Refused>, Fault>;
+
     /// `derive` returns the receipt the judge of `checker` derives from `evidence` at
     /// `revision`, under the profile `module` and for the shard runs of `run`, and whether the
     /// lane's `report.json` is the report of that judgment.
@@ -75,23 +88,30 @@ fn unbound(reason: Text) -> Refused {
 ///
 /// A Quint artifact with no `shards` directory holds no shard run to judge and is
 /// `saved-join-only`. A job with neither a checker judge, a fuzz lane nor [`selection_args`] is
-/// `unbound-lane`. For every other lane, a checker's receipt comes from `judges.derive` and
-/// any other from [`build_receipt`]; the derived receipt takes the saved receipt's `ci`. The
-/// refusals are `unbound-input` for a checker's `report.json` that differs from the derived
-/// report, `unbound-input` for a saved receipt that differs from the derived one by
-/// [`same_json`], and then those of `judges.credit` for the derived receipt. A receipt that
-/// cannot be derived or credited is one `unbound-input` with the reason.
+/// `unbound-lane`. For every other lane, the refusals of `judges.malformed_records` are the
+/// lane's refusals where there are any, and no judge derives or credits a receipt. Otherwise a
+/// checker's receipt comes from `judges.derive` and any other from [`build_receipt`]; the
+/// derived receipt takes the saved receipt's `ci`. The refusals are `unbound-input` for a
+/// checker's `report.json` that differs from the derived report, `unbound-input` for a saved
+/// receipt that differs from the derived one by [`same_json`], and then those of
+/// `judges.credit` for the derived receipt. A catalog whose records cannot be read, and a
+/// receipt that cannot be derived or credited, is one `unbound-input` with the reason.
 ///
 /// # Errors
 ///
-/// `recredit` returns a fault where the status of the `shards` directory cannot be read or the
-/// inventory's `qualified` lanes are no object of objects.
+/// `recredit` returns a `Crash` fault with the sentence of [`receipt_object_gap`] for a
+/// `receipt` that fails it, before it chooses or calls a judge. It returns a fault where the
+/// status of the `shards` directory cannot be read or the inventory's `qualified` lanes are no
+/// object of objects.
 pub fn recredit(
     judges: &dyn LaneJudges,
     expected: &Expectation<'_>,
     receipt: &Object,
     evidence: &Path,
 ) -> Result<Vec<Refused>, Fault> {
+    if let Some(gap) = receipt_object_gap(receipt) {
+        return Err(Fault::new("Crash", gap));
+    }
     let job = match receipt.get("job") {
         Some(Value::String(job)) => job.clone(),
         _ => Text::new(),
@@ -117,6 +137,17 @@ pub fn recredit(
             job.repr()
         );
         return Ok(vec![refused("unbound-lane", Value::String(reason))]);
+    }
+    let cannot = |fault: &Fault| {
+        unbound(text!(
+            "the lane's evidence cannot be judged again: ",
+            fault.reason()
+        ))
+    };
+    match judges.malformed_records() {
+        Ok(malformed) if malformed.is_empty() => {}
+        Ok(malformed) => return Ok(malformed),
+        Err(fault) => return Ok(vec![cannot(&fault)]),
     }
     let ci = receipt.get("ci").cloned().unwrap_or(Value::Null);
     let derive = || -> Result<(Value, bool), Fault> {
@@ -157,12 +188,7 @@ pub fn recredit(
     });
     let (derived, reported, judged) = match judged {
         Ok(judged) => judged,
-        Err(fault) => {
-            return Ok(vec![unbound(text!(
-                "the lane's evidence cannot be judged again: ",
-                fault.reason()
-            ))]);
-        }
+        Err(fault) => return Ok(vec![cannot(&fault)]),
     };
     let mut refusals = Vec::new();
     if !reported {
