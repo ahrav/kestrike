@@ -47,20 +47,24 @@ pub(super) fn usage(why: &str) -> i32 {
 }
 
 /// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash, which the start
-/// hands its owner's unit, with what a start's words arm of the writes record and, for a start that finds its
-/// cycle's writes record, what the reading ahead of its bind takes. The owner's own command builds it with no
-/// crash, no arming and no reading, and reads its words in [`owner_under`].
-pub(crate) struct Cased(
-    pub(crate) Binder,
-    pub(crate) Given,
+/// hands its owner's unit.
+pub(crate) struct Cased(pub(crate) Binder, pub(crate) Given);
+
+pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
+    Ok(Box::new(Cased(binder, Given::default())))
+}
+
+/// `Worded` is the owner object of a gated start: the gated cases' binder, [`Cased`], with what the start's
+/// words arm of the writes record and, for a start that finds its cycle's writes record, what the reading
+/// ahead of its bind takes. Its bind step makes that reading first, the words it hands the owner's unit and
+/// the names that unit reads are the binder's with the writes record's two, and every other call passes to
+/// the binder unchanged. The owner's own command takes the binder alone and reads its words in
+/// [`owner_under`].
+pub(crate) struct Worded(
+    pub(crate) Cased,
     pub(crate) hold::Armed,
     pub(crate) Option<Prebind>,
 );
-
-pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
-    let unarmed = hold::Armed::Nothing;
-    Ok(Box::new(Cased(binder, Given::default(), unarmed, None)))
-}
 
 /// `named` reads the instant the words of `var` name for a command of the network-disk kind. `root-slot-landed`
 /// names the completion of a cold open's second write into the root area, the point of a kind with no
@@ -92,14 +96,14 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
 /// carries what they arm. It reads the run and the cycle; the cell's readers of a start's and a tenure's record
 /// take a `Base` and read its run, cycle and state directory, so the other members stay empty. A start that
 /// finds its cycle's writes record also reads the device's node name and the limit, for the reading ahead of
-/// its bind, which waits [`READING_SHARE`] of the limit for the reading. It carries `crash`, what the start
-/// was given of the cycle's crash.
-pub(crate) fn worded(var: Var<'_>, binder: Binder, crash: Given) -> Result<Box<dyn Owner>, String> {
+/// its bind, which waits [`READING_SHARE`] of the limit for the reading. `cased` is the binder with what the
+/// start was given of the cycle's crash.
+pub(crate) fn worded(var: Var<'_>, cased: Cased) -> Result<Box<dyn Owner>, String> {
     let reader = Reader(var);
     let base = Base {
         run: reader.text("RUN")?,
         cycle: reader.number("CYCLE")?,
-        ..super::authority::based(binder.state_dir().to_path_buf())
+        ..super::authority::based(Steps::state_dir(&cased).to_path_buf())
     };
     let armed = arms(var, &base.state, (&base.run, base.cycle))?;
     let armed = written(armed, &base)?;
@@ -118,7 +122,7 @@ pub(crate) fn worded(var: Var<'_>, binder: Binder, crash: Given) -> Result<Box<d
         }
         hold::Armed::Nothing | hold::Armed::First(_) => None,
     };
-    Ok(Box::new(Cased(binder, crash, armed, ahead)))
+    Ok(Box::new(Worded(cased, armed, ahead)))
 }
 
 /// The part of a start's limit its reading takes: a quarter, of which the reading waits seven eighths for the
@@ -158,18 +162,12 @@ impl Steps for Cased {
         Steps::state_dir(&self.0)
     }
 
-    /// A start that finds its cycle's writes record reads the device through the kernel's node here, ahead of
-    /// the driver bind, which takes the node away. [`worded`] builds the reading for such a start alone. The
-    /// reading's outcome stands in its report and never ends the bind.
     fn bind(
         &self,
         serial: &str,
         manifest: &Manifest,
         allow_no_iommu: bool,
     ) -> Result<Option<Recorded>, Unbound> {
-        if let Some(ahead) = &self.3 {
-            ahead.read(Reads::host(&self.0), Steps::state_dir(&self.0), serial);
-        }
         Steps::bind(&self.0, serial, manifest, allow_no_iommu)
     }
 
@@ -211,13 +209,124 @@ impl Owner for Cased {
     fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Owner::passed(&self.0);
         passed.extend(self.1.passed());
-        passed.extend(self.2.instant().into_iter().flat_map(Instant::passed));
         passed
     }
 
     fn read_names(&self) -> Vec<String> {
         let mut names = Owner::read_names(&self.0);
         names.extend(Given::names());
+        names
+    }
+
+    fn recorded_serial(&self) -> Result<Option<String>, String> {
+        Owner::recorded_serial(&self.0)
+    }
+
+    fn release_within(
+        &self,
+        lock: OwnerLock,
+        serial: &str,
+        whole: Option<&Recorded>,
+        left: Left<'_>,
+        ahead: Ahead<'_>,
+    ) -> Result<Recorded, String> {
+        Owner::release_within(&self.0, lock, serial, whole, left, ahead)
+    }
+
+    fn parts_by_read(&self) -> bool {
+        Owner::parts_by_read(&self.0)
+    }
+}
+
+impl Reads for Worded {
+    fn host(&self) -> &Host {
+        Reads::host(&self.0)
+    }
+
+    fn held(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+    ) -> Result<Option<(Recorded, bool)>, String> {
+        Reads::held(&self.0, lock, pair)
+    }
+
+    fn resolved(&self, serial: &str) -> Result<Resolved, String> {
+        Reads::resolved(&self.0, serial)
+    }
+}
+
+impl Steps for Worded {
+    fn attached(&self, kind: &str) -> Result<(), String> {
+        Steps::attached(&self.0, kind)
+    }
+
+    fn state_dir(&self) -> &Path {
+        Steps::state_dir(&self.0)
+    }
+
+    /// A start that finds its cycle's writes record reads the device through the kernel's node here, ahead of
+    /// the driver bind, which takes the node away. [`worded`] builds the reading for such a start alone. The
+    /// reading's outcome stands in its report and never ends the bind.
+    fn bind(
+        &self,
+        serial: &str,
+        manifest: &Manifest,
+        allow_no_iommu: bool,
+    ) -> Result<Option<Recorded>, Unbound> {
+        if let Some(ahead) = &self.2 {
+            ahead.read(Reads::host(&self.0), Steps::state_dir(&self.0), serial);
+        }
+        Steps::bind(&self.0, serial, manifest, allow_no_iommu)
+    }
+
+    fn bound(
+        &self,
+        state: &Path,
+        binding: &Recorded,
+        boot: &str,
+        cpus: Option<Cpus>,
+    ) -> Result<(OwnerLock, Environment), Untenured> {
+        Steps::bound(&self.0, state, binding, boot, cpus)
+    }
+
+    fn release(
+        &self,
+        serial: &str,
+        whole: Option<&Recorded>,
+        left: Left<'_>,
+    ) -> Result<Recorded, String> {
+        Steps::release(&self.0, serial, whole, left)
+    }
+}
+
+impl Owner for Worded {
+    fn admitted(
+        &self,
+        lock: &OwnerLock,
+        pair: (&str, &str),
+        serial: &str,
+        whole: Option<&Recorded>,
+    ) -> Result<Recorded, Refused> {
+        Owner::admitted(&self.0, lock, pair, serial, whole)
+    }
+
+    fn case(&self) -> &'static str {
+        Owner::case(&self.0)
+    }
+
+    /// The binder's words, and the writes record's two where the start's words arm it. The instant's variable
+    /// carries one word, the crash's or the write path's, so at most one of the two readers hands it on.
+    fn passed(&self) -> Vec<(String, String)> {
+        let mut passed = Owner::passed(&self.0);
+        passed.extend(self.1.instant().into_iter().flat_map(Instant::passed));
+        passed
+    }
+
+    /// The binder's names, and of the writes record's two those the binder does not list: both readers read
+    /// the instant's variable, and the unit unsets each name once.
+    fn read_names(&self) -> Vec<String> {
+        let mut names = Owner::read_names(&self.0);
         let unlisted = |name: &String| !names.contains(name);
         let own: Vec<String> = (instant::read_names().into_iter())
             .filter(unlisted)
@@ -914,7 +1023,7 @@ pub(crate) fn start_under<U: super::super::cell::units::Units>(
         Ok(crash) => crash,
         Err(why) => return usage(&why),
     };
-    let kind = |binder: Binder, _: Option<&str>| worded(var, binder, crash);
+    let kind = |binder: Binder, _: Option<&str>| worded(var, Cased(binder, crash));
     commands::start_by(
         var,
         caller,

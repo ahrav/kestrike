@@ -13,7 +13,9 @@ use super::super::cell::owner::Opened;
 use super::super::cell::sim::{CYCLE, RUN};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::commands::{Cased, admitted, arms, earlier, owner_under, recorded, start_under, worded};
+use super::commands::{
+    Cased, Worded, admitted, arms, earlier, owner_under, recorded, start_under, worded,
+};
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
 use super::hold::{self, Armed, Arming, Header, WRITES, Writes};
@@ -478,9 +480,9 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
     }
     let worded_start = &source[source.find("\npub(crate) fn start_under<").unwrap()..];
     let worded_start = &worded_start[..worded_start.find("\n}\n").unwrap()];
-    let kind = "|binder: Binder, _: Option<&str>| worded(var, binder, crash)";
+    let kind = "|binder: Binder, _: Option<&str>| worded(var, Cased(binder, crash))";
     assert_eq!(worded_start.matches(kind).count(), 1, "{worded_start}");
-    assert_eq!(worded_start.matches("Cased(").count(), 0, "{worded_start}");
+    assert_eq!(worded_start.matches("Cased(").count(), 1, "{worded_start}");
     let mut cycle = Cycle::new();
     cycle.manifested();
     worded_as(&mut cycle, Some("event"), Some("segment-write"));
@@ -494,7 +496,7 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
         _ => {
             eprintln!("outside the host's PID namespace: the words come from the start's kind");
             let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
-            worded(&cycle.var(), binder, Given::default())
+            worded(&cycle.var(), Cased(binder, Given::default()))
                 .unwrap()
                 .passed()
         }
@@ -557,7 +559,7 @@ fn a_start_s_preflight_holds_a_standing_writes_record_to_a_start_that_left_both_
     worded_as(&mut cycle, None, Some("header-landed"));
     let preflight = || {
         let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
-        worded(&cycle.var(), binder, Given::default()).map(|owner| owner.passed())
+        worded(&cycle.var(), Cased(binder, Given::default())).map(|owner| owner.passed())
     };
     held_to_its_start(&cycle, &|| preflight().map(drop));
     let held = Instant::HeaderLanded;
@@ -711,9 +713,11 @@ fn the_owner_s_unit_sets_both_words_where_the_start_names_an_instant_and_unsets_
     let held = Instant::SegmentLanded;
     for named in [None, Some(held)] {
         let armed = named.map_or(Armed::Nothing, Armed::First);
-        let binder = Cased(
-            Binder::new(cycle.host.clone(), cycle.state.clone()),
-            Given::default(),
+        let binder = Worded(
+            Cased(
+                Binder::new(cycle.host.clone(), cycle.state.clone()),
+                Given::default(),
+            ),
             armed,
             None,
         );

@@ -25,7 +25,7 @@ use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::check::{READING_TAG, check_by};
-use super::commands::{Cased, recorded, start_under, worded};
+use super::commands::{Cased, Worded, recorded, start_under, worded};
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{Lingering, SECOND_BOOT, acts, judge, killed, rebooted, served};
 use super::hold::{self, Armed, Arming, Header, PIECE, Recording, Tenure, WRITES, Writes};
@@ -1201,7 +1201,7 @@ fn a_start_that_an_unreadable_header_refuses_leaves_no_report_and_the_check_read
             eprintln!("outside the host's PID namespace: the refusal comes from the start's kind");
         }
         let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
-        let refused = worded(&cycle.var(), binder, Given::default()).err();
+        let refused = worded(&cycle.var(), Cased(binder, Given::default())).err();
         let refused = refused.expect("the start's kind refuses the record");
         let why = format!("{WRITES} opens with no header of the record");
         assert!(
@@ -2341,7 +2341,11 @@ fn manifest(scratch: &Scratch) -> Manifest {
 /// scratch root binds nothing.
 fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>) -> Unbound {
     let binder = Binder::new(host.clone(), setup.state.clone());
-    let cased = Cased(binder, Given::default(), Armed::Later(HELD, 1), prebind);
+    let cased = Worded(
+        Cased(binder, Given::default()),
+        Armed::Later(HELD, 1),
+        prebind,
+    );
     let bound = Steps::bind(&cased, SERIAL, &manifest(scratch), false);
     bound.expect_err("a scratch host binds nothing")
 }
@@ -2402,7 +2406,8 @@ fn behind_a_killed_tenure_the_next_start_reads_each_settled_piece_back_and_check
     assert!(attaches > 0, "a line behind each attach");
     assert_eq!(report.profiles, vec![simulated; attaches]);
     let source = include_str!("commands.rs");
-    let bind = &source[source.find("\n    fn bind(\n").unwrap()..];
+    let worded_bind = &source[source.find("\nimpl Steps for Worded {").unwrap()..];
+    let bind = &worded_bind[worded_bind.find("\n    fn bind(\n").unwrap()..];
     let bind = &bind[..bind.find("\n    }\n").unwrap()];
     let read = bind.find("ahead.read(").expect("the reading");
     let driver = bind.find("Steps::bind(&self.0").expect("the binder's bind");
@@ -2868,7 +2873,7 @@ fn a_start_s_kind_reads_at_its_bind_step_only_beside_its_cycle_s_writes_record()
     let state = cycle.state.clone();
     let bind = |cycle: &Cycle| {
         let binder = Binder::new(cycle.host.clone(), cycle.state.clone());
-        let owner = worded(&cycle.var(), binder, Given::default()).unwrap();
+        let owner = worded(&cycle.var(), Cased(binder, Given::default())).unwrap();
         let bound = owner.bind(SERIAL, &manifest(&scratch), false);
         assert!(bound.is_err(), "a scratch host binds nothing");
     };

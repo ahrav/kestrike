@@ -2378,8 +2378,6 @@ fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_a
     let binder = super::commands::Cased(
         super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone()),
         super::instants::Given::default(),
-        super::hold::Armed::Nothing,
-        None,
     );
     let unit = super::super::cell::units::unit_name(&base, 1);
     let mut units = Lingering {
@@ -2796,7 +2794,7 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
     let var = cycle.var();
     let binder = super::super::cell::binding::Binder::new(cycle.host.clone(), cycle.state.clone());
     let given = Given::read(&var).unwrap();
-    let owner = super::commands::Cased(binder, given, super::hold::Armed::Nothing, None);
+    let owner = super::commands::Cased(binder, given);
     let handed = [vars[0], vars[1], ("STREAM_PACE_MS", "5")].map(named);
     assert_eq!(
         owner.passed(),
@@ -2923,7 +2921,7 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     let (start, _) = start.split_once("\n}\n").unwrap();
     let steps = [
         "Given::read(&instant::crash_words(var))",
-        "worded(var, binder, crash)",
+        "Cased(binder, crash)",
         "ahead_of_launch(exercise, workload_sha256, &crash)",
         "launch(exercise, held, manifest, units, binder, workload_sha256)",
         "behind_launch(exit, exercise, &crash)",
