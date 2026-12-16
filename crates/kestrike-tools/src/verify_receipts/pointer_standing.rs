@@ -2,9 +2,10 @@
 //! `credited` at the base and a lane-backed property `held-bounded` there keep each compared item
 //! as the base has it, unless the head resets the status or, for a property, names another
 //! commit in its `check`, which the head's own rule holds to the working tree. An entry the base
-//! lacks enters `open` or `unchecked`, a status rises beside no other edit of an entry of a
+//! lacks enters `open` or `unchecked`, a row comes to read `credited` over the record and the
+//! expected outcomes the base holds, a status rises beside no other edit of an entry of a
 //! ledger the run reads, and no row reads `credited` where a file under the base's
-//! `frozen_paths` differs. Each of the four is one function, called in that order; the rise is
+//! `frozen_paths` differs. Each of the five is one function, called in that order; the rise is
 //! judged over the ledgers of one run together.
 
 use super::fault::Fault;
@@ -150,6 +151,35 @@ fn entered(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) {
             refusals.push(ledger.refused(CHANGE, id, &reason));
         }
     }
+}
+
+/// `earned` refuses each row that the base holds under no credit and the head holds as
+/// `credited` where an item of its link differs between the merge base and the working tree:
+/// the record its judge names, or the expected outcome or the block of a case that record
+/// names. The change that credits a row changes nothing the credit rests on. The comparison
+/// sees the merge base, and not the commit a grader judged; a formal ledger holds no row.
+fn earned(
+    sides: (&Registered, &Registered),
+    then: &Value,
+    ledger: &Ledger,
+    refusals: &mut Vec<Refusal>,
+) -> Result<(), Fault> {
+    let (tree, base) = sides;
+    let member = Kind::Verification.member();
+    for (id, new) in entries(&ledger.doc, member) {
+        let rose = |old: &&Object| status(new) == Some(CREDITED) && status(old) != Some(CREDITED);
+        let Some(old) = entry(then, member, id).filter(rose) else {
+            continue;
+        };
+        let (was, is) = (row_items(base, old)?, row_items(tree, new)?);
+        if let Some(item) = differing(&was, &is, |_| Ok(true))? {
+            let reason = format!(
+                "the row comes to read credited, and {item} differs from the base's: the change that credits a row changes no item its credit rests on"
+            );
+            refusals.push(ledger.refused(CHANGE, id, &reason));
+        }
+    }
+    Ok(())
 }
 
 /// `settled` is `doc` without the members a change that raises a status may write: the `status`
@@ -310,6 +340,7 @@ pub(super) fn judgment(
     let then = then.unwrap_or(Value::Null);
     kept((tree, base), &then, ledger, refusals)?;
     entered(&then, ledger, refusals);
+    earned((tree, base), &then, ledger, refusals)?;
     let rise = risen(&then, ledger, refusals);
     if held && ledger.kind == Kind::Verification {
         thawed((tree, base), ledger, refusals)?;
