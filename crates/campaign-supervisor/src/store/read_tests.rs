@@ -888,3 +888,30 @@ fn a_list_s_lock_ends_with_its_handle_while_a_copy_of_its_descriptor_stays_open(
     drop(copy);
     assert_eq!(fs::read(&path).expect("the file reads"), b"first\nline\n");
 }
+
+#[test]
+fn an_output_measures_the_file_it_holds_and_gives_no_length_once_no_name_links_to_it() {
+    use std::io::Write;
+    let case = Case::new();
+    let held = super::HeldDir::open(&case.root).expect("the directory opens");
+    let output = held.create(&name("w0.stderr")).expect("the output file");
+    let (path, aside) = (case.root.join("w0.stderr"), case.root.join("aside"));
+    let mut writer = fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .expect("the output file opens");
+    writer.write_all(b"four").expect("the write");
+    assert_eq!(output.written().expect("the status query"), Some(4));
+    fs::rename(&path, &aside).expect("the output file moves aside");
+    fs::write(&path, b"another file").expect("another file at the name");
+    let copy = output.duplicate().expect("a second handle");
+    assert_eq!(copy.written().expect("the status query"), Some(4));
+    assert_eq!(output.reopened().expect("the held file reopens").len(), 4);
+    let failed = [(0, Outcome::Errno(libc::EIO))];
+    let (unread, reached) = scripted(failed, || output.written());
+    assert_eq!(reached, [Step::Stat]);
+    assert!(unread.expect("the run completes").is_err());
+    fs::remove_file(&aside).expect("the held file's last name goes");
+    assert_eq!(output.written().expect("the status query"), None);
+    assert_eq!(fs::read(&path).expect("the name reads"), b"another file");
+}

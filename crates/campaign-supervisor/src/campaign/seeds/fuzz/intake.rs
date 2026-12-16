@@ -606,7 +606,7 @@ impl<'a> Hold<'a> {
                     dir.rmdir(entry).map_err(held)?;
                 }
                 Ok(None) => {}
-                Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+                Err(error) if error.kind() == io::ErrorKind::NotADirectory => {
                     returned(&dir, entry, corpus)?;
                 }
                 Err(error) => return Err(unopened(entry, error)),

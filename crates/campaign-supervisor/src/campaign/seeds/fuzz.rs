@@ -250,7 +250,7 @@ struct Running {
     child: Child,
     pen: Arc<Pen>,
     /// The file its output goes to.
-    log: std::fs::File,
+    log: crate::store::Output,
     /// When the monitor kills the pen: the job's limit, or the time a stop
     /// came plus [`Bounds::grace`] when that is earlier.
     limit: Instant,
@@ -1375,8 +1375,8 @@ impl Session<'_> {
         command
             .args(&job.arguments)
             .stdin(Stdio::piped())
-            .stdout(log.try_clone().map_err(held)?)
-            .stderr(log.try_clone().map_err(held)?);
+            .stdout(log.stream().map_err(held)?)
+            .stderr(log.stream().map_err(held)?);
         job.beside.working_directory(&mut command).map_err(held)?;
         let mut child = crate::sys::spawn_leader(command).map_err(held)?;
         if let Err(error) = pen.admit(&child) {
@@ -1388,7 +1388,7 @@ impl Session<'_> {
         *slot.lock().expect("the slot lock is clean") = Some(Running {
             child,
             pen: Arc::clone(pen),
-            log: log.try_clone().map_err(held)?,
+            log: log.duplicate().map_err(held)?,
             limit: job.limit,
             killed: None,
             stopped: false,
@@ -1413,7 +1413,7 @@ impl Session<'_> {
             std::thread::sleep(WAIT);
         };
         pen.empty().map_err(held)?;
-        let output = crate::store::reopened(&log)?;
+        let output = log.reopened()?;
         let ended = Ended {
             status,
             killed,
@@ -1496,13 +1496,7 @@ impl Session<'_> {
                         let sent = crate::sys::terminate_child(&mut running.child);
                         running.stopped = !matches!(sent, Ok(false));
                     }
-                    let output = running.log.metadata().map_or(u64::MAX, |status| {
-                        use std::os::unix::fs::MetadataExt;
-                        match status.nlink() {
-                            0 => u64::MAX,
-                            _ => status.len(),
-                        }
-                    });
+                    let output = running.log.written().ok().flatten().unwrap_or(u64::MAX);
                     if let Some(bound) = self.bounds.passed(now, running.limit, output) {
                         // The kill repeats on each pass until the thread
                         // reaps the worker, so a failed kill is tried

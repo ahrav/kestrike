@@ -276,8 +276,35 @@ pub(crate) fn opened_host(path: &Path) -> Result<Option<Opened>, Unreadable> {
     opened(host_file(path))
 }
 
-pub(crate) fn reopened(file: &fs::File) -> Result<Opened, Unreadable> {
-    Opened::new(file.try_clone()?)
+/// [`HeldDir::create`] returns an `Output` that retains the job's output
+/// file descriptor.
+#[derive(Debug)]
+pub struct Output(fs::File);
+
+impl Output {
+    pub fn duplicate(&self) -> io::Result<Self> {
+        self.0.try_clone().map(Self)
+    }
+
+    pub fn stream(&self) -> io::Result<std::process::Stdio> {
+        self.0.try_clone().map(Into::into)
+    }
+
+    /// `written` measures the file held by `Output`, even if its name now
+    /// refers to another file. It returns `None` when the held file's
+    /// link count is 0.
+    pub fn written(&self) -> io::Result<Option<u64>> {
+        let status = step::call(Step::Stat, || self.0.metadata())?;
+        Ok((status.nlink() > 0).then_some(status.len()))
+    }
+
+    /// # Errors
+    ///
+    /// `reopened` propagates errors from [`Opened::new`] and returns
+    /// [`Unreadable::Io`] if descriptor duplication fails.
+    pub fn reopened(&self) -> Result<Opened, Unreadable> {
+        Opened::new(self.0.try_clone()?)
+    }
 }
 
 fn opened(file: io::Result<fs::File>) -> Result<Option<Opened>, Unreadable> {
@@ -1464,11 +1491,12 @@ impl HeldDir {
     /// # Errors
     ///
     /// `AlreadyExists` when `name` holds an entry, a symlink included.
-    pub fn create(&self, name: &super::Name) -> io::Result<fs::File> {
+    pub fn create(&self, name: &super::Name) -> io::Result<Output> {
         let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
         step::call(Step::Open, || {
             sys::open_beneath(&self.0, name.as_c_str(), flags, 0o600)
         })
+        .map(Output)
     }
 
     /// `command` starts its child in the held directory.
