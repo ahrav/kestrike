@@ -2048,9 +2048,12 @@ impl<'r> RouteWords<'r> {
     /// route the capture records nothing of, and keeps what such a route
     /// lists beyond a route of the device: `encap`, `nhid`, `dev`, and each
     /// `nexthop` with its `dev`. Behind an `encap` word it takes the word
-    /// after `link_dev`, `oif`, `iif`, `vrftable`, `endpoint`, `in`, `out`
-    /// and `xmit` as that word's name, of a device, a table or a program,
-    /// whatever it spells, and returns `None` where the name is missing.
+    /// after `link_dev`, `oif`, `iif`, `vrftable`, `lookup`, `endpoint`,
+    /// `in`, `out` and `xmit` as that word's name, of a device, a table or
+    /// a program, whatever it spells, and returns `None` where the name is
+    /// missing. Those nine are the words of a block that iproute2's source
+    /// prints a name behind; the name behind a word that a later release
+    /// of iproute2 adds is read by its spelling, as a word of the route.
     /// The name behind `endpoint`, `in`, `out` and `xmit` is a program's
     /// annotation, which may run on over further words, so the read marks
     /// such a route ([`annotated`](Self::annotated)).
@@ -2129,7 +2132,7 @@ impl<'r> RouteWords<'r> {
                 "encap" if !strict => route.encap = true,
                 // A word of an encapsulation block that takes a name, of a device, a table or a program,
                 // takes it whatever it spells, so that no name reads as an attribute of the route.
-                "link_dev" | "oif" | "iif" | "vrftable" if !strict && route.encap => {
+                "link_dev" | "oif" | "iif" | "vrftable" | "lookup" if !strict && route.encap => {
                     words.next()?;
                 }
                 // A program's annotation prints as it stands: its first word is taken here, and the

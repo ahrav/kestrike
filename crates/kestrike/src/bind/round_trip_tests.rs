@@ -1456,6 +1456,38 @@ fn a_table_s_or_a_program_s_name_in_a_seg6local_block_takes_no_word_of_its_route
     }
 }
 
+/// A `seg6` block ends with `lookup` and its table, under the name the
+/// host's table names file gives it, and the capture takes that name
+/// whatever it spells, so the words behind it stay the route's own. A
+/// table named `nexthop` leaves the route's `src` its own: a main-table
+/// route of another device whose `src` is the ENI's address refuses the
+/// bind, since the kernel removes it with the address. A table named
+/// `metric` takes no word for a metric: a route with no metric to a
+/// recorded destination stands under the recorded route's key and refuses
+/// the bind, and a route of another device keeps its device and admits
+/// it. The controls admit the bind: the first route with another device's
+/// address as its `src`, and the second with a metric of its own.
+#[test]
+fn a_table_s_name_behind_lookup_in_a_seg6_block_takes_no_word_of_its_route() {
+    const BLOCK: &str = "encap seg6 mode encap segs 1 [ fc00::1 ] lookup";
+    let listed = format!("{PREFIX_ROUTE}10.9.0.0/16 via 10.0.1.1 \n");
+    let bound = |host: &str| released_beside(PRIMARY, &listed, &format!("{host} \n")).is_some();
+    let hosts = [
+        format!("10.50.0.0/16  {BLOCK} nexthop via 10.1.1.1 dev d1 src 10.0.1.5"),
+        format!("10.9.0.0/16  {BLOCK} metric via 10.1.1.1 dev d1"),
+        format!("10.50.0.0/16  {BLOCK} metric dev other0 scope link"),
+        format!("10.50.0.0/16  {BLOCK} nexthop via 10.1.1.1 dev d1 src 10.1.1.5"),
+        format!("10.9.0.0/16  {BLOCK} metric via 10.1.1.1 dev d1 metric 7"),
+    ];
+    assert_eq!(
+        hosts.each_ref().map(|host| bound(host)),
+        [false, false, true, true, true],
+        "(the route's own source behind a table named `nexthop`, no metric behind a table named \
+         `metric`, the device behind that name, another device's source, a metric of the route's own): \
+         whether the bind is admitted beside {hosts:#?}"
+    );
+}
+
 /// `ip` prints the annotation of a program an `encap bpf` block names as
 /// it stands, and one that holds spaces prints as words the capture cannot
 /// tell from the route's own. The capture therefore reads no word of a

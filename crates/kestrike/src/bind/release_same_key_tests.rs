@@ -886,6 +886,7 @@ fn a_route_with_an_encapsulation_holds_every_key_of_its_destination_and_is_not_t
         ("seg6local action End.X nh6 fc00::1 oif", Ok(())),
         ("seg6local action End.X nh6 fc00::1 iif", Ok(())),
         ("seg6local action End.DT4 vrftable", Ok(())),
+        ("seg6 mode encap segs 1 [ fc00::1 ] lookup", Ok(())),
         ("seg6local action End.BPF endpoint", annotated),
         ("bpf in", annotated),
         ("bpf out", annotated),

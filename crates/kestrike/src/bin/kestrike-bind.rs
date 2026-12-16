@@ -137,7 +137,12 @@
 //! `network` step with the mappings file kept where it holds such an IPv4
 //! route: a host that holds a route with a program binds no ENI, and one
 //! that holds an IPv4 route with a program releases none, until that route
-//! is gone. Two
+//! is gone. A bind and a release take the word behind `link_dev`, `oif`,
+//! `iif`, `vrftable` and `lookup` of a tunnel encapsulation as the name of
+//! a device or a table, whatever it spells; these five and the four that
+//! name a program are the words iproute2's source prints a name behind,
+//! and the name behind a word that a later release of iproute2 adds is
+//! read by its spelling, as a word of the route. Two
 //! interfaces in one subnet hold prefix routes under one destination, so
 //! give the ENI's addresses a `metric` of their own. Any IPv6 route of
 //! the ENI other than the kernel's entries of its link-local address also
