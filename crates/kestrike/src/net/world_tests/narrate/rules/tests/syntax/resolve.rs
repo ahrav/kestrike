@@ -317,10 +317,23 @@ impl Corpus {
                 }
                 _ => None,
             });
+        // A named import of an inner block hides the outer ones; a glob
+        // adds names, so every enclosing scope's globs stay in the read.
         let innermost = scoped.clone().filter_map(|(_, _, start)| start).max();
         scoped
-            .filter(move |(_, _, start)| *start == innermost)
+            .filter(move |(_, _, start)| name == "*" || *start == innermost)
             .map(|(at, source, _)| (at, source))
+    }
+
+    /// Whether a glob import of a block that holds the site is in scope.
+    fn block_glob(&self, file: usize, site: &Site) -> bool {
+        self.files[file].found.iter().any(|(at, event)| {
+            matches!(event, Event::PathImport { name, block: Some((start, end)), .. }
+                if name == "*"
+                    && at.inline == site.inline
+                    && !self.pruned[file][at.owner]
+                    && (start..=end).contains(&&site.place))
+        })
     }
 
     fn imported(&self, file: usize, site: &Site, name: &str, include_block: bool) -> bool {
@@ -493,6 +506,17 @@ impl<'a> Solver<'a> {
                 .all(|target| target.as_ref() == Some(&first))
                 .then_some(first)
         });
+        // A block's glob import stands nearer than the module's items and an
+        // outer named import, so its module's declaration ties the module's
+        // own, and a named import beside it fails the scan.
+        let block_glob = prefix.is_empty() && self.corpus.block_glob(file, site);
+        if block_glob && imported {
+            return self.error(
+                file,
+                site,
+                &format!("cannot resolve glob-imported rule constant {name}"),
+            );
+        }
         let globs: Vec<_> = if prefix.is_empty() && !imported {
             self.corpus
                 .imports(file, site, "*", true, true)
@@ -523,7 +547,7 @@ impl<'a> Solver<'a> {
                         } else if other == file && target == group {
                             0
                         } else if globs.contains(&Some(target.clone())) {
-                            1
+                            usize::from(!block_glob)
                         } else {
                             usize::MAX
                         };
@@ -593,6 +617,15 @@ impl<'a> Solver<'a> {
             ),
             [] => self.error(file, site, &format!("no string constant {name}")),
             [(_, false, _, _), ..] if globs.iter().any(Option::is_none) => {
+                self.error(
+                    file,
+                    site,
+                    &format!("cannot resolve glob-imported rule constant {name}"),
+                );
+            }
+            // A glob of a scanned module can re-export the name from outside
+            // the scan, so the remote fallback does not stand beside it.
+            [(usize::MAX, ..), ..] if !globs.is_empty() => {
                 self.error(
                     file,
                     site,

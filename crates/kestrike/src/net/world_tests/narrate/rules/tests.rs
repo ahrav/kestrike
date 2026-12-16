@@ -3957,3 +3957,40 @@ fn a_dead_route_contributes_no_owner_and_drops_its_children() {
         assert!(report.failures.is_empty(), "{sources:?}: {report:?}");
     }
 }
+
+/// A block's glob import adds names beside the module's and outer globs:
+/// each enclosing glob stays in the read, a block glob's module ties the
+/// module's own constant, and a named import beside a block glob fails
+/// the scan. A glob of a scanned module can re-export the name from
+/// outside the scan, so no remote fallback stands beside it.
+#[test]
+fn a_block_glob_import_stands_nearer_than_the_module() {
+    let remote = ("remote.rs", "pub const RULE_TEXT: &str = \"remote\";");
+    for (source, ending) in [
+        (
+            "mod other { wrap!(RULE_TEXT); }\nuse other::*;\npub fn run() { use std::fmt::*; Failure::Violation(0, RULE_TEXT); }",
+            "opaque wrap can declare rule constant RULE_TEXT",
+        ),
+        (
+            "const RULE_TEXT: &str = \"own\";\nmod other { pub const RULE_TEXT: &str = \"other\"; }\npub fn run() { use other::*; Failure::Violation(0, RULE_TEXT); }",
+            "ambiguous rule constant RULE_TEXT",
+        ),
+        (
+            "mod named { pub const RULE_TEXT: &str = \"named\"; }\nmod other { pub const RULE_TEXT: &str = \"other\"; }\nuse named::RULE_TEXT;\npub fn run() { use other::*; Failure::Violation(0, RULE_TEXT); }",
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+        (
+            "mod known { pub use external::*; }\nuse known::*;\npub fn run() { Failure::Violation(0, RULE_TEXT); }",
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+    ] {
+        let report = ast_fixture(&[("fixture.rs", source), remote], false).scan();
+        assert_ast_refusal(&report, ending);
+    }
+    for source in [
+        "const RULE_TEXT: &str = \"own\";\nmod other { pub const RULE_TEXT: &str = \"other\"; }\nuse other::*;\npub fn run() { Failure::Violation(0, RULE_TEXT); }",
+        "const RULE_TEXT: &str = \"own\";\nmod other { pub const X: u8 = 0; }\npub fn run() { use other::*; Failure::Violation(0, RULE_TEXT); }",
+    ] {
+        assert_ast_rules(ast_scan(source), &["own"]);
+    }
+}
