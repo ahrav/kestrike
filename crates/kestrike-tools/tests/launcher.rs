@@ -3612,3 +3612,20 @@ fn a_caller_s_readonly_function_named_refuse_ends_the_call_with_status_126() {
         assert!(!tree.at("marks").exists(), "{row}: a planted function ran");
     }
 }
+
+#[test]
+fn a_top_level_whose_path_holds_a_line_feed_builds_nothing() {
+    let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
+    let parent = tree.at("line\nfeed");
+    fs::create_dir(&parent).expect("the directory is made");
+    fs::rename(tree.at("top"), parent.join("top")).expect("the top level moves");
+    symlink(parent.join("top"), tree.at("top")).expect("the link is made");
+    let line = "the top level's path holds a line feed";
+    let output = tree.call(&["scan-weakened-tests"]);
+    refused_early(&tree, "a shared build", &output, line);
+    let fresh = tree.at("fresh");
+    fs::create_dir(&fresh).expect("the directory is made");
+    let fresh = fresh.display().to_string();
+    let output = tree.call(&["--fresh-build", &fresh, "scan-weakened-tests"]);
+    refused_early(&tree, "a fresh build", &output, line);
+}

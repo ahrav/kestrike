@@ -158,6 +158,7 @@ prepare() {
   done
   CDPATH='' cd -P -- "${source%/*}/.." || fail "cannot find the top level"
   top=$PWD
+  [[ $top != *$'\n'* ]] || fail "the top level's path holds a line feed"
 
   # After optional leading spaces and tabs, `STABLE: "` introduces a pin: the nonempty text before the next
   # `"` on the same line. A line ends at a line feed or a carriage return. The text is split at each `"`, so
