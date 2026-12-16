@@ -5725,3 +5725,96 @@ fn a_retry_whose_sample_a_later_sample_of_its_tenure_refuses_vouches_for_no_capt
     let admitted = check(&behind(2).0);
     assert!(matches!(admitted, Verdict::Pass(_)), "{admitted:?}");
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Current {
+    UntilBehindTheExpiryEnd,
+    UntilAheadOfTheExpiryEnd,
+    Never,
+}
+
+fn evicted_beside_a_fill_around_an_expiry_end(current: Current) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let publish = |s: &mut Script, fill: Option<OpId>| {
+        if let Some(fill) = fill {
+            let open = s.open(fill, ActionKind::Publish, K, Some(B));
+            s.close(open, Some(Outcome::Acknowledged));
+        }
+    };
+    let mut s = Script::new();
+    let first = s.begin_publish(K, A, BODY, Some(1));
+    s.close_custody(first, timed_out);
+    s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.activate(RECOVERED, Some(T1_SECOND), None);
+    let retry = s.begin_publish(K, A, BODY, Some(3));
+    s.close_custody(retry, timed_out);
+    let open = s.begin_lookup(K, ClockSample::Seconds(1));
+    let hit = s.end_lookup(open, HIT, Some(A));
+    s.deliver(hit, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    let mut fill = (current != Current::Never).then(|| s.fill(K, B, BODY));
+    let evicting = s.begin_ended(K, A, VisibilityCause::Eviction);
+    if current == Current::UntilAheadOfTheExpiryEnd {
+        publish(&mut s, fill.take());
+    }
+    s.ended(K, A, VisibilityCause::Expiry);
+    s.close(evicting, None);
+    publish(&mut s, fill);
+    (s.finish(), hit)
+}
+
+/// The key model refuses a logical eviction of a resident label while a fill of the key is current, so an
+/// eviction that such a fill orders behind the expiry end leaves that end ahead of the retry's deadline.
+#[test]
+fn an_eviction_that_a_current_fill_orders_behind_the_expiry_end_excuses_no_end() {
+    let beside = |current: Current| {
+        let (served, hit) = evicted_beside_a_fill_around_an_expiry_end(current);
+        let rows: Vec<_> = served.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let ends: Vec<_> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::VisibilityEnded)
+            .collect();
+        let [expired, evicting] = ends[..] else {
+            panic!("an expiry end inside an eviction end: {ends:?}");
+        };
+        let retry = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Publish && row.label == Some(A))
+            .nth(1)
+            .expect("the cold tenure's retry");
+        let fill = (rows.iter()).find(|row| row.kind == ActionKind::Fill && row.label == Some(B));
+        let publication =
+            (rows.iter()).find(|row| row.kind == ActionKind::Publish && row.label == Some(B));
+        assert_eq!((retry.deadline, log.tag(retry)), (Some(3), T1_SECOND));
+        assert_eq!(expired.cause, Some(VisibilityCause::Expiry));
+        assert!(evicting.is_logical_eviction() && evicting.records_event());
+        assert_eq!(
+            (log.tag(expired), log.tag(evicting)),
+            (T1_SECOND, T1_SECOND)
+        );
+        assert!(evicting.invoked < expired.responded && expired.responded < evicting.responded);
+        assert_eq!(
+            fill.is_some() && publication.is_some(),
+            current != Current::Never
+        );
+        if let (Some(fill), Some(publication)) = (fill, publication) {
+            assert_eq!(fill.op, publication.op, "{current:?}");
+            assert_eq!(fill.outcome, Some(Outcome::Acknowledged), "{current:?}");
+            assert_eq!(publication.outcome, Some(Outcome::Acknowledged));
+            assert_eq!((log.tag(fill), fill.key()), (T1_SECOND, Some(K)));
+            assert!(fill.responded < evicting.invoked, "{current:?}");
+            assert_eq!(
+                expired.responded < publication.invoked,
+                current == Current::UntilBehindTheExpiryEnd,
+                "{current:?}"
+            );
+        }
+        (served, hit)
+    };
+    let (served, hit) = beside(Current::UntilBehindTheExpiryEnd);
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
+    for excused in [Current::UntilAheadOfTheExpiryEnd, Current::Never] {
+        let legal = check(&beside(excused).0);
+        assert!(matches!(legal, Verdict::Pass(_)), "{excused:?}: {legal:?}");
+    }
+}

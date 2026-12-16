@@ -909,7 +909,11 @@ impl Member<'_> {
     /// in `tenure` that [`precedes`] orders after such a removal and before
     /// `ended` makes the label resident again ([`Member::resupplied`]), so
     /// the removal counts only
-    /// for an end that some legal order places ahead of that restore. An
+    /// for an end that some legal order places ahead of that restore. A
+    /// logical eviction that selects the member resident takes effect
+    /// behind one end of each current fill of the key
+    /// ([`Member::awaited`]), so it counts only when, for each such fill,
+    /// at least one end can precede `ended`. An
     /// invalidation that
     /// names the publication's version covers it when it may take effect in
     /// `tenure` or below. An unversioned invalidation covers it when it may
@@ -928,13 +932,15 @@ impl Member<'_> {
             }
         };
         let covering = |row: &Row| self.covering(row, publication, ended, tenure);
+        let behind = |end: &&Row| precedes(self.live, ended, end, tenure, self.log);
         !self.live.iter().any(|row| {
             let sampled =
                 row.samples_clock() && admits(row) && expired(publication.deadline, row.clock);
             let removed = self.removes(row, tenure)
                 && !(row.kind == ActionKind::VisibilityEnded
                     && row.cause == Some(VisibilityCause::Expiry))
-                && !self.resupplied(row, ended, tenure);
+                && !self.resupplied(row, ended, tenure)
+                && !(self.awaited(row, tenure).iter()).any(|ends| ends.iter().all(behind));
             let covering = row.kind == ActionKind::Invalidate
                 && row.key() == publication.key()
                 && match row.covers {
