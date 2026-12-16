@@ -2,6 +2,18 @@
 //! checkpoint and closes, and its successor attaches the same media warm
 //! from the record that names that checkpoint.
 //!
+//! `WARM_LOADS` lists the `wl` histories below. `collision-behind-restart`
+//! stands outside it and in no catalog: it is the restart run of the
+//! boundary-collision case, and `stranger_behind_restart` builds its
+//! scenario for the tests of `net/world_tests/boundary`. Its tenure
+//! publishes a pass over key 1 alone and closes, and its successor loads
+//! that checkpoint warm, serves key 1 and passes the restore judgment of its
+//! `judge-warm` step. Client 1 then reads a key nothing was published
+//! under, and the world's read action judges that read by the rule "a hit
+//! of a version no linearized fill published", array `ORACLE` of
+//! `crates/kestrike/src/net/world_tests/narrate/rules.rs`, under
+//! `Obligation::History`.
+//!
 //! - `wl1-closed-pass-lost`: key 2 is filled and published, a capture pass
 //!   is published, the tenure's suffix opens, key 3 is filled and published,
 //!   the storage closes and drains, and a second pass is attempted after the
@@ -235,6 +247,7 @@ pub(super) const RELAUNCHED: &str = "owner relaunched warm";
 pub(super) const LOADED_OPEN: &str = "the warm load ended Open";
 pub(super) const LOOKED_UP: &str = "each published key was looked up";
 const ALL_SERVED: &str = "every published key served";
+const STRANGER_MISSING: &str = "the stranger's read ended Missing";
 pub(super) const KEPT: &str = "the warm load kept every captured entry";
 const RESTORED: &str = "every published key restored";
 const UNJUDGED: &str = "the warm load reached no restart verdict";
@@ -1366,6 +1379,68 @@ pub(super) fn look_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
     }
 }
 
+/// The client's end of a link, as a link capture's `toward` names it.
+const TOWARD_CLIENT: usize = 0;
+
+/// Issues client 1's GET as `old_get` does and, on the turn the client
+/// admits it, puts a passive tap on client 1's link to the living owner
+/// through `pressured_gets::set_rules`. From that turn the link captures
+/// each datagram it is handed while both its ends live: the kind of its
+/// frame, its direction and its committed decision. The tap changes no
+/// decision, so the request and every frame of its answer stand in the
+/// captures [`requested_without_data`] reads; a datagram that packs
+/// several GET frames is captured once, as a GET. The tap replaces the
+/// link's chain, so the link must hold neither a rule nor a tap of its
+/// own.
+fn tapped_get(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    let issued = old_get(world, now);
+    if issued != STAY {
+        assert!(
+            world.scene.nets[1].borrow().rules().is_empty(),
+            "the tap replaces the chain of client 1's link"
+        );
+        super::pressured_gets::set_rules(world, Vec::new());
+    }
+    issued
+}
+
+/// Whether client 1's link, tapped by [`tapped_get`], was handed the GET
+/// toward the owner and no DATA frame toward the client, carried or
+/// dropped, with every frame since the tap captured. A DATA frame counts
+/// whatever the client did with it: a client that ends a GET on an ERROR
+/// drops the fragments it had not handed out, so its report of the read
+/// shows none of them.
+fn requested_without_data(world: &Mixed<'_, '_, '_>) -> bool {
+    let net = world.scene.nets[1].borrow();
+    let chain = net.rules();
+    let handed = |kind: Kind, to_client: bool| {
+        let matches = |capture: &super::super::super::rules::Capture| {
+            capture.kind == Some(kind) && (capture.toward == TOWARD_CLIENT) == to_client
+        };
+        chain.captures().iter().any(matches)
+    };
+    chain.overflow().is_none() && handed(Kind::Get, false) && !handed(Kind::Data, true)
+}
+
+/// Collects client 1's GET, a read of the stranger key under a plan that
+/// sets `read_stranger`, through the world's read action, which judges the
+/// outcome and the bytes by `misread` and records a failure itself. Nothing
+/// registers the stranger key, so a complete read of it fails the run
+/// through the rule "a hit of a version no linearized fill published";
+/// `Plant::UnpublishedHit` turns a `Missing` read into such a complete
+/// read. A read that ended `Missing` with no byte handed to the client's
+/// application, whose request the tapped link was handed and toward whose
+/// client the link was handed no DATA frame ([`requested_without_data`]),
+/// marks `STRANGER_MISSING`; any other ending that the read action left
+/// unjudged ends the run Unsuccessful under that mark.
+fn collect_stranger(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
+    world.read(1);
+    let get = world.gets[1].as_ref().expect("the stranger's GET");
+    let missed = get.outcome == Some(Outcome::Missing) && get.bytes.is_empty();
+    let bare = requested_without_data(world);
+    premised(world, missed && bare, STRANGER_MISSING)
+}
+
 /// `CUT` stands for the published checkpoint together with the suffix the
 /// first tenure opened after it. The judgment asserts a captured row for each
 /// key the first tenure acknowledged. A key counts as restored from one of
@@ -1694,6 +1769,79 @@ const RELAUNCHED_STEPS: [Step; 5] = [
     step("judge-warm", always, judge_warm),
     JUDGE,
 ];
+
+/// The script of [`STRANGER_BEHIND_RESTART`]. The pass cuts key 1 alone,
+/// the resident object the warm-load state starts with. The restore
+/// judgment runs ahead of the stranger's read, so a successor that did not
+/// restore and serve key 1 ends the run before that read is issued.
+const STRANGER_STEPS: [Step; 10] = [
+    step("arm", always, arm_warm),
+    step("start-pass", always, start_pass),
+    step("publish-pass", pass_ready, publish_pass),
+    step("close-owner", always, close_first),
+    step("relaunch", relaunchable, relaunch_warm),
+    step("look-up", look_ready, look_up),
+    step("judge-warm", always, judge_warm),
+    step("get-stranger", active_get, tapped_get),
+    step("collect-stranger", old_decided, collect_stranger),
+    JUDGE,
+];
+
+const STRANGER_WITNESSES: &[&str] = &[
+    ADMITTED,
+    PASS_STARTED,
+    PASS_PUBLISHED,
+    OWNER_CLOSED,
+    RELAUNCHED,
+    LOADED_OPEN,
+    LOOKED_UP,
+    ALL_SERVED,
+    KEPT,
+    STRANGER_MISSING,
+];
+
+/// The restart run of the boundary-collision case, whose scenario
+/// [`stranger_behind_restart`] builds and which no catalog lists. A tenure
+/// publishes a capture pass that holds key 1 and closes, and its successor
+/// loads that checkpoint warm. The successor serves key 1 its exact bytes,
+/// and client 1 then reads the stranger key, which nothing was published
+/// under. The marks hold an `Open` load, key 1 restored and served, and
+/// the stranger's read ended `Missing` with no byte handed to the client
+/// and no DATA frame handed to the client's link from the read's issue on.
+///
+/// Property: "a hit of a version no linearized fill published", array
+/// `ORACLE` of `crates/kestrike/src/net/world_tests/narrate/rules.rs`,
+/// under `Obligation::History`: a read of the stranger key that completes
+/// fails the run through it. The world's read action judges that rule.
+/// The history declares the family's own obligation, `Obligation::Restart`,
+/// which `judge-warm` judges over key 1's restore row. The obligation
+/// record `a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16`
+/// of `verification/obligations.json` states the run and its limits.
+static STRANGER_BEHIND_RESTART: History = warm_load(
+    "collision-behind-restart",
+    &STRANGER_STEPS,
+    STRANGER_WITNESSES,
+    Expect::Pass,
+);
+
+/// The scenario of [`STRANGER_BEHIND_RESTART`] under `root`: the history's
+/// plan with client 1's read turned from the resident key to the stranger
+/// key. With `collide`, each incarnation's index hashes the stranger key to
+/// key 1's word, so the successor's read of the stranger key finds the
+/// restored entry of key 1; without it every key hashes apart.
+pub(in super::super) fn stranger_behind_restart(
+    root: u64,
+    collide: bool,
+) -> super::super::bundle::Scenario {
+    let (profile, plan, goal) = scenario_of(&STRANGER_BEHIND_RESTART, root);
+    let plan = Plan {
+        read_resident: false,
+        read_stranger: true,
+        collide,
+        ..plan
+    };
+    (profile, plan, goal)
+}
 
 const WL1_ATTEMPTED: [Step; 18] = joined(
     [

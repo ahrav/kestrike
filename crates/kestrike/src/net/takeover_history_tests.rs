@@ -22,9 +22,12 @@
 //! preempt, the device has not executed it when the fence lands, and the script ends it as it ends a command issued
 //! behind the preempt, since the simulated device draws no line between the two. That history names the premise the
 //! script stands for there, END-foreign, and establishes it no more than any other history does. The same script
-//! ends a waiting read after hand removal in the fenced arm of `fleet::host_tests::window_step`. The device's
-//! Reservation Report is answered from a table of the tenure's own, which shows the tenure holding until the tenure
-//! is deposed and from then on takes the shared reservation's registrants at each owner turn.
+//! ends a waiting read after hand removal in the fenced arm of `fleet::host_tests::window_step`. The held-write
+//! histories (`held_write`) kill an owner and never step it again: in the held arms a write whose completion has not
+//! been posted ends with the drop of the owner's device, the reservation script plays no part in it, and their record
+//! names END-foreign, END-self and NEW-EXCLUSION as external assumptions of the product's fence that the histories do
+//! not exercise. The device's Reservation Report is answered from a table of the tenure's own, which shows the tenure
+//! holding until the tenure is deposed and from then on takes the shared reservation's registrants at each owner turn.
 //! Each tenure's serving clock reads the tenure's own true-time cell through the world's strategy. The cell advances
 //! `ROUND_US` for each round the tenure steps or pauses, and a nested tenure's rounds leave it unchanged, so the outer
 //! tenure's clock stands still until its next round. The strategy is `Frozen` under the fixture bounds by default: a
@@ -126,6 +129,7 @@ mod deposed_commands;
 #[warn(clippy::disallowed_methods, clippy::disallowed_types)]
 pub(crate) mod fleet;
 mod gameday_export;
+pub(crate) mod held_write;
 mod hold_order;
 mod stale_owner;
 
@@ -1074,6 +1078,30 @@ impl World {
         }
     }
 
+    /// Joins the fill of object `n` that `serving`'s tenure published to the retained set on its payload unit: a
+    /// fill of a tenure that reached its boundary has its suffix record on the media, which a later load replays.
+    /// Returns `false`, and joins nothing, for a fill the tenure no longer holds resident, which has a removal
+    /// record after it.
+    fn join_fill(&mut self, serving: &Serving<'_>, n: u8) -> bool {
+        let fingerprint = (serving.storage.fingerprint_of(&object_key(n)))
+            .expect("premise: the fill's key routes")
+            .2;
+        let resident = serving.resident();
+        let Some(&(_, unit)) = resident.iter().find(|(of, _)| *of == fingerprint) else {
+            return false;
+        };
+        let unit = unit as u32;
+        let object = self.objects.iter_mut().find(|object| object.n == n);
+        object.expect("premise: the published fill").units = Some((unit, unit));
+        self.events.push(Event::Captured {
+            n,
+            label: first(n),
+            units: (unit, unit),
+            cut: CUT,
+        });
+        true
+    }
+
     /// The history of the objects of `group`, or of every object when `group` is `None`, beside the activations,
     /// the damage rows and the cut records.
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
@@ -1685,6 +1713,54 @@ impl<'w> Serving<'w> {
     /// command.
     fn idle_device(&self) {
         assert_eq!(self.control.pending(), 0, "a command waits on the device");
+    }
+
+    /// Holds the first write in the device's execute-ready set whose first device unit lies in `units`, with the
+    /// simulated device's `hold`: no tick moves its bytes or posts its completion until a release. The ready set
+    /// leaves out a write that is delayed or already held and every write of a halted device. Returns the command
+    /// and its first device unit, or `None` when no such write is ready; a caller that waits for one steps the
+    /// tenure between its calls.
+    fn hold_write(&self, units: std::ops::Range<u32>) -> Option<(CommandToken, u32)> {
+        let ready = self.control.ready(Stage::Execute);
+        let candidates = self.control.candidates(Stage::Execute);
+        let waiting = ready
+            .into_iter()
+            .zip(candidates)
+            .find_map(|(token, candidate)| {
+                // A candidate ends with the operation, the length in sectors and the first unit, big-endian.
+                let [.., operation, _, _, high, mid, low] = candidate.0;
+                let unit = u32::from_be_bytes([0, high, mid, low]);
+                (operation == 1 && units.contains(&unit)).then_some((token, unit))
+            });
+        let (token, unit) = waiting?;
+        self.control.hold(token);
+        Some((token, unit))
+    }
+
+    /// A whole capture pass with no checkpoint staged: its start seals the tenure's suffix records.
+    fn capture_pass(&mut self) {
+        let counter = (self.storage.start_capture(1024, true, 1024))
+            .expect("premise: the tenure starts a capture pass");
+        while (self.storage.capture_visit(counter, 64, |_| {})).expect("premise: a capture batch")
+            > 0
+        {}
+        crate::storage::finish_test_capture(self.storage, counter)
+            .expect("premise: the pass finishes");
+    }
+
+    /// Serves 400 rounds and asserts that the simulated medium then holds no command of the tenure's and no
+    /// completion it has not delivered. The count is the medium's alone: a reservation command waits in the queue
+    /// of the reservation driver over the medium, which no handle of the harness reads, so the assertion says
+    /// nothing of one. It runs no close and no quiesce of the volume.
+    fn run_until_quiet(&mut self) {
+        for _ in 0..400 {
+            self.step();
+        }
+        assert_eq!(
+            self.control.outstanding(),
+            0,
+            "premise: the tenure's medium holds no command and no undelivered completion"
+        );
     }
 
     /// Starts a client GET of `key` with a deadline of 30 s.
