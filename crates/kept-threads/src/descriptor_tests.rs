@@ -582,11 +582,12 @@ fn a_premise_file_whose_open_answers_a_number_that_names_no_descriptor_is_refuse
         });
         let read = premise_file(Path::new(OVERFLOW), 16);
         assert_eq!(answers.join().unwrap(), Ok(()));
-        let refused = format!("premise: {:?} is unread: ", Path::new(OVERFLOW));
-        assert!(
-            read.as_ref().is_err_and(|told| told.starts_with(&refused)),
-            "{read:?}"
+        let refused = format!(
+            "premise: {:?} is unread: `openat` returned {vacant}, which names no open descriptor: {}",
+            Path::new(OVERFLOW),
+            io::Error::from_raw_os_error(libc::EBADF)
         );
+        assert_eq!(read, Err(refused));
     });
 }
 
@@ -679,6 +680,29 @@ fn joined<C, A>(
         (Ok(case), Ok(answers)) => (case, answers),
         (Err(panic), _) | (_, Err(panic)) => std::panic::resume_unwind(panic),
     }
+}
+
+#[test]
+fn a_case_thread_s_panic_leaves_the_join_once_the_answering_thread_has_ended() {
+    let ended = std::sync::atomic::AtomicUsize::new(0);
+    let (left, ended) = std::thread::scope(|scope| {
+        let ended = &ended;
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        let answers = scope.spawn(move || {
+            let _ = held.recv_timeout(DEADLINE);
+            std::thread::sleep(Duration::from_millis(50));
+            ended.store(1, Ordering::SeqCst);
+        });
+        let case = scope.spawn(move || {
+            let _hold = hold;
+            std::panic::resume_unwind(Box::new("the case's own panic"));
+        });
+        let left = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| joined(case, answers)));
+        (left.err(), ended.load(Ordering::SeqCst))
+    });
+    let payload = left.and_then(|payload| payload.downcast_ref::<&str>().copied());
+    assert_eq!(payload, Some("the case's own panic"));
+    assert_eq!(ended, 1, "the answering thread ended ahead of the panic");
 }
 
 #[test]
