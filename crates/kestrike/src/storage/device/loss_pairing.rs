@@ -63,12 +63,13 @@ impl<'a, D: Disk + 'a> Subject<'a, D> {
     }
 }
 
-/// `reports` checks two values from `make` and drops the first before making the second. `lost` and the word from
-/// `loss_word` must read clear before `fault`. After `fault`, these must report loss in order: the original word, a
-/// new word, `lost`, and a word obtained after that `lost` query. On the second value, `lost` must also report loss
-/// before the first post-`fault` word read. `stop` must return `Stopped` within four calls, and a word obtained
-/// after each `Pending` answer of its first three calls must report loss. The original word and a word obtained
-/// after `Stopped` must report loss.
+/// `reports` checks two values from `make`. `reports` controls the order of each value's `lost` and `loss_word`
+/// calls. On the first value, `lost` and the word from `loss_word` must read clear before `fault`. On the second
+/// value, `lost` must read clear before `fault` and must report loss after `fault` before the first `loss_word`
+/// call. On each value, the first word must report loss after `fault`. A new word, `lost`, and a word obtained
+/// after that `lost` query must then report loss in that order. `stop` must return `Stopped` within four calls, and
+/// a word obtained after each `Pending` answer of its first three calls must report loss. The first word and a word
+/// obtained after `Stopped` must report loss.
 ///
 /// # Panics
 ///
@@ -79,7 +80,7 @@ pub(crate) fn reports<'a, D: Disk + 'a>(mut make: impl FnMut() -> Subject<'a, D>
     pairs(make(), true);
 }
 
-/// `query_first` tests whether `lost` detects the fault before the first post-fault word read.
+/// `query_first` checks that `lost` observes the latched loss independently of `loss_word`.
 fn pairs<D: Disk>(subject: Subject<'_, D>, query_first: bool) {
     let Subject {
         mut disk,
@@ -87,20 +88,25 @@ fn pairs<D: Disk>(subject: Subject<'_, D>, query_first: bool) {
         mut stop,
     } = subject;
     let disk = &mut disk;
-    let word = disk.loss_word().expect("no loss word");
-    assert!(!word.is_lost(), "the word reads a loss ahead of the fault");
-    assert!(!disk.lost(), "`lost` reads a loss ahead of the fault");
-    assert!(
-        !word.is_lost(),
-        "a loss query sets the word ahead of the fault"
-    );
-    fault(disk);
-    if query_first {
+    let word = if query_first {
+        assert!(!disk.lost(), "`lost` reads a loss ahead of the fault");
+        fault(disk);
         assert!(
             disk.lost(),
             "a loss query ahead of a word read misses the loss"
         );
-    }
+        disk.loss_word().expect("the loss query withdraws the word")
+    } else {
+        let word = disk.loss_word().expect("no loss word");
+        assert!(!word.is_lost(), "the word reads a loss ahead of the fault");
+        assert!(!disk.lost(), "`lost` reads a loss ahead of the fault");
+        assert!(
+            !word.is_lost(),
+            "a loss query sets the word ahead of the fault"
+        );
+        fault(disk);
+        word
+    };
     assert!(word.is_lost(), "the word misses the loss");
     let fresh = disk.loss_word().expect("the fault withdraws the word");
     assert!(
@@ -178,7 +184,7 @@ const ROWS: &[Row] = &[
     row!(Wrapper, "device/spdk/hardware_tests/gated/relay.rs", "Relayed", "device/spdk/hardware_tests/gated/relay_tests.rs"),
     row!(Wrapper, "device/sim_tests.rs", "LateStore"),
     row!(Wrapper, "device/disk_contract_control_tests.rs", "Broken"),
-    row!(Wrapper, "device/spdk/reach_tests.rs", "Recording"),
+    row!(Wrapper, "device/spdk/reach_tests.rs", "Recording<'_>"),
     row!(Wrapper, "device/table_tests.rs", "Recording"),
     row!(Wrapper, "device/table_tests.rs", "Silent"),
     row!(NoLatch, "device/spdk/hardware_tests/cell/shape.rs", "Dry", "device/spdk/hardware_tests.rs"),
@@ -194,13 +200,32 @@ const ROWS: &[Row] = &[
 
 /// `path` names the type after `Disk for`, `full` includes its generic arguments, and `defines` records whether the
 /// `impl` body defines `fn lost` or `fn loss_word`.
-struct Implementor {
-    path: String,
-    full: String,
+struct Implementor<'t> {
+    path: Vec<&'t str>,
+    full: Vec<&'t str>,
     defines: bool,
+    /// `concrete` marks a header where `impl` immediately precedes the trait path, so the header declares no
+    /// generic parameters.
+    concrete: bool,
 }
 
-fn implementors(text: &str) -> Vec<Implementor> {
+fn raw(token: &str) -> bool {
+    token.strip_prefix("r#").is_some_and(is_identifier)
+}
+
+fn is_name(token: &str) -> bool {
+    is_identifier(token) || raw(token)
+}
+
+fn names(tokens: &[&str]) -> bool {
+    ends_in_name(tokens) || tokens.last().is_some_and(|last| raw(last))
+}
+
+fn invokes(ahead: &[&str], rest: &[&str]) -> bool {
+    matches!(rest, ["!", "(" | "[" | "{", ..]) && names(ahead)
+}
+
+fn implementors(text: &str) -> Vec<Implementor<'_>> {
     if !text.contains("Disk") {
         return Vec::new();
     }
@@ -208,19 +233,28 @@ fn implementors(text: &str) -> Vec<Implementor> {
     let mut found = Vec::new();
     for at in 0..tokens.len() {
         let ty = match &tokens[at..] {
-            ["Disk", "for", _, ..] => at + 2,
-            ["Disk", "<", ">", "for", _, ..] => at + 4,
+            ["Disk" | "r#Disk", "for", _, ..] => at + 2,
+            ["Disk" | "r#Disk", "<", ">", "for", _, ..] => at + 4,
             _ => continue,
         };
-        let (end, close) = if is_identifier(tokens[ty]) {
+        let mut head = at;
+        while head > 1 && tokens[head - 1] == "::" && names(&tokens[..head - 1]) {
+            head -= 2;
+        }
+        head -= usize::from(tokens[..head].ends_with(&["::"]));
+        let concrete = tokens[..head].ends_with(&["impl"]);
+        let (end, close) = if is_name(tokens[ty]) {
             let mut end = ty + 1;
-            while tokens.get(end) == Some(&"::")
-                && tokens.get(end + 1).is_some_and(|t| is_identifier(t))
+            while tokens.get(end) == Some(&"::") && tokens.get(end + 1).is_some_and(|t| is_name(t))
             {
                 end += 2;
             }
             match tokens.get(end) {
                 Some(&"<") => (end, angle_end(&tokens, end)),
+                Some(&"!") => {
+                    let input = bracket_end(&tokens, end + 1);
+                    (input, input)
+                }
                 _ => (end, end),
             }
         } else {
@@ -240,15 +274,19 @@ fn implementors(text: &str) -> Vec<Implementor> {
                     }
                 }
                 "fn" if depth == 1 => {
-                    defines |= matches!(tokens.get(i + 1), Some(&("lost" | "loss_word")));
+                    defines |= matches!(
+                        tokens.get(i + 1),
+                        Some(&("lost" | "loss_word" | "r#lost" | "r#loss_word"))
+                    );
                 }
                 _ => {}
             }
         }
         found.push(Implementor {
-            path: tokens[ty..end].concat(),
-            full: tokens[ty..close].concat(),
+            path: tokens[ty..end].to_vec(),
+            full: tokens[ty..close].to_vec(),
             defines,
+            concrete,
         });
     }
     found
@@ -256,12 +294,12 @@ fn implementors(text: &str) -> Vec<Implementor> {
 
 /// `outer` returns the index of the first token at or after `from` that `stop` accepts, skipping each `<>`, `()`,
 /// `[]` and `{}` group the scan opens, or `tokens.len()` if the scan exhausts `tokens`.
-/// A `{}` group directly after a name and `!` is a macro's input, which the scan skips without testing its `{`.
+/// When `!` follows a name and precedes a `()`, `[]`, or `{}` group, `outer` resumes scanning after the group's
+/// closing token.
 fn outer(tokens: &[&str], from: usize, stop: impl Fn(&str) -> bool) -> usize {
     let mut at = from;
     while at < tokens.len() {
-        let invoked = tokens[at] == "!" && ends_in_name(&tokens[..at]);
-        if invoked && tokens.get(at + 1) == Some(&"{") {
+        if invokes(&tokens[..at], &tokens[at..]) {
             at = bracket_end(tokens, at + 1);
             continue;
         }
@@ -323,38 +361,43 @@ fn bracket_end(tokens: &[&str], from: usize) -> usize {
     tokens.len()
 }
 
-/// `calls` requires `ty` to match the call's full type path: a following `::` and name extend the path and
-/// disqualify the match. `calls` ignores `::` immediately before `<` in the call's type.
+/// `calls` matches a call of `check` whose type argument is `ty`, with `check` as a bare name or directly after
+/// `loss_pairing::`. When `exact` is false, the type argument may follow `ty` with one generic argument list.
+/// When `!` follows a name and precedes a `()`, `[]`, or `{}` group, `calls` resumes scanning after the group's
+/// closing token.
 fn calls(found: &[&str], check: &str, ty: &[&str], exact: bool) -> bool {
-    let skip = |at: usize| at + usize::from(found[at..].starts_with(&["::", "<"]));
-    (0..found.len()).any(|at| {
-        if !found[at..].starts_with(&[check, "::", "<"]) {
-            return false;
+    let mut at = 0;
+    while at < found.len() {
+        let ahead = &found[..at];
+        if invokes(ahead, &found[at..]) {
+            at = bracket_end(found, at + 1);
+            continue;
         }
-        let mut next = at + 3;
-        for want in ty {
-            next = skip(next);
-            if found.get(next) != Some(want) {
-                return false;
+        let other = ahead.ends_with(&["."])
+            || (ahead.ends_with(&["::"]) && !ahead.ends_with(&["loss_pairing", "::"]));
+        if !other && found[at..].starts_with(&[check, "<"]) && found[at + 2..].starts_with(ty) {
+            let mut next = at + 2 + ty.len();
+            if !exact && found.get(next) == Some(&"<") {
+                next = angle_end(found, next);
             }
-            next += 1;
+            next += usize::from(found.get(next) == Some(&","));
+            if found[next..].starts_with(&[">", "("]) {
+                return true;
+            }
         }
-        next = skip(next);
-        if !exact && found.get(next) == Some(&"<") {
-            next = angle_end(found, next);
-        }
-        if found.get(next) == Some(&",") {
-            next += 1;
-        }
-        found.get(next) == Some(&">") && found.get(next + 1) == Some(&"(")
-    })
+        at += 1;
+    }
+    false
 }
 
 fn spelled(source: &str) -> Vec<&str> {
     let mut tokens = literal_tokens(source);
-    let mut kept = 0;
+    let (mut kept, mut input) = (0, 0);
     for at in 0..tokens.len() {
-        if !tokens[at..].starts_with(&["::", "<"]) {
+        if at >= input && invokes(&tokens[..kept], &tokens[at..]) {
+            input = bracket_end(&tokens, at + 1);
+        }
+        if at < input || !tokens[at..].starts_with(&["::", "<"]) {
             tokens[kept] = tokens[at];
             kept += 1;
         }
@@ -364,16 +407,12 @@ fn spelled(source: &str) -> Vec<&str> {
 }
 
 impl Row {
-    fn key(&self) -> String {
-        spelled(self.ty).concat()
-    }
-
-    fn keyed(&self, file: &str, key: &str) -> bool {
-        self.file == file && self.key() == key
+    fn keyed(&self, file: &str, key: &[&str]) -> bool {
+        self.file == file && spelled(self.ty) == key
     }
 }
 
-fn row_of<'r>(rows: &'r [Row], file: &str, key: &str) -> Option<&'r Row> {
+fn row_of<'r>(rows: &'r [Row], file: &str, key: &[&str]) -> Option<&'r Row> {
     rows.iter().find(|row| row.keyed(file, key))
 }
 
@@ -381,22 +420,24 @@ fn row_of<'r>(rows: &'r [Row], file: &str, key: &str) -> Option<&'r Row> {
 /// `(row.file, row.ty)`.
 fn findings(sources: &[(String, String)], rows: &[Row]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut keys: Vec<(&str, String, bool, bool)> = Vec::new();
+    let mut keys: Vec<(&str, Vec<&str>, bool, bool)> = Vec::new();
     for (file, text) in sources {
         let found = implementors(text);
         for one in &found {
             let same_path = found.iter().filter(|other| other.path == one.path).count();
             let same_full = found.iter().filter(|other| other.full == one.full).count();
             let (key, exact) = match (same_path, same_full) {
-                (1, _) => (&one.path, false),
+                (1, _) if !one.concrete => (&one.path, false),
+                (1, _) => (&one.full, true),
                 (_, 1) if row_of(rows, file, &one.full).is_some() => (&one.full, true),
                 _ => {
-                    let path = &one.path;
+                    let path = one.path.join(" ");
                     out.push(format!("{file}: two implementors share the key `{path}`"));
                     continue;
                 }
             };
             if row_of(rows, file, key).is_none() {
+                let key = key.join(" ");
                 out.push(format!(
                     "{file}: `{key}` implements `Disk` and holds no row"
                 ));
@@ -410,15 +451,26 @@ fn findings(sources: &[(String, String)], rows: &[Row]) -> Vec<String> {
             let text = sources.iter().find(|(at, _)| at == row.case);
             cases.push((
                 row.case,
-                text.map_or_else(Vec::new, |(_, text)| literal_tokens(text)),
+                text.map_or_else(Vec::new, |(_, text)| spelled(text)),
             ));
         }
     }
     for row in rows {
         let (kind, file, ty, case) = (row.kind, row.file, row.ty, row.case);
-        let (key, check) = (row.key(), kind.check());
+        let (key, check) = (spelled(ty), kind.check());
         if rows.iter().filter(|other| other.keyed(file, &key)).count() > 1 {
             out.push(format!("{file}: the row of `{ty}` stands twice"));
+        }
+        let shares =
+            |other: &&Row| other.file != file && other.case == case && other.kind.check() == check;
+        if rows
+            .iter()
+            .filter(shares)
+            .any(|other| spelled(other.ty) == key)
+        {
+            out.push(format!(
+                "{case}: the rows of `{ty}` in two files share the call `{check}::<{ty}>`"
+            ));
         }
         let at = keys
             .iter()
@@ -435,7 +487,7 @@ fn findings(sources: &[(String, String)], rows: &[Row]) -> Vec<String> {
             .iter()
             .find(|(at, _)| *at == case)
             .map_or(&[][..], |(_, found)| &found[..]);
-        if !calls(found, check, &spelled(ty), exact) {
+        if !calls(found, check, &key, exact) {
             out.push(format!(
                 "{case}: no call `{check}::<{ty}>` for the row of {file}"
             ));
@@ -489,14 +541,17 @@ const PAIR: &str = "unsafe impl Disk for Pair<A, B> {} unsafe impl Disk for Pair
 #[test]
 fn an_implementor_with_no_row_fails_the_collecting_check() {
     let sources = planted(
-        "unsafe impl Disk for Stray {} unsafe impl<D: Disk> Disk for &mut D where D: Disk {} unsafe impl<T: X> Disk for <T as X>::Y {} unsafe impl Disk for m::Quiet {}",
+        "unsafe impl Disk for Stray {} unsafe impl<D: Disk> Disk for &mut D where D: Disk {} unsafe impl<T: X> Disk for <T as X>::Y {} unsafe impl Disk for m::Quiet {} unsafe impl r#Disk for Raw {} unsafe impl Disk for m::r#type {} unsafe impl Disk for Quiet! { Other } {}",
     );
     let found = findings(&sources, &[]);
     let want = [
-        "a.rs: `&mutD` implements `Disk` and holds no row",
-        "a.rs: `<TasX>::Y` implements `Disk` and holds no row",
+        "a.rs: `& mut D` implements `Disk` and holds no row",
+        "a.rs: `< T as X > :: Y` implements `Disk` and holds no row",
+        "a.rs: `Quiet ! { Other }` implements `Disk` and holds no row",
+        "a.rs: `Raw` implements `Disk` and holds no row",
         "a.rs: `Stray` implements `Disk` and holds no row",
-        "a.rs: `m::Quiet` implements `Disk` and holds no row",
+        "a.rs: `m :: Quiet` implements `Disk` and holds no row",
+        "a.rs: `m :: r#type` implements `Disk` and holds no row",
     ];
     assert_eq!(found, want);
     let text = format!("{QUIET} {CALL}");
@@ -529,6 +584,24 @@ fn a_row_that_names_no_implementor_fails_the_collecting_check() {
             "a.rs: the row of `Pair<A,B>` stands twice"
         ]
     );
+    let sources = planted(
+        "unsafe impl Disk for Slot<{ N as usize }> {} unsafe impl Disk for Slot<0> {} fn case() { unlatched::<Slot<{ Nasusize }>>(); unlatched::<Slot<0>>(); }",
+    );
+    let found = findings(&sources, &[quiet("Slot<{ Nasusize }>"), quiet("Slot<0>")]);
+    let want = [
+        "a.rs: the row of `Slot<{ Nasusize }>` names no implementor",
+        "a.rs: two implementors share the key `Slot`",
+    ];
+    assert_eq!(found, want);
+    let sources = planted(
+        "unsafe impl Disk for Quiet! { Other } {} unsafe impl Disk for self::Quiet {} fn case() { unlatched::<Quiet>(); unlatched::<self::Quiet>(); }",
+    );
+    let found = findings(&sources, &[quiet("Quiet"), quiet("self::Quiet")]);
+    let want = [
+        "a.rs: `Quiet ! { Other }` implements `Disk` and holds no row",
+        "a.rs: the row of `Quiet` names no implementor",
+    ];
+    assert_eq!(found, want);
 }
 
 #[test]
@@ -537,6 +610,8 @@ fn a_no_latch_row_whose_impl_defines_lost_fails_the_collecting_check() {
     for method in [
         "fn lost(&self) -> bool { true }",
         "fn loss_word(&self) -> Option<W> { None }",
+        "fn r#lost(&self) -> bool { true }",
+        "fn r#loss_word(&self) -> Option<W> { None }",
     ] {
         for text in [
             format!("unsafe impl Disk for Quiet {{ {method} }} {CALL}"),
@@ -588,6 +663,13 @@ fn a_row_whose_case_file_holds_no_call_fails_the_collecting_check() {
         "let _ = unlatched::<Quiet>;",
         "let _ = unlatched::<Quiet,>;",
         "unlatched::<Quiet, Other>();",
+        "unlatched::<Quiet<A>>();",
+        "q.unlatched::<Quiet>();",
+        "other::unlatched::<Quiet>();",
+        "Other::unlatched::<Quiet>(&q);",
+        "stringify!(unlatched::<Quiet>());",
+        "stringify! { unlatched<Quiet>() };",
+        "let Wrap::unlatched::<Quiet>(x) = y;",
     ] {
         let found = findings(
             &planted(&format!("{own} fn case() {{ {case} }}")),
@@ -614,10 +696,18 @@ fn a_row_whose_case_file_holds_no_call_fails_the_collecting_check() {
         found,
         ["c.rs: no call `unlatched::<Quiet>` for the row of a.rs"]
     );
-    for case in [
-        "unlatched::<Quiet,>();",
-        "unlatched::<Quiet<A>,>();",
-        "unlatched::<Quiet<{ 2 > 1 }>>();",
+    for (own, case) in [
+        (own, "unlatched::<Quiet,>();"),
+        (own, "loss_pairing::unlatched::<Quiet>();"),
+        (own, "super::loss_pairing::unlatched::<Quiet>();"),
+        (
+            "unsafe impl<T> Disk for Quiet<T> {}",
+            "unlatched::<Quiet<A>,>();",
+        ),
+        (
+            "unsafe impl<const B: bool> Disk for Quiet<B> {}",
+            "unlatched::<Quiet<{ 2 > 1 }>>();",
+        ),
     ] {
         let found = findings(
             &planted(&format!("{own} fn case() {{ {case} }}")),
@@ -707,6 +797,12 @@ fn a_turbofish_implementor_whose_arguments_no_row_names_fails_the_collecting_che
     assert_eq!(found, want);
     let sources =
         planted("unsafe impl Disk for Quiet::<A> {} fn case() { unlatched::<Quiet::<A>>(); }");
+    assert_eq!(
+        findings(&sources, &[quiet("Quiet<A>")]),
+        Vec::<String>::new()
+    );
+    let sources =
+        planted("unsafe impl<A> Disk for Quiet::<A> {} fn case() { unlatched::<Quiet::<A>>(); }");
     assert_eq!(findings(&sources, &[quiet("Quiet")]), Vec::<String>::new());
     let sources = planted(
         "unsafe impl Disk for Pair<u8> {} unsafe impl Disk for Pair<u16> {} fn case() { unlatched::<Pair<u8>::<u16>>(); unlatched::<Pair<u16>>(); }",
@@ -715,6 +811,69 @@ fn a_turbofish_implementor_whose_arguments_no_row_names_fails_the_collecting_che
     assert_eq!(
         found,
         ["a.rs: no call `unlatched::<Pair<u8>>` for the row of a.rs"]
+    );
+    let own = "Slot<{ width!(T<U>) }>";
+    let source = |call: &str| {
+        planted(&format!(
+            "unsafe impl Disk for {own} {{}} unsafe impl Disk for Slot<0> {{}} fn case() {{ unlatched::<{call}>(); unlatched::<Slot<0>>(); }}"
+        ))
+    };
+    let rows = [quiet(own), quiet("Slot<0>")];
+    let found = findings(&source("Slot<{ width!(T::<U>) }>"), &rows);
+    let want = format!("a.rs: no call `unlatched::<{own}>` for the row of a.rs");
+    assert_eq!(found, [want]);
+    assert_eq!(findings(&source(own), &rows), Vec::<String>::new());
+}
+
+#[test]
+fn rows_of_two_files_that_one_call_serves_fail_the_collecting_check() {
+    let sources = |a: &str, b: &str, case: &str| {
+        [("a.rs", a), ("b.rs", b), ("c.rs", case)]
+            .map(|(file, text)| (file.to_owned(), text.to_owned()))
+            .to_vec()
+    };
+    let row = |file, ty| Row {
+        file,
+        case: "c.rs",
+        ..quiet(ty)
+    };
+    let (a, b) = (
+        "unsafe impl Disk for Pair<u8> {}",
+        "unsafe impl Disk for Pair<u16> {}",
+    );
+    let one = "fn case() { unlatched::<Pair<u8>>(); }";
+    let found = findings(
+        &sources(a, b, one),
+        &[row("a.rs", "Pair"), row("b.rs", "Pair")],
+    );
+    let want = [
+        "a.rs: `Pair < u8 >` implements `Disk` and holds no row",
+        "a.rs: the row of `Pair` names no implementor",
+        "b.rs: `Pair < u16 >` implements `Disk` and holds no row",
+        "b.rs: the row of `Pair` names no implementor",
+        "c.rs: the rows of `Pair` in two files share the call `unlatched::<Pair>`",
+    ];
+    assert_eq!(found, want);
+    let rows = [row("a.rs", "Pair<u8>"), row("b.rs", "Pair<u16>")];
+    let found = findings(&sources(a, b, one), &rows);
+    assert_eq!(
+        found,
+        ["c.rs: no call `unlatched::<Pair<u16>>` for the row of b.rs"]
+    );
+    let both = "fn case() { unlatched::<Pair<u8>>(); unlatched::<Pair<u16>>(); }";
+    assert_eq!(findings(&sources(a, b, both), &rows), Vec::<String>::new());
+    let (a, b) = (
+        "unsafe impl<T> Disk for Pair<T, u8> {}",
+        "unsafe impl<T> Disk for Pair<T, u16> {}",
+    );
+    let one = "fn case() { unlatched::<Pair<A, u8>>(); }";
+    let found = findings(
+        &sources(a, b, one),
+        &[row("a.rs", "Pair"), row("b.rs", "Pair")],
+    );
+    assert_eq!(
+        found,
+        ["c.rs: the rows of `Pair` in two files share the call `unlatched::<Pair>`"]
     );
 }
 
@@ -729,8 +888,10 @@ fn a_no_latch_row_whose_impl_defines_lost_behind_a_braced_type_macro_fails_the_c
             ("Quiet", "Quiet where m! { - }: Sized"),
             ("Quiet", "Quiet where W: Pick<m! { > }>, n! { { } }: Sized"),
             ("Quiet", "Quiet where F: Fn() -> !"),
+            ("Quiet", "Quiet where r#type! {}: Sized"),
+            ("Quiet", "Quiet where r#match! { - }: Sized"),
             ("!", "!"),
-            ("m", "m! { u8 }"),
+            ("m! { u8 }", "m! { u8 }"),
             ("&m!{u8}", "&m! { u8 }"),
         ] {
             let text = format!(
@@ -762,6 +923,7 @@ fn a_row_whose_case_file_calls_another_literal_fails_the_collecting_check() {
             "Wide<{ r\"b\".len() }>",
         ),
         ("Pair<{ 'a' < 'b' }>", "Pair<false>", "Pair<{ 'c' < 'b' }>"),
+        ("Wide<{ !r#true }>", "Wide<0>", "Wide<{ !true }>"),
     ] {
         let rows = [quiet(own), quiet(other)];
         let source = |call: &str| {
