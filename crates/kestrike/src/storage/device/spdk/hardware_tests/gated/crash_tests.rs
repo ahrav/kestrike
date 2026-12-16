@@ -1161,6 +1161,62 @@ fn a_suffix_hold_s_record_whose_persisted_prefix_reached_the_head_refuses_the_re
     );
 }
 
+#[test]
+fn an_owner_s_record_that_counts_more_owed_acts_than_acknowledged_ones_refuses_the_reuse_and_the_check()
+ {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let name = record_name("instant", 1);
+    let (counted, over, kept) = behind_a_kill(&cycle, || {
+        // The answer that start 1 gave the fill counts every acknowledged act as owed.
+        let answer = Record::read(dir, base, 1).unwrap();
+        let answer = answer.expect("the answer to the fill's ask");
+        let reuse = || {
+            let made = Cell::new(false);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                made.set(true);
+                commands::remote(exercise, acts, opening)
+            };
+            let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
+            (exit, made.get())
+        };
+        let counted = ((answer.acked, answer.owed), reuse());
+        let kept = state::read(dir, &record_name("reuse", 2)).unwrap();
+        let mut more = answer.clone();
+        more.owed = more.acked + 1;
+        state::publish(dir, &name, line(&more).as_bytes()).unwrap();
+        (counted, (reuse(), check(exercise)), kept)
+    });
+    let ((acked, owed), reused) = counted;
+    assert_eq!(
+        (acked == owed, reused),
+        (true, (0, true)),
+        "a record that counts each acknowledged act as owed is read"
+    );
+    let ((reuse, connected), (check, out)) = over;
+    assert_eq!(
+        (reuse, connected),
+        (2, false),
+        "no owner counts more owed acts than acknowledged ones: the reuse sends nothing"
+    );
+    assert_eq!(
+        state::read(dir, &record_name("reuse", 2)).unwrap(),
+        kept,
+        "the refused reuse leaves the reuse record as it stood"
+    );
+    assert_eq!(
+        (check, tagged(&out, "RESULT")),
+        (1, None),
+        "the check behind that record is no result: {out}"
+    );
+    let why = cycle.report(2)["no_result"].clone();
+    assert!(
+        (why.as_str())
+            .is_some_and(|why| why.contains("counts more owed acts than acknowledged ones")),
+        "the report of the judged start names the refused record: {why}"
+    );
+}
+
 /// `check_behind` runs `check` over a connection that runs `behind` between the standing check and the judgment.
 fn check_behind(exercise: &Exercise, behind: impl FnOnce()) -> (i32, String) {
     let seen = Seen {
@@ -2159,43 +2215,6 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
     assert!(
         short.contains("holds 2 rows") && short.contains("counts 4 acknowledged acts"),
         "rows two below the record's acknowledged acts cannot be placed: {short}"
-    );
-}
-
-#[test]
-fn a_record_that_counts_more_owed_acts_than_acknowledged_acts_is_no_result() {
-    let ledger = rows_of(&[(Op::Fill, 9, 1, SESSION); 4]);
-    let unmissed = BTreeSet::new();
-    let rule = |owed: u64| {
-        let mut record = held_record("asked", (0, 0), &[]);
-        record.owed = owed;
-        let interrupted = Interrupted {
-            ordinal: 1,
-            session: Some(SESSION),
-            armed: None,
-            record: Some(record),
-        };
-        let result = json!({"ok": true, "reason_code": "opened warm"});
-        let report = json!({"missed_fills": 0, "result": result});
-        let read = (&ledger, ONE, None);
-        ruled(&[interrupted], None, read, &unmissed, (result, report))
-    };
-    let (report, verdict) = rule(4);
-    assert_eq!(
-        (verdict.is_ok(), &report["no_result"], &report["owed"]),
-        (true, &Value::Null, &json!(4)),
-        "a record that counts each of its 4 acknowledged acts as owed is judged"
-    );
-    let (report, verdict) = rule(5);
-    let over = verdict.expect_err("a record of 5 owed acts among 4 acknowledged acts is no result");
-    assert!(
-        over.contains("start 1 counts 5 owed acts among 4 acknowledged acts"),
-        "a record that counts an owed act beyond its acknowledged acts binds no row: {over}"
-    );
-    assert_eq!(
-        (&report["result"], report["no_result"].as_str()),
-        (&Value::Null, Some(over.as_str())),
-        "and the report holds the reason in place of a result"
     );
 }
 

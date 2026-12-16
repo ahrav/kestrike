@@ -654,7 +654,8 @@ impl Record {
     /// `read` returns [`recorded`]'s error, and an error for a record whose word and ask do not pair: an answer
     /// states [`ASKED`] with its ask's number, which is above 0, and a hold states a held instant's word with no
     /// number. It returns an error for a hold's record that states what no hold writes, as [`Record::held`]
-    /// reads it.
+    /// reads it, and for a record, an answer and a hold's alike, that counts more owed acts than acknowledged
+    /// ones: the owner counts its owed acts among its acknowledged ones.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let record: Option<Self> = recorded(dir, "instant", ordinal, base)?;
         let paired = |record: &Self| match record.ask {
@@ -668,6 +669,10 @@ impl Record {
             )),
             Some(record) if record.ask.is_none() && !record.held() => Err(format!(
                 "{} states a hold that no hold writes",
+                record_name("instant", ordinal)
+            )),
+            Some(record) if record.owed > record.acked => Err(format!(
+                "{} counts more owed acts than acknowledged ones",
                 record_name("instant", ordinal)
             )),
             record => Ok(record),

@@ -866,6 +866,19 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
         let behind = Watch::of(&dir, &base, (2, KEYS), None, Box::new(|| ()));
         assert_eq!(behind.err(), Some(refused), "{row}: the later watch");
     }
+    // The owner counts its owed acts among its acknowledged ones: the reader takes an answer and a hold's record
+    // that count every acknowledged act as owed, and refuses each with one owed act more.
+    for record in [last, &hold] {
+        let mut counted = record.clone();
+        counted.owed = counted.acked;
+        assert_eq!(read(&counted), Ok(true), "{counted:?}");
+        counted.owed = counted.acked + 1;
+        assert_eq!(
+            read(&counted),
+            Err("cell-instant.1 counts more owed acts than acknowledged ones".to_owned()),
+            "{counted:?}"
+        );
+    }
     // The record of start 1 as a hold wrote it, in turn with another session, with a reversed range and with an
     // empty one: the watch of the start behind it takes the first and refuses each other.
     let held = |session: u64, range: [u64; 2]| {
