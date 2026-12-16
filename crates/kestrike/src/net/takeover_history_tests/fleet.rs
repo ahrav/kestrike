@@ -2254,7 +2254,7 @@ impl From<Refusal> for Stopped {
 /// The run's verdicts over its evidence, its reconcilers' log, its volume faults, its configuration and its crash
 /// count, as [`Report::judged`] judges them: the settle verdict by F5 when reconcilers ran, which reads `faults`,
 /// the volume log beside the faults the script and the receipts hold in force at the run's end
-/// ([`Report::end_faults`]), by the withdrawn rule alone in a host scenario with none, and by the restart bound
+/// ([`Report::end_faults`]), by the withdrawn rule when zero reconcilers ran in a host scenario, and by the restart bound
 /// otherwise, the census verdict when reconcilers ran, and the fence verdict on a zoned layout. Reconcilers ran
 /// when a repairing scenario records a `recon.incarnations` entry. `Fleet::report` writes one entry per
 /// reconciler actor.
@@ -2295,17 +2295,23 @@ fn judge(
             at.map(|at| open.swap_remove(at)).is_some()
         };
         let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
-        let dropped = (evidence.drops.iter()).any(|drop| drop.shard == row.shard);
+        let behind_a_drop = |tenure: Tenure| {
+            let mut drops = (evidence.drops.iter()).filter(|drop| drop.shard == row.shard);
+            drops.any(|drop| drop.tenure < tenure)
+        };
         let listed = |recovered: &Recovered| {
             let missed = (shard.unserved.iter()).filter(|(of, _)| *of == recovered.tenure);
             let missed = missed.count() as u64;
-            (recovered.sweep)
-                .is_none_or(|(asked, served)| u64::from(served) + missed == u64::from(asked))
+            (recovered.sweep).is_none_or(|(asked, served)| {
+                match asked == 0 && behind_a_drop(recovered.tenure) {
+                    true => missed == 0,
+                    false => u64::from(served) + missed == u64::from(asked),
+                }
+            })
         };
         let swept_by = |tenure: Tenure| shard.recoveries.iter().any(|r| r.tenure == tenure);
-        let accounted = dropped
-            || (shard.recoveries.iter().all(listed)
-                && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure)));
+        let accounted = shard.recoveries.iter().all(listed)
+            && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure));
         shard.recoveries.iter().all(takes) && sweeps.eq(row.sweeps.iter().copied()) && accounted
     };
     let retained = match oracles::retained(&evidence.retention) {
@@ -3279,6 +3285,14 @@ impl Cell {
         let store = store.0.borrow();
         let versions = store.versions(&Key::Shard(self.placement.shard));
         versions.iter().map(|item| self.decoded(item)).collect()
+    }
+
+    /// A settlement pass reads the shard record and its store version directly from committed history at
+    /// `attempt.base`.
+    fn committed_at(&self, store: &Shared, at: usize) -> Option<(ShardRecord, u64)> {
+        let store = store.0.borrow();
+        let item = store.versions(&Key::Shard(self.placement.shard)).get(at)?;
+        Some((self.decoded(item), item.version.get()))
     }
 
     /// The store version of each committed version of the shard record, oldest first, in the order of
@@ -5324,10 +5338,8 @@ impl<'c> Fleet<'c> {
         let settled = self.settle_drop(&attempt);
         if let Fallback::Dropped(read) = &fallback {
             let committed = (self.drops.last()).map(|drop| (drop.shard, drop.version));
-            let cleared = self.cells[at]
-                .history(&self.store)
-                .get(attempt.base)
-                .copied();
+            let cleared = self.cells[at].committed_at(&self.store, attempt.base);
+            let cleared = cleared.map(|(record, _)| record);
             assert_eq!(
                 (settled, committed, cleared.as_ref()),
                 (
@@ -5348,20 +5360,18 @@ impl<'c> Fleet<'c> {
     fn settle_drop(&mut self, attempt: &Attempt) -> Option<bool> {
         let Attempt { at, member, .. } = *attempt;
         let cell = &mut self.cells[at];
-        let after = cell.history(&self.store);
-        let record = after.get(attempt.base)?;
+        let (record, version) = cell.committed_at(&self.store, attempt.base)?;
         let named = &attempt.named;
         let key = Key::Shard(cell.placement.shard);
         let writer = self.store.0.borrow().writer(&key, attempt.base);
         let committed = writer.is_some_and(|serial| attempt.sent.contains(&serial))
             && named.checkpoint.is_some()
             && named.checkpoint == attempt.restores
-            && *record == hosts::emptied(named);
+            && record == hosts::emptied(named);
         if !committed {
             return Some(false);
         }
-        let version = cell.history_versions(&self.store)[attempt.base];
-        let tenure = owners::tenure_at(crate::failover::retire::Target::of(record));
+        let tenure = owners::tenure_at(crate::failover::retire::Target::of(&record));
         assert_eq!(
             (tenure, record.owner),
             (attempt.tenure, self.topology.members[member].host),

@@ -858,7 +858,7 @@ pub(crate) fn reusing<C: Call>(
     let taken = outside_state(&base.state, &input).and_then(|()| {
         reserved(dir, "reuse", REUSE_RESERVE)?;
         let workload = exercise.snapshot()?;
-        let (pattern, _) = exercise.shaped(&workload)?;
+        let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(exercise, &workload)?;
         clean(dir, last, &opening, base)?;
         let (_, stands) = commands::patterned(exercise, &workload)?;
@@ -1287,7 +1287,7 @@ fn judged(
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let missed = &reads.missed;
     let workload = exercise.snapshot()?;
-    let (pattern, _) = exercise.shaped(&workload)?;
+    let (pattern, _) = exercise.shaped(&workload, None)?;
     let (last, opening) = last_open(exercise, &workload)?;
     let accepted = matches!(opening.open, Opened::Warm | Opened::Cold);
     let answered = reads.session.is_some() && reads.session != opening.session;
@@ -1645,7 +1645,8 @@ struct Killed {
 
 /// `Killing` stands for the cycle's units inside the standing stop. Where the stop ends a unit, `Killing` kills
 /// it and records its name. The standing stop waits for the unit to end after `Killing::stop` returns
-/// `Stopped::Ended`.
+/// `Stopped::Ended`. The stop asks `Killing` whether a unit was launched over the state directory it holds, and
+/// `Killing` answers with the read of the units it wraps, so a unit that this read refuses takes no signal.
 struct Killing<'k, S> {
     units: S,
     killed: &'k RefCell<Killed>,
@@ -1663,119 +1664,164 @@ impl<S: Signals> Units for Killing<'_, S> {
         self.killed.borrow_mut().units.push(unit.to_owned());
         Ok(Stopped::Ended)
     }
+
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit_us: u64,
+    ) -> Result<(), String> {
+        self.units.launched_over(unit, state, limit_us)
+    }
 }
 
 /// `kill_command` runs `kill` behind the guard of the exercise's other commands, which admits fewer spellings of
-/// the state path than the standing stop's guard of a recovery, over the binder of a stop. Its release is the
-/// standing release's two parts, the settlement and the `RELEASE` line, with the line written into the buffer
-/// that `kill_run` prints behind its `KILL` lines, and it answers with the settlement's refusal where the device
-/// was not released.
+/// the state path than the standing stop's guard of a recovery. As the standing stop does, it opens the state
+/// directory once and reads each record through that handle, and it reads the binder of a stop twice: ahead of
+/// the lifecycle lock, where a refusal is a usage error, and under that lock, where `kill_run` asks for it. Its
+/// release is the standing release's two parts, the settlement and the `RELEASE` line, with the line written
+/// into the buffer that `kill_run` prints behind its `KILL` lines, and it answers with the settlement's refusal
+/// where the device was not released.
 pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     let host = Host::system();
     let caller = (own_euid(), &host);
+    let stop =
+        |base: &Base| commands::ebs_stop(var, Binder::new(Host::system(), base.state.clone()));
     let read = Reader(var).stop_base().and_then(|base| {
         commands::ruled(&base, 0, caller)?;
-        let binder = commands::ebs_stop(var, Binder::new(Host::system(), base.state.clone()))?;
-        Ok((base, binder))
+        let held = commands::state_opened(&base.state, 0)?;
+        let state = commands::pinned(&held);
+        let base = Base { state, ..base };
+        stop(&base)?;
+        Ok((base, held))
     });
-    let (base, binder) = match read {
+    let (base, held) = match read {
         Ok(read) => read,
         Err(why) => return usage(&why),
     };
     let boot = host.instance_and_boot().map(|(_, boot)| boot);
     let custody = (boot.as_deref(), no_iommu_allowed());
-    let release = |serial: &str, limit: u64, line: &mut Vec<u8>| {
-        let reads = (
-            super::super::cell::measure::kernel_read,
-            super::super::cell::measure::unrecorded_read,
-        );
-        let timed: Clock<'_> = (&mut clock_us, limit);
-        let settled = commands::settled_on(&*binder, serial, None, timed, reads);
-        let refused = settled.1.as_ref().err().cloned();
-        match commands::released_by(settled, line) {
-            true => Ok(()),
-            false => Err(refused.unwrap_or_else(|| "the RELEASE line".to_owned())),
-        }
+    let own = || {
+        let binder = stop(&base)?;
+        Ok(move |serial: &str, limit: u64, line: &mut Vec<u8>| {
+            let reads = (
+                super::super::cell::measure::kernel_read,
+                super::super::cell::measure::unrecorded_read,
+            );
+            let timed: Clock<'_> = (&mut clock_us, limit);
+            let settled = commands::settled_on(&*binder, serial, None, timed, reads);
+            let refused = settled.1.as_ref().err().cloned();
+            match commands::released_by(settled, line) {
+                true => Ok(()),
+                false => Err(refused.unwrap_or_else(|| "the RELEASE line".to_owned())),
+            }
+        })
     };
     let units = Systemd::new(base.limit_s);
-    kill_run(&base, units, &mut clock_us, release, custody, &mut Printed)
+    kill_run(
+        &base,
+        &held,
+        units,
+        &mut clock_us,
+        own,
+        custody,
+        &mut Printed,
+    )
 }
 
-/// The lifecycle lock and whether [`commands::alone`] ended a unit, with the identity read under that lock.
-type Identified = (std::fs::File, bool, Result<String, String>);
-
-/// `kill_run` runs the standing stop's parts over units that kill, in the stop's order: the stop's lifecycle
-/// lock ([`commands::alone`]), and its wait for each unit's end, its release and its final scan of the start
-/// history ([`commands::stopped`]). `kill_run` selects its path with a single identity-record read under the
-/// lock, and `release` runs on the identified path alone. If the read finds no identity for the cycle,
-/// `kill_run` holds the lock while waiting for each unit's end ([`ended`]). Like the standing stop, `kill_run`
-/// exits 2 on this path when no unit took the signal, the wait passed and the standing custody rule
-/// ([`commands::custody_exit`]) keeps 2; every other outcome of this path is a cut.
+/// `kill_run` runs the standing stop's parts over units that kill, in the stop's order. It reads the state
+/// directory and takes its lock through `held`, and hands that directory's device and inode to each wait, which
+/// signals a listed unit only where [`Units::launched_over`] accepts it for that pair. It takes the stop's
+/// lifecycle lock ([`commands::alone`]), which waits while another command holds the lock and signals no unit
+/// meanwhile, and calls `own` under that lock, ahead of its first listing of the units. `own` reads the standing
+/// record of the command's kind and returns that kind's release; where it returns `Err`, `kill_run` exits 2
+/// there, as the standing stop does. Behind `own` come the stop's wait for each unit's end, its release and its
+/// final scan of the start history ([`commands::stopped`]). `kill_run` selects its path with a single
+/// identity-record read under the lock, and the release runs on the identified path alone. If the read finds no
+/// identity for the cycle, `kill_run` holds the lock while waiting for each unit's end ([`ended`]). Like the
+/// standing stop, `kill_run` exits 2 on this path when no unit took the signal, the wait passed and the standing
+/// custody rule ([`commands::custody_exit`]) keeps 2; every other outcome of this path is a cut.
 ///
 /// The standing stop exits 1 behind a start that left no clean end record, as every killed start does, so
 /// `kill_run` reads its own exit: 0 where a unit took the signal, the last listing shows no live unit, the
-/// lock, the wait and the final scan each passed, `release` ran and answered that the device is released, no
+/// lock, the wait and the final scan each passed, the release ran and answered that the device is released, no
 /// custody mark stands and every line was written; and 1 otherwise, with each reason told.
 ///
 /// It writes nothing while the stop works. Behind the release it writes one `KILL` line for each unit that took
-/// the signal, then the `RELEASE` line that `release` left in its buffer, then `CUSTODY`; a line that cannot be
-/// written is a cut.
+/// the signal, then the `RELEASE` line that the release left in its buffer, then `CUSTODY`; a line that cannot
+/// be written is a cut.
 ///
 /// Where no IOMMU is allowed and the boot's id is read, an early tenure stands under the stop mark of its boot,
-/// which a kill leaves, and the standing release then leaves the device bound. Where `release` ran and its
+/// which a kill leaves, and the standing release then leaves the device bound. Where the release ran and its
 /// refusal names that mark, as the standing release's does, the mark and the device are no cut: `kill_run`
 /// prints `CUSTODY` with both facts and exits 0 behind a signalled unit that ended. A release that did not run,
 /// or that failed for another cause, is a cut under that mark too; `CUSTODY` states `released` as the release
 /// answered, and null where it did not run. It clears no mark, so the next bind waits for the host's next boot.
 /// A mark of another kind stays a cut.
-pub(crate) fn kill_run<S: Signals>(
+pub(crate) fn kill_run<S: Signals, R>(
     base: &Base,
+    held: &std::fs::File,
     units: S,
     clock: &mut dyn FnMut() -> Option<u64>,
-    release: impl FnOnce(&str, u64, &mut Vec<u8>) -> Result<(), String>,
+    own: impl FnOnce() -> Result<R, String>,
     (boot, no_iommu): (Option<&str>, bool),
     out: &mut dyn Write,
-) -> i32 {
+) -> i32
+where
+    R: FnOnce(&str, u64, &mut Vec<u8>) -> Result<(), String>,
+{
+    use std::os::unix::fs::MetadataExt;
     let _said = super::super::cell::said::Deferred::begin();
+    let base = &Base {
+        state: commands::pinned(held),
+        ..base.clone()
+    };
+    let state = match held.metadata() {
+        Ok(meta) => (meta.dev(), meta.ino()),
+        Err(error) => {
+            return failed(&format!("{}: {:?}", Reader::name("STATE"), error.kind()));
+        }
+    };
     let killed = RefCell::new(Killed::default());
     let (freed, released) = (RefCell::new(None), RefCell::new(Vec::new()));
-    let noting = |serial: &str, limit: u64| {
-        let answer = release(serial, limit, &mut released.borrow_mut());
-        let answered = answer.is_ok();
-        *freed.borrow_mut() = Some(answer);
-        answered
-    };
     let mut killing = Killing {
         units,
         killed: &killed,
     };
-    let locked = commands::alone(base, &mut killing, clock).map(|(cycle, before)| -> Identified {
-        let serial = super::super::cell::exercise::identity_serial(&base.state, base);
-        (cycle, before, serial)
-    });
-    let (cycle, unstood) = match locked {
+    let (cycle, unstood) = match commands::alone(base, clock) {
         Err(why) => (None, Some(why)),
-        Ok((cycle, before, Ok(serial))) => {
-            let timed = (&mut *clock, before);
-            let stopped =
-                commands::stopped(base, &mut killing, timed, |limit| noting(&serial, limit));
-            (Some(cycle), stopped.err())
-        }
-        Ok((cycle, before, Err(why))) => {
-            let waited = window(clock, base.limit_s)
-                .and_then(|limit| ended(base, &mut killing, (&mut *clock, limit)));
-            let none = matches!(waited, Ok(now) if !(before || now));
-            if none
-                && killed.borrow().units.is_empty()
-                && commands::custody_exit(2, &base.state, boot, no_iommu) == 2
-            {
-                return usage(&why);
-            }
-            let cut = match waited {
-                Ok(_) => format!("{why}: kill released nothing"),
-                Err(error) => format!("{why}; {error}"),
+        Ok(cycle) => {
+            let release = match own() {
+                Ok(release) => release,
+                Err(why) => return usage(&why),
             };
-            (Some(cycle), Some(cut))
+            match super::super::cell::exercise::identity_serial(&base.state, base) {
+                Ok(serial) => {
+                    let noting = |limit: u64| {
+                        let answer = release(&serial, limit, &mut released.borrow_mut());
+                        let answered = answer.is_ok();
+                        *freed.borrow_mut() = Some(answer);
+                        answered
+                    };
+                    let stopped = commands::stopped(base, state, &mut killing, clock, noting);
+                    (Some(cycle), stopped.err())
+                }
+                Err(why) => {
+                    let waited = window(clock, base.limit_s)
+                        .and_then(|limit| ended(base, state, &mut killing, (&mut *clock, limit)));
+                    if matches!(waited, Ok(false))
+                        && killed.borrow().units.is_empty()
+                        && commands::custody_exit(2, &base.state, boot, no_iommu) == 2
+                    {
+                        return usage(&why);
+                    }
+                    let cut = match waited {
+                        Ok(_) => format!("{why}: kill released nothing"),
+                        Err(error) => format!("{why}; {error}"),
+                    };
+                    (Some(cycle), Some(cut))
+                }
+            }
         }
     };
     let killed = killed.into_inner();

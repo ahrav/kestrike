@@ -24,7 +24,7 @@ use super::super::cell::rules::{Arm, Event, Opening};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::super::cell::units::{Live, Units};
+use super::super::cell::units::{Live, Units, stated_over};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
@@ -4059,8 +4059,9 @@ fn a_fill_with_no_instant_asks_again_behind_100_ms_and_ends_on_the_answer_that_c
     assert!(ask.contains("\"ask\":2"), "the second ask stands: {ask}");
 }
 
-/// The cycle's units as a `kill` meets them: the live units, and whether each ends once it takes the signal.
-struct Signalled(Vec<String>, bool);
+/// The cycle's units as a `kill` meets them: the live units, whether each ends once it takes the signal, and the
+/// environment that each of them states, as `systemctl show` prints it.
+struct Signalled(Vec<String>, bool, String);
 
 impl Units for Signalled {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
@@ -4075,6 +4076,25 @@ impl Units for Signalled {
     fn stop(&mut self, _: &str, _: u64) -> Result<super::super::cell::units::Stopped, String> {
         unreachable!("kill signals a unit and stops none")
     }
+
+    fn launched_over(&mut self, unit: &str, state: (u64, u64), _: u64) -> Result<(), String> {
+        assert!(
+            self.0.iter().any(|live| live == unit),
+            "the launch of {unit} is read while the unit is listed"
+        );
+        stated_over(&self.2, state)
+    }
+}
+
+/// The state directory `dir` as a `kill` holds it, and the environment that `systemctl show` prints for a unit
+/// that a start launched over that directory: the two variables of that start's launch.
+fn opened(dir: &Path) -> (std::fs::File, String) {
+    let held = commands::state_opened(dir, own_euid()).unwrap();
+    let launch = commands::launch_of(&held).unwrap();
+    let passed = launch
+        .passed()
+        .map(|(name, value)| format!("{name}={value}"));
+    (held, format!("{}\n", passed.join(" ")))
 }
 
 impl Signals for Signalled {
@@ -4109,17 +4129,20 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         kill_words("cell-1"),
         ["kill", "--signal=SIGKILL", "--", "cell-1.service"]
     );
+    let (held, launched) = opened(dir);
     let run = |units: Signalled,
                (released, no_iommu): (bool, bool),
                clock: &mut dyn FnMut() -> Option<u64>| {
         let mut out = Vec::new();
         let custody = (Some(FIRST_BOOT), no_iommu);
         let release = |_: &str, _: u64, _: &mut Vec<u8>| answered(dir, released);
-        let exit = kill_run(base, units, clock, release, custody, &mut out);
+        let own = || Ok(release);
+        let exit = kill_run(base, &held, units, clock, own, custody, &mut out);
         (exit, String::from_utf8(out).unwrap())
     };
     let kill = |live: bool, released: bool| {
-        let units = Signalled(live.then(|| unit.clone()).into_iter().collect(), true);
+        let live = live.then(|| unit.clone()).into_iter().collect();
+        let units = Signalled(live, true, launched.clone());
         run(units, (released, false), &mut clock_us)
     };
     let (exit, out) = kill(true, true);
@@ -4142,7 +4165,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         now += 20_000_000;
         Some(now)
     };
-    let lingering = Signalled(vec![unit.clone()], false);
+    let lingering = Signalled(vec![unit.clone()], false, launched.clone());
     assert_eq!(
         run(lingering, (true, false), &mut stepped).0,
         1,
@@ -4154,7 +4177,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         1,
         "an IOMMU in use and a custody mark of this boot standing"
     );
-    let early = || Signalled(vec![unit.clone()], true);
+    let early = || Signalled(vec![unit.clone()], true, launched.clone());
     let (exit, out) = run(early(), (false, true), &mut clock_us);
     assert_eq!(
         exit, 0,
@@ -4167,7 +4190,8 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
     let unrelated =
         |_: &str, _: u64, _: &mut Vec<u8>| Err("release: the owner lock: WouldBlock".to_owned());
     let custody = (Some(FIRST_BOOT), true);
-    let exit = kill_run(base, early(), &mut clock_us, unrelated, custody, &mut out);
+    let own = || Ok(unrelated);
+    let exit = kill_run(base, &held, early(), &mut clock_us, own, custody, &mut out);
     let told =
         json!({"stop_mark": "this boot", "released": false, "next_bind": "the host's next boot"});
     assert_eq!(
@@ -4179,7 +4203,7 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         taken(dir, 2, FIRST_BOOT, true).is_err(),
         "a start in the same boot behind such a kill is refused by the custody rule"
     );
-    let lingering = Signalled(vec![unit.clone()], false);
+    let lingering = Signalled(vec![unit.clone()], false, launched.clone());
     assert_eq!(
         run(lingering, (false, true), &mut stepped).0,
         1,
@@ -4191,15 +4215,18 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
     state::publish(other.dir(), "cell-unstopped", b"no boot's id").unwrap();
     let mut out = Vec::new();
     let custody = (Some(FIRST_BOOT), true);
+    let (held, launched) = opened(other.dir());
     let units = Signalled(
         vec![super::super::cell::units::unit_name(other.base(), 1)],
         true,
+        launched,
     );
     let malformed = kill_run(
         other.base(),
+        &held,
         units,
         &mut clock_us,
-        |_, _, _| Ok(()),
+        || Ok(|_: &str, _: u64, _: &mut Vec<u8>| Ok(())),
         custody,
         &mut out,
     );
@@ -4213,16 +4240,18 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         true,
     );
     state::publish(unmarked.dir(), &record_name("start", 1), start.as_bytes()).unwrap();
+    let (held, launched) = opened(unmarked.dir());
     let unknown = |no_iommu: bool| {
         let live = super::super::cell::units::unit_name(unmarked.base(), 1);
-        let (units, mut out) = (Signalled(vec![live], true), Vec::new());
+        let (units, mut out) = (Signalled(vec![live], true, launched.clone()), Vec::new());
         let custody = (None, no_iommu);
         let released = |_: &str, _: u64, _: &mut Vec<u8>| Ok(());
         kill_run(
             unmarked.base(),
+            &held,
             units,
             &mut clock_us,
-            released,
+            || Ok(released),
             custody,
             &mut out,
         )
@@ -4239,12 +4268,13 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         Ok(())
     };
     let custody = (Some(FIRST_BOOT), false);
-    let none = Signalled(Vec::new(), true);
+    let none = Signalled(Vec::new(), true, launched.clone());
     let unidentified = kill_run(
         unmarked.base(),
+        &held,
         none,
         &mut clock_us,
-        release,
+        || Ok(release),
         custody,
         &mut out,
     );
@@ -4276,6 +4306,15 @@ impl<F: FnMut()> Units for Trailed<F> {
     ) -> Result<super::super::cell::units::Stopped, String> {
         self.units.stop(unit, limit_us)
     }
+
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit_us: u64,
+    ) -> Result<(), String> {
+        self.units.launched_over(unit, state, limit_us)
+    }
 }
 
 impl<F: FnMut()> Signals for Trailed<F> {
@@ -4292,10 +4331,11 @@ fn kill_exits_1_behind_a_wait_the_standing_stop_refused_as_late_or_a_final_scan_
     let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
     state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
     let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, launched) = opened(dir);
     let now = Cell::new(0_u64);
     let run = |trail: &mut dyn FnMut()| {
         let units = Trailed {
-            units: Signalled(vec![unit.clone()], true),
+            units: Signalled(vec![unit.clone()], true, launched.clone()),
             signalled: false,
             trail,
         };
@@ -4306,7 +4346,8 @@ fn kill_exits_1_behind_a_wait_the_standing_stop_refused_as_late_or_a_final_scan_
         };
         let custody = (Some(FIRST_BOOT), false);
         let mut clock = || Some(now.get());
-        let exit = kill_run(base, units, &mut clock, release, custody, &mut out);
+        let own = || Ok(release);
+        let exit = kill_run(base, &held, units, &mut clock, own, custody, &mut out);
         for stray in ["cell-start.x", "cell-open.x"] {
             if dir.join(stray).exists() {
                 std::fs::remove_file(dir.join(stray)).unwrap();
@@ -4344,7 +4385,9 @@ fn kill_exits_1_under_the_boot_s_own_mark_where_another_holds_the_lifecycle_lock
     let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
     state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
     taken(dir, 1, FIRST_BOOT, true).unwrap();
-    let units = Signalled(vec![super::super::cell::units::unit_name(base, 1)], true);
+    let (directory, launched) = opened(dir);
+    let unit = super::super::cell::units::unit_name(base, 1);
+    let units = Signalled(vec![unit], true, launched);
     let held = commands::lifecycle(dir).unwrap();
     let mut now = 0;
     let mut stepped = || {
@@ -4357,7 +4400,16 @@ fn kill_exits_1_under_the_boot_s_own_mark_where_another_holds_the_lifecycle_lock
         answered(dir, false)
     };
     let custody = (Some(FIRST_BOOT), true);
-    let exit = kill_run(base, units, &mut stepped, release, custody, &mut out);
+    let own = || Ok(release);
+    let exit = kill_run(
+        base,
+        &directory,
+        units,
+        &mut stepped,
+        own,
+        custody,
+        &mut out,
+    );
     drop(held);
     let out = String::from_utf8(out).unwrap();
     let lines = (
@@ -4366,8 +4418,8 @@ fn kill_exits_1_under_the_boot_s_own_mark_where_another_holds_the_lifecycle_lock
     );
     assert_eq!(
         (exit, asked.get(), lines),
-        (1, false, (true, true)),
-        "the unit took the signal while another held the lock, and no release ran: {out}"
+        (1, false, (false, true)),
+        "no unit took the signal while another held the lock, and no release ran: {out}"
     );
 }
 
@@ -4399,9 +4451,10 @@ fn kill_writes_its_first_byte_behind_the_wait_and_the_release_in_the_order_kill_
     taken(dir, 1, FIRST_BOOT, true).unwrap();
     let unit = super::super::cell::units::unit_name(base, 1);
     let (listed, released) = (Cell::new(false), Cell::new(false));
+    let (held, launched) = opened(dir);
     let run = |out: &mut dyn std::io::Write| {
         let units = Trailed {
-            units: Signalled(vec![unit.clone()], true),
+            units: Signalled(vec![unit.clone()], true, launched.clone()),
             signalled: false,
             trail: || listed.set(true),
         };
@@ -4411,7 +4464,15 @@ fn kill_writes_its_first_byte_behind_the_wait_and_the_release_in_the_order_kill_
             answered(dir, false)
         };
         let custody = (Some(FIRST_BOOT), true);
-        kill_run(base, units, &mut clock_us, release, custody, out)
+        kill_run(
+            base,
+            &held,
+            units,
+            &mut clock_us,
+            || Ok(release),
+            custody,
+            out,
+        )
     };
     let mut plain = Vec::new();
     let exit = run(&mut plain);
@@ -4463,10 +4524,11 @@ fn kill_under_the_boot_s_own_mark_exits_0_behind_a_refused_release_and_1_where_n
     state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
     taken(dir, 1, FIRST_BOOT, true).unwrap();
     let unit = super::super::cell::units::unit_name(base, 1);
+    let (held, launched) = opened(dir);
     let left = Cell::new(None::<u32>);
     let run = |trail: &mut dyn FnMut()| {
         let units = Trailed {
-            units: Signalled(vec![unit.clone()], true),
+            units: Signalled(vec![unit.clone()], true, launched.clone()),
             signalled: false,
             trail,
         };
@@ -4484,7 +4546,8 @@ fn kill_under_the_boot_s_own_mark_exits_0_behind_a_refused_release_and_1_where_n
             None => clock_us(),
         };
         let custody = (Some(FIRST_BOOT), true);
-        let exit = kill_run(base, units, &mut clock, release, custody, &mut out);
+        let own = || Ok(release);
+        let exit = kill_run(base, &held, units, &mut clock, own, custody, &mut out);
         let told = tagged(&String::from_utf8(out).unwrap(), "CUSTODY");
         (exit, asked.get(), told)
     };
@@ -4518,8 +4581,9 @@ fn kill_chooses_its_path_on_the_one_read_of_the_identity_record_under_the_lifecy
         let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
         state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
         let unit = super::super::cell::units::unit_name(base, 1);
+        let (held, launched) = opened(dir);
         let units = Trailed {
-            units: Signalled(live.then_some(unit).into_iter().collect(), true),
+            units: Signalled(live.then_some(unit).into_iter().collect(), true, launched),
             signalled: false,
             trail: || std::fs::write(dir.join("cell-start.x"), b"").unwrap(),
         };
@@ -4536,7 +4600,8 @@ fn kill_chooses_its_path_on_the_one_read_of_the_identity_record_under_the_lifecy
             clock_us()
         };
         let custody = (Some(FIRST_BOOT), false);
-        let exit = kill_run(base, units, &mut clock, release, custody, &mut out);
+        let own = || Ok(release);
+        let exit = kill_run(base, &held, units, &mut clock, own, custody, &mut out);
         (exit, asked.get(), out.is_empty())
     };
     let leaving = Cycle::new();
@@ -4590,8 +4655,9 @@ fn kill_that_read_no_identity_holds_its_lifecycle_lock_through_the_wait_and_runs
             locked.set(locked.get() || busy);
         };
         let unit = super::super::cell::units::unit_name(base, 1);
+        let (held, launched) = opened(dir);
         let units = Trailed {
-            units: Signalled(live.then_some(unit).into_iter().collect(), true),
+            units: Signalled(live.then_some(unit).into_iter().collect(), true, launched),
             signalled: true,
             trail: || probe(true),
         };
@@ -4605,7 +4671,8 @@ fn kill_that_read_no_identity_holds_its_lifecycle_lock_through_the_wait_and_runs
             clock_us()
         };
         let custody = (Some(FIRST_BOOT), false);
-        let exit = kill_run(base, units, &mut clock, release, custody, &mut out);
+        let own = || Ok(release);
+        let exit = kill_run(base, &held, units, &mut clock, own, custody, &mut out);
         assert_eq!(
             super::super::cell::exercise::identity_serial(dir, base).is_ok(),
             arriving,

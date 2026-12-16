@@ -14,7 +14,7 @@ use super::super::cell::device::{Spdk, arena, finish, no_iommu_allowed, reported
 use super::super::cell::exercise::{Exercise, USAGE, composing, in_host_time, last_start};
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{
-    Ahead, Left, Reads, Steps, Stopped, Untenured, clock_us, kernel_node,
+    Ahead, Left, Reads, Steps, Stopped, Unlocated, Untenured, clock_us, kernel_node,
 };
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{Cpus, OpenRecord, Opened, Refused, Shape};
@@ -24,6 +24,7 @@ use super::super::cell::units::{Systemd, unit_name};
 use super::instants::{self, Armed, Given};
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
 use super::sizing::{self, Pattern};
+use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
 use crate::failover::restart::LocalSource;
 use crate::native::Environment;
@@ -47,6 +48,12 @@ pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, Str
     Ok(Box::new(Cased(binder, Given::default())))
 }
 
+/// The pair a gated open demands of the state directory's host-local record, and issues its reservation commands
+/// as: the gate fixture's own pair.
+pub(crate) fn demanded() -> Pair {
+    crate::storage::gate_fixture::own()
+}
+
 impl Reads for Cased {
     fn host(&self) -> &Host {
         Reads::host(&self.0)
@@ -62,6 +69,10 @@ impl Reads for Cased {
 
     fn resolved(&self, serial: &str) -> Result<Resolved, String> {
         Reads::resolved(&self.0, serial)
+    }
+
+    fn located(&self, serial: &str) -> Result<Resolved, Unlocated> {
+        Reads::located(&self.0, serial)
     }
 }
 
@@ -145,8 +156,8 @@ impl Owner for Cased {
         Owner::release_within(&self.0, lock, serial, whole, left, ahead)
     }
 
-    fn parts_by_read(&self) -> bool {
-        Owner::parts_by_read(&self.0)
+    fn waits_behind_its_bind(&self) -> bool {
+        Owner::waits_behind_its_bind(&self.0)
     }
 }
 
@@ -163,6 +174,26 @@ impl crate::bind::Metadata for Unanswered {
     }
 }
 
+/// The local source of a gated tenure over `lock`. Its read refuses a record whose binding differs from the
+/// one [`local_binding`] gives, or whose key's incarnation differs from the demanded pair's; the tenure's
+/// preflight compares the whole pair.
+pub(crate) fn local_records<'r>(
+    lock: &'r crate::bind::OwnerLock,
+    records: &Records<'r>,
+) -> crate::bind::FreshRecords<'r> {
+    crate::bind::FreshRecords {
+        lock,
+        host: records.host,
+        metadata: records.metadata,
+        binding: local_binding(lock),
+        key: demanded().key,
+    }
+}
+
+/// The binding a gated tenure demands of the local record: the record's own, its attachment included, where
+/// the record reads and its instance and volume are the locked mappings file's; else the mappings file's
+/// instance and volume, each empty where the file gives none, with an empty attachment, which no record holds.
+/// So the tenure compares a record's attachment with nothing but itself.
 pub(crate) fn local_binding(lock: &crate::bind::OwnerLock) -> Binding {
     let mappings = lock.mappings().ok();
     let volume = (mappings
@@ -201,6 +232,7 @@ pub(crate) fn carried(
     exercise: &Exercise,
     workload_sha256: &str,
     crash: &Given,
+    cpus: Option<Cpus>,
 ) -> Result<Pattern, String> {
     exercise.supported_under(Composition::Cache { named: None })?;
     let workload = commands::admitted_workload(exercise)?;
@@ -210,7 +242,7 @@ pub(crate) fn carried(
             super::super::cell::inputs::Reader::name("WORKLOAD")
         ));
     }
-    let (acts, shape) = exercise.shaped(&workload)?;
+    let (acts, shape) = exercise.shaped(&workload, cpus)?;
     if let Some(short) = (shape.classes.iter()).find(|class| class.staged() < VERSION_BYTES) {
         return Err(format!(
             "the sizing: a class of {} bytes; a gated class holds at least {VERSION_BYTES}",
@@ -273,7 +305,7 @@ pub(crate) fn served(
     binder: &dyn Owner,
     (records, crash): (&Records<'_>, &Given),
 ) -> i32 {
-    let pattern = match carried(exercise, loaded.1, crash) {
+    let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {
         Ok(pattern) => pattern,
         Err(why) => return usage(&why),
     };
@@ -325,8 +357,9 @@ fn tenure(
         early: no_iommu_allowed(),
         clock: &clock_us,
         read: &kernel_node,
+        wait: &super::super::cell::measure::read_within,
         stop_asked: &Serving::requested,
-        pause: &std::thread::sleep,
+        pause: &super::super::cell::measure::pause_node,
     };
     let binding = (binder.host().instance_and_boot())
         .ok_or_else(|| Refused::new("host"))
@@ -401,7 +434,7 @@ fn tenure(
         arena: &arena,
         registration: None,
         authorities: std::collections::VecDeque::new(),
-        pair: crate::storage::gate_fixture::own(),
+        pair: demanded(),
         records: None,
         failed: None,
         closed: 0,
@@ -417,14 +450,8 @@ fn tenure(
     };
     let gated = Gated {
         ordinal,
-        pair: crate::storage::gate_fixture::own(),
-        local: crate::bind::FreshRecords {
-            lock: &lock.0,
-            host: records.host,
-            metadata: records.metadata,
-            binding: local_binding(&lock.0),
-            key: crate::storage::gate_fixture::own().key,
-        },
+        pair: demanded(),
+        local: local_records(&lock.0, records),
         shape,
         pattern,
         seed: exercise.seed,
@@ -467,7 +494,7 @@ fn tenure(
     let clean = stopped == Stopped::Clean;
     let until = hand.until(&parting);
     let parted = hand.parted(boot, &binding, stopped, (lock, until));
-    let readied = (readying.into_inner()).map(Readying::finished);
+    let readied = (readying.into_inner()).map(Readying::reported);
     let served = tenure_served(&tenured, clean, readied.as_ref());
     for why in tenured.reason.iter().chain(&tenured.ended) {
         told(format_args!("{why}"));
@@ -496,6 +523,7 @@ thread_local! {
 
 pub(crate) struct Readying {
     done: mpsc::Receiver<Result<Vec<String>, Vec<String>>>,
+    #[cfg(test)]
     writer: Option<std::thread::JoinHandle<()>>,
     unstarted: Option<Vec<String>>,
     confirmed: Arc<AtomicBool>,
@@ -561,16 +589,18 @@ impl Readying {
                     commands::ready_confirmed(&within, published, writer, &mut notes)
                 };
                 let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(write));
-                match written {
-                    Ok(true) => readied.store(true, Ordering::Release),
-                    Ok(false) | Err(_) => raised.store(true, Ordering::Release),
-                }
+                let confirmed = matches!(written, Ok(true));
                 let result = match written {
                     Ok(true) => Ok(notes),
                     Ok(false) => Err(notes),
                     Err(_) => Err(vec!["the ready record's writer panicked".to_owned()]),
                 };
                 drop(report.send(result));
+                if confirmed {
+                    readied.store(true, Ordering::Release);
+                } else {
+                    raised.store(true, Ordering::Release);
+                }
             }
         };
         let spawned = (held.map_err(|error| format!("the ready record: {:?}", error.kind())))
@@ -586,8 +616,11 @@ impl Readying {
                 (None, Some(vec![why]))
             }
         };
+        #[cfg(not(test))]
+        drop(writer);
         Self {
             done,
+            #[cfg(test)]
             writer,
             unstarted,
             confirmed,
@@ -604,8 +637,20 @@ impl Readying {
         self.cancelled.store(true, Ordering::Release);
     }
 
+    pub(crate) fn reported(self) -> Result<Vec<String>, Vec<String>> {
+        if let Some(notes) = self.unstarted {
+            return Err(notes);
+        }
+        self.done.try_recv().unwrap_or_else(|error| {
+            Err(vec![format!(
+                "the ready record's writer has no answer: {error}"
+            )])
+        })
+    }
+
     /// `finished` returns `unstarted` notes immediately as an error. Otherwise, it waits until the writer
     /// answers or the channel disconnects, then joins the writer's thread.
+    #[cfg(test)]
     pub(crate) fn finished(self) -> Result<Vec<String>, Vec<String>> {
         if let Some(notes) = self.unstarted {
             return Err(notes);
@@ -707,7 +752,7 @@ pub(super) fn ahead_of_launch(
     workload_sha256: &str,
     crash: &Given,
 ) -> Result<(), String> {
-    carried(exercise, workload_sha256, crash)?;
+    carried(exercise, workload_sha256, crash, None)?;
     instants::same_stream(&exercise.base.state, &exercise.base, crash)
 }
 
@@ -763,4 +808,10 @@ fn owner() {
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory whose host-local record holds the fixture pair and the KESTRIKE_CELL_* variables of the usage text"]
 fn start() {
     commands::run(start_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide; the exercise's step prepare runs it once a cycle, ahead of the first gated start"]
+fn prepare() {
+    commands::run(super::authority::prepare_command);
 }
