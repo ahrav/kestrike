@@ -9,7 +9,8 @@
 //! `cp` and `install` on `PATH`: it starts the host's `git` on a scratch repository. The lineage
 //! case also needs the
 //! pinned toolchain, with which the checkout's launcher builds the tool `lane-read` that the
-//! lane's `preflight` starts. In the lineage, build and record cases
+//! lane's `preflight` starts, and so do the build and apply cases, whose `install.sh build` starts
+//! the tool `native-install` through that launcher. In the lineage, build, apply and record cases
 //! [`stand_in_pkg_config`] panics unless the install path is a shell word of ASCII letters, ASCII
 //! digits and `_@%+=:,./-`, because the stand-in `pkg-config` prints that path bare and both
 //! scripts split its flags on whitespace.
