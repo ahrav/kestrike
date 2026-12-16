@@ -525,6 +525,9 @@ pub(crate) fn claim_kind(
                 "{name} was linked and unsynced, and another entry stands at its name: {unsynced}; {left}"
             ))
         }
+        Err(left) if state::unreturned(&left) => Unclaimed::Refused(format!(
+            "{name} was linked and unsynced, and another entry took its name: {unsynced}; {left}"
+        )),
         Err(left) => Unclaimed::Left(format!(
             "{name} was linked and unsynced, and its removal is unproven: {unsynced}; {left}"
         )),
@@ -606,7 +609,14 @@ fn linked_claim(
         installed().map_err(unread)?;
     }
     let rollback = || state::unlinked_unsynced(state, super::record::IDENTITY, file).map(drop);
-    let claimed = claim_kind(linked, || verdict_sync(state), rollback)?;
+    let claimed = claim_kind(linked, || verdict_sync(state), rollback);
+    // Behind a rollback whose removal is unproven, another file at the identity's name is another writer's claim.
+    let claimed = claimed.map_err(|unclaimed| match unclaimed {
+        Unclaimed::Left(why) if installed().is_err_and(|held| state::replaced(&held)) => {
+            Unclaimed::Refused(format!("{why}; another entry stands at its name"))
+        }
+        unclaimed => unclaimed,
+    })?;
     match claimed {
         true => installed().map(|()| true).map_err(unread),
         false => Ok(false),

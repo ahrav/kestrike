@@ -142,6 +142,28 @@ pub(crate) fn restored_unsynced(error: &io::Error) -> bool {
     (error.get_ref()).is_some_and(|payload| payload.is::<RestoredUnsynced>())
 }
 
+/// `unlinked_by` returns an error carrying `Unreturned` when it takes aside a different file and the rename of that
+/// file back to its name fails. The payload holds the original path and the rename error.
+#[derive(Debug)]
+struct Unreturned(PathBuf, io::Error);
+
+impl fmt::Display for Unreturned {
+    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (path, error) = (self.0.display(), &self.1);
+        write!(
+            text,
+            "{path} is another entry than the file written, and its return failed: {error}"
+        )
+    }
+}
+
+impl std::error::Error for Unreturned {}
+
+/// `unreturned` identifies a failed rename back to its name of a different file that `unlinked_by` took aside.
+pub(crate) fn unreturned(error: &io::Error) -> bool {
+    (error.get_ref()).is_some_and(|payload| payload.is::<Unreturned>())
+}
+
 #[cfg(test)]
 thread_local! {
     /// `PLACING` runs once between an install's file sync and its link.
@@ -155,6 +177,10 @@ thread_local! {
     /// After `installed` succeeds at the aside name, `unlinked_by` takes the callback stored in `DISCARDING` and
     /// runs it before `discard`.
     pub(crate) static DISCARDING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// After the comparison at the aside name fails, `unlinked_by` takes the callback stored in `RETURNING` and
+    /// runs it before the rename back to `dir/name`.
+    pub(crate) static RETURNING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -340,6 +366,7 @@ pub(crate) fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bo
 /// `Ok(true)` after unlinking the aside name, and the caller syncs `dir`.
 /// After restoring a different file to `dir/name`, `unlinked_unsynced` syncs `dir`. If the sync succeeds,
 /// [`replaced`] returns `true` for the resulting error. If the sync fails, [`restored_unsynced`] returns `true` for it.
+/// If the rename of a different file back to `dir/name` fails, [`unreturned`] returns `true` for the error.
 pub(crate) fn unlinked_unsynced(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
     unlinked_by(dir, name, file, &|_| Ok(true), |taken| {
         fs::remove_file(taken)
@@ -379,10 +406,23 @@ fn unlinked_by(
         }
         Ok(false) => restored(dir, &taken, &target).map(|()| false),
         Err(unread) => {
-            returned(&taken, &target)?;
-            match (replaced(&unread), sync_directory(dir)) {
+            #[cfg(test)]
+            if let Some(between) = RETURNING.take() {
+                between();
+            }
+            let foreign = replaced(&unread);
+            if let Err(kept) = returned(&taken, &target) {
+                return Err(match foreign {
+                    true => io::Error::new(kept.kind(), Unreturned(target, kept)),
+                    false => kept,
+                });
+            }
+            match (foreign, sync_directory(dir)) {
                 (true, Ok(())) => Err(another(dir, name)),
-                (true, Err(unsynced)) => Err(io::Error::other(RestoredUnsynced(target, unsynced))),
+                (true, Err(unsynced)) => {
+                    let kind = unsynced.kind();
+                    Err(io::Error::new(kind, RestoredUnsynced(target, unsynced)))
+                }
                 (false, Ok(())) => Err(unread),
                 (false, Err(unsynced)) => Err(unsynced),
             }

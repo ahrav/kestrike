@@ -3474,6 +3474,193 @@ fn an_identity_replaced_behind_the_rollback_s_check_refuses_the_run_though_its_r
 }
 
 #[test]
+fn a_rollback_whose_aside_entry_is_gone_beside_another_identity_refuses_the_run_and_retires_nothing()
+ {
+    refused_beside_another_identity("unlinked");
+}
+
+#[test]
+fn a_rollback_whose_rename_back_meets_a_third_file_refuses_the_run_and_retires_nothing() {
+    refused_beside_another_identity("retaken");
+}
+
+#[test]
+fn a_rollback_whose_taken_file_left_the_aside_name_refuses_the_run_and_retires_nothing() {
+    refused_beside_another_identity("moved");
+}
+
+fn refused_beside_another_identity(scene: &str) {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let (dir, inputs) = (scratch.path(), inputs(scratch.path()));
+    let user = owner(dir);
+    let standing = [("cell-record", "a record\n"), ("cell-samples", "samples\n")];
+    for (name, bytes) in standing {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let named = dir.join("cell-identity");
+    let aside = dir.join(format!("cell-identity.{}.aside", std::process::id()));
+    let (kept, side) = (dir.join("kept"), dir.join("side"));
+    let planted = Planted::default();
+    let plant = |bytes: &'static str| {
+        let (held, side, at) = (std::rc::Rc::clone(&planted), side.clone(), named.clone());
+        move || {
+            std::fs::write(&side, bytes).unwrap();
+            std::fs::rename(&side, &at).unwrap();
+            held.set(Some(identity_of(&at)));
+        }
+    };
+    let fresh = |_: &OwnerLock| Ok(device(&inputs, Binding::Bind));
+    let rolled_back = |state: &Path, line: &str| {
+        match scene {
+            "unlinked" => {
+                let (gone, another) = (aside.clone(), plant("another\n"));
+                state::DISCARDING.set(Some(Box::new(move || {
+                    std::fs::remove_file(&gone).unwrap();
+                    another();
+                })));
+            }
+            "retaken" => {
+                state::TAKING.set(Some(Box::new(plant("another\n"))));
+                state::RETURNING.set(Some(Box::new(plant("a third\n"))));
+            }
+            _ => {
+                state::TAKING.set(Some(Box::new(plant("another\n"))));
+                let (from, to) = (aside.clone(), kept.clone());
+                let moving = move || std::fs::rename(&from, &to).unwrap();
+                state::RETURNING.set(Some(Box::new(moving)));
+            }
+        }
+        let unsynced =
+            |_: &Path| -> io::Result<()> { Err(io::Error::from_raw_os_error(libc::EIO)) };
+        super::measure::claimed_by(state, line, super::ledger::linked, unsynced)
+    };
+    let run = || {
+        let admitted = admit_by(&inputs.base(), user, fresh, rolled_back)?;
+        let begun = begun(dir, &admitted.device, admitted.left);
+        begun.map_err(|(why, _)| why)
+    };
+    let refused = freed(run).unwrap_err();
+    let unreached = [
+        state::TAKING.take().is_some(),
+        state::DISCARDING.take().is_some(),
+        state::RETURNING.take().is_some(),
+    ];
+    assert_eq!(unreached, [false; 3], "{scene}: each seam it set ran");
+    assert!(
+        refused.starts_with("KESTRIKE_CELL_STATE: cell-identity was linked and unsynced, "),
+        "{scene}: {refused}"
+    );
+    assert!(!refused.contains("identity-unsynced"), "{scene}: {refused}");
+    for (name, bytes) in standing {
+        let held = state::read(dir, name).unwrap();
+        assert_eq!(held.as_deref(), Some(bytes), "{scene}: {name} survives");
+    }
+    let read = |path: &Path| std::fs::read_to_string(path).ok();
+    let (stands, taken, moved) = match scene {
+        "unlinked" => (Some("another\n"), None, None),
+        "retaken" => (Some("a third\n"), Some("another\n"), None),
+        _ => (None, None, Some("another\n")),
+    };
+    assert_eq!(
+        read(&named).as_deref(),
+        stands,
+        "{scene}: the identity's name"
+    );
+    assert_eq!(read(&aside).as_deref(), taken, "{scene}: the aside name");
+    assert_eq!(read(&kept).as_deref(), moved, "{scene}: the moved file");
+    if stands.is_some() {
+        assert_eq!(
+            Some(identity_of(&named)),
+            planted.get(),
+            "{scene}: by inode"
+        );
+    }
+    assert!(!dir.join("cell-identity.tmp").exists(), "{scene}: the mark");
+}
+
+#[test]
+fn a_rollback_whose_aside_entry_is_gone_reads_left_beside_an_empty_name_or_the_claim_s_own_file() {
+    for returned in [false, true] {
+        let scratch = Scratch::new();
+        let (dir, inputs) = (scratch.path().to_owned(), inputs(scratch.path()));
+        let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+        let named = dir.join("cell-identity");
+        let aside = dir.join(format!("cell-identity.{}.aside", std::process::id()));
+        let (from, to) = (aside.clone(), named.clone());
+        let leaving = move || match returned {
+            true => std::fs::rename(&from, &to).unwrap(),
+            false => std::fs::remove_file(&from).unwrap(),
+        };
+        state::DISCARDING.set(Some(Box::new(leaving)));
+        let unsynced =
+            |_: &Path| -> io::Result<()> { Err(io::Error::from_raw_os_error(libc::EIO)) };
+        let left = super::measure::claimed_by(&dir, &line, super::ledger::linked, unsynced);
+        assert!(
+            state::DISCARDING.take().is_none(),
+            "{returned}: the seam ran"
+        );
+        let unproven = "cell-identity was linked and unsynced, and its removal is unproven: ";
+        assert!(
+            matches!(&left, Err(Unclaimed::Left(why))
+                if why.starts_with(unproven) && why.ends_with("(os error 2)")),
+            "{returned}: {left:?}"
+        );
+        let mark = dir.join("cell-identity.tmp");
+        match returned {
+            true => {
+                assert_eq!(entries(&dir), ["cell-identity", "cell-identity.tmp"]);
+                assert_eq!(identity_of(&named), identity_of(&mark), "one file");
+                assert_eq!(admitted(&dir, &line, Binding::Bind), unresolved());
+            }
+            false => assert_eq!(entries(&dir), ["cell-identity.tmp"], "the mark stays"),
+        }
+    }
+}
+
+#[test]
+fn an_identity_absent_at_the_rollback_s_take_is_refused_as_removed_behind_the_second_sync() {
+    for at_the_rename in [false, true] {
+        let scratch = Scratch::new();
+        let (dir, inputs) = (scratch.path().to_owned(), inputs(scratch.path()));
+        let line = identity(&inputs.base(), "vol0abc", "nvme1n1");
+        let named = dir.join("cell-identity");
+        let gone = named.clone();
+        let leave = move || std::fs::remove_file(&gone).unwrap();
+        let syncs = Cell::new(0);
+        let mut leave = Some(leave);
+        let verdict = |at: &Path| {
+            syncs.set(syncs.get() + 1);
+            match syncs.get() {
+                1 => {
+                    match (at_the_rename, leave.take()) {
+                        (true, Some(leave)) => state::TAKING.set(Some(Box::new(leave))),
+                        (false, Some(leave)) => leave(),
+                        (_, None) => {}
+                    }
+                    Err(io::Error::from_raw_os_error(libc::EIO))
+                }
+                _ => state::sync_directory(at),
+            }
+        };
+        let refused = super::measure::claimed_by(&dir, &line, super::ledger::linked, verdict);
+        assert!(
+            state::TAKING.take().is_none(),
+            "{at_the_rename}: the seam ran"
+        );
+        let removed = "cell-identity was linked, unsynced and removed again: ";
+        assert!(
+            matches!(&refused, Err(Unclaimed::Refused(why))
+                if why.starts_with(removed) && why.ends_with("(os error 5)")),
+            "{at_the_rename}: {refused:?}"
+        );
+        assert_eq!(syncs.get(), 2, "{at_the_rename}: the verdict's two syncs");
+        let none: [&str; 0] = [];
+        assert_eq!(entries(&dir), none, "{at_the_rename}: the mark is unlinked");
+    }
+}
+
+#[test]
 fn a_measure_s_probe_reads_the_stop_mark_in_the_directory_its_lock_holds() {
     if include_str!("binding.rs") == include_str!("binding_start.rs") {
         return;
