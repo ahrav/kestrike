@@ -997,10 +997,10 @@ enum Then {
     ArmKept,
 }
 
-/// `drop_steps` asserts that the faulted cell's ownership steps hold one `Dropped` step for each recorded drop, in
-/// the drops' order, and returns their count.
 const TWIN: u32 = (FAULTED as u32 + 1) % 6;
 
+/// `drop_steps` asserts that the faulted cell's ownership steps hold one `Dropped` step for each recorded drop, in
+/// the drops' order, and returns their count.
 fn drop_steps(fleet: &Fleet<'_>) -> usize {
     use crate::oracle::ownership::Step;
     let world = &fleet.cells[FAULTED].world;
