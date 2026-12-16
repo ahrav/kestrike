@@ -99,6 +99,18 @@ impl<'ast> Visit<'ast> for Spellings {
         visit::visit_item_macro(self, item);
     }
 
+    fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
+        self.0.insert(name(&item.ident));
+    }
+
+    fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
+        self.0.insert(name(&item.ident));
+    }
+
+    fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+        self.0.insert(name(&item.ident));
+    }
+
     fn visit_use_name(&mut self, leaf: &'ast syn::UseName) {
         self.0.insert(name(&leaf.ident));
     }
@@ -299,6 +311,43 @@ fn rule_name(word: &str) -> bool {
         && word
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// The names a macro's tokens write after `fn` or between `use` and `;`,
+/// through their groups.
+fn macro_callables(tokens: &TokenStream) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut in_use = false;
+    let mut after_fn = false;
+    for token in tokens.clone() {
+        match token {
+            TokenTree::Ident(ident) => {
+                let word = name(&ident);
+                if after_fn || in_use && word != "use" && !module_keyword(&ident) {
+                    names.insert(word.clone());
+                }
+                after_fn = word == "fn";
+                in_use |= word == "use";
+            }
+            TokenTree::Group(group) => {
+                if in_use {
+                    let mut inner = BTreeSet::new();
+                    collect_words(&group.stream(), &mut inner);
+                    names.extend(inner);
+                }
+                names.extend(macro_callables(&group.stream()));
+                after_fn = false;
+            }
+            TokenTree::Punct(punct) => {
+                if punct.as_char() == ';' {
+                    in_use = false;
+                }
+                after_fn = false;
+            }
+            TokenTree::Literal(_) => after_fn = false,
+        }
+    }
+    names
 }
 
 /// Each identifier of a token stream, through its groups.
@@ -1075,9 +1124,12 @@ impl<'ast> Visit<'ast> for Index {
         self.impl_owner = previous_owner;
     }
 
+    /// A trait's `Self` is the trait's own, also inside a `Failure` impl.
     fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
         let previous = std::mem::replace(&mut self.is_trait_impl, true);
+        let failure = std::mem::replace(&mut self.is_failure_impl, false);
         visit::visit_item_trait(self, item);
+        self.is_failure_impl = failure;
         self.is_trait_impl = previous;
     }
 
@@ -1906,7 +1958,14 @@ impl Index {
             }
             UseTree::Rename(alias) => {
                 let original = name(&alias.ident);
-                let local = match self.lookup(&original) {
+                // An unqualified import source names an item, never a
+                // local binding.
+                let item = self
+                    .scopes
+                    .iter()
+                    .rev()
+                    .find_map(|scope| scope.items.get(&original));
+                let local = match item {
                     Some(Binding::Callable(id, true)) if prefix.is_empty() => Some(*id),
                     _ => None,
                 };
@@ -2023,6 +2082,31 @@ impl Index {
                 Stmt::Item(Item::ForeignMod(item)) if self.active(&item.attrs) => {
                     for ident in self.foreign_statics(item) {
                         self.unavailable(&ident);
+                    }
+                    // A member macro can expand to a static of each
+                    // rule-named word of its input.
+                    for foreign in &item.items {
+                        if let syn::ForeignItem::Macro(member) = foreign
+                            && self.active(&member.attrs)
+                        {
+                            let mut words = BTreeSet::new();
+                            collect_words(&member.mac.tokens, &mut words);
+                            for word in words.into_iter().filter(|word| rule_name(word)) {
+                                self.unavailable(&Ident::new(&word, member.mac.path.span()));
+                            }
+                        }
+                    }
+                }
+                Stmt::Macro(node) if self.active(&node.attrs) => {
+                    // The expansion can declare or import a function of each
+                    // name the input writes after `fn` or inside a `use`.
+                    for word in macro_callables(&node.mac.tokens) {
+                        if block_values.contains(&word) || rule_name(&word) {
+                            continue;
+                        }
+                        let outer = self.outer_callable(&word);
+                        let ident = Ident::new(&word, node.mac.path.span());
+                        self.bind(&ident, Binding::Undetermined(outer, Hiding::MacroInput));
                     }
                 }
                 Stmt::Item(Item::Use(item)) if self.active(&item.attrs) => {
@@ -2191,9 +2275,9 @@ impl Index {
             .as_slice()
         {
             ["None"] => path.path.leading_colon.is_none() && self.lookup("None").is_none(),
-            ["Option", "None"]
-            | ["option", "Option", "None"]
-            | ["std" | "core", "option", "Option", "None"] => true,
+            // A file's own `Option` can hold an associated `None`.
+            ["Option", "None"] | ["option", "Option", "None"] => !self.shadowed.contains("Option"),
+            ["std" | "core", "option", "Option", "None"] => true,
             _ => false,
         }
     }
@@ -2295,16 +2379,18 @@ impl Index {
         let history = matches!(source, OpaqueSource::Macro { .. });
         let mut words = BTreeSet::new();
         let mut constants = BTreeSet::new();
-        let quoting = origin.rsplit("::").next() == Some("stringify");
+        let quoting =
+            origin.rsplit("::").next() == Some("stringify") && !self.shadowed.contains("stringify");
         let mut groups = vec![(
             stream.clone(),
             history && !self.history_ending && !quoting,
             false,
+            quoting,
         )];
         let mut sink = false;
         let mut module = false;
         let mut forwarded = false;
-        while let Some((group, names, inherited_import)) = groups.pop() {
+        while let Some((group, names, inherited_import, quoted)) = groups.pop() {
             let tokens: Vec<_> = group.into_iter().collect();
             sink |= separate_constructor_markers(&tokens);
             let imports = if names {
@@ -2321,12 +2407,14 @@ impl Index {
                 match token {
                     TokenTree::Group(group) => {
                         forwarded |= forwarded_attribute(&tokens[..index], group);
+                        let stringified = stringify_group(&tokens[..index]);
                         groups.push((
                             group.stream(),
                             names
                                 && !declared_ending_group(&tokens[..index], group.delimiter())
-                                && !stringify_group(&tokens[..index]),
+                                && !stringified,
                             in_import,
+                            quoted || stringified,
                         ));
                     }
                     TokenTree::Ident(ident) => {
@@ -2355,7 +2443,10 @@ impl Index {
                             syn::parse2::<Lit>(TokenStream::from(TokenTree::Literal(token.clone())))
                         {
                             self.literal_words(&lit);
+                            // `stringify!` writes a literal's quotation marks
+                            // into its text, so its literals are no rule text.
                             if history
+                                && !quoted
                                 && let Lit::Str(text) = &lit
                                 && !text.token().to_string().starts_with('r')
                             {

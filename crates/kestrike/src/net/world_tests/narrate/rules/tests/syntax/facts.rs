@@ -98,6 +98,9 @@ pub(super) enum Hiding {
     /// A block function under such a predicate. No source of the crate
     /// calls one, so a call of its name fails the scan.
     ConditionalItem,
+    /// A statement macro of the block, whose expansion can declare or
+    /// import a function of the name.
+    MacroInput,
 }
 
 impl fmt::Display for Hiding {
@@ -107,6 +110,7 @@ impl fmt::Display for Hiding {
             Self::MacroPattern => "a macro pattern's binding",
             Self::Conditional => "a conditional binding",
             Self::ConditionalItem => "a conditional item",
+            Self::MacroInput => "a block macro's declaration",
         })
     }
 }

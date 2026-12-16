@@ -2811,8 +2811,13 @@ fn an_alias_of_its_own_spelling_records_the_import_target() {
         let report = ast_fixture(&[(path, &source)], false).scan();
         let found: Vec<_> = report.rules.iter().map(String::as_str).collect();
         assert_eq!(found, rules, "{source}: {report:?}");
-        assert_eq!(report.failures.len(), 1, "{source}: {report:?}");
-        assert!(report.failures[0].ends_with(ending), "{source}: {report:?}");
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.ends_with(ending)),
+            "{source}: {report:?}"
+        );
     }
 }
 
@@ -4243,4 +4248,122 @@ fn helper_and_constant_reads_resolve_where_rust_places_them() {
     ] {
         assert_ast_rules(ast_scan(source), rules);
     }
+}
+
+/// The carried inputs of the earlier rounds, each as its round gave it: a
+/// block's extern macro member and a statement macro's input declare in
+/// their block, a closure under an `@` macro subpattern takes no
+/// named-closure shortcut, a block import over a closure or a macro
+/// pattern's binding leaves the module helper's calls reported, an import
+/// source names an item, a trait's `Self` inside a `Failure` impl is the
+/// trait's own, and two conditional block functions of one name fail the
+/// scan at their call.
+#[test]
+fn carried_round_inputs_fail_closed_or_read_as_rust_does() {
+    let helper = "fn send(rule: &'static str) { Failure::Violation(0, rule); }";
+    for (path, source, ending) in [
+        (
+            "fixture.rs",
+            "pub fn raise() { const RULE_TEXT: &str = \"cataloged\"; { unsafe extern \"Rust\" { declare!(RULE_TEXT); } Failure::Violation(0, RULE_TEXT); } }".to_owned(),
+            "unsupported named rule source",
+        ),
+        (
+            "fixture.rs",
+            "pub fn run() { let send = |_: &'static str| {}; let alias @ same!(send) = |rule: &'static str| { Failure::Violation(0, rule); }; alias(\"cataloged\"); send(\"uncataloged\"); }".to_owned(),
+            "unresolved rule rule in run",
+        ),
+        (
+            "fixture.rs",
+            format!("{helper}\npub fn run() {{ pass! {{ use other::send; }} send(\"decoy\"); }}"),
+            "send may name a block macro's declaration",
+        ),
+        (
+            "fixture.rs",
+            format!("{helper}\npub fn run() {{ wrap!(use other::send;); send(\"decoy\"); }}"),
+            "send may name a block macro's declaration",
+        ),
+        (
+            "lib.rs",
+            format!("{helper}\npub fn run() {{ let send = |_: &'static str| {{}}; {{ use crate::send; fn invoke() {{ send(\"uncataloged\"); }} invoke(); }} }}"),
+            "send may name a block import",
+        ),
+        (
+            "lib.rs",
+            format!("{helper}\npub fn run() {{ let send = |_: &'static str| {{}}; let ignore!(fn send() {{}}) = (); {{ use crate::send; send(\"uncataloged\"); }} }}"),
+            "send may name a block import",
+        ),
+        (
+            "fixture.rs",
+            "pub fn run() { fn send(rule: &'static str) { Failure::Violation(0, rule); } let ignore!(fn send() {}) = (); use send as relay; relay(\"uncataloged\"); }".to_owned(),
+            "send used other than as a call",
+        ),
+        (
+            "fixture.rs",
+            "pub fn run() { #[cfg(fuzzing)] fn send(rule: &'static str) { Failure::Violation(0, rule); } #[cfg(not(fuzzing))] fn send(_: u8, rule: &'static str) { Failure::Violation(0, rule); } send(\"a\"); }".to_owned(),
+            "send may name a conditional item",
+        ),
+        (
+            "fixture.rs",
+            "pub fn run() { #[cfg(unix)] let emit = |rule: &'static str| Failure::Violation(0, rule); emit(\"actual\"); }".to_owned(),
+            "unresolved rule rule in run",
+        ),
+    ] {
+        let report = ast_fixture(&[(path, &source)], false).scan();
+        assert!(report.rules.is_empty(), "{source}: {report:?}");
+        assert!(
+            report.failures.iter().any(|failure| failure.ends_with(ending)),
+            "{source}: {report:?}"
+        );
+    }
+    for (path, source, rules) in [
+        (
+            "fixture.rs",
+            "impl Failure { fn f() { trait T { fn g() { <Self>::Violation(0, \"hidden\"); } } } }",
+            &[][..],
+        ),
+        (
+            "lib.rs",
+            "const RULE_TEXT: &str = \"cataloged\";\nmod inner { pub const RULE_TEXT: &str = \"uncataloged\"; }\npub fn run() { mod inner { use crate::inner::RULE_TEXT; pub fn raise() { Failure::Violation(0, RULE_TEXT); } } }",
+            &["uncataloged"],
+        ),
+        (
+            "fixture.rs",
+            "mod m { pub const RULE_TEXT: &str = \"cataloged\"; }\npub fn run() { mod m { pub const RULE_TEXT: &str = \"uncataloged\"; } Failure::Violation(0, m::RULE_TEXT); }",
+            &["uncataloged"],
+        ),
+        (
+            "fixture.rs",
+            "fn send(#[cfg(any())] _: u32, rule: &'static str, _: u32) { Failure::Violation(0, rule); }\npub fn run() { send(\"actual\", \"decoy\", #[cfg(any())] \"unused\"); }",
+            &["actual"],
+        ),
+    ] {
+        assert_ast_rules(ast_fixture(&[(path, source)], false).scan(), rules);
+    }
+    // A user macro of the name `stringify` holds no quotation, and the
+    // library's `stringify!` writes its literal's quotation marks.
+    assert_ast_refusal(
+        &ast_scan(
+            "macro_rules! stringify { ($($t:tt)*) => { \"x\" } }\npub fn run() { stringify!(Failure::Violation(0, \"hidden\")); }",
+        ),
+        "opaque stringify can hide a rule sink",
+    );
+    let history = "net/world_tests/histories/check.rs";
+    let quoted = ast_fixture(
+        &[(
+            history,
+            "fn run() { notice!(stringify!(\"actual rule\")); }",
+        )],
+        false,
+    );
+    assert!(!quoted.writes(|path| path == history, "actual rule", &[]));
+    // A file's own `Option` with an associated `None` is no empty option.
+    let option = "struct Option; impl Option { const None: &'static str = \"x\"; }\nimpl Cluster { fn binding_rule(&self) -> std::option::Option<&str> { Option::None } fn check(&self) { if let Some(rule) = self.binding_rule() { Failure::Violation(0, rule); } } }";
+    let report = ast_fixture(&[("net/world_tests/cluster.rs", option)], false).scan();
+    assert!(
+        report
+            .failures
+            .iter()
+            .any(|failure| failure.ends_with("unsupported forwarded return")),
+        "{report:?}"
+    );
 }

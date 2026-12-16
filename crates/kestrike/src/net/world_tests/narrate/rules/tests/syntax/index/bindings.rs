@@ -14,7 +14,15 @@ pub(super) fn peel(mut expr: &Expr) -> &Expr {
 
 pub(super) fn single_name(pat: &Pat) -> Option<&Ident> {
     match pat {
-        Pat::Ident(pat) => Some(&pat.ident),
+        // A subpattern can bind names of its own, a macro's among them.
+        Pat::Ident(pat)
+            if pat
+                .subpat
+                .as_ref()
+                .is_none_or(|(_, sub)| matches!(**sub, Pat::Wild(_))) =>
+        {
+            Some(&pat.ident)
+        }
         Pat::Paren(pat) => single_name(&pat.pat),
         Pat::Type(pat) => single_name(&pat.pat),
         _ => None,
@@ -107,7 +115,7 @@ impl Index {
             let names = match &binding {
                 Binding::Callable(_, true)
                 | Binding::Rule(_, true)
-                | Binding::Undetermined(_, Hiding::Import) => &mut scope.items,
+                | Binding::Undetermined(_, Hiding::Import | Hiding::MacroInput) => &mut scope.items,
                 _ => &mut scope.locals,
             };
             names.insert(name(ident), binding);
@@ -288,7 +296,7 @@ impl Index {
                     return match binding {
                         Binding::Rule(bound, _) => Value::Binding(Arc::clone(bound)),
                         Binding::Callable(..) => Value::Unknown("a callable is not a rule"),
-                        Binding::Undetermined(_, Hiding::Import) => {
+                        Binding::Undetermined(_, Hiding::Import | Hiding::MacroInput) => {
                             Value::Unknown("unsupported named rule source")
                         }
                         Binding::Undetermined(_, Hiding::MacroPattern) => {

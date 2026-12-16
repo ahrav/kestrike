@@ -816,7 +816,15 @@ impl<'a> Solver<'a> {
             else {
                 continue;
             };
-            let matches = if let Some(local) = local {
+            // A block import can bring in the module's helper beside the
+            // callable its name hid, so a call through it also matches by
+            // name.
+            let imported = call.is_some_and(|call| {
+                matches!(call.undetermined, Some(Hiding::Import | Hiding::MacroInput))
+            });
+            let matches = if let Some(local) = local
+                && !(imported && !(file == owner && local == id))
+            {
                 file == owner && local == id
             } else if function.local {
                 false
