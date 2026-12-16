@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 
 use super::super::cell::binding::seal;
 use super::super::cell::owner::Cut;
+use super::super::io2::pass::{Flight, Turn, Unit, Word, pace_us};
 use crate::failover::records::{Layout, UNIT_ENTRIES};
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{self, Checkpoint, PossiblyNamed, StagedCheckpoint, Units};
@@ -19,36 +20,6 @@ use crate::storage::{
     CaptureConfig, CaptureError, CapturePolicy, Disk, EngineBudget, ReadEvent, ServingAuthority,
     Storage, UnitDone, UnitRefused,
 };
-
-/// What one read of the storage says of the pass: in flight (started, unreleased and not ended), released, or neither. `Out` is also the word of a read that found the capture mutex busy and of a pass the storage abandoned and has not ended, so a span counts the time under such a read in neither sum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Word {
-    InFlight,
-    Released,
-    Out,
-}
-
-/// The transition the pass's next step tries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Turn {
-    Idle,
-    Walk,
-    Save,
-    Encode,
-    Unit(Unit),
-    Prove,
-    Finish,
-    Ended,
-}
-
-/// The command of one checkpoint unit that the pass stages next (`Write`, `Read`) or waits on (`Written`, `Reading`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Unit {
-    Write(u32),
-    Written(u32),
-    Read(u32),
-    Reading(u32),
-}
 
 enum Stage {
     Idle,
@@ -62,19 +33,12 @@ enum Stage {
     Ended,
 }
 
-/// The microseconds of one span that the pass stood in flight and released, summed over the reads of [`Pass::step`] and of the span's close.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Flight {
-    pub(crate) in_flight_us: u64,
-    pub(crate) released_us: u64,
-}
-
 struct Span {
     read_us: u64,
     flight: Flight,
 }
 
-/// One capture pass over a journal tenure's storage, through the tenure's one possibly-named set: [`start`](Self::start) starts it once, [`step`](Self::step) makes its transitions, and it ends unpublished.
+/// One capture pass over a journal tenure's storage, through the tenure's one possibly-named set: [`start`](Self::start) starts it once, [`step`](Self::step) makes its transitions, and it ends unpublished. It is the io2 case's pass over another set, and speaks that pass's words: its [`Turn`], its [`Word`] for the storage's reading, a span's [`Flight`] and the pace of [`pace_us`].
 pub(crate) struct Pass<'s, 'p> {
     storage: &'s Storage<TestPlatform>,
     tenure: (Shard, u64),
@@ -94,11 +58,6 @@ pub(crate) struct Pass<'s, 'p> {
     intact: bool,
     ended_early: Option<Cut>,
     span: Option<Span>,
-}
-
-/// The least whole number of microseconds that, taken once for each of `units` unit writes, sums past `outlast_us`.
-pub(crate) fn pace_us(outlast_us: u64, units: u32) -> u64 {
-    (outlast_us / u64::from(units.max(1))).saturating_add(1)
 }
 
 fn nanos(now_us: u64) -> u64 {

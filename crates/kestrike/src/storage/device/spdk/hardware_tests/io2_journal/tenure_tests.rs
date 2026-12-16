@@ -295,7 +295,7 @@ fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_f
     std::fs::rename(&moved, dir.path()).unwrap();
 }
 
-/// A state directory that is no absolute path, a capacity other than the shape's, a storage whose metadata prefix is another plan's, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached. An open refused behind its draw hands back the session it drew.
+/// A state directory that is no absolute path, a state directory inside the device's directory, a capacity other than the shape's, a storage whose metadata prefix is another plan's, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached; the first four are refused ahead of any reading of the gate. An open refused behind its draw hands back the session it drew.
 #[test]
 fn the_open_refuses_ahead_of_the_sessions_draw() {
     let dir = Dir::new();
@@ -359,7 +359,7 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     assert!(session.is_some() && rig.sessions() == sessions + 1 && !rig.attached());
 }
 
-/// A gate that refuses ahead of the log's first pass or at its first unit ends the opening with that cut, with the pass it started ended in the storage, and a later opening is refused. Through the frame, a gate that refuses the open ends with that cut, exit 1 and no driver stopped; an open refused behind its draw ends with exit 1 and the session it drew; a run that returns a cut ends with it and exit 1 behind the shut; and a shut that fails keeps what the run returned and still exits 1.
+/// A gate that refuses ahead of the log's first pass or at its first unit ends the opening with that cut, with the pass it started ended in the storage and no write accepted by the device behind the open, and a later opening is refused. Through the frame, a gate that refuses the open ends with that cut, exit 1 and no driver stopped; an open refused behind its draw ends with exit 1 and the session it drew; a run that returns a cut ends with it and exit 1 behind the shut; and a shut that fails keeps what the run returned and still exits 1.
 #[test]
 fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
     let dir = Dir::new();

@@ -4,10 +4,11 @@ use std::cell::{Cell, RefCell};
 
 use super::super::cell::ops::{Ops, Outcome};
 use super::super::cell::owner::Shape;
+use super::super::io2::pass::{Flight, Turn, Unit, Word, pace_us};
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::ops_tests::{SEED, fill, get, over, sent, until};
-use super::pass::{Flight, Paced, Pass, Turn, Unit, Word, pace_us};
+use super::pass::{Paced, Pass};
 use super::tenure_tests::shape;
 use crate::storage::DeviceStatus;
 use crate::storage::checkpoint::PossiblyNamed;
@@ -32,28 +33,6 @@ fn stepped(ops: &mut impl Ops, now: &Cell<u64>, mut reached: impl FnMut() -> boo
         steps += 1;
     }
     steps
-}
-
-/// The pace is the least whole number of microseconds that, taken once for each unit, sums past the time the units outlast.
-#[test]
-fn the_pace_is_the_least_interval_whose_sum_over_the_units_passes_the_span() {
-    assert_eq!(pace_us(300_000_000, 14_636), 20_498);
-    for (outlast_us, units) in [
-        (300_000_000, 14_636),
-        (33_000_000, 2),
-        (10, 5),
-        (9, 5),
-        (1, 1),
-    ] {
-        let pace = pace_us(outlast_us, units);
-        let lasts = |pace: u64| u64::from(units) * pace;
-        assert!(
-            lasts(pace) > outlast_us && lasts(pace - 1) <= outlast_us,
-            "{outlast_us} {units}"
-        );
-    }
-    assert_eq!(pace_us(7, 0), 8, "a stage of no unit paces as one of one");
-    assert_eq!(pace_us(u64::MAX, 1), u64::MAX);
 }
 
 /// Blocks that seal while a unit command of the pass is out are written once that command has ended, and no fill is refused. The pass's first unit write is held at the device, so the journal cell stays busy: fills seal two blocks, each is acknowledged, none of the blocks is written, and the pass stays in flight. Behind the write's release the fills go on to the plan's count, the pass runs to its end intact, and the volume's writer writes every block the log sealed.

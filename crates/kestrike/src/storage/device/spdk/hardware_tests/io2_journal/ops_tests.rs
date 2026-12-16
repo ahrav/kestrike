@@ -333,6 +333,7 @@ fn a_block_write_that_fails_past_its_retries_cuts_the_run_that_returned() {
     assert_eq!((ended.exit(), ended.cut, ended.ran), (1, Some(cut), None));
 }
 
+/// A fill whose payload writes the device fails reads `Error`: the log appends no record for it, and its key still misses.
 #[test]
 fn a_fill_whose_payload_write_fails_reads_error_and_appends_no_record() {
     let plan = plan(RECORDS);
@@ -350,7 +351,7 @@ fn a_fill_whose_payload_write_fails_reads_error_and_appends_no_record() {
     });
 }
 
-/// With `SEED + 1`, `get(0)` reports `Outcome::Error` for a pattern mismatch, but `verified` retains the version 1 bytes written with `SEED`.
+/// With the log open, a hit hands back the bytes of the pattern of the version last filled, in both classes. A get whose bytes are another seed's pattern reads `Error` behind a complete read under its key: the bytes it kept are the first seed's fill at version 1, so the pattern alone differs.
 #[test]
 fn a_hit_returns_the_exact_bytes_of_the_version_last_filled() {
     let plan = plan(RECORDS);
@@ -429,7 +430,7 @@ fn a_class_above_one_extent_is_filled_where_the_cells_layout_counts_no_arena() {
     });
 }
 
-/// The tenure acknowledges the planned number of fills of new keys. Each sealed journal unit decodes at its expected LSN under the tenure's shard and session. In LSN order, the decoded inserts form a nonempty prefix of the fill keys. The open block's unit remains zero-filled.
+/// A tenure planned for a count of fill records acknowledges that many fills of new keys, and the volume's own writer writes each block the log seals to the block's unit of the layout's journal region: each sealed unit decodes as the log's block of its LSN under the tenure's shard and session, and the inserts of the sealed blocks are a nonempty prefix of the fills' keys, in the fills' order. The log's open block is not written, and a shut writes nothing more.
 #[test]
 fn the_volumes_writer_writes_each_block_the_log_seals() {
     const FILLS: u64 = 120;
@@ -526,7 +527,7 @@ fn a_fill_the_log_refuses_reads_refused_and_changes_no_membership() {
     });
 }
 
-/// The log seals the open block when it fills or a capture pass starts. Each replacement record holds the slot it replaced until the volume finishes writing the record's block. Beyond the pool's spare slots, a replacement reads `Refused` while the block is open or its write is pending at the device, then `Acked` when the write completes.
+/// On the tenure's clock the log's open block seals when it is full or at a capture pass's start, and at no age. A replacement's record holds the slot it replaced until the record's block is written, so replacements past the pool's spare slots are refused while their records wait in the open block, through 256 polls of the volume, and still while the sealed block's write is held at the device, with one block sealed and none written. They are acknowledged again once the volume wrote the block.
 #[test]
 fn a_replaced_slot_waits_for_the_write_of_its_records_block() {
     let plan = plan(RECORDS);
