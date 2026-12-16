@@ -1,6 +1,7 @@
-//! Test ids select module scopes by the declarations reachable from each crate root, or from the
-//! root of one integration target. The tools crate's build script declares that crate's tool
-//! modules and cases, and `generated` reads them by the script's rule.
+//! Test ids select module scopes by the declarations reachable from each crate root, from a
+//! package's first root alone, or from the root of one integration target. The tools crate's
+//! build script declares that crate's tool modules and cases, and `generated` reads them by the
+//! script's rule.
 
 mod cfg;
 #[cfg(test)]
@@ -25,7 +26,7 @@ pub(crate) use generated::spliced;
 pub use reader::{Reader, control_text, declares_test};
 pub(crate) use roots::crate_roots;
 pub(crate) use walk::{Declared, Input, walk};
-pub use walk::{Scope, module_scopes};
+pub use walk::{Scope, Start, module_scopes};
 
 pub(crate) fn name_of(written: &str) -> String {
     cfg::name_of(written)

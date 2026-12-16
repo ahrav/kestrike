@@ -16,6 +16,18 @@ use super::declarations::{Declaration, Scan, declarations};
 use super::generated::spliced;
 use super::roots::{crate_roots, read_source, target_root};
 
+/// Where a lookup starts in the packages it reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start<'t> {
+    /// Each root of each package the selector names, `lib.rs` and then `main.rs`.
+    Roots,
+    /// The first root of the one package named, `lib.rs` ahead of `main.rs`: the root of its
+    /// library target and of each target of the library's sources.
+    Library,
+    /// The root of the integration target named, `tests/<target>.rs` of the one package named.
+    Target(&'t str),
+}
+
 /// The root distinguishes scopes from a package's library and binary even when their text agrees;
 /// a scope reached from an integration target's root names `tests`.
 #[derive(Debug, PartialEq, Eq)]
@@ -172,24 +184,37 @@ pub(super) fn scopes_with(
     Ok(scopes)
 }
 
-/// The scopes `test`'s module path reaches from the root of the integration target `target` of
-/// the one package `crate_name`: the file `tests/<target>.rs`, whose modules resolve under
-/// `tests` and whose scopes name `tests` as their root. A package or a root that is absent gives
-/// no scope.
+/// The scopes `test`'s module path reaches from one root of the one package `crate_name`. For
+/// [`Start::Library`] that is the package's first root, `lib.rs` ahead of `main.rs`, whose modules
+/// resolve under `src` and whose scopes name that root. For [`Start::Target`] it is the file
+/// `tests/<target>.rs`, whose modules resolve under `tests` and whose scopes name `tests` as their
+/// root; the package needs no `src` entry. [`Start::Roots`] gives the scopes of [`scopes_with`].
+/// A `top`, a `crates` directory, a package or a root that is absent, and a `crates` directory or
+/// a package that is denied, give no scope.
 ///
 /// # Errors
 ///
-/// `InvalidInput` for a `crate_name` or a `target` that is no one name of a directory entry, and
-/// the errors of [`module_scopes`].
-pub(super) fn target_scopes(
+/// `InvalidInput`, ahead of any read, for a [`Start::Library`] or a [`Start::Target`] beside a
+/// `crate_name` that is `*`, that holds a NUL or that is no one name of a directory entry, and for
+/// a target that holds a NUL or is no such name: a lookup from one root reads one literal package.
+/// Otherwise the errors of [`module_scopes`].
+pub(super) fn scopes_from(
     top: &Path,
     test: &str,
     crate_name: &OsStr,
-    target: &str,
+    start: Start<'_>,
     declared: &mut Declared,
 ) -> Result<Vec<Scope>, PathError> {
-    let named = |name: &OsStr| Path::new(name).file_name().is_some_and(|n| n == name);
-    if crate_name == "*" || !named(crate_name) || !named(OsStr::new(target)) {
+    let target = match start {
+        Start::Roots => return scopes_with(top, test, crate_name, declared),
+        Start::Library => None,
+        Start::Target(target) => Some(target),
+    };
+    let named = |name: &OsStr| {
+        Path::new(name).file_name().is_some_and(|n| n == name)
+            && !name.as_encoded_bytes().contains(&0)
+    };
+    if crate_name == "*" || !named(crate_name) || !target.is_none_or(|t| named(OsStr::new(t))) {
         return Err(PathError::new(
             &top.join("crates"),
             io::Error::new(
@@ -198,23 +223,51 @@ pub(super) fn target_scopes(
             ),
         ));
     }
+    let Some(package) = named_package(top, crate_name)? else {
+        return Ok(Vec::new());
+    };
+    let (root, first) = match target {
+        Some(target) => {
+            let Some((source, body)) = target_root(&package, target)? else {
+                return Ok(Vec::new());
+            };
+            ("tests", Input::Body(body, package.join("tests"), source))
+        }
+        None => {
+            let Some((root, body)) = crate_roots(&package)?.into_iter().next() else {
+                return Ok(Vec::new());
+            };
+            let source = package.join("src");
+            (root, Input::Body(body, source.clone(), source.join(root)))
+        }
+    };
     let mut names: Vec<_> = test.split("::").collect();
     names.pop();
-    let mut scopes = Vec::new();
-    for package in packages(top, crate_name)? {
-        let Some((source, body)) = target_root(&package, target)? else {
-            continue;
-        };
-        let first = Input::Body(body, package.join("tests"), source);
-        for text in walk(first, &names, declared)? {
-            scopes.push(Scope {
-                crate_name: crate_name.to_owned(),
-                root: "tests",
-                text,
-            });
+    let texts = walk(first, &names, declared)?;
+    let scope = |text| Scope {
+        crate_name: crate_name.to_owned(),
+        root,
+        text,
+    };
+    Ok(texts.into_iter().map(scope).collect())
+}
+
+/// The directory of the package `crate_name` names under `top/crates`, or `None` where `top`,
+/// `crates` or the package is absent or no directory, or where `crates` or the package is denied.
+fn named_package(top: &Path, crate_name: &OsStr) -> Result<Option<PathBuf>, PathError> {
+    let crates = top.join("crates");
+    let package = crates.join(crate_name);
+    for directory in [top, &crates, &package] {
+        match ownership::is_dir(directory) {
+            Ok(true) => {}
+            Ok(false) => return Ok(None),
+            Err(e) if directory != top && e.error().kind() == io::ErrorKind::PermissionDenied => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
         }
     }
-    Ok(scopes)
+    Ok(Some(package))
 }
 
 fn child_path(base: &Path, child: &str) -> PathBuf {

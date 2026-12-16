@@ -115,3 +115,191 @@ fn the_skip_of_a_line_start_keeps_every_header_of_a_test_the_committed_catalog_c
     assert!(found >= 1000, "{found} headers");
     assert!(skipped >= 1_000_000, "{skipped} line starts");
 }
+
+fn planted(name: &str, files: &[(&str, &str)]) -> crate::paths::tests::Scratch {
+    let top = crate::paths::tests::Scratch::new(name);
+    for (file, text) in files {
+        let path = top.0.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    top
+}
+
+/// A lookup from a package's first root reads its library alone: a test that only the binary's
+/// root reaches is no test there, and a bare name that both roots hold reads the library's
+/// function, where the lookup over both roots finds two definitions and so no text. A package
+/// with no library starts at its binary. Such a lookup reads one literal package.
+#[test]
+fn a_lookup_from_the_first_root_reads_the_library_and_no_binary() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let top = planted(
+        "reader-first-root",
+        &[
+            (
+                "crates/duo/src/lib.rs",
+                "mod shelf {\n    #[test]\n    fn t() {\n        library()\n    }\n}\n\n#[test]\nfn bare() {\n    library()\n}\n",
+            ),
+            (
+                "crates/duo/src/main.rs",
+                "mod bench {\n    #[test]\n    fn t() {\n        binary()\n    }\n}\n\n#[test]\nfn bare() {\n    binary()\n}\n\nfn main() {}\n",
+            ),
+            (
+                "crates/solo/src/main.rs",
+                "mod bench {\n    #[test]\n    fn t() {}\n}\n",
+            ),
+        ],
+    );
+    let mut reader = Reader::new(&top.0);
+    let duo = OsStr::new("duo");
+    let library = Start::Library;
+    assert!(reader.declares_test_from("shelf::t", duo, library).unwrap());
+    assert!(!reader.declares_test_from("bench::t", duo, library).unwrap());
+    assert!(reader.declares_test("bench::t", duo).unwrap());
+    let text = reader.control_text_from("bare", duo, library).unwrap();
+    assert!(text.contains("library()"), "{text}");
+    assert_eq!(reader.control_text("bare", duo).unwrap(), "");
+    let solo = OsStr::new("solo");
+    assert!(
+        reader
+            .declares_test_from("bench::t", solo, library)
+            .unwrap()
+    );
+    let absent = OsStr::new("absent");
+    assert!(
+        !reader
+            .declares_test_from("shelf::t", absent, library)
+            .unwrap()
+    );
+    for krate in ["*", "a/b", "..", "du\0o"] {
+        let refused = reader.declares_test_from("shelf::t", OsStr::new(krate), library);
+        let kind = refused.unwrap_err().error().kind();
+        assert_eq!(kind, std::io::ErrorKind::InvalidInput, "{krate:?}");
+    }
+}
+
+/// The root of an integration target resolves a file module and a relative path attribute under
+/// `tests`, where the package's library resolves the same declarations under `src` to other
+/// functions. A package with no `src` entry resolves its target all the same. A crate or a
+/// target that holds a NUL names no directory entry and is refused, where the lookup over a
+/// package's roots reads such a crate as absent.
+#[test]
+fn a_lookup_from_a_target_s_root_resolves_its_modules_under_tests_and_needs_no_src() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let top = planted(
+        "reader-target-root",
+        &[
+            (
+                "crates/aux/tests/service.rs",
+                "mod helper;\n#[path = \"moved/place.rs\"]\nmod placed;\n",
+            ),
+            (
+                "crates/aux/tests/helper.rs",
+                "#[test]\nfn t() {\n    under_tests()\n}\n",
+            ),
+            (
+                "crates/aux/tests/moved/place.rs",
+                "#[test]\nfn t() {\n    under_tests()\n}\n",
+            ),
+            (
+                "crates/aux/src/lib.rs",
+                "mod helper;\n#[path = \"moved/place.rs\"]\nmod placed;\n",
+            ),
+            (
+                "crates/aux/src/helper.rs",
+                "#[test]\nfn t() {\n    under_src()\n}\n",
+            ),
+            (
+                "crates/aux/src/moved/place.rs",
+                "#[test]\nfn t() {\n    under_src()\n}\n",
+            ),
+            (
+                "crates/bare/tests/probe.rs",
+                "mod p {\n    #[test]\n    fn t() {\n        probe()\n    }\n}\n",
+            ),
+        ],
+    );
+    let mut reader = Reader::new(&top.0);
+    let aux = OsStr::new("aux");
+    let service = Start::Target("service");
+    for id in ["helper::t", "placed::t"] {
+        assert!(reader.declares_test_from(id, aux, service).unwrap(), "{id}");
+        let text = reader.control_text_from(id, aux, service).unwrap();
+        assert!(text.contains("under_tests()"), "{id}: {text}");
+        let text = reader.control_text(id, aux).unwrap();
+        assert!(text.contains("under_src()"), "{id}: {text}");
+    }
+    let bare = OsStr::new("bare");
+    let probe = Start::Target("probe");
+    assert!(reader.declares_test_from("p::t", bare, probe).unwrap());
+    let text = reader.control_text_from("p::t", bare, probe).unwrap();
+    assert!(text.contains("probe()"), "{text}");
+    assert!(!reader.declares_test("p::t", bare).unwrap());
+    let absent = Start::Target("absent");
+    assert!(!reader.declares_test_from("p::t", bare, absent).unwrap());
+    for (krate, target) in [("ba\0re", "probe"), ("bare", "pro\0be"), ("*", "probe")] {
+        let start = Start::Target(target);
+        let refused = reader.declares_test_from("p::t", OsStr::new(krate), start);
+        let kind = refused.unwrap_err().error().kind();
+        assert_eq!(
+            kind,
+            std::io::ErrorKind::InvalidInput,
+            "{krate:?} {target:?}"
+        );
+        let refused = reader.control_text_from("p::t", OsStr::new(krate), start);
+        let kind = refused.unwrap_err().error().kind();
+        assert_eq!(
+            kind,
+            std::io::ErrorKind::InvalidInput,
+            "{krate:?} {target:?}"
+        );
+    }
+    assert!(!reader.declares_test("p::t", OsStr::new("ba\0re")).unwrap());
+}
+
+/// The module `words` holds one test. An id that ends at the separator names no function of it:
+/// it is no test and has no text from any start, where the matcher alone would find the empty
+/// name ahead of the one function's own.
+#[test]
+fn an_id_whose_last_segment_is_empty_names_no_function() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start, control_text, declares_test};
+
+    let top = planted(
+        "reader-empty-leaf",
+        &[
+            (
+                "crates/k/src/lib.rs",
+                "mod words {\n    #[test]\n    fn holds() {\n        only()\n    }\n}\n",
+            ),
+            (
+                "crates/k/tests/cases.rs",
+                "mod words {\n    #[test]\n    fn holds() {\n        only()\n    }\n}\n",
+            ),
+        ],
+    );
+    let k = OsStr::new("k");
+    let mut reader = Reader::new(&top.0);
+    let starts = [Start::Roots, Start::Library, Start::Target("cases")];
+    for start in starts {
+        assert!(reader.declares_test_from("words::holds", k, start).unwrap());
+        let text = reader.control_text_from("words::holds", k, start).unwrap();
+        assert!(text.contains("only()"), "{start:?}: {text}");
+        for id in ["words::", "::", ""] {
+            let declared = reader.declares_test_from(id, k, start).unwrap();
+            assert!(!declared, "{start:?} {id:?}");
+            let text = reader.control_text_from(id, k, start).unwrap();
+            assert_eq!(text, "", "{start:?} {id:?}");
+        }
+    }
+    assert!(declares_test(&top.0, "words::holds", k).unwrap());
+    assert!(!declares_test(&top.0, "words::", k).unwrap());
+    assert_eq!(control_text(&top.0, "words::", k).unwrap(), "");
+}
