@@ -2382,14 +2382,16 @@ fn the_record_and_the_usage_text_state_the_io_bounds_of_an_attach() {
         &body[..body.find("\n}\n").unwrap()]
     };
     let driven = body_of("\nfn driven<T>(");
-    let handed = "\n    let ran = run(&mut bench);\n    reported(&mut bench.started);\n    *io = bench.io.take();\n    let idle = !bench.unstopped;\n    drop(bench);\n";
+    let handed = "\n    let ran = run(&mut bench);\n    reported(&mut bench.started);\n    *io = bench.io.take();\n    let idle = !bench.unstopped;\n    drop(bench);\n    drop(guard);\n    if !idle {\n";
     at(driven, handed);
+    let kept = "\n        std::mem::forget((env, arena));\n        *custody = Some(lock);\n        let unproven = \"a driver's stop is unproven\".to_owned();\n        return (None, Ok((ran, Stopped::Unproven(unproven))));\n    }\n    let last = last(&ran);\n";
+    at(driven, kept);
     let words = driven.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'));
     assert_eq!(words.filter(|word| *word == "io").count(), 4);
     let recorded = "\n    let ended = ended(\n        (&inputs, &workload.kind),\n        ran.as_ref().map_err(Clone::clone),\n        released,\n        judge,\n        provenance,\n    );\n";
     at(body_of("\nfn measured("), recorded);
     let carried = [
-        "\n    let driven = driven(of, io, (lock, env), custody, run, last);\n",
+        "\n        driven(of, io, bound, custody, run, last)\n",
         "tenures(&of, &mut provenance.io, &mut custody, run, last)",
         "provenance.io",
     ];

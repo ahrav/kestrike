@@ -1083,6 +1083,18 @@ pub(crate) fn tenures<T>(
     run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
 ) -> Result<(T, Stopped), Untenured> {
+    let early = no_iommu_allowed();
+    tenures_by(of, early, |of, bound| {
+        driven(of, io, bound, custody, run, last)
+    })
+}
+
+/// `tenures_by` uses the same [`held_state`](binding::held_state) path to begin and to end the custody mark, even after `drive` takes ownership of the lock.
+pub(crate) fn tenures_by<T>(
+    of: &Tenures<'_>,
+    early: bool,
+    drive: impl FnOnce(&Tenures<'_>, (OwnerLock, Environment)) -> Driven<T>,
+) -> Result<(T, Stopped), Untenured> {
     if !inside(clock_us(), of.limit_us) {
         let late = "the limit passed ahead of the first tenure".to_owned();
         return Err(Untenured::refused(late));
@@ -1090,27 +1102,25 @@ pub(crate) fn tenures<T>(
     let (lock, env) = of
         .binder
         .bound(of.state, of.binding, of.boot, of.shape.cpus)?;
-    let held = match held_dir(&lock, of.state) {
-        Ok(held) => held,
-        Err(cut) => return Err(Untenured::refused(cut.what).behind(unbound(env))),
-    };
-    let of = &Tenures {
-        state: &held,
-        ..*of
-    };
-    let early = no_iommu_allowed();
-    if let Err(why) = custody_begun(of.state, of.boot, early) {
+    if let Err(cut) = held_dir(&lock, of.state) {
+        return Err(Untenured::refused(cut.what).behind(unbound(env)));
+    }
+    let held = binding::held_state(&lock);
+    if let Err(why) = custody_begun(&held, of.boot, early) {
         return Err(why.behind(unbound(env)));
     }
-    let driven = driven(of, io, (lock, env), custody, run, last);
-    closed(of.state, of.boot, early, driven)
+    let driven = drive(of, (lock, env));
+    closed(&held, of.boot, early, driven)
 }
+
+/// `None` indicates that the drive transferred the owner lock to another holder.
+pub(crate) type Driven<T> = (Option<OwnerLock>, Result<(T, Stopped), Untenured>);
 
 pub(crate) fn closed<T>(
     state: &Path,
     boot: &str,
     early: bool,
-    (held, ended): (Option<OwnerLock>, Result<(T, Stopped), Untenured>),
+    (held, ended): Driven<T>,
 ) -> Result<(T, Stopped), Untenured> {
     let ended = custody_ended(state, boot, early, ended);
     drop(held);
@@ -1125,7 +1135,7 @@ fn driven<T>(
     custody: &mut Option<OwnerLock>,
     run: impl FnOnce(&mut Bound<'_, '_>) -> T,
     last: impl FnOnce(&T) -> Option<u64>,
-) -> (Option<OwnerLock>, Result<(T, Stopped), Untenured>) {
+) -> Driven<T> {
     let unset = |why: String, env| Err(Untenured::refused(why).behind(unbound(env)));
     // In the binding file's head form `held` is the path of the lock's descriptor, and `recover_held_store` resolves every name of the recovery in the directory the lock holds, whatever the lock's state path names by then. In the start form `held` is the lock's state path.
     let held = binding::held_state(&lock);
