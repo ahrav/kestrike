@@ -43,14 +43,17 @@ pub struct SessionModel {
 }
 
 impl SessionModel {
+    #[cfg(target_os = "linux")]
     pub(crate) fn actions(&self) -> &[String] {
         &self.actions
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn witnesses(&self) -> &[String] {
         &self.witnesses
     }
 
+    #[cfg(any(target_os = "linux", test))]
     pub(super) fn no_session() -> Self {
         Self {
             actions: Vec::new(),

@@ -4298,6 +4298,10 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_move() {
     }
 }
 
+/// `Zone::crowded` defers the capacity end while the current census entry host reports a device-failure hold on the
+/// shard. Shard 1's volume is full, and its current census entry names host 12, which needs a new attach.
+/// With no hold the plan ends the third host's attach for host 12's new attach. With the device-failure hold of
+/// shard 1 in host 12's report, the plan stays empty. The shard reads `Closed` under `AttachClosed` in both cases.
 #[test]
 fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_hold() {
     let mut volume = lineage(&[(c_host(), c_pair()), (host(222), c_pair())]);
@@ -4313,6 +4317,21 @@ fn a_full_volume_ends_no_attach_for_a_census_entry_host_under_a_device_failure_h
     assert_eq!(open.steps, [end]);
     assert_eq!(state_of(&open, 1), shut);
     let hold = owner_entry(1, |entry| entry.phase = Some(OwnerPhase::Held)).1;
+    let another_shard = owner_entry(1, |entry| {
+        entry.phase = Some(OwnerPhase::Held);
+        entry.shard = shard(2);
+    });
+    let another_volume = owner_entry(1, |entry| {
+        entry.phase = Some(OwnerPhase::Held);
+        entry.volume = super::observe::volume(2);
+    });
+    for (case, (_, other)) in [("shard", another_shard), ("volume", another_volume)] {
+        slotted.reports.get_mut(&12).unwrap().entries.push(other);
+        let unheld = slotted.plan();
+        assert_eq!(unheld.steps, [end], "a hold of another {case}");
+        assert_eq!(state_of(&unheld, 1), shut, "a hold of another {case}");
+        slotted.reports.get_mut(&12).unwrap().entries.pop();
+    }
     slotted.reports.get_mut(&12).unwrap().entries.push(hold);
     let held = slotted.plan();
     assert_eq!(held.steps, []);
@@ -4688,16 +4707,46 @@ fn the_state_precedence_takes_the_first_state_that_holds() {
         }),
         (ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired))
     );
+    let exhausted = |records: &mut ShardRecords| {
+        records.record.generation = ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap();
+        lost(records);
+    };
+    let correlated = |records: &mut ShardRecords, confirmed: bool| {
+        exhausted(records);
+        let judged = &mut records.judgement;
+        (judged.streak, judged.complete) = (0, false);
+        (judged.others, judged.confirmed) = (1, confirmed);
+    };
+    let spent = (
+        ShardState::ReplacementExhausted,
+        Some(Blocker::ReplacementExhausted),
+    );
     assert_eq!(
         with(&|records| {
-            let last = ShardGeneration::new(u64::from(u32::MAX) - 1).unwrap();
-            records.record.generation = last;
+            records.record.generation = ShardGeneration::new(u64::from(u32::MAX) - 2).unwrap();
             lost(records);
         }),
-        (
-            ShardState::ReplacementExhausted,
-            Some(Blocker::ReplacementExhausted)
-        )
+        (open, None),
+        "the generation below the last still takes a replacement"
+    );
+    assert_eq!(with(&exhausted), spent);
+    assert_eq!(
+        with(&|records| correlated(records, true)),
+        spent,
+        "a confirmed loss beside another impaired volume at the last generation"
+    );
+    assert_eq!(
+        with(&|records| correlated(records, false)),
+        (ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed)),
+        "the same loss at the last generation before its confirmation"
+    );
+    assert_eq!(
+        with(&|records| {
+            exhausted(records);
+            (records.judgement.others, records.judgement.confirmed) = (1, false);
+        }),
+        (ShardState::LossUnconfirmed, Some(Blocker::LossUnconfirmed)),
+        "the unconfirmed loss on a complete view of a full run"
     );
     assert_eq!(
         with(&|records| {
@@ -4708,7 +4757,7 @@ fn the_state_precedence_takes_the_first_state_that_holds() {
     );
     assert_eq!(
         *counts.borrow(),
-        [0, 1, 0, 0, 0, 0, 1, 0, 0, 0],
+        [0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0],
         "a replace step for the lost volume with no receipt and for the open receipt alone"
     );
 }
