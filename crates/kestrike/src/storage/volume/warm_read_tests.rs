@@ -500,8 +500,9 @@ fn a_failed_slot_read_counts_as_unread_and_installs_nothing() {
 /// A device status fault on the read at each position of a warm attach over a three-object checkpoint and one planted
 /// suffix block leaves that unit or block unread: the attempt ends `Unloadable(Unreadable)` with no device write, no
 /// resident entry and the media unchanged, and a clean attach after it loads warm. The faulted attach retries no read,
-/// issues every other read of the clean attach, and reports the one unit or block unread. The attach with no fault
-/// submits the suffix block's read, then one read per slot unit, so the sweep faults each of those reads once.
+/// issues every other read of the clean attach, and reports the one unit or block unread, a faulted block alone
+/// missed and no suffix overlong: a hold by the volume's drop rule. The attach with no fault submits the suffix
+/// block's read, then one read per slot unit, so the sweep faults each of those reads once.
 #[test]
 fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
     use super::super::super::device::DeviceStatus;
@@ -605,19 +606,25 @@ fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
             );
             let report = volume.recovery_report().warm;
             let expected = if fault >= region {
-                (0, 1, None)
+                (0, 1, 1, None)
             } else {
                 let unit = ((fault - slot) / IO_UNIT as u64) as u32;
-                (1, 0, Some(UnitDamage::Unread { unit }))
+                (1, 0, 0, Some(UnitDamage::Unread { unit }))
             };
             assert_eq!(
                 (
                     report.unread_units,
                     report.suffix_unread,
+                    report.suffix_missed,
                     report.first_damage
                 ),
                 expected,
-                "read {n}: the faulted unit or block alone is unread"
+                "read {n}: the faulted unit or block alone is unread, and a faulted block alone is missed"
+            );
+            assert_eq!(report.suffix_overlong, 0, "read {n}: no overlong suffix");
+            assert!(
+                !volume.recovery.warm_droppable(),
+                "read {n}: the volume's drop rule reads a hold"
             );
             assert_eq!(
                 volume.metadata_outcome(),
@@ -5527,13 +5534,29 @@ fn a_name_whose_identity_seeded_bytes_match_is_the_authentic_recovery_s_warm_sou
 /// The recovery module's source, whose documentation holds the corruption table.
 const CORRUPTION_TABLE: &str = include_str!("../recovery/mod.rs");
 
+/// The corruption table's header line and the separator line under it, each whole.
+const TABLE_HEAD: [&str; 2] = [
+    "//! | Row | Unit and reader | Damage and outcome | Class | Action | Tests |",
+    "//! |---|---|---|---|---|---|",
+];
+
 /// The labels of the corruption table's rows that bear on a warm attach, in the table's order: of the table's lines,
-/// which run from its header line to the first line that is no table line, the first backticked word of each row
-/// whose label starts neither `root-` nor `activation-`.
+/// which run from behind its header line and separator to the first line that is no table line, the first backticked
+/// word of each row whose label starts neither `root-` nor `activation-`.
+///
+/// # Panics
+///
+/// When the source holds no line equal to the header line, or the line behind it is not the separator.
 fn warm_attach_rows() -> Vec<&'static str> {
-    let lines = CORRUPTION_TABLE.lines();
-    let table = lines.skip_while(|line| !line.starts_with("//! | Row |"));
-    let rows = table.take_while(|line| line.starts_with("//! |"));
+    let mut lines = CORRUPTION_TABLE
+        .lines()
+        .skip_while(|&line| line != TABLE_HEAD[0]);
+    assert_eq!(
+        [lines.next(), lines.next()],
+        TABLE_HEAD.map(Some),
+        "the corruption table's header line and its separator"
+    );
+    let rows = lines.take_while(|line| line.starts_with("//! |"));
     let rows = rows.filter_map(|line| {
         let cell = line.strip_prefix("//! |")?.trim_start();
         let (label, _) = cell.strip_prefix('`')?.split_once('`')?;
@@ -5640,14 +5663,15 @@ struct Shown {
     warm: WarmReport,
     /// The suffix's first hole, as a slot reader of the test decodes the medium the attach read.
     hole: Option<Hole>,
-    /// The verdict of that reader's load under the attach's entry cap, and whether a rule of the final set decided
-    /// its refusal.
-    read: Option<(Result<(), LoadRefusal>, bool)>,
+    /// The verdict of that reader's load under the attach's entry cap, whether a rule of the final set decided
+    /// its refusal, and the entries of that load's final set.
+    read: Option<(Result<(), LoadRefusal>, bool, usize)>,
 }
 
 impl Shown {
     /// What `volume` shows once its attach left its initializing states, beside what the load `read`, which a slot
-    /// reader of the test decoded from the medium the attach read, gives: the suffix's first hole and the verdict.
+    /// reader of the test decoded from the medium the attach read, gives: the suffix's first hole, the verdict and
+    /// the entries of its final set.
     fn of(
         storage: &Storage<TestPlatform>,
         volume: &TestVolume<'_, '_>,
@@ -5661,6 +5685,10 @@ impl Shown {
             Vec::new()
         };
         let hole = read.and_then(|load| load.suffix.damage.first().or(load.suffix.tails.first()));
+        let read = read.map(|load| {
+            let entries = load.shards.iter().flatten().map(|chunk| chunk.len());
+            (load.verdict, load.refused_by_final_set(), entries.sum())
+        });
         Self {
             outcome,
             resident: resident(storage),
@@ -5668,7 +5696,7 @@ impl Shown {
             droppable: volume.recovery.warm_droppable(),
             warm: volume.recovery_record().warm,
             hole: hole.copied(),
-            read: read.map(|load| (load.verdict, load.refused_by_final_set())),
+            read,
         }
     }
 }
@@ -5833,15 +5861,28 @@ impl Written {
     }
 
     /// Applies `walk`'s case to the medium and to what the attach is handed, and holds the case to its footprint:
-    /// the units and blocks whose bytes it changed or whose read it faults are those `walk.touched` counts.
+    /// the units and blocks whose bytes it changed or whose read it faults are those `walk.touched` counts. The
+    /// footprint reads the slot and the layout the history was written on, so the case keeps the placement the
+    /// attach is handed: the slot, its unit count and the layout but its entry cap.
     ///
     /// # Panics
     ///
-    /// When the footprint differs from `walk.touched`, as [`Self::footprint`] reads it.
+    /// When the case changes that placement, or the footprint differs from `walk.touched`, as [`Self::footprint`]
+    /// reads it.
     fn applied(&self, row: &str, walk: &Walk) -> Given {
         let before = self.store.borrow().clone();
         let mut given = self.given();
         (walk.apply)(self, &mut given);
+        let placed = |given: &Given| {
+            let layout = given.layout;
+            let layout = (layout.units, layout.slots, layout.slot_units);
+            (given.named.slot, given.named.units, layout)
+        };
+        assert_eq!(
+            placed(&given),
+            placed(&self.given()),
+            "{row}: the case keeps the slot, the unit count and the layout but its entry cap"
+        );
         let counted = match walk.touched {
             Touched::Units(units) => (units.to_vec(), Vec::new()),
             Touched::Block(lsn) => (Vec::new(), vec![lsn]),
@@ -5855,10 +5896,11 @@ impl Written {
     }
 
     /// Runs the reading attach over the medium as `given` names it, faulting the read `given.fault` names, and
-    /// returns what it showed. The attach changes nothing: it issues no device write, leaves the medium's bytes as
-    /// they were, and raises no certified end, the one change of the shard record a warm load asks of its owner. The
-    /// shard record is a value the attach reads through its warm source, with no store behind it, so its equality
-    /// before and after holds by construction. The load [`Given::decoded`] reads from the same medium counts the
+    /// returns what it showed once it left its initializing states, withheld where it refuses. The attach changes
+    /// nothing: it issues no device write, leaves the medium's bytes as they were, and raises no certified end, the
+    /// one change of the shard record a warm load asks of its owner. The shard record is a value the attach reads
+    /// through its warm source, with no store behind it, so its equality before and after holds by construction.
+    /// The load [`Given::decoded`] reads from the same medium counts the
     /// suffix's damage holes, tails, dropped inserts, unread markers and missed blocks as the attach's report does,
     /// so the first hole it gives is a hole of a decode that agrees with the attach in those five counts.
     fn attach(&self, given: &Given) -> Shown {
@@ -5888,6 +5930,14 @@ impl Written {
                     super::tests::tick(volume, control);
                 }
                 assert_eq!(fault, None, "the read to fault was submitted");
+                let readiness = volume.readiness();
+                assert!(
+                    !readiness.initializing(),
+                    "the attach left its initializing states"
+                );
+                if matches!(volume.metadata_outcome(), MetadataOutcome::Unloadable(_)) {
+                    assert_eq!(readiness, State::Withheld, "a refused attach is withheld");
+                }
                 assert_eq!(writes(control), 0, "the attach issues no device write");
                 assert_eq!(
                     volume.certified(),
@@ -5931,7 +5981,7 @@ impl Given {
     /// bytes, of what `self` names: one unit a read, as the attach reads, with the read `self.fault` names failed.
     /// The reader checks entries under the sibling module's limits with the entry cap of `self.layout`, which is
     /// the attach's own cap. The table reads the suffix's first hole from this load, and for `attach-unreadable`
-    /// its verdict. For a failed block read that hole gives the block: its cause is
+    /// its verdict and the entries of its final set. For a failed block read that hole gives the block: its cause is
     /// this reader's own failed read, and the attach's evidence of the cause is its report's unread-marker and
     /// missed-block counts.
     fn decoded(&self, storage: &Storage<TestPlatform>, reader: u64, prefix: &[u8]) -> SlotLoad {
@@ -6195,7 +6245,8 @@ const CASES: [Case; 26] = [
             shows: (UNREADABLE, [0, 41, 12, 12], Form::Hold),
             class: |shown| {
                 let unread = UnitDamage::Unread { unit: 1 };
-                shown.warm.first_damage == Some(unread) && shown.warm.unread_units == 1
+                let unit = shown.warm.first_damage == Some(unread) && shown.warm.unread_units == 1;
+                unit && shown.warm.cause.is_none()
             },
         }),
     },
@@ -6275,7 +6326,8 @@ const CASES: [Case; 26] = [
             shows: (UNREADABLE, [0, 1, 51, 51], Form::Hold),
             class: |shown| {
                 let unread = hole_is(shown, 0, BlockHole::Unread);
-                holes(shown) == (1, 0, 2, 1) && unread && shown.warm.suffix_missed == 1
+                let missed = shown.warm.suffix_missed == 1 && shown.warm.cause.is_none();
+                holes(shown) == (1, 0, 2, 1) && unread && missed
             },
         }),
     },
@@ -6352,19 +6404,27 @@ const CASES: [Case; 26] = [
             apply: |written, given| {
                 given.layout.entries = 50;
                 let entries = MetadataOutcome::Unloadable(LoadRefusal::Entries);
+                let capped = |final_set| Some((Err(LoadRefusal::Entries), true, final_set));
                 let whole = written.attach(given);
                 let drops = (whole.outcome, whole.droppable);
                 assert_eq!(drops, (entries, true), "the cap drops");
+                assert_eq!(whole.read, capped(52), "the whole history's final set");
                 let mut short = *given;
                 (short.suffix.certified, short.suffix.end) = (3, 3);
-                assert_eq!(written.attach(&short).outcome, entries, "the cap binds");
+                let cut = written.attach(&short);
+                assert_eq!(cut.outcome, entries, "the cap binds");
+                assert_eq!(
+                    cut.read,
+                    capped(51),
+                    "the final set with the last block cut"
+                );
                 given.fault = Some((written.block(3) as u64, FAILED));
             },
             shows: (UNREADABLE, [0, 1, 51, 51], Form::Hold),
             class: |shown| {
                 let unread = hole_is(shown, 3, BlockHole::Unread);
                 let missed = shown.warm.suffix_missed == 1 && shown.warm.cause.is_none();
-                let capped = shown.read == Some((Err(LoadRefusal::Entries), true));
+                let capped = shown.read == Some((Err(LoadRefusal::Entries), true, 51));
                 holes(shown) == (1, 0, 0, 1) && unread && missed && capped
             },
         }),
