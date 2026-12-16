@@ -3570,6 +3570,9 @@ fn a_loader_variable_of_the_caller_s_reaches_the_binary_s_loader_alone() {
     );
     ran("a loader variable", &output, 1);
     assert_eq!(tree.take_log(), tree.resolved(PIN, ("unset", "unset"), 1));
+    let rustc = tree.at("toolchain/bin/rustc").display().to_string();
+    built_with(&tree, &[], &rustc, WRAPPER);
+    started_clean(&tree, "a loader variable", &[], None);
     let written: Vec<String> = fs::read_dir(&loader)
         .expect("the loader's directory lists")
         .map(|entry| {
