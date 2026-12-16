@@ -694,6 +694,47 @@ fn a_fresh_role_runs_to_a_stopped_exit_through_a_fresh_open() {
     assert!(ending.client.is_some());
 }
 
+/// Clearing `record.checkpoint` selects `Opening::Cold` on the next restart.
+#[test]
+fn a_restart_role_over_a_record_that_names_no_checkpoint_runs_through_a_cold_open() {
+    let world = World::warm(true);
+    let cleared = incarnation(&world, &Link::default(), Drive::plain());
+    let cleared = cleared.ending.expect("a restart role runs its sequence");
+    assert!(
+        matches!(cleared.fallback, Some(Fell::Back(Fallback::Dropped(_)))),
+        "{:?}",
+        cleared.fallback
+    );
+    let record = shard_now(&world.store);
+    assert_eq!(
+        (record.attempts, record.checkpoint),
+        (5, None),
+        "the first incarnation's fallback cleared the checkpoint its damaged suffix refused"
+    );
+
+    let ran = incarnation(&world, &Link::default(), Drive::plain());
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert_eq!(shard_now(&world.store).attempts, 6, "the restart's bump");
+    let Opening::Cold(generation, epoch) = ending.open else {
+        panic!("the open ended {:?}", ending.open);
+    };
+    assert_eq!(
+        (generation, epoch.get()),
+        (record.generation, 12),
+        "the tenure serves at the record's generation and the epoch of attempt 6"
+    );
+    assert_eq!(ran.opened, Some(ending.open.clone()));
+    assert_eq!((ending.exit, ending.left), (Exit::Stopped, None));
+    assert_eq!(
+        (&ran.events[..], ending.stopped),
+        (
+            &["told", "turn", "stop", "lane"][..],
+            Stopped::Custody(Ok(()))
+        ),
+        "the caller learns of the cold open once, ahead of the first serving turn"
+    );
+}
+
 /// What the link's cell held at two moments of an incarnation: its first store read and its connect, the first
 /// step of its sequence that can reach the device.
 type Seen = Rc<RefCell<Vec<(&'static str, Option<Phase>)>>>;
