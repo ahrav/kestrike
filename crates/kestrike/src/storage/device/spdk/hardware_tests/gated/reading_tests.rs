@@ -24,7 +24,7 @@ use super::super::cell::rules::{Arm, Event};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
-use super::check::{READING_TAG, gated};
+use super::check::{READING_TAG, judged};
 use super::commands::{Cased, recorded, worded};
 use super::commands_tests::custody::Cycle;
 use super::commands_tests::{SECOND_BOOT, acts, judge, killed, rebooted, served};
@@ -524,7 +524,7 @@ fn checked(state: &Path, arm: Option<&'static str>, cell: &Value) -> (Value, Vec
     let var = words(state, arm);
     let instant = super::commands::named(&var).unwrap();
     let mut out = Vec::new();
-    assert_eq!(gated(&var, instant, &printed, &mut out), 0);
+    assert_eq!(judged(&var, instant, &printed, &mut out), 0);
     let text = String::from_utf8(out).unwrap();
     let lines: Vec<(&str, &str)> = (text.lines())
         .filter_map(|line| line.split_once(' '))
@@ -622,7 +622,7 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     tagged(&mut printed, "RESULT", &cell.to_string()).unwrap();
     tagged(&mut printed, "CLOCK", "{}").unwrap();
     let mut out = Vec::new();
-    assert_eq!(gated(&cycleless, Some(HELD), &printed, &mut out), 0);
+    assert_eq!(judged(&cycleless, Some(HELD), &printed, &mut out), 0);
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains("\"reason_code\":\"check:reading\""), "{text}");
     assert!(
@@ -701,7 +701,7 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     tagged(&mut printed, "RESULT", &failed.to_string()).unwrap();
     tagged(&mut printed, "CLOCK", "{}").unwrap();
     let (var, mut out) = (words(dir, None), Vec::new());
-    assert_eq!(gated(&var, Some(HELD), &printed, &mut out), 0);
+    assert_eq!(judged(&var, Some(HELD), &printed, &mut out), 0);
     let text = String::from_utf8(out).unwrap();
     assert!(
         text.contains("\"reason_code\":\"check:3\"") && text.contains("\"format_version\":\"7\""),

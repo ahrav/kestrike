@@ -32,7 +32,7 @@ pub(crate) fn check_command(var: Var<'_>) -> i32 {
 
 /// `check_by` runs the cell's check `cell` with a buffer as its writer and prints the gated result to `out`.
 /// It returns 2, with `cell` not run, for an arm's or an instant's word the gated start refuses; the status of
-/// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`gated`] returns.
+/// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`judged`] returns.
 pub(crate) fn check_by(
     var: Var<'_>,
     cell: impl FnOnce(&mut Vec<u8>) -> i32,
@@ -44,15 +44,15 @@ pub(crate) fn check_by(
     };
     let mut printed = Vec::new();
     match cell(&mut printed) {
-        0 => gated(var, instant, &printed, out),
+        0 => judged(var, instant, &printed, out),
         exit => exit,
     }
 }
 
-/// `gated` prints the gated result for the output `cell` of a cell's check that ended 0, under the words of
+/// `judged` prints the gated result for the output `cell` of a cell's check that ended 0, under the words of
 /// `var`. A check that names an `instant` reads the cycle's reading; under the control arm and with no
 /// instant it reads none. It returns 0 for the lines printed and 1, with the reason told, where they are not.
-pub(crate) fn gated(
+pub(crate) fn judged(
     var: Var<'_>,
     instant: Option<Instant>,
     cell: &[u8],

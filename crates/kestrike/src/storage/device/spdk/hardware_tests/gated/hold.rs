@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use super::super::cell::cap::Capped;
 use super::super::cell::ledger;
-use super::super::cell::owner::CellRig;
+use super::super::cell::owner::{CellRig, Refused};
 use super::super::cell::rules::Composition;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
@@ -582,6 +582,10 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
 
     fn issued(&self, rig: &R, caller: Pair) -> Pair {
         self.inner.issued(rig, caller)
+    }
+
+    fn gated(&mut self, rig: &mut R) -> Result<R::Disk, Refused> {
+        self.inner.gated(rig)
     }
 
     fn binds(&self, rig: &R, local: &FreshRecords<'_>) -> Result<(), String> {

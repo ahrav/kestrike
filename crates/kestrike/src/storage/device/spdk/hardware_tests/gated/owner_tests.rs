@@ -55,6 +55,7 @@ pub(super) struct Doubled {
     pinned: Option<Pair>,
     unstopped: Unstopped,
     issues: Cell<u32>,
+    gate_refused: Option<Refused>,
 }
 
 impl Doubled {
@@ -65,6 +66,7 @@ impl Doubled {
             pinned: None,
             unstopped: Unstopped::Never,
             issues: Cell::new(0),
+            gate_refused: None,
         }
     }
 }
@@ -79,6 +81,13 @@ impl<'a> Inside<'a, Sim<'a>> for Doubled {
     fn issued(&self, _: &Sim<'a>, caller: Pair) -> Pair {
         self.issues.set(self.issues.get() + 1);
         self.pinned.unwrap_or(caller)
+    }
+
+    fn gated(&mut self, rig: &mut Sim<'a>) -> Result<Capped<SimDisk>, Refused> {
+        match self.gate_refused.clone() {
+            Some(refused) => Err(refused),
+            None => rig.driver(),
+        }
     }
 
     fn binds(&self, _: &Sim<'a>, _: &FreshRecords<'_>) -> Result<(), String> {
@@ -755,6 +764,116 @@ fn a_refused_driver_start_carries_the_rig_s_code_and_a_refused_stop_reads_unfini
         Stopped::Unfinished("stop-driver".to_owned())
     );
     assert_eq!((drivers.get(), rig.stops), (1, 1));
+}
+
+#[test]
+fn a_refused_gated_start_of_the_adapter_ends_the_tenure_under_its_code_with_no_driver_started() {
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, drivers) = rig(&arena);
+    let mut refusing = Doubled {
+        gate_refused: Some(Refused::new("gate-start")),
+        ..Doubled::new()
+    };
+    let tenured = tenure_of(&mut rig, &mut refusing, &setup, 1);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Refused, "gate-start", &Stopped::Clean)
+    );
+    assert_eq!((drivers.get(), rig.stops, rig.contained), (0, 0, 0));
+
+    let setup = owner_setup();
+    let (mut rig, drivers) = self::rig(&arena);
+    let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
+    assert_eq!(
+        (tenured.open, tenured.code.as_str()),
+        (Opened::Cold, "opened fresh")
+    );
+    assert_eq!((drivers.get(), rig.stops), (1, 1));
+}
+
+#[test]
+fn the_gated_connect_starts_the_device_rig_s_driver_under_the_medium_gate_ahead_of_the_canary_read()
+{
+    use crate::oracle::guard_tests::{sources, test_source, tokens};
+    fn body(source: &str, from: &str, end: &str) -> String {
+        assert_eq!(source.matches(from).count(), 1, "{from}");
+        let text = &source[source.find(from).unwrap()..];
+        tokens(&text[..text.find(end).unwrap()]).concat()
+    }
+    fn calls(source: &str, name: &str) -> bool {
+        let tokens = tokens(source);
+        tokens.windows(2).any(|call| call == [name, "("])
+    }
+    let owner = include_str!("owner.rs");
+    let device = include_str!("../cell/device.rs");
+
+    let connect = body(owner, "\n    let connect = || {\n", "\n    };\n");
+    let handed = "letstarted=inside.borrow_mut().gated(&mut**rig.borrow_mut());matchstarted{\
+                  Ok(capped)=>{letcapped=inside.borrow_mut().wrap(capped,pair);\
+                  Ok((Relayed::over(capped),pair))}";
+    assert_eq!(connect.matches(handed).count(), 1, "{connect}");
+    assert_eq!(connect.matches("rig.borrow_mut()").count(), 1, "{connect}");
+    assert_eq!(connect.matches("Relayed::over(").count(), 1, "{connect}");
+    let fenced = "letfencer=Fencer::new(&gate,connect,limits,arena,&turns);";
+    let whole = tokens(owner).concat();
+    assert_eq!(whole.matches(fenced).count(), 1);
+    assert_eq!(whole.matches("Fencer::new(").count(), 1);
+
+    assert!(calls("match rig.borrow_mut().driver() {", "driver"));
+    assert!(calls("CellRig::driver(rig)", "driver"));
+    assert!(!calls("match volume.release_driver() {", "driver"));
+    assert!(calls(
+        "disk.canary(&registration, canary, deadline)",
+        "canary"
+    ));
+    assert!(!calls("let canary = (arena.acquire(kind))", "canary"));
+    let gated =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/storage/device/spdk/hardware_tests/gated");
+    let mut tree = Vec::new();
+    sources(&gated, &gated, &mut tree);
+    tree.retain(|(path, _)| !test_source(path));
+    let read = tree.iter().find(|(path, _)| path == "owner.rs");
+    assert_eq!(read.map(|(_, text)| text.as_str()), Some(owner));
+    let forward = "fngated(&mutself,rig:&mutR)->Result<R::Disk,Refused>{self.inner.gated(rig)}";
+    let (mut starts, mut forwards) = (0, 0);
+    for (path, source) in &tree {
+        assert!(!calls(source, "driver"), "{path}");
+        assert!(!calls(source, "canary"), "{path}");
+        let text = tokens(source).concat();
+        starts += text.matches("fngated(").count();
+        forwards += text.matches(forward).count();
+    }
+    assert_eq!(
+        (starts, forwards),
+        (4, 2),
+        "the trait's method, the device adapter's, and the recording and the reading adapters', which \
+         hand on their inner adapter's"
+    );
+    let direct = body(
+        owner,
+        "\nimpl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {\n",
+        "\n}\n",
+    );
+    let adapted = "fngated(&mutself,rig:&mutSpdk<'a,'l>)->Result<Capped<SpdkDisk<'l>>,Refused>{\
+                   rig.start_gated()}";
+    assert_eq!(direct.matches(adapted).count(), 1, "{direct}");
+
+    let start = body(
+        device,
+        "\n    pub(crate) fn start_gated(&mut self)",
+        "\n    }\n",
+    );
+    let forward = "{self.start_by((self.pair,Medium::Gate),ArenaRegistration::register,attach,)";
+    assert!(start.ends_with(forward), "{start}");
+    let started = body(device, "\n    pub(super) fn start_by(", "\n    }\n");
+    let arm = ".and_then(|()|{ifmedium==Medium::Gate{returnOk(());}\
+               letcanary=(self.arena.acquire(PoolKind::ReadResponse))";
+    assert_eq!(started.matches(arm).count(), 1, "{started}");
+    assert_eq!(started.matches("medium").count(), 2, "{started}");
+    assert_eq!(started.matches("PoolKind::").count(), 1, "{started}");
+    assert_eq!(started.matches(".canary(").count(), 1, "{started}");
+    assert!(started.find(arm) < started.find(".canary("), "{started}");
 }
 
 #[test]
@@ -1443,6 +1562,10 @@ impl<'a> Inside<'a, Sim<'a>> for Swapping<'_> {
 
     fn issued(&self, rig: &Sim<'a>, caller: Pair) -> Pair {
         Inside::<Sim<'a>>::issued(&*self.doubled, rig, caller)
+    }
+
+    fn gated(&mut self, rig: &mut Sim<'a>) -> Result<Capped<SimDisk>, Refused> {
+        Inside::<Sim<'a>>::gated(&mut *self.doubled, rig)
     }
 
     fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
@@ -3805,6 +3928,10 @@ impl<'a> Inside<'a, Sim<'a>> for Shifting {
         }
     }
 
+    fn gated(&mut self, rig: &mut Sim<'a>) -> Result<Capped<SimDisk>, Refused> {
+        Inside::<Sim<'a>>::gated(&mut self.doubled, rig)
+    }
+
     fn binds(&self, rig: &Sim<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
         self.doubled.binds(rig, local)
     }
@@ -5114,6 +5241,10 @@ impl<'a> Inside<'a, Replanned<'a>> for Doubled {
 
     fn issued(&self, rig: &Replanned<'a>, caller: Pair) -> Pair {
         Inside::<Sim<'a>>::issued(self, &rig.sim, caller)
+    }
+
+    fn gated(&mut self, rig: &mut Replanned<'a>) -> Result<Capped<SimDisk>, Refused> {
+        Inside::<Sim<'a>>::gated(self, &mut rig.sim)
     }
 
     fn binds(&self, rig: &Replanned<'a>, local: &FreshRecords<'_>) -> Result<(), String> {
