@@ -1,7 +1,11 @@
 //! The gated owner runs one cache-owner tenure on a cell rig.
 
+mod authority;
+mod authority_tests;
 pub(super) mod commands;
 mod commands_tests;
+pub(super) mod instants;
+mod instants_tests;
 mod ops;
 mod ops_tests;
 pub(super) mod owner;

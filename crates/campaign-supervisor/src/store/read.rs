@@ -243,9 +243,13 @@ pub(super) fn capped(file: &File, bound: u64, size: u64) -> io::Result<Option<Ve
 /// [`Error::ScanBound`] when `dir` holds more than `bound` entries;
 /// [`Error::Io`] for a failed call.
 pub(super) fn entries(dir: &Dir, bound: usize) -> Result<Vec<Vec<u8>>, Error> {
+    entries_in(&dir.file, bound)
+}
+
+pub(super) fn entries_in(dir: &File, bound: usize) -> Result<Vec<Vec<u8>>, Error> {
     // A fresh open gives the listing its own offset.
     let listing = step::call(Step::Open, || {
-        sys::open_beneath(&dir.file, c".", libc::O_RDONLY | libc::O_DIRECTORY, 0)
+        sys::open_beneath(dir, c".", libc::O_RDONLY | libc::O_DIRECTORY, 0)
     })?;
     let mut buffer = vec![0; 32 << 10];
     let mut entries = Vec::new();
