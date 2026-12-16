@@ -201,7 +201,11 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
     let source = include_str!("check.rs");
     let command = &source[source.find("\npub(crate) fn check_command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
-    for call in ["commands::check_as(", "check_by(var, cell, &mut Printed)"] {
+    for call in [
+        "commands::check_as(",
+        "&mut clock_us, printed)",
+        "check_by(var, cell, &mut Printed)",
+    ] {
         assert_eq!(command.matches(call).count(), 1, "{call}: {command}");
     }
 }

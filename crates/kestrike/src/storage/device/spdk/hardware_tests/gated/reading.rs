@@ -160,7 +160,7 @@ fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
 /// refused changes no piece. Each other write decides the pieces it covers: a piece is settled, with that
 /// write's digest, where the last such write over it has a `completed` line that states a whole transfer, and
 /// open, which leaves it out, where that write was in flight or completed short or failed. `None` where a
-/// write's shorter last piece lands on a longer settled piece, whose remaining bytes no digest would hold.
+/// whole write's shorter last piece lands on a longer settled piece, whose remaining bytes no digest would hold.
 fn settled(writes: &[Stated]) -> Option<Vec<Settled>> {
     let mut pieces: BTreeMap<u64, Option<Settled>> = BTreeMap::new();
     for (number, write) in writes.iter().enumerate() {
@@ -179,7 +179,7 @@ fn settled(writes: &[Stated]) -> Option<Vec<Settled>> {
                 sha256: sha256.clone(),
             };
             let under = pieces.get(&piece.start).and_then(Option::as_ref);
-            if under.is_some_and(|under| under.len > piece.len) {
+            if holds && under.is_some_and(|under| under.len > piece.len) {
                 return None;
             }
             pieces.insert(piece.start, holds.then_some(piece));
@@ -709,12 +709,14 @@ pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
 }
 
 /// The driver a start's owner attached, read one unit a call into a maintenance buffer of the tenure's arena.
-/// `disk` has no command outstanding when a read begins, and `turn` runs between two looks for the read's
-/// completion.
+/// `disk` has no command outstanding when the first read begins, and `turn` runs between two looks for a
+/// read's completion. `outstanding` is set while a read's command is with the device: a read that unwound
+/// leaves it set, and every later read is refused.
 pub(crate) struct Driven<'d, D> {
     pub(crate) disk: &'d mut D,
     pub(crate) arena: &'d BufferArena<TestPlatform>,
     pub(crate) turn: &'d dyn Fn(),
+    pub(crate) outstanding: bool,
 }
 
 impl<D: Disk> Medium for Driven<'_, D> {
@@ -722,7 +724,15 @@ impl<D: Disk> Medium for Driven<'_, D> {
     /// outstanding when the driver passes on. A driver that never reports the completion holds the call; the
     /// start's limit then ends the owner's unit. A call that unwinds with the read outstanding leaves the
     /// read's buffer out of its pool.
+    ///
+    /// # Panics
+    ///
+    /// Where the driver reports a completion of another command than the read's: the driver came with a
+    /// command outstanding, against this type's ground.
     fn read(&mut self, start: u64, into: &mut [u8; PIECE]) -> Result<usize, String> {
+        if self.outstanding {
+            return Err("an earlier read of the reading is outstanding".to_owned());
+        }
         let len = PIECE as u32;
         let block = self.disk.geometry().block_size;
         if block == 0 || !len.is_multiple_of(block) {
@@ -738,14 +748,17 @@ impl<D: Disk> Medium for Driven<'_, D> {
         // The buffer returns to its pool only where the device no longer holds it: behind a refused submit and
         // behind the read's picked completion.
         let buffer = ManuallyDrop::new(buffer);
+        self.outstanding = true;
         // SAFETY: `memory` is a prefix of `buffer`, an arena buffer that stays out of its pool until the submit
         // is refused or the read's completion is picked, so its bytes stay mapped, and this function forms no
         // reference to them before that pick. `range` and `memory` are both one piece, a multiple of the
         // device's block size by the check above. Token 0 is the driver's one outstanding token: the caller
-        // hands over a driver with no command outstanding, and each read ends at its picked completion, ahead
-        // of the next submit and of the driver's return to its caller.
+        // hands over a driver with no command outstanding, each read ends at its picked completion, ahead of
+        // the next submit and of the driver's return to its caller, and a read that unwound ahead of that pick
+        // leaves `outstanding` set, which refuses every later read.
         let submitted = unsafe { self.disk.submit_read(token, range, memory) };
         if let Err(refusal) = submitted {
+            self.outstanding = false;
             drop(ManuallyDrop::into_inner(buffer));
             return Err(format!("the driver refused the read: {:?}", refusal.reason));
         }
@@ -755,9 +768,11 @@ impl<D: Disk> Medium for Driven<'_, D> {
             self.disk.pick_completions(&mut sink);
             match picked.pop() {
                 Some(completion) if completion.token == token => break completion.status,
-                Some(_) | None => (self.turn)(),
+                Some(_) => panic!("the driver reported a command the reading did not submit"),
+                None => (self.turn)(),
             }
         };
+        self.outstanding = false;
         let buffer = ManuallyDrop::into_inner(buffer);
         let given = match status.classify(len) {
             Classification::Success => PIECE,
@@ -818,6 +833,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
                     disk: &mut capped,
                     arena: self.arena,
                     turn: &*owed.turn,
+                    outstanding: false,
                 };
                 observed(&mut driven, settled)
             };

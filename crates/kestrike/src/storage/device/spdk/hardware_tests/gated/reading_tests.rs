@@ -664,6 +664,16 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     }
     std::fs::write(dir.join(WRITES), nine_pieces()).unwrap();
     started(dir, 3);
+    let stored: Vec<u8> = (0..9).flat_map(piece).collect();
+    let reread = |settled: &[Settled]| observed(&mut Stored::of(&stored), settled);
+    let retried = taken(dir, &start(3), Road::Kernel, reread).unwrap();
+    assert_eq!((retried.writer, retried.observed.read), (Some(1), 9));
+    let (result, _) = checked(dir, None, &cell);
+    assert_eq!(
+        verdict(&result),
+        (true, "Warm"),
+        "behind a start with no tenure"
+    );
     let entered = tenure_record(&base(dir), 2);
     state::publish(dir, &record_name("tenure", 2), entered.as_bytes()).unwrap();
     let late = taken(dir, &start(3), Road::Kernel, unread).unwrap();
@@ -692,7 +702,8 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
 /// READ-FIRST, the synced act: a reading reads its pieces ahead of its one publish, whose file is synced ahead
 /// of its rename and whose directory is synced behind it. A reader that looks at each of those steps finds no
 /// report up to the rename and the whole one from the directory's sync on. A reading whose file does not sync
-/// leaves no report, and the check then reads `check:reading`; beside an earlier report, that one stands.
+/// leaves no report, and the check then reads `check:reading`; beside an earlier report, that one stands. A
+/// reading whose directory does not sync leaves the new report at its name.
 #[test]
 fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_leaves_none() {
     let scratch = Scratch::new();
@@ -748,7 +759,22 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
     assert_eq!(seen[directory].1, Ok(true), "{seen:?}");
     let (unsynced, _) = scripted(vec![(RecordStep::FileSync, Scripted::Errno(libc::EIO))]);
     assert!(unsynced.is_err());
-    assert_eq!(standing(&dir), Ok(Some(whole)), "the earlier report stands");
+    assert_eq!(
+        standing(&dir),
+        Ok(Some(whole.clone())),
+        "the earlier report stands"
+    );
+    std::fs::remove_file(dir.join(READING)).unwrap();
+    let (unsynced, _) = scripted(vec![(
+        RecordStep::DirectorySync,
+        Scripted::Errno(libc::EIO),
+    )]);
+    assert!(unsynced.is_err(), "the directory's sync failed");
+    assert_eq!(
+        standing(&dir),
+        Ok(Some(whole)),
+        "the new report stands, unsynced"
+    );
 }
 
 /// The first byte outside the metadata prefix: the root slots' eight units and the activation record's one.
@@ -1228,7 +1254,8 @@ fn a_refused_kernel_read_takes_the_road_through_the_driver_the_owner_attached() 
 /// The second road's read of one unit through a driver. A whole read gives the device's bytes. A read the
 /// driver refuses, one the device fails and one it cuts short give the reason or the count, and each ended
 /// read returns its buffer to the pool. A read that unwinds with its command outstanding keeps the buffer out
-/// of the pool, where the device may still write it.
+/// of the pool, where the device may still write it, and refuses every later read. A device whose blocks do not
+/// divide a piece is read by nothing.
 #[test]
 fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstanding_buffer() {
     let (mut disk, control) = attached(config_for(41));
@@ -1249,6 +1276,7 @@ fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstand
         disk: &mut disk,
         arena: &arena,
         turn: &turn,
+        outstanding: false,
     };
     assert_eq!(driven.read(2 * UNIT, &mut into), Ok(PIECE));
     assert_eq!(into[..], unit[..], "the device's unit");
@@ -1264,15 +1292,40 @@ fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstand
     faulted.set(Some(DeviceFault::Short { units: 0 }));
     assert_eq!(driven.read(2 * UNIT, &mut into), Ok(0), "a short read");
     assert!(driven.read(512, &mut into).is_err(), "a start off a unit");
+    let (mut odd, odd_control) = crate::storage::device::sim::sim(config_for(42));
+    odd_control.set_block_size(8192);
+    let mut blocked = Driven {
+        disk: &mut odd,
+        arena: &arena,
+        turn: &turn,
+        outstanding: false,
+    };
+    let blocks = blocked.read(0, &mut into).unwrap_err();
+    assert!(
+        blocks.contains("8192-byte blocks reads no whole piece"),
+        "{blocks}"
+    );
     assert_eq!(free(), before, "each ended read returned its buffer");
     let unwinding = || panic!("a turn that unwinds");
     let mut driven = Driven {
         disk: &mut disk,
         arena: &arena,
         turn: &unwinding,
+        outstanding: false,
     };
     let read = std::panic::AssertUnwindSafe(|| driven.read(2 * UNIT, &mut into));
     assert!(std::panic::catch_unwind(read).is_err(), "the turn unwound");
     assert_eq!(control.outstanding(), 1, "the read is outstanding");
     assert_eq!(free(), before - 1, "its buffer stays out of the pool");
+    let reads = control.accepted(Operation::Read);
+    let again = driven.read(2 * UNIT, &mut into).unwrap_err();
+    assert!(
+        again.contains("an earlier read of the reading is outstanding"),
+        "{again}"
+    );
+    assert_eq!(
+        control.accepted(Operation::Read),
+        reads,
+        "no read behind the unwound one"
+    );
 }
