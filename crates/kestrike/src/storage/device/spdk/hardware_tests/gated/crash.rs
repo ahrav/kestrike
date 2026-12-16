@@ -410,6 +410,8 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// otherwise: also behind a relayed instant for another error of a call, such as a reply under another session
 /// or a clock that cannot be read, and where the owner's record is refused or stands under another session, the
 /// streaming ask could not be published, the relay's line cannot be written or the watcher ended in a panic.
+/// The call's error is told on the error stream in the channel's own words, behind the `INSTANT` line, so a
+/// reader of the fill's output tells a call that ended with no reply from one that ended at its limit.
 /// With none it exits as the standing fill, and 1 where the acts are not owed at the limit, where the clock
 /// cannot be read, and where an ask cannot be published or is answered under another session.
 pub(crate) fn filling<C: Call>(
