@@ -12,9 +12,9 @@ use super::contract_tests::{blob_id, crash, stand_in};
 use super::fault::Fault;
 use super::pointer::{judgment, shown};
 use super::pointer_frozen::frozen_paths;
-use super::pointer_items::differing;
+use super::pointer_items::{Item, Items, Registered, differing, record_items};
 use super::pointer_links::{JUDGE_FORM, check, judge, linked, names_catalog, words};
-use super::pointer_sides::{below, plain};
+use super::pointer_sides::{Tree, below, plain};
 use super::quint_cases::Runner;
 use super::report::Refusal;
 use super::shared::READ_LIMIT;
@@ -23,7 +23,7 @@ use crate::args::Parsed;
 use crate::environ::Environ;
 use crate::json::{self, Object, Text, Value};
 use crate::measurement_frame::test_support::shell_word;
-use crate::measurement_frame::tracked_tree::{commit, git, repository};
+use crate::measurement_frame::tracked_tree::{commit, environ, git, repository};
 use crate::paths::tests::Scratch;
 
 fn object(text: &str) -> Object {
@@ -264,31 +264,85 @@ fn an_abbreviation_reads_as_before_except_the_one_the_new_option_shares() {
     }
 }
 
+/// `unread` is the first differing item of two lists that the comparison finds with no file
+/// read: a read of a file fails the case.
+fn unread<'a>(left: &'a Items, right: &'a Items) -> Option<&'a str> {
+    differing(left, right, |path| panic!("the file {path} is read")).unwrap()
+}
+
 /// Two lists of items differ at the first place that holds another item or that one of them
-/// lacks, or past the shorter list's end.
+/// lacks, or past the shorter list's end. A pair of files is asked of the two sides only where
+/// the comparison reaches it, so a file behind a differing item is not read.
 #[test]
 fn two_lists_of_items_differ_at_the_first_place_that_holds_another_item() {
-    let item = |name: &str, bytes: &[u8]| (name.to_owned(), Some(bytes.to_vec()));
+    let item = |name: &str, bytes: &[u8]| (name.to_owned(), Item::Bytes(Some(bytes.to_vec())));
+    let file = |path: &str| (format!("the file {path}"), Item::File(path.to_owned()));
     let (one, other) = (item("one", b"1"), item("other", b"2"));
-    let both = vec![one.clone(), other.clone()];
-    assert_eq!(differing(&both, &both), None);
+    let both = || vec![item("one", b"1"), item("other", b"2")];
+    assert_eq!(unread(&both(), &both()), None);
     assert_eq!(
-        differing(&both, &vec![one.clone(), item("other", b"3")]),
+        unread(&both(), &vec![item("one", b"1"), item("other", b"3")]),
         Some("other")
     );
     assert_eq!(
-        differing(
-            &vec![item("one", b"0"), other.clone()],
-            &vec![one.clone(), item("other", b"3")]
+        unread(
+            &vec![item("one", b"0"), item("other", b"2"), file("a")],
+            &vec![item("one", b"1"), item("other", b"3"), file("a")]
         ),
         Some("one")
     );
+    let absent = vec![item("one", b"1"), ("other".to_owned(), Item::Bytes(None))];
+    assert_eq!(unread(&both(), &absent), Some("other"));
+    assert_eq!(unread(&vec![one], &both()), Some("other"));
+    assert_eq!(unread(&both(), &vec![other]), Some("one"));
+    let filed = || vec![item("one", b"1"), file("a"), file("b")];
+    let mut asked = Vec::new();
+    let same = |path: &str| {
+        asked.push(path.to_owned());
+        Ok(path == "a")
+    };
     assert_eq!(
-        differing(&both, &vec![one.clone(), ("other".to_owned(), None)]),
-        Some("other")
+        differing(&filed(), &filed(), same).unwrap(),
+        Some("the file b")
     );
-    assert_eq!(differing(&vec![one.clone()], &both), Some("other"));
-    assert_eq!(differing(&both, &vec![one]), Some("other"));
+    assert_eq!(asked, ["a", "b"]);
+    let moved = vec![item("one", b"1"), file("c")];
+    assert_eq!(unread(&filed(), &moved), Some("the file a"));
+}
+
+/// A record's cases are compared one by one. A test whose name is no text of the language hides
+/// the outcome of no other case, and each named case brings its expected outcome and its block.
+#[test]
+fn a_test_name_that_is_no_text_hides_no_other_case_s_outcome() {
+    let scratch = Scratch::new("pointer-items");
+    let top = &scratch.0;
+    let expected = top.join("verification/quint/expected.json");
+    fs::create_dir_all(expected.parent().unwrap()).unwrap();
+    let cases = r#"{"cases": {"good": {"outcome": "ok"}, "\ud800": {"outcome": "ok"}},
+ "blocked": {"good": "a gate"}}"#;
+    fs::write(&expected, cases).unwrap();
+    let catalog = r#"{"records": [{"id": "r", "job": "quint", "tests": ["good", "\ud800"],
+ "controls": []}]}"#;
+    let catalog = json::parse(catalog).unwrap();
+    let environ = environ();
+    let tree = Tree::new(top, &environ);
+    let side = Registered::tree(tree.side, &catalog);
+    let mut items = Vec::new();
+    record_items(&side, Some("r"), &mut items).unwrap();
+    let held = |name: &str| {
+        items
+            .iter()
+            .find(|(held, _)| held == name)
+            .map(|(_, item)| item)
+    };
+    let outcome = Item::Bytes(Some(br#"{"outcome": "ok"}"#.to_vec()));
+    assert_eq!(
+        held("the expected outcome of the case good"),
+        Some(&outcome)
+    );
+    let gate = Item::Bytes(Some(br#""a gate""#.to_vec()));
+    assert_eq!(held("the block of the case good"), Some(&gate));
+    assert_eq!(items.len(), 5, "{items:?}");
 }
 
 /// The list is read where both of its readers give the same entries, each as it is written, and

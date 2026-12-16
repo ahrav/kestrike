@@ -329,7 +329,8 @@ fn held_gap<'a>(
     };
     let was = property_items(at, &then, judged)?;
     let is = property_items(registered, &ledger.doc, property)?;
-    Ok(differing(&was, &is).map(|item| {
+    let same = |path: &str| Ok(at.side.file(path)? == registered.side.file(path)?);
+    Ok(differing(&was, &is, same)?.map(|item| {
         format!("{item} at the commit {commit} its check names differs from the working tree's")
     }))
 }
@@ -445,13 +446,16 @@ pub(super) fn judgment(
         blocks: OnceCell::new(),
         sides: Vec::new(),
     };
+    let mut rises = Vec::new();
     for ledger in &ledgers {
         let path = Text::from(ledger.path.as_str());
         pointed.read.push(Value::String(path));
         head(&mut judged, ledger, &mut pointed)?;
         if let Some(base) = &base {
-            standing::judgment(&registered, base, ledger, &mut pointed.refusals)?;
+            let rise = standing::judgment(&registered, base, ledger, &mut pointed.refusals)?;
+            rises.push((ledger, rise));
         }
     }
+    standing::beside(&rises, &mut pointed.refusals);
     Ok(pointed)
 }

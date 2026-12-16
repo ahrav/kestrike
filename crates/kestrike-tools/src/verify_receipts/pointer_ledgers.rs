@@ -129,23 +129,34 @@ pub(super) fn entry<'a>(doc: &'a Value, member: &str, id: &str) -> Option<&'a Ob
     found.map(|(_, entry)| entry)
 }
 
-/// `document` reads a ledger's bytes through [`held_json`]: strict JSON that holds `rows` alone
-/// of the members `rows`, `targets` and `properties`, or the other two alone, each an array of
-/// objects with a text `id`. The document holds an id once, across its members as a formal
-/// ledger's schema asks, so that an entry read by its id is the one entry of that id, and an id
-/// holds a character and no control character, so that a refusal or a notice that names it is
-/// one line.
-fn document(bytes: &[u8]) -> Result<(Kind, Value), String> {
+/// `kind_of` reads a ledger's bytes through [`held_json`] and tells its kind by its members:
+/// strict JSON that holds `rows` alone of the members `rows`, `targets` and `properties`, or the
+/// other two alone.
+fn kind_of(bytes: &[u8]) -> Result<(Kind, Value), String> {
     let doc = held_json(bytes).map_err(|reason| format!("it is no strict JSON: {reason}"))?;
+    let held = |name: &str| matches!(&doc, Value::Object(doc) if doc.get(name).is_some());
+    let kind = match (held("rows"), held("targets"), held("properties")) {
+        (true, false, false) => Kind::Verification,
+        (false, true, true) => Kind::Formal,
+        _ => return Err(NO_LEDGER.into()),
+    };
+    Ok((kind, doc))
+}
+
+/// `document` reads a ledger's bytes through [`kind_of`] and holds each member of its kind to
+/// an array of objects with a text `id`. The document holds an id once, across its members as a
+/// formal ledger's schema asks, so that an entry read by its id is the one entry of that id, and
+/// an id holds a character and no control character, so that a refusal or a notice that names it
+/// is one line.
+fn document(bytes: &[u8]) -> Result<(Kind, Value), String> {
+    let (kind, doc) = kind_of(bytes)?;
     let member = |name: &str| match &doc {
         Value::Object(doc) => doc.get(name),
         _ => None,
     };
-    let held = |name: &str| member(name).is_some();
-    let (kind, members): (_, &[&str]) = match (held("rows"), held("targets"), held("properties")) {
-        (true, false, false) => (Kind::Verification, &["rows"]),
-        (false, true, true) => (Kind::Formal, &["targets", "properties"]),
-        _ => return Err(NO_LEDGER.into()),
+    let members: &[&str] = match kind {
+        Kind::Verification => &["rows"],
+        Kind::Formal => &["targets", "properties"],
     };
     let mut ids = HashSet::new();
     for name in members {
@@ -172,6 +183,13 @@ fn document(bytes: &[u8]) -> Result<(Kind, Value), String> {
 /// `None` where the side holds no ledger there.
 pub(super) fn held(side: &Side, path: &str) -> Result<Option<(Kind, Value)>, Fault> {
     Ok(side.file(path)?.and_then(|bytes| document(&bytes).ok()))
+}
+
+/// `shaped` reads the file at `path` of `side` as a ledger by its kind alone, through
+/// [`kind_of`]: a base's ledger that holds an entry with no id, or an id twice, still holds its
+/// other entries, which [`entries`] reads, so the credit of none of them is shed with it.
+pub(super) fn shaped(side: &Side, path: &str) -> Result<Option<(Kind, Value)>, Fault> {
+    Ok(side.file(path)?.and_then(|bytes| kind_of(&bytes).ok()))
 }
 
 /// `lines` reads a list file's bytes: each line is one [`plain`] path, ended by a line feed and

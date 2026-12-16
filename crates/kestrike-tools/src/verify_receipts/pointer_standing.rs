@@ -1,16 +1,18 @@
 //! The pointer rule's comparison with the merge base: what stands under a credit. A row
-//! `credited` at the base and a lane-backed property held there keep each compared item as the
-//! base has it, unless the head resets the status or, for a property, names another commit in
-//! its `check`, which the head's own rule holds to the working tree. An entry the base lacks
-//! enters `open` or `unchecked`, a status rises beside no other edit of its ledger's entries,
-//! and no row reads `credited` where a file under the base's `frozen_paths` differs. Each of the
-//! four is one function, called in that order.
+//! `credited` at the base and a lane-backed property `held-bounded` there keep each compared item
+//! as the base has it, unless the head resets the status or, for a property, names another
+//! commit in its `check`, which the head's own rule holds to the working tree. An entry the base
+//! lacks enters `open` or `unchecked`, a status rises beside no other edit of an entry of a
+//! ledger the run reads, and no row reads `credited` where a file under the base's
+//! `frozen_paths` differs. Each of the four is one function, called in that order; the rise is
+//! judged over the ledgers of one run together.
 
 use super::fault::Fault;
 use super::pointer_frozen::{frozen, pathspec};
 use super::pointer_items::{Items, Registered, differing, member_item, property_items, row_items};
-use super::pointer_ledgers::{Kind, Ledger, entries, entry, held, refused};
-use super::pointer_links::{KEPT, UNCHECKED, linked, text};
+use super::pointer_ledgers::{Kind, Ledger, entries, entry, refused, shaped};
+use super::pointer_links::{HELD_BOUNDED, KEPT, UNCHECKED, check, linked, text};
+use super::pointer_sides::Tree;
 use super::report::Refusal;
 use super::shared::same_json;
 use crate::json::{Object, Value};
@@ -19,6 +21,9 @@ use crate::json::{Object, Value};
 const CHANGE: &str = "ledger-change";
 const CREDITED: &str = "credited";
 const OPEN: &str = "open";
+/// The words of a refusal of a status that rises beside another edit.
+const BESIDE: &str = "rises beside another edit of";
+const ALONE: &str = "a change that raises a status changes no other member of an entry";
 
 /// `low` is the status an entry of `kind` enters under, and a reset returns it to.
 fn low(kind: Kind) -> &'static str {
@@ -37,27 +42,41 @@ fn read(entry: &Object) -> &str {
     status(entry).unwrap_or("no text")
 }
 
-/// `stands` holds for an entry under a credit: a `credited` row, or a lane-backed property whose
-/// status is other than `unchecked`.
+/// `stands` holds for an entry under a credit: a `credited` row, or a lane-backed property that
+/// reads `held-bounded`, the one status a lane's credit writes.
 fn stands(kind: Kind, entry: &Object) -> bool {
     match kind {
         Kind::Verification => status(entry) == Some(CREDITED),
-        Kind::Formal => linked(entry).is_some() && status(entry) != Some(UNCHECKED),
+        Kind::Formal => linked(entry).is_some() && status(entry) == Some(HELD_BOUNDED),
     }
 }
 
 /// `released` holds where the head's entry `new` gives up the credit `old` stands under or
-/// brings its own: a row that reads `open`, and a property that still links its record and
-/// reads `unchecked` or names another `check` than the base's. The head's own rule holds both
-/// forms of a linked property to the working tree.
-fn released(kind: Kind, old: &Object, new: &Object) -> bool {
-    match kind {
+/// brings its own. A row gives it up where it reads `open`. A property gives it up where it
+/// reads `unchecked`: one that still links its record is held to the bare form by the head's own
+/// rule, and one that drops its link carries no `check`, no `bounds` and nothing at its record
+/// file's path. A property brings its own credit where it still links its record and its `check`
+/// names another commit than the base's, which the head's own rule holds to the working tree; a
+/// base's `check` that names no commit is no sign of another one.
+fn released(tree: &Registered, ledger: &Ledger, id: &str, old: &Object, new: &Object) -> bool {
+    let bare = |name: &str| new.get(name).is_none_or(|value| *value == Value::Null);
+    match ledger.kind {
         Kind::Verification => status(new) == Some(OPEN),
+        Kind::Formal if status(new) == Some(UNCHECKED) => {
+            let file = ledger.beside(&format!("records/properties/{id}.json"));
+            let unfiled = !Tree { side: tree.side }.holds(&file);
+            linked(new).is_some() || (bare("check") && bare("bounds") && unfiled)
+        }
         Kind::Formal => {
-            let reset = status(new) == Some(UNCHECKED) || new.get("check") != old.get("check");
-            linked(new).is_some() && reset
+            let fresh = matches!((commit(old), commit(new)), (Some(was), Some(is)) if was != is);
+            linked(new).is_some() && fresh
         }
     }
+}
+
+/// `commit` is the commit that the `check` of `entry` names where it has the lane form.
+fn commit(entry: &Object) -> Option<&str> {
+    check(entry.get("check")).map(|named| named.commit)
 }
 
 /// `items` is what the comparison with the merge base holds of an entry: the items of its link,
@@ -89,19 +108,20 @@ fn kept(
         }
         let gap = match entry(&ledger.doc, kind.member(), id) {
             None => Some(format!("the head holds no such {word}")),
-            Some(new) if released(kind, old, new) => None,
+            Some(new) if released(tree, ledger, id, old, new) => None,
             Some(new) => {
                 let was = items(kind, base, then, old)?;
-                differing(&was, &items(kind, tree, &ledger.doc, new)?)
-                    .map(|item| format!("{item} differs from the base's"))
+                let is = items(kind, tree, &ledger.doc, new)?;
+                let same = |path: &str| Ok(base.side.file(path)? == tree.side.file(path)?);
+                differing(&was, &is, same)?.map(|item| format!("{item} differs from the base's"))
             }
         };
         if let Some(gap) = gap {
-            let reason = format!(
-                "{gap}, where the {word} reads {}, and the head brings neither a reset to {} nor a new credit",
-                read(old),
-                low(kind)
-            );
+            let remedy = match kind {
+                Kind::Verification => "the head's row does not read open",
+                Kind::Formal => "the head brings neither a reset to unchecked nor a new credit",
+            };
+            let reason = format!("{gap}, where the {word} reads {}, and {remedy}", read(old));
             refusals.push(ledger.refused(CHANGE, id, &reason));
         }
     }
@@ -127,15 +147,21 @@ fn entered(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) {
     }
 }
 
-/// `settled` is `doc` with the members `dropped` removed from each entry of its array `member`:
-/// what a change that raises a status leaves as it was.
-fn settled(doc: &Value, member: &str, dropped: &[&str]) -> Value {
+/// `settled` is `doc` without the members a change that raises a status may write: the `status`
+/// of each row, and the `status`, `bounds` and `check` of each property that links a record. A
+/// property with no link is the formal validator's, and each of its members stays.
+fn settled(doc: &Value, kind: Kind) -> Value {
     let mut doc = doc.clone();
     if let Value::Object(members) = &mut doc
-        && let Some(Value::Array(held)) = members.get_mut(member)
+        && let Some(Value::Array(held)) = members.get_mut(kind.member())
     {
         for entry in held {
             if let Value::Object(entry) = entry {
+                let dropped: &[&str] = match kind {
+                    Kind::Verification => &["status"],
+                    Kind::Formal if linked(entry).is_some() => &KEPT,
+                    Kind::Formal => &[],
+                };
                 dropped.iter().for_each(|name| drop(entry.remove(name)));
             }
         }
@@ -143,30 +169,49 @@ fn settled(doc: &Value, member: &str, dropped: &[&str]) -> Value {
     doc
 }
 
-/// `risen` refuses a ledger in which an entry of the base comes to stand under a credit beside
-/// another edit: a change that raises a status changes a row's `status` alone, or a property's
-/// `status`, `bounds` and `check`.
-fn risen(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) {
+/// What one ledger shows of the rule that a status rises beside no other edit: the entry of it
+/// that comes to stand under a credit, as a refusal names it, and whether the ledger changed
+/// outside what such a change may write.
+pub(super) struct Rise {
+    pub rising: Option<String>,
+    pub edited: bool,
+}
+
+/// `risen` reads the [`Rise`] of `ledger` against its base's document `then`, and refuses a
+/// ledger in which an entry of the base comes to stand under a credit beside another edit: a
+/// change that raises a status changes a row's `status` alone, or a held property's `status`,
+/// `bounds` and `check`.
+fn risen(then: &Value, ledger: &Ledger, refusals: &mut Vec<Refusal>) -> Rise {
     let (kind, member) = (ledger.kind, ledger.kind.member());
     let rises = |(id, new): &(&str, &Object)| {
         stands(kind, new) && entry(then, member, id).is_some_and(|old| !stands(kind, old))
     };
-    let Some((id, _)) = entries(&ledger.doc, member).into_iter().find(rises) else {
+    let rising = entries(&ledger.doc, member).into_iter().find(rises);
+    let rising = rising.map(|(id, _)| format!("the {} {id}", kind.word()));
+    let edited = !same_json(&settled(then, kind), &settled(&ledger.doc, kind));
+    if let (Some(rising), true) = (&rising, edited) {
+        let reason = format!("the status of {rising} {BESIDE} the ledger: {ALONE}");
+        refusals.push(refused(CHANGE, &ledger.path, &reason));
+    }
+    Rise { rising, edited }
+}
+
+/// `beside` refuses each ledger of `rises`, the ledgers one run read with the [`Rise`] of each,
+/// that holds another edit while a status rises in another ledger of the run and none in its
+/// own, which [`risen`] refused already.
+pub(super) fn beside(rises: &[(&Ledger, Rise)], refusals: &mut Vec<Refusal>) {
+    let risen = rises.iter().find_map(|(ledger, rise)| {
+        let rising = rise.rising.as_ref()?;
+        Some(format!("{rising} of {}", ledger.path))
+    });
+    let Some(risen) = risen else {
         return;
     };
-    let dropped: &[&str] = match kind {
-        Kind::Verification => &["status"],
-        Kind::Formal => &KEPT,
-    };
-    if !same_json(
-        &settled(then, member, dropped),
-        &settled(&ledger.doc, member, dropped),
-    ) {
-        let reason = format!(
-            "the status of the {} {id} rises beside another edit of the ledger: a change that raises a status changes no other member of an entry",
-            kind.word()
-        );
-        refusals.push(refused(CHANGE, &ledger.path, &reason));
+    for (ledger, rise) in rises {
+        if rise.edited && rise.rising.is_none() {
+            let reason = format!("the status of {risen} {BESIDE} this ledger: {ALONE}");
+            refusals.push(refused(CHANGE, &ledger.path, &reason));
+        }
     }
 }
 
@@ -225,17 +270,19 @@ fn thawed(
     Ok(())
 }
 
-/// `judgment` adds the refusals of `ledger` against `base`, the merge base's side. A base that
-/// holds no ledger at the ledger's path holds no entry, so each entry enters. A base that holds
-/// a ledger of the other kind there is refused where an entry of it stands under a credit, since
-/// the head's file holds no entry of that kind.
+/// `judgment` adds the refusals of `ledger` against `base`, the merge base's side, and returns
+/// its [`Rise`] for the run's other ledgers. The base's document is read by its kind alone, so a
+/// base ledger with an entry the head's reader would refuse still holds its other entries. A
+/// base that holds no ledger at the ledger's path holds no entry, so each entry enters. A base
+/// that holds a ledger of the other kind there is refused where an entry of it stands under a
+/// credit, since the head's file holds no entry of that kind.
 pub(super) fn judgment(
     tree: &Registered,
     base: &Registered,
     ledger: &Ledger,
     refusals: &mut Vec<Refusal>,
-) -> Result<(), Fault> {
-    let then = match held(&base.side, &ledger.path)? {
+) -> Result<Rise, Fault> {
+    let then = match shaped(&base.side, &ledger.path)? {
         Some((kind, then)) if kind == ledger.kind => Some(then),
         Some((kind, then)) => {
             let standing = entries(&then, kind.member()).into_iter();
@@ -258,9 +305,9 @@ pub(super) fn judgment(
     let then = then.unwrap_or(Value::Null);
     kept((tree, base), &then, ledger, refusals)?;
     entered(&then, ledger, refusals);
-    risen(&then, ledger, refusals);
+    let rise = risen(&then, ledger, refusals);
     if held && ledger.kind == Kind::Verification {
         thawed((tree, base), ledger, refusals)?;
     }
-    Ok(())
+    Ok(rise)
 }

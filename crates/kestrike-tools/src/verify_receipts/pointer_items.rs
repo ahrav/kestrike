@@ -2,8 +2,9 @@
 //! registries an entry's link names on each side: the obligation catalog, read through the
 //! catalog's record reader, and the Quint lane's expected-outcome file. A side's registries are
 //! read once for every entry that names them. An item is compared as bytes: a JSON value as its
-//! text with sorted keys, a file as its content, and `None` where a side lacks it. A lane whose
-//! link the rule reads has its items here: [`record_items`] holds the Quint lane's.
+//! text with sorted keys, and `None` where a side lacks it; a file as its content, read on both
+//! sides when the comparison reaches it and dropped behind it. A lane whose link the rule reads
+//! has its items here: [`record_items`] holds the Quint lane's.
 
 use std::cell::OnceCell;
 
@@ -13,8 +14,9 @@ use super::fault::Fault;
 use super::pointer_ledgers::entry;
 use super::pointer_links::{judge, linked, record, reference, text, texts};
 use super::pointer_sides::Side;
+use super::records::records_of;
 use super::shared::Crash;
-use crate::json::{self, Object, Value};
+use crate::json::{self, Object, Text, Value};
 use crate::text::text;
 
 /// One side with its two registries.
@@ -61,7 +63,8 @@ impl<'a> Registered<'a> {
     }
 
     /// `record` returns the record of the side's catalog whose `id` is `id`, by [`record`]. A
-    /// commit's catalog that the catalog's reader refuses holds no record.
+    /// commit's catalog that the catalog's reader refuses holds no record, and neither does one
+    /// that holds the id twice, where no one record is the record the id names.
     ///
     /// # Errors
     ///
@@ -71,17 +74,22 @@ impl<'a> Registered<'a> {
             return record(catalog, id);
         }
         let catalog = self.registry(&self.catalog, CATALOG)?;
-        Ok(catalog.and_then(|catalog| record(catalog, id).ok().flatten()))
+        let named = |record: &&Value| matches!(record, Value::Object(record) if text(record, "id") == Some(id));
+        Ok(catalog.and_then(|catalog| {
+            let mut records = records_of(catalog).ok()?.iter().filter(named);
+            let first = records.next()?;
+            records.next().is_none().then_some(first)
+        }))
     }
 
-    /// `outcome` returns the entry of `case` under `cases` of the side's expected-outcome file
-    /// of the Quint lane, the checker's declaration.
+    /// `declared` returns the member `name` of the side's expected-outcome file of the Quint
+    /// lane, the checker's declaration, where it is an object.
     ///
     /// # Errors
     ///
-    /// `outcome` returns a crash where the working tree holds no such file that the rule reads:
+    /// `declared` returns a crash where the working tree holds no such file that the rule reads:
     /// a regular file of strict JSON that no link leads to.
-    fn outcome(&self, case: &str) -> Result<Option<&Value>, Fault> {
+    fn declared(&self, name: &str) -> Result<Option<&Object>, Fault> {
         let declared = Checker::of(QUINT)
             .expect("the Quint lane has a checker")
             .declaration();
@@ -89,33 +97,79 @@ impl<'a> Registered<'a> {
         if expected.is_none() && self.lent.is_some() {
             return Err(Crash::new(text!("unreadable ", *declared, " in the working tree")).into());
         }
-        let cases = match expected {
-            Some(Value::Object(expected)) => expected.get("cases"),
+        let member = match expected {
+            Some(Value::Object(expected)) => expected.get(name),
             _ => None,
         };
-        Ok(match cases {
-            Some(Value::Object(cases)) => cases.get(case),
+        Ok(match member {
+            Some(Value::Object(member)) => Some(member),
             _ => None,
         })
     }
+
+    /// `outcome` returns the entry of `case` under `cases` of the side's expected-outcome file.
+    ///
+    /// # Errors
+    ///
+    /// `outcome` returns the crash of [`Registered::declared`], and a crash where the working
+    /// tree's file holds no entry of the case: an outcome that both sides lack would compare
+    /// equal, and a credit would stand on a case with no expected outcome.
+    fn outcome(&self, case: &Text) -> Result<Option<&Value>, Fault> {
+        let cases = self.declared("cases")?;
+        let held = cases.and_then(|cases| cases.get_text(case));
+        let held = held.filter(|outcome| **outcome != Value::Null);
+        if held.is_none() && self.lent.is_some() {
+            let sentence = format!(
+                "the expected-outcome file of the working tree holds no outcome of the case {case}, which an entry under a credit names"
+            );
+            return Err(Crash::new(Text::from(sentence)).into());
+        }
+        Ok(held)
+    }
+
+    /// `block` returns the gate of `case` under `blocked` of the side's expected-outcome file,
+    /// which decides whether the lane credits the case at all.
+    ///
+    /// # Errors
+    ///
+    /// `block` returns the crash of [`Registered::declared`].
+    fn block(&self, case: &Text) -> Result<Option<&Value>, Fault> {
+        Ok(self
+            .declared("blocked")?
+            .and_then(|blocked| blocked.get_text(case)))
+    }
+}
+
+/// One compared item: a value of the entry or of its registries as bytes, or the file at a path,
+/// which the comparison reads on both sides when it reaches the item.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Item {
+    Bytes(Option<Vec<u8>>),
+    File(String),
 }
 
 /// The items of one entry on one side, each under the name a refusal gives it. An item stands
 /// behind the item its presence depends on, so two lists differ first at a pair of one name.
-pub(super) type Items = Vec<(String, Option<Vec<u8>>)>;
+pub(super) type Items = Vec<(String, Item)>;
 
-fn shown(value: Option<&Value>) -> Option<Vec<u8>> {
-    value.map(|value| json::line_sorted(value).into_bytes())
+fn shown(value: Option<&Value>) -> Item {
+    Item::Bytes(value.map(|value| json::line_sorted(value).into_bytes()))
 }
 
 /// `member_item` is the member `name` of `entry` as an item, under the name `its <name>`.
-pub(super) fn member_item(entry: &Object, name: &str) -> (String, Option<Vec<u8>>) {
+pub(super) fn member_item(entry: &Object, name: &str) -> (String, Item) {
     (format!("its {name}"), shown(entry.get(name)))
 }
 
 /// `record_items` adds the record `id` names in the side's catalog, whole, and for a Quint
-/// record the expected outcome of each case it names: its tests, then the test of each control.
-fn record_items(side: &Registered, id: Option<&str>, items: &mut Items) -> Result<(), Fault> {
+/// record the expected outcome and the block of each case it names: its tests, then the test of
+/// each control. A case is taken by its name as the record writes it, whether or not that name
+/// reads as a text of the language, so one such name hides no other case.
+pub(super) fn record_items(
+    side: &Registered,
+    id: Option<&str>,
+    items: &mut Items,
+) -> Result<(), Fault> {
     let record = match id {
         Some(id) => side.record(id)?,
         None => None,
@@ -127,18 +181,26 @@ fn record_items(side: &Registered, id: Option<&str>, items: &mut Items) -> Resul
     if text(record, "job") != Some(QUINT) {
         return Ok(());
     }
-    let controls = match record.get("controls") {
-        Some(Value::Array(controls)) => controls.as_slice(),
+    let listed = |name: &str| match record.get(name) {
+        Some(Value::Array(listed)) => listed.as_slice(),
         _ => &[],
     };
-    let controls = controls.iter().filter_map(|control| match control {
-        Value::Object(control) => text(control, "test"),
-        _ => None,
-    });
-    let tests = texts(record.get("tests")).unwrap_or_default();
-    for case in tests.into_iter().chain(controls) {
+    let controls = listed("controls")
+        .iter()
+        .filter_map(|control| match control {
+            Value::Object(control) => control.get("test"),
+            _ => None,
+        });
+    for case in listed("tests").iter().chain(controls) {
+        let Value::String(case) = case else {
+            continue;
+        };
         let name = format!("the expected outcome of the case {case}");
         items.push((name, shown(side.outcome(case)?)));
+        items.push((
+            format!("the block of the case {case}"),
+            shown(side.block(case)?),
+        ));
     }
     Ok(())
 }
@@ -172,16 +234,37 @@ pub(super) fn property_items(
     }
     record_items(side, linked(property), &mut items)?;
     for path in texts(target.and_then(|target| target.get("paths"))).unwrap_or_default() {
-        items.push((format!("the file {path}"), side.side.file(path)?));
+        items.push((format!("the file {path}"), Item::File(path.to_owned())));
     }
     Ok(items)
 }
 
 /// `differing` names the first item of `left` that `right` holds otherwise at its place, or the
-/// first item that one of the two holds past the other's end.
-pub(super) fn differing<'a>(left: &'a Items, right: &'a Items) -> Option<&'a str> {
-    let same = left.iter().zip(right).take_while(|(was, is)| was == is);
-    let at = same.count();
-    let found = left.get(at).or(right.get(at));
-    found.map(|(name, _)| name.as_str())
+/// first item that one of the two holds past the other's end. `same` tells whether the file at a
+/// path is the same on both sides; it is asked for a pair of file items alone, when the
+/// comparison reaches the pair, so no file behind a differing item is read.
+///
+/// # Errors
+///
+/// `differing` returns the fault of `same`.
+pub(super) fn differing<'a>(
+    left: &'a Items,
+    right: &'a Items,
+    mut same: impl FnMut(&str) -> Result<bool, Fault>,
+) -> Result<Option<&'a str>, Fault> {
+    for at in 0..left.len().max(right.len()) {
+        let (Some((name, was)), Some((other, is))) = (left.get(at), right.get(at)) else {
+            let found = left.get(at).or(right.get(at));
+            return Ok(found.map(|(name, _)| name.as_str()));
+        };
+        let equal = name == other
+            && match (was, is) {
+                (Item::File(was), Item::File(is)) => was == is && same(was)?,
+                (was, is) => was == is,
+            };
+        if !equal {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
 }
