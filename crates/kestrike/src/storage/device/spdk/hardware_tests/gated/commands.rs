@@ -23,6 +23,7 @@ use super::super::cell::tools::sha256_of;
 use super::super::cell::units::Systemd;
 use super::owner::{BOUNDS, Direct, Gated, Tenured, boot_ticks, limits};
 use super::sizing::{self, Pattern};
+use crate::failover::evidence::Pair;
 use crate::failover::record::Binding;
 use crate::failover::restart::LocalSource;
 use crate::native::Environment;
@@ -33,7 +34,7 @@ const VERSION_BYTES: usize = 8;
 
 pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gated::commands::owner";
 
-fn usage(why: &str) -> i32 {
+pub(super) fn usage(why: &str) -> i32 {
     told(format_args!("{why}\n{USAGE}"));
     2
 }
@@ -42,6 +43,12 @@ pub(crate) struct Cased(pub(crate) Binder);
 
 pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, String> {
     Ok(Box::new(Cased(binder)))
+}
+
+/// The pair a gated open demands of the state directory's host-local record, and issues its reservation commands
+/// as: the gate fixture's own pair.
+pub(crate) fn demanded() -> Pair {
+    crate::storage::gate_fixture::own()
 }
 
 impl Reads for Cased {
@@ -156,6 +163,26 @@ impl crate::bind::Metadata for Unanswered {
     }
 }
 
+/// The local source of a gated tenure over `lock`. Its read refuses a record whose binding differs from the
+/// one [`local_binding`] gives, or whose key's incarnation differs from the demanded pair's; the tenure's
+/// preflight compares the whole pair.
+pub(crate) fn local_records<'r>(
+    lock: &'r crate::bind::OwnerLock,
+    records: &Records<'r>,
+) -> crate::bind::FreshRecords<'r> {
+    crate::bind::FreshRecords {
+        lock,
+        host: records.host,
+        metadata: records.metadata,
+        binding: local_binding(lock),
+        key: demanded().key,
+    }
+}
+
+/// The binding a gated tenure demands of the local record: the record's own, its attachment included, where
+/// the record reads and its instance and volume are the locked mappings file's; else the mappings file's
+/// instance and volume, each empty where the file gives none, with an empty attachment, which no record holds.
+/// So the tenure compares a record's attachment with nothing but itself.
 pub(crate) fn local_binding(lock: &crate::bind::OwnerLock) -> Binding {
     let mappings = lock.mappings().ok();
     let volume = (mappings
@@ -367,7 +394,7 @@ fn tenure(
         arena: &arena,
         registration: None,
         authorities: std::collections::VecDeque::new(),
-        pair: crate::storage::gate_fixture::own(),
+        pair: demanded(),
         records: None,
         failed: None,
         closed: 0,
@@ -383,14 +410,8 @@ fn tenure(
     };
     let gated = Gated {
         ordinal,
-        pair: crate::storage::gate_fixture::own(),
-        local: crate::bind::FreshRecords {
-            lock: &lock.0,
-            host: records.host,
-            metadata: records.metadata,
-            binding: local_binding(&lock.0),
-            key: crate::storage::gate_fixture::own().key,
-        },
+        pair: demanded(),
+        local: local_records(&lock.0, records),
         shape,
         pattern,
         seed: exercise.seed,
@@ -667,4 +688,10 @@ fn owner() {
 #[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory whose host-local record holds the fixture pair and the KESTRIKE_CELL_* variables of the usage text"]
 fn start() {
     commands::run(start_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a state directory that holds no host-local record, and the variables KESTRIKE_CELL_STATE, KESTRIKE_CELL_INSTANCE, KESTRIKE_CELL_VOLUME and KESTRIKE_CELL_ATTACHMENT of the gated guide; the exercise's step prepare runs it once a cycle, ahead of the first gated start"]
+fn prepare() {
+    commands::run(super::authority::prepare_command);
 }

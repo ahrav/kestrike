@@ -19,6 +19,9 @@
 //! `Nominate`, `Peer`, and `Request` messages for the owner.
 //! [`agent`] is the host agent's turn: it sends heartbeats and indirect probes, answers other hosts' probes, seals
 //! the host report once per period and nominates the local standby process.
+//! [`supervise`] is the supervisor's policy for one volume's incarnations, as a value its caller steps: it decides
+//! each start with its incarnation, the backoff between incarnations, the hand-over of an ended incarnation's
+//! final status and the stop, and holds STARTING-ORDER's supervisor side.
 //!
 //! Invariants:
 //!
@@ -59,6 +62,9 @@ pub mod link;
 pub mod recover;
 pub mod renewal;
 pub mod serve;
+pub mod supervise;
+#[cfg(test)]
+mod supervise_rules;
 
 pub use agent::Agent;
 pub use duties::Duties;
