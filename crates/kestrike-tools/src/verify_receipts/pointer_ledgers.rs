@@ -64,12 +64,18 @@ pub(super) struct Ledger {
     pub doc: Value,
 }
 
-/// `refusal` is a refusal whose record is `record` and whose reason opens with `ledger`.
+/// `refusal` is a refusal whose record is `record` and whose reason opens with `ledger`, in its
+/// quoted form where it holds a control character, so that the reason is one line.
 fn refusal(code: &'static str, record: &str, ledger: &str, reason: &str) -> Refusal {
+    let reason = if ledger.contains(char::is_control) {
+        format!("{ledger:?}: {reason}")
+    } else {
+        format!("{ledger}: {reason}")
+    };
     Refusal {
         code,
         record: Value::String(Text::from(record)),
-        reason: Text::from(format!("{ledger}: {reason}")),
+        reason: Text::from(reason),
     }
 }
 

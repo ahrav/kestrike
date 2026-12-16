@@ -16,8 +16,8 @@ use super::checker::QUINT;
 use super::fault::Fault;
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, read};
 use super::pointer_links::{
-    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, UNCHECKED, check, judge, linked, record, reference,
-    text, texts,
+    HELD_BOUNDED, JUDGE_FORM, KEPT, REF_FORM, UNCHECKED, check, judge, linked, names_catalog,
+    record, reference, text, texts,
 };
 use super::pointer_sides::{Tree, plain};
 use super::report::{Refusal, TOOL};
@@ -198,8 +198,7 @@ fn property_gap(
 ) -> Result<Option<Gap>, Fault> {
     let refused = |code, reason: String| Ok(Some(Gap::Refused(code, reason)));
     let Some(named) = linked(property) else {
-        let named = Text::from(CATALOG);
-        if reference(property).is_some_and(|held| held.contains(&named)) {
+        if reference(property).is_some_and(names_catalog) {
             let form =
                 format!("its intent.ref names the catalog and is not `{REF_FORM}<record id>`");
             return refused(NO_LINK, form);
