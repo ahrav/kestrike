@@ -958,3 +958,108 @@ fn the_watch_looks_for_an_ask_once_in_the_ask_period_of_the_turn_clock() {
     );
     assert_eq!(answered(4 * ASK_PERIOD_US), (3, Some(3)));
 }
+
+/// `opened` opens `log` over a delta region of sixteen blocks and returns whether its admission opened.
+fn opened(log: &mut crate::storage::recovery::suffix::SuffixLog) -> bool {
+    use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
+    use crate::storage::recovery::delta_tests::{SESSION, shard};
+    use crate::storage::recovery::suffix::SuffixLimits;
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 64,
+    };
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + 16,
+        slots: 0,
+        slot_units: 0,
+        entries: 0,
+    };
+    let suffix = Suffix {
+        session: SESSION,
+        start: 0,
+        certified: 0,
+        end: 16,
+    };
+    let identity = (crate::storage::record::Crc32c::detect(), shard());
+    log.open(identity, (limits, &layout), suffix, 0)
+}
+
+#[test]
+fn a_suffix_hold_waits_while_the_sealed_block_is_queued_beside_another_metadata_command() {
+    use crate::storage::recovery::delta::Record as Change;
+    use crate::storage::recovery::delta_tests::wide;
+    use crate::storage::recovery::suffix_tests::take;
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let sealed = storage.with_suffix(|log| {
+        let opened = opened(log);
+        log.append(1, &Change::Insert(wide(0, 0, 1))).unwrap();
+        log.seal_cut();
+        (opened, log.durable(), log.head(), log.pending())
+    });
+    assert_eq!(
+        sealed.ok(),
+        Some((true, 0, 1, true)),
+        "the sealed block waits for its write"
+    );
+    let parks = Rc::new(Cell::new(0));
+    let parking = Rc::clone(&parks);
+    let park = Box::new(move || parking.set(parking.get() + 1));
+    let held = Some(Instant::SuffixWrite);
+    let watch = Watch::of(&dir, &base, (1, 2), held, park).unwrap();
+    let _watching = watching(watch);
+    let tenure = Handed {
+        storage: &storage,
+        dir: &dir,
+        of: (1, (7 << 32) + 1),
+        published: Cell::new(0),
+    };
+    let armed = Counts {
+        taken: 1,
+        acked: 1,
+        flight: None,
+    };
+    let other = VolumeReport {
+        metadata_submitted: 1,
+        ..VolumeReport::default()
+    };
+    tenure.turn(ASK_PERIOD_US, armed, other);
+    assert_eq!(
+        (parks.get(), tenure.published.get(), tenure.record()),
+        (0, 0, None),
+        "the outstanding metadata command is no write of the queued block"
+    );
+    let taken = storage.with_suffix(|log| (take(log).map(|(lsn, _)| lsn), log.pending()));
+    assert_eq!(
+        taken.ok(),
+        Some((Some(0), false)),
+        "the block's write is issued"
+    );
+    let written = VolumeReport {
+        metadata_submitted: 2,
+        metadata_done: 1,
+        ..VolumeReport::default()
+    };
+    tenure.turn(ASK_PERIOD_US + 1, armed, written);
+    assert_eq!((parks.get(), tenure.published.get()), (1, 1));
+    let hold = tenure.record().expect("the record of the hold");
+    let word = Instant::SuffixWrite.word();
+    assert_eq!((hold.instant.as_str(), hold.ask), (word, None));
+    assert_eq!(
+        (
+            hold.outstanding.metadata_commands,
+            hold.journal.persisted,
+            hold.journal.head
+        ),
+        (1, 0, 1),
+        "the same count of metadata commands parks once the block is taken: {hold:?}"
+    );
+    assert_eq!(
+        (&hold.in_flight, hold.ranges.len()),
+        (&None, 0),
+        "no fill is in flight, so the record names no range"
+    );
+}
