@@ -1999,6 +1999,14 @@ impl SlotDecode {
         usize::try_from(total).ok()
     }
 
+    /// `encoded` accepts `bytes` as one or more whole units from unit `first` when each passes [`Context::encoded`].
+    pub fn encoded(&self, first: u32, bytes: &[u8]) -> bool {
+        let (units, rest) = bytes.as_chunks::<UNIT_LEN>();
+        !units.is_empty()
+            && rest.is_empty()
+            && (units.iter().zip(first..)).all(|(bytes, unit)| self.context.encoded(unit, bytes))
+    }
+
     /// The damage found so far, if any.
     #[cfg(test)]
     pub(super) fn damage(&self) -> Option<UnitDamage> {
@@ -2163,6 +2171,27 @@ impl SlotDecode {
 }
 
 impl Context {
+    /// `encoded` runs the checks [`Context::unit`] makes before it reads a row: the header verifies under the unit's
+    /// identity for this reader, the chunk crc matches, and on a sealed area each sector carries the unit's write
+    /// identity. A stage encodes each unit identity once (`UniqueCapture`) and the two crcs cover every byte of the
+    /// unit, so accepted bytes equal the stage's encoding to the strength of those crcs.
+    fn encoded(&self, unit: u32, bytes: &[u8]) -> bool {
+        let expected = ExpectedHeader {
+            identity: self.checkpoint.identity_under(self.write, unit),
+            reader: self.reader,
+            position: ExtentPosition::FIRST,
+            len_units: 1,
+            lengths: Some((0, self.layout.body_len())),
+        };
+        let Ok(verified) = verify_header(self.crc, &self.config, bytes, &expected) else {
+            return false;
+        };
+        let start = self.layout.header_bytes();
+        self.crc.checksum(&bytes[start..]) == verified.chunk_crc(0)
+            && (self.write == BlockWrite::Atomic
+                || sector::stamped(bytes, self.checkpoint.write(unit)))
+    }
+
     /// Whether `bytes` decode as unit `unit` under `write` by every check of [`Context::unit`]. The decode's counts
     /// go to a scratch tally, and `rows` keeps its length.
     #[cold]

@@ -43,6 +43,12 @@
 //!   budget, a budget of exactly the warm envelope that attach charged to the caller's engine budget (empty for a cold
 //!   attach), whose charges the one attempt a volume runs holds for the volume's life; attach refuses recovery limits
 //!   that hold less than one window or one guard.
+//! - IMAGE-AS-ENCODED: [`WarmSource::with_units`] offers a host-memory copy of the named slot's units. The read
+//!   decodes a slot window from the copy when [`SlotReader::held`] yields it: the copy holds the window whole and each
+//!   unit passes the named checkpoint's identity and crc checks. Such a window takes its reserved helper charge and
+//!   recovers those units from the host-memory copy even if the corresponding units on the medium are damaged. The
+//!   device serves every other window and every suffix block. A stage encodes each unit identity once
+//!   (`UniqueCapture`), so a yielded window holds the bytes its stage wrote.
 //! - HOST-LOSS-KEEPS-VOLUME: every end of the attempt withholds, closes or stops the readiness with the media
 //!   unchanged, and keeps the shard record; the volume stays retained for the next attach.
 //! - ALLOCATION-READY: every stage that writes the pool's tables reads the readiness word under the pool gate and
@@ -164,6 +170,18 @@ pub struct WarmSource {
     layout: Layout,
     reader: u64,
     coverage: Coverage,
+    /// A host-memory copy of the named slot's units from unit 0 (IMAGE-AS-ENCODED).
+    units: Option<UnitImage>,
+}
+
+/// `Debug` prints the byte count, and clones of a source share the bytes.
+#[derive(Clone)]
+struct UnitImage(Arc<Vec<u8>>);
+
+impl std::fmt::Debug for UnitImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "UnitImage({} bytes)", self.0.len())
+    }
 }
 
 impl WarmSource {
@@ -184,7 +202,17 @@ impl WarmSource {
             layout,
             reader: session.get(),
             coverage: coverage.clone(),
+            units: None,
         })
+    }
+
+    /// Offers `units`, a host-memory copy of the named slot's units from unit 0, to the warm read. The warm read
+    /// accepts a copy of any length or capture. It decodes image windows that pass [`SlotReader::held`] and reads the
+    /// rest from the device (IMAGE-AS-ENCODED). The source holds the bytes until the load ends.
+    #[must_use]
+    pub fn with_units(mut self, units: Vec<u8>) -> Self {
+        self.units = Some(UnitImage(Arc::new(units)));
+        self
     }
 
     /// The records layout the source reads.
@@ -1421,7 +1449,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// The read's step: dispatches the destination jobs the pool reserves under the decode's guard bytes, stages the
     /// reader's next reads into free metadata cells, each under a window's reserved charge and a maintenance buffer,
     /// and once the reader is done finishes the load: a load stages the install, and a helper or allocator failure
-    /// ends the attempt `MetadataFailed` with the record kept.
+    /// ends the attempt `MetadataFailed` with the record kept. `read_step` dispatches each window the source's unit
+    /// image yields to its decode job under the same charge. That window's buffer and cell stay free
+    /// (IMAGE-AS-ENCODED), and the helpers' bounds cap the image windows of one step.
     fn read_step(&mut self) {
         let Some(reading) = self.metadata.reading.as_mut() else {
             return;
@@ -1446,22 +1476,33 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             helpers.dispatch(guard, Job::Slot(work));
         }
         let window = reading.window;
-        for cell in self
+        let image = (reading.source.units.as_ref()).map(|image| image.0.as_slice());
+        'cells: for cell in self
             .metadata
             .commands
             .iter_mut()
             .filter(|cell| cell.is_none())
         {
-            if !helpers.reserve(window) {
-                break;
-            }
-            let Ok(buffer) = self.arena.acquire(PoolKind::Maintenance) else {
-                helpers.unreserve(window);
-                break;
-            };
-            let Some(range) = reading.reader.next_read() else {
-                helpers.unreserve(window);
-                break;
+            let (range, buffer) = loop {
+                if !helpers.reserve(window) {
+                    break 'cells;
+                }
+                let Ok(buffer) = self.arena.acquire(PoolKind::Maintenance) else {
+                    helpers.unreserve(window);
+                    break 'cells;
+                };
+                let Some(range) = reading.reader.next_read() else {
+                    helpers.unreserve(window);
+                    break 'cells;
+                };
+                let Some(bytes) = image.and_then(|image| reading.reader.held(range, image)) else {
+                    break (range, buffer);
+                };
+                drop(buffer);
+                match reading.reader.completed_copy(range, bytes) {
+                    Some(work) => _ = helpers.dispatch(window, Job::Slot(work)),
+                    None => helpers.unreserve(window),
+                }
             };
             let unit = range.start() / IO_UNIT as u64;
             // The loop borrows the cells, so the read writes the staged command into its cell in place and counts it in

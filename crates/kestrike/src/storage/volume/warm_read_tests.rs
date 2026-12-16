@@ -5990,3 +5990,6 @@ fn a_name_whose_identity_seeded_bytes_match_is_the_authentic_recovery_s_warm_sou
         "the seeded unit passes the identity check and its entry is restored"
     );
 }
+
+#[path = "warm_unit_image_tests.rs"]
+mod unit_image_tests;

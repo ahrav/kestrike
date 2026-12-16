@@ -1566,6 +1566,21 @@ impl SlotReader {
         Some(self.decode.window(first, count, bytes))
     }
 
+    /// `held` slices slot read `range` out of `image`, a host-memory copy of the named slot's units from unit 0, and
+    /// returns the slice when its offset from `self.start` is a multiple of `IO_UNIT` and [`SlotDecode::encoded`]
+    /// accepts the slice. A range outside the named units or past the image's end returns `None`.
+    #[must_use]
+    pub fn held<'i>(&self, range: DeviceRange, image: &'i [u8]) -> Option<&'i [u8]> {
+        if range.start() < self.start || range.end() > self.end {
+            return None;
+        }
+        let from = usize::try_from(range.start() - self.start).ok()?;
+        let bytes = image.get(from..from.checked_add(range.byte_len() as usize)?)?;
+        let first = u32::try_from(from / IO_UNIT).ok()?;
+        let encoded = from.is_multiple_of(IO_UNIT) && self.decode.encoded(first, bytes);
+        encoded.then_some(bytes)
+    }
+
     /// [`completed`](Self::completed) of a read of `range` whose device buffer holds `bytes`. The bytes are copied into
     /// `SlotDecode::spare`'s buffer, an emptied buffer of a landed window or a new one, which `reserve_exact` grows
     /// to the read's length when it is shorter. Every read lies inside one read window, so each buffer's capacity stays
