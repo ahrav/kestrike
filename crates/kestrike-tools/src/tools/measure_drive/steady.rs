@@ -6,11 +6,14 @@
 //! row from its intended time on, and behind a GET that missed the PUT of the same key with the
 //! key's content. A call answered `busy` keeps its place and is offered again on the next turn. A
 //! fill's row holds its GET's `intended_us`, the first offer of the PUT as `attempted_us`, the
-//! admission of the PUT as `start_us` and the turn that reads it published as `end_us`. Both
-//! stamps of an offer are read behind the generation of the fill's content.
+//! admission of the PUT as `start_us` and the turn that reads it published as `end_us`. A fill's
+//! content is generated once, behind the turn that read its miss, and kept until the client admits
+//! the PUT: an offer of it generates nothing, whatever hits the driver compares meanwhile, and
+//! both stamps of an offer are read behind the generation.
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::mem;
 
 use super::client::Client;
 use super::driver::{Flight, Flights, Run, Stop};
@@ -32,28 +35,33 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         rows: &mut Vec<Option<Row>>,
     ) -> Result<Vec<&'t Request>, Stop> {
         // The rows whose calls wait for admission, each with the sample clock of its first offer
-        // once it has one. An even row is a GET and the odd row behind it its fill.
-        let mut waiting: BTreeMap<usize, Option<u64>> = BTreeMap::new();
+        // once it has one and, for a fill, its content. An even row is a GET and the odd row
+        // behind it its fill.
+        let mut waiting: BTreeMap<usize, (Option<u64>, Vec<u8>)> = BTreeMap::new();
         let mut flights = Flights::new();
         let mut due = 0;
         loop {
             let now_us = self.now();
             let come = |request: &Request| begin_us + request.offset_us <= now_us;
             while requests.get(due).is_some_and(come) {
-                waiting.insert(2 * due, None);
+                waiting.insert(2 * due, (None, Vec::new()));
                 due += 1;
             }
-            waiting.retain(|&at, attempted_us| {
+            waiting.retain(|&at, (attempted_us, content)| {
                 let request = &requests[at / 2];
                 let op = if at % 2 == 0 { Op::Get } else { Op::Fill };
-                if op == Op::Fill {
-                    self.hold(request);
-                }
                 let start_us = self.now();
                 let attempted_us = *attempted_us.get_or_insert(start_us);
-                let Some(token) = self.offer(request, op) else {
+                let token = match op {
+                    Op::Get => self.get(request),
+                    Op::Fill => self.put(request, content),
+                };
+                let Some(token) = token else {
                     return true;
                 };
+                if op == Op::Fill {
+                    self.spare(mem::take(content));
+                }
                 let flight = Flight {
                     at,
                     op,
@@ -69,7 +77,8 @@ impl<C: Client, W: Write> Run<'_, C, W> {
                 break;
             }
             for missed in self.turn(Phase::Steady, &mut flights, rows)? {
-                waiting.insert(missed + 1, None);
+                let content = self.content(&requests[missed / 2]);
+                waiting.insert(missed + 1, (None, content));
             }
         }
         let acked = |(at, row): (usize, &Option<Row>)| {
