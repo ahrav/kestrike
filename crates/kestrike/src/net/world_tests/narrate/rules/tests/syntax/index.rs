@@ -313,6 +313,9 @@ struct Index {
     inline: Vec<(modules::Part, String)>,
     history_ending: bool,
     test_gated: bool,
+    /// The words of each single-name `let` initializer, by function and
+    /// name.
+    let_words: BTreeMap<(Option<usize>, String), BTreeSet<String>>,
     /// Whether the `use` item being read stands under an undecided `cfg`.
     conditional_import: bool,
     /// The macro names the file defines or imports.
@@ -362,6 +365,7 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         inline: Vec::new(),
         history_ending: false,
         test_gated: false,
+        let_words: BTreeMap::new(),
         conditional_import: false,
         shadowed: BTreeSet::new(),
         values: BTreeSet::new(),
@@ -532,6 +536,24 @@ fn macro_modules(tokens: &TokenStream, names: &mut BTreeSet<String>) {
             _ => after_mod = false,
         }
     }
+}
+
+/// Each identifier of an expression, the tokens of its macros included.
+fn expr_words(expr: &Expr) -> BTreeSet<String> {
+    struct Words(BTreeSet<String>);
+    impl<'ast> Visit<'ast> for Words {
+        fn visit_ident(&mut self, ident: &'ast Ident) {
+            self.0.insert(name(ident));
+        }
+
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            visit::visit_macro(self, mac);
+            collect_words(&mac.tokens, &mut self.0);
+        }
+    }
+    let mut words = Words(BTreeSet::new());
+    words.visit_expr(expr);
+    words.0
 }
 
 /// Each identifier of a token stream, through its groups.
@@ -1613,6 +1635,7 @@ impl<'ast> Visit<'ast> for Index {
             self.visit_attribute(attr);
         }
         let path = path_names(&item.mac.path).join("::");
+        let path_name = path.clone();
         let members = (|input: syn::parse::ParseStream<'_>| {
             let mut members = Vec::new();
             while !input.is_empty() {
@@ -1637,6 +1660,16 @@ impl<'ast> Visit<'ast> for Index {
                     self.macro_inline = self.inline_name();
                 }
                 self.macro_names.push(path);
+                // The macro can discard or rewrite the members it receives,
+                // so the visitor reports each rule sink in those members as
+                // a potential hidden sink.
+                let mut declared = Declared::default();
+                for member in &members {
+                    declared.visit_impl_item(member);
+                }
+                for span in declared.sinks {
+                    self.error(span, format!("opaque {path_name} can hide a rule sink"));
+                }
                 for member in &members {
                     self.visit_impl_item(member);
                 }
@@ -1917,6 +1950,10 @@ impl<'ast> Visit<'ast> for Index {
         }
         self.visit_pat(&local.pat);
         if let Some(init) = &local.init {
+            if let Some(ident) = single_name(&local.pat) {
+                self.let_words
+                    .insert((self.function, name(ident)), expr_words(&init.expr));
+            }
             if !attrs.conditional
                 && let Expr::Closure(closure) = peel(&init.expr)
                 && let Some(ident) = single_name(&local.pat)

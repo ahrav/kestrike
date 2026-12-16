@@ -1002,6 +1002,29 @@ impl<'a> Solver<'a> {
                 &format!("unresolved rule {name} in {}", function.name),
             );
         };
+        // The scan treats `target` in the scrutinee words of every matching
+        // binder as evidence that `name` holds a rule of `target`.
+        if let Forward::Returns(target) = FORWARDS[at].3 {
+            let mut binders = source
+                .found
+                .iter()
+                .filter_map(|(_, event)| match event {
+                    Event::Binder {
+                        name: bound,
+                        function: Some(function),
+                        words,
+                    } if bound == name && *function == id => Some(words),
+                    _ => None,
+                })
+                .peekable();
+            if binders.peek().is_none() || !binders.all(|words| words.contains(target)) {
+                return self.error(
+                    file,
+                    site,
+                    &format!("cannot establish that {name} holds a rule of {target}"),
+                );
+            }
+        }
         // An entry names one function, so a second function of the name,
         // as in a second block module, fails the scan.
         match self.forward_sites.entry(at) {

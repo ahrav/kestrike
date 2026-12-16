@@ -157,6 +157,31 @@ impl Index {
         }
     }
 
+    /// Records each name of an `if let` or `while let` pattern with the
+    /// words its scrutinee can read, which a forwarding entry's producer
+    /// check reads.
+    fn binders(&mut self, pat: &Pat, scrutinee: &Expr) {
+        let mut words = expr_words(scrutinee);
+        let named: Vec<String> = words.iter().cloned().collect();
+        for word in named {
+            if let Some(more) = self.let_words.get(&(self.function, word)) {
+                words.extend(more.iter().cloned());
+            }
+        }
+        let mut names = Vec::new();
+        pat_names(pat, &mut names);
+        for bound in names {
+            self.push(
+                pat.span(),
+                Event::Binder {
+                    name: bound,
+                    function: self.function,
+                    words: words.clone(),
+                },
+            );
+        }
+    }
+
     pub(super) fn mask(&mut self, pat: &Pat) {
         let function = self.function;
         self.bind_pattern(pat, |ident, _| Value::Unbound(name(ident), function));
@@ -236,6 +261,7 @@ impl Index {
             Expr::Let(expr) => {
                 self.visit_expr(&expr.expr);
                 self.visit_pat(&expr.pat);
+                self.binders(&expr.pat, &expr.expr);
                 self.mask(&expr.pat);
             }
             _ => self.visit_expr(expr),
@@ -262,6 +288,7 @@ impl Index {
                 for arm in &expr.arms {
                     if self.active(&arm.attrs) {
                         self.scopes.push(Scope::default());
+                        self.binders(&arm.pat, &expr.expr);
                         self.mask(&arm.pat);
                         if let Some((_, guard)) = &arm.guard {
                             self.mask_condition(guard);

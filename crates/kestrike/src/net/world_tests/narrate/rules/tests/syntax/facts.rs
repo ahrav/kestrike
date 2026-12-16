@@ -146,6 +146,14 @@ pub(super) enum Event {
         conditional: bool,
     },
     HistoryName(String),
+    /// A name that an `if let` or `while let` pattern binds in function
+    /// `function`, with the words of its scrutinee and of the initializers
+    /// of the locals the scrutinee names.
+    Binder {
+        name: String,
+        function: Option<usize>,
+        words: BTreeSet<String>,
+    },
     Text(String),
     Opaque {
         name: String,

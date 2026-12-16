@@ -1247,11 +1247,14 @@ fn disabled_members_leave_attributes_and_initializers_out() {
         impl Shape {
             #[cfg(any())] wrap! { fn child() { Failure::Violation(0, "disabled impl item macro"); } }
             #[cfg(any())] wrap!(Failure::Violation(0, "disabled opaque impl macro"));
-            wrap! { fn enabled() { Failure::Violation(0, "enabled impl macro"); } }
         }
         unsafe extern "C" { #[cfg(any())] wrap!(Failure::Violation(0, "disabled extern macro")); }
     "#;
-    assert_ast_rules(ast_scan(text), &["live const", "enabled impl macro"]);
+    assert_ast_rules(ast_scan(text), &["live const"]);
+    // An impl member macro can discard the members it receives.
+    let enabled_member =
+        ast_scan(r#"impl Shape { wrap! { fn enabled() { Failure::Violation(0, "enabled impl macro"); } } }"#);
+    assert_failure_contains(&enabled_member, "opaque wrap can hide a rule sink");
     let enabled_opaque =
         ast_scan(r#"trait Mode { wrap!(Failure::Violation(0, "enabled opaque macro")); }"#);
     assert_ast_refusal(&enabled_opaque, "opaque wrap can hide a rule sink");
@@ -2423,11 +2426,9 @@ fn a_method_in_a_macro_of_a_trait_impl_is_a_visible_helper() {
         report.failures[0].ends_with("opaque block helper binding"),
         "{report:?}"
     );
+    let inherent = "impl Type { wrap! { fn send(&self, rule: &str) { Violation { rule }; } } fn run(&self) { self.send(\"inherent\"); } }";
+    assert_failure_contains(&ast_scan(inherent), "opaque wrap can hide a rule sink");
     for (source, rule) in [
-        (
-            "impl Type { wrap! { fn send(&self, rule: &str) { Violation { rule }; } } fn run(&self) { self.send(\"inherent\"); } }",
-            "inherent",
-        ),
         (
             "impl Trait for Type { fn run(&self) { mod inner { fn send(rule: &str) { Violation { rule }; } fn call() { send(\"inner\"); } } } }",
             "inner",
@@ -4193,7 +4194,7 @@ fn a_diverging_macro_is_the_library_macro_alone() {
 #[test]
 fn an_item_macro_writes_items_of_its_position() {
     let method = "struct Checker; impl Checker { make! { fn send(&self, rule: &'static str) { Failure::Violation(0, rule); } } pub fn run(&self) { Self::send(self, \"actual\"); } }";
-    assert_ast_refusal(&ast_scan(method), "send used as a qualified method call");
+    assert_refusal_includes(&ast_scan(method), "send used as a qualified method call");
     let remote = ("remote.rs", "const RULE_TEXT: &str = \"remote\";");
     for declared in [
         "macro_rules! declare { (struct $name:ident;) => { safe static $name: &'static str; }; }\nunsafe extern \"Rust\" { declare!(struct RULE_TEXT;); }",
@@ -5705,5 +5706,42 @@ fn a_history_read_credits_only_the_catalog_constant_it_names() {
             credited,
             "{source}"
         );
+    }
+}
+
+/// An impl member macro can discard or rewrite the members it receives,
+/// so a rule sink among them fails the scan.
+#[test]
+fn a_rule_sink_of_an_impl_member_macro_fails_the_scan() {
+    let source = "struct S;\nimpl S { discard! { fn emit() { Failure::Violation(0, \"decoy\"); } } }";
+    assert_failure_contains(&ast_scan(source), "opaque discard can hide a rule sink");
+    let plain = "struct S;\nimpl S { fn emit() { Failure::Violation(0, \"kept\"); } }";
+    assert_ast_rules(ast_scan(plain), &["kept"]);
+}
+
+/// A forwarding entry credits its producer's returns only where an
+/// `if let` or `match` binder whose scrutinee reads the producer binds
+/// the forwarded name.
+#[test]
+fn a_forwarded_rule_reads_its_producer() {
+    let forwarding = |check: &str| {
+        let source = format!(
+            "impl Cluster {{ fn binding_rule(&self) -> Option<&str> {{ Some(\"bound\") }} fn check(&self) {{ {check} }} }}"
+        );
+        ast_fixture(&[("net/world_tests/cluster.rs", &source)], false).scan()
+    };
+    for check in [
+        "if let Some(rule) = self.binding_rule() { Failure::Violation(0, rule); }",
+        "let found = self.binding_rule(); if let Some(rule) = found { Failure::Violation(0, rule); }",
+    ] {
+        assert_ast_rules(forwarding(check), &["bound"]);
+    }
+    for check in [
+        "if let Some(rule) = Some(\"uncataloged\") { Failure::Violation(0, rule); }",
+        "for rule in [\"uncataloged\"] { Failure::Violation(0, rule); }",
+    ] {
+        let report = forwarding(check);
+        assert!(!report.rules.contains("bound"), "{check}: {report:?}");
+        assert_failure_contains(&report, "cannot establish that rule holds a rule of binding_rule");
     }
 }
