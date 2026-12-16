@@ -78,8 +78,16 @@ rate it does not count from the intended issue of an operation that starts late,
 holds no wait for a free slot of the queue depth. A raw latency line is fio's own percentile value,
 which can stand outside the same object's lat_ns.min and lat_ns.max by a histogram bucket.
 raw-read-rate and raw-write-rate take low and high from fio's bw_min and bw_max, which hold only
-windows in which a byte completed. Under raw_flush, raw-write-p99 holds the write alone and
-raw-write-rate holds the write and its sync; both write jobs then run at depth 1.
+windows in which a byte completed. Under raw_flush both write jobs run at depth 1. write, the rated
+job, holds sync=dsync: fio opens DEVICE with O_DSYNC, so each write completes once the storage
+behind DEVICE has reported its data durable, and raw-write-p99 holds the write up to that
+completion. What that asks of a block device follows its write cache: a write marked forced unit
+access, a cache flush behind the write, or the write alone. fio's output holds no sync and no count
+of flushes for write: measure-judge fio holds the job to sync=dsync among its options and to no
+sync, and reads no figure of a flush. write-rate, which holds no rate, holds fsync=1
+and end_fsync=1: fio issues a sync behind each write and reports it on the job's sync side, where
+its lat_ns counts from the submission of the write before it, and raw-write-rate holds the write
+and its sync.
 read is capped at requests_per_second, read-large at the share of that rate its class's weight
 gives, and write at requests_per_second times rates.miss_share, each cap rounded up to at least one
 request a second; a section runs below its cap where the device is slower. Every rated section with
@@ -107,16 +115,16 @@ refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each
   under-rate bound refuses nothing where rate times seconds is below its slack, which is two
   largest blocks for a split of several sizes;
 - a timed job whose job_runtime is below its seconds less 1 ms, or above them by more than its
-  driven side's longest request (lat_ns.max, with the sync's under raw_flush) and 1 percent of its
-  seconds;
-- a timed job whose driven side, or whose sync under raw_flush, reports a lat_ns whose min is above
-  its max, whose mean is more than 1 ns below its min or more than 1 ns above its max, or whose max
-  is above N times the mean less N - 1 times the min, plus 1 ns a sample for the rounding of the
-  mean, or above 0 where N is 0. lat_ns.mean is read in the six decimals that fio prints, and a
-  mean in another form than digits, a point and six digits is refused. A latency maximum the judge
-  uses as a grace is held to N times the mean less the minimum above the minimum, so on a side of
-  many samples a runtime can be stretched inside that bound with three members of the summary
-  changed; the check does not authenticate an output;
+  driven side's longest request (lat_ns.max, with the sync's for write-rate under raw_flush) and 1
+  percent of its seconds;
+- a timed job whose driven side, or the sync side of write-rate under raw_flush, reports a lat_ns
+  whose min is above its max, whose mean is more than 1 ns below its min or more than 1 ns above
+  its max, or whose max is above N times the mean less N - 1 times the min, plus 1 ns a sample for
+  the rounding of the mean, or whose min, mean or max is above 0 where N is 0. lat_ns.mean is read
+  in the six decimals that fio prints, and a mean in another form than digits, a point and six
+  digits is refused. A latency maximum the judge uses as a grace is held to N times the mean less
+  the minimum above the minimum, so on a side of many samples a runtime can be stretched inside
+  that bound with three members of the summary changed; the check does not authenticate an output;
 - a timed side whose runtime is 0, above its job_runtime plus 1 ms, or below its job_runtime by
   more than 1 percent of its seconds;
 - a job with a side that reports a short or dropped transfer, or whose undriven side reports a
@@ -132,8 +140,8 @@ refused: its fio version reads exactly fio-3.32. measure-judge fio refuses, each
   block size, and for a split a total other than a sum of exactly as many of the split's sizes as
   the side has requests. In a section whose split holds several block sizes, a completion of 0
   bytes is not told from fio's totals;
-- under raw_flush, a write job that reports a count of syncs outside its count of writes less one
-  up to that count, or a count of sync latency samples other than its syncs. Where a pass of the
+- under raw_flush, a write-rate job that reports a count of syncs outside its count of writes less
+  one up to that count, or a count of sync latency samples other than its syncs. Where a pass of the
   writes can end short of the span's end (a size of the split is no multiple of its least size, or
   the span is no multiple of that size), fio counts one more sync at each pass that ends so, and
   the judge admits up to writes + floor(bytes / (span - least + 1)) syncs.
