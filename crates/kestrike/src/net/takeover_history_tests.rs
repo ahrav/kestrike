@@ -1034,7 +1034,7 @@ impl World {
         let unread = &self.lies;
         assert!(
             unread.is_empty(),
-            "the bootstrap read no unit of {unread:?}"
+            "the bootstrap read no unit of {unread:?} with its lie armed"
         );
         if self.lied.is_empty() {
             return Vec::new();
@@ -1224,13 +1224,19 @@ impl World {
     ///
     /// # Panics
     ///
-    /// When the world still lists a lie or holds an armed lie that no bootstrap checked spent: a driver that arms
-    /// no lie would have the world judged as an honest run.
+    /// When the world still lists a lie, which no bootstrap armed, so that the history would read as an honest run,
+    /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks.
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
         assert!(
-            self.lies.is_empty() && self.lied.is_empty(),
-            "a history is judged with a lie listed and unarmed, or armed and unchecked: {:?}",
+            self.lies.is_empty(),
+            "a history is judged with a lie listed and unarmed: {:?}",
             self.lies
+        );
+        let armed = self.lied.iter().map(|(unit, ordinal, _)| (*unit, *ordinal));
+        let armed: Vec<(u32, u64)> = armed.collect();
+        assert!(
+            armed.is_empty(),
+            "a history is judged with a lie armed and unchecked, by unit and read ordinal: {armed:?}"
         );
         let mut script = Script::new();
         for event in &self.events {
@@ -2111,6 +2117,21 @@ impl Drop for Inline {
     }
 }
 
+/// Clears the thread's write-guard flag and restores its prior value on drop, a drop by unwinding included.
+struct Unarmed(bool);
+
+impl Unarmed {
+    fn set() -> Self {
+        Self(write_guard::arm(false))
+    }
+}
+
+impl Drop for Unarmed {
+    fn drop(&mut self) {
+        write_guard::arm(self.0);
+    }
+}
+
 /// Each serving tenure borrows its storage, device buffers, two packet arenas, and release table for its lifetime,
 /// so several tenures serve at once only over grounds that outlive them all.
 struct Grounds {
@@ -2225,8 +2246,9 @@ fn serve<R>(
     let grounds = Grounds::over(storage(1));
     let pools = Pools::new(&grounds);
     let mut serving = open(world, (&grounds, &pools), taken, source, 0);
-    // Every tenure's bootstrap, a nested one's included, runs unarmed; the guard is armed once the loop ends.
-    let outer = write_guard::arm(false);
+    // Every tenure's bootstrap, a nested one's included, runs unarmed; the guard is armed once the loop ends, and
+    // the flag the tenure found is restored when the tenure ends, by a panic as by its body's return.
+    let outer = Unarmed::set();
     // The recovery helpers the bootstrap starts run inline, so its ticks do not depend on thread timing.
     let inline = Inline::set();
     for _ in 0..2_000 {
@@ -2262,7 +2284,7 @@ fn serve<R>(
     }
     let result = body(world, &mut serving, outcome);
     closed(world, &serving);
-    write_guard::arm(outer);
+    drop(outer);
     world.guarded.merge(write_guard::take());
     result
 }
@@ -4372,17 +4394,26 @@ impl World {
     }
 }
 
+/// The message of the panic that `run` ends in.
+///
+/// # Panics
+///
+/// When `run` returns, and when its panic carries no message.
+fn refusal(run: impl FnOnce()) -> String {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        .expect_err("the call is refused");
+    match payload.downcast::<String>() {
+        Ok(message) => *message,
+        Err(payload) => (*payload.downcast::<&str>().expect("a message")).to_owned(),
+    }
+}
+
 /// [`check_moving`] refuses a `Slow` divisor of 0 or 1, an `Honest` error of 19 µs (above `tau`, granule 20 µs) and an
 /// `Honest` error of 6 µs (within `tau`, granule 7 µs), each through the assertion that names its condition.
 /// [`Strategy::read`] refuses a reading that does not fit a `u64`: an offset that fits at `t = 5` and overflows at
 /// `t = 6`, a `Slow` divisor of 0 and an `Honest` error of `u64::MAX`.
 #[test]
 fn an_unfit_strategy_is_refused() {
-    let refusal = |run: &dyn Fn()| -> String {
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
-            .expect_err("the strategy is refused");
-        *payload.downcast::<String>().expect("a formatted message")
-    };
     for (strategy, expected) in [
         (
             Strategy::Slow {
@@ -4413,7 +4444,7 @@ fn an_unfit_strategy_is_refused() {
             "leaves part of a round",
         ),
     ] {
-        let message = refusal(&|| check_moving(strategy));
+        let message = refusal(|| check_moving(strategy));
         assert!(message.contains(expected), "{strategy:?}: {message}");
     }
     let late = Strategy::Honest {
@@ -4445,7 +4476,7 @@ fn an_unfit_strategy_is_refused() {
             1,
         ),
     ] {
-        let message = refusal(&|| {
+        let message = refusal(|| {
             strategy.read(t);
         });
         assert!(
@@ -5244,21 +5275,40 @@ fn a_listed_lie_that_no_read_of_the_bootstrap_covers_stops_the_history() {
 /// is listed, and behind the listing its judgment stops, since no bootstrap armed the lie and the history would
 /// read as an honest run.
 #[test]
-#[should_panic(expected = "a history is judged with a lie listed and unarmed")]
 fn a_world_that_still_lists_a_lie_is_not_judged() {
     let mut world = World::new(4, false);
     let _ = world.judged_history();
     let (_, payload) = world.units(1);
     world.lies.push((payload, Lie::Corrupt));
+    let stopped = refusal(|| {
+        let _ = world.judged_history();
+    });
+    let listed = "a history is judged with a lie listed and unarmed";
+    assert!(stopped.contains(listed), "{stopped}");
+}
+
+/// A world that holds an armed lie which no activation checked spent is not judged: the history holds no damage
+/// row for the lie. The same world is judged before it holds the arming's witness, and behind it the judgment
+/// stops and names the lie's unit and the ordinal of its read.
+#[test]
+fn a_world_that_holds_an_armed_lie_no_activation_checked_is_not_judged() {
+    let mut world = World::new(4, false);
     let _ = world.judged_history();
+    let unit = row_unit(world.a.named, 0);
+    world.lied.push((unit, 7, world.unit(unit)));
+    let stopped = refusal(|| {
+        let _ = world.judged_history();
+    });
+    let armed = format!("a lie armed and unchecked, by unit and read ordinal: [({unit}, 7)]");
+    assert!(stopped.contains(&armed), "{stopped}");
 }
 
 /// No tenure activates behind a tenure whose bootstrap took a lie: the lie's damage row would excuse what the
 /// later tenure lost on a unit that its own reads found intact. The same two takeovers pass with no lie listed,
 /// and with a lie on the first successor's read of a checkpoint data unit the second successor's activation
-/// stops the history.
+/// stops the history. The refused tenure leaves the thread's write guard as it found it, unarmed, though it armed
+/// the guard ahead of its activation.
 #[test]
-#[should_panic(expected = "activates behind a lie its predecessor's bootstrap took")]
 fn a_later_tenure_does_not_activate_behind_a_lie_an_earlier_bootstrap_took() {
     for lied in [false, true] {
         let mut world = World::new(4, false);
@@ -5268,13 +5318,69 @@ fn a_later_tenure_does_not_activate_behind_a_lie_an_earlier_bootstrap_took() {
         }
         serve_taken(&mut world, c_host(), |_, _, _| {});
         world.designate_fresh();
-        let served = serve_taken(&mut world, d_host(), |world, serving, _| {
-            serving.read_all(world).len()
+        let second = |world: &mut World| {
+            serve_taken(world, d_host(), |world, serving, _| {
+                serving.read_all(world).len()
+            })
+        };
+        if lied {
+            let stopped = refusal(|| {
+                second(&mut world);
+            });
+            let behind = "activates behind a lie its predecessor's bootstrap took";
+            assert!(stopped.contains(behind), "{stopped}");
+            let unarmed = !write_guard::armed();
+            assert!(
+                unarmed,
+                "the refused tenure restores the thread's write guard"
+            );
+        } else {
+            assert_eq!(second(&mut world), 4, "the second successor serves the cut");
+        }
+    }
+}
+
+/// No later tenure takes a lie behind a tenure whose bootstrap took one: C's bootstrap takes a lie about the
+/// checkpoint data unit and C's tenure ends, a second lie is listed on that unit, which D's bootstrap reads, and
+/// its arming stops the history.
+#[test]
+fn a_later_tenure_takes_no_lie_behind_a_lie_an_earlier_bootstrap_took() {
+    let mut world = World::new(4, false);
+    let unit = row_unit(world.a.named, 0);
+    world.lies.push((unit, Lie::Corrupt));
+    serve_taken(&mut world, c_host(), |_, _, _| {});
+    world.designate_fresh();
+    world.lies.push((unit, Lie::Corrupt));
+    let stopped = refusal(|| serve_taken(&mut world, d_host(), |_, _, _| {}));
+    let last = "a lie is listed for a history's last successor alone";
+    assert!(stopped.contains(last), "{stopped}");
+}
+
+/// No tenure activates over a lie that its bootstrap left listed or over an armed lie that is not spent, whichever
+/// driver ran the bootstrap: `attached_from` arms no lie and runs C's bootstrap with every read honest. With a lie
+/// listed on the checkpoint data unit, which that bootstrap reads, the activation stops, so the lie waits for no
+/// later successor. With an arming's witness whose read the device never accepted, it stops at the witness.
+#[test]
+fn a_tenure_does_not_activate_over_a_lie_left_listed_or_an_armed_lie_unspent() {
+    for armed in [false, true] {
+        let mut world = World::new(4, false);
+        let unit = row_unit(world.a.named, 0);
+        if armed {
+            world.lied.push((unit, u64::MAX, world.unit(unit)));
+        } else {
+            world.lies.push((unit, Lie::Corrupt));
+        }
+        let grounds = Grounds::over(storage(1));
+        let pools = Pools::new(&grounds);
+        let mut serving = attached_from(&mut world, (&grounds, &pools), Source::Named);
+        let stopped = refusal(|| {
+            activate(&mut world, &mut serving, Source::Named);
         });
-        assert_eq!(
-            (lied, served),
-            (false, 4),
-            "the second successor serves the cut"
-        );
+        let expected = if armed {
+            format!("the lied read of unit {unit} was delivered with success")
+        } else {
+            format!("the bootstrap read no unit of [({unit}, Corrupt)] with its lie armed")
+        };
+        assert!(stopped.contains(&expected), "armed {armed}: {stopped}");
     }
 }
