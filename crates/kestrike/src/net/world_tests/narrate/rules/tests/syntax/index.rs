@@ -175,14 +175,11 @@ fn conditional(attrs: &[Attribute]) -> bool {
 fn names_test(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         (config::key(attr.path(), "cfg") || config::key(attr.path(), "cfg_attr"))
-            && attr
-                .meta
-                .require_list()
-                .is_ok_and(|list| {
-                    let mut words = BTreeSet::new();
-                    collect_words(&list.tokens, &mut words);
-                    words.contains("test")
-                })
+            && attr.meta.require_list().is_ok_and(|list| {
+                let mut words = BTreeSet::new();
+                collect_words(&list.tokens, &mut words);
+                words.contains("test")
+            })
     })
 }
 
@@ -904,10 +901,7 @@ impl Index {
                 .iter()
                 .any(|scope| scope.modules.contains_key(&parts[0]));
             parts = self.module_path(parts);
-            let ordinary = !matches!(
-                parts[0].as_str(),
-                "" | "crate" | "self" | "super" | "Self"
-            );
+            let ordinary = !matches!(parts[0].as_str(), "" | "crate" | "self" | "super" | "Self");
             if !declared
                 && ordinary
                 && self
@@ -1401,13 +1395,8 @@ impl<'ast> Visit<'ast> for Index {
         };
         let identity = self.module_identity(&item.ident);
         if self.macro_names.is_empty() {
-            let declaration = self.declaration(
-                item,
-                part.clone(),
-                &identity,
-                item.content.is_some(),
-                true,
-            );
+            let declaration =
+                self.declaration(item, part.clone(), &identity, item.content.is_some(), true);
             self.file.modules.push(declaration);
         }
         if let Some((_, items)) = &item.content {
@@ -1703,8 +1692,12 @@ impl<'ast> Visit<'ast> for Index {
         if self.failure_path(&expr.path, expr.qself.as_ref()) {
             self.error(expr.span(), "Failure::Violation not called");
         }
+        // A history read names a catalog constant only through a bare name
+        // that no enclosing block binds.
         if !self.history_ending
-            && let Some(word) = parts.last()
+            && expr.path.leading_colon.is_none()
+            && let [word] = parts.as_slice()
+            && self.lookup(word).is_none()
         {
             self.push(expr.span(), Event::HistoryName(word.clone()));
         }
@@ -1716,9 +1709,7 @@ impl<'ast> Visit<'ast> for Index {
         // a nearer block glob can rebind also stands for the module's
         // helper of the name.
         let rebound = match (&binding, parts.as_slice()) {
-            (Some(Binding::Undetermined(Some(_), Hiding::Import | Hiding::MacroInput)), _) => {
-                true
-            }
+            (Some(Binding::Undetermined(Some(_), Hiding::Import | Hiding::MacroInput)), _) => true,
             (Some(Binding::Callable(..)), [single]) => self.glob_over_binding(single),
             _ => false,
         };
@@ -2567,11 +2558,7 @@ impl Index {
                 if !path.is_empty() && !uses_recorded {
                     self.push(alias.span(), Event::Reference(path, local));
                 }
-                let rename = matches!(original.as_str(), "Failure" | "Violation");
-                if !self.history_ending {
-                    self.push(alias.span(), Event::HistoryName(original));
-                }
-                rename
+                matches!(original.as_str(), "Failure" | "Violation")
             }
             UseTree::Name(leaf) => {
                 if leaf.ident == "self" {
@@ -3150,21 +3137,12 @@ impl Index {
                     TokenTree::Ident(ident) => {
                         let word = name(ident);
                         let tail = &tokens[index + 1..];
-                        let metavariable = index > 0
-                            && matches!(&tokens[index - 1], TokenTree::Punct(dollar) if dollar.as_char() == '$');
                         in_import |= imports.contains(&index);
                         after_use |= word == "use";
                         // The scan treats each `rule_name` match after
                         // `use` as a possible import binding.
                         if after_use && !quoted && word != "use" && rule_name(&word) {
                             constants.insert(word.clone());
-                        }
-                        if names
-                            && !metavariable
-                            && (!in_import
-                                || matches!(tail, [TokenTree::Ident(as_kw), ..] if as_kw == "as"))
-                        {
-                            self.push(ident.span(), Event::HistoryName(word.clone()));
                         }
                         let owner = self.is_failure_impl && word == "Self";
                         sink |= opaque_sink(

@@ -380,11 +380,18 @@ impl Corpus {
             && self
                 .events()
                 .filter(|(file, _, _)| path(&self.files[*file].path))
-                .any(|(_, _, event)| match event {
+                .any(|(file, _, event)| match event {
                     Event::Text(literal) => literal == text,
-                    Event::HistoryName(name) => constants
-                        .iter()
-                        .any(|(constant, value)| name == constant && value == text),
+                    // A file's own constant of the name shadows the
+                    // catalog's.
+                    Event::HistoryName(name) => {
+                        constants
+                            .iter()
+                            .any(|(constant, value)| name == constant && value == text)
+                            && !self.files[file].found.iter().any(|(_, event)| {
+                                matches!(event, Event::Const { name: declared, .. } if declared == name)
+                            })
+                    }
                     _ => false,
                 })
     }

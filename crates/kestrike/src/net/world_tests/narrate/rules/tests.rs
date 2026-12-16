@@ -1655,7 +1655,7 @@ fn history_names_exempt_unrenamed_imports_and_declared_endings() {
             r##"fn run() { use crate::rules::{r#SAVED}; let _ = r#Expect::r#Violation(0, (&r#SAVED,)); let _ = r#"SAVED and \"actual rule\""#; }"##,
             false,
         ),
-        ("fn run() { use crate::rules::{r#SAVED as Kept}; }", true),
+        ("fn run() { use crate::rules::{r#SAVED as Kept}; }", false),
         (
             "fn run() { Expect::Violation(0, { use crate::rules::{r#SAVED as Kept}; Kept }); }",
             false,
@@ -1668,9 +1668,9 @@ fn history_names_exempt_unrenamed_imports_and_declared_endings() {
         ),
         (r#"fn run() { emit("actual\x20rule"); }"#, true),
         (r#"fn run() { emit("actual rule"suffix); }"#, true),
-        ("fn run() { assert_eq!(observed, r#SAVED); }", true),
-        ("fn run() { pass!(use, r#SAVED); }", true),
-        ("fn run() { pass!(Expect : : Violation(r#SAVED)); }", true),
+        ("fn run() { assert_eq!(observed, r#SAVED); }", false),
+        ("fn run() { pass!(use, r#SAVED); }", false),
+        ("fn run() { pass!(Expect : : Violation(r#SAVED)); }", false),
         (r#"fn run() { notice!("actual\x20rule"); }"#, true),
         ("fn run() { vec![Expect::Violation(0, r#SAVED)]; }", false),
         ("fn run() { Expect::Violation(0, pass!(r#SAVED)); }", false),
@@ -1680,7 +1680,7 @@ fn history_names_exempt_unrenamed_imports_and_declared_endings() {
         ),
         (
             "fn run() { pass!(@tokens; use crate::rules::{r#SAVED as Defined};); }",
-            true,
+            false,
         ),
         (
             r#"fn run() { notice!("SAVED", b"actual rule", c"actual rule", r"actual rule"); }"#,
@@ -3296,10 +3296,10 @@ fn quoted_and_metavariable_names_are_no_history_evidence() {
             "macro_rules! pass { ($SAVED:ident) => { $SAVED }; } fn run() { pass!(other); }",
             false,
         ),
-        ("fn run() { assert_eq!(observed, r#SAVED); }", true),
+        ("fn run() { assert_eq!(observed, r#SAVED); }", false),
         (
             "fn run() { assert_eq!(observed, SAVED, \"{}\", stringify!(x)); }",
-            true,
+            false,
         ),
     ] {
         let corpus = ast_fixture(&[("net/world_tests/histories/check.rs", source)], false);
@@ -5418,8 +5418,12 @@ fn an_include_of_an_unscanned_path_fails_the_scan() {
     ] {
         let report = ast_fixture(&[("lib.rs", root), shared], true).scan();
         assert!(
-            report.failures.iter().any(|failure| failure
-                .ends_with(&format!("lib.rs: include path {path} has no scanned source"))),
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.ends_with(&format!(
+                    "lib.rs: include path {path} has no scanned source"
+                ))),
             "{root}: {report:?}"
         );
     }
@@ -5429,7 +5433,10 @@ fn an_include_of_an_unscanned_path_fails_the_scan() {
         ast_fixture(&[("lib.rs", dead), dead_file], true).scan(),
         &[],
     );
-    let child = ("child.rs", "pub fn raise() { Failure::Violation(0, \"child\"); }");
+    let child = (
+        "child.rs",
+        "pub fn raise() { Failure::Violation(0, \"child\"); }",
+    );
     assert_ast_rules(
         ast_fixture(&[("lib.rs", "include!(\"child.rs\");"), child], true).scan(),
         &["child"],
@@ -5446,7 +5453,10 @@ fn an_ungated_path_into_an_omitted_file_fails_the_scan() {
         "pub fn raise() { Failure::Violation(0, \"omitted\"); }",
     );
     let report = ast_fixture(
-        &[("lib.rs", "#[path = \"helper/tests.rs\"] mod helper;"), omitted],
+        &[
+            ("lib.rs", "#[path = \"helper/tests.rs\"] mod helper;"),
+            omitted,
+        ],
         true,
     )
     .scan();
@@ -5534,8 +5544,9 @@ fn a_block_glob_over_a_block_function_reports_its_uses() {
         assert!(report.rules.is_empty(), "{body}: {report:?}");
         assert!(!report.failures.is_empty(), "{body}: {report:?}");
     }
-    let plain =
-        format!("{helper}\npub fn run() {{ fn send(_: &'static str) {{}} {{ send(\"actual\"); }} }}");
+    let plain = format!(
+        "{helper}\npub fn run() {{ fn send(_: &'static str) {{}} {{ send(\"actual\"); }} }}"
+    );
     assert_ast_rules(ast_scan(&plain), &[]);
 }
 
@@ -5569,12 +5580,13 @@ fn a_call_beside_a_rival_or_a_conditional_import_fails_the_scan() {
             "#[cfg(not(unix))] use crate::helpers::send;",
             Some("conditional import of send"),
         ),
-        ("use crate::helpers::send;", Some("ambiguous helper path send")),
+        (
+            "use crate::helpers::send;",
+            Some("ambiguous helper path send"),
+        ),
     ] {
         for body in ["send(\"decoy\");", "let relay = send; relay(\"decoy\");"] {
-            let source = format!(
-                "{helpers}\nmod caller {{ {import} pub fn run() {{ {body} }} }}"
-            );
+            let source = format!("{helpers}\nmod caller {{ {import} pub fn run() {{ {body} }} }}");
             let report = ast_fixture(&[("lib.rs", &source)], false).scan();
             assert!(report.rules.is_empty(), "{import} {body}: {report:?}");
             if let Some(reason) = reason {
@@ -5593,7 +5605,10 @@ fn a_call_beside_a_rival_or_a_conditional_import_fails_the_scan() {
 #[test]
 fn a_qualified_use_through_an_import_of_the_helper_fails_the_scan() {
     let helper = "fn send(rule: &'static str) { Failure::Violation(0, rule); }";
-    for body in ["self::send(\"decoy\");", "let relay = self::send; relay(\"decoy\");"] {
+    for body in [
+        "self::send(\"decoy\");",
+        "let relay = self::send; relay(\"decoy\");",
+    ] {
         let source =
             format!("{helper}\nmod child {{ use super::send; pub fn run() {{ {body} }} }}");
         let report = ast_scan(&source);
@@ -5658,4 +5673,37 @@ fn a_macro_import_of_a_rule_named_helper_fails_its_call() {
     let source = "fn SEND(rule: &'static str) { Failure::Violation(0, rule); }\nmod wire { pub fn SEND(_: &str) {} }\npub fn run() { pass! { use crate::wire::SEND; } SEND(\"decoy\"); }";
     let report = ast_scan(source);
     assert_failure_contains(&report, "opaque pass can call helper SEND");
+}
+
+/// A history read credits a catalog constant's text only through a bare
+/// name that neither an enclosing block nor the file's own constant binds;
+/// a qualified read, a renamed import and an opaque word credit nothing.
+#[test]
+fn a_history_read_credits_only_the_catalog_constant_it_names() {
+    let constants = [("SAVED".to_owned(), "saved rule".to_owned())];
+    let history = "net/world_tests/histories/check.rs";
+    for (source, credited) in [
+        ("fn run() { let _ = SAVED; }", true),
+        (
+            "fn run() { const SAVED: &str = \"other\"; let _ = SAVED; }",
+            false,
+        ),
+        (
+            "const SAVED: &str = \"other\";\nfn run() { let _ = SAVED; }",
+            false,
+        ),
+        ("fn run() { let _ = other::SAVED; }", false),
+        (
+            "use other::SAVED as KEPT;\nfn run() { let _ = KEPT; }",
+            false,
+        ),
+        ("fn run() { note!(SAVED); }", false),
+    ] {
+        let corpus = ast_fixture(&[(history, source)], false);
+        assert_eq!(
+            corpus.writes(|path| path == history, "saved rule", &constants),
+            credited,
+            "{source}"
+        );
+    }
 }
