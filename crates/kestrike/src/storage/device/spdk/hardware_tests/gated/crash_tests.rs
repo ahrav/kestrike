@@ -3198,6 +3198,11 @@ fn kill_exits_1_behind_a_wait_the_standing_stop_refused_as_late_or_a_final_scan_
         let custody = (Some(FIRST_BOOT), false);
         let mut clock = || Some(now.get());
         let exit = kill_run(base, units, &mut clock, release, custody, &mut out);
+        for stray in ["cell-start.x", "cell-open.x"] {
+            if dir.join(stray).exists() {
+                std::fs::remove_file(dir.join(stray)).unwrap();
+            }
+        }
         let line = tagged(&String::from_utf8(out).unwrap(), "KILL");
         (exit, asked.get(), line.is_some())
     };
@@ -3206,13 +3211,54 @@ fn kill_exits_1_behind_a_wait_the_standing_stop_refused_as_late_or_a_final_scan_
         run(&mut || ()),
         run(&mut || now.set(now.get() + limit_us)),
         run(&mut || std::fs::write(dir.join("cell-start.x"), b"").unwrap()),
+        run(&mut || std::fs::write(dir.join("cell-open.x"), b"").unwrap()),
     ];
     assert_eq!(
         rows,
-        [(0, true, true), (1, true, true), (1, true, true)],
+        [
+            (0, true, true),
+            (1, true, true),
+            (1, true, true),
+            (1, true, true)
+        ],
         "each row signals a unit that ends and releases the device: the first inside the limit over a start \
          history that scans, the second with the listing behind the signal answered at the wait's limit, the \
-         third with an entry of no ordinal under the start records' prefix behind the signal"
+         third and the fourth with an entry of no ordinal under the start records' prefix and under the open \
+         records' prefix behind the signal"
+    );
+}
+
+#[test]
+fn kill_exits_1_under_the_boot_s_own_mark_where_another_holds_the_lifecycle_lock_past_the_limit() {
+    let cycle = Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.dir());
+    let start = start_record(base, 1, FIRST_BOOT, (1_000_000, None, None), true);
+    state::publish(dir, &record_name("start", 1), start.as_bytes()).unwrap();
+    taken(dir, 1, FIRST_BOOT, true).unwrap();
+    let units = Signalled(vec![super::super::cell::units::unit_name(base, 1)], true);
+    let held = commands::lifecycle(dir).unwrap();
+    let mut now = 0;
+    let mut stepped = || {
+        now += 20_000_000;
+        Some(now)
+    };
+    let (asked, mut out) = (Cell::new(false), Vec::new());
+    let release = |_: &str, _: u64, _: &mut Vec<u8>| {
+        asked.set(true);
+        false
+    };
+    let custody = (Some(FIRST_BOOT), true);
+    let exit = kill_run(base, units, &mut stepped, release, custody, &mut out);
+    drop(held);
+    let out = String::from_utf8(out).unwrap();
+    let lines = (
+        tagged(&out, "KILL").is_some(),
+        tagged(&out, "CUSTODY").is_some(),
+    );
+    assert_eq!(
+        (exit, asked.get(), lines),
+        (1, false, (true, true)),
+        "the unit took the signal while another held the lock, and no release ran: {out}"
     );
 }
 
