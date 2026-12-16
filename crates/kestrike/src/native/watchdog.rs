@@ -13,8 +13,11 @@
 //! clock against the arm's reading under the lock: inside the deadline it
 //! commits the worker to skip containment, and at or past the deadline it
 //! latches the expiry and wakes the worker, which asks the supervisor to
-//! contain before it honors a drop. The check and the decision share one
-//! hold of the lock. An expiry is published under the lock before the
+//! contain before it honors a drop. [`Watchdog::due`], the owner's check
+//! between two native stages, reads the same clock under the lock: at or
+//! past the deadline it latches the expiry and wakes the worker, and a
+//! deadline with time left keeps running. Each check and its decision share
+//! one hold of the lock. An expiry is published under the lock before the
 //! supervisor runs, so containment entry always sees the watchdog expired.
 //! A drop that follows no checkpoint ends the deadline with no clock
 //! reading. The loop's time source and timed wait are one [`Timer`] bound
@@ -24,7 +27,9 @@
 //! [`Rearmable`]: the worker starts idle, each episode's arm stamps its start
 //! instant under the lock and wakes the worker, and each disarm clears the
 //! stamp under the lock. The worker contains at most once; after an expiry it
-//! ends and every later arm is refused.
+//! ends and every later arm is refused. [`Reserved`] starts a one-shot
+//! worker idle, and [`Reserved::begin`] stamps the deadline's start under
+//! the lock and wakes the worker.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -48,8 +53,9 @@ pub trait Supervisor: Send + Sync {
 
 /// The worker's time source and timed wait, shared by the owner and the
 /// worker. `now` is a reading on the timer's own clock, and a deadline runs
-/// from the reading its arm took. The owner reads `now` to stamp an arm and,
-/// with the state lock held, at its final checkpoint. The worker calls both
+/// from the reading its start took. The owner reads `now` to stamp a
+/// deadline's start and, with the state lock held, at each of its checks,
+/// between stages and at the final checkpoint. The worker calls both
 /// methods with the state lock held; `wait` is the one point that releases
 /// it.
 pub(crate) trait Timer: Send + Sync + 'static {
@@ -86,8 +92,8 @@ impl Timer for Monotonic {
 }
 
 /// The watchdog's locked state: `done` once the final checkpoint ended the
-/// deadline or the watchdog dropped, `expired` once the worker or the final
-/// checkpoint decided expiry, and `armed`, the instant on the timer's clock
+/// deadline or the watchdog dropped, `expired` once the worker or one of the
+/// owner's checks decided expiry, and `armed`, the instant on the timer's clock
 /// the running deadline started, `None` while the worker idles.
 #[derive(Default)]
 pub(crate) struct State {
@@ -102,7 +108,8 @@ pub(crate) type Shared = Arc<(Mutex<State>, Condvar)>;
 
 /// What [`Watchdog::disarm`] decided: `Ended` when it found the deadline
 /// running and ended it, `Expired` when the deadline had passed, by the
-/// worker's decision or by the checkpoint's own reading of the clock.
+/// worker's decision, by an earlier check of the owner between stages or by
+/// the checkpoint's own reading of the clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Disarm {
     Ended,
@@ -183,7 +190,7 @@ impl Watchdog {
 
     /// Spawns the worker thread `name`. With `armed`, the deadline starts at
     /// the timer's current reading; otherwise the worker idles until a
-    /// rearm.
+    /// rearm or a begin.
     fn start(
         name: &str,
         deadline: Duration,
@@ -210,7 +217,8 @@ impl Watchdog {
     }
 
     /// Whether expiry was decided: the worker found the deadline passed on
-    /// its clock, or the final checkpoint did.
+    /// its clock, or one of the owner's checks did, between stages or at the
+    /// final checkpoint.
     pub fn expired(&self) -> bool {
         expired(&self.shared)
     }
@@ -245,7 +253,11 @@ impl Watchdog {
     /// `due` checks the deadline between two native stages. Under the state
     /// lock, `due` latches expiration when a running deadline reaches its
     /// bound, and wakes the worker; a deadline with time left keeps
-    /// running.
+    /// running. `due` returns `true` for an expiry that it, the worker or the
+    /// final checkpoint decided, and `false` for a deadline with time left,
+    /// for one that has not begun and for one that ended. The check gates
+    /// the start of the next stage; a native call in flight runs to its
+    /// return.
     pub(crate) fn due(&self) -> bool {
         let (lock, wake) = &*self.shared;
         let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -404,8 +416,8 @@ pub(crate) fn expired(shared: &Shared) -> bool {
 }
 
 /// The time left of a deadline that started at `at` on `timer`'s clock, or
-/// `None` once that clock reads the deadline or later. The worker and the
-/// final checkpoint both decide expiry by this reading.
+/// `None` once that clock reads the deadline or later. The worker and each
+/// of the owner's checks decide expiry by this reading.
 fn remaining(timer: &dyn Timer, at: Duration, deadline: Duration) -> Option<Duration> {
     let elapsed = timer.now().saturating_sub(at);
     deadline.checked_sub(elapsed).filter(|left| !left.is_zero())
@@ -413,8 +425,8 @@ fn remaining(timer: &dyn Timer, at: Duration, deadline: Duration) -> Option<Dura
 
 /// The worker: waits under the lock until dropped or a running deadline
 /// passes on `timer`'s clock, rechecking both after every wake, spurious
-/// ones included. While idle it waits for the wake of the next arm. An
-/// expiry the final checkpoint latched is read ahead of a drop, so the
+/// ones included. While idle it waits for the wake of the next arm or
+/// begin. An expiry one of the owner's checks latched is read ahead of a drop, so the
 /// worker contains it even when the drop reached the lock first. A drop seen
 /// under the lock with no expiry ends the worker. An expiry is recorded
 /// under the lock, then the lock is released and the supervisor runs once.
@@ -446,7 +458,7 @@ fn run(shared: &Shared, deadline: Duration, timer: &dyn Timer, supervisor: &dyn 
 impl Drop for Watchdog {
     /// Dropping `Watchdog` ends the deadline under the lock with no clock
     /// reading, wakes the worker and joins it. A worker that decided expiry,
-    /// or that finds an expiry the final checkpoint latched, contains before
+    /// or that finds an expiry one of the owner's checks latched, contains before
     /// it ends, so that containment runs to its return before the drop
     /// returns.
     fn drop(&mut self) {

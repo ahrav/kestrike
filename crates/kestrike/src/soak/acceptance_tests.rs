@@ -1888,8 +1888,8 @@ fn clocked<R>(deadlines: &Deadlines, deadline: Deadline, on: impl FnOnce(&Clocke
     on(clock)
 }
 
-/// An arm for [`step`]: each deadline runs on a scripted clock of its own, joins `deadlines`, and asks `supervisor`
-/// to contain at its expiry.
+/// A reserve seam for [`step`]: each deadline it reserves runs on a scripted clock of its own, joins `deadlines`,
+/// and asks `supervisor` to contain at its expiry.
 fn arming(
     deadlines: Deadlines,
     supervisor: Arc<Contained>,
@@ -2050,7 +2050,7 @@ impl Stalled {
         assert_eq!(self.contained(), 1, "the supervisor contained once");
     }
 
-    /// Holds the last deadline the step armed to its bound on that deadline's clock: nothing is contained one
+    /// Holds the deadline `which` of the step to its bound on that deadline's clock: nothing is contained one
     /// nanosecond short of `bound`, and at `bound` the supervisor is asked to contain once while the step stays
     /// inside its call.
     fn contains_at(&self, which: Deadline, bound: Duration) {
@@ -2996,7 +2996,6 @@ fn a_write_that_ends_late_inside_the_bound_prints_the_whole_record_once() {
     );
 }
 
-/// Takes `left` bytes over its writes, then refuses every write.
 /// Sets `SIGXFSZ` to its default action, unblocks it on the calling thread, and lowers the soft file size limit to
 /// zero bytes, so a write of one byte to a regular file raises the signal.
 fn cap_file_size() {
@@ -3095,6 +3094,7 @@ fn a_record_past_the_file_size_limit_is_an_output_error_and_the_process_lives() 
     );
 }
 
+/// Takes `left` bytes over its writes, then refuses every write.
 struct Partial {
     left: usize,
     cap: usize,

@@ -15,6 +15,9 @@
 //! environment finish or arena release error of a run that recorded no
 //! failure. A stop that stays unproven keeps the process parked with its
 //! mappings and outstanding commands held.
+//! An unregistration, a detach or an environment finish that ends at or
+//! past the teardown's deadline of 30 seconds keeps the process parked too,
+//! with no exit status.
 //!
 //! The state directory must be a 0700 directory of the running user under
 //! ancestors only root or that user can write, outside `/run` and
@@ -30,9 +33,18 @@
 //!
 //! The device acceptance mode exits 0 when the driver attaches and its
 //! record accepts every supply, 1 when the attach or a supply is refused,
-//! and 2 for a usage or composition error. An attach or a stop that
-//! outlives its deadline keeps the process parked with the device lock
-//! held.
+//! and 2 for a usage or composition error. The mode prints the record or
+//! the refusal ahead of the stop and the teardown, so the process can still
+//! run and hold the device behind a printed verdict. The attach and the
+//! stop each run under a deadline of 30 seconds, and the teardown (the
+//! unregistration, the detach and the environment finish) under a third.
+//! An attach, a stop or a teardown that outlives its deadline keeps the
+//! process parked with no exit status and with the custody it holds at that
+//! point. An attach that expires ahead of the device lock's acquisition
+//! parks without the lock, and so does a teardown that expires behind a
+//! detach that ended on time. A parked thread makes at most one attempt at
+//! a notice on standard error, and a standard error that refuses the notice
+//! drops it.
 
 use std::env::VarError;
 use std::io::Write;

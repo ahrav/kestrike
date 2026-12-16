@@ -3,7 +3,7 @@
 //! The mode's attach and its stop each run under a watchdog deadline of [`PHASE`], and its teardown under the
 //! teardown watchdog. The mode returns a judgment only where each of the three ended inside its deadline. A native
 //! call that has not returned when its deadline passes, and a phase that returns past it, end in the watchdog
-//! supervisor's containment, which parks the process with its custody held.
+//! supervisor's containment, which parks the process with the custody it still holds.
 
 use std::fmt::Display;
 use std::io::Write;
@@ -254,10 +254,15 @@ fn refusal(
 /// at the phase's return, so a native call that has not returned when the deadline passes ends in the supervisor's
 /// containment. The print between the two runs under no deadline; its sink bounds it.
 ///
+/// Ahead of the attach, the step reserves the teardown's worker and then the attach's and the stop's. An attach or
+/// a stop worker that cannot start is a refusal: the step unregisters under the teardown's worker and returns
+/// `Judged::Refused` with the worker's error as its print result.
+///
 /// # Errors
 ///
-/// The caller skips `finish` and `release` if containment returns after a phase deadline or if stop or
-/// unregistration fails.
+/// The teardown's worker cannot start: the error returns ahead of every native call and print of the step, with
+/// the registration still counted. Containment returns after a phase deadline, or the stop or the unregistration
+/// fails. Behind each error the caller skips `finish` and `release`.
 #[expect(
     clippy::too_many_arguments,
     reason = "the step takes the reservation of its deadlines with its host, device, limits and output"

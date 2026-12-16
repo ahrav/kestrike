@@ -234,9 +234,8 @@ impl Scripted {
         watchdog::expired(&self.shared)
     }
 
-    /// Sets the scripted clock to the deadline once the worker is in its first wait, and wakes nothing: the worker
-    /// stays in that wait with the clock it read at the arm, and the next reader of the clock finds the deadline
-    /// reached.
+    /// Sets the scripted clock to the deadline once the worker has recorded a timed wait, and wakes nothing: the
+    /// next reader of the clock finds the deadline reached.
     pub(crate) fn cross(&self) {
         self.script.until_timing();
         self.script.advance(self.deadline);
