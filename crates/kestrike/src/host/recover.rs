@@ -363,7 +363,9 @@ pub struct Ended<'a, D: Disk> {
     /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for.
     pub cause: Option<Cause>,
     /// Whether a fresh first acquisition's refusal shows its bump acknowledged: the flip target the refusal
-    /// carries is past `E = 0`. A bump of unknown reply and every refusal ahead of the bump read false, as does
+    /// carries is past `E = 0`, or, for a refusal that carries no target, its check is one that follows the
+    /// acknowledged bump with the record as the bump wrote it (`fresh::Check::restarts`), as the coverage
+    /// refusals that park are. A bump of unknown reply and every refusal ahead of the bump read false, as does
     /// every end of another sequence. Behind an acknowledged bump the records name the host for a restart.
     pub bumped: bool,
 }
@@ -507,7 +509,10 @@ where
                     }
                 })
                 .map_err(|refused| {
-                    bumped = refused.flip.is_some_and(|flip| flip.attempts > 0);
+                    // A refusal with no flip target takes the bump's state from its check: the coverage
+                    // refusals that park follow the acknowledged bump and carry no target.
+                    let restarts = refused.check.restarts();
+                    bumped = refused.flip.map_or(restarts, |flip| flip.attempts > 0);
                     let class = RecoveryRefusal::from(&refused);
                     let cause = Cause::Fresh(refused.check.clone());
                     let exit = fresh_exit(&refused, inputs.holder().volume);
