@@ -164,7 +164,7 @@ pub(crate) fn fencer_of<'a, D: Disk>(
     )
 }
 
-pub(super) fn commands(registry: &Control) -> Vec<&'static str> {
+pub(crate) fn commands(registry: &Control) -> Vec<&'static str> {
     registry
         .borrow()
         .log

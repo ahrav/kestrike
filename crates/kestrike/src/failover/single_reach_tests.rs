@@ -158,6 +158,8 @@ pub(crate) struct Locals {
     pub(crate) record: Option<LocalRecord>,
     pub(crate) fail_persist: bool,
     pub(crate) persists: usize,
+    /// The key the last `persist` was handed.
+    pub(crate) key: Option<crate::failover::identity::Key>,
     pub(crate) markers: usize,
     pub(crate) held: Cell<bool>,
     pub(crate) fail_hold: bool,
@@ -207,12 +209,13 @@ impl LocalRecords for Locals {
         &mut self,
         _: &Holder,
         attempt: u32,
-        _: crate::failover::identity::Key,
+        key: crate::failover::identity::Key,
     ) -> Result<LocalRecord, AdmissionError> {
         if attempt > 0 {
             return Err(AdmissionError::AttemptConsumed);
         }
         self.persists += 1;
+        self.key = Some(key);
         self.record.get_or_insert_with(fresh_fixture::local_record);
         if self.fail_persist {
             return Err(AdmissionError::DurableWrite);
@@ -2116,9 +2119,10 @@ fn single_reach_check_persist_on_a_failed_local_write() {
 }
 
 /// A volume record that pins another pair than the local record's for the live attach refuses
-/// `EnrollRefused(Altered)` behind the local record and its hold, with no device call and no enrollment write. The
-/// pinned pair carries the own key under another host ID, so the enrollment key the sequence hands `persist` is the
-/// own key and a writer that checks the key passes as the key-blind [`Locals`] does.
+/// `EnrollRefused(Altered)` behind the local record and its hold, with no device call and no write to the store.
+/// The pinned pair carries the own key under another host ID, so the enrollment key the sequence hands `persist`
+/// is the own key. [`Locals`] checks no key and keeps the one it was handed, so the case reads it there, and a
+/// writer that checks the key passes as the double does.
 #[test]
 fn single_reach_check_enroll_refused_for_an_altered_pair() {
     let record = single(fresh_fixture::shard_record(0), instance());
@@ -2143,6 +2147,7 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
     let store = created(record, |shared| {
         fresh_fixture::store(shared, volume.clone())
     });
+    let received = store.0.borrow().received();
     let mut script = fresh_script();
     let mut local = Locals::default();
     let run = activated(&store, &mut local, &mut script);
@@ -2156,14 +2161,19 @@ fn single_reach_check_enroll_refused_for_an_altered_pair() {
     assert!(script.calls().is_empty());
     assert_eq!(shard_now(&store), record);
     assert_eq!(
-        (local.persists, local.held.get(), local.markers),
-        (1, true, 0),
-        "the refusal follows the local record and its hold, and writes no marker"
+        (local.persists, local.key, local.held.get(), local.markers),
+        (1, Some(own.key), true, 0),
+        "the refusal follows the local record under the own key and its hold, and writes no marker"
     );
     let stored = client(&store)
         .read::<VolumeRecord>(Key::Volume(volume.volume))
         .unwrap();
     assert_eq!(*stored.value(), volume, "no enrollment write");
+    assert_eq!(
+        store.0.borrow().received(),
+        received,
+        "the store received no write"
+    );
 }
 
 #[test]

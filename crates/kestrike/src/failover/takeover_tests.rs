@@ -16,13 +16,13 @@ use crate::failover::restart::tests::{
 use crate::failover::retire::{Retirement, Role, Stale};
 use crate::host::HostGate;
 use crate::host::fencer::{Fencer, Release};
-use crate::host::fencer_tests::{fencer_of, host as host_double};
+use crate::host::fencer_tests::{commands, fencer_of, host as host_double};
 use crate::storage::device::connect::ConnectError;
 use crate::storage::gate_fixture::{Reserving, Ticking, encode_report, limits};
 use crate::storage::store::sim::{Arm, Request, Shared};
 use crate::storage::store::{Outcome, Write};
 use crate::storage::store_tests::{UNKNOWN, client, committed, shard, stored};
-use crate::storage::{DeviceStatus, ReservationCommand, SpdkAttachError};
+use crate::storage::{DeviceStatus, SpdkAttachError};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -1528,8 +1528,8 @@ const RESERVED_TYPE: u8 = 7;
 
 /// Runs C's nominated takeover over the fixture's records through the product fencer in reserving mode, connected
 /// to the gate fixture's reserving driver on `registry` as C's pair. Returns the run's refusal, or `Ok` for a
-/// takeover that acquired its tenure, and the store. The fencer's table has ended every command, so its release
-/// returns the driver.
+/// takeover that acquired its tenure, and the store. The helper asserts that the fencer's release returns the
+/// driver: it is for a registry that delivers every completion, so the table has ended every command by then.
 fn nominated_through_the_fencer(
     registry: &Rc<RefCell<Reservation>>,
 ) -> (Result<(), Refused>, Shared) {
@@ -1560,11 +1560,7 @@ fn a_first_report_of_a_reserved_type_refuses_unparsed_after_one_report_and_no_pr
             recovery: Some(own_target()),
         })
     );
-    let log = registry.borrow().log.clone();
-    assert!(
-        matches!(log[..], [ReservationCommand::Report { .. }]),
-        "one Report and no preempt: {log:?}"
-    );
+    assert_eq!(commands(&registry), ["report"], "one Report and no preempt");
     assert_eq!(
         registry.borrow().entries,
         [
@@ -1591,17 +1587,10 @@ fn a_second_report_of_a_reserved_type_refuses_second_unparsed_after_three_comman
             recovery: Some(own_target()),
         })
     );
-    let log = registry.borrow().log.clone();
-    assert!(
-        matches!(
-            log[..],
-            [
-                ReservationCommand::Report { .. },
-                ReservationCommand::PreemptLineage(_),
-                ReservationCommand::Report { .. }
-            ]
-        ),
-        "Report #1, the preempt and Report #2: {log:?}"
+    assert_eq!(
+        commands(&registry),
+        ["report", "lineage", "report"],
+        "Report #1, the preempt and Report #2"
     );
     assert_eq!(registry.borrow().entries, [registrant(c_pair(), 2, true)]);
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));

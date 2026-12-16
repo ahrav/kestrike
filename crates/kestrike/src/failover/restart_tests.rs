@@ -1212,9 +1212,10 @@ fn negative_control_a_restart_that_commands_the_device_after_its_refusal() {
 /// The defensive check of step 1: a record at `E = 0` behind a role read that selected the restart refuses `Fresh`.
 /// One client reads the role of an owned record at `E > 0`. A raw store write then raises the generation at `E = 0`
 /// under the same owner and active volume, and the restart on that client refuses at its step 1 with no flip, no
-/// recovery hint, no device command and no write. The raised generation stands above the client's watermark, so the
-/// client stays in service. The raw write stands for a writer outside the code, since no writer in it leaves that
-/// record. The store client raises a generation by its flip and its supersession alone. The flip writes
+/// recovery hint, no device command and no store write. The raised record stands above the mark the role read left
+/// in the client's log, so the restart's read raises that mark and the client stays in service. The raw write
+/// stands for a writer outside the code, since no writer in it leaves that record. The store client raises a
+/// generation by its flip and its supersession alone. The flip writes
 /// `flip::flipped`'s record, which names the spare, a volume other than the active one, as the next generation's
 /// active volume, and the supersession refuses a shared reach. Step 1 refuses a record that names another active
 /// volume as `Deposed`, and no later flip returns to this volume: the reconciler raises a displaced volume's record
@@ -1242,6 +1243,7 @@ fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_d
         (host(), volume_id(), 0),
         "premise: the raised record keeps the owner and the active volume at E = 0"
     );
+    let received = store.0.borrow().received();
     let mut card = Card::new();
     let run = restart().run(&mut restarting, &sample(), &mut card);
     assert_eq!(
@@ -1255,9 +1257,14 @@ fn a_generation_raised_at_e_zero_behind_the_role_read_refuses_fresh_before_any_d
     assert_eq!(card.log, Vec::<&str>::new(), "no device command");
     assert!(
         !restarting.withdrawn(),
-        "the raised generation stands above the client's watermark"
+        "the raised record stands above the mark the role read left"
     );
-    assert_eq!(shard_now(&store), raised, "no write");
+    assert_eq!(shard_now(&store), raised, "no store write");
+    assert_eq!(
+        store.0.borrow().received(),
+        received,
+        "the store received no write"
+    );
 }
 
 /// Every `Check` falls in exactly one class: the flip on observed evidence or exhausted counters, the hold with a

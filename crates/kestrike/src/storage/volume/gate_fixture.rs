@@ -415,7 +415,7 @@ pub(crate) fn registry() -> Control {
 }
 
 /// An empty registrant table: no registrant, reservation type 0, every completion delivered, and an Acquire and a
-/// preempt that each leave type 2.
+/// preempt that moves the reservation to its issuer each leave type 2.
 impl Default for Registry {
     fn default() -> Self {
         Self {

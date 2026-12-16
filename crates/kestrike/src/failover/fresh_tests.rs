@@ -2636,12 +2636,11 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
         &mut monitor,
     );
     assert_eq!(
-        run.map(drop)
-            .map_err(|refused| (refused.check, refused.flip)),
-        Err((
-            Check::Local(Local::Binding),
-            Some(Target::of(&shard_record(0)))
-        ))
+        run.map(drop),
+        Err(Refused {
+            check: Check::Local(Local::Binding),
+            flip: Some(Target::of(&shard_record(0))),
+        })
     );
     assert_eq!(
         *log.borrow(),
@@ -2649,6 +2648,11 @@ fn a_persisted_record_bound_to_another_instance_refuses_local_binding_ahead_of_t
         "the local record's write, with no bump and no device command behind it"
     );
     assert_eq!(local.record, Some(local_record()));
+    assert_eq!(
+        (local.refused, local.released_at),
+        (false, None),
+        "the refusal retains no marker and releases none"
+    );
     assert_eq!(shard_now(&store).attempts, 0);
     assert_eq!(
         store.0.borrow().commit_count(&Key::Volume(volume_id())),

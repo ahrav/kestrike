@@ -4,7 +4,9 @@
 
 use super::geometry::DeviceRange;
 use super::identify::{IdentifyMalformed, TransferLimits};
-use super::identify_fixture::{EBS, Fields, PCIE_MAX_TRANSFER, SECTORS, SERIAL, facts};
+use super::identify_fixture::{
+    EBS, Fields, PCIE_MAX_TRANSFER, RESERVING_EBS, SECTORS, SERIAL, facts,
+};
 use super::profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource,
@@ -319,34 +321,57 @@ fn inconsistent_geometry_refuses_by_name() {
 
 /// `fields` with MDTS `mdts` and the transfer limits the driver forms from it: the namespace's largest transfer is
 /// what MDTS admits in 4,096-byte pages under the transport's cap, and the command is that transfer under the
-/// driver's largest command.
+/// driver's largest command. MDTS 0 states no limit, which leaves the transport's cap. The boundary stays the
+/// fixture's, since MDTS does not form it.
+///
+/// # Panics
+///
+/// On an MDTS of 20 or more, whose transfer a `u32` does not hold.
 fn under_mdts(fields: Fields, mdts: u8) -> Fields {
-    let namespace_max = (4096 << mdts).min(PCIE_MAX_TRANSFER);
+    assert!(mdts < 20, "MDTS {mdts} admits more than a u32 holds");
+    let namespace_max = match mdts {
+        0 => PCIE_MAX_TRANSFER,
+        _ => (4096 << mdts).min(PCIE_MAX_TRANSFER),
+    };
     Fields {
         mdts,
         limits: TransferLimits {
             namespace_max,
-            boundary: 0,
             command: namespace_max.min(MAX_COMMAND),
+            ..fields.limits
         },
         ..fields
     }
 }
 
 /// A unit above the command the driver forms from MDTS refuses `UnitExceedsCommand` with the unit's bytes and the
-/// command. MDTS 1 admits 8,192 bytes, below the EBS fixture's unit of 32 blocks of 512 bytes. Under MDTS 9 the
-/// command is the driver's 256 KiB, below a unit of 1,024 blocks that both sources report. A unit equal to the
-/// command derives: MDTS 2 admits the fixture's 16,384 bytes.
+/// command. The pages are the reserving EBS fixture's, which report the extended host IDs and the reservations an
+/// owner's attach of a shared volume requires ahead of the derivation. MDTS 1 admits 8,192 bytes, below the
+/// fixture's unit of 32 blocks of 512 bytes. Under MDTS 9 the command is the driver's 256 KiB, below a unit of
+/// 1,024 blocks that both sources report. A unit equal to the command derives: MDTS 2 admits the fixture's 16,384
+/// bytes.
 #[test]
 fn a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_command() {
     let wide = Fields {
         nawupf: 1023,
         nabspf: 1023,
         vendor: Some((1023, 7, 1023)),
-        ..EBS
+        ..RESERVING_EBS
     };
+    for fields in [RESERVING_EBS, wide] {
+        let facts = facts(fields);
+        let pages = facts.identify.decoded().unwrap();
+        assert_eq!(
+            (pages.ctratt & 1, pages.oncs >> 5 & 1),
+            (1, 1),
+            "premise: the pages report extended host IDs and reservations"
+        );
+    }
     assert_eq!(
-        [derive(under_mdts(EBS, 1)), derive(under_mdts(wide, 9))],
+        [
+            derive(under_mdts(RESERVING_EBS, 1)),
+            derive(under_mdts(wide, 9))
+        ],
         [
             atomics(AtomicsRefusal::UnitExceedsCommand {
                 unit_bytes: 16_384,
@@ -358,7 +383,7 @@ fn a_unit_above_the_command_the_driver_forms_from_mdts_refuses_unit_exceeds_comm
             })
         ]
     );
-    let equal = derive(under_mdts(EBS, 2)).map(|profile| {
+    let equal = derive(under_mdts(RESERVING_EBS, 2)).map(|profile| {
         let unit_bytes = profile.unit() * u64::from(profile.sector_size());
         (unit_bytes, profile.limits().command)
     });
