@@ -48,9 +48,7 @@ use std::time::Duration;
 
 use super::fixture::{Fixture, not_run, run_body};
 use super::host::Host;
-use super::identity::walk_label;
-use super::reading_label_tests::printed;
-use super::walk::{Node, Unanswered};
+use super::walk::Node;
 
 /// Bounds the fresh child, which builds one fixture and walks it twice.
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -436,30 +434,5 @@ fn a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer() {
                 code => panic!("the copy exited {code}"),
             }
         },
-    );
-}
-
-/// A walk whose calling thread shows no `CAP_SYS_PTRACE` in its effective
-/// set gives the capability as its cause before it lists a process, with
-/// closing passes and without them, and the check prints that cause under
-/// the walk's capability label. The fixture's status states every
-/// capability of Linux 6.12 but bit 19, `CAP_SYS_PTRACE`.
-#[test]
-fn a_walk_without_the_capability_refuses_under_the_capability_label() {
-    let fixture = Fixture::new(4096);
-    fixture.file(
-        "proc/self/status",
-        "Name:\ttest\nCapEff:\t000001fffff7ffff\n",
-    );
-    for closing in [false, true] {
-        assert_eq!(
-            fixture.host.opened_through(|_| true, closing),
-            Err(Unanswered::Capability),
-            "closing passes: {closing}"
-        );
-    }
-    assert_eq!(
-        printed(walk_label(Unanswered::Capability)),
-        "kestrike-bind: identity: unverifiable what=processes-capability"
     );
 }

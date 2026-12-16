@@ -279,8 +279,8 @@ fn a_descriptor_that_moves_at_every_read_fails_the_walk() {
         "a node open through the whole walk and never read left the walk an answer"
     );
     assert_eq!(
-        printed(walk_label(Unanswered::Descriptors)),
-        "kestrike-bind: identity: unverifiable what=processes-descriptors"
+        answer.map_err(|cause| printed(walk_label(cause))),
+        Err("kestrike-bind: identity: unverifiable what=processes-descriptors".to_owned())
     );
 }
 

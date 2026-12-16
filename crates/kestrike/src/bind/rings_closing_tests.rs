@@ -125,18 +125,16 @@ fn a_ring_pass_over_a_process_table_that_shows_no_count_of_entered_tasks_has_no_
     );
     fs::remove_file(fixture.host.proc.join("stat")).unwrap();
     assert_eq!(fixture.host.registered(|_| true), None);
-    assert_eq!(
-        fixture.host.registered_through(|_| true, true),
-        Err(Unanswered::Unread)
-    );
+    let refused = fixture.host.registered_through(|_| true, true);
+    assert_eq!(refused, Err(Unanswered::Unread));
     assert_eq!(
         fixture.host.registered_through(|_| true, false),
         Ok(Vec::new()),
         "a pass without closing passes reads no count"
     );
     assert_eq!(
-        printed(ring_label(Unanswered::Unread)),
-        "kestrike-bind: identity: unverifiable what=rings-unread"
+        refused.map_err(|cause| printed(ring_label(cause))),
+        Err("kestrike-bind: identity: unverifiable what=rings-unread".to_owned())
     );
 }
 

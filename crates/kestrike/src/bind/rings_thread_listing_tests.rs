@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use super::Kernel;
 use crate::bind::fixture::{Fixture, TRACER};
-use crate::bind::identity::ring_label;
+use crate::bind::identity::{IdentityError, ring_label};
 use crate::bind::reading_label_tests::printed;
 use crate::bind::walk::Unanswered;
 use crate::exact_child;
@@ -441,7 +441,8 @@ fn a_pass_that_fails_while_threads_exit_beside_it_is_accepted() {
 }
 
 /// A process whose `task` directory gives no exact pair of listings fails
-/// the ring pass at its bound on those listings, and the check prints that
+/// the ring pass at its bound on those listings, and the in-use check,
+/// whose first reading of the processes is a ring pass, refuses with that
 /// cause under the rings' threads label. The process is the fixture's own
 /// and holds no thread of this one, so the case starts none.
 #[test]
@@ -453,12 +454,14 @@ fn a_process_whose_listings_hold_no_exact_pair_refuses_under_the_threads_label()
         "premise: the pass answers over the fixture's own table"
     );
     unpaired(&fixture);
+    let refused = fixture.host.registered_through(|_| true, false);
+    assert_eq!(refused, Err(Unanswered::Threads));
     assert_eq!(
-        fixture.host.registered_through(|_| true, false),
-        Err(Unanswered::Threads)
+        refused.map_err(|cause| printed(ring_label(cause))),
+        Err("kestrike-bind: identity: unverifiable what=rings-threads".to_owned())
     );
     assert_eq!(
-        printed(ring_label(Unanswered::Threads)),
-        "kestrike-bind: identity: unverifiable what=rings-threads"
+        fixture.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("rings-threads"))
     );
 }

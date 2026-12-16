@@ -382,10 +382,9 @@ impl Host {
     ///
     /// [`Unanswered::Unread`] when the table cannot be listed.
     fn processes(&self) -> Result<Vec<u32>, Unanswered> {
-        let unread = |_| Unanswered::Unread;
         let mut pids = Vec::new();
-        for process in fs::read_dir(&self.proc).map_err(unread)? {
-            let name = process.map_err(unread)?.file_name();
+        for process in fs::read_dir(&self.proc).map_err(|_| Unanswered::Unread)? {
+            let name = process.map_err(|_| Unanswered::Unread)?.file_name();
             let pid = name.to_str().and_then(|pid| pid.parse::<u32>().ok());
             pids.extend(pid.filter(|_| numeric(&name)));
         }

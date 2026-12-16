@@ -66,7 +66,8 @@ const CLOSED: [&str; 14] = [
 ];
 
 /// The row of [`LABELS`] that holds `cause`. The match names every cause,
-/// so a cause added to the list fails the build here until it has a row.
+/// so a cause added to the list fails the build here until this match
+/// names its row.
 const fn row(cause: Unanswered) -> usize {
     match cause {
         Unanswered::Moving => 0,
@@ -81,11 +82,12 @@ const fn row(cause: Unanswered) -> usize {
     }
 }
 
-/// Each cause prints the label the closed list gives its reading, and the
-/// labels the two readings and a covered entry print are that list and no
-/// other label.
+/// Each cause prints the label the closed list gives its reading, in the
+/// line the tool prints, and the labels the two readings and a covered
+/// entry print are that list and no other label.
 #[test]
 fn each_cause_of_a_refused_reading_prints_a_label_of_the_closed_list() {
+    let line = |label: &str| format!("kestrike-bind: identity: unverifiable what={label}");
     let mut labels = BTreeSet::from([COVERED]);
     for (at, (cause, walk, ring)) in LABELS.into_iter().enumerate() {
         assert_eq!(row(cause), at, "{cause:?} stands in its own row");
@@ -94,13 +96,15 @@ fn each_cause_of_a_refused_reading_prints_a_label_of_the_closed_list() {
             (walk, ring),
             "{cause:?}"
         );
+        assert_eq!(
+            [walk_label(cause), ring_label(cause)].map(printed),
+            [line(walk), line(ring)],
+            "{cause:?}"
+        );
         labels.extend([walk, ring]);
     }
     assert_eq!(labels.into_iter().collect::<Vec<_>>(), CLOSED);
-    assert_eq!(
-        printed(COVERED),
-        "kestrike-bind: identity: unverifiable what=processes-covered"
-    );
+    assert_eq!(printed(COVERED), line("processes-covered"));
 }
 
 /// The text of `path`, a file of the repository named from its root, with
@@ -116,7 +120,9 @@ fn words(path: &str) -> String {
 
 /// Step 3 of the bind runbook routes each label by the line the tool
 /// prints under it, once, so an operator who reads a refused bind finds
-/// its remedy under the words on the terminal.
+/// its remedy under the words on the terminal. It routes no other line of
+/// a process reading: eight lines name a `processes` label and six a
+/// `rings` label.
 #[test]
 fn the_bind_runbook_routes_each_label_of_a_refused_reading_as_the_tool_prints_it() {
     let runbook = words("docs/runbooks/failover/RB-bind-volume.md");
@@ -124,15 +130,20 @@ fn the_bind_runbook_routes_each_label_of_a_refused_reading_as_the_tool_prints_it
         let line = format!("`{}`", printed(label));
         assert_eq!(runbook.matches(&line).count(), 1, "{line}");
     }
+    let lines = |reading: &str| {
+        let line = format!("unverifiable what={reading}");
+        runbook.matches(&line).count()
+    };
     assert_eq!(
-        runbook.matches("unverifiable what=processes`").count(),
-        0,
+        (lines("processes"), lines("rings")),
+        (8, 6),
         "the runbook routes no label outside the list"
     );
 }
 
 /// The tool's header names each label of the list once, in the form the
-/// tool prints it in, and names no refusal of a reading in its Debug form.
+/// tool prints it in, names no other label of a process reading and names
+/// no refusal of a reading in its Debug form.
 #[test]
 fn the_tool_s_header_names_each_label_of_a_refused_reading_once() {
     let header = words("crates/kestrike/src/bin/kestrike-bind.rs");
@@ -140,6 +151,14 @@ fn the_tool_s_header_names_each_label_of_a_refused_reading_once() {
         let named = format!("`{label}`");
         assert_eq!(header.matches(&named).count(), 1, "{named}");
     }
+    assert_eq!(
+        (
+            header.matches("`processes").count(),
+            header.matches("`rings").count()
+        ),
+        (8, 6),
+        "the header names no label outside the list"
+    );
     assert_eq!(
         header.matches("Identity(Unverifiable(\"processes").count(),
         0,

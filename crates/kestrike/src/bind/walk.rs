@@ -654,14 +654,17 @@ pub(crate) enum Unanswered {
     /// Each of [`RELISTS`] listings of one descriptor table returned a
     /// number the walk had yet to read.
     Descriptors,
-    /// Each read a ring pass allows of one ring's `fdinfo` listed the
-    /// ring's table short.
+    /// Each read a ring pass allows of one ring's `fdinfo` showed no whole
+    /// listing of the ring's table: no count, or a count with no slot
+    /// where the kernel prints the count outside the ring's lock.
     Reads,
     /// Each pass a ring pass allows over one task's descriptor table showed
     /// a sign of a moved ring.
     Passes,
-    /// The thread that called the walk lacks `CAP_SYS_PTRACE`, or this
-    /// process runs outside the initial user namespace.
+    /// The thread that called the walk shows no `CAP_SYS_PTRACE` in its
+    /// effective set, or this process shows no place in the initial user
+    /// namespace: it lacks either, or the file that states it is
+    /// unreadable or malformed.
     Capability,
     /// A walker thread could not start, or panicked.
     Walker,
@@ -912,7 +915,9 @@ impl Host {
     /// - [`Unanswered::Capability`] when the calling thread lacks
     ///   `CAP_SYS_PTRACE` or this process runs outside the initial user
     ///   namespace, so `proc` may hide processes from it and the walkers it
-    ///   starts.
+    ///   starts, or when `proc` does not show either: its `self/ns/user`
+    ///   cannot be read, or its `thread-self/status` cannot be read or
+    ///   holds no well-formed `CapEff` line.
     /// - [`Unanswered::Listing`] when each of [`ROUNDS`] listings finds a
     ///   process no earlier one listed or follows, within two rounds, a
     ///   fall of the last task ID `proc` reports.
@@ -1055,7 +1060,8 @@ pub(super) type Listed = (u32, Option<u64>);
 /// turned back across neither that round nor the one before it. Each
 /// `round` lists the process table, adding each process it takes up to the
 /// set it is given, and returns once every read of those processes has
-/// finished, with whether the listing and every read or spawn succeeded.
+/// finished. It fails with the cause of its listing where that failed,
+/// and a ring pass's round with the cause of a read that failed.
 /// `last` reads the ID the host gave the task it started last; it is read
 /// before the first round and after each round, and a reading below the
 /// latest one before it shows that the cursor turned back in a round
@@ -1783,8 +1789,7 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
     /// the leader, so the recheck reads that table.
     fn threads(&mut self, leader: &Arc<Leader>) {
         let pid = leader.pid;
-        let mut failure = None;
-        let tids = self.tids(pid, &mut failure);
+        let (tids, failure) = self.tids(pid);
         if let Some(cause) = failure {
             self.fail(cause);
         }
@@ -1950,8 +1955,7 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
         // and the last task ID read after that listing, each when read.
         let mut relisted: Vec<(u32, Option<u64>, Option<u32>)> = Vec::new();
         for _ in 0..THREAD_RELISTS {
-            let mut failure = None;
-            let tids = self.tids(pid, &mut failure);
+            let (tids, failure) = self.tids(pid);
             if let Some(cause) = failure {
                 self.fail(cause);
             }
@@ -2100,8 +2104,8 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
     }
 
     /// The IDs of `pid`'s threads other than its leader, empty when it has
-    /// one thread. A failure to stat or list `<pid>/task` leaves in
-    /// `failure` the cause it fails the walk with, and none where the
+    /// one thread, and beside them the cause a failure to stat or list
+    /// `<pid>/task` fails the walk with: none where nothing failed or the
     /// error is the `ENOENT` of a process that vanished.
     ///
     /// The kernel resumes a listing by count once a thread it stood on has
@@ -2109,29 +2113,23 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
     /// during the listing. A listing is kept only when it names as many tasks
     /// as the directory's link count reports both before and after it, which
     /// no listing a single exit shortened does. The directory is listed
-    /// again otherwise, up to [`LISTINGS`] times, and `failure` then holds
+    /// again otherwise, up to [`LISTINGS`] times, and the cause is then
     /// [`Unanswered::Threads`].
-    fn tids(&mut self, pid: u32, failure: &mut Option<Unanswered>) -> Vec<u32> {
+    fn tids(&mut self, pid: u32) -> (Vec<u32>, Option<Unanswered>) {
         let Ok(task) = CString::new(format!("{pid}/task")) else {
-            return Vec::new();
+            return (Vec::new(), None);
         };
         let mut links = match self.os.status(&task) {
             Ok(task) => task.links,
-            Err(error) => {
-                *failure = unread(&error);
-                return Vec::new();
-            }
+            Err(error) => return (Vec::new(), cause_of(&error)),
         };
         for _ in 0..LISTINGS {
             if links <= TASK_LINKS + 1 {
-                return Vec::new();
+                return (Vec::new(), None);
             }
             let threads = match self.os.open(&task) {
                 Ok(threads) => threads,
-                Err(error) => {
-                    *failure = unread(&error);
-                    return Vec::new();
-                }
+                Err(error) => return (Vec::new(), cause_of(&error)),
             };
             let mut tids = Vec::new();
             let mut tasks: libc::nlink_t = 0;
@@ -2144,24 +2142,19 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
             });
             self.records = records;
             if let Err(error) = listed {
-                *failure = unread(&error);
-                return tids;
+                return (tids, cause_of(&error));
             }
             let after = match self.os.status(&task) {
                 Ok(task) => task.links,
-                Err(error) => {
-                    *failure = unread(&error);
-                    return tids;
-                }
+                Err(error) => return (tids, cause_of(&error)),
             };
             if after == links && tasks + TASK_LINKS == links {
-                return tids;
+                return (tids, None);
             }
             links = after;
             yield_now();
         }
-        *failure = Some(Unanswered::Threads);
-        Vec::new()
+        (Vec::new(), Some(Unanswered::Threads))
     }
 
     /// Reads one queued share, and reports whether the queue held one. When
@@ -2223,7 +2216,7 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
             && let Some(leader) = leader
             && leader.listed.get().is_none()
         {
-            via = self.tids(leader.pid, &mut None);
+            via = self.tids(leader.pid).0;
         }
         let mut shares = 0;
         let descriptors = match self.os.open(&path) {
@@ -2369,7 +2362,7 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
     /// Fails the walk for any error but `ENOENT`, which a process or
     /// descriptor that vanished during the walk reports.
     fn note(&mut self, error: &io::Error) {
-        if let Some(cause) = unread(error) {
+        if let Some(cause) = cause_of(error) {
             self.fail(cause);
         }
     }
@@ -2384,7 +2377,7 @@ impl<'w, M: Fn(Node) -> bool, O: Os, C: Count> Walker<'w, M, O, C> {
 /// The cause a failed read gives a walk: [`Unanswered::Unread`], and none
 /// for `ENOENT`, which a process or descriptor that vanished during the
 /// walk reports.
-fn unread(error: &io::Error) -> Option<Unanswered> {
+fn cause_of(error: &io::Error) -> Option<Unanswered> {
     (error.raw_os_error() != Some(libc::ENOENT)).then_some(Unanswered::Unread)
 }
 

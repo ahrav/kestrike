@@ -19,11 +19,12 @@ use super::fixture::{
     make_fifo, mountinfo, release, ring_info, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::Host;
-use super::identity::{Controller, ControllerIdentity, IdentityError};
+use super::identity::{Controller, ControllerIdentity, IdentityError, walk_label};
 use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
+use super::reading_label_tests::printed;
 use super::rings::Kernel;
-use super::walk::{Directory, Node};
+use super::walk::{Directory, Node, Unanswered};
 use crate::exact_child;
 
 /// The check's result is no wider with the path of the claimed node beside
@@ -911,6 +912,12 @@ fn a_walk_without_the_ptrace_capability_is_unverifiable() {
         "Name:\ttest\nCapEff:\t000001fffff7ffff\n",
     );
     assert_eq!(fixture.host.opened(|_| true), None);
+    let refused = fixture.host.opened_through(|_| true, true);
+    assert_eq!(refused, Err(Unanswered::Capability));
+    assert_eq!(
+        refused.map_err(|cause| printed(walk_label(cause))),
+        Err("kestrike-bind: identity: unverifiable what=processes-capability".to_owned())
+    );
     assert_eq!(
         fixture.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::Unverifiable("processes-capability"))
@@ -957,6 +964,10 @@ fn a_table_or_descriptor_that_cannot_be_read_fails_the_walk() {
     table.file("proc/55/fd", "");
     assert_eq!(table.host.opened(|_| true), None);
     assert_eq!(
+        table.host.opened_through(|_| true, true),
+        Err(Unanswered::Unread)
+    );
+    assert_eq!(
         table.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::Unverifiable("rings-unread")),
         "the check's first reading, a ring reading, opens the same table"
@@ -972,6 +983,15 @@ fn a_table_or_descriptor_that_cannot_be_read_fails_the_walk() {
     );
     std::os::unix::fs::symlink("3", fd.join("3")).unwrap();
     assert_eq!(descriptor.host.opened(|_| true), None);
+    assert_eq!(
+        descriptor.host.opened_through(|_| true, true),
+        Err(Unanswered::Unread)
+    );
+    assert_eq!(
+        descriptor.host.check_unused("nvme1n1").map(drop),
+        Err(IdentityError::Unverifiable("processes-unread")),
+        "a ring reading reads the link's text and passes it; the walk cannot identify its file"
+    );
 }
 
 #[test]
@@ -1504,6 +1524,10 @@ fn a_vanished_thread_is_skipped_and_an_unreadable_thread_table_fails_the_walk() 
     // A file in place of the thread's table fails its open with `ENOTDIR`.
     unreadable.file("proc/93/task/94/fd", "");
     assert_eq!(unreadable.host.opened(|_| true), None);
+    assert_eq!(
+        unreadable.host.opened_through(|_| true, true),
+        Err(Unanswered::Unread)
+    );
     assert_eq!(
         unreadable.host.check_unused("nvme1n1").map(drop),
         Err(IdentityError::Unverifiable("rings-unread")),

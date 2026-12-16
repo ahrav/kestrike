@@ -641,7 +641,13 @@ impl Host {
     /// (`"processes-covered"`).
     ///
     /// A reading of the processes that has no answer refuses under the
-    /// label of its cause, and the list of labels is closed. The
+    /// label of its cause, and the list of labels is closed. The check
+    /// reads the rings, then the descriptors, then the rings again, and
+    /// refuses with the first reading that has no answer, so a failure
+    /// that every reading meets prints a ring's label. With closing
+    /// passes, each reading waits for a window in which the host starts no
+    /// task through up to 300 windows of one listing of the process table
+    /// and 100 ms each. The
     /// descriptor walk (`Host::opened_through`): `"processes-moving"`
     /// when the count of entered tasks moved across every window of its
     /// closing passes' budget; `"processes-listing"` when every listing its
@@ -650,17 +656,25 @@ impl Host {
     /// `"processes-descriptors"` at its bounds on listing a process's
     /// threads and a table's descriptors again; `"processes-capability"`
     /// when the caller lacks `CAP_SYS_PTRACE` or runs outside the initial
-    /// user namespace; `"processes-walker"` when a walker thread failed to
+    /// user namespace, or `proc` does not show either, its user namespace
+    /// file or its `CapEff` line being unreadable or malformed;
+    /// `"processes-walker"` when a walker thread failed to
     /// start or panicked; `"processes-unread"` for any other failed or
     /// malformed read, among them an unreadable count of entered tasks and
     /// a process that a listing finds without a start tick under an ID an
     /// earlier one found without one. Each ring reading
-    /// (`Host::registered_through`): `"rings-moving"` and
-    /// `"rings-listing"` as the walk's two; `"rings-threads"` when its
+    /// (`Host::registered_through`): `"rings-moving"` as the walk's;
+    /// `"rings-listing"` when every listing a run's rounds allow found a
+    /// process no earlier one listed; `"rings-threads"` when its
     /// bound on listing a process's threads holds no exact pair of
-    /// listings; `"rings-reads"` and `"rings-passes"` at its bounds on
-    /// reading one ring and one task's table again; `"rings-unread"` for
-    /// any other failed read, a ring's registered-file listing among them.
+    /// listings; `"rings-reads"` when every read it allows of one ring's
+    /// `fdinfo` showed no whole listing of the ring's registered files;
+    /// `"rings-passes"` when every pass it allows over one task's table
+    /// showed a sign of a moved ring; `"rings-unread"` for
+    /// any other failed read, among them a descriptor table the kernel
+    /// refuses the caller, as it does a caller without `CAP_SYS_PTRACE`
+    /// beside another user's process: the first ring reading meets that
+    /// refusal ahead of the walk's capability check.
     /// `"processes-covered"` when the mount table names a mount at a
     /// process's directory or inside it, or one that covers the kernel's
     /// release, the host's last task ID, its uptime or its count of

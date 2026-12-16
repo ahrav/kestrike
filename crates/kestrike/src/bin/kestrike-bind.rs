@@ -40,21 +40,28 @@
 //! locks and its record that long.
 //! A reading that has no answer refuses the bind before any driver write,
 //! and the tool prints `identity: unverifiable what=<label>` with the
-//! label of the reading's cause. The list of labels is closed. The
+//! label of the reading's cause. The list of labels is closed, and the
+//! first reading that has no answer names the label. The
 //! reading of open descriptors: `processes-moving`, the host started a
 //! task in every window; `processes-listing`, every listing of the process
 //! table the reading allows found a new process or followed a fall of the
 //! last task ID; `processes-threads` and `processes-descriptors`, a
 //! process's threads or a table's descriptors changed through every
 //! listing the reading allows of them; `processes-capability`, the tool
-//! lacks `CAP_SYS_PTRACE` or runs outside the initial user namespace;
-//! `processes-walker`, a thread of the reading failed to start or
-//! panicked; `processes-unread`, any other read failed. A reading of the
-//! rings: `rings-moving` and `rings-listing`, as for the descriptors;
-//! `rings-threads`, no two listings of a process's threads agreed within
-//! the reading's bound; `rings-reads` and `rings-passes`, a ring's table
-//! was listed short at every read, or a ring changed its number in every
-//! pass over a task's descriptors; `rings-unread`, any other read failed.
+//! lacks `CAP_SYS_PTRACE` or runs outside the initial user namespace, or
+//! `/proc` does not show which; `processes-walker`, a thread of the
+//! reading failed to start or panicked; `processes-unread`, any other read
+//! failed. A reading of the rings: `rings-moving`, as for the
+//! descriptors; `rings-listing`, every listing of the process table the
+//! reading allows found a new process; `rings-threads`, no two listings
+//! of a process's threads agreed within the reading's bound;
+//! `rings-reads`, a ring showed no whole listing of its registered files
+//! at every read; `rings-passes`, a task's descriptors showed a sign of a
+//! moved ring in every pass, a number that vanished or rings at other
+//! numbers; `rings-unread`, any other read failed, as the read of another
+//! user's descriptors does for a tool without `CAP_SYS_PTRACE`, which
+//! the first reading of the rings meets ahead of the descriptors' check
+//! of that capability.
 //! Either reading: `processes-covered`, a mount covers an entry of `/proc`
 //! that the readings judge. Under a `moving`, `listing` or `threads`
 //! label, run the bind again once the starts have stopped.

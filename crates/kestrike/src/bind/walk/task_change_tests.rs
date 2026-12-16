@@ -1497,11 +1497,12 @@ fn a_private_table_handed_on_before_every_read_fails_the_walk() {
         );
         assert_eq!(walked.answer, None, "kcmp {kcmp}");
         assert_eq!(walked.unanswered, Some(Unanswered::Threads), "kcmp {kcmp}");
+        assert_eq!(
+            walked.unanswered.map(|cause| printed(walk_label(cause))),
+            Some("kestrike-bind: identity: unverifiable what=processes-threads".to_owned()),
+            "kcmp {kcmp}"
+        );
     }
-    assert_eq!(
-        printed(walk_label(Unanswered::Threads)),
-        "kestrike-bind: identity: unverifiable what=processes-threads"
-    );
 }
 
 /// Threads beside the leader of the process [`crowded`] builds: more than

@@ -15,6 +15,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use super::binder::BindError;
 use super::fixture::{
     Fixture, RELEASE, Slots, TRACER, hold_ring, make_fifo, release, ring_info, ring_info_listing,
 };
@@ -453,8 +454,9 @@ fn a_ring_that_moves_during_every_pass_leaves_the_check_without_an_answer() {
         "a ring that moved during every pass, {moves} times"
     );
     assert_eq!(
-        printed(ring_label(Unanswered::Passes)),
-        "kestrike-bind: identity: unverifiable what=rings-passes"
+        checked.map_err(|refusal| BindError::Identity(refusal).to_string()),
+        Err("identity: unverifiable what=rings-passes".to_owned()),
+        "the line the tool prints behind its name"
     );
 }
 
@@ -684,16 +686,13 @@ fn a_ring_listed_short_at_every_read_refuses_under_the_reads_label() {
     );
     hold_ring(&fixture, "4242", 5, &unlisted);
     for closing in [false, true] {
+        let refused = fixture.host.registered_through(|_| true, closing);
+        assert_eq!(refused, Err(Unanswered::Reads), "closing passes: {closing}");
         assert_eq!(
-            fixture.host.registered_through(|_| true, closing),
-            Err(Unanswered::Reads),
-            "closing passes: {closing}"
+            refused.map_err(|cause| printed(ring_label(cause))),
+            Err("kestrike-bind: identity: unverifiable what=rings-reads".to_owned())
         );
     }
-    assert_eq!(
-        printed(ring_label(Unanswered::Reads)),
-        "kestrike-bind: identity: unverifiable what=rings-reads"
-    );
 }
 
 /// A run of the ring pass whose every round lists a process no earlier
@@ -723,17 +722,15 @@ fn a_run_whose_every_round_lists_a_new_process_refuses_under_the_listing_label()
         }
         false
     };
-    assert_eq!(
-        fixture.host.registered_through(entering, false),
-        Err(Unanswered::Listing)
-    );
+    let refused = fixture.host.registered_through(entering, false);
+    assert_eq!(refused, Err(Unanswered::Listing));
     assert_eq!(
         newest.load(Ordering::SeqCst),
         16,
         "premise: each of the run's sixteen rounds read one new process"
     );
     assert_eq!(
-        printed(ring_label(Unanswered::Listing)),
-        "kestrike-bind: identity: unverifiable what=rings-listing"
+        refused.map_err(|cause| printed(ring_label(cause))),
+        Err("kestrike-bind: identity: unverifiable what=rings-listing".to_owned())
     );
 }

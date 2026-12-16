@@ -53,8 +53,8 @@ use super::super::host::Host;
 use super::super::identity::{ring_label, walk_label};
 use super::super::reading_label_tests::printed;
 use super::{
-    CLOSINGS, ENTRY, Facts, Listed, Node, Os, Queue, ROUNDS, Status, TASK_LINKS, Unanswered,
-    Walker, answer, closed, ended, entered, entry_guard, settled,
+    ENTRY, Facts, Listed, Node, Os, Queue, ROUNDS, Status, TASK_LINKS, Unanswered, Walker, answer,
+    closed, ended, entered, entry_guard, settled,
 };
 
 /// The ID a scripted table lists a history's task number zero under, above
@@ -1704,13 +1704,13 @@ fn a_count_that_moves_across_every_closing_pass_fails_the_walk_at_the_bound() {
         (ended, made("pass"), made("wait"), made("count")),
         (Err(Unanswered::Moving), 300, 300, 301)
     );
-    assert_eq!(CLOSINGS, 300, "the budget the walk's constant states");
+    let moving = ended.unwrap_err();
     assert_eq!(
-        printed(walk_label(Unanswered::Moving)),
+        printed(walk_label(moving)),
         "kestrike-bind: identity: unverifiable what=processes-moving"
     );
     assert_eq!(
-        printed(ring_label(Unanswered::Moving)),
+        printed(ring_label(moving)),
         "kestrike-bind: identity: unverifiable what=rings-moving"
     );
 }
@@ -1744,15 +1744,13 @@ fn a_count_that_stands_across_the_last_window_of_the_budget_ends_the_walk() {
 
 /// A count that cannot be read fails the reading as a failed read, ahead
 /// of the first pass and behind a pass alike, and a pass that fails gives
-/// the reading its own cause ahead of its wait. Neither spends a window of
-/// the budget, and the check prints the unread count under the label of
-/// the reading that met it.
+/// the reading its own cause ahead of its wait. Neither goes on to a
+/// further pass or wait, and the check prints the unread count under the
+/// label of the reading that met it.
 #[test]
 fn an_unread_count_and_a_failed_pass_fail_the_reading_at_once_with_their_cause() {
-    assert_eq!(
-        closed_over(&[None], Ok(())),
-        (Err(Unanswered::Unread), vec!["count"])
-    );
+    let (uncounted, calls) = closed_over(&[None], Ok(()));
+    assert_eq!((uncounted, calls), (Err(Unanswered::Unread), vec!["count"]));
     assert_eq!(
         closed_over(&[Some(1), None], Ok(())),
         (
@@ -1773,12 +1771,13 @@ fn an_unread_count_and_a_failed_pass_fail_the_reading_at_once_with_their_cause()
             "{cause:?}"
         );
     }
+    let unread = uncounted.unwrap_err();
     assert_eq!(
-        printed(walk_label(Unanswered::Unread)),
+        printed(walk_label(unread)),
         "kestrike-bind: identity: unverifiable what=processes-unread"
     );
     assert_eq!(
-        printed(ring_label(Unanswered::Unread)),
+        printed(ring_label(unread)),
         "kestrike-bind: identity: unverifiable what=rings-unread"
     );
 }
@@ -1796,8 +1795,8 @@ fn rounds_that_do_not_settle_fail_the_reading_under_the_listing_label() {
         seen.insert(listings);
         Ok(())
     };
-    assert_eq!(settled(new_each, || None), Err(Unanswered::Listing));
-    assert_eq!(listings, 16);
+    let unsettled = settled(new_each, || None);
+    assert_eq!((unsettled, listings), (Err(Unanswered::Listing), 16));
 
     let (mut listings, last) = (0u32, Cell::new(1_000u32));
     let falling = || {
@@ -1819,14 +1818,57 @@ fn rounds_that_do_not_settle_fail_the_reading_under_the_listing_label() {
     assert_eq!(settled(failing, || None), Err(Unanswered::Threads));
     assert_eq!(listings, 1);
 
+    let listing = unsettled.unwrap_err();
     assert_eq!(
-        printed(walk_label(Unanswered::Listing)),
+        printed(walk_label(listing)),
         "kestrike-bind: identity: unverifiable what=processes-listing"
     );
     assert_eq!(
-        printed(ring_label(Unanswered::Listing)),
+        printed(ring_label(listing)),
         "kestrike-bind: identity: unverifiable what=rings-listing"
     );
+}
+
+/// The host enters a process behind every closing pass, and the process it
+/// entered behind the pass before leaves, so the count of entered tasks
+/// moves across every window while the table stays two processes long.
+/// The walk reads each entered process and fails as moving once it has
+/// waited its 300 windows, through its own rounds and closing passes.
+#[test]
+fn a_host_that_enters_a_task_in_every_window_fails_the_walk_as_moving() {
+    let script = (1..=300u32)
+        .map(|window| {
+            let enters = Change::Enter(Task::leader(1_000 + window, BEGUN + 1, false));
+            let leaves = (window > 1).then(|| Change::Leave(1_000 + window - 1));
+            let changes = [enters].into_iter().chain(leaves).collect();
+            (Read::Waited, window as usize, changes)
+        })
+        .collect();
+    let walked = History {
+        tasks: vec![Task::leader(100, 800, false)],
+        last: 100,
+        script,
+        fault: None,
+    }
+    .walk();
+    let made = |entry: &str| {
+        walked
+            .closing()
+            .iter()
+            .filter(|made| **made == entry)
+            .count()
+    };
+    assert_eq!(
+        (walked.unanswered, made("wait"), made("count")),
+        (Some(Unanswered::Moving), 300, 301),
+        "{:?}",
+        &walked.trace[walked.trace.len().saturating_sub(12)..]
+    );
+    assert!(
+        walked.closing_read("table 1299"),
+        "premise: the last pass read the process entered behind the pass before it"
+    );
+    assert_eq!(walked.answer, None);
 }
 
 #[test]

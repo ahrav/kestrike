@@ -125,11 +125,33 @@ fn a_walker_that_panics_fails_the_walk_under_the_walker_label() {
         queue.aborted.load(Ordering::Acquire),
         "premise: the walker panicked at the table's first read"
     );
-    assert_eq!(answer(found, Ok(())), Err(Unanswered::Walker));
+    let refused = answer(found, Ok(()));
+    assert_eq!(refused, Err(Unanswered::Walker));
     assert_eq!(
-        printed(walk_label(Unanswered::Walker)),
-        "kestrike-bind: identity: unverifiable what=processes-walker"
+        refused.map_err(|cause| printed(walk_label(cause))),
+        Err("kestrike-bind: identity: unverifiable what=processes-walker".to_owned())
     );
+}
+
+/// A `found` that a panic left poisoned holds no answer a walk can trust,
+/// so the walk fails as a failed walker whatever the cell holds and
+/// whatever its rounds returned.
+#[test]
+fn a_poisoned_found_fails_the_walk_as_a_failed_walker() {
+    let found = Mutex::new(Ok(vec![Node::File {
+        major: 8,
+        minor: 1,
+        inode: 12,
+    }]));
+    let poisoned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _held = found.lock().unwrap();
+        panic!("a panic under the lock");
+    }));
+    assert!(
+        poisoned.is_err() && found.is_poisoned(),
+        "premise: the lock is poisoned"
+    );
+    assert_eq!(answer(found, Ok(())), Err(Unanswered::Walker));
 }
 
 /// A walk returns the cause of the first walker that failed or could not
