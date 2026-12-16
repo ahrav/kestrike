@@ -414,8 +414,9 @@ fn constant_headers_in_macro_input_block_remote_rule_credit() {
 /// invokes an enclosing macro that can declare the constant.
 #[test]
 fn macro_constants_reach_the_scopes_that_invoke_a_macro() {
+    let define = "macro_rules! define { ($m:ident, $c:ident) => { macro_rules! $m { () => { const $c: &str = \"hidden\"; }; } }; }";
     let scan = |source: &str| {
-        let source = format!("const RULE_TEXT: &str = \"own\";\n{source}");
+        let source = format!("const RULE_TEXT: &str = \"own\"; {define}\n{source}");
         ast_fixture(&[("fixture.rs", &source)], false).scan()
     };
     for (source, failure) in [
@@ -551,7 +552,7 @@ fn an_out_of_line_module_under_a_block_macro_fails_the_scan() {
 /// module helper.
 #[test]
 fn a_block_macro_item_named_for_a_module_helper_fails_the_scan() {
-    let send = "fn send(rule: &str) { Failure::Violation(0, rule); }";
+    let send = "fn send(rule: &str) { Failure::Violation(0, rule); } macro_rules! wrap { ($($t:tt)*) => {}; }";
     for block in [
         "wrap! { const send: u8 = 0; }\nsend(\"hidden call\");",
         "wrap! { const send: u8 = 0; }\ntake(send);",
