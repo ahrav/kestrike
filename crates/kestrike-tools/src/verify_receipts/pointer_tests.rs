@@ -12,7 +12,7 @@ use super::contract_tests::{blob_id, crash, stand_in};
 use super::fault::Fault;
 use super::pointer::{judgment, shown};
 use super::pointer_frozen::frozen_paths;
-use super::pointer_items::{Item, Items, Registered, differing, record_items};
+use super::pointer_items::{Item, Items, Registered, differing, record_items, rest_items};
 use super::pointer_links::{JUDGE_FORM, check, judge, linked, names_catalog, words};
 use super::pointer_sides::{Tree, below, plain};
 use super::quint_cases::Runner;
@@ -308,6 +308,43 @@ fn two_lists_of_items_differ_at_the_first_place_that_holds_another_item() {
     assert_eq!(asked, ["a", "b"]);
     let moved = vec![item("one", b"1"), file("c")];
     assert_eq!(unread(&filed(), &moved), Some("the file a"));
+}
+
+/// A row is compared whole without its status, member by member in the order of the names: the
+/// order of its keys and of a member's own keys does not count, its status is no item, and a
+/// member that one of two rows holds alone is the item named.
+#[test]
+fn a_row_is_compared_whole_without_its_status_member_by_member() {
+    let row = |text: &str| rest_items(&object(text));
+    let base =
+        row(r#"{"id": "r", "status": "credited", "statement": "s", "bounds": {"n": 1, "m": 2}}"#);
+    let names: Vec<&str> = base.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["its bounds", "its id", "its statement"]);
+    let moved =
+        row(r#"{"bounds": {"m": 2, "n": 1}, "statement": "s", "status": "open", "id": "r"}"#);
+    assert_eq!(unread(&base, &moved), None);
+    for (other, named) in [
+        (
+            r#"{"id": "r", "statement": "t", "bounds": {"n": 1, "m": 2}}"#,
+            "its statement",
+        ),
+        (
+            r#"{"id": "r", "statement": "s", "bounds": {"n": 1, "m": 3}}"#,
+            "its bounds",
+        ),
+        (
+            r#"{"id": "r", "statement": "s", "bounds": {"n": 1, "m": 2}, "oracle": "o"}"#,
+            "its oracle",
+        ),
+        (r#"{"id": "r", "statement": "s"}"#, "its bounds"),
+        (
+            r#"{"id": "r", "bounds": {"n": 1, "m": 2}}"#,
+            "its statement",
+        ),
+    ] {
+        assert_eq!(unread(&base, &row(other)), Some(named), "{other}");
+        assert_eq!(unread(&row(other), &base), Some(named), "{other}");
+    }
 }
 
 /// A record's cases are compared one by one. A test whose name is no text of the language hides

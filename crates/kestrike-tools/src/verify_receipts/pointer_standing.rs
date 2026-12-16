@@ -9,7 +9,9 @@
 
 use super::fault::Fault;
 use super::pointer_frozen::{frozen, pathspec};
-use super::pointer_items::{Items, Registered, differing, member_item, property_items, row_items};
+use super::pointer_items::{
+    Items, Registered, differing, member_item, property_items, rest_items, row_items,
+};
 use super::pointer_ledgers::{Kind, Ledger, entries, entry, refused, shaped};
 use super::pointer_links::{HELD_BOUNDED, KEPT, UNCHECKED, check, linked, text};
 use super::pointer_sides::Tree;
@@ -80,15 +82,18 @@ fn commit(entry: &Object) -> Option<&str> {
 }
 
 /// `items` is what the comparison with the merge base holds of an entry: the items of its link,
-/// and behind them its own members that a credit rests on, a row's `witness` and `mutant` and a
-/// property's `bounds`. The comparison at the commit a `check` names holds the link's items
-/// alone.
+/// and behind them what else a credit rests on, a row whole without its `status`, member by
+/// member, and a property's `bounds`. The comparison at the commit a `check` names holds the
+/// link's items alone.
 fn items(kind: Kind, side: &Registered, doc: &Value, entry: &Object) -> Result<Items, Fault> {
-    let (mut items, own): (_, &[&str]) = match kind {
-        Kind::Verification => (row_items(side, entry)?, &["witness", "mutant"]),
-        Kind::Formal => (property_items(side, doc, entry)?, &["bounds"]),
+    let mut items = match kind {
+        Kind::Verification => row_items(side, entry)?,
+        Kind::Formal => property_items(side, doc, entry)?,
     };
-    items.extend(own.iter().map(|name| member_item(entry, name)));
+    match kind {
+        Kind::Verification => items.extend(rest_items(entry)),
+        Kind::Formal => items.push(member_item(entry, "bounds")),
+    }
     Ok(items)
 }
 

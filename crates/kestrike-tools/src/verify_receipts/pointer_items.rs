@@ -149,7 +149,9 @@ pub(super) enum Item {
 }
 
 /// The items of one entry on one side, each under the name a refusal gives it. An item stands
-/// behind the item its presence depends on, so two lists differ first at a pair of one name.
+/// behind the item its presence depends on, so two lists differ first at a pair of one name; a
+/// row's own members stand in the order of their names, so two rows differ first at a member
+/// both hold or at the lesser name, which one of them holds alone.
 pub(super) type Items = Vec<(String, Item)>;
 
 fn shown(value: Option<&Value>) -> Item {
@@ -159,6 +161,17 @@ fn shown(value: Option<&Value>) -> Item {
 /// `member_item` is the member `name` of `entry` as an item, under the name `its <name>`.
 pub(super) fn member_item(entry: &Object, name: &str) -> (String, Item) {
     (format!("its {name}"), shown(entry.get(name)))
+}
+
+/// `rest_items` is each member of `row` but its `status` as an item under the name `its
+/// <name>`, in the order of the names: a row whole without its status, where neither the order
+/// of its keys nor white space counts.
+pub(super) fn rest_items(row: &Object) -> Items {
+    let mut rest: Vec<_> = row.iter().collect();
+    rest.retain(|(name, _)| name.to_str() != Some("status"));
+    rest.sort_by(|(left, _), (right, _)| left.cmp(right));
+    let item = |(name, value): &(Text, Value)| (format!("its {name}"), shown(Some(value)));
+    rest.into_iter().map(item).collect()
 }
 
 /// `record_items` adds the record `id` names in the side's catalog, whole, and for a Quint
@@ -239,8 +252,9 @@ pub(super) fn property_items(
     Ok(items)
 }
 
-/// `differing` names the first item of `left` that `right` holds otherwise at its place, or the
-/// first item that one of the two holds past the other's end. `same` tells whether the file at a
+/// `differing` names the first item of `left` that `right` holds otherwise at its place, the
+/// lesser of two names that stand at one place, or the first item that one of the two holds past
+/// the other's end. `same` tells whether the file at a
 /// path is the same on both sides; it is asked for a pair of file items alone, when the
 /// comparison reaches the pair, so no file behind a differing item is read.
 ///
@@ -263,7 +277,7 @@ pub(super) fn differing<'a>(
                 (was, is) => was == is,
             };
         if !equal {
-            return Ok(Some(name));
+            return Ok(Some(name.min(other)));
         }
     }
     Ok(None)

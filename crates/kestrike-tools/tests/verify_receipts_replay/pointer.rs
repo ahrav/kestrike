@@ -523,6 +523,11 @@ const ROW_CREDITED: &[Edit] = &[Set(E, "rows/1/status", CREDITED)];
 /// The fixture's first row alone, as the rows of its ledger.
 const ONE_ROW: &str = r#"[{"id": "e-release-keeps-the-record", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-release-keeps-the-record --job quint --record binder-unlink-only-after-restores-model"}]"#;
 const ROW_OPEN: &[Edit] = &[Set(E, "rows/1/status", r#""open""#)];
+/// A third row of the fixture's ledger, open.
+const ROW_NEW: &str = r#"{"id": "e-new", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-new --job workspace --record unit-one"}"#;
+/// The fixture's second row as [`ROW_CREDITED`] leaves it, with `bounds`, its keys and those of
+/// its `bounds` in another order.
+const ROW_MOVED: &str = r#"{"bounds": {"hosts": 1, "units": 4}, "judge": "scripts/tool.sh verify-receipts row --ledger verification/e/ledger.json --row e-unit-one-holds --job workspace --record unit-one", "status": "credited", "id": "e-unit-one-holds"}"#;
 /// The expected outcome of a case that the binder's record names as a control's test.
 const CONTROL_EDIT: &[Edit] = &[Set(
     EXPECTED,
@@ -1283,6 +1288,32 @@ const CASES: &[Case] = &[
     Case { name: "a credited row's witness changes and the row reads open",
         falsifier: "PT4: the reset that passes is refused",
         base: &[ROW_CREDITED], head: &[ROW_OPEN, &[Set(E, "rows/1/witness", r#""another witness""#)]], ..BASE_E },
+    Case { name: "a credited row's statement is rewritten",
+        falsifier: "PT4: a credited row's statement is rewritten while its status stands",
+        base: &[ROW_CREDITED, &[Set(E, "rows/1/statement", r#""a unit holds""#)]],
+        head: &[&[Set(E, "rows/1/statement", r#""a unit holds, mostly""#)]],
+        refused: &[("ledger-change", ROW, "its statement differs from the base's")], ..BASE_E },
+    Case { name: "a credited row's bounds are rewritten",
+        falsifier: "PT4: a credited row's bounds are rewritten while its status stands",
+        base: &[ROW_CREDITED, &[Set(E, "rows/1/bounds", r#"{"units": 4}"#)]],
+        head: &[&[Set(E, "rows/1/bounds/units", "1")]],
+        refused: &[("ledger-change", ROW, "its bounds differs from the base's")], ..BASE_E },
+    Case { name: "a credited row gains a member",
+        falsifier: "PT4: a credited row is compared by the members the base's row holds alone",
+        base: &[ROW_CREDITED], head: &[&[Set(E, "rows/1/oracle", r#""a new oracle""#)]],
+        refused: &[("ledger-change", ROW, "its oracle differs from the base's")], ..BASE_E },
+    Case { name: "a credited row's statement is rewritten and the row reads open",
+        falsifier: "PT4: the reset that passes is refused",
+        base: &[ROW_CREDITED, &[Set(E, "rows/1/statement", r#""a unit holds""#)]],
+        head: &[ROW_OPEN, &[Set(E, "rows/1/statement", r#""a unit holds, mostly""#)]], ..BASE_E },
+    Case { name: "a credited row's members stand in another order",
+        falsifier: "PT4: a credited row is compared as the text of its file, where the order of its keys counts",
+        base: &[ROW_CREDITED, &[Set(E, "rows/1/bounds", r#"{"units": 4, "hosts": 1}"#)]],
+        head: &[&[Set(E, "rows/1", ROW_MOVED)]], ..BASE_E },
+    Case { name: "a credited row stands beside a row that the head adds and a row that it amends",
+        falsifier: "the rule's stated limit: a row is compared by itself, and no sibling's change resets it",
+        base: &[ROW_CREDITED],
+        head: &[&[Set(E, "rows/0/statement", r#""another statement""#), Set(E, "rows/2", ROW_NEW)]], ..BASE_E },
     Case { name: "two held properties of one commit",
         falsifier: "a commit's side, kept for the next property, judges it by another's items",
         tip: &[&[Set(F, "properties/1", SECOND)]], head: &[CREDIT_BOTH], ..ON_F },
