@@ -369,6 +369,25 @@ fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
     assert_eq!(ended.err, [uncounted(misses + under)]);
     assert_eq!(held(&stated, &["expected", ROWS[0]]), counts(2_401, 2));
     assert_eq!(held(&stated, &["expected", ROWS[4]]), counts(799, 0));
+    // The large row expects the large object's GETs of a key of the population alone: the
+    // fixture's planned misses of that object are requests of the fills' row and none of its.
+    let population = workload().population_objects();
+    let larges = |outside: bool| {
+        let larges = steady.clone().filter(|at| {
+            let line = &driver[*at];
+            let large = line.contains("\"get\"") && number(line, 5) == 241_011;
+            large && (number(line, 4) >= population) == outside
+        });
+        larges.count()
+    };
+    assert!(
+        larges(true) > 0,
+        "the tape plans misses of the large object"
+    );
+    assert_eq!(
+        held(&stated, &["expected", ROWS[3]]),
+        counts(larges(false), 0)
+    );
     let ended = desk.lines(&failed(under + 1), &[]);
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[3..]));
