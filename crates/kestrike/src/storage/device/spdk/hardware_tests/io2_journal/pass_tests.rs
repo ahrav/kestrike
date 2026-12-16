@@ -1,18 +1,23 @@
 //! The paced capture pass over a journal tenure of the simulated rig, while fills and gets run over the tenure.
+//!
+//! The cases' clock gains in [`ticked`] alone, one step of [`STEP_US`] ahead of each step of the operations. The operations' own helpers (`sent`, `until`) step at a standing reading, so under them a paced unit write does not come due and the pass waits at it.
 
 use std::cell::{Cell, RefCell};
 
 use super::super::cell::ops::{Ops, Outcome};
 use super::super::cell::owner::Shape;
+use super::super::cell::sim::Sim;
 use super::super::io2::pass::{Flight, Turn, Unit, Word, pace_us};
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::ops_tests::{SEED, fill, get, over, sent, until};
 use super::pass::{Paced, Pass};
 use super::tenure_tests::shape;
-use crate::storage::DeviceStatus;
 use crate::storage::checkpoint::PossiblyNamed;
 use crate::storage::device::sim::{Fault, Stage};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
+use crate::storage::{DeviceStatus, ReadEvent, ServingAuthority, Storage};
 
 const FIRST_US: u64 = 5_000_000;
 const STEP_US: u64 = 250;
@@ -24,7 +29,7 @@ fn planned(keys: u64) -> Planned {
 }
 
 /// Steps `ops`, the clock `now` gaining [`STEP_US`] ahead of each step, until `reached` reads true, 65,536 steps at the most, and returns the steps taken.
-fn stepped(ops: &mut impl Ops, now: &Cell<u64>, mut reached: impl FnMut() -> bool) -> usize {
+fn ticked(ops: &mut impl Ops, now: &Cell<u64>, mut reached: impl FnMut() -> bool) -> usize {
     let mut steps = 0;
     while !reached() {
         assert!(steps < 1 << 16, "not reached in {steps} steps");
@@ -35,57 +40,169 @@ fn stepped(ops: &mut impl Ops, now: &Cell<u64>, mut reached: impl FnMut() -> boo
     steps
 }
 
-/// Blocks that seal while a unit command of the pass is out are written once that command has ended, and no fill is refused. The pass's first unit write is held at the device, so the journal cell stays busy: fills seal two blocks, each is acknowledged, none of the blocks is written, and the pass stays in flight. Behind the write's release the fills go on to the plan's count, the pass runs to its end intact, and the volume's writer writes every block the log sealed.
+/// A stop for [`ticked`] that reads true once it has been asked `count` times, so `count` steps are taken.
+fn asked(count: usize) -> impl FnMut() -> bool {
+    let mut left = count;
+    move || {
+        let done = left == 0;
+        left = left.saturating_sub(1);
+        done
+    }
+}
+
+/// Appends the turn `pass` stands at to `turns` where it is another than the last, and returns it.
+fn seen(pass: &RefCell<Pass<'_, '_>>, turns: &mut Vec<Turn>) -> Turn {
+    let turn = pass.borrow().turn();
+    if turns.last() != Some(&turn) {
+        turns.push(turn);
+    }
+    turn
+}
+
+/// A simulated rig that keeps, at each of its steps, the turn the pass stands at.
+struct Watched<'r, 'a, 's, 'p> {
+    sim: &'r mut Sim<'a>,
+    pass: &'r RefCell<Pass<'s, 'p>>,
+    seen: Vec<Turn>,
+}
+
+impl<'a> Rig<'a> for Watched<'_, 'a, '_, '_> {
+    type Disk = <Sim<'a> as Rig<'a>>::Disk;
+
+    const PATIENCE: Patience = <Sim<'a> as Rig<'a>>::PATIENCE;
+
+    fn attach<'v>(
+        &mut self,
+        storage: &'v Storage<TestPlatform>,
+        authority: ServingAuthority,
+    ) -> RigVolume<'v, 'a, Self::Disk> {
+        self.sim.attach(storage, authority)
+    }
+
+    fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
+        self.seen.push(self.pass.borrow().turn());
+        self.sim.step(volume, out);
+    }
+
+    fn read_failure(&self) -> Option<String> {
+        self.sim.read_failure()
+    }
+
+    fn fault(&mut self, volume: RigVolume<'_, 'a, Self::Disk>, captured: Checkpointed) {
+        self.sim.fault(volume, captured);
+    }
+
+    fn close(&mut self, volume: RigVolume<'_, 'a, Self::Disk>) {
+        self.sim.close(volume);
+    }
+}
+
+/// A step of the paced rig makes the pass's transition ahead of the rig's own step: at each of its steps the rig under it finds the pass at the turn that step's transition brought it to.
 #[test]
-fn blocks_that_seal_while_a_unit_command_is_out_are_written_behind_it() {
-    const KEYS: u64 = 160;
-    let plan = planned(KEYS);
+fn the_paced_rig_steps_the_pass_ahead_of_the_device_s_poll() {
+    let plan = planned(8);
     over(&plan, |rig, tenure| {
-        let control = rig.control().expect("the tenure's driver").clone();
         let now = Cell::new(FIRST_US);
-        let (volume, set) = tenure.parts().expect("the log's opening seeded the store");
-        let pass = RefCell::new(Pass::new(volume, set, plan.layout, 1).unwrap());
+        let (volume, set) = tenure.parts().expect("the log is open");
+        let pass = RefCell::new(Pass::new(volume, set, 1).unwrap());
         pass.borrow_mut().start(now.get()).unwrap();
+        let mut watched = Watched {
+            sim: rig,
+            pass: &pass,
+            seen: Vec::new(),
+        };
         let mut paced = Paced {
-            rig,
+            rig: &mut watched,
             pass: &pass,
             read_us: &now,
         };
         let mut ops = Journaled::over(&mut paced, volume, SEED, &plan.shape.classes).unwrap();
-        let mut write = None;
-        stepped(&mut ops, &now, || {
-            write = control.ready(Stage::Execute).first().copied();
-            write.is_some()
-        });
-        control.hold(write.expect("the unit's write reaches the device"));
-        assert_eq!(pass.borrow().turn(), Turn::Unit(Unit::Written(0)));
-
-        let mut keys = (0..KEYS).map(|at| 2 * at);
-        while ops.logged().expect("the log is open").sealed < 2 {
-            let key = keys
-                .next()
-                .expect("premise: two blocks seal inside the plan's count");
-            assert_eq!(sent(&mut ops, &[fill(key, 1)]), [Outcome::Acked], "{key}");
-        }
-        let out = ops.logged().unwrap();
-        assert_eq!(
-            (out.sealed, out.written),
-            (2, 0),
-            "no block is written while the unit command is out"
+        ticked(&mut ops, &now, || pass.borrow().turn() == Turn::Save);
+        drop(ops);
+        assert_eq!(watched.seen.last(), Some(&Turn::Save));
+        assert!(
+            watched
+                .seen
+                .iter()
+                .rev()
+                .skip(1)
+                .all(|turn| *turn == Turn::Walk)
         );
-        let held = (pass.borrow().turn(), pass.borrow().word());
-        assert_eq!(held, (Turn::Unit(Unit::Written(0)), Word::InFlight));
-
-        control.release(write.unwrap());
-        for key in keys {
-            assert_eq!(sent(&mut ops, &[fill(key, 1)]), [Outcome::Acked], "{key}");
-        }
-        stepped(&mut ops, &now, || pass.borrow().ended());
-        let log = until(&mut ops, |log| log.written == log.sealed);
-        assert_eq!((log.records, log.written), (KEYS, log.sealed));
-        assert!(log.sealed > 2 && log.sealed <= plan.journal(), "{log:?}");
-        assert!(pass.borrow().intact());
     });
+}
+
+/// Blocks that seal while a unit command of the pass is out, a unit's write or its read-back, are written once that command has ended, and no fill is refused. The command is held at the device, so the journal cell stays occupied: fills seal two blocks, each is acknowledged, the volume's writer takes none of the blocks, and the pass stays in flight. Behind the command's release the writer writes both blocks while the pass waits at its next paced write. The fills go on to the plan's count, the pass runs to its end intact, and every block the log sealed is written.
+///
+/// The tenure's clock stands still, so a stage of a sealed block that took no block would not be tried again by time. The case shows that no such stage is made while a unit command occupies the cell, and that the block is staged at the command's terminal.
+#[test]
+fn blocks_that_seal_while_a_unit_command_is_out_are_written_behind_it() {
+    const KEYS: u64 = 160;
+    for out in [Unit::Written(0), Unit::Reading(0)] {
+        let plan = planned(KEYS);
+        over(&plan, |rig, tenure| {
+            let control = rig.control().expect("the tenure's driver").clone();
+            let now = Cell::new(FIRST_US);
+            let (volume, set) = tenure.parts().expect("the log is open");
+            let pass = RefCell::new(Pass::new(volume, set, 1).unwrap());
+            let mut paced = Paced {
+                rig,
+                pass: &pass,
+                read_us: &now,
+            };
+            let classes = &plan.shape.classes;
+            let mut ops = Journaled::over(&mut paced, volume, SEED, classes).unwrap();
+            let mut keys = (0..KEYS).map(|at| fill(2 * at, 1));
+            let load: Vec<_> = keys.by_ref().take(2).collect();
+            assert_eq!(sent(&mut ops, &load), [Outcome::Acked; 2]);
+            pass.borrow_mut().start(now.get()).unwrap();
+            let mut command = None;
+            ticked(&mut ops, &now, || {
+                let standing = pass.borrow().turn() == Turn::Unit(out);
+                command = control.ready(Stage::Execute).first().copied();
+                standing && command.is_some()
+            });
+            let command = command.expect("the unit's command reaches the device");
+            control.hold(command);
+            assert!(
+                pass.borrow().units() >= 2,
+                "premise: a unit behind this one"
+            );
+
+            let sealed = ops.logged().expect("the log is open").sealed;
+            while ops.logged().expect("the log is open").sealed < sealed + 2 {
+                let key = keys
+                    .next()
+                    .expect("premise: two blocks seal inside the count");
+                assert_eq!(sent(&mut ops, &[key]), [Outcome::Acked], "{out:?} {key:?}");
+            }
+            let held = ops.logged().unwrap();
+            let unwritten = held.sealed - held.written;
+            assert_eq!(
+                unwritten, 2,
+                "{out:?}: no block is staged under the command"
+            );
+            let standing = (pass.borrow().turn(), pass.borrow().word());
+            assert_eq!(standing, (Turn::Unit(out), Word::InFlight), "{out:?}");
+
+            control.release(command);
+            let written = until(&mut ops, |log| log.written == log.sealed);
+            assert_eq!(written.sealed, held.sealed, "{out:?}");
+            assert!(
+                !pass.borrow().ended(),
+                "{out:?}: written behind the command"
+            );
+            for key in keys {
+                assert_eq!(sent(&mut ops, &[key]), [Outcome::Acked], "{out:?} {key:?}");
+            }
+            ticked(&mut ops, &now, || pass.borrow().ended());
+            let log = until(&mut ops, |log| log.written == log.sealed);
+            assert_eq!((log.records, log.written), (KEYS, log.sealed), "{out:?}");
+            assert!(
+                log.sealed > held.sealed && pass.borrow().intact(),
+                "{out:?}"
+            );
+        });
+    }
 }
 
 /// The pass stages its units through the tenure's one set, in which the first Publish named its checkpoint's slot, so it reserves another slot than the one the store's record names; a set built with no checkpoint named would reserve that slot. The pass ends unpublished behind a unit write: its slot is quarantined in the tenure's set, the named slot stays the record's, and the record is as the opening left it.
@@ -96,7 +213,7 @@ fn the_pass_stages_through_the_tenure_s_set_and_reserves_no_slot_its_record_name
         let record = *tenure.record().expect("the opening seeded the store");
         let named = record.checkpoint.expect("the record names a checkpoint");
         let now = Cell::new(FIRST_US);
-        let (volume, set) = tenure.parts().unwrap();
+        let (volume, set) = tenure.parts().expect("the log is open");
         let ids = (volume.tenure().shard(), volume.session());
         let unnamed = PossiblyNamed::new(ids, plan.layout, None);
         assert_eq!(unnamed.free_slot(), Some(named.slot));
@@ -106,7 +223,7 @@ fn the_pass_stages_through_the_tenure_s_set_and_reserves_no_slot_its_record_name
         );
         assert!(set.free_slot().is_some_and(|free| free != named.slot));
 
-        let pass = RefCell::new(Pass::new(volume, set, plan.layout, 1).unwrap());
+        let pass = RefCell::new(Pass::new(volume, set, 1).unwrap());
         pass.borrow_mut().start(now.get()).unwrap();
         let mut paced = Paced {
             rig,
@@ -115,14 +232,14 @@ fn the_pass_stages_through_the_tenure_s_set_and_reserves_no_slot_its_record_name
         };
         let mut ops = Journaled::over(&mut paced, volume, SEED, &plan.shape.classes).unwrap();
         assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
-        stepped(&mut ops, &now, || pass.borrow().ended());
+        ticked(&mut ops, &now, || pass.borrow().ended());
         drop(ops);
         let pass = pass.into_inner();
         let slot = pass.slot().expect("the pass encoded its stage");
         assert!(pass.intact() && slot != named.slot, "{slot}");
         drop(pass);
 
-        let (_, set) = tenure.parts().unwrap();
+        let (_, set) = tenure.parts().expect("the log is open");
         assert_eq!(
             (set.slots(), set.quarantined()),
             (vec![named.slot], &[slot][..])
@@ -131,15 +248,15 @@ fn the_pass_stages_through_the_tenure_s_set_and_reserves_no_slot_its_record_name
     });
 }
 
-/// A span under the pass, with fills and gets in it while the pass waits for the pace of its first unit write: each acknowledged fill is recorded in the log, each get hits, and the pass stays in flight and unreleased, so the span's sum in flight is its length and its released sum is nothing. The pass takes its transitions in the order of a tenure's duties, its unit writes one pace apart, so the units outlast the span; with its pacing ended it runs to its end intact.
+/// A span under the pass, with fills and gets in it while the pass waits for the pace of its first unit write: each acknowledged fill is recorded in the log, a fill of a new key and the replacement of a loaded one alike, each get hits, and the pass stays in flight and unreleased. The span's close reads once more, so its sum in flight is its length to that reading and its released sum is nothing. The pass takes its transitions in the order of a tenure's duties, its unit writes one pace apart, so at the span's end it waits at its last unit's write. With its pacing ended it stages that write at the next step and runs to its end intact; a span open across that end counts the time up to the step that ended the pass, and none behind it.
 #[test]
 fn the_pass_stays_in_flight_through_a_span_whose_fills_are_recorded() {
     let plan = planned(24);
     over(&plan, |rig, tenure| {
         let now = Cell::new(FIRST_US);
         let outlast_us = 2_000_000;
-        let (volume, set) = tenure.parts().unwrap();
-        let pass = RefCell::new(Pass::new(volume, set, plan.layout, outlast_us).unwrap());
+        let (volume, set) = tenure.parts().expect("the log is open");
+        let pass = RefCell::new(Pass::new(volume, set, outlast_us).unwrap());
         let mut paced = Paced {
             rig,
             pass: &pass,
@@ -158,30 +275,24 @@ fn the_pass_stays_in_flight_through_a_span_whose_fills_are_recorded() {
         pass.borrow_mut().start(begin_us).unwrap();
         pass.borrow_mut().open(begin_us);
         let mut turns = vec![pass.borrow().turn()];
-        let seen = |turns: &mut Vec<Turn>| {
-            let turn = pass.borrow().turn();
-            if turns.last() != Some(&turn) {
-                turns.push(turn);
-            }
-        };
-        stepped(&mut ops, &now, || {
-            seen(&mut turns);
-            pass.borrow().turn() == Turn::Unit(Unit::Write(0))
+        ticked(&mut ops, &now, || {
+            seen(&pass, &mut turns) == Turn::Unit(Unit::Write(0))
         });
         let mut records = 2;
-        for key in (2..12).map(|at| 2 * at) {
+        for request in (2..12).map(|at| fill(2 * at, 1)).chain([fill(0, 2)]) {
             now.set(now.get() + STEP_US);
-            assert_eq!(sent(&mut ops, &[fill(key, 1)]), [Outcome::Acked], "{key}");
+            assert_eq!(sent(&mut ops, &[request]), [Outcome::Acked], "{request:?}");
             records += 1;
-            assert_eq!(ops.logged().map(|log| log.records), Some(records), "{key}");
-            assert_eq!(sent(&mut ops, &[get(key)]), [Outcome::Hit], "{key}");
-            assert_eq!(pass.borrow().word(), Word::InFlight, "{key}");
+            let recorded = ops.logged().map(|log| log.records);
+            assert_eq!(recorded, Some(records), "{request:?}");
+            assert_eq!(sent(&mut ops, &[get(request.key)]), [Outcome::Hit]);
+            assert_eq!(pass.borrow().word(), Word::InFlight, "{request:?}");
         }
-        stepped(&mut ops, &now, || {
-            seen(&mut turns);
+        ticked(&mut ops, &now, || {
+            seen(&pass, &mut turns);
             now.get() >= begin_us + outlast_us
         });
-        let end_us = now.get();
+        let end_us = now.get() + 100;
         let flown = Flight {
             in_flight_us: end_us - begin_us,
             released_us: 0,
@@ -190,13 +301,20 @@ fn the_pass_stays_in_flight_through_a_span_whose_fills_are_recorded() {
         let units = pass.borrow().units();
         assert!(units >= 2, "premise: a header unit and a row unit: {units}");
         assert_eq!(pass.borrow().pace_us(), pace_us(outlast_us, units));
-        assert!(!pass.borrow().ended(), "the units outlast the span");
+        let last = Turn::Unit(Unit::Write(units - 1));
+        assert_eq!(pass.borrow().turn(), last, "the units outlast the span");
 
         pass.borrow_mut().unpace();
-        stepped(&mut ops, &now, || {
-            seen(&mut turns);
-            pass.borrow().ended()
-        });
+        pass.borrow_mut().open(now.get());
+        let staged = ticked(&mut ops, &now, || seen(&pass, &mut turns) != last);
+        assert_eq!(staged, 1, "unpaced, the write is staged at the next step");
+        let steps = staged + ticked(&mut ops, &now, || seen(&pass, &mut turns) == Turn::Ended);
+        ticked(&mut ops, &now, asked(3));
+        let ended = Flight {
+            in_flight_us: steps as u64 * STEP_US,
+            released_us: 0,
+        };
+        assert_eq!(pass.borrow_mut().close(now.get()), ended);
         let mut order = vec![Turn::Walk, Turn::Save, Turn::Encode];
         for unit in 0..units {
             let commands = [Unit::Write, Unit::Written, Unit::Read, Unit::Reading];
@@ -214,54 +332,119 @@ fn the_pass_stays_in_flight_through_a_span_whose_fills_are_recorded() {
     });
 }
 
-/// A pass that starts while the log's open block holds a record seals that block short, which the plan's count of full blocks does not hold: the plan holds one block more. Behind a start over an open block of one record, the fills of every other key of the plan's count are acknowledged, none is refused for want of a journal block, and the log seals no more blocks than the plan's journal holds.
+/// A span sums the time between its reads under the word each read finds: in flight up to the read behind an unrecorded insertion, and released from there. The released pass ends early at its next unit write, with no proof, ahead of any unit write, so its slot goes free in the tenure's set.
 #[test]
-fn a_pass_that_starts_over_an_open_block_seals_it_short_inside_the_plan() {
-    const KEYS: u64 = 120;
-    let plan = planned(KEYS);
-    let counted = blocks(&plan.shape, KEYS).unwrap();
-    assert!(plan.journal() > counted, "premise: a block for the pass");
+fn a_span_sums_released_time_apart_and_a_released_pass_ends_early_with_its_slot_free() {
+    let plan = planned(8);
     over(&plan, |rig, tenure| {
         let now = Cell::new(FIRST_US);
-        let (volume, set) = tenure.parts().unwrap();
-        let pass = RefCell::new(Pass::new(volume, set, plan.layout, 1).unwrap());
+        let (volume, set) = tenure.parts().expect("the log is open");
+        let storage = volume.storage();
+        let pass = RefCell::new(Pass::new(volume, set, u64::MAX / 2).unwrap());
         let mut paced = Paced {
             rig,
             pass: &pass,
             read_us: &now,
         };
         let mut ops = Journaled::over(&mut paced, volume, SEED, &plan.shape.classes).unwrap();
-        assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
-        let open = ops.logged().unwrap();
-        assert_eq!((open.records, open.sealed), (1, 0));
         pass.borrow_mut().start(now.get()).unwrap();
-        let short = ops.logged().unwrap();
-        assert_eq!((short.records, short.sealed), (1, 1), "sealed at the start");
+        ticked(&mut ops, &now, || {
+            pass.borrow().turn() == Turn::Unit(Unit::Write(0))
+        });
+        pass.borrow_mut().open(now.get());
+        ticked(&mut ops, &now, asked(7));
+        let capture = storage.pool().capture_membership_lock();
+        capture.unwrap().joined(false);
+        assert_eq!(pass.borrow().word(), Word::Released);
+        ticked(&mut ops, &now, asked(5));
+        let split = Flight {
+            in_flight_us: 7 * STEP_US,
+            released_us: 5 * STEP_US,
+        };
+        assert_eq!(pass.borrow_mut().close(now.get()), split);
+        let none = Flight::default();
+        assert_eq!(
+            pass.borrow_mut().close(now.get() + 9),
+            none,
+            "no span is open"
+        );
 
-        for key in (1..KEYS).map(|at| 2 * at) {
-            assert_eq!(sent(&mut ops, &[fill(key, 1)]), [Outcome::Acked], "{key}");
-        }
-        stepped(&mut ops, &now, || pass.borrow().ended());
-        let log = until(&mut ops, |log| log.written == log.sealed);
-        assert_eq!(log.records, KEYS);
-        assert!(log.sealed <= counted + 1, "{log:?} of {counted} and one");
-        assert!(pass.borrow().intact());
+        pass.borrow_mut().unpace();
+        ticked(&mut ops, &now, || pass.borrow().ended());
+        drop(ops);
+        let pass = pass.into_inner();
+        let cut = pass.ended_early().map(|cut| cut.what.as_str());
+        assert_eq!(
+            (cut, pass.intact()),
+            (Some("capture-unit 0: Released"), false)
+        );
+        let slot = pass.slot().expect("the pass encoded its stage");
+        drop(pass);
+        let (_, set) = tenure.parts().expect("the log is open");
+        assert_eq!((set.quarantined(), set.free_slot()), (&[][..], Some(slot)));
     });
 }
 
-/// A unit command that the device fails, and a unit that reads back other bytes than the stage holds, each end the pass early at that unit, with no proof taken and the stage's slot quarantined in the tenure's set. A fill behind the early end is acknowledged and recorded.
+/// A pass that starts while the log's open block holds a record seals that block short, which a count of full blocks does not hold: the plan holds one block more. The same fills seal exactly one block more in a tenure whose pass starts over an open block of one record than in a tenure with no pass, with each log's last block sealed for the count, and every fill of both is acknowledged.
+#[test]
+fn a_pass_that_starts_over_an_open_block_seals_one_block_more() {
+    const KEYS: u64 = 120;
+    let plan = planned(KEYS);
+    let counted = blocks(&plan.shape, KEYS).unwrap();
+    assert!(plan.journal() > counted, "premise: a block for the pass");
+    let sealed = |passing: bool| {
+        let mut sealed = 0;
+        over(&plan, |rig, tenure| {
+            let now = Cell::new(FIRST_US);
+            let (volume, set) = tenure.parts().expect("the log is open");
+            let storage = volume.storage();
+            let pass = RefCell::new(Pass::new(volume, set, 1).unwrap());
+            let mut paced = Paced {
+                rig,
+                pass: &pass,
+                read_us: &now,
+            };
+            let classes = &plan.shape.classes;
+            let mut ops = Journaled::over(&mut paced, volume, SEED, classes).unwrap();
+            assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
+            let open = ops.logged().unwrap();
+            assert_eq!((open.records, open.sealed), (1, 0));
+            if passing {
+                pass.borrow_mut().start(now.get()).unwrap();
+                let short = ops.logged().unwrap();
+                assert_eq!((short.records, short.sealed), (1, 1), "at the start");
+            }
+            for key in (1..KEYS).map(|at| 2 * at) {
+                assert_eq!(sent(&mut ops, &[fill(key, 1)]), [Outcome::Acked], "{key}");
+            }
+            ticked(&mut ops, &now, || !passing || pass.borrow().ended());
+            assert_eq!(pass.borrow().intact(), passing);
+            storage.with_suffix(|log| log.seal_cut()).unwrap();
+            let log = until(&mut ops, |log| log.written == log.sealed);
+            assert_eq!(log.records, KEYS);
+            sealed = log.sealed;
+        });
+        sealed
+    };
+    let (plain, passed) = (sealed(false), sealed(true));
+    assert_eq!(passed, plain + 1, "one short block for the pass");
+    assert!(
+        plain <= counted,
+        "{plain} full blocks inside the count of {counted}"
+    );
+}
+
+/// A unit command that the device fails, a write or a read-back, and a unit that reads back other bytes than the stage holds, each end the pass early at that unit, at the pass's own slot, with no proof taken and that slot quarantined in the tenure's set. A fill behind the early end is acknowledged and recorded.
 #[test]
 fn a_failed_unit_command_and_an_unequal_read_back_each_end_the_pass_early() {
+    let failed = Fault::Status(DeviceStatus::Kernel(-5));
     let rows = [
-        (
-            Unit::Written(1),
-            Fault::Status(DeviceStatus::Kernel(-5)),
-            "capture-unit 1: Failed",
-        ),
+        (Unit::Written(1), failed, "Failed"),
+        (Unit::Reading(1), failed, "Failed"),
         (
             Unit::Reading(1),
             Fault::CorruptSuccess,
-            "capture-unit 1: read back other bytes",
+            "read back other bytes",
         ),
     ];
     for (at, fault, why) in rows {
@@ -269,52 +452,53 @@ fn a_failed_unit_command_and_an_unequal_read_back_each_end_the_pass_early() {
         over(&plan, |rig, tenure| {
             let control = rig.control().expect("the tenure's driver").clone();
             let now = Cell::new(FIRST_US);
-            let (volume, set) = tenure.parts().unwrap();
-            let pass = RefCell::new(Pass::new(volume, set, plan.layout, 1).unwrap());
+            let (volume, set) = tenure.parts().expect("the log is open");
+            let pass = RefCell::new(Pass::new(volume, set, 1).unwrap());
             let mut paced = Paced {
                 rig,
                 pass: &pass,
                 read_us: &now,
             };
-            let mut ops = Journaled::over(&mut paced, volume, SEED, &plan.shape.classes).unwrap();
+            let classes = &plan.shape.classes;
+            let mut ops = Journaled::over(&mut paced, volume, SEED, classes).unwrap();
             let load = [fill(0, 1), fill(2, 1)];
             assert_eq!(sent(&mut ops, &load), [Outcome::Acked; 2]);
             pass.borrow_mut().start(now.get()).unwrap();
             let (mut faulted, mut turns) = (0, Vec::new());
-            stepped(&mut ops, &now, || {
-                let turn = pass.borrow().turn();
+            ticked(&mut ops, &now, || {
+                let turn = seen(&pass, &mut turns);
                 if turn == Turn::Unit(at) {
                     for token in control.ready(Stage::Execute) {
                         control.fault(token, fault);
                         faulted += 1;
                     }
                 }
-                if turns.last() != Some(&turn) {
-                    turns.push(turn);
-                }
                 turn == Turn::Ended
             });
-            assert_eq!(faulted, 1, "premise: the unit's one command: {why}");
-            assert!(!turns.contains(&Turn::Prove), "{why}: {turns:?}");
+            assert_eq!(faulted, 1, "premise: the unit's one command: {at:?} {why}");
+            assert!(!turns.contains(&Turn::Prove), "{at:?} {why}: {turns:?}");
+            let last = [Turn::Finish, Turn::Ended];
+            assert_eq!(turns[turns.len() - 2..], last, "{at:?} {why}");
             assert_eq!(
-                turns[turns.len() - 2..],
-                [Turn::Finish, Turn::Ended],
-                "{why}"
+                sent(&mut ops, &[fill(4, 1)]),
+                [Outcome::Acked],
+                "{at:?} {why}"
             );
-            assert_eq!(sent(&mut ops, &[fill(4, 1)]), [Outcome::Acked], "{why}");
-            assert_eq!(ops.logged().map(|log| log.records), Some(3), "{why}");
+            let recorded = ops.logged().map(|log| log.records);
+            assert_eq!(recorded, Some(3), "{at:?} {why}");
             drop(ops);
             let pass = pass.into_inner();
-            let cut = pass.ended_early().map(|cut| cut.what.as_str());
-            assert!(cut.is_some_and(|cut| cut.starts_with(why)), "{cut:?}");
-            assert!(!pass.intact() && pass.word() == Word::Out, "{why}");
-            let slot = pass.slot();
+            let slot = pass.slot().expect("the pass encoded its stage");
+            let text = match why {
+                "Failed" => format!("capture-unit 1: Failed {{ slot: {slot}, unit: 1 }}"),
+                why => format!("capture-unit 1: {why}"),
+            };
+            let cut = pass.ended_early().map(|cut| cut.what.clone());
+            assert_eq!(cut, Some(text), "{at:?}");
+            assert!(!pass.intact() && pass.word() == Word::Out, "{at:?} {why}");
             drop(pass);
-            let (_, set) = tenure.parts().unwrap();
-            assert_eq!(
-                Some(set.quarantined()),
-                slot.as_ref().map(std::slice::from_ref)
-            );
+            let (_, set) = tenure.parts().expect("the log is open");
+            assert_eq!(set.quarantined(), &[slot][..], "{at:?} {why}");
         });
     }
 }

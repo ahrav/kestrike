@@ -98,9 +98,11 @@ fn the_log_reads_open_behind_the_first_publish() {
     let session = tenure.volume.session();
     assert_eq!(drawn, Some(session));
     assert_eq!((logged(&storage), tenure.record()), (None, None));
+    assert!(tenure.parts().is_none(), "no set ahead of the opening");
 
     tenure.log(&mut rig, plan.bounds, &mut admitted).unwrap();
     assert_eq!(logged(&storage), Some(Logged::default()));
+    assert!(tenure.parts().is_some());
     let record = *tenure.record().expect("the opening seeded the store");
     assert_eq!((record.active, record.spare), (active, None));
     assert_eq!(tenure.volume.tenure().active(), active);
@@ -295,7 +297,7 @@ fn a_directory_that_takes_the_path_behind_the_open_s_admission_keeps_its_owner_f
     std::fs::rename(&moved, dir.path()).unwrap();
 }
 
-/// A state directory that is no absolute path, a state directory inside the device's directory, a capacity other than the shape's, a storage whose metadata prefix is another plan's, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached; the first four are refused ahead of any reading of the gate. An open refused behind its draw hands back the session it drew.
+/// A state directory that is no absolute path, though a directory stands at it apart from the device's, a state directory inside the device's directory, a capacity other than the shape's, a storage whose metadata prefix is another plan's, a refusing gate and a store that gives no session each end the open with no session drawn and no driver attached; the first four are refused ahead of any reading of the gate. An open refused behind its draw hands back the session it drew.
 #[test]
 fn the_open_refuses_ahead_of_the_sessions_draw() {
     let dir = Dir::new();
@@ -308,7 +310,11 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
         let (session, opened) = open(rig, None, dir, &plan, &storage, gate);
         (session, opened.err().map(|cut| cut.what))
     };
-    let relative = Path::new("io2-journal-state-of-a-relative-path");
+    let relative = Path::new("src");
+    assert!(
+        relative.is_dir(),
+        "premise: a standing directory, apart from the device's"
+    );
     let undrawn = |what: &str| (None, Some(what.to_owned()));
     let mut readings = 0;
     let mut counted = || {
@@ -350,7 +356,6 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
         (rig.sessions(), rig.attached(), rig.stops),
         (sessions, false, 0)
     );
-    assert!(!relative.exists());
 
     rig.store_refuses = false;
     let absent = dir.path().join("absent");
@@ -359,7 +364,7 @@ fn the_open_refuses_ahead_of_the_sessions_draw() {
     assert!(session.is_some() && rig.sessions() == sessions + 1 && !rig.attached());
 }
 
-/// A gate that refuses ahead of the log's first pass or at its first unit ends the opening with that cut, with the pass it started ended in the storage and no write accepted by the device behind the open, and a later opening is refused. Through the frame, a gate that refuses the open ends with that cut, exit 1 and no driver stopped; an open refused behind its draw ends with exit 1 and the session it drew; a run that returns a cut ends with it and exit 1 behind the shut; and a shut that fails keeps what the run returned and still exits 1.
+/// A gate that refuses ahead of the log's first pass or at its first unit ends the opening with that cut, with the pass it started ended in the storage, no write accepted by the device behind the open and no set handed out, and a later opening is refused. Through the frame, a gate that refuses the open ends with that cut, exit 1 and no driver stopped; an open refused behind its draw ends with exit 1 and the session it drew; a run that returns a cut ends with it and exit 1 behind the shut; and a shut that fails keeps what the run returned and still exits 1.
 #[test]
 fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
     let dir = Dir::new();
@@ -389,6 +394,7 @@ fn a_cut_inside_the_frame_shuts_the_tenure_and_ends_with_exit_1() {
         assert_eq!(counter, u32::from(refusing == 3), "passes started");
         assert_eq!(storage.capture_side_len(counter), Err(CaptureError::Idle));
         assert_eq!(logged(&storage), None);
+        assert!(tenure.parts().is_none(), "no set behind a refused opening");
         let again = tenure.log(&mut rig, plan.bounds, &mut gate);
         let before = Err(Cut::new("suffix: opened before"));
         assert_eq!((again, readings), (before, refusing));

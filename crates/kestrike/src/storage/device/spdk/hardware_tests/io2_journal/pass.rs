@@ -1,8 +1,9 @@
-//! The capture pass of the span "journal-capture": one pass through the storage's own capture calls, in the order a tenure's duties take them, one transition a step, over a tenure whose suffix log is open. The pass starts at the span's opening reading, which seals the log's open block where it holds a record, walks the membership `UNIT_ENTRIES` slots a step, takes the side list, encodes the cut on the owner's thread, writes and reads back one checkpoint unit at a time, proves the cut intact and ends. It publishes nothing: the stage ends unpublished and releases its reservation, which leaves its slot quarantined once a unit write was staged and free otherwise.
+//! One paced capture pass over a tenure whose suffix log is open: a pass through the storage's own capture calls, in the order a tenure's duties take them, one transition a step. Its start, at the reading its caller hands it, seals the log's open block where that block holds a record. The pass then walks the membership `UNIT_ENTRIES` slots a step, takes the side list, encodes the cut on the owner's thread, writes and reads back one checkpoint unit at a time, proves the cut intact and ends. It publishes nothing: the stage ends unpublished and releases its reservation, which leaves its slot quarantined once a unit write was staged and free otherwise.
 //!
 //! - ONE-SET: the pass stages its units through the tenure's one possibly-named set, which the tenure's first Publish settled with that checkpoint's slot named. The pass reserves another slot, so no unit write of the pass reaches the units the store's record names.
 //! - PACED-PAST-THE-SPAN: unit writes are paced at one interval, the least whole number of microseconds that, taken once for each unit of the stage, sums past the time the pass is to outlast. The first write is due one interval behind the encode and each later one an interval behind the write before it, so the last is staged past that time.
-//! - IN-FLIGHT: a pass is in flight from its start until it ends, and while an unrecorded membership change has not released it. The span's fills append their records to the open log, so none releases it.
+//! - IN-FLIGHT: a pass is in flight from its start until it ends, and while an unrecorded membership change has not released it. A fill over the open log appends its record by its publication, so it releases no pass.
+//! - ONE-PASS: a pass that is dropped ahead of its end leaves its reservation in the tenure's set and the storage's pass in flight; the storage and the set then refuse the start of another pass on that tenure.
 //!
 //! The pass's unit commands and the log's sealed blocks share the volume's journal cell and its maintenance buffers: a unit command is refused `Busy` while a sealed block waits or is being written, and a block that seals while a unit command is out is staged at that command's terminal.
 
@@ -11,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use super::super::cell::binding::seal;
 use super::super::cell::owner::Cut;
 use super::super::io2::pass::{Flight, Turn, Unit, Word, pace_us};
-use crate::failover::records::{Layout, UNIT_ENTRIES};
+use crate::failover::records::UNIT_ENTRIES;
 use crate::net::ownership::Shard;
 use crate::storage::checkpoint::{self, Checkpoint, PossiblyNamed, StagedCheckpoint, Units};
 use crate::storage::owner_fixture::TestPlatform;
@@ -38,7 +39,7 @@ struct Span {
     flight: Flight,
 }
 
-/// One capture pass over a journal tenure's storage, through the tenure's one possibly-named set: [`start`](Self::start) starts it once, [`step`](Self::step) makes its transitions, and it ends unpublished. It is the io2 case's pass over another set, and speaks that pass's words: its [`Turn`], its [`Word`] for the storage's reading, a span's [`Flight`] and the pace of [`pace_us`].
+/// One capture pass over a journal tenure's storage, through the tenure's one possibly-named set: [`start`](Self::start) starts it once, [`step`](Self::step) makes its transitions, and it ends unpublished. It speaks the io2 case's words: its [`Turn`], its [`Word`] for the storage's reading, a span's [`Flight`] and the pace of [`pace_us`].
 pub(crate) struct Pass<'s, 'p> {
     storage: &'s Storage<TestPlatform>,
     tenure: (Shard, u64),
@@ -65,16 +66,15 @@ fn nanos(now_us: u64) -> u64 {
 }
 
 impl<'s, 'p> Pass<'s, 'p> {
-    /// A pass over `volume`'s storage for a checkpoint of `layout`, staged through `possible`, the set of `volume`'s tenure, with unit writes paced by [`pace_us`] of `outlast_us`. No capture call of the storage is made: [`start`](Self::start) starts the pass.
+    /// A pass over `volume`'s storage for a checkpoint of the layout of `possible`, the set of `volume`'s tenure, through which it is staged, with unit writes paced by [`pace_us`] of `outlast_us`. No capture call of the storage is made: [`start`](Self::start) starts the pass.
     pub(crate) fn new<D: Disk>(
         volume: &RigVolume<'s, '_, D>,
         possible: &'p mut PossiblyNamed,
-        layout: Layout,
         outlast_us: u64,
     ) -> Result<Self, Cut> {
         let storage = volume.storage();
         let tenure = (volume.tenure().shard(), volume.session());
-        let members = layout.entries as usize;
+        let members = possible.layout().entries as usize;
         // The pass paces its unit writes itself, so the policy's own intervals are the least it takes, and its side list holds the whole snapshot.
         let config = CaptureConfig {
             n_max: members,
@@ -390,11 +390,11 @@ impl<'s, 'p> Pass<'s, 'p> {
     }
 }
 
-/// The rig of a tenure while its pass runs, in the capture span and at the pass's unpaced end: each step makes one step of the pass over the volume, at the clock's last reading `read_us`, and then runs the rig under it. The pass's step stands ahead of the rig's, so the loop's reading behind a step follows the device's poll with no work of the pass between the two, and the reading behind the step that encodes the cut closes that poll's interval.
-pub(crate) struct Paced<'r, 's, 'p, R> {
-    pub(crate) rig: &'r mut R,
-    pub(crate) pass: &'r RefCell<Pass<'s, 'p>>,
-    pub(crate) read_us: &'r Cell<u64>,
+/// The rig of a tenure while its pass runs: each step makes one step of the pass over the volume, at the clock's last reading `read_us`, and then runs the rig under it. The pass's step stands ahead of the rig's, so the loop's reading behind a step follows the device's poll with no work of the pass between the two, and the reading behind the step that encodes the cut closes that poll's interval.
+pub(super) struct Paced<'r, 's, 'p, R> {
+    pub(super) rig: &'r mut R,
+    pub(super) pass: &'r RefCell<Pass<'s, 'p>>,
+    pub(super) read_us: &'r Cell<u64>,
 }
 
 impl<'a, R: Rig<'a>> Rig<'a> for Paced<'_, '_, '_, R> {

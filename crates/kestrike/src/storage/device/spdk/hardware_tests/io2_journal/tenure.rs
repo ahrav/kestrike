@@ -56,6 +56,8 @@ pub(crate) struct Tenure<'s, 'a, D: Disk> {
     pub(super) volume: RigVolume<'s, 'a, D>,
     layout: Layout,
     store: Option<Store>,
+    /// An opening of the log returned `Ok`.
+    logged: bool,
     dir: PathBuf,
 }
 
@@ -65,9 +67,9 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
         self.store.as_ref().map(|store| store.read.value())
     }
 
-    /// The tenure's volume beside its one possibly-named set, `None` until the log's opening seeded the store. The set is the one the first Publish settled, with that checkpoint's slot named: a capture pass of the tenure stages its units through it, so the pass reserves no slot the store's record names.
+    /// The tenure's volume beside its one possibly-named set, behind an opening of the log that returned `Ok`; `None` ahead of one and behind an opening that was refused, whose set may name no slot or hold the reservation of a stage that was cut. The set is the one the first Publish settled, with that checkpoint's slot named: a capture pass of the tenure stages its units through it, so the pass reserves no slot the store's record names.
     pub(crate) fn parts(&mut self) -> Option<(&mut RigVolume<'s, 'a, D>, &mut PossiblyNamed)> {
-        let store = self.store.as_mut()?;
+        let store = self.store.as_mut().filter(|_| self.logged)?;
         Some((&mut self.volume, &mut store.possible))
     }
 
@@ -263,6 +265,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             volume,
             layout: plan.layout,
             store: None,
+            logged: false,
             dir,
         })
     })();
@@ -452,6 +455,7 @@ impl<'s, 'a, D: Disk> Tenure<'s, 'a, D> {
         let opened = open_suffix(&mut store.client, set, held, (storage, &[]), bounds);
         let (read, opened) = opened.map_err(|refused| Cut::new(format!("suffix {refused:?}")))?;
         store.read = read;
+        self.logged = opened;
         match opened {
             true => Ok(()),
             false => Err(Cut::new("suffix: the log reads not open")),

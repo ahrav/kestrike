@@ -17,8 +17,9 @@ use super::tenure_tests::{Dir, RECORDS, plan, shape};
 use crate::storage::device::sim::{Capture, Fault, SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::delta;
+use crate::storage::recovery::delta_tests::fed;
 use crate::storage::warm_cycle::Rig;
-use crate::storage::{Crc32c, DeviceStatus, EXTENT_PAYLOAD, IO_UNIT};
+use crate::storage::{CommandToken, Crc32c, DeviceStatus, EXTENT_PAYLOAD, IO_UNIT, Storage};
 
 pub(super) const SEED: u64 = 6;
 
@@ -166,8 +167,24 @@ fn shapes() -> [Shape; 2] {
     [shape(), tuned]
 }
 
-/// The first result vector collects completions during the eight-step read-ahead hold; the second collects completions on the first step after release.
-fn drained(ops: &mut impl Ops, control: &SimControl) -> [Vec<(u64, Outcome)>; 2] {
+/// Seals the log's open block and steps `ops` until the block's write stands at the device, 64 steps at the most, then holds that write there and returns it.
+fn held_block<'a, R: Rig<'a>>(
+    ops: &mut Journaled<'_, '_, 'a, R>,
+    storage: &Storage<TestPlatform>,
+    control: &SimControl,
+) -> CommandToken {
+    storage.with_suffix(|log| log.seal_cut()).unwrap();
+    let write = (0..64).find_map(|_| {
+        ops.step(&mut Vec::new());
+        control.ready(Stage::Execute).first().copied()
+    });
+    let write = write.expect("the block's write reaches the device");
+    control.hold(write);
+    write
+}
+
+/// Starts a get of key 1 whose first command reads corrupt bytes while the device holds the command behind it. The first result vector collects completions during the eight-step read-ahead hold; the second collects completions on the first step after release.
+fn held_get(ops: &mut impl Ops, control: &SimControl) -> [Vec<(u64, Outcome)>; 2] {
     assert_eq!(ops.start(0, get(1)), None);
     let commands = control.ready(Stage::Execute);
     control.fault(commands[0], Fault::CorruptSuccess);
@@ -200,7 +217,7 @@ fn with_no_log_open_the_operations_give_the_cells_outcomes_and_device_acts() {
         let cell: Vec<_> = (sequence.iter())
             .map(|batch| stepped(&mut ops, batch))
             .collect();
-        let cell_held = ahead.then(|| drained(&mut ops, &control));
+        let cell_held = ahead.then(|| held_get(&mut ops, &control));
         let cell_drained = ops.drained();
         drop(ops);
         stop(&mut rig, tenure).unwrap();
@@ -220,7 +237,7 @@ fn with_no_log_open_the_operations_give_the_cells_outcomes_and_device_acts() {
         let own: Vec<_> = (sequence.iter())
             .map(|batch| stepped(&mut ops, batch))
             .collect();
-        let own_held = ahead.then(|| drained(&mut ops, &control));
+        let own_held = ahead.then(|| held_get(&mut ops, &control));
         assert_eq!((ops.logged(), ops.drained()), (None, cell_drained));
         drop(ops);
         shut(&mut rig, tenure.volume).unwrap();
@@ -279,12 +296,7 @@ fn a_fill_is_acknowledged_while_an_earlier_blocks_write_is_outstanding() {
         let storage = tenure.volume.storage();
         let mut ops = Journaled::new(rig, tenure, SEED, &plan.shape.classes).unwrap();
         assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
-        storage.with_suffix(|log| log.seal_cut()).unwrap();
-        let write = (0..64).find_map(|_| {
-            ops.step(&mut Vec::new());
-            control.ready(Stage::Execute).first().copied()
-        });
-        control.hold(write.expect("the block's write reaches the device"));
+        let write = held_block(&mut ops, storage, &control);
         let id = 7;
         assert_eq!(ops.start(id, fill(2, 1)), None);
         let mut acked = None;
@@ -299,7 +311,7 @@ fn a_fill_is_acknowledged_while_an_earlier_blocks_write_is_outstanding() {
         }
         assert_eq!(acked, Some(vec![(id, Outcome::Acked)]));
         assert_eq!(ops.logged(), Some(read(2, 1, 0)));
-        control.release(write.unwrap());
+        control.release(write);
         assert_eq!(until(&mut ops, |log| log.written == 1).written, 1);
     });
 }
@@ -461,7 +473,7 @@ fn the_volumes_writer_writes_each_block_the_log_seals() {
     let settled = read(FILLS, sealed, sealed);
     assert_eq!(until(&mut ops, |log| log.written == sealed), settled);
     drop(ops);
-    let (shard, session) = storage.with_suffix(|log| log.tenure()).unwrap().unwrap();
+    let (shard, session) = (tenure.volume.tenure().shard(), tenure.volume.session());
     let write = storage.block_write().expect("the attached encoding");
     let (mut assembler, mut inserted) = (delta::Assembler::default(), Vec::new());
     for lsn in 0..sealed {
@@ -482,12 +494,10 @@ fn the_volumes_writer_writes_each_block_the_log_seals() {
         let parts = parts.unwrap_or_else(|hole| panic!("block {lsn} at its unit: {hole:?}"));
         assembler.admit(&parts).unwrap();
         for part in parts {
-            let Some(body) = assembler.feed(part).unwrap() else {
-                continue;
-            };
-            match delta::Record::decode(part.0.kind, &body) {
+            match fed(&mut assembler, part).unwrap() {
                 Some(delta::Record::Insert(entry)) => inserted.push(entry.key),
-                other => panic!("block {lsn} holds {other:?}"),
+                Some(other) => panic!("block {lsn} holds {other:?}"),
+                None => {}
             }
         }
     }
@@ -550,13 +560,7 @@ fn a_replaced_slot_waits_for_the_write_of_its_records_block() {
         assert_eq!(sent(&mut ops, &[held]), [Outcome::Refused]);
         assert_eq!(ops.logged(), Some(waiting));
 
-        storage.with_suffix(|log| log.seal_cut()).unwrap();
-        let write = (0..64).find_map(|_| {
-            ops.step(&mut Vec::new());
-            control.ready(Stage::Execute).first().copied()
-        });
-        let write = write.expect("the block's write reaches the device");
-        control.hold(write);
+        let write = held_block(&mut ops, storage, &control);
         assert_eq!(sent(&mut ops, &[held]), [Outcome::Refused]);
         assert_eq!(ops.logged(), Some(read(waiting.records, 1, 0)));
         control.release(write);
