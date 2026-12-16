@@ -45,7 +45,9 @@ unset, and Cargo's rustc cache stays on.
 
 The caller's shell first tests five things of the host, and the call ends with status 126 where one fails:
 its bash is release 4.4 or later, `/usr/bin/env` and `/bin/bash` are executable regular files, and
-`/proc/self/cmdline` and `/proc/self/environ` are readable. The launcher therefore builds on Linux alone. On
+`/proc/self/cmdline` and `/proc/self/environ` are readable. The release test is a command of its own ahead
+of the first command that holds `[[ -R ]]`, which bash parses from release 4.3 on, so bash 3.2, the bash
+that macOS ships, ends with the test's line and status 126. The launcher therefore builds on Linux alone. On
 a host without `/proc`, macOS among them, every call ends with status 126, no tool runs, and the hooks of
 `.githooks`, which start their tools through the launcher, refuse a commit or a push there. The caller's
 shell then starts the build's shell ahead of every other step: `/usr/bin/env -i`, which `exec -c` starts with
@@ -82,7 +84,10 @@ word among them, keeps its own standard error. It closes that descriptor ahead o
 shell proves its start by the kernel's records of it: it reads `/proc/self/cmdline` and `/proc/self/environ`
 field by field with `read -d ''`, each field ended by a NUL byte, and then reads one more byte, so it takes a
 record as read only where that byte read meets the record's end: a record that does not open, a read that
-fails, after a matching prefix of fields included, and a last field with no NUL byte are refused. It compares
+fails, after a matching prefix of fields included, and a last field with no NUL byte are refused. It sets
+`LC_ALL=C` for the two reads and then puts `LC_ALL` back as the start left it: under a UTF-8 locale bash 5.2
+takes a NUL byte behind a UTF-8 lead byte into that byte's character, so a value or a word that ends in such
+a byte, as a name in a one-byte encoding can, would join the field behind it. It compares
 the fields with the words above and with the listed names it exports, in the list's order. A start with
 another word, option, name or order of names is refused. The proof trusts the view of `/proc/self` that the
 build's shell has: a file that stands in for a record there, as in a mount namespace the caller made, can

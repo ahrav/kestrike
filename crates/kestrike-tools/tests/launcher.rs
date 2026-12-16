@@ -2206,6 +2206,36 @@ fn the_launcher_holds_no_here_string_and_no_here_document() {
     assert_eq!(found, Vec::<String>::new());
 }
 
+/// Bash parses an entire compound command before executing it. Inside `[[ ]]`, `-R` requires bash 4.3
+/// and `-v` requires bash 4.2. The release test is a separate command that precedes each command
+/// holding one of those operators.
+#[test]
+fn the_release_test_precedes_each_conditional_operator_newer_than_bash_3_2() {
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/tool.sh");
+    let text = fs::read_to_string(launcher).expect("the launcher reads");
+    let test = text
+        .lines()
+        .position(|line| line.starts_with("if ((BASH_VERSINFO[0] < 4 "))
+        .expect("the launcher holds the release test");
+    let mut inside = false;
+    let mut found = Vec::new();
+    for (at, line) in text.lines().take(test).enumerate() {
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        for word in line.split_whitespace() {
+            if word.ends_with("[[") {
+                inside = true;
+            } else if word.starts_with("]]") {
+                inside = false;
+            } else if inside && (word == "-R" || word == "-v") {
+                found.push(format!("{}: {line}", at + 1));
+            }
+        }
+    }
+    assert_eq!(found, Vec::<String>::new());
+}
+
 /// Each of rustup's two answers is read line by line. `show` names the host in exactly one line that
 /// starts with `Default host: `, wherever the line stands and whether or not the answer ends in a line
 /// feed. `toolchain list` holds the pinned toolchain where it is the first field of a line, after
@@ -3993,6 +4023,108 @@ fn a_record_read_short_of_its_end_builds_nothing() {
         let row = format!("{record}: a field with no NUL behind the launcher's own");
         refused_unbuilt(&tree, &row, &output, line, "no-clean-shell");
     }
+}
+
+/// Under `C.UTF-8`, NUL terminates a start-record field even when its final byte is a UTF-8 lead byte.
+/// The build receives the trailing lead byte unchanged.
+#[test]
+fn a_field_whose_last_byte_is_a_utf_8_lead_byte_keeps_its_end() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut command = Command::new("/bin/bash");
+    command
+        .args(["--noprofile", "--norc", "-c"])
+        .arg(r#"letter=$'\xc3\xa9'; printf '%s' "${#letter}""#)
+        .env_clear()
+        .env("LC_ALL", "C.UTF-8");
+    let output = finish(command, b"");
+    assert_eq!(
+        text(&output.stderr),
+        "",
+        "the build's bash takes the locale"
+    );
+    assert_eq!(text(&output.stdout), "1", "a letter of two bytes");
+
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let path = tree.default_path();
+    let start = |name: &str, value: &[u8], args: &[&OsStr]| {
+        let mut command = Command::new(bash());
+        command
+            .arg(tree.launcher())
+            .args(args)
+            .current_dir(tree.at("caller"))
+            .env_clear()
+            .env("PATH", &path)
+            .env("LC_ALL", "C.UTF-8")
+            .env(name, OsStr::from_bytes(value));
+        finish(command, b"")
+    };
+    let rows: [(&str, &str, &[u8]); 2] = [
+        (
+            "a value inside the environment's record",
+            "HOME",
+            b"/x/home\xc3",
+        ),
+        (
+            "the last value of the environment's record",
+            "TERM",
+            b"dumb\xf0",
+        ),
+    ];
+    for (build, (row, name, value)) in (1..).zip(rows) {
+        let output = start(name, value, &[OsStr::new("x")]);
+        ran(row, &output, build);
+        assert_eq!(
+            tree.take_log(),
+            tree.resolved(PIN, ("unset", "unset"), build),
+            "{row}"
+        );
+        let given: [(&str, &[u8]); 3] = [
+            ("PATH", path.as_bytes()),
+            ("LC_ALL", b"C.UTF-8"),
+            (name, value),
+        ];
+        let expected: Vec<Vec<u8>> = LISTED
+            .iter()
+            .filter_map(|listed| given.iter().find(|(name, _)| name == listed))
+            .map(|(name, value)| [name.as_bytes(), b"=", value].concat())
+            .collect();
+        let record = fs::read(tree.at("cargo.start")).expect("the build shell's record reads");
+        let fields: Vec<Vec<u8>> = record
+            .split_inclusive(|&byte| byte == 0)
+            .map(|field| {
+                let (end, field) = field.split_last().expect("a field holds its end");
+                assert_eq!(*end, 0, "{row}: the record ends each field in a NUL byte");
+                field.to_vec()
+            })
+            .collect();
+        assert_eq!(fields, expected, "{row}");
+    }
+
+    let row = "the last word of the start's record";
+    let fresh = tree.root.join(OsStr::from_bytes(b"fresh\xe9"));
+    fs::create_dir(&fresh).expect("the directory is made");
+    let words = [
+        OsStr::new("--fresh-build"),
+        fresh.as_os_str(),
+        OsStr::new("x"),
+    ];
+    let output = start("TERM", b"dumb", &words);
+    ran(row, &output, 3);
+    let log = fs::read(tree.at("log")).expect("the log reads");
+    let lines = resolved_fresh(&tree, "<fresh>", 3).join("\n");
+    let (head, tail) = lines
+        .split_once("<fresh>")
+        .expect("the log names the directory");
+    let expected = [
+        head.as_bytes(),
+        fresh.as_os_str().as_bytes(),
+        tail.as_bytes(),
+        b"\n",
+    ]
+    .concat();
+    assert_eq!(log, expected, "{row}");
 }
 
 #[test]

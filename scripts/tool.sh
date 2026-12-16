@@ -8,12 +8,19 @@
 # substitution is absent or is an end of that substitution's pipe. Otherwise it passes a descriptor numbered 10
 # or higher, which `saved` holds and `2>&"$saved"` restores as the caller's standard error for build
 # diagnostics.
-# Bash releases before 4.4 also restore standard error before `refuse` writes its diagnostic.
 if [[ ${1-} == --build ]]; then
   POSIXLY_CORRECT=1
   \unset -f mapfile printf read
   saved=
   [[ ${2-} != [123456789][0123456789]* || ${2-} == *[!0123456789]* ]] || { saved=$2 && \exec 2>&"$saved"; }
+fi
+
+# Bash parses each compound command before executing it. Keeping the release test in a separate command lets
+# bash 3.2 report the refusal and exit before parsing `[[ -R ]]`, which requires bash 4.3.
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
+  printf 'tool.sh: no build outside a clean shell: %s\n' 'bash is older than bash 4.4' >&2 || :
+  [[ ${1-} != --build ]] || printf no-clean-shell || :
+  \exit 126
 fi
 
 # A caller's readonly function named `refuse` blocks this definition, so the `||` branch reports that readonly
@@ -34,10 +41,6 @@ function refuse {
   \exit 126
 }
 
-# Both shells check host prerequisites using bash's version and fixed filesystem paths.
-if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4))); then
-  \refuse 'bash is older than bash 4.4' "${1-}"
-fi
 [[ -f /usr/bin/env && -x /usr/bin/env ]] || \refuse '/usr/bin/env is no executable file' "${1-}"
 [[ -f /bin/bash && -x /bin/bash ]] || \refuse '/bin/bash is no executable file' "${1-}"
 [[ -r /proc/self/cmdline ]] || \refuse '/proc/self/cmdline is not readable' "${1-}"
@@ -282,12 +285,15 @@ prepare() {
 
 # `/proc/self/cmdline` and `/proc/self/environ` hold this process's start arguments and environment entries as
 # NUL-terminated fields. `read -d ''` returns 0 when it consumes a NUL and nonzero at EOF or at a read error, and
-# it leaves any unterminated final field in `field`. The one-byte read leaves `extra` empty at EOF and unchanged
-# after a read error or a failed open.
+# it leaves any unterminated final field in `field`. Under a UTF-8 locale, bash 5.2 can consume a NUL after a
+# UTF-8 lead byte as part of the same character. The shell sets `LC_ALL=C` so `read` recognizes NUL delimiters
+# bytewise. The `read -N 1` probe clears `extra` at EOF. A read error or failed open leaves the `x` sentinel
+# intact.
 if [[ ${1-} == --build ]]; then
   [[ -z $saved ]] || \exec {saved}>&-
   set -uo pipefail
-  argv=() field='' extra=x
+  argv=() field='' extra=x locale=${LC_ALL-} locale_set=${LC_ALL+x}
+  LC_ALL=C
   { while IFS= read -r -d '' field; do argv+=("$field"); done
     read -r -N 1 extra || :; } 2>/dev/null </proc/self/cmdline || :
   [[ -z $extra ]] || \refuse '/proc/self/cmdline is not readable' --build
@@ -297,6 +303,7 @@ if [[ ${1-} == --build ]]; then
     read -r -N 1 extra || :; } 2>/dev/null </proc/self/environ || :
   [[ -z $extra ]] || \refuse '/proc/self/environ is not readable' --build
   [[ -z $field ]] || \refuse "/proc/self/environ is not the launcher's list of names" --build
+  if [[ -n $locale_set ]]; then LC_ALL=$locale; else \unset -v LC_ALL; fi
   set -- /bin/bash --noprofile --norc -- "${BASH_SOURCE[0]}" "$@"
   ((${#argv[@]} == $#)) || \refuse "/proc/self/cmdline is not the launcher's start of the build's shell" --build
   for ((at = 0; at < $#; at++)); do
