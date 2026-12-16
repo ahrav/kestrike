@@ -9,12 +9,12 @@ use std::sync::Arc;
 
 use crate::sim::round::{Act, Actor, afresh, round};
 use crate::storage::owner_fixture::{
-    Device, Shape, SimControl, arena, publish, sequence_storage_with_body,
+    Device, Shape, SimControl, TestPlatform, arena, publish, sequence_storage_with_body, set_clock,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Client as StoreClient;
 use crate::storage::store::sim::{MemLog, Shared};
-use crate::storage::{CacheVersion, EngineBudget};
+use crate::storage::{CacheVersion, EngineBudget, Storage};
 
 use super::client::route::ShardRoutes;
 use super::client::{ClientError, SessionState};
@@ -84,6 +84,8 @@ fn plant(plant: Plant) -> Planted {
 struct Scene<'s, 'm> {
     driver: Driver<'m, LinkEnd<'m>>,
     owner: TestOwner<'s, 'm, 'm>,
+    /// The owner's storage, whose clock a case moves past an object's time to live.
+    storage: &'s Storage<TestPlatform>,
     control: SimControl,
     net: Rc<RefCell<Net<'m>>>,
     routes: Arc<ShardRoutes>,
@@ -186,6 +188,7 @@ fn scene_with(
     let scene = Scene {
         driver,
         owner,
+        storage: &storage,
         control,
         net,
         routes,
@@ -318,6 +321,24 @@ impl<'m> Scene<'_, 'm> {
 
     fn take(&mut self, id: OperationId) -> Taken {
         self.counted(|driver| driver.take(id))
+    }
+
+    /// [`end`](Self::end), with the status of each frame of `kind` the owner sent toward the driver on the way, as the wire carried it.
+    fn end_seeing(&mut self, id: OperationId, rounds: u64, kind: Kind) -> (Terminal, Vec<u16>) {
+        let mut seen = Vec::new();
+        for _ in 0..rounds {
+            self.round();
+            // What the owner sent in this round is in flight toward the driver until the next round's turn.
+            self.net.borrow_mut().retain(0, |bytes| {
+                let header = Message::decode(0, 0, 0, bytes).header;
+                seen.extend(header.filter(|h| h.kind == kind).map(|h| h.status));
+                true
+            });
+            if let Taken::Done(terminal) = self.take(id) {
+                return (terminal, seen);
+            }
+        }
+        panic!("the operation ends within {rounds} rounds");
     }
 
     fn cancel(&mut self, id: OperationId) -> bool {
@@ -1548,6 +1569,74 @@ fn a_turn_whose_receive_filled_its_batch_returns_its_own_time() {
             panic!("the next turn reads the fifth's INVALIDATED");
         };
         assert_eq!(last.outcome, Outcome::Acknowledged);
+        scene.drain();
+    });
+}
+
+/// A `Missing` get names the endpoint and carries no status, whichever status the owner's reply gave: the engine's outcome keeps none. The owner answers a get of a key nothing published with ERROR `Missing`, and a get of an object past its time to live with ERROR `Expired`; both end `Missing`, decided by the endpoint, with no status and no object.
+#[test]
+fn a_missing_get_names_the_endpoint_and_no_status_under_either_wire_status() {
+    let sent = payload(100, 6);
+    scene(0x3155, |mut scene| {
+        scene.open(1);
+        let put = Request::Put {
+            version: CacheVersion(1),
+            metadata_len: 0,
+            body_len: sent.len() as u32,
+            ttl_ms: 1_000,
+        };
+        let published = scene.submit(key(2), put, &sent, 40_000);
+        assert_eq!(scene.end(published, 400).outcome, Outcome::Published);
+        // A record keeps its expiry in whole seconds of the storage's clock, which moves an hour on.
+        set_clock(scene.storage, &[Some(3_600_000_000_000)]);
+        for (name, status) in [(key(1), Status::Missing), (key(2), Status::Expired)] {
+            let id = scene.submit(name, Request::Get, &[], 40_000);
+            let (terminal, errors) = scene.end_seeing(id, 100, Kind::Error);
+            assert_eq!(errors, [status as u16], "the owner's reply on the wire");
+            assert_eq!(
+                (
+                    terminal.outcome,
+                    terminal.status,
+                    terminal.endpoint,
+                    terminal.object
+                ),
+                (Outcome::Missing, None, Some(0), None),
+                "a get the owner answered {status:?}"
+            );
+        }
+        scene.drain();
+    });
+}
+
+/// A put the owner's own PUT ERROR settled as unknown ends `Unknown` with no endpoint and no status: the engine's outcome names no reply there. The link loses the put's BEGIN, the caller cancels the put, and the owner, which holds no record of it, answers the engine's CANCEL with PUT ERROR `UnknownOutcome`. The put ends within a few rounds of that reply, long before the engine's own resends are spent.
+#[test]
+fn a_put_the_owner_settled_as_unknown_names_no_endpoint_and_no_status() {
+    let sent = payload(20_000, 4);
+    scene(0x0C8, |mut scene| {
+        scene.open(1);
+        let rule = Rule::new(Selector::Kind(Kind::PutBegin), Effect::Drop);
+        let chain = Chain::new(vec![rule], &[], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let put = Request::Put {
+            version: CacheVersion(1),
+            metadata_len: 0,
+            body_len: sent.len() as u32,
+            ttl_ms: 60_000,
+        };
+        let id = scene.submit(key(2), put, &sent, 40_000);
+        scene.round();
+        scene.round();
+        assert!(scene.cancel(id), "a pending put takes its cancel");
+        let (terminal, errors) = scene.end_seeing(id, 20, Kind::PutError);
+        assert_eq!(
+            errors,
+            [Status::UnknownOutcome as u16],
+            "the owner's own reply settled the put"
+        );
+        assert_eq!(
+            (terminal.outcome, terminal.status, terminal.endpoint),
+            (Outcome::Unknown, None, None)
+        );
         scene.drain();
     });
 }

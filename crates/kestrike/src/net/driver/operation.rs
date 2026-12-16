@@ -174,9 +174,9 @@ pub struct Object {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Terminal {
     pub outcome: Outcome,
-    /// The status of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it; `None` under every other outcome. A `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said the outcome is unknown: the engine's outcome keeps neither.
+    /// The status the engine's outcome carries: of a `Pressure` or `Failed` get as the engine decided it, and of a `Failed` put as the owner gave it. `None` says the driver observed no status, never that the owner gave none: a `Missing` get carries none whichever status the owner's reply gave, and an `Unknown` put none also where the owner's own PUT ERROR said it could not tell.
     pub status: Option<Status>,
-    /// The index of the endpoint whose reply decided the operation; `None` where the deadline, a cancel, an admission refusal, or the engine's own wait or session end decided it, and for an `Unknown` put also where the owner's own PUT ERROR said the outcome is unknown, since the engine's outcome names no reply there.
+    /// The index of the endpoint whose reply decided the operation, where the engine's outcome names one. `None` says the driver observed no deciding reply, never that the owner sent none: it stands where the deadline, a cancel, an admission refusal, or the engine's own wait or session end decided the operation, and for an `Unknown` put also where the owner's own PUT ERROR said it could not tell.
     pub endpoint: Option<u32>,
     /// The object of a `Complete` get; `None` under every other outcome.
     pub object: Option<Object>,
