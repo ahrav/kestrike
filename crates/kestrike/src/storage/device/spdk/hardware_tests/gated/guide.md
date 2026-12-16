@@ -210,7 +210,8 @@ that covers a settled piece is judged as one unit where it is one command of at 
 pieces read as that write's, or all read as they stood under it. A third image fails, and so does a mix of
 pieces that each read as one of the two writes'. The unit's pieces that no completed write stands under are
 read with it. They must read as that write's beside settled pieces that do, and pass with any bytes beside
-settled pieces that read as they stood: the record states no earlier content for them, so the reading cannot
+settled pieces that read as they stood, where the read gave the piece whole: the record states no earlier
+content for them, so the reading cannot
 tell that write's bytes there from bytes an earlier cycle left. The bound is the
 exercise's judged unit, taken from the gated shape's buffer, the most bytes of one payload write; it states
 nothing of the device's own atomic write size. A longer write with no seen terminal, and two such writes over

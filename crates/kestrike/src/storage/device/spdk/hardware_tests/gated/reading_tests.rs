@@ -1026,6 +1026,21 @@ fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settle
         assert_eq!((judged.len(), unsettled), (4, 2), "{what}");
         assert_eq!(failed, fails, "{what}");
     }
+    // A read that gives no whole piece is no read of it, also where no completed write stands under the
+    // piece: the unit's third piece read short fails beside settled pieces that read as they stood.
+    let (_, judged) = replayed(&record(&partly)).unwrap();
+    for given in [0, PIECE - 1] {
+        let mut short = Stored::of(&[&under[..], &other[..]].concat());
+        short.short = Some((2 * UNIT, given));
+        let cut = observed(&mut short, &judged);
+        let failed = Failed {
+            write: 1,
+            start: 2 * UNIT,
+            len: PIECE as u32,
+            given: given as u32,
+        };
+        assert_eq!((cut.read, cut.failed), (4, Some(failed)), "{given} bytes");
+    }
     let fresh = [write(0, 0, &a)];
     assert_eq!(replayed(&record(&fresh)).unwrap().1, Vec::new());
 

@@ -358,7 +358,8 @@ impl Observed {
 
 /// `observed` reads each piece of `judged` through `medium`, one unit of [`PIECE`] bytes a read, and holds the
 /// piece's bytes to the images the record admits for it: the completed write's digest, or a later write's
-/// where one with no seen terminal covers the piece. A short read counts as a piece the device does not hold.
+/// where one with no seen terminal covers the piece. A short read counts as a piece the device does not hold,
+/// also for a piece of a unit that no completed write stands under.
 /// The pieces of a later write judged as one unit pass only where all of them read as that write's or all as
 /// they stood under it; the first of them that reads as other than it stood fails once another reads as other
 /// than the later write's. The reads end at the first unit the medium gives no read of.
@@ -391,7 +392,10 @@ fn watched(
             let len = stated.len as usize;
             given >= len && sha256_of(&unit[..len]) == stated.sha256
         };
-        let stood = piece.settled.as_ref().is_none_or(reads);
+        // A piece no completed write stands under has no digest to read as it stood, and still must read whole.
+        let stated = piece.settled.as_ref().or(piece.later.first());
+        let short = stated.is_some_and(|stated| given < stated.len as usize);
+        let stood = !short && piece.settled.as_ref().is_none_or(reads);
         let landed = piece.later.iter().any(reads);
         let failed = match piece.later.first() {
             Some(later) if piece.whole => {
