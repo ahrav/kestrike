@@ -13,7 +13,9 @@
 //! - RECORD-BEFORE-PARK: a hold parks the owner's thread only behind a published record of its turn.
 //! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words, the lenses and, where it was given
 //!   `loss`, the owner's own reading of its device's loss. It submits no command, completes none and changes no
-//!   slot.
+//!   slot. The reading of a loss is `Owner::lost`, whose first true answer withdraws the storage's readiness
+//!   attempt; on the turn of the loss the watch's call can be that first answer, ahead of the serving loop's own
+//!   reading on the same turn.
 //! - EARLIER-ARMS-NOTHING: a start behind an earlier accepted open of its cycle arms no hold; its owner states the
 //!   reuse of the earlier start's recorded ranges.
 //! - LOSS-ONCE: a watch that was given `loss` samples one turn, the first on which the owner reads its device as
@@ -77,7 +79,7 @@ pub(crate) enum Instant {
     /// The fill refills its filled keys behind the pattern's last act until it is ended.
     Streaming,
     /// The owner records the device loss it reports: what stood at the turn of the loss, the serving loop's exit
-    /// and the outcome of the driver's stop.
+    /// and the outcome of the tenure's stop.
     Loss,
 }
 
@@ -482,8 +484,9 @@ impl Record {
     }
 }
 
-/// The outcome of the driver's stop behind a tenure. `cut` reads null behind a clean stop and else holds the cut's
-/// word; `unproven` tells that the stop is not proven, so the owner parts with its stop mark standing.
+/// The outcome of a tenure's stop, in the tenure's own words. `cut` reads null behind a clean stop and else holds
+/// the cut's words, the serving loop's cut ahead of the driver's where both stand; `unproven` tells that the stop
+/// is not proven, so the owner parts with its stop mark standing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stop {
@@ -508,7 +511,7 @@ impl Stop {
 /// which is the turn the serving loop ends on. `journal` and `owed` read null together where that turn's one try
 /// at the journal failed, as it does while another thread holds the capture mutex; `owed` is counted as in
 /// [`Record`], against that turn's persisted prefix. `exit` is the serving loop's exit in the owner's words, and
-/// `stop` the outcome of the driver's stop behind it.
+/// `stop` the outcome of the tenure's stop behind it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Lost {
@@ -622,9 +625,9 @@ pub(super) fn exited(exit: impl FnOnce() -> String) {
     });
 }
 
-/// `stopped` tells the thread's watch the outcome of the driver's stop behind the tenure, and a watch that holds
-/// a loss's sample and the serving loop's exit then hands `publish` its loss record. With no watch installed it
-/// reads [`WATCH`] and returns.
+/// `stopped` tells the thread's watch the outcome of the tenure's stop, behind the driver's stop, and a watch that
+/// holds a loss's sample and the serving loop's exit then hands `publish` its loss record. With no watch installed
+/// it reads [`WATCH`] and returns.
 pub(super) fn stopped(stopped: &Stopped, publish: &dyn Fn(&str, &[u8]) -> io::Result<()>) {
     WATCH.with_borrow_mut(|watch| {
         if let Some(watch) = watch {
@@ -766,8 +769,8 @@ impl Watch {
     }
 
     /// `stopped` publishes the loss record once, for a loss whose serving loop has returned: the sample of the
-    /// turn of the loss, the loop's exit and the outcome of the driver's stop. A record that `publish` refuses is
-    /// told and stays unwritten.
+    /// turn of the loss, the loop's exit and the outcome of the tenure's stop. A refusal of `publish` is told, and
+    /// the watch hands the record over no second time.
     fn stopped(&mut self, stopped: &Stopped, publish: &dyn Fn(&str, &[u8]) -> io::Result<()>) {
         let taken = self.loss.take();
         let Some(Loss {

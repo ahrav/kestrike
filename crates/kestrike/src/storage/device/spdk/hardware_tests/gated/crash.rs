@@ -440,7 +440,7 @@ impl Interrupted {
     /// The count of the start's acknowledged acts that a recovery owes, and `None` where no record of the start
     /// states one. For a start that was armed with `loss` it is the loss record's count, of the turn of the
     /// loss; where that record states none, and for every other start, it is the count of the owner's record of
-    /// an instant or an ask, which is of an earlier turn of the same session and so no greater.
+    /// an instant or an ask, which is of that turn or an earlier one of the same session and so no greater.
     fn owed(&self) -> Option<u64> {
         let lost = (self.loss.as_ref()).filter(|_| self.instant() == Some(Instant::Loss));
         (lost.and_then(|loss| loss.owed)).or(self.record.as_ref().map(|record| record.owed))
@@ -980,8 +980,8 @@ impl<S: Signals> Units for Killing<'_, '_, S> {
 }
 
 /// The base and the binder of a command that ends a cycle's tenure as the standing stop runs: behind the cell's
-/// guard of the caller and the state path, with the base of a stop, which admits a device node that cannot be
-/// read, and the binder of a stop.
+/// guard of the caller and the state path, with the base of a stop, which admits a state path where the cell's
+/// device directory could not be read, and the binder of a stop.
 fn stopping(var: Var<'_>, host: &Host) -> Result<(Base, Box<dyn commands::Owner>), String> {
     let placed = &super::super::cell::inputs::placed;
     let base = Reader(var).stop_base_by(placed)?;
@@ -990,8 +990,9 @@ fn stopping(var: Var<'_>, host: &Host) -> Result<(Base, Box<dyn commands::Owner>
     Ok((base, binder))
 }
 
-/// The words of the custody mark that stands in the cycle's state directory: a stop mark of this boot, a
-/// malformed one, or an unreadable boot id on a host that takes custody early. `None` where none stands.
+/// The words of the custody mark that stands in the cycle's state directory: the words of each refusal of
+/// `marked`, as for a stop mark of this boot and for a mark or a boot id that is malformed, or an unreadable boot
+/// id on a host that takes custody early. `None` where no mark stands and where the mark is another boot's.
 fn standing_mark(base: &Base, (boot, no_iommu): (Option<&str>, bool)) -> Option<String> {
     match marked(&base.state, boot.unwrap_or("")) {
         Err(mark) => Some(mark),
@@ -1131,9 +1132,11 @@ pub(crate) fn loss_command(var: Var<'_>) -> i32 {
 /// refused and where the stop exits 2; 1 with no line where no loss record stands inside the limit or the record
 /// is refused; 0 where its own two lines, `LOSS` and `MARK`, are printed, the last listing shows no live unit and
 /// the stop reached its release, which prints `RELEASE`; and 1 otherwise, with each reason told: a unit that
-/// stays live, a stop that ended ahead of its release, or one of its own two lines unprinted. Neither a mark that
-/// stands nor what the release answers changes the exit: behind a device that is gone the driver's stop is
-/// unproven, so the owner parts with its mark standing and the release is refused.
+/// stays live, a stop that ended ahead of its release, or one of its own two lines unprinted. A mark that stands
+/// and what the release answers leave exit 0 as it is: behind a device that is gone the driver's stop is
+/// unproven, so the owner parts with its mark standing and the release is refused. A stop that refuses ahead of
+/// its release exits 2, and 1 beside a custody mark that stands, and `loss_run` exits the same, behind its
+/// `LOSS` line.
 pub(crate) fn loss_run<U: Units>(
     base: &Base,
     units: U,
