@@ -412,8 +412,9 @@ records it on the arrival's ticket that the Deviation names, which stays open wi
      mark is not set, and the handler goes to act 8 the same. Every other answer inside the Timeout's bound that does
      not verify the reference, and a question unanswered at that bound, set no mark and leave the reference current:
      the handler goes to act 8.
-  8. Ask `{escalation_owner}` for this step's escalation under the record's key, and note the references, the marks
-     and the namings that the record holds at the question. The question accepts an escalation of this C1 record
+  8. Ask `{escalation_owner}` for this step's escalation under the record's key, and note the references, the marks,
+     the namings and the notes that the outcome of a send is unknown that the record holds at the question. The
+     question accepts an escalation of this C1 record
      alone: an escalation of the same entry that another step or another guide sent, or that this step sent as the
      escalation of no C1 record, is added to the C1 record as evidence and holds back nothing. Each write of this act
      behind its question is one conditional write, as act 4's claim is: it changes the record only where no other
@@ -643,10 +644,11 @@ records it on the arrival's ticket that the Deviation names, which stays open wi
   alarm it names each label of that row's condition as a candidate, with the words that the label is unread. For an
   entry that gives no key the escalation carries the entry with the fields read from it and the words that the entry
   gives no key.
-- **Retry or reconcile:** none, beside the one search that act 4 states behind a claim that `{evidence_store}` refuses
-  for another cause or that has no answer, the one return to the Precondition's acts 6 to 8 that act 8 states, the one
-  follow-up that act 7 states behind an attachment that `{escalation_owner}` refuses or does not confirm, and the one
-  follow-up that the Deviation states behind a send that returns no reference.
+- **Retry or reconcile:** none, beside the one search that act 4 states behind a claim that finds a record under the
+  key, that `{evidence_store}` refuses for another cause or that has no answer, the one return to the Precondition's
+  acts 6 to 8 that act 8 states, the one follow-up that act 7 states behind an attachment that `{escalation_owner}`
+  refuses or does not confirm, and the one follow-up that the Deviation states behind a send that returns no
+  reference.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the entry, its refusal and its cause and, where it carries `entries.retention`, its `slot_withheld`,
   `unread_units` and `suffix_unread` counts, the host's architecture, the configured clock contract, the paths,
