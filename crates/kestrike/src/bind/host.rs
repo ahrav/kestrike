@@ -867,9 +867,11 @@ where
 ///
 /// The test errs toward `true`. It takes the word after every word spelled
 /// as one of a file's keywords as resolved through that file, whether or
-/// not `ip` reads that position as the attribute, takes each part of a word
-/// holding `/` apart, as `ip` does for a pair of realms, and takes a word
-/// that opens with a digit or a sign as a number. A type of service is a
+/// not `ip` reads that position as the attribute, and takes a word that
+/// opens with a digit or a sign as a number. It takes a realm's word apart
+/// at its first `/`, where `ip` reads a pair of realms and resolves each
+/// side in turn, and the word of every other file whole, as `ip` resolves
+/// it: a name that holds `/` is one name there. A type of service is a
 /// number as well where its word is hexadecimal digits alone, as `c` or
 /// `a0`: `ip` reads a type of service no name matches in base 16, with or
 /// without `0x`, where it reads the other three in the base their first
@@ -882,10 +884,11 @@ pub(crate) fn rereads_name_after_number(read: &[Vec<&str>], command: &[&str]) ->
         &["tos", "dsfield", "tc"],
     ];
     fn resolved<'w>(command: &[&'w str], keywords: &[&str]) -> Vec<&'w str> {
+        let sides = if keywords.contains(&"realm") { 2 } else { 1 };
         command
             .windows(2)
             .filter(|pair| keywords.contains(&pair[0]))
-            .flat_map(|pair| pair[1].split('/'))
+            .flat_map(|pair| pair[1].splitn(sides, '/'))
             .collect()
     }
     FILES.iter().any(|keywords| {

@@ -5657,9 +5657,13 @@ fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
 /// resolved. The state lasts for the process: every command of one
 /// `ip -batch` shares it. `ip` reads a word as a number when it is decimal,
 /// or hexadecimal after `0x`, and a type of service that no name matches
-/// in base 16 whatever opens it, so `c` and `a0` are numbers there.
+/// in base 16 whatever opens it, so `c` and `a0` are numbers there. It
+/// reads a realm's word as a pair at its first `/` and resolves each side
+/// in turn, and resolves the word of every other attribute whole.
 fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
-    /// The slot of the type of service among the four attributes.
+    /// The slots of the realm and of the type of service among the four
+    /// attributes.
+    const REALM: usize = 2;
     const TOS: usize = 3;
     let numbered = |slot: usize, word: &str| {
         let hexadecimal = |digits: &str| u32::from_str_radix(digits, 16).is_ok();
@@ -5699,8 +5703,9 @@ fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
                 else {
                     continue;
                 };
-                // A realm word may hold a source and a destination realm, each resolved in turn.
-                for word in text.split('/') {
+                // A realm word may hold a source and a destination realm, each resolved in turn; a
+                // word of another attribute is one name or number, whatever it holds.
+                for word in text.splitn(if slot == REALM { 2 } else { 1 }, '/') {
                     match &mut kept[slot] {
                         Some((name, stale)) if *name == word => misread |= *stale,
                         Some((_, stale)) if numbered(slot, word) => *stale = true,
@@ -5819,6 +5824,37 @@ fn a_named_type_of_service_replayed_after_a_bare_hexadecimal_one_keeps_its_own_n
     );
 }
 
+/// A type of service is one whole word to `ip`, which takes a realm's word
+/// alone apart at `/`. On a host whose table names a type of service
+/// `0x0c/0x0c`, a route under that name, a route at the number `0x0c` and
+/// a third under the name again are a name, a number and the name read
+/// again, and one `ip` process would write the third at the number 12. So
+/// the third opens a process of its own, as the second `bulk` does behind
+/// `0x0c` in the control.
+#[test]
+fn a_type_of_service_named_with_a_slash_replayed_after_a_number_keeps_its_own_number() {
+    let [first, second] = TWO_PREFIX_ROUTES;
+    for name in ["0x0c/0x0c", "bulk"] {
+        let processes = released_processes(&format!(
+            "{first}\n10.0.2.0/24 tos {name} scope link\n10.0.4.0/24 tos 0x0c scope link\n\
+             10.0.5.0/24 tos {name} scope link\n{second}\n"
+        ));
+        let again = format!("ip route replace 10.0.5.0/24 tos {name} scope link dev if6");
+        let opened: Vec<&String> = (processes.iter())
+            .filter_map(|commands| commands.first())
+            .collect();
+        assert!(
+            opened.contains(&&again),
+            "the second `tos {name}` opens a process: {processes:#?}"
+        );
+        let misread = first_misread_name(&processes);
+        assert!(
+            misread.is_none(),
+            "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+        );
+    }
+}
+
 /// The same hazard through the scope: a link route at a scope number the
 /// host does not name, listed between two `scope link` routes, makes one
 /// `ip` process write the later prefix route at that number. The kernel then
@@ -5931,6 +5967,8 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
         ("scope link", "scope 100"),
         ("tos AF11 scope link", "tos 0x10 scope link"),
         ("dsfield AF11 scope link", "tos 0x10 scope link"),
+        ("tos 0x0c/0x0c scope link", "tos 0x0c scope link"),
+        ("scope 7/7", "scope 7"),
         ("scope link realm red", "scope link realm 9"),
     ] {
         let named = format!("ip route replace 10.0.1.0/24 {first} dev if6");
