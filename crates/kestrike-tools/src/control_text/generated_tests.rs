@@ -8,9 +8,9 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use super::{GENERATED, list, spliced};
-use crate::control_text::Reader;
+use super::{GENERATED, KEYWORDS, list, spliced};
 use crate::control_text::roots::read_source;
+use crate::control_text::{Reader, Start};
 use crate::paths::tests::Scratch;
 
 const TOOLS_INCLUDE: &str = "include!(concat!(env!(\"OUT_DIR\"), \"/tools.rs\"));\n";
@@ -30,10 +30,16 @@ fn written(top: &Path, files: &[(&str, &str)]) {
 /// holds the same includes and is no tools package.
 fn planted(name: &str) -> Scratch {
     let top = Scratch::new(name);
+    planted_under(&top.0);
+    top
+}
+
+/// The files of [`planted`], written under the directory `top`.
+fn planted_under(top: &Path) {
     let tools_root = format!("//! Tools.\n{TOOLS_INCLUDE}");
     let cases_root = format!("//! Cases.\n{CASES_INCLUDE}\n#[test]\nfn rooted() {{}}\n");
     written(
-        &top.0,
+        top,
         &[
             ("crates/kestrike-tools/Cargo.toml", "[package]\n"),
             ("crates/kestrike-tools/src/lib.rs", "pub mod tools;\n"),
@@ -73,7 +79,6 @@ fn planted(name: &str) -> Scratch {
             ("crates/other/tests/single.rs", "#[test]\nfn holds() {}\n"),
         ],
     );
-    top
 }
 
 /// The lines of a file the build script generated that declare a module: every line but its
@@ -86,9 +91,10 @@ fn declared_lines(generated: &str) -> String {
 }
 
 /// The build script wrote `OUT_DIR/tools.rs` and `OUT_DIR/cases.rs` for this build of the
-/// package. The restated rule, given the package's directory as Cargo names it, writes the same
-/// module declarations byte for byte, and the control-text reader reads each including file with
-/// them in the include's place, so the reader's tool modules and cases are the build's own.
+/// package. Rendering the modules from `list` reproduces the script's declarations byte for
+/// byte. The splice declares the same modules in the same order, and each root it names, joined
+/// to the including file's directory, is the script's root. The control-text reader reads each
+/// including file with those declarations in place.
 #[test]
 fn the_restated_rule_declares_the_modules_the_build_script_wrote_for_the_checkout() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -97,59 +103,88 @@ fn the_restated_rule_declares_the_modules_the_build_script_wrote_for_the_checkou
         include_str!(concat!(env!("OUT_DIR"), "/cases.rs")),
     ];
     for (generated, wrote) in GENERATED.iter().zip(wrote) {
+        let file = generated.file;
+        let listed = package.join(generated.directory);
+        let modules = list(&listed, generated.skip, generated.taken).unwrap();
+        assert!(modules.len() >= 2, "{file}");
+        let visibility = if generated.public { "pub " } else { "" };
+        let script: String = modules
+            .iter()
+            .map(|module| {
+                let (root, id) = (&module.root, &module.id);
+                format!("#[path = {root:?}]\n{visibility}mod {id};\n")
+            })
+            .collect();
+        assert_eq!(script, declared_lines(wrote), "{file}");
+        let includer = package.join(generated.includer);
+        let directory = includer.parent().unwrap();
         let declared = generated.declarations(package).unwrap();
-        assert!(declared.lines().count() >= 4, "{}", generated.file);
-        assert_eq!(declared, declared_lines(wrote), "{}", generated.file);
-        // The control-text reader reads the including file with those declarations in place.
-        let read = read_source(&package.join(generated.includer)).unwrap();
+        let mut lines = declared.lines();
+        for module in &modules {
+            let path = lines.next().unwrap();
+            let relative = path.strip_prefix("#[path = \"");
+            let relative = relative.and_then(|rest| rest.strip_suffix("\"]"));
+            let relative = relative.unwrap_or_else(|| panic!("{file}: {path}"));
+            assert_eq!(directory.join(relative), Path::new(&module.root), "{file}");
+            let declaration = format!("{visibility}mod {};", module.id);
+            assert_eq!(lines.next(), Some(&*declaration), "{file}");
+        }
+        assert_eq!(lines.next(), None, "{file}");
+        let read = read_source(&includer).unwrap();
         let read = read.expect("the including file reads");
-        assert!(read.contains(declared.trim_end()), "{}", generated.file);
+        assert!(read.contains(declared.trim_end()), "{file}");
     }
 }
 
 /// An include reads as its declarations in the one file of a tools package that includes that
-/// list, at a line's start and in code. The same line in another package, in another file of the
-/// tools package, in a comment or in a string, and an include of another generated file, each
-/// stay as written.
+/// list, at a line's start, in code and outside every block. Each generated `#[path]` names a
+/// module file relative to the including file's directory, so the text is the same under any
+/// top directory. The same line in another package, in another file of the tools package, in a
+/// comment, a string or a block, and an include of another generated file, each stay as written.
 #[test]
 fn an_include_reads_as_its_declarations_in_its_own_file_of_a_tools_package_alone() {
     let top = planted("generated-spliced");
     let package = top.0.join("crates").join(TOOLS);
     let tools = package.join("src/tools");
     let spliced_at = |path: &Path, text: &str| spliced(text.to_owned(), path).unwrap();
-    let root = fs::read_to_string(tools.join("mod.rs")).unwrap();
-    let alpha = tools.join("alpha.rs");
-    let beta = tools.join("beta/mod.rs");
+    let tools_root = fs::read_to_string(tools.join("mod.rs")).unwrap();
     let declared =
-        format!("#[path = {alpha:?}]\npub mod alpha;\n#[path = {beta:?}]\npub mod beta;\n");
-    assert_eq!(
-        spliced_at(&tools.join("mod.rs"), &root),
-        root.replace(TOOLS_INCLUDE, &declared)
-    );
+        "#[path = \"alpha.rs\"]\npub mod alpha;\n#[path = \"beta/mod.rs\"]\npub mod beta;\n";
+    let tools_read = tools_root.replace(TOOLS_INCLUDE, declared);
+    assert_eq!(spliced_at(&tools.join("mod.rs"), &tools_root), tools_read);
     let cases = package.join("tests");
-    let (grouped, single) = (cases.join("grouped/mod.rs"), cases.join("single.rs"));
     let declared =
-        format!("#[path = {grouped:?}]\nmod grouped;\n#[path = {single:?}]\nmod single;\n");
-    let root = fs::read_to_string(cases.join("tools.rs")).unwrap();
-    assert_eq!(
-        spliced_at(&cases.join("tools.rs"), &root),
-        root.replace(CASES_INCLUDE, &declared)
-    );
-    let indented = format!("mod held {{\n    {TOOLS_INCLUDE}}}\n");
-    let read = spliced_at(&tools.join("mod.rs"), &indented);
-    assert!(
-        read.contains("pub mod alpha;") && !read.contains("include!"),
-        "{read}"
-    );
-    // The script writes a root as a string literal, and the walk reads a literal's text as the
-    // path, so a root that a literal would escape is refused.
-    let quoted = top.0.join("a\"b/crates").join(TOOLS).join("src/tools");
-    fs::create_dir_all(&quoted).unwrap();
-    file(&quoted, "alpha.rs");
-    let refused = spliced(TOOLS_INCLUDE.to_owned(), &quoted.join("mod.rs")).unwrap_err();
-    assert_eq!(refused.path(), quoted.join("alpha.rs"));
-    let words = refused.error().to_string();
-    assert!(words.contains("a string literal escapes"), "{words}");
+        "#[path = \"grouped/mod.rs\"]\nmod grouped;\n#[path = \"single.rs\"]\nmod single;\n";
+    let cases_root = fs::read_to_string(cases.join("tools.rs")).unwrap();
+    let cases_read = cases_root.replace(CASES_INCLUDE, declared);
+    assert_eq!(spliced_at(&cases.join("tools.rs"), &cases_root), cases_read);
+    let escaped = "a\"b\\c\u{301} target_arch";
+    let odd = top.0.join(escaped);
+    planted_under(&odd);
+    let odd_package = odd.join("crates").join(TOOLS);
+    for (includer, root, read) in [
+        ("src/tools/mod.rs", &tools_root, &tools_read),
+        ("tests/tools.rs", &cases_root, &cases_read),
+    ] {
+        let text = spliced_at(&odd_package.join(includer), root);
+        assert_eq!(&text, read, "{includer}");
+        for part in [escaped, "\\", "\u{301}", "target_arch"] {
+            assert!(!text.contains(part), "{includer}: {part:?} in {text}");
+        }
+    }
+    let mut reader = Reader::new(&odd);
+    let name = OsStr::new(TOOLS);
+    let tool = "tools::beta::tests::holds";
+    assert!(reader.declares_test(tool, name).unwrap());
+    let text = reader.control_text(tool, name).unwrap();
+    assert!(text.contains("assert!(beta());"), "{text}");
+    let case = "grouped::inner::holds";
+    let declared = reader.declares_test_from(case, name, Start::Target("tools"));
+    assert!(declared.unwrap());
+    let text = reader
+        .control_text_from(case, name, Start::Target("tools"))
+        .unwrap();
+    assert!(text.contains("assert!(grouped());"), "{text}");
     let other = top.0.join("crates/other");
     for (path, text) in [
         (other.join("src/tools/mod.rs"), TOOLS_INCLUDE.to_owned()),
@@ -168,6 +203,10 @@ fn an_include_reads_as_its_declarations_in_its_own_file_of_a_tools_package_alone
             TOOLS_INCLUDE.replace("tools.rs", "judges.rs"),
         ),
         (tools.join("mod.rs"), format!("fn f() {{}} {TOOLS_INCLUDE}")),
+        (
+            tools.join("mod.rs"),
+            format!("mod held {{\n    {TOOLS_INCLUDE}}}\n"),
+        ),
         (tools.join("mod.rs"), "pub mod alpha;\n".to_owned()),
     ] {
         assert_eq!(
@@ -212,9 +251,11 @@ fn a_planted_tools_package_resolves_a_tool_s_test_and_a_case_s_test() {
         ("grouped::inner::holds", "assert!(grouped());"),
         ("rooted", "fn rooted() {}"),
     ] {
-        let declared = reader.declares_test_from(id, tools, Some("tools"));
+        let declared = reader.declares_test_from(id, tools, Start::Target("tools"));
         assert!(declared.unwrap(), "{id}");
-        let text = reader.control_text_from(id, tools, Some("tools")).unwrap();
+        let text = reader
+            .control_text_from(id, tools, Start::Target("tools"))
+            .unwrap();
         assert!(
             text.starts_with("#[test]") && text.contains(body),
             "{id}: {text}"
@@ -228,14 +269,16 @@ fn a_planted_tools_package_resolves_a_tool_s_test_and_a_case_s_test() {
         ("tools::alpha::tests::holds", "tools"),
         ("single::holds", "absent"),
     ] {
-        let declared = reader.declares_test_from(id, tools, Some(target));
+        let declared = reader.declares_test_from(id, tools, Start::Target(target));
         assert!(!declared.unwrap(), "{id} in {target}");
-        let text = reader.control_text_from(id, tools, Some(target)).unwrap();
+        let text = reader
+            .control_text_from(id, tools, Start::Target(target))
+            .unwrap();
         assert_eq!(text, "", "{id} in {target}");
     }
     let other = OsStr::new("other");
     assert!(!reader.declares_test("tools::alpha::holds", other).unwrap());
-    let declared = reader.declares_test_from("single::holds", other, Some("tools"));
+    let declared = reader.declares_test_from("single::holds", other, Start::Target("tools"));
     assert!(!declared.unwrap());
     for (krate, target) in [
         ("*", "tools"),
@@ -243,7 +286,8 @@ fn a_planted_tools_package_resolves_a_tool_s_test_and_a_case_s_test() {
         (TOOLS, "a/b"),
         (TOOLS, ".."),
     ] {
-        let refused = reader.declares_test_from("single::holds", OsStr::new(krate), Some(target));
+        let refused =
+            reader.declares_test_from("single::holds", OsStr::new(krate), Start::Target(target));
         let kind = refused.unwrap_err().error().kind();
         assert_eq!(kind, std::io::ErrorKind::InvalidInput, "{krate} {target}");
     }
@@ -270,15 +314,17 @@ fn the_checkout_s_tools_package_resolves_a_tool_s_test_and_a_case_s_test() {
         "readiness_words::walking::every_word_row_of_the_tables_holds",
         "every_entry_of_tests_is_a_case",
     ] {
-        let declared = reader.declares_test_from(id, tools, Some("tools"));
+        let declared = reader.declares_test_from(id, tools, Start::Target("tools"));
         assert!(declared.unwrap(), "{id}");
         let name = id.rsplit("::").next().unwrap();
-        let text = reader.control_text_from(id, tools, Some("tools")).unwrap();
+        let text = reader
+            .control_text_from(id, tools, Start::Target("tools"))
+            .unwrap();
         assert!(text.contains(&format!("fn {name}()")), "{id}: {text}");
         assert!(!reader.declares_test(id, tools).unwrap(), "{id}");
     }
     let absent = "readiness_words::walking::no_such_case";
-    let declared = reader.declares_test_from(absent, tools, Some("tools"));
+    let declared = reader.declares_test_from(absent, tools, Start::Target("tools"));
     assert!(!declared.unwrap());
 }
 
@@ -442,11 +488,76 @@ fn a_refused_entry_fails_each_lookup_that_reads_its_including_file() {
     assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
     let words = refused.error().to_string();
     assert!(words.contains("one of [\"std\", \"tests\"]"), "{words}");
-    let refused = reader.control_text_from("single::holds", tools, Some("tools"));
+    let refused = reader.control_text_from("single::holds", tools, Start::Target("tools"));
     let refused = refused.unwrap_err();
     assert_eq!(refused.path(), package.join("tests/tools"));
     let words = refused.error().to_string();
     assert!(words.contains("one of [\"std\", \"tools\"]"), "{words}");
     assert!(!reader.declares_test("absent::holds", tools).unwrap());
     assert!(!reader.declares_test("tools", tools).unwrap());
+}
+
+/// Rust applies an outer attribute on an include to every module of the included list, and the
+/// declarations would carry it on the first alone, so the second module's test would read as
+/// built where the attribute excludes it. The read is refused with the including file's path,
+/// for an attribute on one line, for one that spans lines and for one with a doc comment between
+/// it and the include, through the splice and through the reader. An inner attribute, which
+/// applies to the whole file, reads on.
+#[test]
+fn an_outer_attribute_on_a_generated_include_is_refused() {
+    let top = planted("generated-attributed");
+    let includer = top.0.join("crates").join(TOOLS).join("tests/tools.rs");
+    let tools = OsStr::new(TOOLS);
+    for attribute in [
+        "#[cfg(any())]\n",
+        "#[cfg(any(\n    target_arch = \"x86_64\",\n    target_arch = \"aarch64\",\n))]\n",
+        "#[cfg(any())]\n/// Cases.\n",
+    ] {
+        let text = format!("{attribute}{CASES_INCLUDE}");
+        let refused = spliced(text.clone(), &includer).expect_err(attribute);
+        assert_eq!(refused.path(), includer, "{attribute}");
+        assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
+        let words = refused.error().to_string();
+        assert!(
+            words.contains("an outer attribute on the include"),
+            "{words}"
+        );
+        fs::write(&includer, &text).unwrap();
+        let mut reader = Reader::new(&top.0);
+        let refused = reader.declares_test_from("single::holds", tools, Start::Target("tools"));
+        assert_eq!(refused.expect_err(attribute).path(), includer);
+    }
+    let text = format!("#![allow(dead_code)]\n/// Cases.\n{CASES_INCLUDE}");
+    let read = spliced(text.clone(), &includer).unwrap();
+    assert!(read.ends_with("mod single;\n"), "{read}");
+    fs::write(&includer, &text).unwrap();
+    let mut reader = Reader::new(&top.0);
+    let declared = reader.declares_test_from("single::holds", tools, Start::Target("tools"));
+    assert!(declared.unwrap());
+}
+
+/// The keyword list is the build script's, word for word, and each row of the generated files
+/// holds the directory, the skipped entry and the reserved names of the script's own call of its
+/// `list`, as the script's text states them. A word added to or removed from one list alone
+/// fails this case.
+#[test]
+fn the_keywords_and_the_list_parameters_are_the_build_script_s() {
+    let script = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs"));
+    let quoted = |text: &str| -> Vec<String> {
+        let words = text.split('"').skip(1).step_by(2);
+        words.map(str::to_owned).collect()
+    };
+    let (_, block) = script.split_once("const KEYWORDS: &[&str] = &[").unwrap();
+    let (block, _) = block.split_once("];").unwrap();
+    assert_eq!(quoted(block), KEYWORDS);
+    let mut calls = script.split("list(&package.join(").skip(1);
+    for generated in &GENERATED {
+        let call = calls.next().expect(generated.file);
+        let (call, _) = call.split_once(")?;").expect(generated.file);
+        let mut words = quoted(call);
+        assert_eq!(words.remove(0), generated.directory);
+        assert_eq!(words.remove(0), generated.skip);
+        assert_eq!(words, generated.taken, "{}", generated.file);
+    }
+    assert_eq!(calls.next(), None);
 }

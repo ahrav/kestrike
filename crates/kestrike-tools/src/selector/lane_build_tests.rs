@@ -822,8 +822,10 @@ fn each_lane_architecture_lists_every_required_control() {
 }
 
 /// The build script wrote its two module lists for this build of the package. This file's reader
-/// reads the file that includes each list with the same declarations in the include's place, so
-/// the tool modules and the cases it resolves are the build's own.
+/// reads the file that includes each list with a declaration of each of the list's modules in the
+/// include's place, in the list's order: the script names a module's root from the package's place
+/// and the reader names the same file from the including file's directory. So the tool modules and
+/// the cases the reader resolves are the build's own.
 #[test]
 fn the_reader_s_tool_and_case_modules_are_the_build_s_own_lists() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -842,7 +844,21 @@ fn the_reader_s_tool_and_case_modules_are_the_build_s_own_lists() {
         let declared = &lines[1..lines.len() - 1];
         assert!(declared.len() >= 4, "{file}");
         let read = read_rust(&package.join(file)).expect("the including file reads");
-        assert!(read.contains(&declared.join("\n")), "{file}");
+        let directory = Path::new(file).parent().and_then(Path::to_str);
+        let directory = directory.expect("the including file stands in a directory");
+        let mut expected = String::new();
+        for pair in declared.chunks(2) {
+            let [path, module] = pair else {
+                panic!("{file}: a path line stands with a module line");
+            };
+            let name = module.trim_start_matches("pub ").strip_prefix("mod ");
+            let id = name.and_then(|name| name.strip_suffix(';')).expect(file);
+            let roots = [format!("{id}.rs"), format!("{id}/mod.rs")];
+            let script_names = |root: &&String| path.ends_with(&format!("/{directory}/{root}\"]"));
+            let root = roots.iter().find(script_names).expect(path);
+            expected.push_str(&format!("#[path = \"{root}\"]\n{module}\n"));
+        }
+        assert!(read.contains(expected.trim_end()), "{file}");
         // The read declares the build's modules beside the including file's own and no other.
         let modules = |text: &str| {
             let declares = |line: &&str| line.starts_with("mod ") || line.starts_with("pub mod ");
