@@ -24,7 +24,8 @@
 //!   `requesting` and `linked` whose inputs the caller gave. A refused capture policy ends the tenure before it
 //!   serves.
 //! - STOP-BEFORE-WAIT: the caller's stop takes the custody an incarnation leaves, the transport beside the disk
-//!   side, before the store lane ends and before a park begins, so a stalled store job holds no driver back. An
+//!   side, before the store lane ends and before a park begins, so a stalled store job holds no driver back. A
+//!   build of the duties that unwinds ends its lane ahead of the stop, with no job on it. An
 //!   incarnation that took no custody of a disk and parks hands its transport alone to the stop ahead of its
 //!   park, since a parked process holds no device. A park follows only a stop that returned `Ok`. An
 //!   incarnation that took no custody and does not park, and a role that waits, return the transport in the
@@ -89,6 +90,9 @@ pub const MISREAD: &str = "incarnation: the volume read returned another volume'
 /// The fault of an incarnation whose serving periods do not keep their window under the bounds of its inputs.
 pub const UNWINDOWED: &str =
     "incarnation: the serving periods pass the window of the inputs' bounds";
+/// The fault of an incarnation whose store lane came from its start with a job outstanding: the duties are
+/// built over an idle lane alone.
+pub const OUTSTANDING: &str = "incarnation: the store lane started with a job outstanding";
 
 /// The run an incarnation publishes as, and the link it publishes to.
 pub struct Announce<'l> {
@@ -712,8 +716,13 @@ pub enum Incarnated<S, L, Z, T> {
 /// `now_us` is the owner's turn clock, the one timeline of every phase. `lane` starts the store lane over the
 /// client, so a thread scope stays with the caller; a start that fails drops the client and ends the tenure with
 /// [`Exit::Fault`] before it serves, as duties that refuse their capture policy do, whose started lane ends
-/// behind the caller's stop and returns its client; and a start or a build of the duties that unwinds ends it
-/// [`Rerun::Unwound`]. Each of these ends goes through the owner's teardown and the caller's stop.
+/// behind the caller's stop and returns its client; and a start, a reading of the turn clock behind it or a
+/// build of the duties that unwinds ends it [`Rerun::Unwound`]. Each of these ends goes through the owner's
+/// teardown and the caller's stop. A started lane no duties were built over ends behind the caller's stop too
+/// and returns its client: the lane behind a reading that unwound, and a lane that came from its start with a
+/// job outstanding, which ends the tenure with the fault [`OUTSTANDING`]. One end is no such lane's: a build of
+/// the duties that unwinds takes the lane with it, ahead of the stop, and that lane is idle, so its end waits
+/// for no store job.
 /// `opened` takes the open's outcome exactly once for each open, at the point the open ends: an accepted open
 /// behind the duties' build and ahead of the first serving turn, and a refused one ahead of the caller's stop and
 /// of a park. A caller that reports an open reports it from that call, since the result returns only once the
@@ -924,22 +933,35 @@ where
         };
         let records = Records { holder, instance };
         let linking = (announce.link, run, *recovery);
-        // One boundary holds the lane's start and the duties' build, so an unwind of either ends the tenure
-        // through the owner's teardown. Duties that refused their capture policy come back with the fault: they
-        // hold the started lane, which ends at the one place every lane ends, behind the caller's stop.
-        let built = contain(|| {
-            let started = lane(client);
-            let lane = match started {
-                Ok(lane) => lane,
-                Err(error) => return Err((Exit::Fault(format!("lane {:?}", error.kind())), None)),
-            };
-            let charged = (&mut *budget, now_us());
-            dutied((gate, standby), lane, records, serving, linking, charged)
-                .map_err(|(fault, duties)| (fault, Some(duties)))
-        });
-        let mut duties = match built.unwrap_or(Err((Exit::Rerun(Rerun::Unwound), None))) {
+        // The lane's start, the reading the duties are built at and the duties' build each have an unwind
+        // boundary of their own, and each ends the tenure through the owner's teardown. A started lane stands
+        // outside the reading's boundary: where that reading unwinds, or the lane came with a job outstanding,
+        // the lane is kept and ends at the one place every lane ends, behind the caller's stop. Duties that
+        // refused their capture policy come back with the fault and hold the lane the same way. A build that
+        // unwinds takes the lane with it, an idle one by then, whose end waits for no store job.
+        let unwound = Exit::Rerun(Rerun::Unwound);
+        let built = match contain(|| lane(client)) {
+            Err(_) => Err((unwound, Kept::Lost)),
+            Ok(Err(error)) => Err((Exit::Fault(format!("lane {:?}", error.kind())), Kept::Lost)),
+            Ok(Ok(lane)) => match contain(&mut now_us) {
+                Err(_) => Err((unwound, Kept::Lane(lane))),
+                Ok(_) if lane.outstanding() != 0 => {
+                    Err((Exit::Fault(OUTSTANDING.to_owned()), Kept::Lane(lane)))
+                }
+                Ok(at) => {
+                    let charged = (&mut *budget, at);
+                    let gates = (gate, standby);
+                    match contain(|| dutied(gates, lane, records, serving, linking, charged)) {
+                        Ok(Ok(duties)) => Ok(duties),
+                        Ok(Err((fault, duties))) => Err((fault, Kept::Duties(duties))),
+                        Err(_) => Err((unwound, Kept::Lost)),
+                    }
+                }
+            },
+        };
+        let mut duties = match built {
             Ok(duties) => duties,
-            Err((fault, unbuilt)) => {
+            Err((fault, store)) => {
                 let torn = teardown(gate, owner, &mut now_us, patience_us);
                 break 'ended Unstopped {
                     open: Opening::Refused(Cause::Exit(fault.clone())),
@@ -947,7 +969,7 @@ where
                     fallback: None,
                     unpublished: None,
                     held: Ok(Held::torn(torn)),
-                    store: unbuilt.map_or(Kept::Lost, Kept::Duties),
+                    store,
                     parks_on: None,
                     parking: Some(Parking::Restart),
                 };
@@ -1034,6 +1056,11 @@ where
             // The lane's end resumes a panic of its thread, behind which the client is lost.
             contain(|| duties.end()).ok()
         }
+        Kept::Lane(lane) => {
+            #[cfg(test)]
+            at(Point::LaneEnds);
+            contain(|| lane.end()).ok()
+        }
         Kept::Lost => None,
     };
     let proven = !matches!(stopped, Stopped::Custody(Err(_)));
@@ -1070,6 +1097,8 @@ enum Kept<'l, S, L, P: Platform> {
     Client(Client<S, L>),
     /// The tenure's duties hold the lane, whose end returns the client.
     Duties(Box<Duties<'l, S, L, P>>),
+    /// A started lane no duties were built over, whose end returns the client.
+    Lane(Lane<'l, S, L, P>),
     Lost,
 }
 

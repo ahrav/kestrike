@@ -34,7 +34,7 @@ use crate::host::duties::{Open, Periods, Records, STATUS_US};
 use crate::host::fallback::Fallback;
 use crate::host::fencer_tests::{Driving, commands, shared_table};
 use crate::host::inputs::Inputs;
-use crate::host::lane::{Lane, Plane};
+use crate::host::lane::{Job, Lane, Plane};
 use crate::host::link::tests::run;
 use crate::host::link::{Link, Status};
 use crate::host::recover::{Recovery, Role, Sources, survey};
@@ -142,6 +142,8 @@ enum Start {
     Starts,
     Fails,
     Unwinds,
+    /// Starts, and hands over a lane with a job outstanding.
+    Busy,
 }
 
 type Reading = Box<dyn FnMut(u32, &SimControl, &AtomicBool)>;
@@ -434,6 +436,18 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             Start::Starts => Ok(Lane::inline(client, &volume)),
             Start::Fails => Err(std::io::Error::from(std::io::ErrorKind::WouldBlock)),
             Start::Unwinds => panic!("the lane's start unwinds"),
+            Start::Busy => {
+                let mut lane = Lane::inline(client, &volume);
+                let (fixed, sent_at) = (crate::host::recover_tests::inputs(), 0);
+                let (volume, shard) = (fixed.holder().volume, fixed.shard());
+                let view = Job::View {
+                    volume,
+                    shard,
+                    sent_at,
+                };
+                assert!(lane.submit(view).is_ok(), "the lane takes one view");
+                Ok(lane)
+            }
         }
     };
     let told = |open: &Opening| {
@@ -2003,6 +2017,48 @@ fn a_tenure_whose_duties_are_not_built_is_a_refused_open_told_once_ahead_of_the_
             served.readings,
             "{start:?}: the turn clock's readings of a served tenure, less its serving turn's and, with no lane \
              started, the duties' charge"
+        );
+    }
+}
+
+/// STOP-BEFORE-WAIT behind a lane that started and no duties were built over: the reading the duties are built
+/// at unwinds, or the lane came from its start with a job outstanding. The tenure ends through the owner's
+/// teardown and the caller's stop with the started lane kept, so the lane ends behind the stop, as every lane
+/// does, and returns its client. The hook runs in no turn.
+#[test]
+fn a_started_lane_no_duties_were_built_over_ends_behind_the_stop() {
+    let unwound = Exit::Rerun(Rerun::Unwound);
+    let outstanding = Exit::Fault(super::OUTSTANDING.to_owned());
+    for (start, exit) in [(Start::Starts, unwound), (Start::Busy, outstanding)] {
+        let (world, link) = (World::warm(false), Link::default());
+        let started = Rc::new(Cell::new(false));
+        let (starts, reads) = (Rc::clone(&started), Rc::clone(&started));
+        let drive = Drive {
+            start,
+            started: Box::new(move || starts.set(start == Start::Starts)),
+            reading: Box::new(move |_, _, _| {
+                assert!(!reads.take(), "the reading behind the lane's start unwinds");
+            }),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert_eq!(ending.exit, exit, "{start:?}");
+        let refused = Opening::Refused(Cause::Exit(exit));
+        assert_eq!(ending.open, refused, "{start:?}");
+        assert_eq!(ran.opened, Some(refused), "{start:?}");
+        assert_eq!(
+            (&ran.events[..], ending.stopped, ending.left),
+            (
+                &["told", "stop", "lane"][..],
+                Stopped::Custody(Ok(())),
+                None
+            ),
+            "{start:?}: the lane ends behind the stop"
+        );
+        assert!(
+            ending.client.is_some(),
+            "{start:?}: the lane's end returns the client"
         );
     }
 }
