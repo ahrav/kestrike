@@ -14,7 +14,7 @@ use super::super::cell::phases::{Bench, Plan, Runner, Stretch as Phase, five_pha
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Tape;
 use super::measure::identity;
-use super::stand::{ELSEWHERE, Held, Volume, tenured};
+use super::stand::{ELSEWHERE, ELSEWHERE_NAMED, Held, Volume, tenured};
 use super::tenure::{Stand, admitted, captured, held_form, held_path};
 use super::tenure_tests::{
     Dir, FIRST_US, Restored, STEP_US, Swap, TAPE, entries, furnished, plan, swapped, zeroed,
@@ -325,6 +325,26 @@ impl<'a> Bench<'a> for Swapping<'a, '_> {
     }
 }
 
+/// The bench of the five phases over a bound volume admits the state directory's name only where it leads to the directory the volume's owner lock holds. With that directory parked and another private directory at its name ahead of the admission, the bench refuses the name by the cell's words for it, where it took the cell's admission of the name before; with the directory back at its name the bench admits it and gives the held path.
+#[test]
+fn the_held_bench_admits_no_name_that_leads_to_another_directory_than_the_locked_one() {
+    let (plan, dir, other, park) = (plan(), Dir::new(), Dir::new(), Dir::new());
+    let mut lock = OwnerLock::acquire(dir.path()).unwrap();
+    let held = held_path(&lock);
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let env = Environment::detached();
+    let mut volume = volume(&mut lock, (&env, &arena), &plan, false);
+    let moved = park.path().join("held");
+    let swapped = {
+        let pair = Restored::of(dir.path(), other.path(), &moved);
+        pair.swap();
+        volume.benched(|bench| bench.admits(dir.path()))
+    };
+    assert_eq!(swapped, Err(Cut::new(ELSEWHERE_NAMED)));
+    let back = volume.benched(|bench| bench.admits(dir.path()));
+    assert_eq!(back, Ok(held));
+}
+
 /// The five phases over a held bench act in the directory the bench's owner lock holds. With the state directory parked and another private directory, furnished as a cell's, at its name from the end of the first draw on, the opens, the owner file's retirements and its writes at the clean stops go to the held directory: the five phases run uncut, their first open is cold with no owner file, and the directory at the name keeps every entry and byte. Over the same bench with no held form, which admits the name, the first open reads that directory's owner file and retires it.
 #[test]
 fn the_five_phases_over_a_held_bench_act_in_the_held_directory_when_another_takes_its_name() {
@@ -353,6 +373,7 @@ fn the_five_phases_over_a_held_bench_act_in_the_held_directory_when_another_take
                 let mut bench = Held {
                     bench,
                     dir: held_path(&lock),
+                    held: identity(&lock),
                 };
                 five_phases(&mut bench, dir.path(), &plan, &tape, clock)
             }

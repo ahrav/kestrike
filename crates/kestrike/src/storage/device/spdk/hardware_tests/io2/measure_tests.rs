@@ -26,7 +26,7 @@ use super::measure::{
 };
 use super::relay::{CAPTURED, SUFFIX, Saturated, Windowed, amended, copies};
 use super::tenure::{Captured, Counted};
-use super::tenure_tests::{Dir, FIRST_US, STEP_US, TAPE, clocked, hooked, plan, played};
+use super::tenure_tests::{Dir, FIRST_US, Restored, STEP_US, TAPE, clocked, hooked, plan, played};
 use crate::storage::CpuSet;
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -1414,6 +1414,44 @@ fn a_check_that_fails_behind_the_capture_judge_leaves_the_arm_none_s_verdict() {
     );
     assert_eq!(
         record["capture"]["judge"],
+        "the state directory's path names another directory than the locked one"
+    );
+}
+
+/// The capture judge is started only where the state directory's name leads to the locked directory at its start. With another private directory at the name behind the arm "none"'s half of the end, the second half starts no judge run: no entry is made in the directory at the name, the arm "none"'s run stays the one run on record, the refusal is the capture judge's, and the arm "none" keeps its exit 0 and its lines.
+#[test]
+fn a_state_name_that_leads_elsewhere_ahead_of_the_capture_judge_starts_no_judge_run() {
+    let run = Run::new(None);
+    let inputs = inputs(run.state.path(), false);
+    stand_in(&inputs, &CAPTURE_LINES, 0);
+    let end = End {
+        inputs: &inputs,
+        kind: "made",
+        tools: &run.tools,
+        sealing: Some(&run.sealing),
+        limit_us: clock_us().unwrap() + 600_000_000,
+        rate: 3,
+        saturation: None,
+        seal: &Pinned::of,
+    };
+    let released = Ok("ok".to_owned());
+    let (ended, judging, install_run) =
+        end.none_judged(Ok(&run.none), released, provenance(run.digests.0.clone()));
+    assert_eq!(ended.exit, 0, "premise: {}", ended.record);
+    let arm = Some((&run.capture, run.digests.1.as_deref()));
+    let (other, park) = (Dir::new(), Dir::new());
+    let moved = park.path().join("held");
+    let (ended, made) = {
+        let pair = Restored::of(run.state.path(), other.path(), &moved);
+        pair.swap();
+        let ended = end.capture_amended(ended, judging.as_ref(), arm, install_run);
+        (ended, std::fs::read_dir(run.state.path()).unwrap().count())
+    };
+    assert_eq!(made, 0, "no entry in the directory at the name");
+    assert_eq!(run.words().len(), 1, "the arm none's judge run alone");
+    assert_eq!((ended.exit, &ended.measures), (0, &membered(&NONE_LINES)));
+    assert_eq!(
+        ended.record["capture"]["judge"],
         "the state directory's path names another directory than the locked one"
     );
 }

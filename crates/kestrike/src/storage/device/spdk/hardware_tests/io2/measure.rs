@@ -215,27 +215,11 @@ impl Judging {
     }
 }
 
-/// Publishes `text` as the file `name` in the directory the owner lock `sealing` holds and returns its digest. A failed write removes the file only where this write put it there: a refusal ahead of the write (an entry at the name that is no regular file, a staging name that links another file), a file replaced behind the write, and a failure that left the entry that stood at the name ahead of the write, by its device and inode numbers, leave what stands there.
+/// Publishes `text` as the file `name` in the directory the owner lock `sealing` holds and returns its digest. A write that fails returns no digest and removes nothing: the entry that stood at the name ahead of the write, another writer's file, or a file this write left there stays as it stands, and the next admitted run retires the name. A run judges no samples file without its digest.
 pub(super) fn published_as(sealing: Option<&OwnerLock>, name: &str, text: &str) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
     let held = binding::held_state(sealing?);
-    let standing = || {
-        let entry = std::fs::symlink_metadata(held.join(name)).ok()?;
-        Some((entry.dev(), entry.ino()))
-    };
-    let before = standing();
-    match state::publish(&held, name, text.as_bytes()) {
-        Ok(()) => Some(sha256_of(text.as_bytes())),
-        Err(error) => {
-            let another = state::replaced(&error)
-                || state::foreign_staging(&error)
-                || error.kind() == std::io::ErrorKind::AlreadyExists;
-            if !another && standing() != before {
-                let _ = state::remove(&held, name);
-            }
-            None
-        }
-    }
+    let written = state::publish(&held, name, text.as_bytes());
+    written.ok().map(|()| sha256_of(text.as_bytes()))
 }
 
 /// Publishes the capture tenure's samples file under the owner lock `sealing` and returns its digest, by [`published_as`].
@@ -451,16 +435,19 @@ pub(crate) fn relayed(
     judged.map(|lines| renamed(&lines, kind, (names, suffix)))
 }
 
-/// The capture arm's lines of a run whose arm "none" was judged: the three renamed lines of the capture samples' judge run, or what refused them. `None` where the capture arm does not stand or its samples file was not published; only past that is the arm's targets copy sealed, with `seal`.
+/// The capture arm's lines of a run whose arm "none" was judged: the three renamed lines of the capture samples' judge run, or what refused them. `None` where the capture arm does not stand or its samples file was not published. Past that, and ahead of the judge's run, the state directory's name must still lead to the directory the owner lock `sealing` holds: the judge takes its samples by that name, so a name that leads elsewhere refuses the run, with no copy sealed and no judge started. Then the arm's targets copy is sealed, with `seal`.
 fn capture_lines(
     (judging, tools): (&Judging, &Tools),
     kind: &str,
     (captured, digest): (&Captured, Option<&str>),
     clock: Clock<'_>,
-    seal: Seal<'_>,
+    (seal, sealing): (Seal<'_>, Option<&OwnerLock>),
 ) -> Option<Result<Vec<String>, String>> {
     if !captured.stands() || digest.is_none() {
         return None;
+    }
+    if let Err(elsewhere) = binding::state_held(sealing, &judging.given.state) {
+        return Some(Err(elsewhere));
     }
     let sealed = match judging.capture_by(seal) {
         Ok(sealed) => sealed,
@@ -661,7 +648,7 @@ impl End<'_> {
         )
     }
 
-    /// The capture arm's judge run, behind an arm "none" whose own judge run and checks have ended: the lines of [`capture_lines`], which seals the arm's targets copy first, where behind that run the state directory is still the held one, the tools are unchanged and the run's limit has not passed, and what refused them otherwise. The arm "none"'s verdict stands whatever this returns.
+    /// The capture arm's judge run, behind an arm "none" whose own judge run and checks have ended: the lines of [`capture_lines`], which checks the state directory's name and seals the arm's targets copy ahead of the judge's run, where behind that run the state directory is still the held one, the tools are unchanged and the run's limit has not passed, and what refused them otherwise. The arm "none"'s verdict stands whatever this returns.
     fn capture_judged(
         &self,
         (judging, tools): (&Judging, &Tools),
@@ -670,7 +657,8 @@ impl End<'_> {
         let (inputs, limit_us) = (self.inputs, self.limit_us);
         let mut now = clock_us;
         let clock: Clock<'_> = (&mut now, limit_us);
-        let lines = capture_lines((judging, tools), self.kind, arm, clock, self.seal)?;
+        let held = (self.seal, self.sealing);
+        let lines = capture_lines((judging, tools), self.kind, arm, clock, held)?;
         Some(lines.and_then(|lines| {
             binding::state_held(self.sealing, &inputs.state)?;
             tools.unchanged((&mut now, limit_us))?;

@@ -51,6 +51,7 @@ impl<'a> Volume<'a, '_> {
     /// Runs `run` over the cell's bench of this volume, handed over as a [`Held`] bench of the lock's directory, and keeps what the bench left of its drivers.
     pub(super) fn benched<T>(&mut self, run: impl FnOnce(&mut Held<Bound<'a, '_>>) -> T) -> T {
         let dir = held_path(self.lock);
+        let held = identity(self.lock);
         let bench = Bound {
             sessions: Sessions::new(self.lock),
             env: self.env,
@@ -64,7 +65,7 @@ impl<'a> Volume<'a, '_> {
             io: self.io.take(),
             started: std::mem::take(&mut self.started),
         };
-        let mut bench = Held { bench, dir };
+        let mut bench = Held { bench, dir, held };
         let ran = run(&mut bench);
         let Bound {
             unstopped,
@@ -77,15 +78,23 @@ impl<'a> Volume<'a, '_> {
     }
 }
 
-/// A bench of the five phases with the held form of its owner lock's directory as the directory it admits. The five phases zero, open and write their owner file in the directory their bench admits, and the cell's bench admits the state directory's name; over this bench each of those steps takes `dir`, the path through the lock's descriptor, and acts in the directory the lock holds, whatever the name leads to by then. The inner bench still admits the name by its own check, and runs every stretch and draw.
+/// A bench of the five phases with the held form of its owner lock's directory as the directory it admits. The five phases zero, open and write their owner file in the directory their bench admits, and the cell's bench admits the state directory's name; over this bench each of those steps takes `dir`, the path through the lock's descriptor, and acts in the directory the lock holds, whatever the name leads to by then. The inner bench still admits the name by its own check, and runs every stretch and draw. `held` holds the device and inode numbers of the lock's directory, read through the lock when the bench was made: the bench admits a name only where the entry at it, read with no link followed, is that directory, as the capture arm's held form does, so the five phases start in no run whose state name leads elsewhere at their admission.
 pub(super) struct Held<B> {
     pub(super) bench: B,
     pub(super) dir: PathBuf,
+    pub(super) held: Option<(u64, u64)>,
 }
 
 impl<'a, B: Bench<'a>> Bench<'a> for Held<B> {
     fn admits(&self, dir: &Path) -> Result<PathBuf, Cut> {
-        self.bench.admits(dir).map(|_| self.dir.clone())
+        use std::os::unix::fs::MetadataExt;
+        self.bench.admits(dir)?;
+        let named = std::fs::symlink_metadata(dir)
+            .map_err(|error| Cut::new(format!("the state directory: {:?}", error.kind())))?;
+        match self.held == Some((named.dev(), named.ino())) {
+            true => Ok(self.dir.clone()),
+            false => Err(Cut::new(ELSEWHERE_NAMED)),
+        }
     }
 
     fn over<C: FnMut() -> Option<u64>>(
@@ -161,6 +170,10 @@ impl<'a> Stand<'a> for Volume<'a, '_> {
 /// The refusal of a tenure whose owner lock holds another directory than the one the run was admitted in.
 pub(super) const ELSEWHERE: &str =
     "the tenure's owner lock holds another directory than the one the run was admitted in";
+
+/// The refusal of a held bench whose state directory's name leads to another directory than the one its owner lock holds, in the cell's words for that.
+pub(super) const ELSEWHERE_NAMED: &str =
+    "the state directory's path names another directory than the locked one";
 
 /// `tenured` runs `run` over the volume's stand in one tenure of the device's environment, with the cell's custody of the stop mark around it: the owner lock and the environment from the kind's steps, the stop mark begun ahead of the run and settled behind it. The tenure runs only in the directory the run was admitted in, `admitted` by its device and inode: the kind's steps take the tenure's lock by the state directory's name, and a lock that holds another directory, or a run whose admitted directory was not read, is refused with [`ELSEWHERE`] directly behind the bind, ahead of the stop mark, the store's recovery and the zeroing. A lock that the tenure hands back or moves into `custody` therefore holds the admitted directory. The stop mark's custody and the store's recovery take the held form of the lock's directory, which leads to that directory while the lock lives: `closed` settles the mark ahead of its drop of the lock it is handed, and a lock that `driven` moved into `custody` outlives this call.
 pub(crate) fn tenured<T>(
