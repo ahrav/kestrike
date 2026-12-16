@@ -149,7 +149,7 @@ pub struct VolumeReport {
     pub header_mismatch: u64,
     /// Reads whose `Done` carried a `ChunkMismatch`.
     pub chunk_mismatch: u64,
-    /// Bytes of arrived reads that `Volume::poll_storage` calls folded into checksums within each call's `validate_bytes` budget.
+    /// Bytes of arrived reads that ticks folded into their running header and chunk checksums, each tick within its `validate_bytes` budget.
     pub validated_bytes: u64,
     /// Reads whose `Done` carried `HeaderMismatch(Key)` at the first extent:
     /// the record header named a key other than the lease's. The lease is on an object of a

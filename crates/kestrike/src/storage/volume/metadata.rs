@@ -601,7 +601,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
             Err(Rejected { buffer, refusal }) => {
                 self.report.metadata_refused += 1;
-                // A submission refusal refunds the bytes `recovery_io.admit` charged to the recovery I/O share.
+                // A refused submission refunds the bytes this call's `recovery_io.admit` charged; a suffix block write keeps the charge its staging took.
                 if let Some(bytes) = charged {
                     self.recovery_io.refund(bytes);
                 }
