@@ -5,24 +5,24 @@ that carries the unit's id and writes them into the unit's rows.
 
 The head lead ruled the row's metric in the owner's place: the unit aims at the
 processor time a verified hit costs, since the campaign saves every nanosecond it can
-while correctness holds. The notes under `campaign-perf/survey/` record the first survey
-on c-ebs-6, taken while the row's metric was `hit_throughput`, which is now a guardrail.
+while correctness holds. The notes under `campaign-perf/survey/` record two surveys on
+c-ebs-6. The first was taken while the row's metric was `hit_throughput`, which is now a
+guardrail (`noise.md`, `profile.md`, `objectives.md`). The second read the noise of
+`cpu_ns_per_hit` (`noise-cpu.md`).
 
-Values marked **working** stand until two things come in: the second survey on c-ebs-6
-(twenty runs' noise of `cpu_ns_per_hit` with the block count at `min_effect`, and
-whether the harness's own comparison is held constant or excluded from the measured
-time), and the head lead's ruling of the objectives table from it in the owner's place.
+Values marked **working** stand until the head lead rules them in the owner's place.
 The ruling replaces each working value here in the head lead's words, and the row's
 numbers equal it.
 
 ## ebs-hit-path
 
 One run is one measure run of the cell's committed measure command on the bound ebs
-volume of c-ebs-6: the workload `campaign-perf/bench/workload.json` with the seed the run
-file names, under the shape record `campaign-perf/bench/shape.json`, class
-`characterization`, in a fresh state directory under a fresh run name. The workload is the
-short workload the
-head lead ruled: `verification/measurement/targets/workload-ebs.json` with its object
+volume of c-ebs-6: the workload `campaign-perf/bench/workload.json` with the seed the
+driver takes for the run, under the shape record `campaign-perf/bench/shape.json`, class
+`characterization`, in a fresh state directory under a fresh run name. The driver takes
+the seed as `seeds[CAMPAIGN_SEED mod n]`, with `n` the count of that workload's seeds,
+and the run file names the seed taken. The workload is the short workload the head lead
+ruled: `verification/measurement/targets/workload-ebs.json` with its object
 sizes, weights, keys, miss share and seeds kept, at `rates.concurrency` 16, the
 closed-loop depth at which c-ebs-6's raw ceiling sets reach their plateau (which also
 sets the load phase's depth), with `sizes.population_objects` 60,000 and the
@@ -63,7 +63,9 @@ over the saturation interval with it.
   behind the run alone, so the driver reads the two fields through the run, each
   reading with a `CLOCK_MONOTONIC` time of its own, and takes the processor time at
   each bound by linear interpolation between the readings on its two sides. It reads
-  every 10 milliseconds (**working**).
+  every 10 milliseconds, the period of the second survey's reader, whose two readings
+  around each bound stood 10.0 milliseconds apart in every run
+  (`survey/noise-cpu.md`).
 - The hits are the saturation phase's get rows that read `hit`, the count the guardrail
   `verified_hits` holds.
 - The metric covers the execution of the surface. The surface runs in the measure
@@ -74,20 +76,20 @@ over the saturation interval with it.
   measured process (`Local::settle` of `cell/ops.rs` under
   `crates/kestrike/src/storage/device/spdk/hardware_tests/`), and that function holds
   87.9 percent of the first survey's saturation samples (`survey/profile.md`). The
-  comparison is either held constant between the two builds of a session or excluded
-  from the measured time, so that the metric moves with the surface, and the second
-  survey shows which (**working**). The reading of the whole process above holds the
+  comparison is held constant: its code stands outside the surface, so the two builds
+  of a session run the same comparison on the same workload and seed, and the metric
+  moves with the surface. The reading of the whole process above holds the
   comparison's time.
 
 Throughput is bounded at this workload and shape. The first survey's runs read 15,669
 hits a second, 97.9 percent of the 16,000 operations a second the volume serves, so
 `hit_throughput` can rise by at most 2.1 percent (`survey/noise.md`).
 
-- Smallest effect worth keeping (`min_effect`): 0.02 (**working**, until the second
-  survey's noise stands).
-- Design effect the judge must detect (`design_effect`): 0.04 (**working**, until the
-  second survey's noise stands). It stands at or below f/(1+f) for the slow factor f,
-  and at or below twice `min_effect`.
+- Smallest effect worth keeping (`min_effect`): 0.005. The second survey's twenty runs
+  read `cpu_ns_per_hit` with a standard deviation of 0.001170 on the log scale, at which
+  a null session takes 12 blocks (`survey/noise-cpu.md`).
+- Design effect the judge must detect (`design_effect`): 0.0075. It stands at or below
+  f/(1+f) for the slow factor f, and at or below twice `min_effect`.
 - Guardrail `hit_throughput`, higher is better: the body bytes a second of the
   saturation phase's get rows that read `hit`, as the measure's judge computes its line
   `ebs.hit-throughput` (the sum of those rows' bytes over the phase's span from its
@@ -103,8 +105,7 @@ hits a second, 97.9 percent of the 16,000 operations a second the volume serves,
   over the saturation phase's get rows that read `hit` (closed loop: a row's intended
   time equals its start). It may grow by at most 1 percent.
 - Worst block (`max_block_regression`): no block of a session may be more than
-  5 percent worse than its baseline (**working**, until the second survey's noise
-  stands).
+  5 percent worse than its baseline.
 - Correctness command: `target/campaign-perf/check verify`, the check that `check build`
   publishes beside the measure, run as it stands so that every status the judge reads is
   the check's own. It makes one measure run that fails by an assertion (status
@@ -150,11 +151,10 @@ hits a second, 97.9 percent of the 16,000 operations a second the volume serves,
   The saturation-phase profile on c-ebs-6 names the files its samples pass through
   under `crates/kestrike/src/storage/`; `storage/device/spdk/hardware_tests/` stays
   outside.
-- Share of attributed cost (`share.value`): the share of the measured processor time's
-  samples on c-ebs-6 that pass through the surface's files, with the profile's command
-  and sum. The first survey's saturation profile reads 0.043 with the comparison's time
-  counted, 779 of the slice's 18,002 samples (`survey/profile.md`). The value stays
-  **pending** until the second survey shows whether the comparison's time counts.
+- Share of attributed cost (`share.value`): 0.043, the share of the measured processor
+  time's samples on c-ebs-6 that pass through the surface's files, with the comparison's
+  time counted: 779 of the 18,002 samples of the first survey's saturation profile,
+  whose command and sums `survey/profile.md` holds.
 - Artifact: `target/campaign-perf/measure`, the measure executable `check build`
   publishes. The bench command is `target/campaign-perf/driver` followed by a run file
   under `campaign-perf/bench/`.

@@ -70,7 +70,7 @@ sha256 = ["4aed98553205238d5f953e02c00e7d9d398252bd755947fb5cd3f9411ac8805c"]
 max_load = 0.25
 
 [measure]
-load_wait_seconds = 345600
+load_wait_seconds = 21600
 alpha = 0.05
 warmup = 1
 gap_seconds = 60
