@@ -37,7 +37,7 @@ use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
 use crate::net::Owner;
 use crate::net::owner_tests::Mux;
 use crate::storage::device::connect::ConnectError;
-use crate::storage::device::sim::{Media, SimControl};
+use crate::storage::device::sim::{Media, SimControl, Unwind};
 use crate::storage::gate_fixture::{Control, Reserving, Ticking, ZeroClock, arena_with};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use crate::storage::store::{Client, Key, StoreError};
@@ -45,8 +45,8 @@ use crate::storage::store_tests::shard;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::storage;
 use crate::storage::{
-    AttachError, CaptureConfig, EngineBudget, LoadCause, LoadRefusal, OpenReason, ServingClock,
-    SpdkAttachError,
+    AttachError, CaptureConfig, EngineBudget, LoadCause, LoadRefusal, OpenReason, QuiesceProgress,
+    ServingClock, SpdkAttachError,
 };
 
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
@@ -158,6 +158,14 @@ struct Drive<'d> {
     refused: Option<SpdkAttachError>,
     /// Closes the storage ahead of the incarnation, so the volume's attach refuses.
     closed: bool,
+    /// Fills the storage's reader registrations ahead of the incarnation, so the bring-up ends short behind its
+    /// attach with the volume in custody.
+    crowded: bool,
+    /// The drain bound of the incarnation's teardowns.
+    patience_us: u64,
+    /// Runs at each reading of the turn clock behind the point where the bring-up ended short, with the device's
+    /// control and the reading's count from one. The first is the reading a volume's drain starts at.
+    drain: Box<dyn FnMut(&SimControl, u32)>,
     serving: Serving,
     log: MemLog,
     /// Makes the caller's stop refuse the driver it is handed, as a stop that is not proven.
@@ -186,6 +194,9 @@ impl Drive<'_> {
             stopping: Box::new(|| {}),
             refused: None,
             closed: false,
+            crowded: false,
+            patience_us: u64::MAX,
+            drain: Box::new(|_, _| {}),
             serving: linked(),
             log: MemLog::default(),
             unproven: false,
@@ -210,6 +221,19 @@ struct Ran {
     opening: Vec<&'static str>,
     status: RecoveryStatus,
     recorder: Recorder,
+    /// What the caller's stop was handed, `None` where no stop ran.
+    custody: Option<Handed>,
+}
+
+/// The custody a caller's stop was handed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Handed {
+    Driver,
+    Table,
+    /// A volume, with the progress of its last close and the driver calls the device had counted at the stop.
+    Volume(Option<QuiesceProgress>, usize),
+    Owner,
+    Transport,
 }
 
 /// Clears the hook a case planted for the points inside an incarnation, on return and on unwind.
@@ -249,6 +273,9 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         mut stopping,
         refused,
         closed,
+        crowded,
+        patience_us,
+        mut drain,
         serving,
         log,
         unproven,
@@ -272,6 +299,10 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
     if closed {
         volume.close();
     }
+    let _readers: Vec<_> = match crowded {
+        true => std::iter::from_fn(|| volume.register().ok()).collect(),
+        false => Vec::new(),
+    };
     let wire = Wire::new();
     let receive = wire.pool();
     let mut budget = EngineBudget::new(1 << 26);
@@ -316,7 +347,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         stop: &stop,
         record: &mut record,
         sink: &mut sink,
-        patience_us: u64::MAX,
+        patience_us,
     };
     let opened = RefCell::new(None);
     let opening = RefCell::new(Vec::new());
@@ -363,11 +394,20 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         assert!(!report_unwinds, "the report of the open unwinds");
     };
     let behind = recorder.clone();
+    let custody = Cell::new(None);
+    let device = control.clone();
     let stopped = |held| {
         note("stop");
         stopping();
         // The recorder then holds the requests issued behind the stop alone.
         drop(behind.take());
+        custody.set(Some(match &held {
+            Held::Driver { .. } => Handed::Driver,
+            Held::Table { .. } => Handed::Table,
+            Held::Volume { kept, .. } => Handed::Volume(kept.1, device.driver_calls()),
+            Held::Owner(_) => Handed::Owner,
+            Held::Transport(_) => Handed::Transport,
+        }));
         match held {
             Held::Driver { .. } | Held::Transport(_) if !unproven => Ok(()),
             Held::Driver { .. }
@@ -401,10 +441,16 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
             exit.clone()
         });
         let mut ticks = turns(&control);
+        let (short, readings) = (Rc::clone(&events), Cell::new(0_u32));
         let now = || {
             let mut opening = opening.borrow_mut();
             if opening.last().is_some_and(|last| *last != "told") {
                 opening.push("clock");
+            }
+            drop(opening);
+            if short.borrow().contains(&"short") {
+                readings.set(readings.get() + 1);
+                drain(&control, readings.get());
             }
             ticks()
         };
@@ -450,6 +496,7 @@ fn incarnation(world: &World, link: &Link, drive: Drive<'_>) -> Ran {
         opening: opening.into_inner(),
         status,
         recorder,
+        custody: custody.get(),
     }
 }
 
@@ -1501,6 +1548,75 @@ fn a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_lab
     );
     assert!(parked.entry.is_none());
     assert!(ending.unpublished.is_none());
+}
+
+/// How the drain of a volume in custody goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drain {
+    /// The first close quiesces.
+    Quiesces,
+    /// The turn clock unwinds at the reading the drain starts at, ahead of the first close.
+    ClockUnwinds,
+    /// The driver unwinds in the pick of the first close.
+    CloseUnwinds,
+}
+
+/// A bring-up that ends short with its volume in custody releases the volume down to its driver only behind a
+/// drain that quiesced: the caller's stop then takes the driver. Where the drain unwinds, at its first clock
+/// reading or in the driver under its first close, the stop takes the same volume with no progress, and the
+/// incarnation makes no driver call behind the one that unwound: a consuming release would close the volume
+/// once more, on a driver that already unwound, outside every unwind boundary.
+#[test]
+fn a_volume_in_custody_is_released_only_behind_a_drain_that_quiesced() {
+    for drain in [Drain::Quiesces, Drain::ClockUnwinds, Drain::CloseUnwinds] {
+        let (world, link) = (World::warm(false), Link::default());
+        let calls = Rc::new(Cell::new(None));
+        let armed = Rc::clone(&calls);
+        let drive = Drive {
+            crowded: true,
+            drain: Box::new(move |control, reading| {
+                if reading != 1 {
+                    return;
+                }
+                armed.set(Some(control.driver_calls()));
+                match drain {
+                    Drain::Quiesces => {}
+                    Drain::ClockUnwinds => {
+                        std::panic::resume_unwind(Box::new("the turn clock unwound"))
+                    }
+                    Drain::CloseUnwinds => control.unwind_next(Some(Unwind::Pick)),
+                }
+            }),
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a restart role runs its sequence");
+        assert!(
+            matches!(&ending.exit, Exit::Fault(fault) if fault.starts_with("storage")),
+            "{drain:?}: {:?}",
+            ending.exit
+        );
+        assert_eq!(
+            ending.fallback,
+            Some(Fell::Back(Fallback::Kept)),
+            "{drain:?}"
+        );
+        assert_eq!(ran.events, ["short", "told", "stop"], "{drain:?}");
+        let before = calls.get().expect("the drain read its clock");
+        let (custody, stopped) = match drain {
+            Drain::Quiesces => (Handed::Driver, Ok(())),
+            // The clock unwound ahead of every driver call of the drain.
+            Drain::ClockUnwinds => (Handed::Volume(None, before), Err(())),
+            // The pick that unwound is the drain's one driver call.
+            Drain::CloseUnwinds => (Handed::Volume(None, before + 1), Err(())),
+        };
+        assert_eq!(ran.custody, Some(custody), "{drain:?}");
+        assert_eq!(
+            (ending.stopped, ending.left),
+            (Stopped::Custody(stopped), None),
+            "{drain:?}"
+        );
+    }
 }
 
 /// The serving inputs of a tenure that takes the link builder and a listing that names a foreign attachment on

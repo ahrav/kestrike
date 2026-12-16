@@ -271,9 +271,11 @@ pub enum Held<'s, 'a, 'm, P: Platform, D: Disk, T> {
         table: CommandTable<'a, D>,
         transport: T,
     },
-    /// A volume that did not quiesce within the caller's patience, with its last progress.
+    /// A volume that did not quiesce within the caller's patience or whose drain unwound, with the progress of
+    /// its last close: `None` where the drain unwound before a close returned. The driver behind it may be the
+    /// one whose call unwound, so the incarnation calls it no further.
     Volume {
-        kept: Box<(Volume<'s, 'a, P, D>, QuiesceProgress)>,
+        kept: Box<(Volume<'s, 'a, P, D>, Option<QuiesceProgress>)>,
         transport: T,
     },
     /// An owner that refused to shut down, with its blockers. The owner holds the transport.
@@ -383,7 +385,10 @@ where
 }
 
 /// The custody of a bring-up that ended short of `Live`, released down to its driver where its owner shut down or
-/// its volume quiesced within `patience_us`.
+/// its volume quiesced within `patience_us`. The volume's consuming release closes and polls the driver once
+/// more, outside every unwind boundary, so it runs only behind a drain that returned with its last close
+/// quiesced. A drain that ran out of patience or that unwound, in a clock reading, a close or a poll, hands the
+/// same volume back with no further driver call: a driver whose call unwound is not entered again.
 fn released<'s, 'a, 'm, P, D, T>(
     gate: &HostGate,
     custody: Custody<'s, 'a, 'm, P, D, T>,
@@ -403,22 +408,36 @@ where
             transport,
         } => {
             let mut out = Vec::with_capacity(16);
-            // An unwind of the drain, its first reading of the clock included, leaves the volume to its release,
-            // which hands back a volume that did not quiesce.
-            let _ = contain(|| {
+            // The progress of the last close that returned, which outlives an unwind of the drain.
+            let mut closed = None;
+            let drained = contain(|| {
                 let closed_at = now_us();
-                while !matches!(volume.close(), QuiesceProgress::Quiesced(_)) {
+                loop {
+                    let progress = volume.close();
+                    let quiesced = matches!(progress, QuiesceProgress::Quiesced(_));
+                    closed = Some(progress);
+                    if quiesced {
+                        break true;
+                    }
                     let now = now_us();
                     if now.saturating_sub(closed_at) > patience_us {
-                        break;
+                        break false;
                     }
                     let _ = volume.poll_storage(now, &mut out);
                     out.clear();
                 }
             });
+            if !matches!(drained, Ok(true)) {
+                let kept = Box::new((*volume, closed));
+                return Held::Volume { kept, transport };
+            }
             match volume.release_driver() {
                 Ok((_, disk)) => Held::Driver { disk, transport },
-                Err(kept) => Held::Volume { kept, transport },
+                Err(kept) => {
+                    let (volume, progress) = *kept;
+                    let kept = Box::new((volume, Some(progress)));
+                    Held::Volume { kept, transport }
+                }
             }
         }
     }
