@@ -20,6 +20,7 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use regex::Regex;
 
 use crate::process_support::{Pinned, Stat, records};
+use crate::quint_check::head_read;
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
@@ -445,14 +446,16 @@ fn argv_words(path: &Path) -> Result<Vec<String>, String> {
         .collect()
 }
 
-fn check_git_args(words: &[String], source: &Path) -> Result<(), String> {
-    let source = source.to_str().unwrap();
+fn check_git_args(words: &[String], top: &Path) -> Result<(), String> {
+    let source = top.to_str().unwrap();
     if words
         != [
-            "4",
+            "6",
             "-C",
             source,
-            "rev-parse",
+            "show-ref",
+            "--verify",
+            "--hash",
             "HEAD",
             "5",
             "-C",
@@ -568,7 +571,10 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
         &base.join("quint"),
         "#!/bin/sh\nset -eu\nif [ \"$1\" != --version ]; then printf '%s\\n' \"${PWD##*/}\" >> \"$SUFFIX_PROBES/quint-starts\"; fi\nexec \"${0%/*}/quint-reply\" \"$@\"\n",
     );
-    executable(&base.join("git-reply"), text(field(document, "git")));
+    executable(
+        &base.join("git-reply"),
+        &head_read(text(field(document, "git"))),
+    );
     executable(
         &base.join("git"),
         "#!/bin/sh\nset -eu\nprintf '%s\\0' \"$#\" \"$@\" >> \"$SUFFIX_PROBES/git-argv\"\nexec \"${0%/*}/git-reply\" \"$@\"\n",
@@ -610,7 +616,7 @@ fn observe(document: &Object, row: &Object) -> Result<Observation, String> {
         &base.join("python-started"),
         "the native selection tried to start Python",
     )?;
-    check_git_args(&argv_words(&probes.join("git-argv"))?, &top.join("quint"))?;
+    check_git_args(&argv_words(&probes.join("git-argv"))?, &top)?;
     let stdout = String::from_utf8(child.stdout).map_err(|e| e.to_string())?;
     let stderr = String::from_utf8(child.stderr).map_err(|e| e.to_string())?;
     let record = read_json(&out.join("results.json"), &"results.json".into(), MAX_FILE)
@@ -1063,10 +1069,12 @@ fn refuses_a_dangling_python_source_link_instead_of_treating_it_as_absent() {
 #[test]
 fn refuses_a_git_status_that_omits_the_untracked_files_flag() {
     let words = [
-        "4",
+        "6",
         "-C",
         "quint",
-        "rev-parse",
+        "show-ref",
+        "--verify",
+        "--hash",
         "HEAD",
         "4",
         "-C",
@@ -1179,9 +1187,8 @@ fn start_suffix_signal_run(base: &Path) -> (SuffixSignalRun<'_>, [Stat; 2]) {
     use std::process::Stdio;
     let parsed = json::parse_unique(DOCUMENT).unwrap();
     let document = object(&parsed);
-    for name in ["git", "java"] {
-        executable(&base.join(name), text(field(document, name)));
-    }
+    executable(&base.join("git"), &head_read(text(field(document, "git"))));
+    executable(&base.join("java"), text(field(document, "java")));
     executable(
         &base.join("python3"),
         "#!/bin/sh\n: > \"$REPLAY_HOME/python-started\"\nexit 73\n",

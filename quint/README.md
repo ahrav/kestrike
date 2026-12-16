@@ -269,7 +269,9 @@ do, use a checkout at the run's revision and:
    path.
 2. Extract both `quint-shard-INDEX-RUN-ATTEMPT` artifacts into
    `shards/quint-shard-INDEX-RUN-ATTEMPT` under it. Copy the files; the judge
-   refuses a symbolic link.
+   refuses a symbolic link. Leave `cargo-config.json` and `config.txt` out of
+   each extraction, as the paragraph on an earlier run's entries below
+   states.
 3. Set `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` to the producing run and
    attempt on the command that judges the directory, also inside another
    workflow run, whose own values the judge would otherwise read:
@@ -341,19 +343,28 @@ A shard whose environment names no run, or a run of each kind, ends with the
 judge's line before it fetches a tool. Each shard prints the directory its
 evidence joins as, `quint-shard-INDEX-NAME`. On a checkout at that revision,
 copy both evidence directories under those names into `JOIN/shards/`, as
-files, since the judge refuses a symbolic link, and join them, in a shell
+files, since the judge refuses a symbolic link, and without an entry
+`cargo-config.json` or `config.txt`, and join them, in a shell
 that exports `STABLE` as above:
 
 ```sh
-QUINT_HOST_RUN=$name EVIDENCE=JOIN bash scripts/rust-lane.sh quint join
-QUINT_HOST_RUN=$name bash scripts/tool.sh verify-receipts credit \
-  --job quint --receipt JOIN/receipt.json --evidence JOIN
+revision=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR \
+  -u GIT_OBJECT_DIRECTORY git show-ref --verify --hash HEAD) &&
+QUINT_HOST_RUN=$name EVIDENCE=JOIN bash scripts/rust-lane.sh quint join &&
+  QUINT_HOST_RUN=$name bash scripts/tool.sh verify-receipts credit \
+    --job quint --receipt JOIN/receipt.json --evidence JOIN --revision "$revision"
 ```
 
 The join runs no case. It writes the lane's receipt, which names the run
 under `host` and holds a `ci` of nulls, and `credit` judges that receipt
 again from both shard directories under the run's name, as it judges a
-GitHub join's. `bash scripts/tool.sh acceptance judge` and
+GitHub join's. The recipe starts `credit` behind a join that exits 0. It
+reads the checkout's commit once, by the read the join's judge makes for its
+default revision: the ref `HEAD` itself, with the five variables that name
+another repository cleared. It gives that commit to `credit` as
+`--revision`, since `credit` without `--revision` reads `git rev-parse HEAD`
+in the caller's environment, which names another repository's commit under
+an exported `GIT_DIR`. `bash scripts/tool.sh acceptance judge` and
 `bash scripts/tool.sh readiness judge` judge a host join through that
 `credit` call, under the environment of their
 own command, so set `QUINT_HOST_RUN` to the run's name on that command too:
@@ -367,6 +378,104 @@ over it writes the lane's refused receipt. Inside a workflow run, whose
 runner sets GitHub's two variables, unset them on each command of a host run:
 the judge refuses an environment that names both kinds, a host run's name in
 a CI variable and a number in the host variable.
+
+A run, a shard and a join each end at an `EVIDENCE` they may not change,
+ahead of every removal and every write under it: the lane prints one line on
+standard error and adds the line to the step summary where the summary
+stands outside `EVIDENCE`. The lane's start and its signal handler hold to
+the same boundary. Until these checks pass, the lane keeps `EVIDENCE` as it
+stands: it makes a directory that `EVIDENCE` names only behind them, with
+the path read from the nearest entry that exists. A start that fails ahead
+of them, as at a `Cargo.lock` it cannot read, prints its line the same way,
+and that start or one a signal ends there leaves `failure.txt` and
+`exit.txt` as they stand. Such an `EVIDENCE` holds a `..` step, is the
+checkout's top, or stands in a repository's Git directory: its physical path
+holds a step named `.git`, or stands at or under the Git directory or the
+common directory of a repository, which a linked work tree shares. A lane
+whose own checkout is a work tree inside its bare repository ends that way
+at every `EVIDENCE` inside that checkout: give it an `EVIDENCE` outside that
+repository's directory. The lane
+asks Git for both directories, with
+`git rev-parse --path-format=absolute --git-dir` and `--git-common-dir`, at
+`EVIDENCE` and at each directory above it that holds an entry `.git`,
+resolves each answer and ends where Git gives none or gives an answer that is
+no absolute path. It ends by the entries alone at each of those directories,
+with or without `.git`,
+that holds `HEAD` beside `objects` or `commondir` as a Git directory does,
+a symbolic link with no target counted. Each Git read of the lane starts
+with `GIT_NO_LAZY_FETCH=1`. `--path-format=absolute` is a word of Git 2.31 and later,
+and the lane's and the judge's read of an unborn HEAD use `git show-ref --exists`, a word
+of Git 2.43 and later: run the lane with Git 2.43 or later. Under
+`.git/refs/heads` each record's name is a branch's loose ref and `quint` the
+branches below that name, which the removal would unlink. A run and a shard
+end the same way at a file that a repository above `EVIDENCE` tracks
+anywhere under it, at a Git work tree under it and at an `EVIDENCE` that is
+a symbolic link. Each of the three ends as well at a repository above
+`EVIDENCE` that holds a commit and no index file, where Git lists no
+tracked entry: at a missing index the lane reads the branch with
+`git symbolic-ref HEAD` and goes on only where `git show-ref --exists`
+exits 2 for it. Each ends too at a listing of tracked entries that writes
+to standard error. A join ends that way at a tracked path at or under one of
+the nine entries of `JOIN` that it removes or that its judge writes
+(`failure.txt`, `cargo-config.json`, `config.txt`, `credit.json`, `exit.txt`,
+`report.json`, `receipt.json`, `quint-shards.json` and `pins.txt`) and at a
+`JOIN` that is a Git work tree's top. It joins beside a tracked file of any
+other name, a file under `JOIN/shards/` included, and leaves that file as it
+stands, with one exception. A join that ends behind these checks at a
+failure, as at a `JOIN` without `shards`, at a `JOIN` that is a symbolic
+link or at a refused judgment, appends a line to the step summary. Where
+the environment names no step summary, that file is `summary.md` in `JOIN`,
+a tenth entry that these checks leave unread: the join appends to a tracked
+`summary.md` and through a symbolic link at that name. Name a step summary
+outside `JOIN` in `GITHUB_STEP_SUMMARY`, as a workflow run does, to keep an
+entry of that name.
+
+A run or a shard that passes its checks of `EVIDENCE` removes these entries
+of an earlier run from it, ahead of its first step: `results.json`,
+`quint.exit`, `quint.argv`, `report.json`, `receipt.json`, `credit.json`,
+`exit.txt`, `failure.txt`, the directory `quint`, and `cargo-config.json` and
+`config.txt`. An earlier revision of the lane wrote the last two, the first
+as `cargo config get` printed Cargo's merged configuration, with a registry
+token where the Cargo home holds one. A run that ends at one of those checks
+removes none of these entries; the refusal of an `EVIDENCE` that holds
+`shards` replaces `failure.txt` alone. A run whose `rm` fails on one of the
+files ends there with every other file of the list that `rm` could unlink
+removed and the directory `quint` in place. Every other file of an earlier
+run, the runner's log `quint.txt`, the step logs and the identity records
+among them, stays until the step that writes it runs again, so a run that
+ends early leaves them beside its `failure.txt`.
+
+The join removes `failure.txt`, `cargo-config.json`, `config.txt`,
+`credit.json`, `exit.txt`, `report.json` and `receipt.json` from `JOIN` in
+one `rm -f`, behind the refusals above and its refusals of a `JOIN` that is a
+symbolic link and of one without `shards`, and changes nothing under
+`JOIN/shards/`. Those last two refusals replace `failure.txt`, append their
+line to the step summary and leave every
+other entry, so a single run's directory named as `JOIN` keeps its verdict,
+its report and its receipt. So does a join that ends at one of the checks
+above: each refusal ahead of the removal leaves the verdict, the report,
+the receipt and the credit of an earlier join in `JOIN`, and `credit` on
+that directory judges the earlier join's receipt. A join's exit states
+whether `JOIN` holds this join's receipt, so start `credit` only behind a
+join that exits 0, as the recipe does. A join that ends behind them and ahead of its
+report leaves no verdict, report, receipt or credit of an earlier join: an
+`rm` that fails on one entry has removed each other entry it could unlink,
+and a judge that exits with no report leaves its exit in `exit.txt` and
+`the Quint judge exited <code> and wrote no report` in `failure.txt`. The
+`quint-shards.json` and `pins.txt` of an earlier join stay until the judge
+writes them again. A join whose registry, `verification/quint/expected.json`,
+reads derives its report and its receipt from the shard directories and takes
+nothing of either earlier file into them, and its receipt binds both files by
+the digests of the texts this join writes. A join that ends at a registry it
+cannot read writes a refused receipt whose tool provenance holds the lines of
+a `pins.txt` that stands in `JOIN`. A shard directory
+can still hold `cargo-config.json` or `config.txt`: a shard of a revision
+that wrote them leaves both, a later shard that ends at a check of its
+`EVIDENCE` removes neither, and a shard artifact that such a revision
+uploaded holds both. Leave both entries out of each
+copy of a shard directory and of each extraction of a shard artifact: the
+destination receives what the copy holds, and the join removes neither file
+from a shard directory.
 
 The join holds both shards to the one name: in the directory names, in each
 identity record and in each results record, so a host shard and a GitHub

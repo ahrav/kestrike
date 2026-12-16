@@ -221,7 +221,7 @@ a unit's end each end their pipe. It releases a phase by writing its word to eve
 unit's word stands on its ready, and closes every go where one ready ends early; the rig signals no unit.
 Unset, the run makes no wait and writes to no descriptor.
 Optional: KESTRIKE_CELL_HUGEPAGES, the unit's share of the host's 2 MiB hugepages, a whole number of 1 or more.
-At the input check, ahead of the CPU read, the command takes the arena's pages from the pools' validated
+At the input check, behind the CPU read, the command takes the arena's pages from the pools' validated
 configuration and reads the kernel's count of free 2 MiB pages once
 (/sys/kernel/mm/hugepages/hugepages-2048kB/free_hugepages), and then the count of each node that the
 configuration binds the arena to, which is node 0
