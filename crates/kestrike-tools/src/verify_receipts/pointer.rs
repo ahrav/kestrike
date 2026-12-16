@@ -43,6 +43,10 @@ const QUINT_RUNNER: &str = "crates/kestrike-tools/src/quint_check/";
 /// The family of the Quint cases that check a projection's module of the one model [`JOINS`].
 const JOIN: &str = "join";
 const JOINS: &str = "joins";
+/// The one input file that the Quint runner generates for a case, under this name for every
+/// family: the instance module of the case. Every other input file of a case is a model of the
+/// models' directory.
+const INSTANCE: &str = "case.qnt";
 /// The most bytes a file's name holds, which bounds a property id by its record file's name.
 const NAME_MOST: usize = 255;
 /// The most characters of a path that a refusal shows.
@@ -139,12 +143,14 @@ fn row_gap(catalog: &Value, ledger: &Ledger, id: &str, row: &Object) -> Result<O
 /// `record_models` is each model file that a case of `record` reads, by the Quint runner's
 /// listing of its cases: the file of the case's family, `quint/<family>.qnt`, and the one file
 /// of the joined model for the family of its projections; and each input file the runner writes
-/// for the case under a name that is a file of the models' directory in the tree, which leaves
-/// out the instance it generates. Beside the models it tells whether one of the record's tests
+/// for the case but [`INSTANCE`], the one it generates, as a file of the models' directory.
+/// Beside the models it tells whether one of the record's tests
 /// is a case the runner lists as an exhaustive check. A record names its cases as the texts of
-/// its `tests` and the `test` of each of its `controls`, both lists: where one of the two is no
-/// list, one of the names is no text, the runner lists it not once or gives no inputs for it,
-/// no model stands for it, and the error says which, the first in the record's order. Each
+/// its `tests` and the `test` of each of its `controls`, both lists, and each is judged at its
+/// place in that order: where one of the two is no list or holds a value that is no text, where
+/// a name is no text of the language, or where the runner lists a name not once or gives no
+/// inputs for it, no model stands for it, and the error says which, by the case's name where
+/// it has one. Each
 /// name is resolved to its one listed case here, and no other reading of a record's cases
 /// stands beside this one at the head.
 fn record_models(
@@ -152,21 +158,27 @@ fn record_models(
     record: &Object,
 ) -> Result<Result<(Vec<String>, bool), String>, Fault> {
     const UNREAD: &str = "its record's tests, or the tests of its controls, are no lists of texts";
-    let (Some(Value::Array(controls)), Some(tests)) =
-        (record.get("controls"), texts(record.get("tests")))
+    let (Some(Value::Array(controls)), Some(Value::Array(tests))) =
+        (record.get("controls"), record.get("tests"))
     else {
         return Ok(Err(UNREAD.into()));
     };
     let controls = controls.iter().map(|control| match control {
-        Value::Object(control) => text(control, "test"),
+        Value::Object(control) => control.get("test"),
         _ => None,
     });
     let listed = head.quint.cases()?;
     let (count, mut models, mut exhaustive) = (tests.len(), Vec::new(), false);
     let mut cited = Vec::new();
-    for (at, case) in tests.into_iter().map(Some).chain(controls).enumerate() {
-        let Some(case) = case else {
+    for (at, case) in tests.iter().map(Some).chain(controls).enumerate() {
+        let Some(Value::String(case)) = case else {
             return Ok(Err(UNREAD.into()));
+        };
+        let Some(case) = case.to_str() else {
+            let case = shown(&case.to_string());
+            return Ok(Err(format!(
+                "its record names the case {case}, which is no text of the language, so the Quint runner lists none under it"
+            )));
         };
         let mut named = listed.iter().filter(|listed| listed.name == case);
         let found = match (named.next(), named.next()) {
@@ -201,7 +213,7 @@ fn record_models(
         };
         for name in names {
             let model = format!("{MODELS}/{name}");
-            if !models.contains(&model) && head.tree.regular(&model)? {
+            if name != INSTANCE && !models.contains(&model) {
                 models.push(model);
             }
         }

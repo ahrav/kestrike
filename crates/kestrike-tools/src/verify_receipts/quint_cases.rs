@@ -155,7 +155,7 @@ fn listed(starts: &Starts, words: &[OsString]) -> Result<Vec<(Listed, Option<Pas
 
 /// The Quint runner's cases for one command: the fields of every case, listed once by the first
 /// call of [`Runner::cases`] that succeeds, the texts of the cases [`Runner::passing`] names, and
-/// the names of the input files of the cases [`Runner::inputs`] names, each case asked for once.
+/// the names of the input files of the cases [`Runner::inputs`] names, each answer kept.
 pub(super) struct Runner {
     starts: Starts,
     cases: OnceCell<Vec<Listed>>,
@@ -226,9 +226,10 @@ impl Runner {
     /// `inputs` returns, under the name of each case of `named` that the runner lists for it, the
     /// names of the files the runner writes as that case's inputs: the models the case reads and
     /// the instance the runner generates for it. One start names each case of `named` that no
-    /// earlier call asked for, once, and the runner keeps each answer for the calls behind it,
+    /// earlier answer gave, once, and the runner keeps each answer for the calls behind it,
     /// since the committed runner and models stay unchanged for one command; a selection that
-    /// asks for no new case starts nothing. A case the answer lacks has no entry.
+    /// asks for no new case starts nothing. A case the answer lacks has no entry, and a later
+    /// call asks for it again.
     ///
     /// # Errors
     ///
