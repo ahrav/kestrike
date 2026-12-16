@@ -187,17 +187,29 @@ with an unproven stop.
 
 The cycle's second `start`, the one that finds the cycle's `cell-writes` under the same two words, reads the
 device before its owner writes to it. It replays `cell-writes` by the reader's rules above over pieces of 4096
-bytes. The last write over a piece that the device took decides the piece. The piece is settled, with that
-write's digest, where the write has a `completed` line whose `ok` is true. It is open, and is not read, where
-the write was in flight or has a `completed` line whose `ok` is false. A write the device refused changes no
-piece. The reading then reads each settled piece from the device and compares its SHA-256 with the digest the
-write's line states. A short read counts as a piece the device does not hold.
+bytes. A write with a `completed` line whose `ok` is true settles the pieces it covers, with its digests. A
+write with a `completed` line whose `ok` is false opens them, since the record says nothing of which of its
+bytes the device holds, and an open piece is not read. A write the device refused changes no piece. A write
+with no seen terminal, neither a `completed` nor a `refused` line, leaves a settled piece under it settled,
+since the device may not have taken the write, and adds its own digest to what the piece may read as, since
+the device may have. The reading then reads each piece from the device and holds its SHA-256 to the digests
+the record admits for it. A short read counts as a piece the device does not hold.
+
+A settled piece under no later write must read as its completed write's bytes. A write with no seen terminal
+that covers a settled piece is judged as one unit where it is one command of at most 16,384 bytes: all of its
+pieces read as that write's, or all read as they stood under it. A third image fails, and so does a mix of
+pieces that each read as one of the two writes'. The unit's pieces that no completed write stands under are
+read with it, and pass with any bytes beside settled pieces that read as they stood. The bound is the
+exercise's judged unit, taken from the gated shape's buffer, the most bytes of one payload write; it states
+nothing of the device's own atomic write size. A longer write with no seen terminal, and two such writes over
+one piece, are judged at each settled piece alone: the piece reads as its completed write's bytes or as a
+later write's. A write with no seen terminal that covers no settled piece settles nothing and is not read.
 
 A record replays for a reading only where the device can hold no later tenure's writes: its header states an
 earlier start than the reading's, at most 64 starts back, and no start between the two entered a tenure. A
-tenure record of such a start that is not the run's and cycle's refuses the replay as well. A record in which a
-whole write's shorter last piece lands on a longer settled piece does not replay either, since no digest would
-hold that piece's remaining bytes.
+tenure record of such a start that is not the run's and cycle's refuses the replay as well. A record in which
+the shorter last piece of a write that the device took, or may have taken, lands on a longer settled piece
+does not replay either, since no digest would hold that piece's remaining bytes.
 
 The reading takes one of two roads to the device, and its report states which:
 
@@ -212,10 +224,9 @@ access. Where the node does not open, is another device's, refuses a read or giv
 start's report states the reason as `unread` and the start goes on; the reading never ends a `start`. The
 report keeps what the node's reads had observed by then, a piece that read short or with other bytes among
 it: the end of the start's wait erases no observation, and beside a failed piece the owner takes no second
-road. The owner
-of that start then finds its own start's report with no piece failed and something unread, and takes the
-second road ahead of the cache's first command. A start that reuses a standing bind runs no bind step and
-reads nothing, and its owner then owes no reading.
+road. The owner of that start then finds its own start's report with no piece failed and something unread,
+and takes the second road ahead of the cache's first command. A start that reuses a standing bind runs no
+bind step and reads nothing, and its owner then owes no reading.
 
 On either road the reading precedes every write of the second start and passes through no serving owner. The
 first runs ahead of the bind that gives the owner its driver, and the second ahead of the cache's hold of that
@@ -232,9 +243,9 @@ report stands at its name with its entry unsynced, and `check` judges it.
 | `ordinal` | the start that read |
 | `road` | `kernel` or `attach` |
 | `writer` | the start whose tenure `cell-writes` states; null where the record did not replay |
-| `settled` | the count of the settled pieces |
-| `read` | the count of the settled pieces the road gave a read of |
-| `failed` | null, or the first settled piece that read short or with other bytes: `write` (the write's number), `start` and `len` (bytes on the device) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes) |
+| `settled` | the count of the pieces the reading must read: the settled pieces, and the pieces of a judged unit that no completed write stands under |
+| `read` | the count of those pieces the road gave a read of |
+| `failed` | null, or the first piece that read short or as no image the record admits: `write` (the number of the completed write over the piece, or of the later write where none stands under it), `start` and `len` (bytes on the device) and `given` (the bytes of the piece the road gave; `len` for a piece that read whole with other bytes). For a unit that read as a mix it is the first piece that read as other than it stood |
 | `unread` | null, or the reason the reads ended ahead of the last piece, or the reason the record did not replay: no `cell-writes` stands; it does not read, passes 256 MiB or opens with no header; it is of another run or cycle; a whole line of it is no line of its table; a shorter piece lands on a settled one; or it states no earlier start than the reading's, one more than 64 starts back, or a start between the two entered a tenure or left a tenure record that does not read |
 
 A record that settles no piece is read by neither road and leaves a report whose `settled` is 0. The check
@@ -260,7 +271,7 @@ the case prints `ok` false with that fact as `reason_code`:
 | Code | The fact that fails |
 | --- | --- |
 | `check:reading` | no report stands; the entry is no report's line; the report is of another run, cycle or start; the record did not replay for the reading, or does not replay for the check, or states another start or count of settled pieces than the report; or neither road gave a read of a settled piece |
-| `check:completed-write` | a settled piece read short or with other bytes |
+| `check:completed-write` | a settled piece read short or with other bytes than the record admits for it, or a judged unit read as a mix of its two writes' pieces |
 
 The facts are judged in that order, except that a piece that failed is stated ahead of a piece that stayed
 unread. Where the cell's `ok` is false, the cell's `reason_code` stands. Under `control`, and with no instant,

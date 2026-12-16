@@ -33,8 +33,8 @@ use super::instant::Instant;
 use super::owner::{Inside, Tenured};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by};
 use super::reading::{
-    Driven, Failed, Found, Medium, Observed, Open, Prebind, READING, Report, Road, Settled, Start,
-    UNREAD, UNSTORED, Wait, observed, owed, replayed, standing, taken, timed,
+    Driven, Failed, Found, Judged, Medium, Observed, Open, Prebind, READING, Report, Road, Settled,
+    Start, UNIT_BYTES, UNREAD, UNSTORED, Wait, observed, owed, replayed, standing, taken, timed,
 };
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::storage::device::sim::{Fault as DeviceFault, SimControl};
@@ -85,7 +85,8 @@ fn piece(fill: u8) -> Vec<u8> {
     vec![fill; PIECE]
 }
 
-fn settled_as(write: u64, start: u64, bytes: &[u8]) -> Settled {
+/// The piece of `bytes` at `start` as the line of the write numbered `write` states it.
+fn stated_as(write: u64, start: u64, bytes: &[u8]) -> Settled {
     Settled {
         write,
         start,
@@ -94,11 +95,22 @@ fn settled_as(write: u64, start: u64, bytes: &[u8]) -> Settled {
     }
 }
 
-/// The replay lets the last write over a piece that the device took decide it. The piece is settled, with that
-/// write's digest, where the write's completion states a whole transfer, also over a piece an earlier write
-/// left open. It is open, and left out, where that write was in flight or its completion's `ok` is false,
-/// also over a piece an earlier write settled. A write the device refused changes no piece. A write's last
-/// shorter piece has its own digest. A torn last line reads as absent, at every cut inside it.
+/// A piece that the completed write numbered `write` settles with `bytes`, under no later write.
+fn settled_as(write: u64, start: u64, bytes: &[u8]) -> Judged {
+    Judged {
+        start,
+        settled: Some(stated_as(write, start, bytes)),
+        later: Vec::new(),
+        whole: false,
+    }
+}
+
+/// The replay settles a piece with the digest of the last write over it whose completion states a whole
+/// transfer, also over a piece an earlier write left open. A write whose completion's `ok` is false opens the
+/// pieces it covers, also one an earlier write settled, and an open piece is left out. A write with no seen
+/// terminal leaves a settled piece under it settled and adds its own digest to what the piece may read as; over
+/// a piece no completed write stands under it settles nothing. A write the device refused changes no piece. A
+/// write's last shorter piece has its own digest. A torn last line reads as absent, at every cut inside it.
 #[test]
 fn the_replay_settles_a_piece_by_the_last_write_that_completed_whole_over_it() {
     let tail = vec![9; PIECE + 512];
@@ -125,9 +137,15 @@ fn the_replay_settles_a_piece_by_the_last_write_that_completed_whole_over_it() {
     ];
     let (stated, settled) = replayed(&record(&lines)).unwrap();
     assert_eq!(stated, header(1));
+    let under = Judged {
+        later: vec![stated_as(5, 3 * UNIT, &piece(7))],
+        whole: true,
+        ..settled_as(4, 3 * UNIT, &piece(6))
+    };
     let held = [
         settled_as(1, UNIT, &piece(3)),
         settled_as(2, 2 * UNIT, &piece(4)),
+        under,
         settled_as(8, 4 * UNIT, &piece(11)),
         settled_as(9, 5 * UNIT, &tail[..PIECE]),
         settled_as(9, 6 * UNIT, &tail[PIECE..]),
@@ -136,7 +154,7 @@ fn the_replay_settles_a_piece_by_the_last_write_that_completed_whole_over_it() {
     let (whole, ahead) = (record(&lines), record(&lines[..lines.len() - 1]));
     for cut in ahead.len()..whole.len() {
         let torn = replayed(&whole[..cut]).unwrap().1;
-        assert_eq!(torn, held[..3], "a last line cut at byte {cut}");
+        assert_eq!(torn, held[..4], "a last line cut at byte {cut}");
     }
     assert_eq!(replayed(&record(&[])), Ok((header(1), Vec::new())));
 }
@@ -208,22 +226,35 @@ fn a_whole_line_that_is_no_line_of_the_record_refuses_the_replay() {
         refused.contains("a shorter piece over a settled one"),
         "{refused}"
     );
-    for unheld in [vec![], vec![completed(1, false)]] {
-        let lines = [&whole[..], &[write(1, 0, &[1; 512])], &unheld[..]].concat();
-        let open = replayed(&record(&lines)).unwrap().1;
-        assert_eq!(
-            open,
-            Vec::new(),
-            "a shorter write that does not hold opens the piece"
-        );
-    }
+    let flying = [&whole[..], &[write(1, 0, &[1; 512])]].concat();
+    let refused = replayed(&record(&flying)).unwrap_err();
+    assert!(
+        refused.contains("a shorter piece over a settled one"),
+        "a shorter write the device may have taken: {refused}"
+    );
+    let failed = [&flying[..], &[completed(1, false)]].concat();
+    let open = replayed(&record(&failed)).unwrap().1;
+    assert_eq!(
+        open,
+        Vec::new(),
+        "a shorter write that failed opens the piece"
+    );
     let longer = [
         write(0, 0, &[1; 512]),
         completed(0, true),
         write(1, 0, &piece(7)),
     ];
-    let open = replayed(&record(&longer)).unwrap().1;
-    assert_eq!(open, Vec::new(), "an open whole piece");
+    let either = Judged {
+        later: vec![stated_as(1, 0, &piece(7))],
+        whole: true,
+        ..settled_as(0, 0, &[1; 512])
+    };
+    let over = replayed(&record(&longer)).unwrap().1;
+    assert_eq!(
+        over,
+        [either],
+        "a longer write in flight over a shorter settled piece"
+    );
     let line = header(1).line();
     for headless in ["", "{}\n", line.trim_end()] {
         let refused = replayed(headless.as_bytes()).unwrap_err();
@@ -630,7 +661,7 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
         "no cycle names no report: {text}"
     );
     let unread =
-        |_: &[Settled]| -> Observed { panic!("a record that does not replay has no piece") };
+        |_: &[Judged]| -> Observed { panic!("a record that does not replay has no piece") };
     let foreign = Header {
         cycle: CYCLE + 1,
         ..header(1)
@@ -675,7 +706,7 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
     std::fs::write(dir.join(WRITES), nine_pieces()).unwrap();
     started(dir, 3);
     let stored: Vec<u8> = (0..9).flat_map(piece).collect();
-    let reread = |settled: &[Settled]| observed(&mut Stored::of(&stored), settled);
+    let reread = |settled: &[Judged]| observed(&mut Stored::of(&stored), settled);
     let retried = taken(dir, &start(3), Road::Kernel, reread).unwrap();
     assert_eq!((retried.writer, retried.observed.read), (Some(1), 9));
     let (result, _) = checked(dir, None, &cell);
@@ -733,7 +764,7 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
                 noted.borrow_mut().push((step, stands));
             }),
         }));
-        let read = |settled: &[Settled]| {
+        let read = |settled: &[Judged]| {
             assert!(ahead.borrow().is_empty(), "the reads precede the publish");
             observed(&mut Stored::of(&bytes), settled)
         };
@@ -787,6 +818,215 @@ fn a_report_stands_only_behind_its_file_s_sync_and_a_reading_that_cannot_sync_le
     );
 }
 
+/// The bytes of `pieces` pieces, each filled with its own byte from `first` on.
+fn pieces_of(first: u8, pieces: u8) -> Vec<u8> {
+    (0..pieces).flat_map(|at| piece(first + at)).collect()
+}
+
+/// `read_back` makes the reading of the start 2 in `dir` over a medium that holds `image` from the byte `from`
+/// on and gives no read of the unit at `refused`, and returns its report with the gated check's verdict.
+fn read_back(
+    dir: &Path,
+    (from, image): (u64, &[u8]),
+    refused: Option<u64>,
+) -> (Report, (bool, String)) {
+    let mut medium = Stored::of(&[&vec![0xee; from as usize][..], image].concat());
+    medium.refused = refused;
+    let read = |judged: &[Judged]| observed(&mut medium, judged);
+    let report = taken(dir, &start(2), Road::Kernel, read).unwrap();
+    let (result, _) = checked(dir, None, &passing_cell());
+    let (ok, reason) = verdict(&result);
+    (report, (ok, reason.to_owned()))
+}
+
+/// A completed write under a later write with no seen terminal is read back and judged. The later write here is
+/// one command of the judged unit's bytes over the completed write's range, so its four pieces are one unit.
+/// The unit passes as the completed write's bytes whole and as the later write's bytes whole. It reads
+/// `check:completed-write` as a third image, and as a mix of pieces that each read as one of the two writes'.
+/// A piece of the unit that the medium gives no read of reads `check:reading`, whichever write's bytes the
+/// others hold. The controls: a later write the device refused at its submission leaves the completed write's
+/// bytes alone admissible, and one whose completion the device stated requires the later write's bytes.
+#[test]
+fn a_completed_write_under_a_write_with_no_seen_terminal_reads_back_whole_as_either_and_as_no_third()
+ {
+    let at = 4 * UNIT;
+    let (a, b) = (pieces_of(0x10, 4), pieces_of(0x20, 4));
+    assert_eq!(a.len() as u64, UNIT_BYTES, "one command of the judged unit");
+    let mut third = a.clone();
+    third[2 * PIECE] ^= 1;
+    let mixed = |first: &[u8], last: &[u8]| [&first[..2 * PIECE], &last[2 * PIECE..]].concat();
+    let (b_then_a, a_then_b) = (mixed(&b, &a), mixed(&a, &b));
+    let flying = vec![write(0, at, &a), completed(0, true), write(1, at, &b)];
+    let unsent = [&flying[..], &[refused(1)]].concat();
+    let landed = [&flying[..], &[completed(1, true)]].concat();
+    // Each row: the record, the image the medium holds, and the first piece that fails, by its write and place.
+    let rows: [(&str, &[Value], &[u8], Option<(u64, u64)>); 9] = [
+        ("no terminal: the completed write whole", &flying, &a, None),
+        ("no terminal: the later write whole", &flying, &b, None),
+        (
+            "no terminal: a third image",
+            &flying,
+            &third,
+            Some((0, at + 2 * UNIT)),
+        ),
+        (
+            "no terminal: the later write's first pieces, the completed write's last",
+            &flying,
+            &b_then_a,
+            Some((0, at)),
+        ),
+        (
+            "no terminal: the completed write's first pieces, the later write's last",
+            &flying,
+            &a_then_b,
+            Some((0, at + 2 * UNIT)),
+        ),
+        ("refused: the completed write", &unsent, &a, None),
+        ("refused: the later write", &unsent, &b, Some((0, at))),
+        ("stated complete: the later write", &landed, &b, None),
+        (
+            "stated complete: the completed write",
+            &landed,
+            &a,
+            Some((1, at)),
+        ),
+    ];
+    let laid = |lines: &[Value]| {
+        let scratch = Scratch::new();
+        started(scratch.path(), 2);
+        std::fs::write(scratch.path().join(WRITES), record(lines)).unwrap();
+        scratch
+    };
+    for (what, lines, image, fails) in rows {
+        let scratch = laid(lines);
+        let (report, (ok, reason)) = read_back(scratch.path(), (at, image), None);
+        let read = (report.settled, report.observed.read);
+        assert_eq!(read, (4, 4), "{what}: each piece of the unit is read");
+        let failed = (report.observed.failed.as_ref()).map(|piece| (piece.write, piece.start));
+        assert_eq!(failed, fails, "{what}");
+        let verdict = match fails {
+            None => (true, "Warm"),
+            Some(_) => (false, UNSTORED),
+        };
+        assert_eq!((ok, reason.as_str()), verdict, "{what}");
+    }
+    for (what, image) in [("the completed write", &a[..]), ("the later write", &b[..])] {
+        let scratch = laid(&flying);
+        let unread = Some(at + 2 * UNIT);
+        let (report, (ok, reason)) = read_back(scratch.path(), (at, image), unread);
+        assert_eq!((report.settled, report.observed.read), (4, 2), "{what}");
+        assert_eq!(report.observed.failed, None, "{what}");
+        assert_eq!(
+            (ok, reason.as_str()),
+            (false, UNREAD),
+            "an unread piece: {what}"
+        );
+    }
+}
+
+/// What the replay admits beside the one unit. A write with no seen terminal that is longer than the judged
+/// unit is judged at each settled piece alone: a mix of the two writes' pieces passes and a third image at a
+/// piece fails. Two writes with no seen terminal over one piece are judged the same way, and that piece may read
+/// as either's. A unit's pieces that no completed write stands under are read with it: they pass with any
+/// bytes beside the settled pieces as they stood, and must read as the later write's beside settled pieces
+/// that do. A write with no seen terminal over no settled piece settles nothing and is not read.
+#[test]
+fn a_longer_write_and_two_writes_with_no_seen_terminal_are_judged_at_each_settled_piece_alone() {
+    let read = |lines: &[Value], image: &[u8]| {
+        let (_, judged) = replayed(&record(lines)).unwrap();
+        let observed = observed(&mut Stored::of(image), &judged);
+        assert_eq!(observed.unread, None);
+        assert_eq!(observed.read, judged.len() as u64, "each piece is read");
+        (
+            judged,
+            observed.failed.map(|piece| (piece.write, piece.start)),
+        )
+    };
+    let (a, b) = (pieces_of(0x10, 8), pieces_of(0x20, 8));
+    assert!(
+        a.len() as u64 > UNIT_BYTES,
+        "a command past the judged unit"
+    );
+    let longer = [write(0, 0, &a), completed(0, true), write(1, 0, &b)];
+    let alternating: Vec<u8> = (0..8)
+        .flat_map(|at| match at % 2 {
+            0 => piece(0x10 + at),
+            _ => piece(0x20 + at),
+        })
+        .collect();
+    let (judged, failed) = read(&longer, &alternating);
+    let alone = |piece: &Judged| !piece.whole && piece.settled.is_some() && piece.later.len() == 1;
+    assert!(judged.len() == 8 && judged.iter().all(alone), "{judged:?}");
+    assert_eq!(
+        failed, None,
+        "a longer write's pieces are judged one by one"
+    );
+    let mut third = alternating.clone();
+    third[5 * PIECE] ^= 1;
+    assert_eq!(read(&longer, &third).1, Some((0, 5 * UNIT)));
+
+    let (a, b) = (pieces_of(0x10, 4), pieces_of(0x20, 4));
+    let last = piece(0x33);
+    let two = [
+        write(0, 0, &a),
+        completed(0, true),
+        write(1, 0, &b),
+        write(2, 3 * UNIT, &last),
+    ];
+    let image = [&b[..PIECE], &a[PIECE..3 * PIECE], &last[..]].concat();
+    let (judged, failed) = read(&two, &image);
+    let shared = &judged[3];
+    assert!(judged.iter().all(|piece| !piece.whole), "{judged:?}");
+    assert_eq!(
+        shared.later.len(),
+        2,
+        "both writes stand over the last piece"
+    );
+    assert_eq!(failed, None, "each piece reads as one of its writes'");
+    for (what, held, fails) in [
+        ("the first later write's", &b[3 * PIECE..], None),
+        ("the completed write's", &a[3 * PIECE..], None),
+        ("a third image", &piece(0x44)[..], Some((0, 3 * UNIT))),
+    ] {
+        let image = [&image[..3 * PIECE], held].concat();
+        assert_eq!(read(&two, &image).1, fails, "the shared piece holds {what}");
+    }
+
+    let under = pieces_of(0x10, 2);
+    let partly = [write(0, 0, &under), completed(0, true), write(1, 0, &b)];
+    let other = pieces_of(0x50, 2);
+    let rows = [
+        (
+            "as it stood, with any bytes behind",
+            [&under[..], &other[..]].concat(),
+            None,
+        ),
+        ("the later write whole", b.clone(), None),
+        (
+            "as it stood, with the later write's last pieces",
+            [&under[..], &b[2 * PIECE..]].concat(),
+            None,
+        ),
+        (
+            "the later write's first pieces, other bytes behind",
+            [&b[..2 * PIECE], &other[..]].concat(),
+            Some((0, 0)),
+        ),
+    ];
+    for (what, image, fails) in rows {
+        let (judged, failed) = read(&partly, &image);
+        let unsettled = judged
+            .iter()
+            .filter(|piece| piece.settled.is_none())
+            .count();
+        assert!(judged.iter().all(|piece| piece.whole), "{what}: {judged:?}");
+        assert_eq!((judged.len(), unsettled), (4, 2), "{what}");
+        assert_eq!(failed, fails, "{what}");
+    }
+    let fresh = [write(0, 0, &a)];
+    assert_eq!(replayed(&record(&fresh)).unwrap().1, Vec::new());
+}
+
 /// The first byte outside the metadata prefix: the root slots' eight units and the activation record's one.
 const PAYLOAD: usize = 9 * PIECE;
 /// The byte the medium holds outside the metadata prefix ahead of the cycle's first tenure.
@@ -796,7 +1036,7 @@ const OLD: u8 = 0xa5;
 /// than zero outside the metadata prefix, the cycle's first tenure recorded under an instant, filled and cut by
 /// a kill, and the custody mark and the start record of a second start in a second boot. It returns the pieces
 /// the tenure's record settles, with the tenure's adapter, whose reservations the next tenure finds standing.
-fn interrupted<'a>(setup: &Setup, rig: &mut Sim<'a>) -> (Vec<Settled>, Doubled) {
+fn interrupted<'a>(setup: &Setup, rig: &mut Sim<'a>) -> (Vec<Judged>, Doubled) {
     rig.media.borrow_mut()[PAYLOAD..].fill(OLD);
     started(&setup.state, 1);
     let writes = Writes::begin(&setup.state, &header(1)).unwrap();
@@ -915,7 +1155,7 @@ fn bound(setup: &Setup, scratch: &Scratch, host: &Host, prebind: Option<Prebind>
     bound.expect_err("a scratch host binds nothing")
 }
 
-fn whole_of(settled: &[Settled], road: Road) -> Report {
+fn whole_of(settled: &[Judged], road: Road) -> Report {
     let count = settled.len() as u64;
     Report {
         by: start(2),
@@ -988,8 +1228,12 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
     let (settled, _) = interrupted(&setup, &mut rig);
     let (scratch, dir) = (Scratch::new(), setup.state.as_path());
     let host = hosted(&scratch);
-    let last = settled.iter().map(|piece| piece.write).max().unwrap();
-    let lost: Vec<&Settled> = settled.iter().filter(|piece| piece.write == last).collect();
+    let wrote = |piece: &Judged| piece.settled.as_ref().map(|settled| settled.write);
+    let last = settled.iter().filter_map(wrote).max().unwrap();
+    let lost: Vec<&Settled> = (settled.iter())
+        .filter_map(|piece| piece.settled.as_ref())
+        .filter(|piece| piece.write == last)
+        .collect();
     let first = lost[0];
     assert!(first.start >= PAYLOAD as u64, "a payload write: {first:?}");
     let held = rig.media.borrow().clone();
@@ -1038,7 +1282,7 @@ fn a_planted_lost_completed_write_and_a_short_read_each_read_check_completed_wri
     let cut = text.find(line).unwrap() + line.len();
     std::fs::write(dir.join(WRITES), &text[..cut]).unwrap();
     let (_, open) = replayed(&text.as_bytes()[..cut]).unwrap();
-    assert!(open.len() < settled.len() && open.iter().all(|piece| piece.write < last));
+    assert!(open.len() < settled.len() && open.iter().all(|piece| wrote(piece) < Some(last)));
     bound(
         &setup,
         &scratch,
@@ -1238,7 +1482,7 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
             assert_eq!(standing(&state), Ok(Some(report)), "{second:?}");
             continue;
         }
-        let whole = |settled: &[Settled]| observed(&mut Stored::of(&bytes), settled);
+        let whole = |settled: &[Judged]| observed(&mut Stored::of(&bytes), settled);
         let second_road = taken(&state, &start(2), Road::Attach, whole).unwrap();
         assert_eq!(second_road.fact(&start(2), Some((1, 2))), None);
         let (result, _) = checked(&state, None, &passing_cell());

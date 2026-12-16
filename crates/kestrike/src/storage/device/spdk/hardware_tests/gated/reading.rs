@@ -13,14 +13,19 @@
 //! - ONE-READ: The kernel's node, the attached driver and the simulated medium are each a [`Medium`], and one
 //!   function, [`observed`], reads the settled pieces through it.
 //! - NEVER-UNREAD: [`Report::fact`] passes only the report of the checked start, of its run and cycle, that
-//!   states the start and the count of settled pieces the writes record states when the check replays it, and
-//!   in which every settled piece was read and read back with its digest. A report of another start, one that
-//!   states another record, a piece neither road read and a record that did not replay read `check:reading`,
-//!   as the gated `check` reads a report that is missing or does not parse. A piece that read short or with
-//!   other bytes reads `check:completed-write`. A record replays for a reading only where no start between its
-//!   own and the reading's entered a tenure, so the device holds no later tenure's writes.
+//!   states the start and the count of pieces the writes record states when the check replays it, and in
+//!   which every one of those pieces was read and read back as an image the record admits. A report of
+//!   another start, one that states another record, a piece neither road read and a record that did not
+//!   replay read `check:reading`, as the gated `check` reads a report that is missing or does not parse. A
+//!   piece that read short or as no admitted image reads `check:completed-write`. A record replays for a
+//!   reading only where no start between its own and the reading's entered a tenure, so the device holds no
+//!   later tenure's writes.
+//! - EITHER-WHOLE: A settled piece under no later write reads as its completed write's bytes. Under a write
+//!   with no seen terminal it is still read: it reads as it stood or as that write's, and where that write is
+//!   one command of at most [`UNIT_BYTES`] its pieces are one unit, which reads whole as it stood or whole as
+//!   that write's. A third image and a mix of the two fail, and no piece under such a write passes unread.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::mem::ManuallyDrop;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
@@ -36,7 +41,7 @@ use super::super::cell::commands::told;
 use super::super::cell::exercise::{entered, last_start};
 use super::super::cell::inputs::Base;
 use super::super::cell::measure::{node_serial, shown_attribute};
-use super::super::cell::owner::{CellRig, Refused};
+use super::super::cell::owner::{BUFFER_BYTES, CellRig, Refused};
 use super::super::cell::rules::Composition;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
@@ -54,20 +59,53 @@ use crate::storage::{
 pub(crate) const READING: &str = "cell-reading";
 /// The code of a reading that does not stand as the checked start's, or that left a settled piece unread.
 pub(crate) const UNREAD: &str = "check:reading";
-/// The code of a settled piece that read short or with other bytes than its write's.
+/// The code of a piece that read short or as no image the record admits for it.
 pub(crate) const UNSTORED: &str = "check:completed-write";
 const FORM: u64 = 1;
 /// The most bytes of the writes record a reading replays.
 const RECORD_LIMIT: usize = 256 << 20;
+/// The exercise's judged unit: a write command of at most this many bytes that has no seen terminal is judged as
+/// one unit, whole or not at all. It is the gated shape's buffer, the most bytes of one payload write of the
+/// exercise, and states nothing of the device's own atomic write size.
+pub(crate) const UNIT_BYTES: u64 = BUFFER_BYTES as u64;
 
-/// One piece of a write that the record states the device holds: `len` bytes at `start`, of the SHA-256
-/// `sha256`, from the write numbered `write`.
+/// One piece of a write as the record states it: `len` bytes at `start`, of the SHA-256 `sha256`, from the
+/// write numbered `write`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Settled {
     pub(crate) write: u64,
     pub(crate) start: u64,
     pub(crate) len: u32,
     pub(crate) sha256: String,
+}
+
+/// One piece a reading reads back, at `start`, with the images the record admits for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Judged {
+    pub(crate) start: u64,
+    /// What the last completed write over the piece left. `None` only for a piece of a later write's unit that
+    /// no completed write stands under: any bytes pass there beside the unit's settled pieces as they stood.
+    pub(crate) settled: Option<Settled>,
+    /// The pieces of the writes with no seen terminal that cover this piece behind `settled`, in the record's
+    /// order. The device may hold any one of them in the settled bytes' place.
+    pub(crate) later: Vec<Settled>,
+    /// Whether the piece is judged with the other pieces of its one later write as one unit: all of them read
+    /// as that write's, or all as they stood under it.
+    pub(crate) whole: bool,
+}
+
+impl Judged {
+    /// The piece as the report states it failed, with `given` bytes read of it: by the completed write under
+    /// it, or by the later write where none stands under it.
+    fn failed(&self, given: usize) -> Option<Failed> {
+        let stated = self.settled.as_ref().or(self.later.first())?;
+        Some(Failed {
+            write: stated.write,
+            start: self.start,
+            len: stated.len,
+            given: (given as u32).min(stated.len),
+        })
+    }
 }
 
 /// What the record's lines behind a write's line state of it.
@@ -156,19 +194,42 @@ fn lined(line: &Value, writes: &mut Vec<Stated>) -> Option<()> {
     None
 }
 
-/// `settled` is the replay of `writes` in their order over pieces of [`PIECE`] bytes. A write the device
-/// refused changes no piece. Each other write decides the pieces it covers: a piece is settled, with that
-/// write's digest, where the last such write over it has a `completed` line that states a whole transfer, and
-/// open, which leaves it out, where that write was in flight or completed short or failed. `None` where a
-/// whole write's shorter last piece lands on a longer settled piece, whose remaining bytes no digest would hold.
-fn settled(writes: &[Stated]) -> Option<Vec<Settled>> {
-    let mut pieces: BTreeMap<u64, Option<Settled>> = BTreeMap::new();
+/// What the replay holds of one piece: the last completed write's piece, and the pieces of the writes with no
+/// seen terminal behind it.
+#[derive(Default)]
+struct Stood {
+    settled: Option<Settled>,
+    later: Vec<Settled>,
+}
+
+impl Stood {
+    /// The numbers of the writes with no seen terminal over the piece.
+    fn numbers(&self) -> impl Iterator<Item = u64> + '_ {
+        self.later.iter().map(|piece| piece.write)
+    }
+}
+
+/// `settled` is the replay of `writes` in their order over pieces of [`PIECE`] bytes: the pieces a reading
+/// reads back, in the device's order, each with the images the record admits for it.
+///
+/// A write the device refused changes no piece. A write whose completion states a whole transfer settles the
+/// pieces it covers with its digests. A write whose completion states another outcome opens them: the record
+/// says nothing of which of its bytes the device holds, and an open piece is left out. A write with no seen
+/// terminal leaves the pieces under it as they stood and adds its own digests to what they may read as, since
+/// the device may have taken it or not.
+///
+/// A write with no seen terminal of at most [`UNIT_BYTES`] that covers a settled piece is judged as one unit
+/// with all of its pieces, those no completed write stands under among them. A longer one, and one that shares
+/// a piece with another write with no seen terminal, is judged at each settled piece alone.
+///
+/// `None` where the shorter last piece of a write that the device took, or may have taken, lands on a longer
+/// settled piece, whose remaining bytes no digest would hold.
+fn settled(writes: &[Stated]) -> Option<Vec<Judged>> {
+    let mut pieces: BTreeMap<u64, Stood> = BTreeMap::new();
     for (number, write) in writes.iter().enumerate() {
-        let holds = match write.fate {
-            Fate::Refused => continue,
-            Fate::Completed(ok) => ok,
-            Fate::Flying => false,
-        };
+        if matches!(write.fate, Fate::Refused) {
+            continue;
+        }
         for (index, sha256) in write.digests.iter().enumerate() {
             // `lined` admitted a start and a length whose sum fits, with one digest for each piece.
             let offset = (index * PIECE) as u64;
@@ -178,24 +239,60 @@ fn settled(writes: &[Stated]) -> Option<Vec<Settled>> {
                 len: (write.len - offset).min(PIECE as u64) as u32,
                 sha256: sha256.clone(),
             };
-            let under = pieces.get(&piece.start).and_then(Option::as_ref);
+            let stood = pieces.entry(piece.start).or_default();
+            let holds = !matches!(write.fate, Fate::Completed(false));
+            let under = stood.settled.as_ref();
             if holds && under.is_some_and(|under| under.len > piece.len) {
                 return None;
             }
-            pieces.insert(piece.start, holds.then_some(piece));
+            match write.fate {
+                Fate::Flying => stood.later.push(piece),
+                Fate::Completed(true) => {
+                    *stood = Stood {
+                        settled: Some(piece),
+                        later: Vec::new(),
+                    }
+                }
+                Fate::Completed(false) | Fate::Refused => *stood = Stood::default(),
+            }
         }
     }
-    Some(pieces.into_values().flatten().collect())
+    let (mut shared, mut over) = (BTreeSet::new(), BTreeSet::new());
+    for stood in pieces.values() {
+        if stood.later.len() > 1 {
+            shared.extend(stood.numbers());
+        }
+        if stood.settled.is_some() {
+            over.extend(stood.numbers());
+        }
+    }
+    let unit = |later: &[Settled]| match later {
+        [one] => {
+            let write = &writes[one.write as usize];
+            write.len <= UNIT_BYTES && over.contains(&one.write) && !shared.contains(&one.write)
+        }
+        _ => false,
+    };
+    let judged = pieces.into_iter().filter_map(|(start, stood)| {
+        let whole = unit(&stood.later);
+        (stood.settled.is_some() || whole).then_some(Judged {
+            start,
+            settled: stood.settled,
+            later: stood.later,
+            whole,
+        })
+    });
+    Some(judged.collect())
 }
 
 /// `replayed` reads the bytes of a writes record by the rules of the gated guide and returns its header with the
-/// pieces it settles, in the device's order. A last line without its line feed reads as absent.
+/// pieces a reading reads back, in the device's order. A last line without its line feed reads as absent.
 ///
 /// # Errors
 ///
 /// The reason, for a first line that is no header of the record, for a whole line [`lined`] refuses, and for a
 /// shorter piece over a settled one, which [`settled`] refuses.
-pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Settled>), String> {
+pub(crate) fn replayed(record: &[u8]) -> Result<(Header, Vec<Judged>), String> {
     let mut lines = record.split_inclusive(|byte| *byte == b'\n');
     let header = (lines.next())
         .and_then(|line| std::str::from_utf8(line).ok())
@@ -229,8 +326,9 @@ pub(crate) trait Medium {
     fn read(&mut self, start: u64, into: &mut [u8; PIECE]) -> Result<usize, String>;
 }
 
-/// The first settled piece a reading found other than its write states it: `given` is the count of the piece's
-/// bytes the medium gave, below `len` for a short read and `len` for a piece that read whole with other bytes.
+/// The first piece a reading found to hold no image the record admits: `write` is the completed write over the
+/// piece, or the later write where none stands under it, and `given` is the count of the piece's bytes the
+/// medium gave, below `len` for a short read and `len` for a piece that read whole with other bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Failed {
     pub(crate) write: u64,
@@ -257,40 +355,57 @@ impl Observed {
     }
 }
 
-/// `observed` reads each piece of `settled` through `medium`, one unit of [`PIECE`] bytes a read, and compares
-/// the piece's bytes with its digest. A short read counts as a piece the device does not hold. The reads end at
-/// the first unit the medium gives no read of.
-pub(crate) fn observed(medium: &mut dyn Medium, settled: &[Settled]) -> Observed {
-    watched(medium, settled, &mut |_| ())
+/// `observed` reads each piece of `judged` through `medium`, one unit of [`PIECE`] bytes a read, and holds the
+/// piece's bytes to the images the record admits for it: the completed write's digest, or a later write's
+/// where one with no seen terminal covers the piece. A short read counts as a piece the device does not hold.
+/// The pieces of a later write judged as one unit pass only where all of them read as that write's or all as
+/// they stood under it; the first of them that reads as other than it stood fails once another reads as other
+/// than the later write's. The reads end at the first unit the medium gives no read of.
+pub(crate) fn observed(medium: &mut dyn Medium, judged: &[Judged]) -> Observed {
+    watched(medium, judged, &mut |_| ())
 }
 
 /// `watched` is [`observed`], and hands `seen` what the reads have observed behind each piece, ahead of the
 /// next read. A caller that stops waiting for the reads keeps what they had observed by then.
 fn watched(
     medium: &mut dyn Medium,
-    settled: &[Settled],
+    judged: &[Judged],
     seen: &mut dyn FnMut(&Observed),
 ) -> Observed {
     let mut observed = Observed::default();
     let mut unit = Box::new([0_u8; PIECE]);
-    for piece in settled {
-        let len = piece.len as usize;
+    // For each later write judged as one unit: whether a piece read as other than that write's, and the first
+    // piece that read as other than it stood under that write.
+    let mut units: BTreeMap<u64, (bool, Option<Failed>)> = BTreeMap::new();
+    for piece in judged {
         let given = match medium.read(piece.start, &mut unit) {
-            Ok(given) => given.min(len),
+            Ok(given) => given.min(PIECE),
             Err(why) => {
                 observed.unread = Some(format!("the piece at byte {}: {why}", piece.start));
                 break;
             }
         };
         observed.read += 1;
-        let stored = given == len && sha256_of(&unit[..len]) == piece.sha256;
-        if !stored && observed.failed.is_none() {
-            observed.failed = Some(Failed {
-                write: piece.write,
-                start: piece.start,
-                len: piece.len,
-                given: given as u32,
-            });
+        let reads = |stated: &Settled| {
+            let len = stated.len as usize;
+            given >= len && sha256_of(&unit[..len]) == stated.sha256
+        };
+        let stood = piece.settled.as_ref().is_none_or(&reads);
+        let landed = piece.later.iter().any(&reads);
+        let failed = match piece.later.first() {
+            Some(later) if piece.whole => {
+                let (unlanded, moved) = units.entry(later.write).or_default();
+                *unlanded |= !landed;
+                if !stood && moved.is_none() {
+                    *moved = piece.failed(given);
+                }
+                moved.clone().filter(|_| *unlanded)
+            }
+            _ if stood || landed => None,
+            _ => piece.failed(given),
+        };
+        if observed.failed.is_none() {
+            observed.failed = failed;
         }
         seen(&observed);
     }
@@ -463,7 +578,7 @@ const STARTS_BEHIND: u64 = 64;
 /// The reason, where no record stands, where it does not read inside [`RECORD_LIMIT`] bytes or does not
 /// replay, where it is of another run or cycle than `by`, and where the device may hold a later tenure's
 /// writes: the record states no earlier start than `by`, or a start between the two entered its tenure.
-pub(crate) fn record(dir: &Path, by: &Start) -> Result<(Header, Vec<Settled>), String> {
+pub(crate) fn record(dir: &Path, by: &Start) -> Result<(Header, Vec<Judged>), String> {
     let bytes = state::read_bounded(dir, WRITES, RECORD_LIMIT)
         .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?
         .ok_or_else(|| format!("no {WRITES} stands"))?;
@@ -511,7 +626,7 @@ pub(crate) fn taken(
     dir: &Path,
     by: &Start,
     road: Road,
-    read: impl FnOnce(&[Settled]) -> Observed,
+    read: impl FnOnce(&[Judged]) -> Observed,
 ) -> io::Result<Report> {
     let (writer, settled, observed) = match record(dir, by) {
         Ok((header, settled)) => {
@@ -699,7 +814,7 @@ impl Prebind {
         };
         let (host, namespace, serial) = (host.clone(), self.namespace.clone(), serial.to_owned());
         let (open, bound, wait) = (Arc::clone(&self.open), self.bound, Arc::clone(&self.wait));
-        let read = move |settled: &[Settled]| {
+        let read = move |settled: &[Judged]| {
             let settled = settled.to_vec();
             let seen = Arc::new(Mutex::new(Observed::default()));
             let noted = Arc::clone(&seen);
@@ -867,7 +982,7 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Attached<'a, W> {
     fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Capped<Self::Inner> {
         let mut capped = self.inner.wrap(capped, pair);
         if let Some(owed) = self.owed.take() {
-            let read = |settled: &[Settled]| {
+            let read = |settled: &[Judged]| {
                 let mut driven = Driven {
                     disk: &mut capped,
                     arena: self.arena,
