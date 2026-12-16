@@ -39,6 +39,8 @@ const HOST: &str = "stand-in-host";
 const PIN: &str = "1.99.0";
 const PATH_TAIL: &str = "/usr/bin:/bin";
 const WRAPPER: &str = "/usr/bin/env";
+/// The bytes a pin's value holds: 0x21 and 0x23 to 0x7E. The double quote, 0x22, ends the value.
+const GRAPHIC: &str = "!#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~";
 /// A launcher call on stand-ins takes well under a second; a call that reaches this bound has hung.
 const LIMIT: Duration = Duration::from_secs(60);
 /// Bash may set these variables in the environment it passes to the binary.
@@ -770,6 +772,11 @@ fn the_pin_is_read_by_the_line_rule() {
             "the first and the last ASCII graphic byte",
             lf.replace(&quoted, "\"!~\""),
             Pin::NotInstalled("!~"),
+        ),
+        (
+            "each byte a pin's value holds",
+            lf.replace(&quoted, &format!("\"{GRAPHIC}\"")),
+            Pin::NotInstalled(GRAPHIC),
         ),
         (
             "the closing quote at the end",
@@ -2785,7 +2792,11 @@ fn a_caller_s_startup_file_reaches_no_step_of_the_build_s_shell() {
 fn the_build_s_shell_starts_ahead_of_every_step_of_the_preparation() {
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let traced = tree.at("traced").display().to_string();
-    let startup = format!("set -T\ntrap 'echo \"$BASH_COMMAND\" >> \"{traced}\"' DEBUG\n");
+    let commands = tree.at("commands").display().to_string();
+    let startup = format!(
+        "set -T\ntrap 'echo \"$BASH_COMMAND\" >> \"{traced}\"; \
+         printf \"%s\\0\" \"$BASH_COMMAND\" >> \"{commands}\"' DEBUG\n"
+    );
     fs::write(tree.at("startup.sh"), &startup).expect("the startup file is written");
     let file = tree.at("startup.sh").display().to_string();
     symlink(tree.launcher(), tree.at("tool-link.sh")).expect("the link is made");
@@ -2819,6 +2830,32 @@ fn the_build_s_shell_starts_ahead_of_every_step_of_the_preparation() {
         assert!(
             !trace.contains(step),
             "the caller's shell ran {step}: {trace}"
+        );
+    }
+    let own = [
+        "[[ ",
+        "((",
+        "for entry in ",
+        "\\launch ",
+        "\\unset -n entry fields saved",
+        "\\unset -v entry fields saved",
+        "\\exec ",
+        "\\export -n POSIXLY_CORRECT",
+        "POSIXLY_CORRECT=1",
+        "fields=()",
+        "fields+=(\"$entry=${!entry}\")",
+    ];
+    let commands = fs::read(tree.at("commands")).expect("the commands read");
+    let commands: Vec<&str> = commands
+        .split(|&byte| byte == 0)
+        .filter(|command| !command.is_empty())
+        .map(text)
+        .collect();
+    assert!(commands.len() > own.len(), "{commands:?}");
+    for command in commands {
+        assert!(
+            own.iter().any(|start| command.starts_with(start)),
+            "the caller's shell ran a command outside the start's own: {command}"
         );
     }
 }
