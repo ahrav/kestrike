@@ -507,55 +507,139 @@ fn control_the_draining_target_s_sweep_one_short_fails_the_retained_rule_when_th
     );
 }
 
+/// The catalog's record of the draining handoff.
+const DRAINING_RECORD: &str = "planned-handoff-to-a-draining-target-is-admitted-and-the-target-serves-exactly-the-acknowledged-membership";
+
+/// The `invariant` of [`DRAINING_RECORD`] and the record's job.
+fn draining_record_s_invariant_and_job() -> (&'static str, &'static str) {
+    use crate::net::terminal_tests::OBLIGATIONS;
+    let records = (OBLIGATIONS["records"].as_array()).expect("the catalog's records");
+    let record = (records.iter())
+        .find(|record| record["id"] == DRAINING_RECORD)
+        .expect("the record");
+    let text = |member: &str| {
+        record[member]
+            .as_str()
+            .expect("a text member of the record")
+    };
+    (text("invariant"), text("job"))
+}
+
+/// The words the record's class opens with.
+const CLASS: &str = "CLASS: a simulation result of one fleet history on its named root, root 1 of the small layout, serial";
+
+/// The headings of the clauses behind the class, in the record's order.
+const CLAUSES: [&str; 3] = ["READS:", "FAILS:", "LIMITS:"];
+
+/// The words that open the clause naming the assumptions, which stands last.
+const ASSUMPTIONS: &str = " ASSUMPTIONS, none read as established: ";
+
+/// The assumptions the record names: the two premises of the fence, the durability of the checkpoint and the
+/// suffix, and the two gates of the deployment assumption.
+const ASSUMED: [&str; 5] = [
+    "END-foreign",
+    "NEW-EXCLUSION",
+    "DURABLE",
+    "HOST-GATE",
+    "STANDBY-GATE",
+];
+
+/// Reads the `invariant` of the draining handoff's record and says what it lacks, the first lack it meets. The text
+/// opens with [`CLASS`]. Each heading of [`CLAUSES`] follows as a whole word, in order, and each clause holds a word
+/// or more between its heading and the next heading, the last one before the assumptions clause. That clause names
+/// each of [`ASSUMED`] as a whole identifier, a run of letters, digits, hyphens and underscores: `HOLD-UNTIL-DURABLE`
+/// holds the letters of `DURABLE` and names another rule.
+fn holds_its_class_clauses_and_assumptions(invariant: &str) -> Result<(), String> {
+    let (stated, assumed) = invariant
+        .split_once(ASSUMPTIONS)
+        .ok_or("no clause names the assumptions")?;
+    if !stated.starts_with(CLASS) {
+        return Err("the text does not open with the class's words".to_string());
+    }
+    let words: Vec<&str> = stated.split_whitespace().collect();
+    let (mut open, mut rest) = ("CLASS:", words.as_slice());
+    for heading in CLAUSES {
+        let at = (rest.iter().position(|word| *word == heading))
+            .ok_or_else(|| format!("the heading {heading} does not follow {open}"))?;
+        if at == 0 {
+            return Err(format!("the clause {open} holds no text"));
+        }
+        (open, rest) = (heading, &rest[at + 1..]);
+    }
+    if rest.is_empty() {
+        return Err(format!("the clause {open} holds no text"));
+    }
+    let part_of_a_name = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+    for name in ASSUMED {
+        if !assumed
+            .split(|c| !part_of_a_name(c))
+            .any(|word| word == name)
+        {
+            return Err(format!("the assumptions clause does not name {name}"));
+        }
+    }
+    Ok(())
+}
+
 /// The catalog's record of the draining handoff cites that history as its one test and its three controls, each
-/// with its rule's text, and its `invariant` states its class, its readings, how it fails and its limits, and then
-/// names its assumptions under one clause that reads none as established: END-foreign, NEW-EXCLUSION, DURABLE and
-/// the deployment assumption with its two gates. The catalog's own checks pass a record that cites no test and one
-/// whose `invariant` names no assumption, so both are held here.
+/// with its rule's text, and its `invariant` states its class, its readings, how it fails and its limits, each
+/// clause with text, and then names its assumptions under one clause that reads none as established: END-foreign,
+/// NEW-EXCLUSION, DURABLE and the deployment assumption with its two gates, each as a whole name. The catalog's own
+/// checks pass a record that cites no test and one whose `invariant` names no assumption, so both are held here.
 #[test]
 fn the_draining_handoff_s_record_cites_its_history_and_controls_and_names_its_class_and_its_assumptions()
  {
     use crate::net::terminal_tests::{OBLIGATIONS, record_controls, record_tests};
-    const RECORD: &str = "planned-handoff-to-a-draining-target-is-admitted-and-the-target-serves-exactly-the-acknowledged-membership";
     const HISTORY: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::a_planned_handoff_to_a_target_the_directory_lists_draining_is_admitted_and_the_target_serves_exactly_the_acknowledged_membership";
     const STALE: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::control_a_stale_hit_planted_in_the_draining_handoff_s_report_fails_the_stale_hit_rule";
     const SHORT: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::control_the_draining_target_s_sweep_one_short_fails_the_retained_rule_when_the_verdicts_are_judged_again";
     const COUNT: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::control_a_draining_target_s_sweep_one_below_the_acknowledged_membership_passes_the_fleet_s_judgment_and_fails_the_count";
     assert_eq!(
-        record_tests(&OBLIGATIONS, RECORD),
+        record_tests(&OBLIGATIONS, DRAINING_RECORD),
         BTreeSet::from([HISTORY])
     );
     assert_eq!(
-        record_controls(&OBLIGATIONS, RECORD),
+        record_controls(&OBLIGATIONS, DRAINING_RECORD),
         BTreeSet::from([
             (STALE, hosts::STALE_HIT),
             (SHORT, oracles::UNSERVED),
             (COUNT, OFF_MEMBERSHIP)
         ])
     );
-    let records = (OBLIGATIONS["records"].as_array()).expect("the catalog's records");
-    let record = (records.iter().find(|record| record["id"] == RECORD)).expect("the record");
-    assert_eq!(record["job"], "workspace");
-    let invariant = record["invariant"]
-        .as_str()
-        .expect("the record's invariant");
-    let (stated, assumed) = invariant
-        .split_once(" ASSUMPTIONS, none read as established: ")
-        .expect("the clause that names the assumptions");
-    let class = "CLASS: a simulation result of one fleet history on its named root, root 1 of the small layout, serial";
-    assert!(stated.starts_with(class), "{stated}");
-    let clauses = [" READS: ", " FAILS: ", " LIMITS: "];
-    let at: Vec<_> = clauses.iter().map(|clause| stated.find(clause)).collect();
-    assert!(at[0].is_some() && at.is_sorted(), "{at:?}: {stated}");
-    for name in [
-        "END-foreign",
-        "NEW-EXCLUSION",
-        "DURABLE",
-        "HOST-GATE",
-        "STANDBY-GATE",
-    ] {
-        assert!(assumed.contains(name), "{name}: {assumed}");
-    }
+    let (invariant, job) = draining_record_s_invariant_and_job();
+    assert_eq!(job, "workspace");
+    assert_eq!(
+        holds_its_class_clauses_and_assumptions(invariant),
+        Ok(()),
+        "{invariant}"
+    );
+}
+
+/// The reading of the record's `invariant` fails two alterations of the record's own text, each by its own words.
+/// The first replaces `DURABLE` with `HOLD-UNTIL-DURABLE`, the name of another rule, so the clause still holds the
+/// letters of the assumption and no longer names it. The second removes the body of the FAILS clause and keeps the
+/// three headings in their order. The unaltered text passes the reading.
+#[test]
+fn a_record_that_names_another_rule_for_durable_or_leaves_a_clause_with_no_text_fails_the_reading_of_its_invariant()
+ {
+    let (invariant, _) = draining_record_s_invariant_and_job();
+    assert_eq!(holds_its_class_clauses_and_assumptions(invariant), Ok(()));
+    // The record names DURABLE once, in its assumptions clause, so the replacement alters that one name.
+    assert_eq!(invariant.matches("DURABLE").count(), 1, "{invariant}");
+    let renamed = invariant.replace("DURABLE", "HOLD-UNTIL-DURABLE");
+    assert_eq!(
+        holds_its_class_clauses_and_assumptions(&renamed),
+        Err("the assumptions clause does not name DURABLE".to_string())
+    );
+    let (before, behind) = (invariant.split_once(" FAILS: ")).expect("the clause FAILS");
+    let (body, behind) = (behind.split_once(" LIMITS: ")).expect("the clause LIMITS");
+    // The removed body held text, and the altered text keeps the heading of LIMITS a whole word behind FAILS.
+    assert!(body.split_whitespace().next().is_some(), "{invariant}");
+    let emptied = format!("{before} FAILS: LIMITS: {behind}");
+    assert_eq!(
+        holds_its_class_clauses_and_assumptions(&emptied),
+        Err("the clause FAILS: holds no text".to_string())
+    );
 }
 
 /// Shard 3's transfer names H5 as owner while H5's attach entry is ended. H5 parks on `Local(Ended)`, the loop
