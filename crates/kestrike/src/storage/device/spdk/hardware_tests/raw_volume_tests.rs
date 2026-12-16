@@ -7,9 +7,9 @@ use std::cell::{Cell, RefCell};
 use super::super::super::disk_tests::{SCRIPT, Scripted, facts};
 use super::super::super::limits::NamespaceFacts;
 use super::{
-    PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape, arena, created, durable,
-    hexadecimal, length, part, part_rows, placed, queue, read_start, reserved, run, timed, vacant,
-    write_start,
+    PART_ROWS_MAX, PLAN, Plan, Request, Rig, Settled, Shape, Stamp, Tape, admitted, arena, created,
+    durable, hexadecimal, length, part, part_rows, placed, queue, read_start, reserved, run, timed,
+    vacant, write_start,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
@@ -1971,6 +1971,49 @@ fn an_open_row_s_offset_is_its_place_over_the_rate_cut_once() {
         Tape::read(&late, 1_000_000, 8).unwrap_err(),
         "row 5 of the tape's section open does not read"
     );
+}
+
+/// What the case fixes ahead of the attach, beside the samples path: it reads the plan and the tape the plan
+/// runs, asks the driver for four commands an object of the plan's concurrency and 64 at least, and reserves the
+/// rows of a part for that tape and plan. Each input it refuses is refused by its own sentence, one bad input at
+/// a time and in this order: the plan, the tape, the commit, a plan that sets `raw_flush`.
+#[test]
+fn the_inputs_are_read_checked_and_reserved_ahead_of_the_attach() {
+    let (read, rows, depth, storage) = admitted(PLAN_TEXT, TAPE_TEXT, COMMIT).unwrap();
+    assert_eq!((read, rows), (plan(), tape()));
+    assert_eq!((depth, storage.len(), storage.capacity()), (64, 0, 300_000));
+    let crowded = PLAN_TEXT.replace("concurrency 2", "concurrency 17");
+    let crowded = crowded.replace("saturation_s 1", "saturation_s 2");
+    let (read, _, depth, storage) = admitted(&crowded, TAPE_TEXT, COMMIT).unwrap();
+    assert_eq!((read.concurrency, read.saturation_s), (17, 2));
+    assert_eq!(
+        (depth, storage.capacity()),
+        (68, 600_000),
+        "the queue and the rows follow the plan"
+    );
+    let refused =
+        |plan: &str, tape: &str, commit: &str| admitted(plan, tape, commit).map(drop).unwrap_err();
+    let unbounded = PLAN_TEXT.replace("concurrency 2", "concurrency 0");
+    let flushed = PLAN_TEXT.replace("raw_flush false", "raw_flush true");
+    let (ahead, _) = TAPE_TEXT.split_once("{\"section\":\"open\"").unwrap();
+    let most = PART_ROWS_MAX as u64 + 1;
+    let long = format!("{ahead}{{\"section\":\"open\",\"rows\":{most},\"rate\":{most}}}\n");
+    let short = &COMMIT[1..];
+    let concurrency = "the plan's concurrency is outside 1 to 1024";
+    let open = "the tape's open section holds more than 33554432 rows inside steady_s";
+    let commit = "KESTRIKE_RAW_COMMIT is not 40 lowercase hexadecimal digits";
+    let flush = "the plan sets raw_flush, and the driver holds no flush command";
+    assert_eq!(refused(&unbounded, TAPE_TEXT, COMMIT), concurrency);
+    assert_eq!(refused(PLAN_TEXT, &long, COMMIT), open);
+    assert_eq!(refused(PLAN_TEXT, TAPE_TEXT, short), commit);
+    assert_eq!(
+        refused(PLAN_TEXT, TAPE_TEXT, &COMMIT.to_uppercase()),
+        commit
+    );
+    assert_eq!(refused(&flushed, TAPE_TEXT, COMMIT), flush);
+    assert_eq!(refused(&unbounded, &long, short), concurrency);
+    assert_eq!(refused(&flushed, &long, short), open);
+    assert_eq!(refused(&flushed, TAPE_TEXT, short), commit);
 }
 
 /// SPAN: a part ends the case once a minute has passed with a command outstanding and no completion. The clock

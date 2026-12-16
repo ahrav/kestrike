@@ -1190,14 +1190,40 @@ unsafe fn timed<D: Disk>(
     synced.map_err(|error| format!("the samples file is not synced: {error}"))
 }
 
+/// What the case reads, checks and reserves ahead of the attach, apart from the samples path: the plan, the tape
+/// the plan runs, the commands it asks the driver to hold, [`queue`] of the plan's concurrency, and the rows'
+/// storage of [`part_rows`] for that tape, plan and queue.
+///
+/// # Errors
+///
+/// In this order: what [`Plan::read`] refuses of `plan` and [`Tape::of`] of `tape`, a `commit` that is not 40
+/// lowercase hexadecimal digits, a plan that sets `raw_flush`, so a flushed plan attaches no volume, and no
+/// memory for the rows.
+fn admitted(plan: &str, tape: &str, commit: &str) -> Result<(Plan, Tape, u32, Vec<Stamp>), String> {
+    let plan = Plan::read(plan)?;
+    let tape = Tape::of(tape, &plan)?;
+    if !hexadecimal(commit, 40) {
+        return Err("KESTRIKE_RAW_COMMIT is not 40 lowercase hexadecimal digits".to_owned());
+    }
+    if plan.raw_flush {
+        return Err("the plan sets raw_flush, and the driver holds no flush command".to_owned());
+    }
+    let depth = queue(plan.concurrency);
+    let rows = reserved(part_rows(tape.open.len(), plan.saturation_s, depth))?;
+    Ok((plan, tape, depth, rows))
+}
+
 /// The volume's raw part of the ceiling run: after one prefill of the span, the tape's open section and the four
-/// rate parts run against the driver alone, and the samples file holds a row for each object. The case reads its
-/// inputs, checks the samples path, a path with no entry below directories no other user owns or can write, and
-/// reserves the rows' storage before it attaches the volume. It refuses a volume without durable completions and
-/// a plan the driver cannot run, and behind the last of these refusals it creates the samples file, ahead of the
-/// prefill. A panic while a command may be outstanding aborts the process, so no buffer the device may still read
-/// or write is unmapped or acquired again. A refusal behind the attach returns with no command outstanding, and
-/// the case stops the controller and tears the attach down before it fails with the refusal's sentence.
+/// rate parts run against the driver alone, and the samples file holds a row for each object. The case checks the
+/// samples path, a path with no entry below directories no other user owns or can write, reads its inputs and
+/// reserves the rows' storage, as [`admitted`] does, before it attaches the volume. It refuses a volume without
+/// durable completions and a plan the driver cannot run, and behind the last of these refusals it creates the
+/// samples file, ahead of the prefill. A panic while a command may be outstanding aborts the process, so no code
+/// of the case hands a buffer to its next taker or releases the arena while the device may still read or write
+/// it. The abort is no proof that the controller stopped: on a host that runs the driver without an IOMMU the
+/// device may still write into memory the ended process gave back, and what follows an abort there is the
+/// measuring cell's to order. A refusal behind the attach returns with no command outstanding, and the case stops
+/// the controller and tears the attach down before it fails with the refusal's sentence.
 #[test]
 #[ignore = "needs a cell: root, the owner host's io2 volume, which the prefill overwrites, bound by kestrike-bind and named by KESTRIKE_MAPPINGS, and the KESTRIKE_RAW_* values of the module's text"]
 fn the_raw_volume_is_timed() {
@@ -1207,24 +1233,17 @@ fn the_raw_volume_is_timed() {
     let text = |name: &str| {
         std::fs::read_to_string(var(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
     };
-    let plan = Plan::read(&text("KESTRIKE_RAW_PLAN")).unwrap_or_else(|reason| panic!("{reason}"));
-    let tape = Tape::of(&text("KESTRIKE_RAW_TAPE"), &plan);
-    let tape = tape.unwrap_or_else(|reason| panic!("{reason}"));
-    let commit = var("KESTRIKE_RAW_COMMIT");
-    assert!(
-        hexadecimal(&commit, 40),
-        "KESTRIKE_RAW_COMMIT is 40 lowercase hexadecimal digits"
-    );
-    assert!(
-        !plan.raw_flush,
-        "the plan sets raw_flush, and the driver holds no flush command"
-    );
     let samples = var("KESTRIKE_RAW_SAMPLES");
     let samples = Path::new(&samples);
     placed(samples).unwrap_or_else(|reason| panic!("{reason}"));
-    let depth = queue(plan.concurrency);
-    let rows = reserved(part_rows(tape.open.len(), plan.saturation_s, depth));
-    let rows = rows.unwrap_or_else(|reason| panic!("{reason}"));
+    let commit = var("KESTRIKE_RAW_COMMIT");
+    // The texts are dropped where this statement ends, ahead of the attach.
+    let inputs = admitted(
+        &text("KESTRIKE_RAW_PLAN"),
+        &text("KESTRIKE_RAW_TAPE"),
+        &commit,
+    );
+    let (plan, tape, depth, rows) = inputs.unwrap_or_else(|reason| panic!("{reason}"));
     let (lock, env) = bound();
     let arena = arena(TestPlatform::linux(), depth);
     let config = SpdkConfig {
@@ -1237,14 +1256,16 @@ fn the_raw_volume_is_timed() {
     let clock = || start.elapsed().as_micros() as u64;
     let inputs = (&plan, &tape, commit.as_str());
     // SAFETY: the attach's own commands ended before it returned, and nothing else submits through `disk`.
-    // `guard` aborts the process on an unwind out of the call, before the arena unmaps or a buffer the controller
-    // may still read or write is acquired again.
+    // `guard` aborts the process on an unwind out of the call, before any code of the case acquires a buffer of
+    // the arena again or releases the arena.
     let ended = unsafe { timed(&mut disk, &arena, inputs, rows, samples, &clock) };
     drop(guard);
     // The call returned with no command outstanding, so a refusal reaches the stop and the teardown as a whole
-    // run does. Its sentence is printed first: a stop that fails panics ahead of it.
+    // run does. Its sentence is written first, since a stop that fails panics ahead of the report below, and
+    // written without a panic of its own: a standard error that takes no write keeps neither the stop nor the
+    // teardown from running.
     if let Err(reason) = &ended {
-        eprintln!("the raw volume case ends: {reason}");
+        let _ = writeln!(std::io::stderr(), "the raw volume case ends: {reason}");
     }
     stop(&mut disk);
     teardown(registration, disk);
