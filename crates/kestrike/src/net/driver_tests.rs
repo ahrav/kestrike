@@ -2023,31 +2023,46 @@ fn a_put_the_owner_settled_as_unknown_names_no_endpoint_and_no_status() {
     });
 }
 
-/// The returned time is no statement about a transport whose receive returned none. An INVALIDATED stands on the link when the driver's receive would block for one turn: that turn returns the invalidate's deadline and counts no failed poll, though the acknowledgment is queued. The wait is the caller's to bound: its own next turn reads the INVALIDATED, and the invalidate ends `Acknowledged`.
+/// The returned time is no statement about a transport whose receive returned none. An INVALIDATED stands on the link when the driver's receive returns none for one turn, in one run because it would block and in the other because it failed: that turn returns the invalidate's deadline, though the acknowledgment is queued, and counts a failed poll, with the link's error number, behind the failed receive alone. The wait is the caller's to bound: its own next turn reads the INVALIDATED, and the invalidate ends `Acknowledged`.
 #[test]
 fn a_receive_that_returned_none_leaves_the_wait_to_the_caller() {
-    scene(0xB10C, |mut scene| {
-        scene.open(1);
-        let deadline_us = scene.now() + 40_000;
-        let id = scene.submit(key(1), Request::Invalidate { low: 0, high: 9 }, &[], 40_000);
-        scene.round();
-        scene.held = true;
-        scene.round();
-        scene.held = false;
-        let standing = scene.net.borrow().pending(0);
-        assert_eq!(standing, 1, "the INVALIDATED stands on the link");
-        let blocked = super::link::Faults {
-            would_block: 100,
-            ..Default::default()
-        };
-        scene.net.borrow_mut().set_faults(0, blocked);
-        assert_eq!(scene.round(), Some(deadline_us), "no datagram was received");
-        let failed = scene.driver.counters().failed_polls;
-        assert_eq!((scene.take(id), failed), (Taken::Pending, 0));
-        scene.net.borrow_mut().set_faults(0, Default::default());
-        assert_eq!(scene.end(id, 1).outcome, Outcome::Acknowledged);
-        scene.drain();
-    });
+    let none = |faults: super::link::Faults, failed: (u64, Option<Option<i32>>)| {
+        scene(0xB10C, |mut scene| {
+            scene.open(1);
+            let deadline_us = scene.now() + 40_000;
+            let id = scene.submit(key(1), Request::Invalidate { low: 0, high: 9 }, &[], 40_000);
+            scene.round();
+            scene.held = true;
+            scene.round();
+            scene.held = false;
+            let standing = scene.net.borrow().pending(0);
+            assert_eq!(standing, 1, "the INVALIDATED stands on the link");
+            scene.net.borrow_mut().set_faults(0, faults);
+            assert_eq!(scene.round(), Some(deadline_us), "no datagram was received");
+            let counters = scene.driver.counters();
+            assert_eq!(
+                (
+                    scene.take(id),
+                    (counters.failed_polls, counters.last_failure)
+                ),
+                (Taken::Pending, failed),
+                "a receive that returned none under {faults:?}"
+            );
+            scene.net.borrow_mut().set_faults(0, Default::default());
+            assert_eq!(scene.end(id, 1).outcome, Outcome::Acknowledged);
+            scene.drain();
+        });
+    };
+    let blocked = super::link::Faults {
+        would_block: 100,
+        ..Default::default()
+    };
+    let failing = super::link::Faults {
+        error: 100,
+        ..Default::default()
+    };
+    none(blocked, (0, None));
+    none(failing, (1, Some(Some(libc::EIO))));
 }
 
 /// A poll whose transport failed is counted, with the failure its report named, so a failing transport does not read as an idle turn to the one who holds the driver. The link fails every call toward the driver's end for three rounds, its receives and the owner's sends alike: each of those turns counts one failed poll and names the link's error number, and no turn before or behind them counts one. A failed poll's turn still steps its operations: an invalidate whose deadline is the second failing round's time ends `Expired` in that round. A get under way before the failure completes once the transport serves again.
