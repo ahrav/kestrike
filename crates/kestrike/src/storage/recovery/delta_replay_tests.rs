@@ -1,9 +1,9 @@
 //! Replay of mutation suffixes over a checkpoint: the tombstone frontier excludes with or without holes, inserts
-//! stop at their suffix's first hole and are named as dropped, the halves of a record apply only once the record
-//! decodes whole, a REPLACE that decoded whole excludes its old identity also where its new entry fails the reader's
-//! check, which leaves a content hole in place of the insert, a stale, damaged or malformed block is a hole
-//! classified as damage or tail, and one owner per unit and slot remains. A block the device could not read lists its
-//! LSN as unread, which bars the report from installing.
+//! stop at their suffix's first hole, and those behind it, each in a whole record that passes its own checks, are
+//! named as dropped, the halves of a record apply only once the record decodes whole, a REPLACE that decoded whole
+//! excludes its old identity also where its new entry fails the reader's check, which leaves a content hole in place
+//! of the insert, a stale, damaged or malformed block is a hole classified as damage or tail, and one owner per unit
+//! and slot remains. A block the device could not read lists its LSN as unread, which bars the report from installing.
 
 use std::cell::Cell;
 use std::cmp::Ordering;
@@ -1692,6 +1692,11 @@ fn a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_
             let arm = format!("the {case} case, certified {certified}");
             assert_eq!(judged(&load, new), Ok(()), "{arm}");
             assert_eq!(load.report.tails, vec![], "{arm}: the hole is no tail");
+            assert_eq!(
+                (&load.report.unread, &load.report.other, load.report.missed),
+                (&vec![], &vec![], 0),
+                "{arm}: no unread LSN, no LSN of the other encoding and no missed read"
+            );
             assert_eq!(load.entries, vec![], "{arm}: the old entry leaves the cut");
             assert_eq!(
                 (load.report.limited, load.report.damage_cause()),
@@ -1723,7 +1728,9 @@ fn a_replace_whose_new_entry_fails_the_limits_excludes_its_old_identity_and_its_
 /// records and holes. One that names a suffix entry excludes it, so that entry supersedes nothing and the checkpoint
 /// entry whose unit it took stays. One followed by a valid REPLACE in its block leaves the loop reading: both old
 /// identities are excluded and the later new entry is named dropped. One behind a failed record of its block, or
-/// behind its suffix's first hole, still excludes, and the hole keeps the place and the class of the first failure.
+/// behind its suffix's first hole, still excludes, and the hole keeps the place and the class of the first failure;
+/// behind the suffix's first hole it does so with the suffix certified through its head and with the certified end at
+/// 0, where the REPLACE's block, which passed its checks, makes that hole damage.
 /// Under `Plant::NoExclusion` the suffix entry stays live and supersedes the checkpoint's.
 #[test]
 fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes() {
@@ -1823,22 +1830,122 @@ fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes
     assert_eq!(load.report.damage, hole(0));
     let gone = ids(std::slice::from_ref(&a));
     assert_eq!(load.report.excluded, gone, "behind a failed record");
-    assert_eq!(load.entries, vec![]);
+    assert_eq!((load.entries, load.report.dropped), (vec![], vec![]));
     // Behind its suffix's first hole, a damaged block: the hole stays that block's, and the REPLACE of the next
-    // block still excludes.
+    // block still excludes. Certified through the head, the hole is damage by lying below the certified end; with the
+    // certified end at 0 it is damage because the REPLACE's block, which passed its identity and crc checks, stands
+    // behind it.
     let mut medium = Medium::default();
     medium.write(0, packed(0, &[Record::Insert(b)]));
     let head = medium.write(1, packed_at(block(1), [(1, &replace(&a, &rejected))]));
     medium.damage(0);
-    let load = medium.replay(std::slice::from_ref(&a), 0, &[suffix(0, head, head)]);
-    assert!(!load.installable());
-    let first = vec![Hole {
-        lsn: 0,
-        cause: BlockHole::Chunk,
-    }];
-    assert_eq!((load.report.damage, load.report.limited), (first, 0));
-    assert_eq!(load.report.excluded, ids(&[a]), "behind the first hole");
-    assert_eq!((load.entries, load.report.dropped), (vec![], vec![]));
+    for certified in [head, 0] {
+        let load = medium.replay(std::slice::from_ref(&a), 0, &[suffix(0, certified, head)]);
+        let arm = format!("the certified end at {certified}");
+        assert!(!load.installable(), "{arm}");
+        let first = vec![Hole {
+            lsn: 0,
+            cause: BlockHole::Chunk,
+        }];
+        assert_eq!(
+            (load.report.damage, load.report.limited),
+            (first, 0),
+            "{arm}"
+        );
+        let gone = ids(std::slice::from_ref(&a));
+        assert_eq!(load.report.excluded, gone, "{arm}: behind the first hole");
+        assert_eq!(
+            (load.entries, load.report.dropped),
+            (vec![], vec![]),
+            "{arm}"
+        );
+    }
+}
+
+/// The reverse direction of the exclusion order beside a pair of one level that the replay leaves as it finds it. The
+/// second suffix's N took the unit of the checkpoint's R and the unit that the first suffix's A and B share, and its C
+/// took A's slot; the REPLACE of N decoded whole, and its new entry fails the reader's limits. N is excluded and
+/// supersedes nothing, so R and B return. A stays superseded by C's later level, and the pair of A and B, of one level
+/// with its earlier entry superseded, withholds neither: B is live and no entry is withheld, in the batch form and in
+/// the suffix-only form, whose patch keeps R. The block is a content hole and the report is not installable. Under
+/// `Plant::NoExclusion` N stays live and supersedes R, A and B.
+#[test]
+fn a_suffix_entry_that_returns_behind_a_rejected_replace_stays_live_beside_a_superseded_peer_of_its_level()
+ {
+    const UNEXCLUDED: &str =
+        "the suffix entry a rejected REPLACE names is not among the exclusions";
+    let r = owner(5, &[(11, 1)]);
+    let (a, b) = (owner(0, &[(10, 1)]), owner(1, &[(10, 1)]));
+    let (c, n) = (owner(0, &[(20, 1)]), owner(2, &[(10, 2)]));
+    let rejected = owner(3, &[(1 << 30, 1)]);
+    let keys = [&r, &a, &b, &c, &n, &rejected].map(|entry| entry.key);
+    let distinct = std::collections::HashSet::from(keys).len();
+    assert_eq!(distinct, keys.len(), "premise: the keys are distinct");
+    let replace = Record::Replace {
+        old: identity_of(&n),
+        cause: Cause::Evict,
+        new: rejected,
+    };
+    let first = [Record::Insert(a.clone()), Record::Insert(b.clone())];
+    let second = [
+        Record::Insert(c.clone()),
+        Record::Insert(n.clone()),
+        replace,
+    ];
+    let mut medium = Medium::default();
+    let head = medium.write(0, packed(0, &first));
+    assert_eq!(head, 1, "premise: the first suffix is one block");
+    let head = medium.write(1, packed(1, &second));
+    assert_eq!(head, 2, "premise: the second suffix is one block");
+    // Both suffixes are certified through their heads.
+    let chain = [suffix(0, 1, 1), suffix(1, 2, 2)];
+    let both = || {
+        let load = medium.replay(std::slice::from_ref(&r), 0, &chain);
+        (load, medium.patch(0, &chain))
+    };
+    // The case's judgments in order: the judge returns the first that fails, and the two ahead of the exclusion's hold
+    // under `Plant::NoExclusion` as well.
+    let judged = |load: &SuffixLoad| {
+        let report = &load.report;
+        if report.damage != hole(1) {
+            Err("the record leaves no content hole in the damage")
+        } else if load.installable() {
+            Err("the report is installable")
+        } else if report.excluded != ids(std::slice::from_ref(&n)) {
+            Err(UNEXCLUDED)
+        } else if load.entries != [r.clone(), b.clone(), c.clone()] {
+            Err("the replay's entries are not R, B and C")
+        } else if report.superseded != ids(std::slice::from_ref(&a)) {
+            Err("A is not the one superseded entry")
+        } else if !report.withheld.is_empty() {
+            Err("the report names a withheld entry")
+        } else if !report.dropped.is_empty() {
+            Err("the report names a dropped entry")
+        } else {
+            Ok(())
+        }
+    };
+    let (load, (live, report, patch)) = both();
+    assert_eq!(judged(&load), Ok(()), "the rejected REPLACE of N");
+    assert_eq!(
+        (live, &report),
+        (vec![b.clone(), c.clone()], &load.report),
+        "the suffix-only form returns B and C live and the same report"
+    );
+    assert_eq!(patch.fate_of(&r), Fate::Kept);
+    let (kept, (live, _, patch)) = planted(Plant::NoExclusion, both);
+    assert_eq!(
+        judged(&kept),
+        Err(UNEXCLUDED),
+        "NoExclusion fails the exclusion judgment and no judgment before it"
+    );
+    assert_eq!(
+        kept.entries,
+        vec![c.clone(), n.clone()],
+        "NoExclusion: N stays live, and neither R nor B returns"
+    );
+    assert_eq!(kept.report.superseded, ids(&[r.clone(), a, b]));
+    assert_eq!((live, patch.fate_of(&r)), (vec![c, n], Fate::Superseded));
 }
 
 #[test]
