@@ -80,7 +80,7 @@ pub(crate) enum Step {
 /// # Errors
 ///
 /// [`SoakFailure::Label`] when the handle lacks an enrolled read on the record basis, its enrolled read names another tenure, the handle answers [`Own::Foreign`], or the handle answers [`Own::Superseded`] on the record basis and the read succeeds without a withdrawal.
-/// While the tenure stands, `read_step` returns [`SoakFailure::Records`] if the handle's client read fails or `records.read` returns a store error other than `StoreError::Unavailable`.
+/// While the tenure stands, `read_step` returns [`SoakFailure::Records`] if the handle's client read fails, if `records.read` returns a store error other than `StoreError::Unavailable`, or if `records.read` returns `StoreError::Unavailable` while the handle answers [`Own::Superseded`] on the record basis.
 /// [`SoakFailure::Withdrawn`] on a read that withdrew the tenure.
 pub(crate) fn read_step<P: Platform, D: Disk>(
     volume: &mut Volume<'_, '_, P, D>,

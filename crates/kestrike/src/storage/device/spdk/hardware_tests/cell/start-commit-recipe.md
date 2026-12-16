@@ -49,7 +49,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the record's name links the written file and the directory sync failed | `false`: the start commit's writer carries no typed cause |
 | `unstaged` | nothing: the head's record writer removes the staging file it created where a write fails | the unlink of the staging name behind a failed write, where the start commit's writer leaves its staging file |
 | `records_refused` | whether a draw's panic payload is the soak's `RecordsRefused`, which the opener's draw raises where the store's own records give no session | `false`: the start commit's opener raises no typed refusal, so no opener refusal answers the removal behind a refused draw |
-| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, and the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it | the lock's state path |
+| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the measure's tenure begins and ends its custody mark through it, the measure's bench zeroes and opens through it, with the owner-file and scope writes of each tenure, and the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it | the lock's state path |
 | `state_held` | the refusal of a state path whose entry, read with no link followed at its last component, is another than the directory the owner lock holds, so a link at the path is refused. The measure reads it on both sides of its judge's run, and the device rig's `Sessions::draw` reads it ahead of its draws | `Ok`: the start form's acts all go by the path |
 | `removed` | an unlink and a sync through one held descriptor of the directory, where `NotFound` counts as removed at the unlink alone | the path writer's discard, with `NotFound` from any of its steps answered by a sync of the directory by its path |
 | `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
@@ -258,8 +258,9 @@ measure build, its `cargo test -v --locked -p kestrike --lib --release --no-run`
 `KESTRIKE_MEASURE_INSTALL_RUN=shipped` and `CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1` in the start tree, completed
 twice on an aarch64 host of 32 vCPUs (Neoverse V2) and 256 GiB, in 31 minutes and 47 seconds and in 31 minutes
 and 26 seconds, and `/usr/bin/time -v` read the peak resident size of its largest process as 27,759,384 KiB and
-27,760,652 KiB, about 26.5 GiB. A later block's measure build of this tree, under its manifest's one unit, read
-17,638,220 KiB in one run of 18 minutes on the same host. The entry of 2026-12-05 on the release profile in
+27,760,652 KiB, about 26.5 GiB. A later block's measure build, under its manifest's one unit, read
+17,638,220 KiB in one run of 18 minutes on the same host; it built the tree that first held the entry of
+2026-12-15 on a publishing block's memory in `docs/DECISIONS.md`. The entry of 2026-12-05 on the release profile in
 `docs/DECISIONS.md` records an earlier one-unit build of the library test target that passed 23 GiB and did not
 finish inside 24 GiB.
 

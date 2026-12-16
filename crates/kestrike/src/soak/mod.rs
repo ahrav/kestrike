@@ -1378,11 +1378,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         self.stepped = 0;
     }
 
-    /// `close` cuts the window of steps since the last cut and releases every held lease.
+    /// `close` cuts the window when a step ran or an entry settled since the last cut, and releases every held lease.
     /// `close` polls once before requesting read cancellation. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     /// Before its first poll, `close` calls `pause()`, which records [`SoakFailure::Fill`] with the open fill's key if a write terminal reports failure.
     /// If a fill remains after the drain, `close` records [`SoakFailure::Fill`] with its key when a write terminal reports failure or any command remains outstanding, and aborts the fill.
-    /// `close` writes the final lifecycle line, which names the remaining logical records and physical commands.
     pub fn close(mut self) -> Ended<'s, 'a, P, D, W> {
         if self.witnesses.served && self.failure.is_none() && self.paused() {
             self.fail(SoakFailure::Unrenewed {

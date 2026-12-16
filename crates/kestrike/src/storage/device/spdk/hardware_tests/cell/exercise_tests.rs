@@ -1329,7 +1329,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "Every command exits 2 for this text, a refused input or a state directory of another identity",
         "stop exits 1 while a custody mark of this boot stands",
         "and while any mark stands where the boot id is unreadable",
-        "behind an unproven driver stop, a registration that failed with its error retained or a registration's undo that failed, on every host, and a proven stop of the cycle's last start removes it",
+        "behind an unproven driver stop, a registration that failed with its error retained or a registration's undo that failed, on every host, and a proven stop of the cycle's last start removes it behind its read of the start history and its removal of its took record",
         "Where the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and writes the mark again each second, and ending it there is a killed owner",
         "From an unproven stop until its mark stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each second, or each quarter of that timeout where that is shorter.",
         "While the manager takes the asks, a stop of the unit by stop or by a failed start reaches that command's limit with the owner running: the command releases nothing and exits 1.",
