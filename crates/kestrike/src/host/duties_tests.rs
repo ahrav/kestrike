@@ -694,7 +694,7 @@ fn a_reservation_the_chain_refuses_stops_the_open() {
 }
 
 #[test]
-fn an_open_over_a_busy_capture_mutex_repeats_over_its_reservation() {
+fn an_open_over_a_busy_capture_mutex_reserves_nothing_and_its_repeat_reserves_and_opens() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let before = shard_commits(&stage.store);
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
@@ -729,7 +729,11 @@ fn an_open_over_a_busy_capture_mutex_repeats_over_its_reservation() {
         assert_eq!(served.exit, Exit::Stopped);
         assert_eq!(opens.len(), 2, "{opens:?}");
         assert!(opens[1].0 >= opens[0].0 + VIEW_US, "{opens:?}");
-        assert_eq!(opens[1].1, 0, "the repeat issues no store request");
+        assert_eq!(
+            (opens[0].1, opens[1].1),
+            (1, 1),
+            "the open over the busy mutex writes the certification alone, and the repeat the reservation"
+        );
         assert_eq!(shard_commits(&stage.store) - before, 3);
         let own = shard_now(&stage.store).ancestry.as_slice().len();
         assert_eq!(own, 2, "the predecessor and one suffix of the tenure");

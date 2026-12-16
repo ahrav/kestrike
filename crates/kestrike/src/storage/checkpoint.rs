@@ -45,6 +45,12 @@
 //!   [`SlotReader`] applies to the checkpoint it reads, and over an own recorded suffix no longer than the layout's
 //!   delta region. A log that never opened opens only at a suffix that starts at or above the record's floor, so a
 //!   replay reads every record the log takes.
+//! - `PlacedBeforeReserved`: [`open_suffix`] requests a reservation only at the tenure's log placement, and
+//!   `SuffixLog::place` places only a log that never opened. A log the tenure opened keeps its place: after the
+//!   tenure's own Publish at its reserved end dropped its suffix from the record, a second opening on that storage
+//!   returns ahead of the reservation request, and [`suffix_step`] records the continuation from the cut while the
+//!   cut lies below the log's bound. Each [`open_suffix`] reservation starts at the log's placement and ends within
+//!   the log's initial capacity.
 
 use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
@@ -973,7 +979,8 @@ pub struct SuffixBounds {
 
 /// `open_suffix` opens the log after the store committed the tenure's suffix and [`settled_floor`] returns a floor, so the store records each range before the log admits a change into that range.
 /// `open_suffix` reuses the last suffix's reservation when its session matches `possible.tenure`'s session.
-/// When the last suffix is absent or belongs to another session, `open_suffix` attempts log placement at [`suffix_start`] and requests a reservation there regardless of the placement result.
+/// When the last suffix is absent or belongs to another session, `open_suffix` requests a reservation at [`suffix_start`] only if `SuffixLog::place` places a previously unopened log there (`PlacedBeforeReserved`).
+/// If `storage.with_suffix(|log| log.place(start))` returns `Ok(false)`, or fails because the capture mutex is held or poisoned or the storage is finalizing, `open_suffix` returns `Ok((read, false))` before issuing the reservation request. `read` is the last committed read.
 /// The reservation spans up to `bounds.step` blocks through `LSN_LIMIT` inclusive.
 /// On success, `open_suffix` returns the last committed read and a flag that is `true` exactly when this call opened the log.
 /// While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request.
@@ -1028,7 +1035,10 @@ pub fn open_suffix<S: Store, L: WatermarkLog, P: super::Platform>(
     let mut read = certify_suffixes(client, possible, (read, own), ends)?;
     if own_last(&read).is_none() {
         let start = suffix_start(read.value());
-        let _ = storage.with_suffix(|log| log.place(start));
+        // `PlacedBeforeReserved`: the reservation starts where this call placed the log.
+        if storage.with_suffix(|log| log.place(start)) != Ok(true) {
+            return Ok((read, false));
+        }
         let suffix = Suffix {
             session,
             start,
