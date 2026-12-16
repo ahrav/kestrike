@@ -23,6 +23,7 @@ mod bindings;
 use bindings::{borrows_mut, peel, single_name};
 
 const MACRO_CONSTANT: &str = "a macro's input declares the rule constant";
+const ALTERNATIVE: &str = "another item of the block declares the rule constant";
 
 macro_rules! attrs {
     ($node:expr, $kind:ident, $($variant:ident),+ $(,)?) => {
@@ -187,6 +188,25 @@ fn rule_renames<'a>(tree: &'a syn::UseTree, out: &mut Vec<&'a Ident>) {
             out.push(&alias.rename);
         }
         _ => {}
+    }
+}
+
+fn imported_names(tree: &syn::UseTree, out: &mut BTreeSet<String>) {
+    use syn::UseTree;
+    match tree {
+        UseTree::Path(path) => imported_names(&path.tree, out),
+        UseTree::Group(group) => {
+            for tree in &group.items {
+                imported_names(tree, out);
+            }
+        }
+        UseTree::Name(leaf) if !module_keyword(&leaf.ident) => {
+            out.insert(name(&leaf.ident));
+        }
+        UseTree::Rename(alias) if !module_keyword(&alias.ident) => {
+            out.insert(name(&alias.rename));
+        }
+        UseTree::Name(_) | UseTree::Rename(_) | UseTree::Glob(_) => {}
     }
 }
 
@@ -754,14 +774,24 @@ impl<'ast> Visit<'ast> for Index {
         self.scopes.push(BTreeMap::new());
         let trait_items = std::mem::replace(&mut self.is_trait_impl, false);
         let mut gated = BTreeSet::new();
+        let mut imported = BTreeSet::new();
         // Items bind before macros are read, since a block's items are in scope for the whole block.
         for stmt in &block.stmts {
             match stmt {
                 Stmt::Item(Item::Const(item)) if self.active(&item.attrs) => {
+                    let key = name(&item.ident);
                     if config::conditional(&item.attrs) {
-                        gated.insert(name(&item.ident));
+                        gated.insert(key.clone());
                     }
-                    let value = if self.macro_names.is_empty() && !self.macro_defines(&item.ident) {
+                    // Opposing `cfg` predicates can select another item of the block for this name.
+                    let declared = imported.contains(&key)
+                        || self
+                            .scopes
+                            .last()
+                            .is_some_and(|scope| scope.contains_key(&key));
+                    let value = if declared {
+                        Value::Unknown(ALTERNATIVE)
+                    } else if self.macro_names.is_empty() && !self.macro_defines(&item.ident) {
                         literal(&item.expr).map_or(
                             Value::Unknown("unsupported local constant initializer"),
                             Value::Text,
@@ -781,6 +811,7 @@ impl<'ast> Visit<'ast> for Index {
                 }
                 Stmt::Item(Item::Use(item)) if self.active(&item.attrs) => {
                     self.block_imports(&item.tree);
+                    imported_names(&item.tree, &mut imported);
                 }
                 Stmt::Item(Item::Fn(item)) if self.active(&item.attrs) => {
                     let id = self.register(&item.sig, !matches!(item.vis, Visibility::Inherited));
