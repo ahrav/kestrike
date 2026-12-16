@@ -3812,6 +3812,7 @@ fn a_clock_that_fails_at_the_reading_the_duties_are_built_at_starts_no_lane_and_
         reads.set(0);
         lanes.set(0);
         turns.set(0);
+        super::owner::LANE_STARTS.set(0);
         let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
         let open = record(&setup, "cell-open.1");
         let stopped = (drivers.get(), rig.stops, rig.contained);
@@ -3820,9 +3821,9 @@ fn a_clock_that_fails_at_the_reading_the_duties_are_built_at_starts_no_lane_and_
     let (served, ..) = tenured(None);
     assert_eq!(served.open, Opened::Cold, "premise: {served:?}");
     assert_eq!(
-        lanes.get(),
-        1,
-        "premise: a serving tenure ends the one store lane it started"
+        (super::owner::LANE_STARTS.get(), lanes.get()),
+        (1, 1),
+        "premise: a serving tenure starts one store lane and ends it"
     );
     let first_turn = first_turn.get();
     let built_at = first_turn.expect("premise: a serving turn ran at a counted reading") - 1;
@@ -3833,14 +3834,23 @@ fn a_clock_that_fails_at_the_reading_the_duties_are_built_at_starts_no_lane_and_
 
     let (refused, open, stopped, raised) = tenured(Some(built_at));
     let taken = reads.get();
+    // The failed run's counts, read before the next run resets them.
+    let counted = (super::owner::LANE_STARTS.get(), lanes.get(), turns.get());
     // A lane that fails to start behind the reading its closure took: the clock fails at the next reading.
-    super::owner::LANE_REFUSED.with(|refused| refused.set(true));
-    let (unstarted, ..) = tenured(Some(built_at + 1));
+    let unstarted = {
+        let _refused = Flag::set(&super::owner::LANE_REFUSED);
+        tenured(Some(built_at + 1)).0
+    };
     super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
     super::owner::DOMAIN.with(|hook| drop(hook.borrow_mut().take()));
     assert_eq!(
-        (unstarted.open, unstarted.code.as_str(), lanes.get()),
-        (Opened::Refused, "clock", 0),
+        (
+            unstarted.open,
+            unstarted.code.as_str(),
+            super::owner::LANE_STARTS.get(),
+            lanes.get()
+        ),
+        (Opened::Refused, "clock", 0, 0),
         "the teardown's first reading went through the clock that latches a failure: {unstarted:?}"
     );
     assert!(
@@ -3854,9 +3864,9 @@ fn a_clock_that_fails_at_the_reading_the_duties_are_built_at_starts_no_lane_and_
         "{refused:?}"
     );
     assert_eq!(
-        (lanes.get(), turns.get()),
-        (0, 0),
-        "store lanes that ended, so started, and serving turns behind the failed reading: {refused:?}"
+        counted,
+        (0, 0, 0),
+        "store lanes that started, lanes that ended and serving turns behind the failed reading: {refused:?}"
     );
     assert_eq!(
         refused.reason.as_deref(),
@@ -4605,6 +4615,7 @@ fn a_writer_or_a_wire_that_fails_at_the_lane_s_start_starts_no_store_lane() {
         let (mut rig, drivers) = rig(&arena);
         let _writer = no_writer.then(|| Flag::set(&super::owner::WRITER_REFUSED));
         let _wire = no_wire.then(|| Flag::set(&super::owner::WIRE_REFUSED));
+        super::owner::LANE_STARTS.set(0);
         let tenured = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
         assert_eq!(
             (
@@ -4622,9 +4633,9 @@ fn a_writer_or_a_wire_that_fails_at_the_lane_s_start_starts_no_store_lane() {
             "{tenured:?}"
         );
         assert_eq!(
-            lanes.get(),
-            0,
-            "{reason}: store lanes that ended, so started, behind the failed start"
+            (super::owner::LANE_STARTS.get(), lanes.get()),
+            (0, 0),
+            "{reason}: store lanes that started, and lanes that ended, behind the failed start"
         );
         assert_eq!(
             (drivers.get(), rig.stops, rig.contained),
@@ -4636,12 +4647,13 @@ fn a_writer_or_a_wire_that_fails_at_the_lane_s_start_starts_no_store_lane() {
     }
     let setup = owner_setup();
     let (mut rig, _) = rig(&arena);
+    super::owner::LANE_STARTS.set(0);
     let served = tenure_of(&mut rig, &mut Doubled::new(), &setup, 1);
     super::owner::LANE_ENDS.with(|hook| drop(hook.borrow_mut().take()));
     assert_eq!(
-        (served.open, lanes.get()),
-        (Opened::Cold, 1),
-        "premise: a tenure whose writer and wire start ends the one store lane it started"
+        (served.open, super::owner::LANE_STARTS.get(), lanes.get()),
+        (Opened::Cold, 1, 1),
+        "premise: a tenure whose writer and wire start starts one store lane and ends it"
     );
 }
 

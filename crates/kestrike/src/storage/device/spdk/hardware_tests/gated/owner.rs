@@ -118,8 +118,10 @@ type Domain = Box<dyn FnMut(Option<DomainReport>)>;
 thread_local! {
     pub(super) static WRITER_REFUSED: Cell<bool> = const { Cell::new(false) };
     pub(super) static WIRE_REFUSED: Cell<bool> = const { Cell::new(false) };
-    /// Makes the next store lane's start fail, behind the reading its closure took.
+    /// Makes the next store lane's start fail, behind the reading its closure took ahead of that start.
     pub(super) static LANE_REFUSED: Cell<bool> = const { Cell::new(false) };
+    /// The store lanes that started on this thread.
+    pub(super) static LANE_STARTS: Cell<u32> = const { Cell::new(0) };
     pub(super) static LANE_ENDS: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
     pub(super) static DOMAIN: RefCell<Option<Domain>> = const { RefCell::new(None) };
     pub(super) static SERVICING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
@@ -743,8 +745,8 @@ where
     tenured
 }
 
-/// No tenure calls this: [`incarnate`] holds the rule that a turn's exit is the duties' ahead of the caller's. It
-/// stands for the case that names it, in a test file this change leaves as it is.
+/// No tenure calls this: [`incarnate`] holds the rule that a turn's exit is the duties' ahead of the caller's.
+/// One standing case names it and asserts the same precedence.
 pub(super) fn turned(exit: Option<Exit>, why: String) -> Exit {
     exit.unwrap_or(Exit::Fault(why))
 }
@@ -1438,9 +1440,11 @@ where
     let wires = Rc::clone(&net);
     let (live, dutied) = (Cell::new(false), Cell::new(false));
     let withdrawn = Cell::new(false);
-    // A stop request withdraws a bring-up between its attach and its end. Once the lane started, a clock read
-    // with no serving turn behind the last one is the teardown's, which the link's kill lets drain. The
-    // incarnation uses `sampled` as the timestamp for building duties.
+    // A stop request withdraws a bring-up between its attach and its end. `live` is set when the incarnation
+    // calls `lane`, whether or not the lane then starts. From there a reading that finds `dutied` clear kills
+    // the link, so a teardown's drain ends: the accepted open's report and each serving turn's hook set
+    // `dutied`, and the reading behind them clears it. The reading the lane closure left in `sampled` is handed
+    // out first, as the timestamp the duties are built at.
     let now = || {
         if let Some(sampled) = sampled.take() {
             return sampled;
@@ -1576,14 +1580,19 @@ where
                 drained: false,
                 cut: None,
             }));
-            // The incarnation takes this reading for the duties' build behind a lane that started. A lane that
-            // fails to start leaves the next reading, the teardown's first, to the clock that latches a failure.
+            // `read` was taken at the top of this closure, ahead of the writer, the wire and the lane's start:
+            // a reading that fails there leaves no started lane to end ahead of the driver's stop. The
+            // incarnation takes it for the duties' build behind a lane that started, so the lane's startup falls
+            // inside the capture ceiling, and a clock that fails during the startup is read by the first serving
+            // turn. A lane that fails to start leaves the next reading, the teardown's first, to the clock that
+            // latches a failure.
             let started = match LANE_REFUSED.with(|refused| refused.replace(false)) {
                 true => Err(io::Error::from(io::ErrorKind::WouldBlock)),
                 false => CpuSet::current()
                     .and_then(|cpus| Lane::start(&gate, threads, client, storage, cpus)),
             };
             if started.is_ok() {
+                LANE_STARTS.set(LANE_STARTS.get() + 1);
                 sampled.set(Some(read));
             }
             started
@@ -1651,7 +1660,14 @@ where
                 hooked
             },
             release,
-            |_| true,
+            // A park of the gated owner ends at once: `release` and a refused open store `halt` ahead of it. The
+            // caller's stop request is copied here too, so a park that neither store ended ends on that request.
+            |_| {
+                if gated.stop.load(Ordering::Acquire) {
+                    halt.store(true, Ordering::Release);
+                }
+                true
+            },
         );
         drop(submit);
         let mut write = write.into_inner();
@@ -1787,8 +1803,8 @@ enum Write {
 /// inside its window, and raises the serving loop's stop.
 struct Serving<'m, 'c> {
     wire: Wire<'m, 'c>,
-    /// `Server` stores the socket's path under `Scope::dir` and on drop calls `remove_file` on that path, ignoring
-    /// the result.
+    /// `Server` stores the socket's path under `Scope::dir` and, on drop, retires the entry at that path where it
+    /// is still the socket this server bound, ignoring the result; an entry another process put there stays.
     server: Option<Server>,
     ended: Vec<(u64, Outcome)>,
     drain: Option<Drain>,
