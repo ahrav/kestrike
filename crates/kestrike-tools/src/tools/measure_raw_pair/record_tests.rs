@@ -5,7 +5,7 @@ use super::text;
 use crate::measure::reader::{Value, parse};
 use crate::tools::measure_raw_pair::derive::derive;
 use crate::tools::measure_raw_pair::derive::tests::{
-    COUNTS, failed, fill_medians, hit_median, hit_part_lost, lasting, lost,
+    COUNTS, above_figures, failed, fill_medians, hit_part_lost, lasting, lost, nearest,
 };
 use crate::tools::measure_raw_pair::raw::tests::{drained, read, samples, taped, workload};
 use crate::tools::measure_raw_pair::raw::{Raw, Which};
@@ -60,14 +60,31 @@ fn large(file: &Value, op: &str, failed: &str) -> [Value; 4] {
     ["ok", failed, "p50_us", "p99_us"].map(|key| member(held, key).clone())
 }
 
-/// The figures by class of the hits or the fills of the wire's open part: `[ok, lost, p50_us]` for each class.
-fn classes(file: &Value, op: &str) -> Vec<[Value; 3]> {
+/// The figures by class of one operation of a file's open part: `[ok, failed, p50_us, p90_us, p99_us]` for
+/// each class.
+fn classes(file: &Value, op: &str, failed: &str) -> Vec<[Value; 5]> {
     let Value::Array(classes) = member(member(member(&parts(file)[0], "ops"), op), "classes")
     else {
         panic!("classes is no array");
     };
-    let figures = |class: &Value| ["ok", "lost", "p50_us"].map(|key| member(class, key).clone());
+    let keys = ["ok", failed, "p50_us", "p90_us", "p99_us"];
+    let figures = |class: &Value| keys.map(|key| member(class, key).clone());
     classes.iter().map(figures).collect()
+}
+
+/// The figures by class of the open part's reads or hits, where class `c` holds `counting[c]` counting rows
+/// that last `base + class_step * c + step * j` for `j` below that count, and `failed[c]` rows that do not
+/// count: the counts and the values at the nearest ranks of the counting rows.
+fn below(
+    (base, class_step, step): (u64, u64, u64),
+    counting: [u64; 4],
+    failed: [u64; 4],
+) -> [[Value; 5]; 4] {
+    [0, 1, 2, 3].map(|class| {
+        let lasts = |rank: u64| base + class_step * class as u64 + step * (rank - 1);
+        let [p50, p90, p99] = nearest(counting[class]).map(lasts);
+        held([counting[class], failed[class], p50, p90, p99].map(Some))
+    })
 }
 
 /// Whole numbers as the record holds them, with `null` for `None`.
@@ -83,7 +100,8 @@ fn bytes(section: &[usize], rows: usize) -> u64 {
 
 /// The record holds the kind, each file's header as written and five parts in the file's order. The open part
 /// holds both operations with no rate, its reads and hits with the large object's counts, median and p99, and
-/// the wire's hits and fills with each class's counts and median, the medians the latency lines add. A rate
+/// each operation of either file with each class's counts, median, p90 and p99: the device's and the
+/// transport's, the wire's medians being the ones the latency lines add. A rate
 /// part holds its one operation with its rate: every rate row of the fixture lasts half its gap, and each part
 /// carries its rows' body bytes in one second, at depth 1 and at depth 4, on both files. A write that ends
 /// behind its part's second counts for no rate.
@@ -127,16 +145,53 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
         ],
         [[690, 0, 3344, 3683], [690, 0, 4788, 5466]].map(|numbers| held(numbers.map(Some)))
     );
-    let hits = [0, 1, 2, 3].map(|class| held([COUNTS[class], 0, hit_median(class)].map(Some)));
-    assert_eq!(classes(transport, "hit"), hits);
-    let fills = fill_medians().map(|(count, median)| held([count, 0, median].map(Some)));
-    assert_eq!(classes(transport, "fill"), fills);
+    let (reads, hits) = ((1000, 1000, 1), (100, 2000, 2));
+    let by_class = [
+        (
+            classes(device, "read", "error"),
+            below(reads, COUNTS, [0; 4]),
+        ),
+        (
+            classes(transport, "hit", "lost"),
+            below(hits, COUNTS, [0; 4]),
+        ),
+    ];
+    for (recorded, expected) in by_class {
+        assert_eq!(recorded, expected);
+    }
+    assert_eq!(
+        [
+            &classes(device, "read", "error")[2],
+            &classes(transport, "hit", "lost")[2],
+            &classes(transport, "hit", "lost")[3],
+        ],
+        [
+            &held([690, 0, 3344, 3620, 3683].map(Some)),
+            &held([690, 0, 4788, 5340, 5466].map(Some)),
+            &held([472, 0, 6570, 6948, 7034].map(Some)),
+        ],
+        "the large object's class holds its median and p99, and the last class the median the p90 adds"
+    );
+    let above = |base: u64, step: u64| {
+        let figures = above_figures(base, step);
+        figures.map(|(count, [p50, p90, p99])| held([count, 0, p50, p90, p99].map(Some)))
+    };
+    assert_eq!(classes(device, "write", "error"), above(9000, 1));
+    assert_eq!(classes(transport, "fill", "lost"), above(5000, 2));
+    assert_eq!(
+        above(5000, 2).map(|[_, _, median, ..]| median),
+        held([5774, 5796, 5736, 5844].map(Some)),
+        "the fills' medians the fill line adds"
+    );
     let plain = ["ok", "error", "p50_us", "p90_us", "p99_us", "bytes_per_s"];
-    assert_eq!(keys(device, 0, "read"), [&plain[..], &["large"]].concat());
+    assert_eq!(
+        keys(device, 0, "read"),
+        [&plain[..], &["large", "classes"]].concat()
+    );
     assert_eq!(
         keys(device, 0, "write"),
-        plain,
-        "no large figures, and none by class on the volume"
+        [&plain[..], &["classes"]].concat(),
+        "no large figures for the writes"
     );
     let lossy = ["ok", "lost", "p50_us", "p90_us", "p99_us", "bytes_per_s"];
     assert_eq!(
@@ -196,7 +251,8 @@ fn the_record_holds_both_headers_and_each_part_s_figures() {
 /// the large object and for a class. On the volume, the ten reads of the large object that last 3,680
 /// microseconds or longer and the two of the first class that last 1,470 or longer are failed; on the wire,
 /// the ten hits of the large object that last 5,460 or longer and the 236 of the last class that last 6,572 or
-/// longer are lost. The large object's counts are its own, not its operation's.
+/// longer are lost. The large object's counts are its own, not its operation's, and each class's quantiles are
+/// those of its counting rows.
 #[test]
 fn a_row_that_is_not_ok_is_counted_for_its_operation_its_size_and_its_class() {
     let slow = |op: &'static str, class: u8, us: u64| {
@@ -227,10 +283,12 @@ fn a_row_that_is_not_ok_is_counted_for_its_operation_its_size_and_its_class() {
         large(&transport, "hit", "lost"),
         held([680, 10, 4778, 5446].map(Some))
     );
-    let mut hits = [0, 1, 2, 3].map(|class| [COUNTS[class], 0, hit_median(class)].map(Some));
-    hits[2] = [680, 10, 4778].map(Some);
-    hits[3] = [236, 236, 6334].map(Some);
-    assert_eq!(classes(&transport, "hit"), hits.map(held));
+    let hits = below((100, 2000, 2), [472, 577, 680, 236], [0, 0, 10, 236]);
+    assert_eq!(classes(&transport, "hit", "lost"), hits);
+    assert_eq!(hits[3], held([236, 236, 6334, 6524, 6566].map(Some)));
+    let reads = below((1000, 1000, 1), [470, 577, 680, 472], [2, 0, 10, 0]);
+    assert_eq!(classes(&device, "read", "error"), reads);
+    assert_eq!(reads[0], held([470, 2, 1234, 1422, 1465].map(Some)));
 }
 
 /// An operation none of whose rows count holds its counts and `null` for each quantile and for its rate, and the
@@ -248,10 +306,10 @@ fn an_operation_with_no_counting_row_holds_its_counts_and_no_figure() {
         large(&transport, "hit", "lost"),
         held([Some(0), Some(690), None, None])
     );
-    let hits = COUNTS.map(|count| held([Some(0), Some(count), None]));
-    assert_eq!(classes(&transport, "hit"), hits);
-    let fills = fill_medians().map(|(count, _)| held([Some(0), Some(count), None]));
-    assert_eq!(classes(&transport, "fill"), fills);
+    let hits = COUNTS.map(|count| held([Some(0), Some(count), None, None, None]));
+    assert_eq!(classes(&transport, "hit", "lost"), hits);
+    let fills = fill_medians().map(|(count, _)| held([Some(0), Some(count), None, None, None]));
+    assert_eq!(classes(&transport, "fill", "lost"), fills);
     let wire = read(Which::Wire, &hit_part_lost()).unwrap();
     let (_, transport) = recorded(&volume, &wire);
     assert_eq!(

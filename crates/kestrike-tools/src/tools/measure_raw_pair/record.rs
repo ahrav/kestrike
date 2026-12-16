@@ -4,9 +4,10 @@
 //! the part's first `saturation_s`, the span in which the raw cases hold it at its depth. The open part holds
 //! both operations and a rate part its one, whether or not the part holds a row of it: an operation with no
 //! counting row holds `null` for each quantile and for the rate. The open part's reads and hits also hold,
-//! under `large`, the counts by outcome, the median and the p99 of the large object's rows. The hits and the
-//! fills of the wire's open part hold, under `classes`, the counts by outcome and the median of each class's
-//! rows in the classes' order: the medians a latency line adds to the volume's rows of that class.
+//! under `large`, the counts by outcome, the median and the p99 of the large object's rows. Each operation of
+//! the open part of either file holds, under `classes`, the counts by outcome and the median, p90 and p99 of
+//! each class's rows in the classes' order, of the device and of the transport: the wire's medians there are
+//! the ones a latency line adds to the volume's rows of that class.
 //!
 //! The record holds the terms of the lines and not the lines. A throughput line's value is the smaller of the
 //! two files' rates at depth `concurrency`. A latency line is a quantile of sums, which the volume's quantiles
@@ -39,14 +40,15 @@ fn outcomes(part: &Part, above: bool, counts: impl Fn(&Sample) -> bool, which: W
     format!("\"ok\":{ok},{}:{}", quoted(which.failed()), all - ok)
 }
 
-/// The counts by outcome and the median of each class's rows of the operation `above` selects, as a JSON array
-/// in the classes' order.
+/// The counts by outcome and the median, p90 and p99 of each class's rows of the operation `above` selects, as
+/// a JSON array in the classes' order.
 fn classes(part: &Part, above: bool, which: Which, workload: &Workload) -> String {
     let sorted = by_class(part, above, workload.object_bytes().len());
     let members = sorted.iter().enumerate().map(|(class, sorted)| {
         let of = |sample: &Sample| usize::from(sample.class()) == class;
         let counts = outcomes(part, above, of, which);
-        format!("{{{counts},\"p50_us\":{}}}", point(sorted, P50))
+        let [p50, p90, p99] = [P50, P90, P99].map(|q| point(sorted, q));
+        format!("{{{counts},\"p50_us\":{p50},\"p90_us\":{p90},\"p99_us\":{p99}}}")
     });
     format!("[{}]", members.collect::<Vec<String>>().join(","))
 }
@@ -80,7 +82,7 @@ fn figures(part: &Part, above: bool, which: Which, workload: &Workload) -> Strin
         }
     };
     written.expect("a string takes every write");
-    if part.depth() == 0 && which == Which::Wire {
+    if part.depth() == 0 {
         let classes = classes(part, above, which, workload);
         write!(text, ",\"classes\":{classes}").expect("a string takes every write");
     }

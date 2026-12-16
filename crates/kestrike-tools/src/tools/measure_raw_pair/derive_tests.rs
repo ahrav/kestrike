@@ -156,17 +156,28 @@ fn index(k: usize) -> u64 {
     (k * 7 % 789) as u64
 }
 
-/// The count and the median of the wire's fills of each class, the median being the value at the nearest rank
-/// of one half of the class's fills.
-pub(crate) fn fill_medians() -> [(u64, u64); 4] {
-    let mut fills = [const { Vec::new() }; 4];
+/// The nearest ranks of one half, nine tenths and 99 hundredths of `n` rows, counted from 1.
+pub(crate) fn nearest(n: u64) -> [u64; 3] {
+    [n.div_ceil(2), (9 * n).div_ceil(10), (99 * n).div_ceil(100)]
+}
+
+/// The count of each class's writes or fills of the open part with their median, p90 and p99, where the row
+/// `k` of the operation lasts `base + step * index(k)`: the values at the nearest ranks of the class's rows.
+pub(crate) fn above_figures(base: u64, step: u64) -> [(u64, [u64; 3]); 4] {
+    let mut rows = [const { Vec::new() }; 4];
     for (k, class) in written().into_iter().enumerate() {
-        fills[class].push(5000 + 2 * index(k));
+        rows[class].push(base + step * index(k));
     }
-    fills.map(|mut sorted| {
+    rows.map(|mut sorted| {
         sorted.sort_unstable();
-        (sorted.len() as u64, sorted[sorted.len().div_ceil(2) - 1])
+        let count = sorted.len() as u64;
+        (count, nearest(count).map(|rank| sorted[rank as usize - 1]))
     })
+}
+
+/// The count and the median of the wire's fills of each class, which last `5000 + 2 * index(k)`.
+pub(crate) fn fill_medians() -> [(u64, u64); 4] {
+    above_figures(5000, 2).map(|(count, [median, ..])| (count, median))
 }
 
 /// The sums at the ranks 782, 775 and 787 of the ascending sums of the volume's 789 writes, each write's latency
