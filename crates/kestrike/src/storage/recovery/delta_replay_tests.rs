@@ -1749,8 +1749,10 @@ fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes
         (load, medium.patch(0, &history))
     };
     let (load, (live, report, patch)) = both();
-    // N leaves the cut and supersedes nothing, so A stays among the entries of a load that installs nothing. What a
-    // load that installs around a hole would do with an entry that returns this way is not decided here.
+    // The reverse direction of the exclusion order, held at the replay: N leaves the cut and supersedes nothing, so
+    // the checkpoint's A returns to the entries of a load that holds the hole and installs nothing. A later change of
+    // what a load installs has to change this case knowingly. What a load that installs around a hole would do with
+    // an entry that returns this way is not decided here.
     assert_eq!(load.entries, vec![a.clone()], "N leaves and A stays");
     let gone = ids(std::slice::from_ref(&n));
     assert_eq!(load.report.excluded, gone, "the suffix entry is excluded");
@@ -1773,6 +1775,7 @@ fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes
     valid.key[9] = 4;
     let medium = one_block(&[replace(&a, &rejected), replace(&b, &valid)]);
     let load = medium.replay(&[a.clone(), b.clone()], 0, &history);
+    assert!(!load.installable());
     assert_eq!(load.entries, vec![]);
     let gone = ids(&[a.clone(), b.clone()]);
     assert_eq!(load.report.excluded, gone, "both REPLACEs exclude");
@@ -1789,6 +1792,7 @@ fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes
     foreign.session += 1 << 32;
     let medium = one_block(&[Record::Insert(foreign), replace(&a, &rejected)]);
     let load = medium.replay(std::slice::from_ref(&a), 0, &history);
+    assert!(!load.installable());
     assert_eq!(
         (load.report.limited, load.report.damage_cause()),
         (0, Some(LoadCause::Saved)),
@@ -1805,6 +1809,7 @@ fn a_rejected_replace_excludes_a_suffix_entry_and_beside_other_records_and_holes
     let head = medium.write(1, packed_at(block(1), [(1, &replace(&a, &rejected))]));
     medium.damage(0);
     let load = medium.replay(std::slice::from_ref(&a), 0, &[suffix(0, head, head)]);
+    assert!(!load.installable());
     let first = vec![Hole {
         lsn: 0,
         cause: BlockHole::Chunk,
