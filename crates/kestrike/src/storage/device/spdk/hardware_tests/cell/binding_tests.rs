@@ -10132,7 +10132,7 @@ fn vacated(at: Handing, marked: bool) {
     if marked {
         std::fs::write(bound.state.join("cell-unstopped"), boot).unwrap();
     }
-    let stood = (listing(&bound.state), bound.record(), bound.overrides());
+    let stood = marked.then(|| (listing(&bound.state), bound.record(), bound.overrides()));
     let aside = bound.state.with_file_name("aside");
     let mut moved = re_point(&bound.state, &aside, |_| {});
     let vacated = move |reached: Handing| {
@@ -10159,7 +10159,7 @@ fn vacated(at: Handing, marked: bool) {
     );
     let record = std::fs::read(mappings_path(&aside)).ok();
     let held = (listing(&aside), record, bound.overrides());
-    assert_eq!(held, stood, "the locked directory");
+    assert_eq!(Some(held), stood, "the locked directory");
     let mark = std::fs::read(aside.join("cell-unstopped")).unwrap();
     assert_eq!(mark, boot.as_bytes(), "the locked directory's mark");
     drop(locked(&aside));
