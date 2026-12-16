@@ -23,7 +23,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new(name: &str) -> Self {
         let root = crate::scratch::own_dir(
-            &std::env::temp_dir(),
+            &crate::bind::fixture::temp_base(),
             &format!("absent-lstat-{name}"),
             0o700,
         );
