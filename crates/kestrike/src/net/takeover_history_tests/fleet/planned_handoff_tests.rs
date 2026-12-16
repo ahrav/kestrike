@@ -350,21 +350,28 @@ fn a_planned_handoff_to_a_target_the_directory_lists_draining_is_admitted_and_th
     assert_eq!(report.hosts.stale_hits, 0, "{}", lines());
     assert_eq!(report.verdicts.retained, Verdict::Pass);
     let held = held_to_the_acknowledged_membership(report);
-    assert_eq!(held, Ok(()), "{}", lines());
+    assert_eq!(held, Verdict::Pass, "{}", lines());
 }
+
+/// The rule [`held_to_the_acknowledged_membership`] fails a report by. It states invariant I3 for a transfer that
+/// lands (the direction's item E5, recovery event R7): after a planned handoff, the successor serves exactly the
+/// membership that was eligible at the withdrawal. The fleet's judgment holds no rule of this text: its sweep counts
+/// from the cut the recovering tenure names, so it passes a sweep that agrees with a cut that lacks a FILL.
+const OFF_MEMBERSHIP: &str =
+    "the target's sweep is not the membership the outgoing tenure acknowledged at its withdrawal";
 
 /// Holds the target's sweep, the last of the handed shard in `report`, to the membership the outgoing tenure
 /// acknowledged at its withdrawal. The count is taken from the report's configuration and acknowledged mutations
 /// and from no sweep: the seeded objects, less the one the acknowledged INVALIDATE covers, plus the acknowledged
-/// FILL. `Err` holds that count and the sweep, where the target counted another number of objects eligible or
-/// served another number of them with their exact bytes.
+/// FILL. The verdict fails by [`OFF_MEMBERSHIP`], with the sweep and that count, where the target counted another
+/// number of objects eligible or served another number of them with their exact bytes.
 ///
 /// # Panics
 ///
 /// Unless every boot tenure acknowledged its workload, one FILL of a new object and the INVALIDATE of its first
 /// seeded object, and the report lists no other INVALIDATE of the shard. The boot workload ran before the hosts
 /// started, and so before the controller queued the handoff.
-fn held_to_the_acknowledged_membership(report: &Report) -> Result<(), (u32, Option<(u32, u32)>)> {
+fn held_to_the_acknowledged_membership(report: &Report) -> Verdict {
     let shard = &report.shards[HANDED];
     assert_eq!(report.duties.acknowledged as usize, report.shards.len());
     assert_eq!(shard.invalidated, BTreeSet::from([BOOT_INVALIDATE]));
@@ -372,9 +379,14 @@ fn held_to_the_acknowledged_membership(report: &Report) -> Result<(), (u32, Opti
     let expected = seeded - shard.invalidated.len() as u32 + 1;
     let sweep = shard.recoveries.last().expect("H5's load").sweep;
     match sweep == Some((expected, expected)) {
-        true => Ok(()),
-        false => Err((expected, sweep)),
+        true => Verdict::Pass,
+        false => Verdict::Fail(OFF_MEMBERSHIP, off_membership(sweep, expected)),
     }
+}
+
+/// Where [`OFF_MEMBERSHIP`] fails: the handed shard, the target's sweep and the acknowledged count.
+fn off_membership(sweep: Option<(u32, u32)>, expected: u32) -> String {
+    format!("shard {S3} swept {sweep:?} against {expected} acknowledged")
 }
 
 /// A copy of `report`, the draining handoff's, with the target's sweep set to `altered` of its count in the two
@@ -401,20 +413,19 @@ fn with_the_target_s_sweep(report: &Report, altered: fn(u32) -> (u32, u32)) -> (
     (copy, count)
 }
 
-/// The count the history takes from the acknowledged mutations decides a report that the fleet's judgment passes: a
-/// copy of the draining handoff's report that holds the target's sweep one object below that count in both members
-/// of its pair, as the sweep of a target whose cut lacks the acknowledged FILL leaves it, since such a sweep counts
-/// the filled object out and serves all it counts. The fleet's verdict on the retained set and its credit pass the
-/// copy, and its target-served witness holds on it; [`held_to_the_acknowledged_membership`] fails the copy with the
-/// count and the lowered sweep, where it passes the unaltered report. The copy alters a report and plants no defect
-/// in a run.
+/// Control of the history's own count of the membership, on the draining handoff's own report: a copy that holds the
+/// target's sweep one object below that count in both members of its pair, as the sweep of a target whose cut lacks
+/// the acknowledged FILL leaves it, since such a sweep counts the filled object out and serves all it counts. The
+/// fleet's verdict on the retained set and its credit pass the copy, and its target-served witness holds on it;
+/// [`held_to_the_acknowledged_membership`] fails the copy by its rule, with the lowered sweep and the count, where
+/// it passes the unaltered report. The copy alters a report and plants no defect in a run.
 #[test]
-fn the_count_from_the_acknowledged_mutations_fails_a_draining_target_s_sweep_one_below_it_that_the_fleet_s_judgment_passes()
+fn control_a_draining_target_s_sweep_one_below_the_acknowledged_membership_passes_the_fleet_s_judgment_and_fails_the_count()
  {
     let report = handed_to_a_draining_target();
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     assert_eq!(report.judged(), report.verdicts);
-    assert_eq!(held_to_the_acknowledged_membership(report), Ok(()));
+    assert_eq!(held_to_the_acknowledged_membership(report), Verdict::Pass);
     let (lacking, count) = with_the_target_s_sweep(report, |count| (count - 1, count - 1));
     let summary = lacking.summary();
     assert_eq!(lacking.verdicts.retained, Verdict::Pass, "{summary}");
@@ -425,8 +436,12 @@ fn the_count_from_the_acknowledged_mutations_fails_a_draining_target_s_sweep_one
     let lowered = Some((count - 1, count - 1));
     assert_eq!(
         held_to_the_acknowledged_membership(&lacking),
-        Err((count, lowered)),
+        Verdict::Fail(OFF_MEMBERSHIP, off_membership(lowered, count)),
         "{summary}"
+    );
+    assert_eq!(
+        OFF_MEMBERSHIP,
+        "the target's sweep is not the membership the outgoing tenure acknowledged at its withdrawal"
     );
 }
 
@@ -492,10 +507,10 @@ fn control_the_draining_target_s_sweep_one_short_fails_the_retained_rule_when_th
     );
 }
 
-/// The catalog's record of the draining handoff cites that history as its one test and its two controls, each with
-/// its rule's text, and its `invariant` states its class, its readings, how it fails and its limits, and then names
-/// its assumptions under one clause that reads none as established: END-foreign, NEW-EXCLUSION, DURABLE and the
-/// deployment assumption with its two gates. The catalog's own checks pass a record that cites no test and one
+/// The catalog's record of the draining handoff cites that history as its one test and its three controls, each
+/// with its rule's text, and its `invariant` states its class, its readings, how it fails and its limits, and then
+/// names its assumptions under one clause that reads none as established: END-foreign, NEW-EXCLUSION, DURABLE and
+/// the deployment assumption with its two gates. The catalog's own checks pass a record that cites no test and one
 /// whose `invariant` names no assumption, so both are held here.
 #[test]
 fn the_draining_handoff_s_record_cites_its_history_and_controls_and_names_its_class_and_its_assumptions()
@@ -505,13 +520,18 @@ fn the_draining_handoff_s_record_cites_its_history_and_controls_and_names_its_cl
     const HISTORY: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::a_planned_handoff_to_a_target_the_directory_lists_draining_is_admitted_and_the_target_serves_exactly_the_acknowledged_membership";
     const STALE: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::control_a_stale_hit_planted_in_the_draining_handoff_s_report_fails_the_stale_hit_rule";
     const SHORT: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::control_the_draining_target_s_sweep_one_short_fails_the_retained_rule_when_the_verdicts_are_judged_again";
+    const COUNT: &str = "net::takeover_history_tests::fleet::planned_handoff_tests::control_a_draining_target_s_sweep_one_below_the_acknowledged_membership_passes_the_fleet_s_judgment_and_fails_the_count";
     assert_eq!(
         record_tests(&OBLIGATIONS, RECORD),
         BTreeSet::from([HISTORY])
     );
     assert_eq!(
         record_controls(&OBLIGATIONS, RECORD),
-        BTreeSet::from([(STALE, hosts::STALE_HIT), (SHORT, oracles::UNSERVED)])
+        BTreeSet::from([
+            (STALE, hosts::STALE_HIT),
+            (SHORT, oracles::UNSERVED),
+            (COUNT, OFF_MEMBERSHIP)
+        ])
     );
     let records = (OBLIGATIONS["records"].as_array()).expect("the catalog's records");
     let record = (records.iter().find(|record| record["id"] == RECORD)).expect("the record");
