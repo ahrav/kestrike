@@ -2352,6 +2352,7 @@
 ["mint", "mint-mutant-commit-keeps-the-first-binding"],
 ["mint", "mint-mutant-commit-keeps-the-value"],
 ["mint", "mint-mutant-write-skips-a-version"],
+["mint", "mint-mutant-write-skips-a-version-at-the-write"],
 ["mint", "mint-mutant-write-moves-the-binding"],
 ["mint", "mint-mutant-write-moves-the-fresh-binding"],
 ["mint", "mint-mutant-epoch-off-the-rule"],

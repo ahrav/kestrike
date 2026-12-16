@@ -9027,7 +9027,8 @@ Nine witnesses are each checked as the inverted invariant `not(witness)`:
 | `witnessStaleRefused` | the losing race: a stale-version bump refused with no mint |
 | `witnessLostCommit` | a lost bump, its reply undelivered, that commits behind a restart's read and mints nothing; the place of the sender's stop is left open, and the two three-run cases fix it |
 
-Eighteen mutations each change one line of the model's copy, and each
+Nineteen mutant rows each change one line of the model's copy, two of them
+the same line, and each
 case must end in the violation of its one invariant. The last column
 names the other invariants the mutant violates, each run once on the
 case's scheduler and recipe; every other invariant held on a completed
@@ -9054,6 +9055,7 @@ states nothing for 28.
 | `mint-mutant-commit-keeps-the-first-binding` | the first commit binds its slot and later commits keep it, which an oracle accepting any committed slot passes | `InDomain` | none |
 | `mint-mutant-commit-keeps-the-value` | a commit moves the version and keeps `E` and the binding | `InDomain` | `NoEpochReuse` |
 | `mint-mutant-write-skips-a-version` | the outside write moves the version by two | `InDomain` | none |
+| `mint-mutant-write-skips-a-version-at-the-write` | the same change, in a directed run of that one action from `E = 1`, which ends at the write; with `InDomain`'s version equation weakened to the range 0 to 4 the free row above still ends in a violation and this row holds, so this row is the control that holds the equation | `InDomain`: the version at the write | none |
 | `mint-mutant-write-moves-the-binding` | the outside write binds slot 1, in a directed run of that one action from `E = 1` | `InDomain`: the binding at the initial `E`, an earlier holder | none |
 | `mint-mutant-write-moves-the-fresh-binding` | the same change, in a directed run of that one action from `E = 0` | `InDomain`: the binding at the initial `E`, no incarnation | none |
 | `mint-mutant-epoch-off-the-rule` | mints under `2n + 3` | `InDomain` | `MintAfterBump` |

@@ -51,7 +51,7 @@ fn mint_dispatch() -> Dispatch {
 #[test]
 fn recorded_rows_hold_and_the_model_digest_holds_while_the_model_blob_matches_and_each_changed_row_fails()
  {
-    control(DOCUMENT, "mint", 41);
+    control(DOCUMENT, "mint", 42);
 }
 
 #[test]
