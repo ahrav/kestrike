@@ -157,7 +157,7 @@ fn answer(
 /// What the connection of a `fill` notes for its command: the connection itself, kept for the stream behind the
 /// standing fill, with the pattern and the session it was made under; the count of the owner's acknowledgments;
 /// and whether the last call ended with no reply.
-struct Noted<C> {
+pub(super) struct Noted<C> {
     call: RefCell<Option<C>>,
     under: RefCell<Option<(Pattern, Option<u64>)>>,
     acked: Cell<u64>,
@@ -165,6 +165,16 @@ struct Noted<C> {
 }
 
 impl<C> Noted<C> {
+    /// A connected fill starts with zero acknowledged acts: `call` stands for `pattern` under `session`.
+    pub(super) fn connected(call: C, pattern: Pattern, session: u64) -> Self {
+        Self {
+            call: RefCell::new(Some(call)),
+            under: RefCell::new(Some((pattern, Some(session)))),
+            acked: Cell::new(0),
+            cut: Cell::new(false),
+        }
+    }
+
     /// The session of the open record that the fill connected under.
     fn session(&self) -> Result<u64, String> {
         let under = self.under.borrow();
@@ -280,7 +290,13 @@ fn refill(
 /// version: `given.rounds` rounds with one `pause` of `given.pace_ms` between two refills and none behind the
 /// last, until a call ends with no reply. It holds the ledger from its first refill to its return, so it sleeps
 /// no pace with the ledger held behind a stream it sent whole.
-fn streamed<C: Call>(
+///
+/// # Errors
+///
+/// Before the first refill, `streamed` checks that the reopened ledger contains exactly the pattern's acts in
+/// order, each under the connected session. `streamed` returns an error on a mismatch and propagates errors from
+/// [`refill`].
+pub(super) fn streamed<C: Call>(
     exercise: &Exercise,
     given: &Given,
     noted: &Noted<C>,
@@ -292,8 +308,14 @@ fn streamed<C: Call>(
     let dir = exercise.base.state.as_path();
     let (ledger, mut book) =
         Book::open(dir, &exercise.header())?.ok_or("the ledger left its name behind the fill")?;
-    if !follows(pattern, &ledger) {
-        return Err("the ledger's rows are not the pattern's acts and refills of them".to_owned());
+    let acts = pattern.steps().count();
+    let whole = unwritten(pattern, &ledger).is_none()
+        && ledger.lines.len() == acts
+        && ledger.lines.iter().all(|line| line.session == session);
+    if !whole {
+        return Err(format!(
+            "the ledger's rows are not the pattern's {acts} acts, each once in order under session {session}"
+        ));
     }
     let (keys, mut call) = (filled(&ledger), Relay { noted, ask: None });
     if keys.is_empty() {

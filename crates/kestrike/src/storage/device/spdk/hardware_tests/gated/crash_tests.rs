@@ -28,8 +28,8 @@ use super::super::cell::units::{Live, Units};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
-    Interrupted, Reused, Signals, Stream, Timing, checking, filled, filling, kill_run, kill_words,
-    misses, reusing, ruled, settled, unreached,
+    Interrupted, Noted, Reused, Signals, Stream, Timing, checking, filled, filling, kill_run,
+    kill_words, misses, reusing, ruled, settled, streamed, unreached,
 };
 use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
 use super::owner::{SERVICING, Tenured};
@@ -2971,6 +2971,71 @@ fn a_fill_at_a_held_instant_relays_no_record_of_another_session_and_exits_1_on_a
             (exit, out.as_str()),
             (1, ""),
             "unpaired {unpaired}: no HELD and no INSTANT line for a record of another session or of ask 0"
+        );
+    }
+}
+
+struct Counting<'c>(&'c Cell<u64>);
+
+impl Call for Counting<'_> {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        self.0.set(self.0.get() + 1);
+        Ok(Reply {
+            session: SESSION,
+            replied: Replied::Acked,
+        })
+    }
+}
+
+#[test]
+fn a_stream_sends_no_refill_behind_a_ledger_that_is_not_the_whole_pattern_under_the_connected_session()
+ {
+    let given = Given {
+        instant: Some(Instant::Streaming),
+        rounds: 2,
+        pace_ms: 0,
+    };
+    for row in ["whole", "a row less", "a row more", "another session"] {
+        let cycle = Cycle::new();
+        let (exercise, acts, dir) = (&cycle.exercise, &cycle.acts, cycle.dir());
+        let steps: Vec<_> = acts.steps().collect();
+        let kept = steps.len() - usize::from(row == "a row less");
+        let mut book = Book::create(dir, &exercise.header()).unwrap();
+        for (at, act) in steps[..kept].iter().enumerate() {
+            let later = row == "another session" && at + 1 == steps.len();
+            let session = SESSION + (u64::from(later) << 32);
+            book.append(act.op, act.key, act.version, session).unwrap();
+        }
+        drop(book);
+        if row == "a row more" {
+            let (ledger, mut book) = Book::open(dir, &exercise.header()).unwrap().unwrap();
+            let (key, version) = filled(&ledger)[0];
+            book.append(Op::Fill, key, version, SESSION).unwrap();
+        }
+        let before = cycle.ledger().lines.len() as u64;
+        let sent = Cell::new(0);
+        let noted = Noted::connected(Counting(&sent), acts.clone(), SESSION);
+        let streamed = streamed(exercise, &given, &noted, &mut |_| {});
+        let rows = cycle.ledger().lines.len() as u64 - before;
+        if row == "whole" {
+            let stream = 2 * refilled(acts);
+            assert_eq!(streamed, Ok(()), "the pattern's acts under the session");
+            assert_eq!(
+                (sent.get(), rows),
+                (stream, stream),
+                "each round refills each filled key once and leaves its row"
+            );
+            continue;
+        }
+        let refused = streamed.expect_err("a ledger that is not the whole pattern ends the stream");
+        assert!(
+            refused.contains("each once in order under session"),
+            "{row}: {refused}"
+        );
+        assert_eq!(
+            (sent.get(), rows),
+            (0, 0),
+            "{row}: the stream sends no refill and appends no row"
         );
     }
 }
