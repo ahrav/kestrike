@@ -2579,6 +2579,11 @@ impl Index {
             }
             UseTree::Rename(alias) => {
                 let original = name(&alias.ident);
+                // A renamed `include` reads a file through a macro name
+                // that the scan reads as opaque.
+                if original == "include" && name(&alias.rename) != "include" {
+                    self.error(alias.span(), "unsupported include");
+                }
                 // An unqualified import source names an item, never a
                 // local binding.
                 let item = self

@@ -5817,3 +5817,20 @@ fn a_block_macro_can_declare_a_type_or_rebind_a_local() {
     let unrelated = "pub fn run() { let rule = \"kept\"; note! { let other = 1; } Failure::Violation(0, rule); }";
     assert_ast_rules(ast_scan(unrelated), &["kept"]);
 }
+
+/// A renamed `include` reads a file through a macro name the scan reads as
+/// opaque, so the import fails the scan.
+#[test]
+fn a_renamed_include_fails_the_scan() {
+    let child = (
+        "child.rs",
+        "pub fn raise() { Failure::Violation(0, \"child\"); }",
+    );
+    for root in [
+        "use core::include as inc;\ninc!(\"child.rs\");\n#[cfg(any())] mod child;",
+        "use ::std::{include as inc};\ninc!(\"child.rs\");\n#[cfg(any())] mod child;",
+    ] {
+        let report = ast_fixture(&[("lib.rs", root), child], true).scan();
+        assert_failure_contains(&report, "unsupported include");
+    }
+}
