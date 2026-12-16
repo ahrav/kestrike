@@ -1,10 +1,12 @@
 //! The schedule's cases: the rows it keeps of a tape are the tape's own, for the steady span alone.
 
+use std::io::Write;
+
 use super::{Entry, Line, Row, Schedule, Section, Unbuilt, line, open_rows, open_rows_within};
 use crate::measure::bounds::COUNT_MAX;
-use crate::measure::tape::TapeError;
+use crate::measure::tape::{self, TapeError};
 use crate::measure::workload::Workload;
-use crate::tools::measure_raw_pair::raw::tests::{WORKLOAD, taped, workload};
+use crate::tools::measure_raw_pair::raw::tests::{self as fixture, taped, workload};
 
 /// The small workload of the plan's case with its open section twice as long as its steady span.
 const SMALL: &str = r#"{"kind":"io2","inputs":[],"sizes":{"object_bytes":[8192,15743,241011,8076],"metadata_bytes":[48,48,48,0],"weights":[1,1,1,1],"large_object_bytes":241011,"volume_gib":1,"population_objects":4,"keys":"uniform"},"rates":{"concurrency":2,"requests_per_second":8,"miss_share":0.25,"raw_flush":false},"durations":{"steady_s":1,"saturation_s":1,"restart_span_s":2,"refill_cap_s":1},"seeds":[1,2]}"#;
@@ -61,7 +63,10 @@ fn the_schedule_holds_the_tape_s_rows_for_the_steady_span() {
 /// A line of a tape behind its header opens a section or is a row of the section it stands in, in the tape's
 /// form: each line the tape writer prints is read, and a line of another form is refused with what it holds.
 /// A row of four members whose key is no number is refused by its count, and no row gives the schedule its
-/// class with a key that is no number.
+/// class with a key that is no number. A section's opening is read whole: one of a known name that is cut
+/// short, lacks its rows or its brace, holds bytes behind its brace, or holds a rate outside the open section
+/// or none inside it, is refused. A number with a zero ahead of another digit is no number of a tape, and a
+/// single zero is one.
 #[test]
 fn a_line_of_another_form_than_a_tape_s_is_refused_with_what_it_holds() {
     let row = |offset_us: Option<u64>, key: u64, class: u8| {
@@ -95,9 +100,43 @@ fn a_line_of_another_form_than_a_tape_s_is_refused_with_what_it_holds() {
         row(Some(125_000), 4, 255)
     );
     assert_eq!(line("[null,\"get\",0,2,1]", saturation), row(None, 0, 2));
+    assert_eq!(line("[0,\"get\",0,0,1]", open), row(Some(0), 0, 0));
     let named = "opens a section of another name than load, open and saturation";
-    let refused: [(&str, Option<Section>, &str); 19] = [
+    let membered = "opens a section with other members than its rows and the open section's rate";
+    let refused: [(&str, Option<Section>, &str); 31] = [
         ("{\"section\":\"steady\",\"rows\":4}", None, named),
+        ("{\"section\":\"load", None, membered),
+        ("{\"section\":\"open\"}", load, membered),
+        ("{\"section\":\"open\",\"rows\":8}", load, membered),
+        ("{\"section\":\"load\",\"rows\":4", None, membered),
+        ("{\"section\":\"load\",\"rows\":4}x", None, membered),
+        ("{\"section\":\"load\",\"rows\":04}", None, membered),
+        ("{\"section\":\"load\",\"rows\":\"4\"}", None, membered),
+        (
+            "{\"section\":\"saturation\",\"rows\":4,\"rate\":8}",
+            open,
+            membered,
+        ),
+        (
+            "{\"section\":\"open\",\"rows\":8,\"rate\":08}",
+            load,
+            membered,
+        ),
+        (
+            "[null,\"fill\",03,2,1]",
+            load,
+            "holds a key that is no number",
+        ),
+        (
+            "[00,\"get\",0,2,1]",
+            open,
+            "holds an offset that is no number",
+        ),
+        (
+            "[null,\"fill\",0,02,1]",
+            load,
+            "holds a class that is no number",
+        ),
         (
             "[null,\"fill\",0,2,1]",
             None,
@@ -234,21 +273,17 @@ fn a_tape_with_a_line_of_another_form_ends_the_schedule_s_building() {
 
 /// The fixture workload with `rate` requests a second for a steady span of `steady_s` seconds.
 fn paced(rate: u64, steady_s: u64) -> Workload {
-    let text = WORKLOAD
-        .replace(
-            "\"requests_per_second\":500",
-            &format!("\"requests_per_second\":{rate}"),
-        )
-        .replace("\"steady_s\":6", &format!("\"steady_s\":{steady_s}"));
+    let text = fixture::paced(rate, steady_s);
     Workload::read(text.as_bytes()).expect("the workload reads")
 }
 
 /// The open part of a workload holds `requests_per_second * steady_s` rows, and a part holds at most 33,554,432:
 /// a workload of exactly that count is taken and one of a row more is refused with a sentence. A schedule is
-/// built where its workload's open rows are exactly the most a part may hold, with every one of them, and is
-/// refused a row above that, ahead of its tape: the tape of the widest workload the reader admits,
-/// 86,400,000,000 open rows, is never built. A seed that is none of the workload's is the tape's fault,
-/// whatever the workload's count.
+/// built where its workload's open rows are exactly the most a part may hold, with every one of them and with
+/// its tape printed once, and is refused a row above that, ahead of its tape: the writer is not called, for the
+/// fixture workload under a smaller cap and for the widest workload the reader admits, 86,400,000,000 open
+/// rows. A seed that is none of the workload's is the tape's fault, whatever the workload's count, and stands
+/// ahead of the writer as well.
 #[test]
 fn a_workload_whose_open_part_holds_more_rows_than_a_part_may_is_refused_ahead_of_its_tape() {
     assert_eq!(COUNT_MAX, 33_554_432);
@@ -261,21 +296,81 @@ fn a_workload_whose_open_part_holds_more_rows_than_a_part_may_is_refused_ahead_o
         "the open part holds 33554433 rows, requests_per_second times steady_s, and a part of a raw samples \
          file holds at most 33554432"
     );
+    let fault: &dyn std::error::Error = &over;
+    assert_eq!(fault.to_string(), over.to_string());
     assert!(matches!(open_rows_within(&workload(), 3000), Ok(3000)));
     let refused = open_rows_within(&workload(), 2999);
     assert!(matches!(refused, Err(Unbuilt::Rows(3000))));
-    let most = Schedule::of_within(&workload(), 3, 3000);
+    let unprinted = |_: &mut dyn Write| -> Result<(), TapeError> { panic!("the tape is printed") };
+    let mut printed = 0;
+    let most = Schedule::built(&workload(), 3, 3000, |mut out| {
+        printed += 1;
+        tape::write(&workload(), 3, &mut out)
+    });
     let most = most.expect("a schedule of exactly the most rows is built");
-    assert_eq!(most.open().len(), 3000);
-    let refused = Schedule::of_within(&workload(), 3, 2999);
+    assert_eq!((most.open().len(), printed), (3000, 1));
+    let refused = Schedule::built(&workload(), 3, 2999, unprinted);
     assert!(matches!(refused, Err(Unbuilt::Rows(3000))));
+    let refused = Schedule::built(&workload(), 4, 3000, unprinted);
+    assert!(matches!(refused, Err(Unbuilt::Tape(TapeError::Seed))));
     let widest = paced(1_000_000, 86_400);
-    let refused = Schedule::of(&widest, 3);
+    let refused = open_rows(&widest);
     assert!(matches!(refused, Err(Unbuilt::Rows(86_400_000_000))));
-    let refused = Schedule::of(&widest, 4);
+    let refused = Schedule::built(&widest, 3, COUNT_MAX, unprinted);
+    assert!(matches!(refused, Err(Unbuilt::Rows(86_400_000_000))));
+    let refused = Schedule::built(&widest, 4, COUNT_MAX, unprinted);
     assert!(matches!(refused, Err(Unbuilt::Tape(TapeError::Seed))));
     let seed = Schedule::of(&workload(), 4).unwrap_err();
     assert_eq!(seed.to_string(), "the seed is none of the workload's seeds");
+}
+
+/// A schedule holds the counts of rows its workload names, which the reader follows: the open part's count, and
+/// a row or more in each cycle of a rate part. A tape that gives the fixture workload two open rows and one row
+/// in each other section is held to those counts alone, and one that lacks its saturation section gives no row
+/// of it.
+#[test]
+fn a_schedule_is_held_to_the_counts_of_rows_its_workload_names() {
+    let tape = "{\"form\":1}
+{\"section\":\"load\",\"rows\":1}
+[null,\"fill\",0,2,1]
+{\"section\":\"open\",\"rows\":2,\"rate\":1}
+[0,\"get\",64,1,1]
+[5999999,\"get\",63,0,1]
+{\"section\":\"saturation\",\"rows\":1}
+[null,\"get\",0,3,1]
+";
+    let printed = |tape: &str| {
+        let printed = Schedule::printed(&workload(), 3, |out| Ok(out.write_all(tape.as_bytes())?));
+        printed.expect("the tape is printed")
+    };
+    let schedule = printed(tape);
+    assert_eq!(schedule.counted(2, 1), Ok(()));
+    let other = |section: &str, held: u64, named: u64| {
+        Err(format!(
+            "gives the schedule {held} rows of its {section} section, and the workload names {named}"
+        ))
+    };
+    assert_eq!(schedule.counted(3, 1), other("open", 2, 3));
+    assert_eq!(schedule.counted(1, 1), other("open", 2, 1));
+    assert_eq!(schedule.counted(2, 2), other("load", 1, 2));
+    let cut = tape.lines().take(6).map(|line| format!("{line}\n"));
+    let unsaturated = printed(&cut.collect::<String>());
+    assert_eq!(unsaturated.counted(2, 1), other("saturation", 0, 1));
+    let unloaded = printed(&tape.replacen("[null,\"fill\",0,2,1]\n", "", 1));
+    assert_eq!(unloaded.counted(2, 1), other("load", 0, 1));
+}
+
+/// A tape that gives a schedule another count of rows than its workload names ends the schedule's building: the
+/// fixture workload names 3,000 open rows, and the tape holds one.
+#[test]
+#[should_panic(
+    expected = "the tape gives the schedule 1 rows of its open section, and the workload names 3000"
+)]
+fn a_tape_of_another_count_of_rows_ends_the_schedule_s_building() {
+    let tape = "{\"form\":1}\n{\"section\":\"open\",\"rows\":1,\"rate\":1}\n[0,\"get\",64,1,1]\n";
+    let _ = Schedule::built(&workload(), 3, 3000, |out| {
+        Ok(out.write_all(tape.as_bytes())?)
+    });
 }
 
 /// The schedule of the fixture workload agrees, for each of its seeds, with the rows the fixture's own reader

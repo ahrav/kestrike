@@ -45,6 +45,16 @@ pub(crate) fn workload_at(concurrency: u64, saturation_s: u64) -> Workload {
     Workload::read(text.as_bytes()).expect("the fixture workload reads")
 }
 
+/// The fixture workload's text with `rate` requests a second for a steady span of `steady_s` seconds.
+pub(crate) fn paced(rate: u64, steady_s: u64) -> String {
+    WORKLOAD
+        .replace(
+            "\"requests_per_second\":500",
+            &format!("\"requests_per_second\":{rate}"),
+        )
+        .replace("\"steady_s\":6", &format!("\"steady_s\":{steady_s}"))
+}
+
 /// The plan file of the fixture workload at `concurrency` and `saturation_s`, as a raw case reads it: the text
 /// of this file's own, apart from the tool's printer.
 pub(crate) fn plan_text(concurrency: u64, saturation_s: u64) -> String {

@@ -31,9 +31,9 @@ pub struct Entry {
 }
 
 /// The rows a raw samples file follows, with the digest of their workload, the seed of their tape and the
-/// SHA-256 of the tape's text. `open` holds the open section's first `rate * steady_s` rows; `load` and
-/// `saturation` hold each row's class, one row for each object of the population, so neither is empty.
-/// [`Schedule::of`] alone builds one.
+/// SHA-256 of the tape's text. `open` holds the open section's first `rate * steady_s` rows. `load` holds the
+/// class of each object of the population, and `saturation` the classes of as many rows, each of a key drawn
+/// from the population, so neither is empty. [`Schedule::of`] alone builds one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Schedule {
     workload_sha256: String,
@@ -49,9 +49,12 @@ pub struct Schedule {
 pub enum Unbuilt {
     /// The workload's open part holds this many rows, more than the `bounds::COUNT_MAX` of a part.
     Rows(u64),
-    /// What `measure::tape::write` returned: [`TapeError::Seed`] for a seed that is none of the workload's.
+    /// The tape is not printed. [`Schedule::of`] reports [`TapeError::Seed`] itself, ahead of the tape, for a
+    /// seed that is none of the workload's; any other value is what `measure::tape::write` returned.
     Tape(TapeError),
 }
+
+impl std::error::Error for Unbuilt {}
 
 impl fmt::Display for Unbuilt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -110,23 +113,52 @@ enum Line {
 }
 
 /// Reads `text`, one line of a tape behind its header, where `within` is the section the lines before it
-/// opened. The line opens a section, or is a row of `within` in the tape's form: `[null,"fill",key,class,1]` in
-/// `load`, `[offset,"get",key,class,1]` in `open` and `[null,"get",key,class,1]` in `saturation`, each number
-/// in digits alone.
+/// opened. The line opens a section, `{"section":NAME,"rows":N}` with `,"rate":R` behind the rows in `open`,
+/// or is a row of `within` in the tape's form: `[null,"fill",key,class,1]` in `load`,
+/// `[offset,"get",key,class,1]` in `open` and `[null,"get",key,class,1]` in `saturation`. Each number stands in
+/// digits alone, with no zero ahead of another digit.
 ///
 /// # Errors
 ///
-/// What the line holds where it has another form: a section of another name; a row ahead of the first section;
-/// a line that is no array; fewer or more members than five; an offset, a key or a class that is no number
-/// where a tape holds one; an offset in another section than `open`; another operation than the section's; a
-/// class above `u8::MAX`; and another last member than 1.
+/// What the line holds where it has another form: a section of another name, or opened with other members than
+/// its rows and the open section's rate; a row ahead of the first section; a line that is no array; fewer or
+/// more members than five; an offset, a key or a class that is no number where a tape holds one; an offset in
+/// another section than `open`; another operation than the section's; a class above `u8::MAX`; and another
+/// last member than 1.
 fn line(text: &str, within: Option<Section>) -> Result<Line, String> {
+    let number = |text: &str, what: &str| {
+        let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        let whole = digits && (text == "0" || !text.starts_with('0'));
+        let read = whole.then(|| text.parse::<u64>().ok()).flatten();
+        read.ok_or_else(|| format!("holds {what} that is no number"))
+    };
     if let Some(rest) = text.strip_prefix("{\"section\":\"") {
-        return match rest.split('"').next() {
-            Some("load") => Ok(Line::Opens(Section::Load)),
-            Some("open") => Ok(Line::Opens(Section::Open)),
-            Some("saturation") => Ok(Line::Opens(Section::Saturation)),
-            _ => Err("opens a section of another name than load, open and saturation".to_owned()),
+        let (name, counts) = rest.split_once('"').unwrap_or((rest, ""));
+        let section = match name {
+            "load" => Section::Load,
+            "open" => Section::Open,
+            "saturation" => Section::Saturation,
+            _ => {
+                let named = "opens a section of another name than load, open and saturation";
+                return Err(named.to_owned());
+            }
+        };
+        let counts = counts
+            .strip_prefix(",\"rows\":")
+            .and_then(|rest| rest.strip_suffix('}'));
+        let (rows, rate) = match (section, counts) {
+            (Section::Open, Some(counts)) => counts.split_once(",\"rate\":").unzip(),
+            (_, counts) => (counts, None),
+        };
+        let rated = rate.is_some() == (section == Section::Open);
+        let mut counts = rows.into_iter().chain(rate);
+        let counted = rows.is_some() && counts.all(|count| number(count, "a count").is_ok());
+        return match rated && counted {
+            true => Ok(Line::Opens(section)),
+            false => Err(
+                "opens a section with other members than its rows and the open section's rate"
+                    .to_owned(),
+            ),
         };
     }
     let section = within.ok_or("stands ahead of the tape's first section")?;
@@ -139,11 +171,6 @@ fn line(text: &str, within: Option<Section>) -> Result<Line, String> {
     if fields.next().is_some() {
         return Err("holds more members than a row's five".to_owned());
     }
-    let number = |text: &str, what: &str| {
-        let digits = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
-        let read = digits.then(|| text.parse::<u64>().ok()).flatten();
-        read.ok_or(format!("holds {what} that is no number"))
-    };
     let (offset_us, operation) = match section {
         Section::Open => (Some(number(offset, "an offset")?), "\"get\""),
         Section::Load if offset == "null" => (None, "\"fill\""),
@@ -181,27 +208,69 @@ impl Schedule {
     /// # Panics
     ///
     /// If the tape `measure::tape::write` printed holds, behind its header, a line of another form than a
-    /// tape's: a section of another name, a row that is no array of five members, a member that is no number
-    /// where a tape holds one, or a class above `u8::MAX`. A workload holds 64 classes at most, so `write`
-    /// prints the classes 0 to 63.
+    /// tape's: a section of another name or of other members, a row that is no array of five members, a member
+    /// that is no number where a tape holds one, or a class above `u8::MAX`. A workload holds 64 classes at
+    /// most, so `write` prints the classes 0 to 63. Also if the tape gives the schedule another count of rows
+    /// than the workload names: `requests_per_second * steady_s` open rows, and a row for each object of the
+    /// population in each of the two other sections.
     pub fn of(workload: &Workload, seed: u64) -> Result<Schedule, Unbuilt> {
-        Self::of_within(workload, seed, COUNT_MAX)
-    }
-
-    /// [`of`](Self::of) with `cap` as the most rows a part holds.
-    fn of_within(workload: &Workload, seed: u64, cap: u64) -> Result<Schedule, Unbuilt> {
-        if !workload.seeds().contains(&seed) {
-            return Err(Unbuilt::Tape(TapeError::Seed));
-        }
-        open_rows_within(workload, cap)?;
-        Self::printed(workload, seed, |mut out| {
+        Self::built(workload, seed, COUNT_MAX, |mut out| {
             tape::write(workload, seed, &mut out)
         })
     }
 
+    /// [`of`](Self::of) with `cap` as the most rows a part holds and `print` as the tape's writer. The seed and
+    /// the count of rows are held ahead of `print`, which is not called for a seed or a workload that is
+    /// refused.
+    ///
+    /// # Panics
+    ///
+    /// As [`of`](Self::of): if the tape `print` wrote holds a line of another form than a tape's, or gives the
+    /// schedule another count of rows than the workload names. The tape writer prints the workload's counts, so
+    /// no schedule is returned whose open part or whose cycle of a rate part lacks a row.
+    fn built(
+        workload: &Workload,
+        seed: u64,
+        cap: u64,
+        print: impl FnOnce(&mut dyn Write) -> Result<(), TapeError>,
+    ) -> Result<Schedule, Unbuilt> {
+        if !workload.seeds().contains(&seed) {
+            return Err(Unbuilt::Tape(TapeError::Seed));
+        }
+        let rows = open_rows_within(workload, cap)?;
+        let schedule = Self::printed(workload, seed, print)?;
+        if let Err(fault) = schedule.counted(rows, workload.population_objects()) {
+            panic!("the tape {fault}");
+        }
+        Ok(schedule)
+    }
+
+    /// Holds the schedule to the counts its workload names: `rows` open rows, and `population` rows in each of
+    /// the two other sections, which a raw samples file's rate parts follow in a cycle.
+    ///
+    /// # Errors
+    ///
+    /// The first section of another count, with both counts.
+    fn counted(&self, rows: u64, population: u64) -> Result<(), String> {
+        let sections = [
+            ("open", self.open.len(), rows),
+            ("load", self.load.len(), population),
+            ("saturation", self.saturation.len(), population),
+        ];
+        for (section, held, named) in sections {
+            if held as u64 != named {
+                return Err(format!(
+                    "gives the schedule {held} rows of its {section} section, and the workload names {named}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Builds the schedule of `workload` and `seed` from the tape `print` writes: its digest is taken of the
     /// whole text, and its lines are read one at a time. The tape's
-    /// first line is its header, which names what `workload` and `seed` name, and is not read.
+    /// first line is its header, which names what `workload` and `seed` name, and is not read. The schedule's
+    /// rows take their room once, by the counts the workload names.
     ///
     /// # Errors
     ///
@@ -219,13 +288,15 @@ impl Schedule {
         print(&mut bytes).map_err(Unbuilt::Tape)?;
         let steady_us = workload.steady_s() * 1_000_000;
         let population = workload.population_objects();
+        let room = |rows: u64| usize::try_from(rows).unwrap_or(0);
+        let steady = room(workload.requests_per_second() * workload.steady_s());
         let mut schedule = Schedule {
             workload_sha256: workload.sha256().to_owned(),
             seed,
             tape_sha256: sha256::hex(&bytes),
-            open: Vec::new(),
-            load: Vec::new(),
-            saturation: Vec::new(),
+            open: Vec::with_capacity(steady),
+            load: Vec::with_capacity(room(population)),
+            saturation: Vec::with_capacity(room(population)),
         };
         let mut within = None;
         let tape = std::str::from_utf8(&bytes).expect("a tape is UTF-8");
