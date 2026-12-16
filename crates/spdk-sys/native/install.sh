@@ -175,7 +175,10 @@ measure() (
     echo "Configure: $(sha256sum < "$dir/native-configure.txt" | cut -c1-64)"
   ) > "$scratch/digests" &
   digests=$!
-  (cd "$libdir" && export LC_ALL=C && printf '%s\0' *.a) > "$scratch/archives"
+  # `find` lists the archives and `sort` orders their names by byte, as `patch_set` lists the patches, so the
+  # order of the `Archive` lines follows no setting of the shell's pathname expansion.
+  find "$libdir"/ -mindepth 1 -maxdepth 1 -name '*.a' ! -name '.*' -printf '%f\0' | LC_ALL=C sort -z \
+    > "$scratch/archives" || die "the static archives in $libdir cannot be listed"
   mapfile -d '' -t archives < "$scratch/archives"
   slice=$(((${#archives[@]} + 3) / 4))
   for ((i = 0; i < ${#archives[@]}; i += slice)); do

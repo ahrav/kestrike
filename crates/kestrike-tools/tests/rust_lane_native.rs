@@ -863,7 +863,8 @@ fn patches_line(patches: &[(&str, String)]) -> String {
 /// bytes. Under `CDPATH=.` the script's `measure`, started the same way, prints the `Patches`
 /// line of those three files as its first line, so no `cd` of the script printed the directory
 /// it entered. Both runs read a `BASH_ENV` file that sets, in the script's shell alone, a
-/// `GLOBIGNORE` hiding every path under a `patches` directory from pathname expansion and
+/// `GLOBIGNORE` hiding every path under a `patches` directory and every name that ends in `.a`
+/// from pathname expansion and
 /// `GLOBSORT=-name`, which Bash 5.3 and later read as the descending order of names: the set
 /// and its order are those of the names all the same, and [`patch_set`] wrote the files in
 /// another order. `configure` writes a further patch into the directory behind the apply, and
@@ -909,7 +910,7 @@ fn the_controlled_build_applies_the_patches_of_its_own_checkout_to_the_tree_s_fi
     let settings = lane.path("glob-settings.sh");
     written(
         &settings,
-        "GLOBIGNORE='patches/*:*/patches/*'\nGLOBSORT=-name\nunset BASH_ENV\n",
+        "GLOBIGNORE='patches/*:*/patches/*:*.a'\nGLOBSORT=-name\nunset BASH_ENV\n",
     );
     let digest = patches_line(&applied);
     // A `cd` that searched the entry `.` would enter the started checkout and print the
