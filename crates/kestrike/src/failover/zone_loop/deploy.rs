@@ -246,9 +246,8 @@ impl Deploy {
 }
 
 impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
-    /// Opens the deploy phase with a fresh gate; admission waits for [`ZoneLoop::rebuild_deploy`] to take the
-    /// controller's action log and its standing moves outside the gate. A reopened phase carries no move of the
-    /// earlier gate: the controller's record is their one source ([`Gate::rebuild`]).
+    /// The gate admits only after [`ZoneLoop::rebuild_deploy`] takes the controller's action log and standing moves.
+    /// The controller's record is the one source of a reopened phase's moves ([`Gate::rebuild`]).
     /// The gate of a reopened phase inherits the halt that the earlier gate latched ([`Gate::succeeding`]).
     ///
     /// ```compile_fail,E0599

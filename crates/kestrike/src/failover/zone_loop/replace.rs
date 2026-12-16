@@ -732,11 +732,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         (verdict, replaced)
     }
 
-    /// Asks `provider` for the layout of each pending, unheld open receipt of `view` and keeps a refusal in
-    /// `Unissued` for the receipt's request and attempt. `ZoneLoop::actuate` calls it ahead of its first step, so
-    /// the call's budget rules and the create step read the refusal through `plan::unissuable`, and so does the next
-    /// survey's plan, which gives the receipt its step with no unit of `replacements_inflight_max`.
-    /// It returns each shard whose kept refusal the provider now admits, which `actuate` drops behind its steps.
     pub(super) fn keep_refusals(
         &mut self,
         view: &ZoneView,
