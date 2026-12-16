@@ -134,7 +134,8 @@ Optional:
                              successor is built, the work of milestone M16: the gated cases, and fill
                              and check behind a gated open record, exit 2 with
                              `KESTRIKE_CELL_EVENT: unsupported: successor under the gated owner`,
-                             the gated cases ahead of the launch and fill and check ahead of any connect
+                             the gated start ahead of its launch, the gated owner ahead of its tenure
+                             record and every custody step, and fill and check ahead of any connect
   KESTRIKE_ALLOW_NO_IOMMU=1  on a host with no guest IOMMU. Behind a stop that exits 1 there, reboot the
                              host before the next bind.
 Set by start for the owner alone:
