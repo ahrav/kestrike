@@ -1690,11 +1690,15 @@ mod custody {
 
     pub(super) type Log = std::rc::Rc<RefCell<Vec<(String, bool, bool)>>>;
 
+    /// `Watched::admitted` returns the callback's `Err` as its refusal and calls `admitted_volume` only on `Ok(())`.
+    pub(super) type Admitting = std::rc::Rc<dyn Fn() -> Result<(), Refused>>;
+
     pub(super) const WORKLOAD: &[u8] = include_bytes!("../cell/fixtures/workload.json");
 
     pub(super) struct Watched {
         pub(super) binder: Binder,
         pub(super) log: Log,
+        pub(super) admitting: Admitting,
     }
 
     impl Watched {
@@ -1768,6 +1772,7 @@ mod custody {
             whole: Option<&Recorded>,
         ) -> Result<Recorded, Refused> {
             self.noted("admitted");
+            (self.admitting)()?;
             admitted_volume(lock, pair, serial, whole)
         }
 
@@ -1904,6 +1909,7 @@ mod custody {
                 Ok(Box::new(Watched {
                     binder: Binder::new(host.clone(), state.clone()),
                     log: log.clone(),
+                    admitting: std::rc::Rc::new(|| Ok(())),
                 }))
             }
         }
@@ -2098,6 +2104,225 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         let name = super::super::cell::exercise::record_name(kind, 3);
         assert!(!cycle.state.join(&name).exists(), "{name}");
     }
+}
+
+/// `one_write_pipe` returns `[reader, writer]` of a packet pipe sized to one buffer, which the filler byte occupies.
+/// Each later write blocks until the reader has taken the write ahead of it.
+fn one_write_pipe() -> [std::fs::File; 2] {
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let mut ends = [0; 2];
+    // SAFETY: `ends` is writable for the two descriptors `pipe2` stores.
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_DIRECT | libc::O_CLOEXEC) };
+    assert_eq!(made, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: `pipe2` returned two open descriptors that this function alone owns.
+    let [reader, mut writer] =
+        ends.map(|end| std::fs::File::from(unsafe { OwnedFd::from_raw_fd(end) }));
+    // SAFETY: `writer` is an open pipe, and the request takes the capacity as its one argument.
+    let sized = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 1) };
+    assert!(sized > 0, "{}", std::io::Error::last_os_error());
+    writer.write_all(&[0]).unwrap();
+    let mut room = libc::pollfd {
+        fd: writer.as_raw_fd(),
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: `room` is one writable poll entry.
+    let polled = unsafe { libc::poll(&raw mut room, 1, 0) };
+    assert_eq!(
+        (polled, room.revents & libc::POLLOUT),
+        (0, 0),
+        "premise: the pipe takes no second write behind its filler"
+    );
+    [reader, writer]
+}
+
+fn packet(reader: &std::fs::File) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    let mut ready = libc::pollfd {
+        fd: reader.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `ready` is one writable poll entry.
+    let polled = unsafe { libc::poll(&raw mut ready, 1, 5) };
+    if polled != 1 || ready.revents & libc::POLLIN == 0 {
+        return None;
+    }
+    let mut write = vec![0; libc::PIPE_BUF];
+    let mut reader = reader;
+    let read = reader.read(&mut write).ok()?;
+    write.truncate(read);
+    Some(write)
+}
+
+#[derive(Debug, PartialEq)]
+struct HeldServing {
+    /// `quiet` is true if the owner made zero writes to the error stream during its tenure.
+    quiet: bool,
+    /// Whether the SIGTERM guard lived when the first held line reached the reader.
+    guarded: Option<bool>,
+    /// `exit` holds `"unwound"` if the serving unwinds and `None` if the serving remains unfinished at the limit.
+    exit: Option<String>,
+    /// `released` is true only if the serving's thread joined and `Serving::try_installed()` then succeeded.
+    released: bool,
+}
+
+const HELD_PARSES: usize = 120;
+
+/// `read_serving` polls `reached` for up to `STALL`, then reads the stream one write at a time and stops at the first empty read after `owner` finishes or `LIMIT` elapses.
+fn read_serving(
+    owner: std::thread::JoinHandle<(String, custody::Cycle)>,
+    reader: &std::fs::File,
+    reached: impl Fn() -> bool,
+) -> (HeldServing, Vec<u8>, Option<custody::Cycle>) {
+    use std::time::Instant;
+
+    use crate::net::serving::Serving;
+    const STALL: Duration = Duration::from_secs(20);
+    const LIMIT: Duration = Duration::from_secs(60);
+    let began = Instant::now();
+    while !reached() && began.elapsed() < STALL {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let quiet = reached();
+    let (mut text, mut guarded) = (Vec::new(), None);
+    let began = Instant::now();
+    // Each read frees space in the pipe for the serving's next write.
+    loop {
+        let over = owner.is_finished() || began.elapsed() >= LIMIT;
+        match packet(reader) {
+            Some(write) => {
+                if guarded.is_none() && write.starts_with(b"[") {
+                    let held = Serving::try_installed().err();
+                    guarded = Some(held.is_some_and(|held| held.raw_os_error().is_none()));
+                }
+                text.extend(write);
+            }
+            None if over => break,
+            None => {}
+        }
+    }
+    let (exit, cycle) = (owner.is_finished().then(|| owner.join().ok()).flatten()).unzip();
+    let held = HeldServing {
+        quiet,
+        guarded,
+        released: exit.is_some() && Serving::try_installed().is_ok(),
+        exit,
+    };
+    (held, text, cycle)
+}
+
+fn held_owner(unwinds: bool) -> (HeldServing, String, Option<String>) {
+    use std::os::fd::AsFd;
+
+    use super::super::cell::binding::Binder;
+    use super::super::cell::exercise::{Exercise, record_name};
+    use super::super::cell::owner::Refused;
+    let mut cycle = custody::Cycle::new();
+    cycle.started(1);
+    let exercise = Exercise::read(&cycle.var()).unwrap();
+    let (_, shape) = exercise.shaped(custody::WORKLOAD).unwrap();
+    let serial = crate::bind::mappings_tests::sample(None).nvme.unwrap();
+    let digest = super::super::cell::tools::sha256_of(custody::WORKLOAD);
+    let state = cycle.state.clone();
+    let ended = move || state::read(&state, &record_name("end", 1)).ok().flatten();
+    let logged = Arc::new(AtomicBool::new(false));
+    let admitted = Arc::clone(&logged);
+    let owner = move || {
+        let admitting = move || {
+            let mut id = spdk_sys::spdk_nvme_transport_id::default();
+            let text = c"traddr".as_ptr();
+            // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
+            let refused =
+                |_| unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, text) } != 0;
+            admitted.store((0..HELD_PARSES).all(refused), Ordering::Release);
+            match unwinds {
+                true => panic!("the row's tenure unwinds"),
+                false => Err(Refused::new("row")),
+            }
+        };
+        let binder = custody::Watched {
+            binder: Binder::new(cycle.host.clone(), cycle.state.clone()),
+            log: custody::Log::default(),
+            admitting: Rc::new(admitting),
+        };
+        let records = cycle.records(&cycle.host.0);
+        let given = (1, (serial.serial.as_str(), digest.as_str()), &shape);
+        let served = || super::commands::served(&exercise, given, &binder, &records);
+        let exit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(served));
+        let exit = exit.map_or_else(|_| "unwound".to_owned(), |exit| exit.to_string());
+        (exit, cycle)
+    };
+    let [reader, writer] = one_write_pipe();
+    let hook = std::panic::take_hook();
+    // The hook suppresses the row's panic report during stderr capture.
+    std::panic::set_hook(Box::new(|_| {}));
+    let seen = crate::exact_child::on_standard_error(writer.as_fd(), || {
+        let reached = || logged.load(Ordering::Acquire) && (unwinds || ended().is_some());
+        read_serving(std::thread::spawn(owner), &reader, reached)
+    });
+    std::panic::set_hook(hook);
+    let (held, text, cycle) = seen.expect("the stream's reader returns");
+    let end = ended();
+    drop(cycle);
+    (held, String::from_utf8(text).unwrap(), end)
+}
+
+/// The gated owner's banner waits in the queue until the tenure ends, and the lines logged under the hold follow the queue's lines.
+/// The SIGTERM guard remains active while the held lines drain after the tenure returns or unwinds.
+#[test]
+fn the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm_guard() {
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "the_gated_owner_queues_its_banner_and_drains_its_held_lines_under_the_sigterm_guard",
+    );
+    crate::exact_child::run(case, Duration::from_secs(180), || {
+        let [refused, unwound] = [false, true].map(held_owner);
+        let whole = |exit: &str| HeldServing {
+            quiet: true,
+            guarded: Some(true),
+            exit: Some(exit.to_owned()),
+            released: true,
+        };
+        assert_eq!(
+            [&refused.0, &unwound.0],
+            [&whole("1"), &whole("unwound")],
+            "the refused tenure, then the unwound one"
+        );
+        let end = refused.2.as_deref().unwrap_or_default();
+        assert!(
+            end.contains("\"status\":1"),
+            "the refused tenure's end: {end}"
+        );
+        assert_eq!(unwound.2, None, "the unwound tenure publishes no end");
+        let banner = "\0owner serving until 18446744073709551615.999999999s or SIGTERM\n";
+        let release = "cell: the watched binder answers its release with no node to read\n";
+        let parse = [
+            ":parse_next_key: *ERROR*: Key without ':' or '=' separator\n",
+            ":spdk_nvme_transport_id_parse: *ERROR*: Failed to parse transport ID\n",
+        ];
+        for ((_, text, _), told) in [(&refused, release), (&unwound, "")] {
+            let queued = format!("{banner}{told}");
+            let held = text.strip_prefix(&*queued);
+            let held = held.unwrap_or_else(|| panic!("the queue's lines lead: {text:?}"));
+            let lines: Vec<&str> = held.split_inclusive('\n').collect();
+            let logged = lines.iter().zip(parse.iter().cycle());
+            let logged =
+                logged.filter(|(line, told)| line.starts_with('[') && line.ends_with(*told));
+            assert_eq!(
+                (lines.len(), logged.count()),
+                (2 * HELD_PARSES, 2 * HELD_PARSES),
+                "the held lines are the library's, whole and in order: {held:?}"
+            );
+            assert!(
+                held.len() >= 3 * libc::PIPE_BUF,
+                "premise: the held lines take three writes or more, so the drain is unfinished at its first: {}",
+                held.len()
+            );
+        }
+    });
 }
 
 struct Lingering {
