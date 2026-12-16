@@ -71,9 +71,10 @@ pub enum Rerun {
     /// acknowledged bump; a record that moved on gives that incarnation another role.
     RecordedHolder,
     /// The owner entered the serving turn already poisoned (`net::Owner::poisoned`): an earlier turn of it unwound
-    /// outside `serve`.
+    /// outside the serving loop, where neither `serve` nor a caller that steps its turns caught it.
     Poisoned,
-    /// A serving turn, the owner's poll or the caller's duties, unwound inside `serve`, which caught it, or a job
+    /// A serving turn, the owner's poll or the caller's duties, unwound and was caught, by `serve` or by a caller
+    /// that steps `serve::turn` itself and calls `serve::unwound` behind it; or a job
     /// the tenure's duties submitted to the store lane completed as `host::lane::Done::Panicked`: the job unwound
     /// on the lane thread or that thread ended with the job outstanding, and the possibly-named set the job carried
     /// is lost. In builds whose panics unwind, a restart or fresh sequence that unwinds inside `recover` ends

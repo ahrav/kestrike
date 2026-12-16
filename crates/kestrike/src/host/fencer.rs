@@ -307,8 +307,8 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// `Check::Driver` for a driver condition, and the single-reach check that wraps the error. Every other step
     /// that refuses behind the failed connect names no cause of its own (`Check::Ready`, and the fresh path's
     /// `Check::HostId` for any attach error), and this error is that refusal's cause. A connect that attached and
-    /// then failed a readiness step keeps no reason: its sequence's `Check::Ready`, or the fresh path's
-    /// `Check::HostId`, is all the refusal carries.
+    /// then failed a readiness step keeps no reason: the refusal carries its sequence's `Check::Ready`, the fresh
+    /// path's `Check::HostId`, or a single-reach sequence's `SingleReachCheck::Ready`, and nothing more.
     pub(super) fn refused_attach(&self) -> Option<&SpdkAttachError> {
         match &self.state {
             State::Refused(error) => Some(error),
@@ -720,17 +720,29 @@ impl<P: Platform, D: Disk, C: Connect<D>> single_reach::Device for Fencer<'_, P,
     }
 
     /// A single-reach fencer whose mapped reach differs from `reach` refuses with
-    /// `SpdkAttachError::Authority(AdmissionError::Binding)` and runs no admission.
+    /// `SpdkAttachError::Authority(AdmissionError::Binding)` and runs no admission. A fencer whose connect already
+    /// returned an attach error refuses the admission with that error's start ([`refused`]), behind the reach
+    /// check and the admission's own refusals: a sequence that admits ahead of its bump, as the fresh one does,
+    /// then commits no bump over a connect that already failed.
     fn admit(&mut self, reach: Reach) -> Result<(), Start> {
         self.reaches(reach)?;
-        if let Some(admit) = &mut self.admit {
-            let entry = admit(reach).map_err(Start::Attach)?;
-            if !C::TAKES_ADMITTED || self.built.as_ref() != Some(entry.entry()) {
-                return Err(Start::Attach(SpdkAttachError::Authority(
-                    AdmissionError::Binding,
-                )));
+        let entry = match &mut self.admit {
+            Some(admit) => {
+                let entry = admit(reach).map_err(Start::Attach)?;
+                if !C::TAKES_ADMITTED || self.built.as_ref() != Some(entry.entry()) {
+                    return Err(Start::Attach(SpdkAttachError::Authority(
+                        AdmissionError::Binding,
+                    )));
+                }
+                Some(entry)
             }
-            self.admitted = Some(entry);
+            None => None,
+        };
+        if let State::Refused(error) = &self.state {
+            return Err(refused(error));
+        }
+        if entry.is_some() {
+            self.admitted = entry;
         }
         Ok(())
     }

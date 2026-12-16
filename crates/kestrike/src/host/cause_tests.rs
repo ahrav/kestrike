@@ -116,8 +116,8 @@ fn first_word(cause: &Cause) -> String {
     text.split(' ').next().unwrap_or_default().to_owned()
 }
 
-/// A restart its sequence refuses ahead of the attach ends with the sequence's check as its cause, whose first
-/// word names the restart. Nobody holds the reservation here, so the restart refuses `Unheld`.
+/// A restart its sequence refuses behind its connect and ahead of its bump ends with the sequence's check as its
+/// cause, whose first word names the restart. Nobody holds the reservation here, so the restart refuses `Unheld`.
 #[test]
 fn a_restart_its_sequence_refuses_ends_with_the_restart_s_check_as_its_cause() {
     let (store, media, _) = warm_volume_with(false);
@@ -147,11 +147,13 @@ fn refused_over(role: Role, store: &Shared, refused: SpdkAttachError, ahead: boo
         _ => fresh_tests::records(&log),
     };
     let (arena, clock, gate) = (arena_with(16, 9), Ticking::default(), HostGate::qualified());
+    let kept = refused.clone();
     let connect = move || -> Connected<Reserving> { Err(ConnectError::Attach(refused)) };
     let mut fencer = Fencer::new(&gate, connect, limits(), &arena, &clock);
     if ahead {
         // The reserving start reads an attach error that names no driver condition as `Ok`.
         let _ = restart::Device::start(&mut fencer);
+        assert_eq!(fencer.refused_attach(), Some(&kept));
     }
     let sources = (&mut local, &[][..], &mut Refusals::default());
     let Recovery::Ended(ended) = traced_recovery(role, store, fencer, sources).0 else {

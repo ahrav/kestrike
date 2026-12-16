@@ -228,6 +228,10 @@ fn stood(
         None => attaches(),
     };
     let clock = run.clock.unwrap_or(&ticking);
+    assert!(
+        run.refused.is_none() || run.fencer == Held::Nothing,
+        "a connect that refuses leaves no driver for the fencer to hold ahead of the wait"
+    );
     let mut fencer = Fencer::new(&HostGate::qualified(), connect, reserved, &arena, clock);
     if run.fencer != Held::Nothing {
         restart::Device::start(&mut fencer).unwrap();

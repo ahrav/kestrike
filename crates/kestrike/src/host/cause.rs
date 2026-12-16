@@ -14,8 +14,8 @@
 //!   the connect returned, and the volume attach's error. Two kinds of refusal carry no value of their own. A
 //!   bring-up's other setup refusals (the facade's issue, its registration, the owner's start and the coverage's
 //!   install) reach the result as the text of their [`Exit::Fault`], which [`Cause::Exit`] holds; and a connect
-//!   that attached and then failed a readiness step leaves only its sequence's `Check::Ready`, or the fresh
-//!   path's `Check::HostId`.
+//!   that attached and then failed a readiness step leaves only its sequence's `Check::Ready`, the fresh path's
+//!   `Check::HostId`, or `SingleReachCheck::Ready` inside [`Cause::Open`] for a record of single reach.
 
 use std::fmt;
 
