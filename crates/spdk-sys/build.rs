@@ -559,10 +559,14 @@ fn check_nvme_listener(archive: &Archive) -> Result<(), String> {
 /// `archive` on success. A failed run, nonempty stderr and a listing that is
 /// not UTF-8 are errors.
 fn archive_symbols(archive: &Archive) -> Result<String, String> {
+    nm_listing(archive, &["--format=posix"])
+}
+
+fn nm_listing(archive: &Archive, options: &[&str]) -> Result<String, String> {
     let installed = archive.installed.display().to_string();
     let output = Command::new("nm")
         .arg(bfd_target())
-        .arg("--format=posix")
+        .args(options)
         .arg(&archive.copy)
         .output()
         .map_err(|e| format!("running nm on {installed}: {e}"))?;
@@ -582,21 +586,22 @@ fn archive_symbols(archive: &Archive) -> Result<String, String> {
 /// query's view of the PCI bus must match.
 fn pci_bus_size(archive: &Archive) -> Result<String, String> {
     let installed = archive.installed.display();
-    let output = Command::new("nm")
-        .arg(bfd_target())
-        .args(["-S", "--defined-only"])
-        .arg(&archive.copy)
-        .output()
-        .map_err(|e| format!("running nm on {installed}: {e}"))?;
-    String::from_utf8_lossy(&output.stdout)
+    let listing = nm_listing(archive, &["-S", "--defined-only"])?;
+    let size = listing
         .lines()
         .find_map(|line| {
             let mut parts = line.split_whitespace();
             let (_, size, kind, name) =
                 (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
-            (kind == "D" && name == "rte_pci_bus").then(|| format!("0x{size}"))
+            (kind == "D" && name == "rte_pci_bus").then_some(size)
         })
-        .ok_or_else(|| format!("{installed} defines no rte_pci_bus object"))
+        .ok_or_else(|| format!("{installed} defines no rte_pci_bus object"))?;
+    match u64::from_str_radix(size, 16) {
+        Ok(_) => Ok(format!("0x{size}")),
+        Err(_) => Err(format!(
+            "{installed} gives rte_pci_bus the size `{size}`, which is no hexadecimal number"
+        )),
+    }
 }
 
 /// The `--target` option naming the target's object format for `ar` and

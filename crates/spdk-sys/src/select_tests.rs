@@ -1551,6 +1551,7 @@ struct Warm {
     tree: Tree,
     lib: PathBuf,
     modules: std::ffi::OsString,
+    path: std::ffi::OsString,
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -1659,6 +1660,7 @@ impl Warm {
             tree,
             lib,
             modules: modules.into_os_string(),
+            path: std::env::var_os("PATH").unwrap(),
         }
     }
 
@@ -1672,6 +1674,7 @@ impl Warm {
             .current_dir(env!("CARGO_MANIFEST_DIR"))
             .env("CARGO_TARGET_DIR", self.tree.0.join("target"))
             .env("SPDK_PKG_CONFIG_PATH", &self.modules)
+            .env("PATH", &self.path)
             .env("SPDK_SYS_ARCHIVES", digest)
             .env_remove("SPDK_SYS_BINDINGS_ONLY");
         if let Some(searched) = searched {
@@ -1877,4 +1880,46 @@ fn the_build_refuses_a_thin_archive_of_the_install_by_its_path() {
         archive.display()
     );
     assert!(refused.stderr.contains(&named), "{}", refused.stderr);
+}
+
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn the_build_refuses_a_bus_size_from_an_nm_that_failed_and_a_size_that_is_no_number() {
+    let mut warm = Warm::new("bus-size");
+    let bus = warm.lib.join("librte_bus_pci.a");
+    let inherited = warm.path.clone();
+    for (case, listing, reason) in [
+        (
+            "failed",
+            r#"nm "$@"; echo "nm: the stand-in fails" >&2; exit 1"#,
+            std::format!(
+                "reading symbols of {}: exit status: 1: nm: the stand-in fails",
+                bus.display()
+            ),
+        ),
+        (
+            "no-number",
+            r#"nm "$@" | sed 's/^\([0-9a-f]* \)[0-9a-f]*\( D rte_pci_bus\)$/\100000000000000zz\2/'"#,
+            std::format!(
+                "{} gives rte_pci_bus the size `00000000000000zz`, which is no hexadecimal number",
+                bus.display()
+            ),
+        ),
+    ] {
+        let stub = warm.tree.0.join(case);
+        std::fs::create_dir(&stub).unwrap();
+        let body = std::format!(
+            "PATH=${{PATH#*:}}\ncase \" $* \" in\n  *\" -S \"*) {listing} ;;\n  *) exec nm \"$@\" ;;\nesac\n"
+        );
+        executable(&stub, "nm", &body);
+        let behind = std::env::split_paths(&inherited);
+        warm.path = std::env::join_paths(std::iter::once(stub).chain(behind)).unwrap();
+        let refused = warm.cargo(&["build"], "measured", None);
+        assert!(!refused.passed, "{case}: the build took the bus size");
+        assert!(
+            refused.stderr.contains(&reason),
+            "{case}: {}",
+            refused.stderr
+        );
+    }
 }
