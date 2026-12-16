@@ -1133,6 +1133,37 @@ fn a_route_read_whose_link_lines_show_another_device_under_the_eni_s_word_is_ref
     );
 }
 
+/// `ip` ends each field of a link line with one backslash where another
+/// field follows, and the kernel takes a backslash in an alternative name.
+/// A device whose alternative name is `if6` and a backslash of its own
+/// holds another word than `if6`: in the middle of its line, where the
+/// word ends in the name's backslash and the field's, and as the line's
+/// last word, which is the name as it stands. The read goes on beside
+/// that device. The controls, the plain name `if6` in each place, fail the
+/// read as `NotFound`.
+#[test]
+fn an_altname_that_ends_in_a_backslash_of_its_own_is_not_the_word_without_it() {
+    let read = |altnames: &str| {
+        let links = LINK_LINES.replace("altname enp0s7", altnames);
+        assert_ne!(links, LINK_LINES, "premise: the altnames stand on ens7");
+        HostRoutes::read(&format!("{links}{OTHER_PREFIX}"), 6)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
+    let held = Err(std::io::ErrorKind::NotFound);
+    assert_eq!(
+        [
+            read("altname if6\\\\    altname enp0s7"),
+            read("altname if6\\"),
+            read("altname if6\\    altname enp0s7"),
+            read("altname if6"),
+        ],
+        [Ok(()), Ok(()), held, held],
+        "(the name with its own backslash ahead of another field, the same as the line's last word, \
+         the plain name ahead of another field, the plain name as the last word)"
+    );
+}
+
 /// A refusal of the read names the read, the ENI's interface index, what
 /// it refused and the head of the refused line, 240 characters at most: a
 /// multipath route's line can run to kilobytes.

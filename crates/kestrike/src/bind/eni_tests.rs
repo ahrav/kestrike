@@ -1098,6 +1098,69 @@ fn an_ipv6_seg6local_route_keeps_its_device_behind_a_table_named_as_a_word() {
     );
 }
 
+/// `ip` ends each field of a link line with one backslash where another
+/// field follows, and the kernel takes a backslash in an alternative name.
+/// The capture takes the device's alternative name whole: here `eni0` and
+/// a backslash of its own, in the middle of the link line, where the word
+/// ends in the name's backslash and the field's, and as the line's last
+/// word. A rule that names the device by that name refuses the capture,
+/// and a rule that names `eni0`, which the device does not hold, leaves it
+/// unchanged. The controls hold the plain name `eni0` in each place, and
+/// the rule that names `eni0` refuses the capture.
+#[test]
+fn the_capture_takes_an_altname_that_ends_in_a_backslash_of_its_own_whole() {
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    fixture.file(
+        "proc/thread-self/net/if_inet6",
+        "fe80000000000000081122fffe334455 03 40 20 80     ens6\n",
+    );
+    let set = |command: &str, output: String| {
+        kernel
+            .outputs
+            .borrow_mut()
+            .insert(command.to_owned(), Some(output));
+    };
+    let alone = fixture.host.net_state(&kernel, "ens6").unwrap();
+    let captured = |altnames: &str, named: &str| {
+        set(
+            "ip -6 -o link show dev ens6",
+            format!("{}{altnames}\n", ENS6_LINK.trim_end()),
+        );
+        set(
+            "ip -6 -o rule show",
+            format!("0:\tfrom all lookup local\n32765:\tfrom all iif {named} lookup 7\n"),
+        );
+        fixture.host.net_state(&kernel, "ens6")
+    };
+    let refused = Err(EniError::Unverifiable("rules"));
+    let (middle, last) = (
+        "\\    altname eni0\\\\    altname enp0s6",
+        "\\    altname enp0s6\\    altname eni0\\",
+    );
+    assert_eq!(
+        [
+            captured(middle, "eni0\\"),
+            captured(last, "eni0\\"),
+            captured(middle, "eni0"),
+            captured(last, "eni0"),
+            captured("\\    altname eni0\\    altname enp0s6", "eni0"),
+            captured("\\    altname enp0s6\\    altname eni0", "eni0"),
+        ],
+        [
+            refused.clone(),
+            refused.clone(),
+            Ok(alone.clone()),
+            Ok(alone),
+            refused.clone(),
+            refused,
+        ],
+        "(a rule that names the whole name, in the middle of the line and as its last word; a rule \
+         that names the name without its backslash, in the two places; the plain name in the two \
+         places, named by a rule)"
+    );
+}
+
 /// `ip` ends a word at ASCII whitespace alone, so a name with a space
 /// outside it is one word to `ip` and several to a reader that ends a word
 /// at any whitespace. Here a table named `blue`, a no-break space and

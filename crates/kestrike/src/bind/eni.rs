@@ -1503,12 +1503,15 @@ pub(crate) fn link_index(word: &str) -> Option<u32> {
 /// `d1: <BROADCAST> ...\    altname x9\    altname if2`, where a backslash
 /// ends each line of the device's listing. `altname` counts as the field's
 /// keyword only behind a word that ends in a backslash, as the listing's
-/// separator does, and the word behind the keyword is the altname, less the
-/// backslashes that end it. `ip` prints a link's alias as it stands: the
+/// separator does, and the word behind the keyword is the altname as
+/// [`altname`] cuts it: less the one backslash that ends its field where
+/// another word follows on the line, and whole as the line's last word.
+/// `ip` prints a link's alias as it stands: the
 /// word `altname` inside an alias names no altname, unless the alias's word
 /// ahead of it ends in a backslash of its own, as in the alias
 /// `x\ altname if2`, which reads as the altname `if2`.
-pub(crate) fn held_as<'l>(mut words: impl Iterator<Item = &'l str>, word: &str) -> bool {
+pub(crate) fn held_as<'l>(words: impl Iterator<Item = &'l str>, word: &str) -> bool {
+    let mut words = words.peekable();
     let Some(mut before) = words.next() else {
         return false;
     };
@@ -1516,19 +1519,33 @@ pub(crate) fn held_as<'l>(mut words: impl Iterator<Item = &'l str>, word: &str) 
         return true;
     }
     while let Some(token) = words.next() {
-        let altname = token == "altname" && before.ends_with('\\');
+        let keyword = token == "altname" && before.ends_with('\\');
         before = token;
-        if altname {
+        if keyword {
             let Some(name) = words.next() else {
                 return false;
             };
-            if name.trim_end_matches('\\') == word {
+            if altname(name, words.peek().is_some()) == word {
                 return true;
             }
             before = name;
         }
     }
     false
+}
+
+/// The altname in `word`, the word behind the `altname` keyword of an
+/// `ip -o` link line. `ip` ends each field of the line with one backslash
+/// where another field follows, joined to the field's last word, and that
+/// backslash is no part of the name: where another word `follows` on the
+/// line, the one backslash that ends `word` is cut. The line's last word
+/// is the name as it stands. The kernel takes a backslash in an altname,
+/// so each backslash beyond the field's own is the name's.
+fn altname(word: &str, follows: bool) -> &str {
+    match word.strip_suffix('\\') {
+        Some(name) if follows => name,
+        _ => word,
+    }
 }
 
 /// Splits the output of the IPv6 capture batch at `netdev`'s link line into
@@ -1705,13 +1722,14 @@ fn ipv6_state<'o>(
         }
     }
     let lines = body.lines().filter(|line| !line.trim().is_empty());
-    // The link line reads `2: ens6: <...> ...\    altname eni0`.
+    // The link line reads `2: ens6: <...> ...\    altname eni0`. An altname ahead of another word ends in
+    // the one backslash that ends its field, and the line's last word is a name as it stands.
     let link: Vec<&str> = link.split_whitespace().collect();
     let mut names = vec![netdev];
     names.extend(
-        link.windows(2)
-            .filter(|pair| pair[0] == "altname")
-            .map(|pair| pair[1].trim_end_matches('\\')),
+        (link.windows(2).enumerate())
+            .filter(|(_, pair)| pair[0] == "altname")
+            .map(|(at, pair)| altname(pair[1], at + 2 < link.len())),
     );
     let mut rules = Vec::new();
     for line in lines {
