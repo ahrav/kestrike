@@ -31,6 +31,7 @@ frozen_paths:
   - Cargo.lock
   - Cargo.toml
   - crates/kestrike-tools/src/tools/judge_row/
+  - scripts/rust-lane.sh
   - scripts/tool.sh
   - verification/checkpoint-recovery/findings-policy.md
   - verification/checkpoint-recovery/project.yaml
