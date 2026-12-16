@@ -894,7 +894,7 @@ fn a_module_of_storage_that_loses_its_unit_test_or_hands_it_elsewhere_is_a_probl
 }
 
 /// A name in a module of `storage` that the library's target keeps. No source defines a test of
-/// this name, so no record can name it.
+/// this name, so no record can cite it.
 const KEPT: &str = "storage::gate::tests::a_case_no_record_names";
 
 #[test]
