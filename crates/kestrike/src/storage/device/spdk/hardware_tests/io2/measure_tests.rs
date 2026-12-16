@@ -963,9 +963,14 @@ fn the_targets_file_is_read_bounded_and_as_a_regular_file() {
 
 /// [`resealed`], asked again for up to ten seconds while it takes no lock. A child process that another case of this test process starts holds a copy of each of the process's descriptors until its `exec`, the descriptor of an owner lock this case released among them, and the lock reads as held until then.
 fn resealed_once_free(state: &Path, admitted: Option<(u64, u64)>) -> Option<OwnerLock> {
+    resealed_free(state, admitted, true)
+}
+
+/// [`resealed_once_free`] for a run that retired an earlier run's files at its admission, or one whose retirement was refused, by `retired`.
+fn resealed_free(state: &Path, admitted: Option<(u64, u64)>, retired: bool) -> Option<OwnerLock> {
     let asked = std::time::Instant::now();
     loop {
-        match resealed(state, admitted) {
+        match resealed(state, admitted, retired) {
             None if asked.elapsed() < std::time::Duration::from_secs(10) => {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -994,12 +999,12 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
     let moved = park.path().join("held");
     std::fs::rename(state.path(), &moved).unwrap();
     private(state.path());
-    let refused = resealed(state.path(), admitted.identity()).is_none();
+    let refused = resealed(state.path(), admitted.identity(), true).is_none();
     let made = std::fs::read_dir(state.path()).unwrap().count();
     let plain = OwnerLock::acquire(state.path()).ok();
     let other = plain.as_ref().and_then(identity);
     drop(plain);
-    let refused_locked = resealed(state.path(), admitted.identity()).is_none();
+    let refused_locked = resealed(state.path(), admitted.identity(), true).is_none();
     std::fs::remove_dir_all(state.path()).unwrap();
     std::fs::rename(&moved, state.path()).unwrap();
     assert!(
@@ -1024,8 +1029,40 @@ fn the_sealing_lock_is_taken_again_only_in_the_admitted_directory() {
         admitted.identity().is_some() && numbers != admitted.identity(),
         "the admitted directory keeps its numbers while it is held open"
     );
-    assert!(resealed(state.path(), admitted.identity()).is_none());
+    assert!(resealed(state.path(), admitted.identity(), true).is_none());
     assert_eq!(std::fs::read_dir(state.path()).unwrap().count(), 0);
+}
+
+/// Under the lock taken again, the seal is refused where another run wrote in the admitted directory while this run held no owner lock. A run that retired an earlier run's files has published under none of their names, so an entry at the record's, the samples' or the capture samples' name, or a mappings record, is another's. For each of the four the lock is not handed over, the entry stays as it stands, and the lock is free behind the refusal: a run whose retirement was refused, which is not held to the names' absence, takes it at once. The clean directory seals as before.
+#[test]
+fn the_seal_is_refused_where_another_run_s_files_stand_under_the_lock_taken_again() {
+    use super::super::cell::binding::mappings_path;
+    use super::super::cell::record::{RECORD, SAMPLES};
+    let state = Dir::new();
+    let admitted = AdmittedDir::of(&OwnerLock::acquire(state.path()).unwrap()).unwrap();
+    let numbers = admitted.identity();
+    let clean = resealed_once_free(state.path(), numbers);
+    assert_eq!(clean.as_ref().and_then(identity), numbers, "clean");
+    assert!(numbers.is_some(), "premise: the directory's numbers");
+    drop(clean);
+    let named = [RECORD, SAMPLES, CAPTURE_SAMPLES].map(|name| state.path().join(name));
+    let written = named.into_iter().chain([mappings_path(state.path())]);
+    let mut refusals = 0;
+    for entry in written {
+        std::fs::write(&entry, "another run's\n").unwrap();
+        let before = entries(state.path());
+        let refused = resealed(state.path(), numbers, true).is_none();
+        let unretired = resealed_free(state.path(), numbers, false);
+        assert!(refused, "{}", entry.display());
+        assert!(unretired.is_some(), "unretired: {}", entry.display());
+        drop(unretired);
+        assert_eq!(entries(state.path()), before, "{}", entry.display());
+        std::fs::remove_file(&entry).unwrap();
+        refusals += 1;
+    }
+    assert_eq!(refusals, 4, "each of the four entries");
+    let again = resealed_once_free(state.path(), numbers);
+    assert!(again.is_some(), "the directory, clean again");
 }
 
 /// One run of this entry holds a state directory at a time: the directory a run was admitted in carries the run's guard from its admission to its end, with no owner lock held, and a second run admitted in that directory is refused by the state variable's name while the first lives. Behind the first run's end the directory admits a run again.

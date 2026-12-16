@@ -410,7 +410,7 @@ pub(super) fn admitted_held(
 pub(crate) const HELD_BY_A_RUN: &str =
     "KESTRIKE_CELL_STATE: another run of this entry holds the state directory";
 
-/// The directory a run was admitted in, held open from its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the two locks the run compares with them to the admitted directory, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind and the release take the binder's lock by the state directory's name and are not compared. It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes: a second run of this entry in that directory is refused at its admission while the first lives, so no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals.
+/// The directory a run was admitted in, held open from its admission to its end. While it lives, the directory's device and inode numbers cannot pass to another directory, so the numbers it reads hold the two locks the run compares with them to the admitted directory, the tenure's lock and the sealing lock taken again behind a tenure, a directory removed and made again at the name among the others. The bind and the release take the binder's lock by the state directory's name and are not compared. It also holds the run's guard, an exclusive lock on the open directory that no owner lock of the bind takes: a second run of this entry in that directory is refused at its admission while the first lives, so no run of this entry seals over the files of another run of this entry admitted behind it. The guard excludes runs of this entry alone: the cell's own measure and its other commands take the owner lock by the state directory's name and never the guard, so one of them that runs where this run holds no owner lock writes the names this run seals; the seal behind a lock taken again is then refused ([`resealed`]).
 pub(crate) struct AdmittedDir(std::fs::File);
 
 impl AdmittedDir {
@@ -433,15 +433,34 @@ impl AdmittedDir {
     }
 }
 
-/// The owner lock of the state directory at `state`, taken again by that name behind a tenure that released its own, where the directory it holds is the one the run was admitted in: `admitted` holds that directory's numbers, read from the [`AdmittedDir`] the run keeps open, so that no other directory can carry them. The entry at the name is read first, with no link followed: another directory at the name is left as it stands, with no lock taken and no lock file made in it, and the run then seals nothing, as a run that cannot take the lock does. The lock's own directory is read again behind the acquisition, since the name can change between the two. The lock holds the admitted directory and says nothing of what was written in it while the run held no owner lock: the run's guard excludes runs of this entry alone, so a run of the cell's own measure in between leaves its record and samples at the names this run then seals over.
-pub(crate) fn resealed(state: &Path, admitted: Option<(u64, u64)>) -> Option<OwnerLock> {
+/// The owner lock of the state directory at `state`, taken again by that name behind a tenure that released its own, where the directory it holds is the one the run was admitted in: `admitted` holds that directory's numbers, read from the [`AdmittedDir`] the run keeps open, so that no other directory can carry them. The entry at the name is read first, with no link followed: another directory at the name is left as it stands, with no lock taken and no lock file made in it, and the run then seals nothing, as a run that cannot take the lock does. The lock's own directory is read again behind the acquisition, since the name can change between the two.
+///
+/// The run's guard excludes runs of this entry alone, so a run of the cell's own measure, or another of its commands, can write in the admitted directory while this run holds no owner lock. `retired` says that this run retired an earlier run's record, samples and capture samples at its admission. It has published under none of those names since, so under the lock taken again an entry at one of them, or a mappings record, was written by another: the lock is then released and the run seals nothing, with each entry left as it stands ([`unwritten`]). A mappings record that this run's own release left cannot be told from another's, so such a run seals nothing either. A run whose retirement was refused left those names as the earlier run's, and its seal is not held to their absence.
+pub(crate) fn resealed(
+    state: &Path,
+    admitted: Option<(u64, u64)>,
+    retired: bool,
+) -> Option<OwnerLock> {
     use std::os::unix::fs::MetadataExt;
     let named = std::fs::symlink_metadata(state).ok()?;
     if admitted != Some((named.dev(), named.ino())) {
         return None;
     }
     let lock = OwnerLock::acquire(state).ok()?;
-    (identity(&lock) == admitted).then_some(lock)
+    (identity(&lock) == admitted && (!retired || unwritten(&lock))).then_some(lock)
+}
+
+/// Whether the directory the owner lock `lock` holds has no entry at a name a run of this entry or of the cell's own measure writes behind its admission: the record's, the samples', the capture samples', and the mappings record's. An entry of any kind at one of them counts, with no link followed, and so does a name that cannot be read.
+pub(super) fn unwritten(lock: &OwnerLock) -> bool {
+    let held = binding::held_state(lock);
+    let absent = |entry: PathBuf| {
+        let read = std::fs::symlink_metadata(entry);
+        matches!(read, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    };
+    let named = [record::RECORD, SAMPLES, CAPTURE_SAMPLES].map(|name| held.join(name));
+    (named.into_iter())
+        .chain([binding::mappings_path(&held)])
+        .all(absent)
 }
 
 /// Hands back a device whose bind this run did not complete. A run that holds no record of its bind hands nothing back.
@@ -869,6 +888,8 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
     };
     let held = binding::held_state(&lock);
     let earlier = retired_earlier(&held, &device.boot, left, standing_of(device.step));
+    // Behind a retirement that ran whole the run publishes under none of the retired names ahead of its seal.
+    let retired = earlier.is_ok();
     let Concluded {
         ran,
         released,
@@ -944,8 +965,8 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         Err((why, standing)) => unbound(why, standing),
     };
     (provenance.teardown, provenance.unstopped) = (teardown, unstopped);
-    // The run seals only in the directory it was admitted in. A lock in custody is the tenure's own, which the tenure held to that directory at its bind; a tenure with every stop proven released its lock, so the lock is taken again by the name, where the name still leads there.
-    let custody = custody.or_else(|| resealed(&inputs.state, admitted.identity()));
+    // The run seals only in the directory it was admitted in. A lock in custody is the tenure's own, which the tenure held to that directory at its bind; a tenure with every stop proven released its lock, so the lock is taken again by the name, where the name still leads there and no other run wrote a retired name or a mappings record in between.
+    let custody = custody.or_else(|| resealed(&inputs.state, admitted.identity(), retired));
     let (sealing, digest) = match (&ran, custody) {
         (Ok(ran), Some(lock)) => {
             let digest = published_as(Some(&lock), SAMPLES, ran.samples.text());
