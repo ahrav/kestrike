@@ -440,6 +440,9 @@ impl<C: FnMut() -> Option<u64>> Arm<'_, C> {
         let begin_us = self.now()?;
         self.left.samples.begin("steady", begin_us, None)?;
         pass.borrow_mut().start(begin_us)?;
+        // The pass is in flight from its start, which lies behind the span's opening reading: the span counts from the clock's first reading behind the start's return, and the time up to that reading is credited to no word.
+        let live_us = self.now()?;
+        pass.borrow_mut().live(live_us);
         let replay = Mode::Open {
             begin_us,
             until_us: None,
