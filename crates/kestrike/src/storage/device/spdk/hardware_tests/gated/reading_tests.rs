@@ -2022,7 +2022,7 @@ fn three_pieces(host: &Host, medium: &[u8], second: Second) -> (Prebind, Asked) 
 /// report and is the last: the node is asked for no third piece and let go. The control: with the first piece
 /// read back whole, the same wait's end leaves the reading owed, and a whole reading through the second road
 /// then passes the check. Reads that had observed every piece when the wait ended with no answer are a whole
-/// reading.
+/// reading. A wait that ends while the node opens begins no read of it.
 #[test]
 fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_the_wait_s_end() {
     let bytes = [piece(3), piece(4), piece(5)].concat();
@@ -2123,6 +2123,53 @@ fn a_piece_that_read_with_other_bytes_stays_failed_past_a_refused_read_and_past_
     assert_eq!(report.fact(&start(2), Some((1, 3))), None);
     assert!(!owes(&state), "a whole reading owes nothing");
     assert_eq!(*asked.starts.lock().unwrap(), [0, UNIT, 2 * UNIT]);
+    // A wait that ends while the node opens begins no read: the open's double returns only behind the wait's
+    // end, and the node is let go unread.
+    let (_scratch, host, state) = laid();
+    let (opening, opened) = mpsc::channel::<()>();
+    let (waited, after) = mpsc::channel::<()>();
+    let (going, gone) = mpsc::channel::<()>();
+    let starts = Arc::new(Mutex::new(Vec::new()));
+    let asked = Arc::clone(&starts);
+    let held = Mutex::new(Some((opening, after, going)));
+    let open: Open = Arc::new(move |_: &Path| {
+        let (opening, after, going) = held.lock().unwrap().take().expect("one open");
+        opening.send(()).unwrap();
+        let _ = after.recv();
+        let asked = Arc::clone(&asked);
+        Ok(Found {
+            rdev: libc::makedev(259, 1),
+            block: true,
+            read: Box::new(move |into, start| {
+                let _held_until_the_node_goes = &going;
+                asked.lock().unwrap().push(start);
+                direct_unit(into, start)?;
+                into.fill(0);
+                Ok(into.len())
+            }),
+        })
+    });
+    let opened = Mutex::new(opened);
+    let wait: Wait = Arc::new(move |_, _| {
+        opened.lock().unwrap().recv().unwrap();
+        None
+    });
+    let reading = Prebind {
+        open,
+        wait,
+        ..prebind(&host, &[], Fault::None)
+    };
+    reading.read(&host, &state, SERIAL);
+    drop(waited);
+    let gone = gone.recv_timeout(Duration::from_secs(20));
+    assert_eq!(gone, Err(mpsc::RecvTimeoutError::Disconnected));
+    assert!(
+        starts.lock().unwrap().is_empty(),
+        "no read behind a wait that ended in the open"
+    );
+    let report = standing(&state).unwrap().expect("the start's report");
+    assert_eq!(report.observed.read, 0, "nothing was read");
+    assert_eq!(report.fact(&start(2), Some((1, 3))), Some(UNREAD));
 }
 
 /// A start's kind builds the reading for a start that finds its cycle's record, and for no other. With no

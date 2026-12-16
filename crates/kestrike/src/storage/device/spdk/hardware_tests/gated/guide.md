@@ -281,8 +281,9 @@ start's report states the reason as `unread` and the start goes on to its bind; 
 report keeps what the node's reads had observed by then, a piece that read short or with other bytes among
 it: the end of the start's wait erases no observation, and beside a failed piece the owner takes no second
 road. Reads that had observed every piece when the wait ended are a whole reading. The end of the wait ends
-the reads: the reading opens no node and begins no read behind it. One read may still be with the node at
-that point, and nothing takes it back from the kernel; the node stays open until that read returns. The bind
+the reads: the reading looks for it ahead of its open of the node, behind that open and behind each read,
+and begins nothing once it has seen it. The open or the one read that was under way when the wait ended runs
+to its return, and nothing takes it back from the kernel; the node stays open until that read returns. The bind
 step's own check for users of the device then finds the namespace open in the start's process and refuses it
 as in use: a node that holds one read past a quarter of the limit is the one case in which a `start` ends
 behind its reading, by its bind's refusal, with the report stating the pieces unread.

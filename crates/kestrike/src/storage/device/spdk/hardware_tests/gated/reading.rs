@@ -979,8 +979,10 @@ impl Prebind {
     /// report of a wait that ended with no answer keeps what the reads had observed by then, a piece that
     /// read short or with other bytes among it: the bound ends the wait and erases no observation. Reads that
     /// had observed every piece by then are a whole reading. The end of the wait ends the reads: the reading's
-    /// thread opens no node and begins no read behind it, and lets the node go behind the one read it may
-    /// still hold, which nothing here can take back from the kernel. While that read holds the node open, the
+    /// thread looks for it ahead of its open of the node, behind that open and behind each read, and begins
+    /// nothing once it has seen it. The open or the one read that was under way when the wait ended runs to
+    /// its return, which nothing here can take back from the kernel, and the thread lets the node go behind
+    /// it. While that read holds the node open, the
     /// binder's check for users of the device refuses the bind that follows.
     pub(crate) fn read(&self, host: &Host, dir: &Path, serial: &str) {
         let Some(ordinal) = last_start(dir).ok().filter(|ordinal| *ordinal > 0) else {
@@ -1007,6 +1009,8 @@ impl Prebind {
                     return Observed::default();
                 }
                 match node(&host, &namespace, &serial, open) {
+                    // A wait that ended while the node opened begins no read: the node is let go unread.
+                    Ok(_) if !waited() => Observed::default(),
                     Ok(mut node) => watched(&mut node, &settled, &mut |so_far| {
                         let mut seen = noted.lock().unwrap_or_else(PoisonError::into_inner);
                         seen.0 = so_far.clone();
