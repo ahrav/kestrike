@@ -265,6 +265,18 @@ impl Index {
             Expr::Tuple(tuple) if !indices.is_empty() => {
                 let (index, width) = indices[0];
                 let elems = self.active_args(&tuple.elems);
+                // A tuple rest pattern permits variable arity. An element under an
+                // undetermined `cfg`, at the slot or ahead of it, decides which
+                // element the slot binds.
+                if width.is_none()
+                    && elems
+                        .values
+                        .iter()
+                        .take(index.saturating_add(1))
+                        .any(|elem| conditional(expr_attrs(elem)))
+                {
+                    return Value::Unknown("conditional rule slot");
+                }
                 if !elems.stable(index) {
                     return Value::Unknown("conditional tuple rule slot");
                 }
