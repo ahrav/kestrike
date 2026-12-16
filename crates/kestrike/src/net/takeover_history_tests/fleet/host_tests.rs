@@ -1596,6 +1596,8 @@ fn host_loss_controls_fail_retention_and_untouched_shards_and_a_removed_crash_re
     assert_eq!(missed.verdicts.retained, unserved);
     let skipped = judged(&|report| {
         *last_sweep(report) = None;
+        let recoveries = &mut report.shards[1].recoveries;
+        recoveries.last_mut().expect("s1's recoveries").sweep = None;
         report.evidence.retention[1].judged = oracles::Judged::Unserved(NEVER_SERVED);
     });
     let unswept = Verdict::Unrun("the retained-set sweep did not run");
