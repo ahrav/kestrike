@@ -1,17 +1,10 @@
 //! `unheld` checks the workspace lane's `unheld.txt` against the lane script's `MOUNT_CASE` list.
-//! Its exit 0 tells the lane that five listed tests each passed with their bodies run.
+//! Its exit 0 tells the lane that seven listed tests each passed with their bodies run.
 //! `kept` checks that a regular file's bytes have a given SHA-256.
 
 use std::ffi::OsStr;
 #[cfg(target_os = "linux")]
-use std::{
-    ffi::CString,
-    fs::File,
-    io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-    path::Path,
-};
+use std::{fs::File, io, os::unix::fs::OpenOptionsExt, path::Path};
 
 #[cfg(target_os = "linux")]
 use crate::python::hexdigest;
@@ -20,10 +13,12 @@ use crate::text::newlines;
 use crate::tools::json_field::document::read_error;
 use crate::tools::json_field::document::{Stop, read};
 #[cfg(target_os = "linux")]
-use crate::verify_receipts::{READ_LIMIT, bounded_read};
+pub(super) use crate::verify_receipts::{DESCRIPTORS, on_procfs};
+#[cfg(target_os = "linux")]
+use crate::verify_receipts::{READ_LIMIT, Unreopened, bounded_read, reopened_within};
 use crate::verify_receipts::{case_lines, mount_cases, passed_once, repeated, stands_once};
 
-const CASES: usize = 5;
+const CASES: usize = 7;
 
 /// The start of the line a case that mounts prints once its body ran, ahead of the case's name.
 const BODY: &str = "body ran ";
@@ -37,9 +32,9 @@ fn exact(name: &str) -> bool {
 }
 
 /// `gap` returns the lane's failure line for the first broken rule, or `None`. The rules, in order:
-/// `script` declares `MOUNT_CASE`; the list holds five names; each is a test's path; each stands
+/// `script` declares `MOUNT_CASE`; the list holds seven names; each is a test's path; each stands
 /// once; `output` holds each name's `test <name> ... ok` and `body ran <name>` lines once each;
-/// `output` holds ten lines that are a case's line in any outcome, as the credit's [`case_lines`]
+/// `output` holds fourteen lines that are a case's line in any outcome, as the credit's [`case_lines`]
 /// reads one, or start with `body ran `, so no such line of another case stands.
 pub fn gap(script: &str, output: &str) -> Option<String> {
     let Some(cases) = mount_cases(script) else {
@@ -52,7 +47,7 @@ pub fn gap(script: &str, output: &str) -> Option<String> {
         } else {
             "cases that mount"
         };
-        return Some(format!("MOUNT_CASE lists {count} {mount}, not five"));
+        return Some(format!("MOUNT_CASE lists {count} {mount}, not seven"));
     }
     if let Some(name) = cases.iter().find(|name| !exact(name)) {
         return Some(format!(
@@ -95,10 +90,6 @@ pub fn unheld(script: &OsStr, file: &OsStr) -> Result<String, Stop> {
     }
 }
 
-/// The directory whose entries name this process's descriptors.
-#[cfg(target_os = "linux")]
-pub(super) const DESCRIPTORS: &str = "/proc/self/fd";
-
 /// `kept` returns an empty string when `file` names a regular file of at most [`READ_LIMIT`]
 /// bytes whose SHA-256 equals `digest`.
 ///
@@ -122,47 +113,6 @@ pub fn kept(file: &OsStr, digest: &OsStr) -> Result<String, Stop> {
 #[cfg(not(target_os = "linux"))]
 pub fn kept(_file: &OsStr, _digest: &OsStr) -> Result<String, Stop> {
     Err(Stop::refused("the word unheld-kept needs Linux"))
-}
-
-/// `on_procfs` reads the filesystem type of the open `directory` with `fstatfs` and compares it
-/// with `PROC_SUPER_MAGIC`.
-///
-/// # Errors
-///
-/// The error of a failed `fstatfs`.
-#[cfg(target_os = "linux")]
-pub(super) fn on_procfs(directory: &File) -> io::Result<bool> {
-    let mut found = std::mem::MaybeUninit::<libc::statfs>::zeroed();
-    // SAFETY: `found` is writable for one `statfs`, and the descriptor is open for the borrow of
-    // `directory`.
-    let read = unsafe { libc::fstatfs(directory.as_raw_fd(), found.as_mut_ptr()) };
-    if read != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the zeroed bytes are a valid `statfs`, which the `fstatfs` that returned 0 filled.
-    let found = unsafe { found.assume_init() };
-    Ok(i128::from(found.f_type) == i128::from(libc::PROC_SUPER_MAGIC))
-}
-
-/// `reopened` opens the entry `number` of the open directory `descriptors` for reading, with
-/// `O_NONBLOCK` and `O_NOCTTY`. The name resolves from the held directory, so the open reaches
-/// the directory whose filesystem the caller read.
-///
-/// # Errors
-///
-/// The error of a failed `openat`.
-#[cfg(target_os = "linux")]
-fn reopened(descriptors: &File, number: RawFd) -> io::Result<File> {
-    let name = CString::new(number.to_string()).expect("a decimal number holds no NUL");
-    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC;
-    // SAFETY: `name` is NUL-terminated and outlives the call, `descriptors` is open for its
-    // borrow, and the flags open an existing entry, so `openat` takes no mode.
-    let opened = unsafe { libc::openat(descriptors.as_raw_fd(), name.as_ptr(), flags) };
-    if opened < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: a return of 0 or more is a new descriptor that this call alone owns.
-    Ok(File::from(unsafe { OwnedFd::from_raw_fd(opened) }))
 }
 
 #[cfg(target_os = "linux")]
@@ -207,38 +157,11 @@ pub(super) fn entry(
     if !named.is_file() {
         return Ok(Entry::Other(held));
     }
-    let needed = |words: String| {
-        Unopened::Refused(format!(
-            "{} {words}, which the read needs",
-            descriptors.display()
-        ))
-    };
-    let directory = File::options()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(descriptors)
-        .map_err(|error| match error.raw_os_error() {
-            Some(libc::ENOENT) => needed("does not resolve".to_owned()),
-            _ => needed(format!("does not open as a directory ({error})")),
-        })?;
-    match procfs(&directory) {
-        Ok(true) => {}
-        Ok(false) => return Err(needed("is no directory of a procfs".to_owned())),
-        Err(error) => {
-            return Err(needed(format!(
-                "did not give its filesystem's type ({error})"
-            )));
-        }
+    match reopened_within(descriptors, procfs, &held, &named) {
+        Ok(opened) => Ok(Entry::Regular(opened)),
+        Err(Unreopened::System(error)) => Err(Unopened::Reopened(error)),
+        Err(Unreopened::Refused(words)) => Err(Unopened::Refused(words)),
     }
-    let opened = reopened(&directory, held.as_raw_fd()).map_err(Unopened::Reopened)?;
-    let found = opened.metadata().map_err(Unopened::Reopened)?;
-    if (found.dev(), found.ino()) != (named.dev(), named.ino()) {
-        return Err(Unopened::Refused(format!(
-            "the entry of its descriptor in {} names another file",
-            descriptors.display()
-        )));
-    }
-    Ok(Entry::Regular(opened))
 }
 
 /// `kept_within` requires 64 lowercase hexadecimal digits in `digest` before opening `file`.

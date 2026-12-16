@@ -74,11 +74,13 @@ fn absent_node_list() -> Option<&'static CStr> {
 
 /// Each row's filter compares the system call number and the argument
 /// words the row names: all six for `read_at` and `mbind`, and five for
-/// each `get_mempolicy` query, whose filter accepts any address for the
-/// callee's own buffer. [`MATCHED`] confirms that each unused word is zero.
-/// Each control passes 1 as its sixth word and receives [`UNMATCHED`]:
-/// `check_bound`'s strict flag for the `mbind` row, and [`assert_unmatched`]
-/// for the others.
+/// each `get_mempolicy` query, whose filter matches any nonzero word in
+/// the slot of the callee's own buffer. The match answer, [`MATCHED`] or
+/// [`QUERIED`] for `topology`, confirms that each unused word is zero. Each
+/// row has a control that passes 1 as its sixth word and receives
+/// [`UNMATCHED`]: `check_bound`'s strict flag for the `mbind` row, and
+/// [`assert_unmatched`] for the others. Each `get_mempolicy` row also
+/// passes 0 in its buffer's slot and receives [`UNMATCHED`].
 #[test]
 fn each_storage_call_reaches_the_kernel_with_its_number_and_six_words_unused_ones_zero() {
     if let Some(list) = absent_node_list() {

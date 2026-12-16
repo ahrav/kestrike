@@ -32,7 +32,7 @@ use super::clock::{Clock, Monotonic};
 
 #[cfg(test)]
 #[path = "cancel_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 const SIGNALS: [i32; 4] = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT];
 
