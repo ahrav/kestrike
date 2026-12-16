@@ -11,13 +11,13 @@ use std::time::Duration;
 use super::configfs_pin_tests::{
     MOUNT_FAILED, NO_MOUNT, in_a_copy, mount_code, own_user_namespace,
 };
-use super::fixture::not_run;
+use super::fixture::{not_run, run_body};
 use super::held_directory::{HeldDirectory, Place};
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 fn scratch(name: &str) -> std::path::PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), &format!("held-{name}"), 0o700)
+    crate::scratch::own_dir(&super::fixture::temp_base(), &format!("held-{name}"), 0o700)
 }
 
 #[test]
@@ -27,18 +27,28 @@ fn a_name_that_is_no_single_component_is_refused_and_touches_no_entry() {
     fs::write(dir.join("inner/record"), b"kept").unwrap();
     fs::write(dir.join("record"), b"kept").unwrap();
     let held = HeldDirectory::open(&dir.join("inner")).unwrap();
-    let names: [&[u8]; 6] = [b"", b".", b"..", b"../record", b"/record", b"rec\0ord"];
+    let absolute = fs::canonicalize(dir.join("record")).unwrap();
+    let names: [&[u8]; 6] = [
+        b"",
+        b".",
+        b"..",
+        b"../record",
+        absolute.as_os_str().as_bytes(),
+        b"rec\0ord",
+    ];
     let mut seen = Vec::new();
     for name in names {
         let name = OsStr::from_bytes(name);
         let kind = |result: std::io::Result<()>| result.map_err(|error| error.kind());
-        seen.push((
+        seen.push([
             kind(held.entry(name, libc::O_RDONLY, 0).map(drop)),
             kind(held.target_metadata(name).map(drop)),
             kind(held.unlink(name)),
             kind(held.rename(OsStr::new("record"), name)),
             kind(held.rename(name, OsStr::new("record"))),
-        ));
+            kind(held.rename_noreplace(OsStr::new("record"), name)),
+            kind(held.rename_noreplace(name, OsStr::new("absent"))),
+        ]);
     }
     let kept = (
         fs::read(dir.join("record")).unwrap(),
@@ -46,8 +56,47 @@ fn a_name_that_is_no_single_component_is_refused_and_touches_no_entry() {
     );
     fs::remove_dir_all(dir).unwrap();
     let refused = Err(ErrorKind::InvalidInput);
-    assert_eq!(seen, [(refused, refused, refused, refused, refused); 6]);
+    assert_eq!(seen, [[refused; 7]; 6]);
     assert_eq!(kept, (b"kept".to_vec(), b"kept".to_vec()));
+}
+
+/// A dangling symbolic link at the target counts as a taken name, as a regular file does.
+#[test]
+fn a_no_replace_rename_moves_an_entry_to_a_free_name_and_refuses_a_taken_name_or_an_absent_source()
+{
+    let dir = scratch("no-replace");
+    fs::write(dir.join("from"), b"the renamed entry").unwrap();
+    fs::write(dir.join("taken"), b"the taken name's entry").unwrap();
+    std::os::unix::fs::symlink("absent", dir.join("dangling")).unwrap();
+    let held = HeldDirectory::open(&dir).unwrap();
+    let rename = |from: &str, to: &str| {
+        let renamed = held.rename_noreplace(OsStr::new(from), OsStr::new(to));
+        renamed.map_err(|error| error.kind())
+    };
+
+    let onto_taken = [rename("from", "taken"), rename("from", "dangling")];
+    let read = |name: &str| fs::read(dir.join(name)).map_err(|error| error.kind());
+    let both = (read("from"), read("taken"));
+    let link = fs::read_link(dir.join("dangling")).map_err(|error| error.kind());
+    let onto_free = rename("from", "free");
+    let moved = (read("from"), read("free"));
+    let from_absent = rename("from", "elsewhere");
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(onto_taken, [Err(ErrorKind::AlreadyExists); 2]);
+    assert_eq!(
+        both,
+        (
+            Ok(b"the renamed entry".to_vec()),
+            Ok(b"the taken name's entry".to_vec())
+        )
+    );
+    assert_eq!(link, Ok(std::path::PathBuf::from("absent")));
+    assert_eq!(onto_free, Ok(()));
+    assert_eq!(
+        moved,
+        (Err(ErrorKind::NotFound), Ok(b"the renamed entry".to_vec()))
+    );
+    assert_eq!(from_absent, Err(ErrorKind::NotFound));
 }
 
 #[test]
@@ -65,8 +114,10 @@ fn every_operation_stays_in_the_held_directory_behind_a_re_pointed_path() {
     let length = held.link_metadata(OsStr::new("record")).unwrap().len();
     held.rename(OsStr::new("record"), OsStr::new("moved"))
         .unwrap();
-    let moved = fs::read(aside.join("moved")).unwrap();
-    held.unlink(OsStr::new("moved")).unwrap();
+    held.rename_noreplace(OsStr::new("moved"), OsStr::new("placed"))
+        .unwrap();
+    let moved = fs::read(aside.join("placed")).unwrap();
+    held.unlink(OsStr::new("placed")).unwrap();
     held.readable().unwrap().sync_all().unwrap();
 
     let is_aside = held.is(&fs::metadata(&aside).unwrap()).unwrap();
@@ -227,6 +278,92 @@ fn a_record_write_under_a_name_that_is_no_single_component_touches_no_staging_en
     );
 }
 
+/// If every attempt returns `EINTR`, a descriptor-relative open returns the last `EINTR` after `OPEN_RETRIES` retries.
+/// The open returns the file even if only the final retry succeeds.
+#[test]
+fn an_open_that_every_attempt_interrupts_returns_interrupted_once_its_retries_are_spent() {
+    use super::held_directory::INTERRUPTED;
+    type Open = fn(&HeldDirectory) -> std::io::Result<()>;
+    let opens: [(&str, Open); 8] = [
+        ("entry", |held| {
+            held.entry(OsStr::new("record"), libc::O_RDONLY, 0)
+                .map(drop)
+        }),
+        ("entry that creates", |held| {
+            let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
+            held.entry(OsStr::new("created"), flags, 0o600).map(drop)
+        }),
+        ("link_metadata", |held| {
+            held.link_metadata(OsStr::new("record")).map(drop)
+        }),
+        ("subdirectory", |held| {
+            held.subdirectory(OsStr::new("inner")).map(drop)
+        }),
+        ("target_metadata", |held| {
+            held.target_metadata(OsStr::new("record")).map(drop)
+        }),
+        ("parent", |held| held.parent().map(drop)),
+        ("readable", |held| held.readable().map(drop)),
+        ("names", |held| held.names().map(drop)),
+    ];
+    let attempts = 9;
+    let interrupted = Err((ErrorKind::Interrupted, Some(libc::EINTR)));
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (open, call) in opens {
+        for (scripted, answer) in [
+            (0, Ok(())),
+            (8, Ok(())),
+            (9, interrupted),
+            (12, interrupted),
+        ] {
+            let dir = scratch("interrupted-open");
+            fs::create_dir(dir.join("inner")).unwrap();
+            fs::write(dir.join("record"), b"kept").unwrap();
+            let held = HeldDirectory::open(&dir).unwrap();
+            INTERRUPTED.set(scripted);
+            let opened = call(&held).map_err(|error| (error.kind(), error.raw_os_error()));
+            let made = scripted - INTERRUPTED.replace(0);
+            let created = dir.join("created").exists();
+            fs::remove_dir_all(&dir).unwrap();
+            seen.push((open, scripted, opened, made, created));
+            let creates = open == "entry that creates" && answer.is_ok();
+            expected.push((open, scripted, answer, scripted.min(attempts), creates));
+        }
+    }
+    assert_eq!(
+        seen, expected,
+        "(the open, the attempts scripted to end with EINTR, the open's answer, the interrupted attempts it made, \
+         whether the created entry stands)"
+    );
+}
+
+#[test]
+fn an_open_error_other_than_eintr_returns_from_the_one_call_that_met_it() {
+    use super::held_directory::{CALLS, INTERRUPTED};
+    let dir = scratch("open-error");
+    let held = HeldDirectory::open(&dir).unwrap();
+    let mut seen = Vec::new();
+    for scripted in [0, 2] {
+        INTERRUPTED.set(scripted);
+        CALLS.set(0);
+        let opened = held
+            .entry(OsStr::new("absent"), libc::O_RDONLY, 0)
+            .map(drop)
+            .map_err(|error| (error.kind(), error.raw_os_error()));
+        let made = scripted - INTERRUPTED.replace(0);
+        seen.push((scripted, opened, made, CALLS.replace(0)));
+    }
+    fs::remove_dir_all(&dir).unwrap();
+    let absent = Err((ErrorKind::NotFound, Some(libc::ENOENT)));
+    assert_eq!(
+        seen,
+        [(0, absent, 0, 1), (2, absent, 2, 1)],
+        "(the attempts scripted to end with EINTR, the open's answer, the interrupted attempts it made, its \
+         `openat` calls)"
+    );
+}
+
 #[test]
 fn a_place_is_taken_only_from_an_answer_that_holds_the_mount_id_and_the_inode() {
     let answer = |mask: u32| {
@@ -374,7 +511,7 @@ fn bound_places(first: &Path, second: &Path) -> i32 {
 
 #[test]
 fn a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode() {
-    crate::exact_child::run(
+    run_body(
         "bind::held_directory_tests::a_directory_bound_at_a_second_path_has_two_places_of_one_device_and_inode",
         CHILD_DEADLINE,
         || {
