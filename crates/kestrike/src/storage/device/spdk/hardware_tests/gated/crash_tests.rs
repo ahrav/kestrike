@@ -1897,6 +1897,107 @@ fn a_reuse_and_a_check_refuse_an_interrupted_start_whose_open_stands_with_no_ten
     );
 }
 
+#[test]
+fn a_successor_s_exercise_is_refused_by_the_fill_the_reuse_and_the_check_ahead_of_any_act() {
+    use super::super::cell::exercise::open_record;
+    use super::super::cell::ledger::LEDGER;
+    use super::super::cell::owner::OpenRecord;
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (plain, dir) = (&cycle.exercise, cycle.dir());
+    let beside = dir.parent().expect("the state directory's parent");
+    let peer = crate::scratch::own_dir(beside, "peer", 0o700);
+    let (open_dir, ledger_dir) = (peer.join("open"), peer.join("ledger"));
+    for made in [&open_dir, &ledger_dir] {
+        std::fs::create_dir(made).unwrap();
+    }
+    let former = OpenRecord {
+        open: Opened::Warm,
+        reason_code: "Open".to_owned(),
+        reason: None,
+        generation: Some(SESSION >> 32),
+        session: Some(SESSION),
+        owner_file: true,
+        fallback: false,
+        unproven: false,
+        stop: None,
+        cut: None,
+    };
+    let line = open_record(cycle.base(), 1, &former);
+    state::publish(&open_dir, "open", line.as_bytes()).unwrap();
+    drop(Book::create(&ledger_dir, &plain.header()).unwrap());
+    // An exercise beside a former owner's records, and one that names the successor's event alone.
+    let peered = Exercise {
+        peer: Some((open_dir.join("open"), ledger_dir.join(LEDGER))),
+        ..plain.clone()
+    };
+    let evented = Exercise {
+        event: Event::Successor,
+        ..plain.clone()
+    };
+    let successors = [&peered, &evented];
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (_, (unfilled, filled), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+            let unfilled = successors.map(|successor| {
+                let exit = fill(successor, &given);
+                let written = Book::open(dir, &plain.header()).unwrap().is_some();
+                (exit, written)
+            });
+            let filled = fill(plain, &given);
+            kill.store(true, Ordering::Release);
+            (unfilled, filled)
+        });
+    let refusal = || ((2, String::new()), false);
+    assert_eq!(
+        unfilled,
+        [refusal(), refusal()],
+        "the fill of a successor's exercise under the gated owner exits 2 and writes no ledger"
+    );
+    assert_eq!(filled, (0, String::new()), "the fill of the cycle itself");
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let rows = cycle.ledger().lines.len();
+    let (second, refused, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        successors.map(|successor| {
+            let made = Cell::new(false);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                made.set(true);
+                commands::remote(exercise, acts, opening)
+            };
+            let reused = reusing(successor, own_euid(), connect, &mut clock_us);
+            let recorded = state::read(dir, &record_name("reuse", 2)).unwrap();
+            let (checked, out) = check(successor);
+            let reported = state::read(dir, &record_name("check", 2)).unwrap();
+            (
+                (reused, made.get(), recorded.is_some()),
+                (checked, tagged(&out, "RESULT"), reported.is_some()),
+            )
+        })
+    });
+    std::fs::remove_dir_all(&peer).unwrap();
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    for (reuse, check) in refused {
+        assert_eq!(
+            reuse,
+            (2, false, false),
+            "the reuse of a successor's exercise exits 2 with no connection made and no record"
+        );
+        assert_eq!(
+            check,
+            (2, None, false),
+            "the check of a successor's exercise exits 2 with no RESULT and no report"
+        );
+    }
+    assert_eq!(
+        cycle.ledger().lines.len(),
+        rows,
+        "no refused command appends a row"
+    );
+}
+
 /// A connection that hands each call on and changes the answer to a fill: a refusal where `refused`, and else
 /// the owner's acknowledgment under another session than the owner's.
 struct Unacked<C> {
