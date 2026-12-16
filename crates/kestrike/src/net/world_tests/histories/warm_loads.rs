@@ -163,8 +163,11 @@
 //! the record, fences the stored pages, loads warm under their coverage,
 //! installs the fencing and GETs
 //! each published key. Witnesses: the INVALIDATE was acknowledged; the
-//! write of the block that carried key 2 was the one command the device
-//! held, and its unit read its earlier bytes after the stop; key 2's
+//! one command the device held at the stop was a write in the suffix's
+//! blocks, and its block decoded, as the tenure's block at the LSN of its
+//! unit, to one record, the REMOVE of key 2's identity as the capture
+//! pass walked it with the cause of an invalidation; that unit read its
+//! earlier bytes after the stop; key 2's
 //! captured entry carried a deadline past the physical reading each load
 //! takes, and a probe of the same record at the same tick under a coverage
 //! that holds no entry ended `Open` and kept key 2 resident, so no expiry
@@ -208,7 +211,8 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key as StoreKey, Read};
 use crate::storage::store_tests::{client, record_under, shard};
 use crate::storage::warm_sim::{
-    FillRefused, LoadClock, fill_beside, forget_drain, forget_join, refused_unrecorded, suffix_idle,
+    FillRefused, LoadClock, fill_beside, forget_drain, forget_join, invalidation_of,
+    refused_unrecorded, suffix_idle, whole_block_records,
 };
 use crate::storage::{
     CacheVersion, CaptureEntry, CaptureError, Crc32c, EngineBudget, FillPublishError, IO_UNIT,
@@ -218,7 +222,7 @@ use crate::storage::{
 use super::super::relaunch::{Named, loaded_over};
 use super::covered_successors::{fence_over, fenced_pages};
 use super::keyops::{close_storage, drain_closed};
-use super::power_cuts::{halt, seen, waiting_metadata};
+use super::power_cuts::{delta_unit, halt, seen, waiting_metadata};
 use super::*;
 
 /// The records layout `arm_warm` requires the volume to admit. `units` is the
@@ -315,6 +319,8 @@ const STALE_REFUSED: &str = "the probe's load refused StaleWrite";
 const PROBE_OPEN: &str = "the probe's load ended Open";
 const PROBE_JUDGED: &str = "the probe's rows passed the oracle";
 const KEY_2_INVALIDATED: &str = "an INVALIDATE of key 2 acknowledged";
+const REMOVAL_NAMED: &str =
+    "the waiting block held one REMOVE of key 2's captured identity with the cause Invalidate";
 const BLOCK_UNWRITTEN: &str = "the removal record's block was unwritten at the stop";
 const KEY_2_LIVE: &str = "key 2's deadline had not expired at the load";
 const UNCOVERED_OPEN: &str = "the probe under no coverage ended Open";
@@ -418,6 +424,9 @@ pub(super) struct Warm {
     /// Key 2's portable deadline in nanoseconds since the Unix epoch, read
     /// from the entry the capture pass staged.
     deadline_ns: Option<u64>,
+    /// Key 2's entry as the capture pass walked it, whose identity a
+    /// removal record of the key names.
+    captured_2: Option<CaptureEntry>,
     /// The `wl5` burst the tenure holds, in hold order.
     burst: Vec<Entry>,
     probe: Option<Probe>,
@@ -521,6 +530,7 @@ fn armed(world: &mut Mixed<'_, '_, '_>, layout: Layout) -> u64 {
         probed: None,
         probe_kept: None,
         deadline_ns: None,
+        captured_2: None,
         burst: Vec::new(),
         probe: None,
         probe_sampled: None,
@@ -673,14 +683,15 @@ fn walked(storage: &Storage<TestPlatform>, counter: u32) -> Option<Vec<CaptureEn
 }
 
 /// Walks the pass, takes its proof and stages its checkpoint. The state
-/// keeps the portable deadline of key 2's walked entry, `None` when the walk
-/// holds no entry of key 2.
+/// keeps key 2's walked entry and its portable deadline, `None` when the
+/// walk holds no entry of key 2.
 fn staged(world: &mut Mixed<'_, '_, '_>, counter: u32) -> Option<StagedCheckpoint> {
     let storage = world.storage();
     let entries = walked(storage, counter)?;
     let warm = warm_state(world);
     let second = entries.iter().find(|entry| entry.key == key(2));
     warm.deadline_ns = second.map(|entry| entry.deadline_ns);
+    warm.captured_2 = second.cloned();
     let checkpoint = Checkpoint {
         shard: shard(),
         session: warm.session,
@@ -1796,38 +1807,63 @@ fn invalidate_2(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 }
 
 /// The block of the one command the halted device holds, when that command
-/// is a write waiting in the suffix's blocks and the block holds key 2:
-/// the block and its byte offset on the device. The tenure's suffix was
-/// idle before the halt, so the write carries the removal record of key
-/// 2's INVALIDATE. An overflowed device capture yields `None`.
-fn waiting_removal(world: &Mixed<'_, '_, '_>) -> Option<(Vec<u8>, usize)> {
+/// is a write waiting in the suffix's blocks: the block and its byte
+/// offset on the device. The tenure's suffix was idle before the halt, so
+/// the write carries what the suffix recorded since; `removal_named` reads
+/// it. An overflowed device capture yields `None`.
+fn waiting_block(world: &Mixed<'_, '_, '_>) -> Option<(Vec<u8>, usize)> {
     let control = &world.scene.control;
     let seen = seen(control);
     let layout = world.history.warm.as_ref()?.layout;
     let alone = seen.0.len() == 1 && !seen.1.overflow;
     let (token, start) = waiting_metadata(&seen, &layout).filter(|_| alone)?;
-    let block = control.submitted(token)?;
-    let carries = block.windows(32).any(|bytes| bytes == key(2));
-    carries.then_some((block, usize::try_from(start).ok()?))
+    Some((control.submitted(token)?, usize::try_from(start).ok()?))
 }
 
-/// Whether the removal record's block waits on the device or the wait
-/// passed its bound.
+/// Whether `block`, which waits at byte `start` of the device, holds one
+/// record whole and that record is the REMOVE of key 2's identity with the
+/// cause of an invalidation. The identity is the one the capture pass
+/// walked for key 2, at version 0, the version the tenure published. The
+/// block is read as a recovery reads it: decoded as the block of the
+/// tenure's session at the LSN its unit names. The tenure's suffix holds
+/// fewer blocks than the delta region, so the unit's place in the region
+/// is the LSN.
+fn removal_named(world: &Mixed<'_, '_, '_>, block: &[u8], start: usize) -> bool {
+    let Some(warm) = world.history.warm.as_ref() else {
+        return false;
+    };
+    let first = delta_unit(&warm.layout, 0).and_then(|unit| usize::try_from(unit).ok());
+    let offset = first.and_then(|unit| start.checked_sub(unit * IO_UNIT));
+    let (Some(offset), Some(entry)) = (offset, warm.captured_2.as_ref()) else {
+        return false;
+    };
+    let records = whole_block_records(block, warm.session, (offset / IO_UNIT) as u64);
+    entry.version == 0 && records.is_some_and(|records| records == [invalidation_of(entry)])
+}
+
+/// Whether one write waits in the suffix's blocks on the halted device or
+/// the wait passed its bound.
 fn stop_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
-    waiting_removal(world).is_some() || now > world.history.since + BOUND_US
+    waiting_block(world).is_some() || now > world.history.since + BOUND_US
 }
 
 /// Ends the tenure by a proven stop while the write of the removal
 /// record's block is the one command the halted device holds.
-/// `BLOCK_UNWRITTEN` forms when that write waited alone, the stop left no
-/// command on the device and the block's unit on the media reads its
-/// bytes from before the stop, which differ from the block the write
-/// carried.
+/// `REMOVAL_NAMED` forms ahead of the stop when the waiting block decodes
+/// to the one REMOVE record of key 2's captured identity with the cause of
+/// an invalidation. `BLOCK_UNWRITTEN` forms when that write waited alone,
+/// the stop left no command on the device and the block's unit on the
+/// media reads its bytes from before the stop, which differ from the block
+/// the write carried.
 fn stop_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     world.history.wake = None;
-    let Some((block, start)) = waiting_removal(world) else {
+    let Some((block, start)) = waiting_block(world) else {
         return premised(world, false, BLOCK_UNWRITTEN);
     };
+    let named = removal_named(world, &block, start);
+    if premised(world, named, REMOVAL_NAMED) == 0 {
+        return 0;
+    }
     let control = world.scene.control.clone();
     let media = control.shared_media();
     let span = start..start + block.len();
@@ -2448,6 +2484,7 @@ const WL7_WITNESSES: &[&str] = &[
     SUFFIX_OPENED,
     SUFFIX_LANDED,
     KEY_2_INVALIDATED,
+    REMOVAL_NAMED,
     BLOCK_UNWRITTEN,
     UNCOVERED_OPEN,
     KEY_2_LIVE,
@@ -2465,6 +2502,7 @@ const WL7_WITNESSES: &[&str] = &[
 /// The marks the control's run holds before its judgment's verdict.
 const RESTORED_PREMISE: &[&str] = &[
     KEY_2_INVALIDATED,
+    REMOVAL_NAMED,
     BLOCK_UNWRITTEN,
     KEY_2_LIVE,
     LOADED_OPEN,

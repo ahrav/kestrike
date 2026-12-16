@@ -263,7 +263,7 @@ fn relaunch_cold(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// change counts as planted only where that write waited at the resume.
 fn close_resumed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     plant_once(world, |world| {
-        let waited = waiting_removal(world).is_some();
+        let waited = waiting_block(world).is_some();
         world.scene.control.set_halted(false);
         waited
     });
@@ -305,7 +305,7 @@ fn leave_suffix_unopened(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
 /// waited alone and the unit read other bytes.
 fn stop_over_landed_block(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     plant_once(world, |world| {
-        let Some((block, start)) = waiting_removal(world) else {
+        let Some((block, start)) = waiting_block(world) else {
             return false;
         };
         let media = world.scene.control.shared_media();
@@ -318,6 +318,23 @@ fn stop_over_landed_block(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
         }
         unit.copy_from_slice(&block);
         true
+    });
+    stop_proven(world, now)
+}
+
+/// Hands the stop key 2's walked entry under another allocation, so the
+/// identity the waiting block's record names differs from the one the
+/// stop reads the block against. The change counts as planted only where
+/// the write waited alone.
+fn stop_misnamed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+    plant_once(world, |world| {
+        if waiting_block(world).is_none() {
+            return false;
+        }
+        let entry = warm_state(world).captured_2.as_mut();
+        entry
+            .map(|entry| entry.allocation = entry.allocation.wrapping_add(1))
+            .is_some()
     });
     stop_proven(world, now)
 }
@@ -547,6 +564,12 @@ static BLOCK_ON_MEDIA: [Step; 15] = replaced(
     step("stop-over-landed-block", stop_ready, stop_over_landed_block),
 );
 
+static REMOVAL_MISNAMED: [Step; 15] = replaced(
+    WL7_OMITTED,
+    "stop-proven",
+    step("stop-misnamed", stop_ready, stop_misnamed),
+);
+
 static DEADLINE_AT_BOUND: [Step; 15] = replaced(
     WL7_OMITTED,
     "relaunch-offered",
@@ -611,6 +634,8 @@ static COLD_AFTER_WARM: [Step; 14] = [
 /// A `wl5` burst containing only entries from key 2's page ends under
 /// `BURST_HELD`. A `wl7` tenure whose suffix stays unopened acknowledges
 /// no INVALIDATE of key 2 and ends under `KEY_2_INVALIDATED`. A `wl7` stop
+/// that reads the waiting block against another identity than the one its
+/// record names ends under `REMOVAL_NAMED`. A `wl7` stop
 /// over a unit that already reads the bytes of the waiting block ends
 /// under `BLOCK_UNWRITTEN`. A `wl7` relaunch whose saved deadline of key 2
 /// stands a second past the latest bound of the loads' physical reading,
@@ -628,14 +653,17 @@ static COLD_AFTER_WARM: [Step; 14] = [
 /// gone and its read missing, fails by the covered-restore rule. A `wl7`
 /// judgment handed key 2 as served, with the load's omission witnessed,
 /// fails by the rule of a hit an acknowledged invalidation covered. Each
-/// run ends complete in the class of its declared ending.
+/// run ends complete in the class of its declared ending. The case runs
+/// every row on every pinned root before it fails and names each run that
+/// departed or panicked, so a tree that changes the endings of two rows
+/// shows both.
 #[test]
 fn each_planted_change_ends_under_its_named_premise_or_rule() {
     let lost = Expect::Violation(Obligation::Restart, LOST);
     let covered = Expect::Violation(Obligation::History, COVERED_RESTORE);
     let covered_hit = Expect::Violation(Obligation::History, COVERED_HIT);
     let looked: &[&str] = &[LOADED_OPEN, LOOKED_UP];
-    let cases: [(&str, &'static [Step], Expect, &'static [&str]); 15] = [
+    let cases: [(&str, &'static [Step], Expect, &'static [&str]); 16] = [
         (
             "get-cancelled",
             &GET_CANCELLED,
@@ -680,6 +708,12 @@ fn each_planted_change_ends_under_its_named_premise_or_rule() {
             &[],
         ),
         (
+            "removal-misnamed",
+            &REMOVAL_MISNAMED,
+            Expect::Unsuccessful(REMOVAL_NAMED),
+            &[],
+        ),
+        (
             "block-on-media",
             &BLOCK_ON_MEDIA,
             Expect::Unsuccessful(BLOCK_UNWRITTEN),
@@ -712,6 +746,7 @@ fn each_planted_change_ends_under_its_named_premise_or_rule() {
             &[KEY_2_OMITTED],
         ),
     ];
+    let mut departed = Vec::new();
     for (name, script, expect, premise) in cases {
         let class = match expect {
             Expect::Pass => Ending::Pass,
@@ -720,18 +755,30 @@ fn each_planted_change_ends_under_its_named_premise_or_rule() {
         };
         for root in ROOTS {
             let run = (script, WL2_KEPT_WITNESSES);
-            let (terminal, first) = ended_planted(name, run, expect, premise, 1, root);
-            assert!(
-                PLANTED.with(Cell::get),
-                "{name} at {root}: the change was planted"
-            );
-            assert_eq!(first, expect.failure(), "{name} at {root}");
-            assert!(
-                matches!(terminal, Terminal::Complete { outcome, .. } if outcome == class),
-                "{name} at {root}: {terminal:?}"
-            );
+            let ended =
+                crate::sim::unwind::caught(|| ended_planted(name, run, expect, premise, 1, root));
+            let (terminal, first) = match ended {
+                Ok(ended) => ended,
+                Err(panic) => {
+                    departed.push(format!("{name} at {root} panicked at {panic}"));
+                    continue;
+                }
+            };
+            if !PLANTED.with(Cell::get) {
+                departed.push(format!("{name} at {root}: the change was not planted"));
+            }
+            let declared = expect.failure();
+            if first != declared {
+                departed.push(format!(
+                    "{name} at {root} ended with the first failure {first:?}, declared {declared:?}"
+                ));
+            }
+            if !matches!(terminal, Terminal::Complete { outcome, .. } if outcome == class) {
+                departed.push(format!("{name} at {root} ended {terminal:?}"));
+            }
         }
     }
+    assert!(departed.is_empty(), "{}", departed.join("\n"));
 }
 
 /// `attempt_pass` marks `AFTER_DRAIN` only for a start the storage refuses `Drained`. A start admitted with no

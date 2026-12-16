@@ -207,7 +207,7 @@ fn waiting_write((held, capture): &Seen, start: u64) -> Option<CommandToken> {
     placed.find_map(|(token, _)| waiting(token).then_some(token))
 }
 
-fn delta_unit(layout: &Layout, lsn: u64) -> Option<u64> {
+pub(super) fn delta_unit(layout: &Layout, lsn: u64) -> Option<u64> {
     let blocks = delta_blocks(layout);
     Some(layout.units - blocks + lsn.checked_rem(blocks)?)
 }
