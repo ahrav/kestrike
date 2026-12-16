@@ -9,6 +9,6 @@ mod count;
 mod rig;
 
 pub(crate) use count::{
-    Counts, Keeping, Late, Micros, TIMEOUT, Timed, Timeout, boot_micros, timeout,
+    CEILING_US, Counts, Keeping, Late, Micros, TIMEOUT, Timed, Timeout, timeout,
 };
-pub(crate) use rig::{Kept, Rig, kept};
+pub(crate) use rig::{Kept, Rig, boot_micros, kept};

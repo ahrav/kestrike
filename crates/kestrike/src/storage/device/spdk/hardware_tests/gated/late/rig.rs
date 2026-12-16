@@ -20,8 +20,8 @@ use super::super::super::cell::cap::Capped;
 use super::super::super::cell::device::{Spdk, limits, no_iommu_allowed, noted, requested};
 use super::super::super::cell::owner::{CellRig, Cut, Refused, variant};
 use super::super::super::cell::shape::Planner;
-use super::super::owner::{Direct, Inside};
-use super::count::{Counts, Micros, Timed, boot_micros};
+use super::super::owner::{Direct, Inside, boot_ticks};
+use super::count::{Counts, Micros, Timed};
 use crate::bind::FreshRecords;
 use crate::failover::evidence::Pair;
 use crate::native::{ArenaRegistration, DmaPolicy, Environment, RegistrationError, Watchdog};
@@ -35,7 +35,10 @@ use crate::storage::{
 const TEARDOWN: Duration = Duration::from_secs(30);
 
 /// The rig of a gated tenure whose driver takes its I/O timeout from [`super::count::TIMEOUT`]. It holds the
-/// cell's rig over the bound volume and answers every call but the driver's start through it.
+/// cell's rig over the bound volume and answers through it, with two exceptions. The driver's start is its own
+/// ([`Rig::started`]), which the gated tenure takes through [`CellRig::driver`]. And an attach of the cell's own
+/// owner is refused as `late-rig`, so the warm cycle's `attach` panics: the cell's rig would start that owner's
+/// driver with its own timeout.
 pub(crate) struct Rig<'a, 'l> {
     pub(crate) spdk: Spdk<'a, 'l>,
     timeout_io_us: u64,
@@ -237,11 +240,16 @@ impl<'a, 'l> CellRig<'a> for Rig<'a, 'l> {
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
         self.spdk.stop_driver(disk)
     }
+
+    fn contain<T>(&mut self, held: T) {
+        self.spdk.contain(held);
+    }
 }
 
-/// The device rig's adapter reads the cell's rig inside a [`Rig`] as it reads that rig alone.
+/// The device rig's adapter reads the cell's rig inside a [`Rig`] as it reads that rig alone, and hands the
+/// cache the driver that rig's adapter hands it.
 impl<'a, 'l> Inside<'a, Rig<'a, 'l>> for Direct {
-    type Inner = SpdkDisk<'l>;
+    type Inner = <Direct as Inside<'a, Spdk<'a, 'l>>>::Inner;
 
     fn limits(&self) -> ReservationLimits {
         Inside::<Spdk<'a, 'l>>::limits(self)
@@ -259,12 +267,12 @@ impl<'a, 'l> Inside<'a, Rig<'a, 'l>> for Direct {
         Inside::<Spdk<'a, 'l>>::unproven(self, &rig.spdk)
     }
 
-    fn wrap(&mut self, capped: Capped<SpdkDisk<'l>>, _: Pair) -> Capped<SpdkDisk<'l>> {
-        capped
+    fn wrap(&mut self, capped: Capped<SpdkDisk<'l>>, pair: Pair) -> Capped<SpdkDisk<'l>> {
+        Inside::<Spdk<'a, 'l>>::wrap(self, capped, pair)
     }
 
     fn unwrap(&mut self, disk: Capped<SpdkDisk<'l>>) -> Capped<SpdkDisk<'l>> {
-        disk
+        Inside::<Spdk<'a, 'l>>::unwrap(self, disk)
     }
 }
 
@@ -280,7 +288,12 @@ pub(crate) struct Kept<W, D> {
 impl<W, D> Kept<W, D> {
     /// The adapter over `inside` whose drivers count on `clock` into `counts`, against the timeout those hold,
     /// and read their own count of timeout reports through `reports`.
-    pub(crate) fn over(
+    ///
+    /// # Safety
+    ///
+    /// `reports` meets the contract of [`Timed::over`]: it only reads the driver's count and leaves the
+    /// driver's queue and stop state as they stand, also where it unwinds.
+    pub(crate) unsafe fn over(
         inside: W,
         clock: Micros,
         reports: fn(&mut D) -> u64,
@@ -295,10 +308,16 @@ impl<W, D> Kept<W, D> {
     }
 }
 
+/// The boot clock in microseconds, the clock of the owner's turns: a tenure's [`Timed`] reads its commands on it.
+pub(crate) fn boot_micros() -> Micros {
+    Rc::new(|| boot_ticks().map(|ticks| ticks / 1_000))
+}
+
 /// The adapter of the device rig that keeps the counts: its drivers read the SPDK driver's own count of timeout
 /// reports and the boot clock.
 pub(crate) fn kept<'l>(direct: Direct, counts: Rc<Counts>) -> Kept<Direct, SpdkDisk<'l>> {
-    Kept::over(direct, boot_micros(), |disk| disk.timeouts().0, counts)
+    // SAFETY: `SpdkDisk::timeouts` copies two counters of the driver's staging and changes nothing of its queue.
+    unsafe { Kept::over(direct, boot_micros(), |disk| disk.timeouts().0, counts) }
 }
 
 impl<'a, R, W> Inside<'a, R> for Kept<W, W::Inner>
@@ -327,12 +346,15 @@ where
     fn wrap(&mut self, capped: R::Disk, pair: Pair) -> Capped<Timed<W::Inner>> {
         let capped = self.inside.wrap(capped, pair);
         let bytes = capped.geometry().capacity;
-        let timed = Timed::over(
-            capped.into_inner(),
-            Rc::clone(&self.clock),
-            self.reports,
-            Rc::clone(&self.counts),
-        );
+        // SAFETY: The caller of `Kept::over` vouched for `self.reports` under the contract of `Timed::over`.
+        let timed = unsafe {
+            Timed::over(
+                capped.into_inner(),
+                Rc::clone(&self.clock),
+                self.reports,
+                Rc::clone(&self.counts),
+            )
+        };
         Capped::new(timed, bytes).unwrap_or_else(|_| panic!("the cap of a capped disk"))
     }
 

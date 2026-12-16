@@ -309,7 +309,8 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// instant it exits 0 where the instant was relayed and the fill sent every act or ended on a call with no reply,
 /// and 1 otherwise; with none it exits as the standing fill, and 1 where the acts are not owed at the limit.
 /// Behind a start that was armed with `late` the owner holds at nothing and relays nothing, so the fill goes on
-/// and exits as one with no instant.
+/// and exits as one with no instant. Its `given` still states `late`, as the armed record does; the fill reads
+/// no timeout, which the `start` and its owner alone take.
 pub(crate) fn filling<C: Call>(
     exercise: &Exercise,
     given: &Given,
