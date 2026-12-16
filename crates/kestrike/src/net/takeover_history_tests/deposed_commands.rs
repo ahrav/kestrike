@@ -778,7 +778,13 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
                 0,
                 "D's warm load omitted no entry"
             );
-            d.read_all(world)
+            let served = d.read_all(world);
+            assert_eq!(
+                slot_units_read(&d.control),
+                named,
+                "D's checkpoint reads behind its GETs are the units of the named checkpoint"
+            );
+            served
         });
         if window == Window::Empty {
             let idle = Captures {
@@ -864,9 +870,13 @@ fn a_deposed_tenures_refused_publish_keeps_the_named_checkpoint_and_slot() {
         assert_eq!(accounts(ran.judged), [(10, 4, 4), (12, 3, 3)]);
         if root == ROOTS[0] {
             let again = run(drawn, Window::Fenced, Carried::Whole);
-            assert!(
-                ran.recorded == again.recorded,
-                "one root replays to an equal history and equal ownership steps"
+            assert_eq!(
+                ran.recorded.0, again.recorded.0,
+                "one root replays to an equal history"
+            );
+            assert_eq!(
+                ran.recorded.1, again.recorded.1,
+                "one root replays to equal ownership steps"
             );
         }
     }
