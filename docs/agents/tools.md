@@ -2864,5 +2864,3 @@ host without the pinned toolchain, and the first of them starts the launcher onc
 process's own environment, ahead of a `PATH` whose first entry holds a stand-in `cc`. Under a build
 directory whose resolved path holds a byte outside the list, their accepting rows assert the byte
 refusal.
-
-## The tool activation-records

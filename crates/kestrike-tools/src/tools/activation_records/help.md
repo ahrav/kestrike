@@ -30,8 +30,9 @@ ASCII characters alone, so that no handle stands in two spellings that the page 
 
 The tool cuts raw lines and reads no Markdown beside them, so it takes no runbook under which the
 rendered page shows other words than the raw lines hold: one that holds `<!--`, a `<` that opens
-raw HTML or an autolink, three backticks or tildes in a row, an image (`![`), a link reference
-definition, a backslash ahead of a backtick, or a line that opens with `#` and is no heading (one
+raw HTML or an autolink, three backticks or tildes in a row, an image (`![`), a `]` with a `:`
+behind it (`]:`), which closes the label of a link reference definition wherever that label
+opens, a backslash ahead of a backtick, or a line that opens with `#` and is no heading (one
 to six `#` with a blank, a tab or the line's end behind them). For the same reason the marked
 step's Action item holds no link, whose title the page does not show, no two backticks in a row
 and no brace beside a backtick outside a name, and each of its lines behind the first is

@@ -302,19 +302,17 @@ fn stated(effect: &str) -> Option<u64> {
 /// the raw lines hold, so that a cut of raw lines could read a line, a mark or a name that the
 /// page's reader never saw: a comment; a `<` that opens a tag of raw HTML or an autolink, whose
 /// own text the page does not show; three backticks or tildes in a row, which fence a block
-/// wherever they stand in a line; an image, whose description is no text of the page; a link
-/// reference definition; a backslash ahead of a backtick, which opens no name on the page; a
-/// line that opens with `#` and is no heading, which the page shows as text while the cuts end
-/// a step at it; and a carriage return with no line feed behind it, which ends a line on the
-/// page and none for the cuts.
+/// wherever they stand in a line; an image, whose description is no text of the page; a `]`
+/// with a `:` behind it, which closes the label of a link reference definition wherever the
+/// label opens, at a line's start, behind a quote's or a list's marker or on a line ahead; a
+/// backslash ahead of a backtick, which opens no name on the page; a line that opens with `#`
+/// and is no heading, which the page shows as text while the cuts end a step at it; and a
+/// carriage return with no line feed behind it, which ends a line on the page and none for the
+/// cuts.
 fn unshown(text: &str) -> Option<&'static str> {
     let tag = |(at, _): (usize, &str)| {
         let opens = |next: char| next.is_ascii_alphabetic() || "/!?".contains(next);
         text[at + 1..].starts_with(opens)
-    };
-    let defined = |start: usize| {
-        let line = line_at(text, start).trim_start_matches(space);
-        line.starts_with('[') && line.contains("]:")
     };
     // A heading is one to six `#` with a blank, a tab or the line's end behind them.
     let hashed = |start: usize| {
@@ -331,8 +329,8 @@ fn unshown(text: &str) -> Option<&'static str> {
         Some("three backticks or tildes in a row, which fence a block the cuts would read as live")
     } else if text.contains("![") {
         Some("an image, whose description the page does not show")
-    } else if line_starts(text).any(defined) {
-        Some("a link reference definition, which is no text of the page")
+    } else if text.contains("]:") {
+        Some("`]:`, which closes the label of a link reference definition, no text of the page")
     } else if text.contains("\\`") {
         Some("a backslash ahead of a backtick, which opens no name on the page")
     } else if line_starts(text).any(hashed) {
