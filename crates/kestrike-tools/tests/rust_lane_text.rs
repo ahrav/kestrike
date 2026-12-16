@@ -4,7 +4,9 @@
 //! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow and to the build documented in
 //! `crates/spdk-sys/src/lib.rs`; the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
 //! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
-//! inventory. On Linux, the two usage cases also run `scripts/rust-lane.sh` as a child process and read
+//! inventory. The tools guide, both CI guide sites, and the header of
+//! `crates/spdk-sys/native/install.sh` state one trust model for a controlled build.
+//! On Linux, the two usage cases also run `scripts/rust-lane.sh` as a child process and read
 //! the usage line it prints on standard error.
 //!
 //! The patterns read text by the character classes of Python 3.9's `str` patterns, whose tables are those
