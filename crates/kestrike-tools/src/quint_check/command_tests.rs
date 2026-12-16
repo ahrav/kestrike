@@ -160,21 +160,36 @@ fn made_run<'r>(
 }
 
 /// Each row's Git stand-in expects `git -C <source> rev-parse HEAD` and
-/// `git -C <source> status --porcelain --untracked-files=no`. `head_read` sets `<source>` to
-/// `$2/quint` for both calls and maps `show-ref --verify --hash HEAD` to `rev-parse HEAD`.
-fn head_read(standin: &str) -> String {
+/// `git -C <source> status --porcelain --untracked-files=no`. `head_read` gives each stand-in a
+/// prologue that logs the tool's Git arguments to `words` and passes on the arguments the
+/// stand-in expects.
+fn head_read(standin: &str, words: &Path) -> String {
     let body = standin
         .strip_prefix("#!/bin/sh\n")
         .expect("a stand-in is a script of /bin/sh");
-    format!("#!/bin/sh\n{HEAD_READ}\n{body}")
+    let read = HEAD_READ.replace("{words}", &shell_word(words));
+    format!("#!/bin/sh\n{read}\n{body}")
 }
 
 const HEAD_READ: &str = concat!(
     "if [ \"$#\" -eq 6 ] && [ \"$1 $3 $4 $5 $6\" = \"-C show-ref --verify --hash HEAD\" ]; then ",
-    "set -- -C \"$2/quint\" rev-parse HEAD; ",
+    "printf '%s\\n' \"$*\" >> {words}; set -- -C \"$2/quint\" rev-parse HEAD; ",
     "elif [ \"$#\" -eq 5 ] && [ \"$1 $3 $4 $5\" = \"-C status --porcelain --untracked-files=no\" ]; ",
-    "then set -- -C \"$2/quint\" \"$3\" \"$4\" \"$5\"; fi",
+    "then printf '%s\\n' \"$*\" >> {words}; set -- -C \"$2/quint\" \"$3\" \"$4\" \"$5\"; fi",
 );
+
+const GIT_WORDS: &str = "git-words";
+
+fn git_reads(top: &Path) -> [String; 2] {
+    let top = paths::resolve(top).unwrap();
+    [
+        format!("-C {} show-ref --verify --hash HEAD\n", top.display()),
+        format!(
+            "-C {} status --porcelain --untracked-files=no\n",
+            top.display()
+        ),
+    ]
+}
 
 fn private_dir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
@@ -188,7 +203,7 @@ fn laid_out(row: &Value) -> (Scratch, Scratch, String) {
         let standin = text(standin).replace("{scratch}", &shell_word(&scratch.0));
         script(
             &scratch.0.join(path.to_str().unwrap()),
-            &head_read(&standin),
+            &head_read(&standin, &top.0.join(GIT_WORDS)),
         );
     }
     for (path, entry) in object(member(row, "entries")).iter() {
@@ -459,6 +474,7 @@ fn holds(name: &str) -> Ran {
         Value::Null => None,
         results => Some(text(results).to_owned()),
     };
+    let written = results.is_some();
     if differs("java-streams") {
         let results = results.unwrap();
         let swapped = results.replace(r#""runtime": "out\nerr\n""#, r#""runtime": "err\nout\n""#);
@@ -469,6 +485,15 @@ fn holds(name: &str) -> Ran {
         assert_eq!(Some(swapped), recorded_results, "{name}: results.json");
     } else {
         assert_eq!(results, recorded_results, "{name}: results.json");
+    }
+    let started = fs::read_to_string(ran.top.0.join(GIT_WORDS)).unwrap_or_default();
+    let reads = git_reads(&ran.top.0);
+    let both = reads.concat();
+    if written {
+        assert_eq!(started, both, "{name}: the words of the tool's Git reads");
+    } else {
+        let part = started.is_empty() || started == reads[0] || started == both;
+        assert!(part, "{name}: the words of the tool's Git reads: {started}");
     }
     ran
 }
