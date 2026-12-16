@@ -1290,6 +1290,75 @@ fn a_driver_start_that_failed_unproven_behind_the_bump_runs_no_park_and_publishe
 }
 
 #[test]
+fn a_serving_tenure_that_ends_through_a_retirement_request_parks_and_returns() {
+    use crate::failover::records::Modification;
+    use crate::failover::report::Phase;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let released = Arc::new(AtomicBool::new(false));
+    let watched = Arc::clone(&released);
+    rig.watch = Some(Box::new(move |control| {
+        if control.is_none() {
+            watched.store(true, Ordering::Release);
+        }
+    }));
+    let (client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
+    let client = std::sync::Mutex::new(client);
+    let (entered, held_out) = (AtomicBool::new(false), AtomicBool::new(false));
+    let publish = |dir: &std::path::Path, name: &str, bytes: &[u8], form: Put| {
+        if names_a_publish(name, bytes) && !entered.swap(true, Ordering::AcqRel) {
+            let mut client = client.lock().unwrap();
+            let active = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
+            let read = client.read_volume(active.value().active).unwrap();
+            let modified = VolumeRecord {
+                modification: Some(Modification::InProgress),
+                ..read.value().clone()
+            };
+            client.replace(&read, modified).unwrap();
+            let started = Instant::now();
+            while !released.load(Ordering::Acquire) {
+                if started.elapsed() > Duration::from_secs(10) {
+                    held_out.store(true, Ordering::Release);
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        put(dir, name, bytes, form)
+    };
+    assert_eq!(super::owner::PARKED.take(), None, "premise");
+    let run = Run {
+        publish: &publish,
+        stops_at_open: false,
+        ..Run::of(1)
+    };
+    let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+    assert!(
+        !held_out.load(Ordering::Acquire),
+        "premise: the driver's stop released the open record's writer: {tenured:?}"
+    );
+    assert_eq!(
+        (tenured.open, tenured.code.as_str(), &tenured.stopped),
+        (Opened::Cold, "opened fresh", &Stopped::Clean),
+        "premise: the tenure served: {tenured:?}"
+    );
+    assert!(
+        (tenured.ended.as_deref()).is_some_and(|ended| ended.starts_with("Exit::Retire(")),
+        "the duties took the volume's recorded modification as a request to retire: {tenured:?}"
+    );
+    let (left, last) = super::owner::PARKED
+        .take()
+        .expect("an incarnation that ended");
+    assert_eq!(
+        (left, last.map(|status| status.phase)),
+        (Some(crate::host::Exit::Stopped), Some(Phase::Parked)),
+        "the park published its parked status and ended on the stop the owner's release raised"
+    );
+    assert_eq!((rig.stops, rig.contained), (1, 0));
+}
+
+#[test]
 fn limits_below_the_deadline_floor_are_refused_bounds_ahead_of_every_store_write() {
     let setup = owner_setup();
     let arena = shape().arena(TestPlatform::heap(4096));
