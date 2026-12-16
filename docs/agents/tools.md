@@ -581,7 +581,7 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/weaken_orderings/runner.rs` | `scripts/rust-lane.sh` | The paths the GenMC lane builds from a case's name: the directory `run-<case>` beside the kernel package, which the lane removes and makes, and the evidence files `genmc-<case>.*` and `check-<case>.txt`. `Runner::genmc` in the Rust module holds each name to `is_case_name` of `crates/kestrike-tools/src/genmc/names.rs` before it starts the lane; the lane script takes the name as given. `Runner::genmc` also holds the comparison of roots that the row of `crates/kestrike-tools/src/genmc/evidence.rs` lists. |
 | `crates/kestrike-tools/tests/mount_cases/` | `scripts/rust-lane.sh` | The run of the cases that mount outside the hold. The cases read the list `MOUNT_CASE` from the script's text and cut the functions `deadline`, `fail`, `summary`, `standing`, `unheld_case` and `unheld_kept` from it by name, so the script holds each as `<name>() {` at a line's start with `}` alone on its closing line; the launcher is a stand-in in the cases' program: it starts the tools binary Cargo built for the cases with the case's directory as the top, where `scripts/rust-lane.sh` holds the case's declaration, and it starts the tool `lane-supervise` of that binary for the cut `deadline` whatever tools binary a case names. Held in both: the create under `noclobber` and the umask 077, on one descriptor ahead of the run, of the staging file that `mktemp -u` names, which the lane refuses where an entry stands at that name, the file required to be an empty regular file, the removal of the staging name only while it names that file, and its link at `unheld.txt` with `ln -LT`, which refuses an entry at the name, the run's output on that descriptor, the digest of the log taken through the descriptor ahead of `lane-read unheld`, kept from a `sha256sum` record of the one line `<64 lowercase hexadecimal digits>  -` and its one line feed alone, and the lane's one start of `lane-read unheld` on `/proc/self/fd/$log`, behind the run, the comparison of the files and the tests that the name is no link and names the opened log, and ahead of the run's exit status, with both `tail`s of a failed run on the same descriptor and the line `unheld: the lane could not read the log it opened` behind a failed `tail`; `unheld_kept` as the last line of `workspace`, with its one start of `lane-read unheld-kept` on `unheld.txt` of the evidence and the 64 hexadecimal digits of that digest, and the tool's line on standard error ahead of the lane's sentence; the two line forms the tool requires of `unheld.txt`, `test <case> ... ok` and `body ran <case>` (`body` of `mod.rs`, and `output` of `lane.rs`, which writes them as libtest's `--show-output` does); the command's words behind `cargo`, `+$STABLE test --locked --workspace --lib -- --exact`, the listed names and `--show-output`, with `KESTRIKE_REQUIRE_BODY=1` in its environment; the three listings the lane requires in the evidence ahead of the run, `list.txt`, `ignored.txt` and `selection.json` (`LISTINGS`); the line `unheld took <seconds> s of its 60s deadline`; and each failure's sentence, which `lane.rs` writes out, the tool's line with `, in a run that exited <status>; see unheld.txt in the evidence` behind it among them. |
 | `crates/kestrike-tools/tests/rust_lane_text.rs` | `scripts/rust-lane.sh` | `measured_run` and `measured_comment` read the `<LANE>_MEASURED_SECONDS` declaration and the comments directly above it. `tlc_allowance` multiplies the factor of the TLC lane's `allowance` line by the declared measure. The cases of `crates/kestrike-tools/tests/rust_lane_checkers/tlc.rs` read the allowance and comments. |
-| `crates/kestrike/src/bind/fixture.rs` | `scripts/rust-lane.sh` | The variable under which a `not run` path fails, `KESTRIKE_REQUIRE_BODY`: `REQUIRE_BODY` in the Rust module, which fails for any value, and the one command of `unheld_case` that sets it. The five names of `MOUNT_CASE` are the names the cases' own `run_body` calls state, which `each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body` of `crates/kestrike-tools/tests/mount_cases/lane.rs` holds. |
+| `crates/kestrike/src/bind/fixture.rs` | `scripts/rust-lane.sh` | The variable under which a `not run` path fails, `KESTRIKE_REQUIRE_BODY`: `REQUIRE_BODY` in the Rust module, which fails for any value, and the one command of `unheld_case` that sets it. The seven names of `MOUNT_CASE` are the names the cases' own `run_body` calls state, which `each_listed_case_is_a_library_test_that_mounts_and_runs_through_run_body` of `crates/kestrike-tools/tests/mount_cases/lane.rs` holds. |
 | `crates/kestrike/src/bind/fixture.rs` | `scripts/rust-lane.sh` | The variable `KESTRIKE_REPLAY_TOOLS` and the words of a start through it: the function `quint` of the lane script sets the variable to the one binary its fresh build leaves, `<directory>/<host>/debug/kestrike-tools`, and `tools` of the Rust module reads it and starts that binary as `<binary> <top> <tool> <arguments>`, with the checkout's canonical top ahead of the tool's name, as the launcher starts it. A name that differs between the two leaves the replay tests on the launcher's shared build. `the_runner_takes_the_lanes_own_tools_build_over_an_inherited_one` in `crates/kestrike-tools/tests/rust_lane_quint.rs` holds the lane's side under stand-ins; `a_writer_starts_as_the_binary_the_variable_names_from_the_checkout_s_top` in `crates/kestrike/src/failover/detect_route_replay_tests.rs` starts a writer under the variable in a child process and reads the stand-in binary's record of its words and working directory; `a_tools_start_runs_the_named_binary_on_the_checkout_and_the_launcher_where_none_is_named` in `crates/kestrike/src/bind/fixture_tests.rs` holds the words of both starts. |
 | `crates/kestrike/src/bind/identity.rs` | `crates/kestrike-tools/src/fis_controller/mappings.rs` | The kinds and PCI pairs whose serial is the volume id: the rows of `IDENTITIES` whose serial rule is `VolumeId`, `ebs` and `hdd` on the EBS controller `1d0f:8061`, are the pairs of `VOLUME_ID_BINDINGS` in the reader's module, where the constant stays private. The two agree on the shared table `crates/kestrike/src/bind/volume_id_bindings.json`, which a test of each crate reads: `the_volume_id_rows_are_the_recorded_kinds_and_pci_pairs` in `crates/kestrike/src/bind/kind_tests.rs` compares the rows, as the mappings file spells them, with the table, and `the_admitted_bindings_are_the_binder_s_recorded_volume_id_pairs` in `crates/kestrike-tools/src/fis_controller/mappings_tests.rs` compares the constant with it. |
 
@@ -2089,6 +2089,18 @@ controls from `verification/obligations.json`.
   records the rule admits, and from none for a `records` map or text, so `verify-receipts admit`
   reports each record, key and code point the rule fails.
 
+Every command that loads the inventory, the registry and the catalog reads them by a walk from the top
+level, which refuses a symbolic link at each directory of a document's name and at the file. The refusal
+carries the code 2 and the reason `unreadable input <path>: <link> is a symbolic link`: a command exits 2
+with it, and `judged` writes it into its report and exits 0. The top level's own path is resolved with
+its links followed. On Linux the walk reads the type of a document's entry through an `O_PATH` descriptor
+and opens a regular file alone for reading. `inventory --catalog FILE` reads FILE in the place of `verification/obligations.json`
+and walks the directories of FILE's path alone: from the top level where FILE's written leading
+components are the top level's, and otherwise from the root directory for an absolute FILE or the working
+directory for a relative one. A FILE with a `..` component behind that start is refused. A FILE that ends
+in `/` or in `/.` names a directory, as in path resolution, so a regular file spelled that way is refused
+with the system's `Not a directory`.
+
 Every command exits 120 where a write to a standard stream fails or ends short.
 
 ## The lane's reads
@@ -2127,7 +2139,7 @@ where `WHOLE` holds them all. A package line holds a name, `v` and a version, ea
 and the features in brackets, and is read without the mark ` (*)` of a repeated package; every other line
 of a listing counts for nothing.
 The word `unheld FILE` reads `FILE`, the workspace lane's `unheld.txt`, and the declaration `MOUNT_CASE` of
-`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists five
+`scripts/rust-lane.sh` in the working directory, and prints nothing where the declaration lists seven
 tests, each once, and `FILE` holds the lines `test <case> ... ok` and `body ran <case>` once each for
 every listed case and no further line of a case, in any outcome, or line that starts with `body ran `.
 It holds a listed name to the form of a test's path, two or more words of ASCII
@@ -2138,10 +2150,12 @@ The word `unheld-kept FILE SHA256` takes a descriptor of `FILE` with `O_PATH` an
 entry's type at that descriptor, and prints nothing where the entry is a regular file of at most 2^30 bytes
 whose SHA-256 is `SHA256`, 64 lowercase hexadecimal digits. It refuses a link at the last component, a
 FIFO, a socket and a device by that type, ahead of any read open, so it starts the open of a regular file
-alone. It opens `/proc/self/fd` as a directory, requires `fstatfs` to report `PROC_SUPER_MAGIC` for that
-open directory, and opens the descriptor's entry there for reading, by `openat` from the directory it
-holds, with `O_NONBLOCK` and `O_NOCTTY`. It requires the device and inode numbers of the file it
-reopened to equal those of the held entry, so the bytes are those of the inode whose type it read, and
+alone. It opens `/proc/thread-self/fd`, the descriptors of the calling thread, as a directory, requires `fstatfs` to report `PROC_SUPER_MAGIC` for that
+open directory, and reads the device and inode numbers of the descriptor's entry there through an
+`O_PATH` open, by `openat` from the directory it holds. It requires those numbers to equal the held
+entry's, opens the entry for reading with `O_NONBLOCK` and `O_NOCTTY`, and requires the same numbers of
+the file it reopened (`reopened_within` of `crates/kestrike-tools/src/verify_receipts/register.rs`), so
+the bytes are those of the inode whose type it read, and
 reads them
 with `bounded_read` of `crates/kestrike-tools/src/verify_receipts/shared.rs`, the reader of the receipt's
 credit. The word runs on Linux, and on every other system it refuses each call. The workspace lane starts
@@ -2156,7 +2170,7 @@ The word `killed NAME FILE` reads `FILE`, the end file of a command the lane ran
 returned 137, and prints one line that opens with `NAME ended with 137` and says what the file states
 of the command's end. It exits 0 behind every reading. It takes a descriptor of `FILE` with
 `O_PATH` and `O_NOFOLLOW`, reads the entry's type at that descriptor, and starts the read open of a
-regular file alone, through the descriptor's entry of `/proc/self/fd` under the checks of the word
+regular file alone, through the descriptor's entry of `/proc/thread-self/fd` under the checks of the word
 `unheld-kept` (`entry` of `crates/kestrike-tools/src/tools/lane_read/unheld.rs` serves both words), so a
 device, a FIFO or a socket at the name gets no read open. It takes at
 most 12 bytes of a regular file, one more than the longest line. `signal 9` reads as the
@@ -2181,8 +2195,8 @@ bytes its `text` gives and no others.
 | 1 | `lane-read check-record`: the same | `cargo check reported N kestrike library artifacts` on standard error |
 | 1 | `lane-read loom-crate`: none or several crates hold the module's target | `Loom module M declares target T, which N crates of the inventory hold` on standard error |
 | 1 | `lane-read other-features`: the listing `PART` holds no package line | `the listing names no package` on standard output |
-| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not five`; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
-| 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
+| 1 | `lane-read unheld`: the first gap, in this order | One line on standard output: `scripts/rust-lane.sh names no MOUNT_CASE, the cases that mount`; `MOUNT_CASE lists N cases that mount, not seven`; `MOUNT_CASE lists 'NAME', which is no exact name of a test`; `MOUNT_CASE lists NAME twice`; `the case NAME did not run its body and pass once outside the hold`, for the first listed case of which either line stands no times or more than once; `unheld.txt holds N outcome and body lines, more than one of each for each of the M cases that mount`, where the lines of a case in any outcome and the lines that start with `body ran ` number other than two for each listed case |
+| 1 | `lane-read unheld-kept`: the first of these | One line on standard error behind `lane-read: `: `the digest '<operand>' is not 64 lowercase hexadecimal digits`; `<file>: [Errno N] <the system's text>` for a failed open, a link at the last component among them, for a directory and for a failed read; `<file>: it is no regular file`; `<file>: /proc/thread-self/fd does not resolve, which the read needs`, and with the same close `does not open as a directory (<error>)`, `is no directory of a procfs` and `did not give its filesystem's type (<error>)`; `<file>: the entry of its descriptor in /proc/thread-self/fd names another file`; `<file>: it holds more than 1073741824 bytes`; `<file> holds bytes of the SHA-256 <digest>, not <SHA256>`; on a system other than Linux, `the word unheld-kept needs Linux` |
 | 2 | A command line of another form | The usage on standard error |
 | 120 | A write to standard output or standard error fails | What the stream took |
 
@@ -2975,17 +2989,24 @@ one line for a PREFIX outside this rule:
   whose replacement reads `&` and `\` as syntax, and Make expands `$` in that file, so a prefix with one
   of those bytes installs under another path than PREFIX. The list admits no space, quote, `~`, `:`, `%`
   or `=` either.
-- A PREFIX that names an entry is judged by its resolved path alone: the path with each link, `.`, `..`
-  and repeated slash resolved. That path is a directory that holds no entry, read through one open of
-  the directory, and that the real user can search and write (`access` with `W_OK | X_OK`). A link to
-  an empty directory and `empty/.` are admitted, and the word prints the directory's own path.
+- A PREFIX that names an entry is looked up as spelled, with one `stat`, and then judged by its resolved
+  path: the path with each link, `.`, `..` and repeated slash resolved. That path is a directory that
+  holds no entry, read through one open of the directory, and that the real user can search and write
+  (`access` with `W_OK | X_OK`). A link to an empty directory and `empty/.` are admitted, and the word
+  prints the directory's own path.
 - A PREFIX that names no entry ends in a plain name, neither empty nor `.` nor `..`, and its parent
   resolves to a directory the real user can search and write. The word prints the resolved parent and
   that name. A `..` behind a missing component, as `absent/../occupied`, is refused, since its parent
   does not resolve.
 - A lookup that fails for another cause than a missing entry is a refusal that carries the error: a
   name over the length limit, a link loop, a link whose target is missing, a parent that is a file and
-  a directory the user cannot search or list are refused this way.
+  a directory the user cannot search or list are refused this way. The lookup of PREFIX as spelled
+  walks every component in the kernel before the path is resolved. A file ahead of `..`, as
+  `file/../empty`, therefore fails with `ENOTDIR` on every target, also where the C library's `realpath`
+  simplifies `file/..` lexically and resolves the sibling `empty`. A spelling over the kernel's path
+  limit, `PATH_MAX`, fails with `ENAMETOOLONG`, also where its resolved path is short, as `empty` with
+  `/.` repeated behind it. A `..` behind a directory the real user cannot search, as `locked/../empty`,
+  fails with `EACCES`, also where glibc's `realpath` resolves the sibling `empty`.
 
 `build` configures, installs, measures and records under the printed path. Where that path differs
 from PREFIX as spelled, `build-inputs.txt` ends with the line `prefix PREFIX resolves to PATH`. Neither
@@ -3000,7 +3021,11 @@ The cases of `crates/kestrike-tools/src/tools/native_install/register_tests.rs` 
 hold each acceptance and refusal on directories of their own. The rows of a listing that fails give
 `empty` a failed open and a failed read as values, so they hold under every user; the rows that set a
 directory's mode are skipped with a line where the process lists a mode 0300 directory, as root does,
-and a guard returns each mode to 0700 ahead of the scratch tree's removal.
+and a guard returns each mode to 0700 ahead of the scratch tree's removal. One case gives `resolved_by`
+the stand-in `lexical` in the place of `canonicalize`, which resolves `..` from the components of the
+path as such a `realpath` does, and holds `file/../empty` to the lookup's `ENOTDIR`. That case, the
+row of the spelling over the path limit and, where the modes bind, the row of a `..` behind the mode
+0600 directory fail on Linux where the lookup is taken out of `resolved_by`.
 `crates/kestrike-tools/tests/native_install.rs` starts the built binary and holds the script's pin to
 the line `arm-part` prints. The cases of `crates/spdk-sys/src/select_tests.rs` that run the script's
 `build` over stand-ins of `git`, `configure` and `make`, and the build case of
