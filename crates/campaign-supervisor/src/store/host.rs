@@ -1500,9 +1500,11 @@ impl HeldDir {
     }
 
     /// `command` starts its child in the held directory.
-    pub(crate) fn working_directory(&self, command: &mut std::process::Command) -> io::Result<()> {
-        sys::working_directory_held(command, self.0.try_clone()?);
-        Ok(())
+    pub(crate) fn spawn_leader(
+        &self,
+        command: impl Into<sys::Passed>,
+    ) -> Result<std::process::Child, sys::Unstarted> {
+        sys::spawn_leader_held(command, self.0.try_clone()?)
     }
 
     /// `directory` resolves `name` beneath the held directory and opens

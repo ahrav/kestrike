@@ -1356,10 +1356,12 @@ fn noted_starts(root: &Path) -> usize {
 /// archived worker.
 fn assert_a_start_is_noted(frozen: &Frozen<'_>) {
     let before = noted_starts(&frozen.plan.root);
-    let control = archived(&frozen.program, &frozen.environment)
+    let mut control = archived(&frozen.program, &frozen.environment);
+    control
         .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let control = control.spawn().unwrap().wait_with_output().unwrap();
     assert!(control.status.success(), "{control:?}");
     assert_eq!(noted_starts(&frozen.plan.root), before + 1);
 }
