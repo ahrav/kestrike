@@ -2179,6 +2179,48 @@ fn a_roll_or_restart_runs_its_steps_in_order_and_restarts_once() {
 }
 
 #[test]
+fn a_single_reach_record_resumes_a_roll_and_a_requested_restart_for_the_standby_it_cannot_name() {
+    use crate::failover::records::{CodecError, Reach};
+    for reach in [Reach::Instance, Reach::Attached] {
+        let single = ShardRecord {
+            spare: None,
+            standby: None,
+            reach,
+            ..receipt(0)
+        };
+        assert_eq!(ShardRecord::decode(&single.encode()), Ok(single));
+        let named = ShardRecord {
+            standby: Some(target()),
+            ..single
+        };
+        assert_eq!(
+            ShardRecord::decode(&named.encode()),
+            Err(CodecError::Field),
+            "{reach:?}: a single-reach record that names a standby decodes"
+        );
+        for kind in [
+            ExitKind::Restart,
+            ExitKind::Roll { publish: true },
+            ExitKind::Roll { publish: false },
+        ] {
+            assert_eq!(
+                machine(kind).step(Input::Record(single)),
+                Step::Resume(Resume::Standby),
+                "{reach:?} {kind:?}"
+            );
+            let ignored = with_plant(Plant::StandbyIgnored, || {
+                machine(kind).step(Input::Record(single))
+            });
+            assert_ne!(
+                ignored,
+                Step::Resume(Resume::Standby),
+                "{reach:?} {kind:?}: the standby check decides the step"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_status_follows_the_state() {
     let statuses = [
         ("received", ExitStatus::Received),
