@@ -2320,7 +2320,7 @@ fn a_held_directory_s_calls_act_on_a_link_at_a_name_and_leave_what_it_names() {
     let list = name("list");
     assert_eq!(
         (
-            held.trim(&list).map_err(code),
+            held.trim(&list, 1 << 20).map_err(code),
             held.append(&list, b"ours\n").map_err(code)
         ),
         (Err(Some(libc::ELOOP)), Err(Some(libc::ELOOP))),
@@ -2450,7 +2450,8 @@ fn a_held_list_is_trimmed_and_appended_beneath_its_directory() {
     let case = Case::new();
     let held = super::HeldDir::open(&case.state).expect("the directory opens");
     let (list, path) = (name("list"), case.state.join("list"));
-    held.trim(&list).expect("the trim of a vacant name");
+    held.trim(&list, 1 << 20)
+        .expect("the trim of a vacant name");
     assert!(!path.exists(), "a trim makes no file");
     let (appended, created) = scripted([], || held.append(&list, b"first\n"));
     appended
@@ -2463,7 +2464,8 @@ fn a_held_list_is_trimmed_and_appended_beneath_its_directory() {
     let mut cut = fs::OpenOptions::new().append(true).open(&path);
     let written = cut.as_mut().map(|cut| cut.write_all(b"a cut rec"));
     assert!(matches!(written, Ok(Ok(()))), "premise: a partial record");
-    held.trim(&list).expect("the trim of a partial record");
+    held.trim(&list, 1 << 20)
+        .expect("the trim of a partial record");
     assert_eq!(fs::read(&path).ok().as_deref(), Some(b"first\n".as_slice()));
     let (appended, joined) = scripted([], || held.append(&list, b"second\n"));
     appended

@@ -6,6 +6,7 @@
 //! loader is exit 2 with one line `select-tests: <words>` on standard error and nothing on standard
 //! output; `judged` exits 0 for every report, whose code and reason stand in the report.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use super::command::{
     parse_args, stopped, summaries_value, verdict, written,
 };
 use super::input::read_walked;
-use super::{Error, libtest_lane, parse_summaries, policy_gaps, read, read_stream};
+use super::{Error, Inputs, libtest_lane, parse_summaries, policy_gaps, read, read_stream};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Values, any};
 use crate::json::{self, Object, Value};
 use crate::text::Text;
@@ -206,13 +207,33 @@ fn harness(top: &Path, values: &Values) -> Result<Value, Error> {
 /// `judged` accepts the options of `run`; the document's `summaries` is null where the judgment ended
 /// before the parse of `--output`, and for the miri-sweep cfg, which parses each seed's block apart.
 fn judged(top: &Path, args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    judged_through(top, args, &|path| read(path).map(Cow::Owned), out, err)
+}
+
+/// `args` contains the arguments following `judged`. `judged_through` takes the text of `--list`,
+/// `--ignored` and `--output` from `inputs`, which receives each path as its option spells it and
+/// may lend the text, so callers can supply text from bytes they already hold. It reads the
+/// committed inventory, registry and catalog under `top` with the selector's own `read`, and the
+/// clock for a default `--today`.
+///
+/// `judged_through` writes one document of `report` and `summaries` on `out` and returns 0 for
+/// every delivered report, a refusal's included. Help returns the parser's code with its text on
+/// `out`, an argument fault returns the parser's code with its diagnostic on `err`, and a failed
+/// write of the document returns 120.
+pub fn judged_through(
+    top: &Path,
+    args: &[OsString],
+    inputs: &Inputs<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
     let mut words = vec![OsString::from("run")];
     words.extend_from_slice(args);
     let args = match answered(parse_args(&words), out, err) {
         Ok(args) => args,
         Err(exit) => return exit,
     };
-    let (report, state) = verdict(top, &args, &|path| read(path));
+    let (report, state) = verdict(top, &args, inputs);
     let summaries = state
         .summaries
         .as_deref()

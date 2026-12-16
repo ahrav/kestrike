@@ -259,24 +259,59 @@ pub(crate) fn hardware_markers(custody: &HardwareCustody) -> io::Result<bool> {
 ///
 /// # Errors
 ///
-/// [`Unreadable::NotRegular`] for another kind of file, and
-/// [`Unreadable::Io`] for a failed open, `NotFound` included.
+/// [`Unreadable::NotRegular`] for another kind of file;
+/// [`Unreadable::Symlink`] for an open that fails with `ELOOP` and
+/// [`Unreadable::CrossMount`] for one that fails with `EXDEV`;
+/// [`Unreadable::Io`] for any other failed open, `NotFound` included, and
+/// for a failed status query of the opened file.
 pub fn open_host(path: &Path) -> Result<Opened, Unreadable> {
-    let file = step::call(Step::Open, || {
+    Opened::new(host_file(path)?)
+}
+
+/// `opened_host` opens `path` like [`open_host`]; it returns `None` when
+/// the open returns `NotFound`.
+///
+/// # Errors
+///
+/// As [`open_host`], except that `opened_host` wraps a status query's
+/// `NotFound` in an `io::Error` of kind `Other` and returns it as
+/// [`Unreadable::Io`]. After a successful open only that query can report
+/// the file missing, so `opened_host` treats the error as a host fault.
+pub(crate) fn opened_host(path: &Path) -> Result<Option<Opened>, Unreadable> {
+    opened(host_file(path))
+}
+
+fn opened(file: io::Result<fs::File>) -> Result<Option<Opened>, Unreadable> {
+    let file = match file {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        file => file?,
+    };
+    match Opened::new(file) {
+        Err(Unreadable::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+            Err(Unreadable::Io(io::Error::other(error)))
+        }
+        opened => opened.map(Some),
+    }
+}
+
+fn host_file(path: &Path) -> io::Result<fs::File> {
+    step::call(Step::Open, || {
         OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(path)
-    })?;
-    Opened::new(file)
+    })
 }
 
 /// The bytes of the regular file at host path `path` when it holds at most
-/// `bound`; `None` when no entry has the path.
+/// `bound`; `None` when the open returns `NotFound`.
 ///
 /// # Errors
 ///
-/// As [`open_host`], and [`Unreadable::Oversize`] past `bound`.
+/// As [`open_host`], except that a `NotFound` of the open returns
+/// `Ok(None)` and a status query's `NotFound` returns [`Unreadable::Io`]
+/// of kind `Other`; [`Unreadable::Io`] for a failed read of the bytes, and
+/// [`Unreadable::Oversize`] past `bound`.
 pub fn read_host(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, Unreadable> {
     read_host_sized(path, bound, 0)
 }
@@ -286,15 +321,15 @@ pub fn read_host(path: &Path, bound: u64) -> Result<Option<Vec<u8>>, Unreadable>
 ///
 /// # Errors
 ///
-/// As [`read_host`].
+/// As [`opened_host`], [`Unreadable::Io`] for a failed read of the bytes,
+/// and [`Unreadable::Oversize`] past `bound`.
 pub(super) fn read_host_sized(
     path: &Path,
     bound: u64,
     size: u64,
 ) -> Result<Option<Vec<u8>>, Unreadable> {
-    let opened = match open_host(path) {
-        Err(Unreadable::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        opened => opened?,
+    let Some(opened) = opened_host(path)? else {
+        return Ok(None);
     };
     let bytes = capped(&opened.file, bound, size)?.ok_or(Unreadable::Oversize)?;
     Ok(Some(bytes))
@@ -1211,6 +1246,26 @@ impl HeldDir {
         })
     }
 
+    /// Moves entry `from` to the vacant name `to` of the held directory
+    /// `into`. Each name resolves relative to its own directory's handle.
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyExists` when `to` names an entry of `into`; both entries
+    /// stay. `moved_to` propagates the errors of [`spelled`] for either
+    /// name.
+    pub fn moved_to(
+        &self,
+        from: &std::ffi::OsStr,
+        into: &Self,
+        to: &std::ffi::OsStr,
+    ) -> io::Result<()> {
+        let (from, to) = (spelled(from)?, spelled(to)?);
+        step::call(Step::Rename, || {
+            sys::rename(&self.0, &from, &into.0, &to, true)
+        })
+    }
+
     /// Entries `first` and `second` swap places atomically within the
     /// held directory.
     ///
@@ -1314,8 +1369,7 @@ impl HeldDir {
         }
     }
 
-    /// `opened` returns `None` when the held directory has no entry
-    /// `name`.
+    /// `opened` returns `None` when the open of `name` returns `NotFound`.
     ///
     /// # Errors
     ///
@@ -1330,10 +1384,7 @@ impl HeldDir {
     fn entry(&self, name: &CStr) -> Result<Option<Opened>, Unreadable> {
         let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOFOLLOW;
         let open = || sys::open_beneath(&self.0, name, flags, 0);
-        match step::call(Step::Open, open) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            file => Opened::new(file?).map(Some),
-        }
+        opened(step::call(Step::Open, open))
     }
 
     pub fn names(&self) -> io::Result<Vec<std::ffi::OsString>> {
@@ -1372,19 +1423,32 @@ impl HeldDir {
         step::call(Step::Unlink, || removed(&self.0, name.as_c_str()))
     }
 
-    pub fn trim(&self, name: &super::Name) -> io::Result<()> {
-        let flags = libc::O_RDWR | libc::O_NOFOLLOW;
-        trimmed(step::call(Step::Open, || {
-            sys::open_beneath(&self.0, name.as_c_str(), flags, 0)
-        }))
+    /// `list` opens `name` beneath the held directory for
+    /// [`ListFile::trim`] and [`ListFile::append`]. `list` creates the
+    /// list when `name` is vacant.
+    ///
+    /// # Errors
+    ///
+    /// As [`list_host`].
+    pub fn list(&self, name: &super::Name) -> io::Result<ListFile<'_>> {
+        ListFile::beneath(self, name, true)
     }
 
+    /// `trim` returns `Ok(())` when opening `name` reports `NotFound`.
+    ///
+    /// # Errors
+    ///
+    /// As [`trim_host`].
+    pub fn trim(&self, name: &super::Name, bound: u64) -> io::Result<()> {
+        match ListFile::beneath(self, name, false) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            opened => opened?.trim(bound),
+        }
+    }
+
+    /// `append` creates the list when `name` is vacant.
     pub fn append(&self, name: &super::Name, bytes: &[u8]) -> io::Result<()> {
-        let flags = libc::O_WRONLY | libc::O_APPEND | libc::O_CREAT | libc::O_NOFOLLOW;
-        let file = step::call(Step::Open, || {
-            sys::open_beneath(&self.0, name.as_c_str(), flags, 0o600)
-        })?;
-        appended(&file, bytes, || self.sync())
+        self.list(name)?.append(bytes)
     }
 
     pub fn clear_staged(&self, name: &super::Name) -> io::Result<()> {
@@ -1463,8 +1527,12 @@ impl HeldDir {
         })
     }
 
-    /// It returns `false` when `name` is vacant at its open, or when the
-    /// listing of `dir` ends with `ENOENT` and `name` is vacant then.
+    /// `empty_dir` removes the entries of `dir`, opened at `name`, through
+    /// [`emptied`], and returns `true` as soon as that walk reaches the end
+    /// of the listing.
+    /// It returns `false` when `name` is vacant at its open. It reads `name`
+    /// again only when the listing of `dir` ends with `ENOENT`, and returns
+    /// `false` when `name` is vacant then.
     ///
     /// # Errors
     ///
@@ -1552,100 +1620,234 @@ pub fn create_host(path: &Path) -> io::Result<fs::File> {
     })
 }
 
-/// Cuts the file at host path `path` after its last newline and syncs it,
-/// so a record an append left without its newline, as a process killed
-/// during the append leaves, is gone before the next append joins it. A
-/// file that ends in a newline, an empty one and a path with no entry are
-/// left as they are. A symlink at `path` is refused.
+/// A list of records, one per line, at a host path, opened once for its
+/// trim and its appends. The open refuses a symlink in the path's final
+/// component, and `O_NONBLOCK` lets it check a FIFO without waiting for a
+/// peer. It accepts a regular file alone, and [`ListFile::trim`] and
+/// [`ListFile::append`] act on the checked descriptor.
+/// The open also requires a link count of 1 and takes the file's
+/// exclusive `flock`, which the handle keeps: a second open of the list
+/// fails with `ResourceBusy` while the first handle holds the lock.
+#[derive(Debug)]
+pub struct ListFile<'a> {
+    file: fs::File,
+    path: PathBuf,
+    /// The held directory whose entry `path` names, for a list opened
+    /// beneath one.
+    dir: Option<&'a HeldDir>,
+}
+
+/// Opens the list at host path `path` for [`ListFile::trim`] and
+/// [`ListFile::append`], creating it with mode 0600.
 ///
 /// # Errors
 ///
-/// `ELOOP` for a symlink at `path`; any other failed open, status query,
+/// `ELOOP` for a symlink at `path`; `InvalidData` when the opened file is a
+/// FIFO, a device or a directory; any other failed open or status query.
+/// `InvalidData` for a file whose link count differs from 1, and
+/// `ResourceBusy` while another open of the list holds its `flock`.
+pub fn list_host(path: &Path) -> io::Result<ListFile<'static>> {
+    ListFile::open(path, true)
+}
+
+/// Applies [`ListFile::trim`] to the list at `path`, and returns `Ok` for
+/// an open that reports `NotFound`.
+///
+/// # Errors
+///
+/// `ELOOP` for a symlink at `path`; `InvalidData` when the opened file is a
+/// FIFO, a device or a directory; any other failed open, status query,
 /// read, truncation or sync.
-pub fn trim_host(path: &Path) -> io::Result<()> {
-    trimmed(step::call(Step::Open, || {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-    }))
+/// A status query of the opened list that reports `NotFound` returns an
+/// error of kind `Other`, and the other errors of [`list_host`] apply.
+pub fn trim_host(path: &Path, bound: u64) -> io::Result<()> {
+    match ListFile::open(path, false) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        opened => opened?.trim(bound),
+    }
 }
 
-fn trimmed(opened: io::Result<fs::File>) -> io::Result<()> {
-    use std::os::unix::fs::FileExt;
-    let file = match opened {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        opened => opened?,
-    };
-    let length = step::call(Step::Stat, || file.metadata())?.len();
-    let mut end = length;
-    let mut bytes = [0; 1 << 16];
-    while end > 0 {
-        let start = end.saturating_sub(bytes.len() as u64);
-        let read = &mut bytes[..(end - start) as usize];
-        file.read_exact_at(read, start)?;
-        if let Some(at) = read.iter().rposition(|&byte| byte == b'\n') {
-            end = start + at as u64 + 1;
-            break;
-        }
-        end = start;
-    }
-    if end == length {
-        return Ok(());
-    }
-    file.set_len(end)?;
-    step::call(Step::Sync, || file.sync_all())
-}
-
-/// Appends `bytes` to the file at host path `path`, creating it with mode
-/// 0600, and syncs the file. An append to a file that was empty, as one
-/// the call created is, then syncs the directory that holds it, so the
-/// file's name outlasts a power loss with its first bytes. A symlink at
-/// `path` is refused. A failed write or sync truncates the file to the
-/// length it had before the call and syncs that, so a failed append
-/// leaves the bytes that were there, across a power loss as well. The
-/// caller appends to one path from one place at a time.
+/// Applies [`ListFile::append`] to the list at `path`, which the call
+/// creates with mode 0600 where it is absent.
 ///
 /// # Errors
 ///
-/// `ELOOP` for a symlink at `path`; `WriteZero` for a write that takes no
-/// byte; any other failed open, status query, write or sync. When the
-/// truncation or its sync fails as well, the error names both failures
-/// and the file may keep bytes the failed append wrote.
+/// `append_host` propagates the errors of [`list_host`] and of
+/// [`ListFile::append`].
 pub fn append_host(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let file = step::call(Step::Open, || {
-        OpenOptions::new()
-            .append(true)
-            .create(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .mode(0o600)
-            .open(path)
-    })?;
-    appended(&file, bytes, || sync_parent(path))
+    list_host(path)?.append(bytes)
 }
 
-/// `named` syncs the directory that holds the file's name.
-fn appended(
-    file: &fs::File,
-    bytes: &[u8],
-    named: impl FnOnce() -> io::Result<()>,
-) -> io::Result<()> {
-    let length = step::call(Step::Stat, || file.metadata())?.len();
-    let appended = super::publish::write_all(file, bytes)
-        .and_then(|()| step::call(Step::Sync, || file.sync_all()))
-        .and_then(|()| if length == 0 { named() } else { Ok(()) });
-    let Err(error) = appended else {
-        return Ok(());
-    };
-    let undone = file
-        .set_len(length)
-        .and_then(|()| step::call(Step::Sync, || file.sync_all()));
-    match undone {
-        Ok(()) => Err(error),
-        Err(kept) => Err(io::Error::new(
-            error.kind(),
-            format!("{error}; the partial append may stay, since undoing it failed: {kept}"),
-        )),
+impl<'a> ListFile<'a> {
+    fn open(path: &Path, create: bool) -> io::Result<Self> {
+        let file = step::call(Step::Open, || {
+            OpenOptions::new()
+                .read(true)
+                .append(true)
+                .create(create)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+                .mode(0o600)
+                .open(path)
+        })?;
+        Self::admitted(file, path.to_owned(), None)
+    }
+
+    fn beneath(dir: &'a HeldDir, name: &super::Name, create: bool) -> io::Result<Self> {
+        let (created, mode) = if create {
+            (libc::O_CREAT, 0o600)
+        } else {
+            (0, 0)
+        };
+        let flags = libc::O_RDWR
+            | libc::O_APPEND
+            | created
+            | libc::O_NOFOLLOW
+            | libc::O_NONBLOCK
+            | libc::O_NOCTTY;
+        let file = step::call(Step::Open, || {
+            sys::open_beneath(&dir.0, name.as_c_str(), flags, mode)
+        })?;
+        Self::admitted(file, PathBuf::from(name.as_str()), Some(dir))
+    }
+
+    fn admitted(file: fs::File, path: PathBuf, dir: Option<&'a HeldDir>) -> io::Result<Self> {
+        let status = match step::call(Step::Stat, || file.metadata()) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(io::Error::other(error));
+            }
+            status => status?,
+        };
+        let refused = |reason: String| Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+        if !status.is_file() {
+            return refused(format!("{} opens as no regular file", path.display()));
+        }
+        let links = std::os::unix::fs::MetadataExt::nlink(&status);
+        if links != 1 {
+            return refused(format!("{} has {links} links", path.display()));
+        }
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                let reason = format!("{} is open as a list elsewhere", path.display());
+                return Err(io::Error::new(io::ErrorKind::ResourceBusy, reason));
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+        Ok(Self { file, path, dir })
+    }
+
+    /// The directory sync makes the list's directory entry durable after
+    /// an append to an empty file.
+    fn named(&self) -> io::Result<()> {
+        match self.dir {
+            Some(dir) => dir.sync(),
+            None => sync_parent(&self.path),
+        }
+    }
+
+    /// For a list opened beneath a held directory, `standing` returns
+    /// `InvalidData` when the list's name gives another entry than the
+    /// opened file.
+    fn standing(&self) -> io::Result<()> {
+        let Some(dir) = self.dir else {
+            return Ok(());
+        };
+        let name = CString::new(self.path.as_os_str().as_encoded_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let opened = self.file.metadata()?;
+        let named = step::call(Step::Check, || sys::present(&dir.0, &name))?;
+        if named == Some((opened.dev(), opened.ino())) {
+            return Ok(());
+        }
+        let path = self.path.display();
+        let reason = format!("{path} gives another entry than the list the append opened");
+        Err(io::Error::new(io::ErrorKind::InvalidData, reason))
+    }
+
+    /// If an interrupted append leaves a trailing partial record, `trim`
+    /// removes it and syncs the new length, so the next append starts a
+    /// line of its own.
+    ///
+    /// # Errors
+    ///
+    /// Any failed status query, read, truncation or sync.
+    /// `trim` returns `InvalidData` when the trailing partial record holds
+    /// more than `bound` bytes; the list keeps every byte.
+    pub fn trim(&mut self, bound: u64) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let file = &self.file;
+        let length = step::call(Step::Stat, || file.metadata())?.len();
+        let floor = length.saturating_sub(bound.saturating_add(1));
+        let mut scanned = length;
+        let mut bytes = [0; 1 << 16];
+        let mut newline = None;
+        while newline.is_none() && scanned > floor {
+            let start = scanned.saturating_sub(bytes.len() as u64).max(floor);
+            let read = &mut bytes[..(scanned - start) as usize];
+            file.read_exact_at(read, start)?;
+            let found = read.iter().rposition(|&byte| byte == b'\n');
+            newline = found.map(|at| start + at as u64);
+            scanned = start;
+        }
+        let end = match newline {
+            Some(at) => at + 1,
+            None if length <= bound => 0,
+            None => {
+                let path = self.path.display();
+                let reason = format!("the last record of {path} passes {bound} bytes");
+                return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+            }
+        };
+        if end == length {
+            return Ok(());
+        }
+        file.set_len(end)?;
+        step::call(Step::Sync, || file.sync_all())
+    }
+
+    pub fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let file = &self.file;
+        let length = step::call(Step::Stat, || file.metadata())?.len();
+        if length > 0 {
+            let mut last = [0];
+            file.read_exact_at(&mut last, length - 1)?;
+            if last != *b"\n" {
+                let path = self.path.display();
+                let reason = format!("{path} ends in a partial record, which a trim cuts");
+                return Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+            }
+        }
+        let appended = super::publish::write_all(file, bytes)
+            .and_then(|()| step::call(Step::Sync, || file.sync_all()))
+            .and_then(|()| if length == 0 { self.named() } else { Ok(()) })
+            .and_then(|()| self.standing());
+        let Err(error) = appended else {
+            return Ok(());
+        };
+        let undone = file
+            .set_len(length)
+            .and_then(|()| step::call(Step::Sync, || file.sync_all()));
+        match undone {
+            Ok(()) => Err(error),
+            Err(kept) => Err(io::Error::new(
+                error.kind(),
+                format!("{error}; the partial append may stay, since undoing it failed: {kept}"),
+            )),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn duplicate(&self) -> io::Result<fs::File> {
+        self.file.try_clone()
+    }
+}
+
+impl Drop for ListFile<'_> {
+    // `unlock` releases the `flock` for every copy of the descriptor, so
+    // another `list_host` call can acquire the lock while a forked child
+    // still holds its descriptor.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
     }
 }
