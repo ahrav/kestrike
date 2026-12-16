@@ -42,6 +42,19 @@ pub(super) fn ignoring(command: &mut Command, signal: libc::c_int) {
     }
 }
 
+pub(super) fn unheard(command: &mut Command) {
+    // SAFETY: Between fork and `execve`, the closure uses async-signal-safe `libc::close`. On
+    // failure, `io::Error::last_os_error()` captures `errno` without allocating.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::close(libc::STDERR_FILENO) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
 struct Harness {
     covers: u64,
     unreachable: u64,

@@ -16,11 +16,12 @@ use super::super::{
     refuse_evidence_aliases, string, text, written,
 };
 use super::KANI;
-use super::fixture::{BatchLane, HANG, ignoring};
+use super::fixture::{BatchLane, HANG, ignoring, unheard};
 use super::left::{
-    EARLIER_LINE, Left, SUMMARY, Unwritable, assert_failed_provision_spared, assert_own_file,
-    assert_own_summary_replaced, assert_stop_keeps_an_entry_it_cannot_unlink,
-    assert_stopped_in_the_lock_digest,
+    EARLIER_LINE, Left, SUMMARY, Unwritable, assert_evidence_unlinked_by_the_standard_rm,
+    assert_failed_provision_spared, assert_own_file, assert_own_summary_replaced,
+    assert_stop_keeps_an_entry_it_cannot_unlink, assert_stopped_in_the_lock_digest, inert_rm,
+    path_without_rm, stopped_in_the_lock_digest,
 };
 use crate::chaos_receipt_replay::defaulted;
 use crate::fis_support::process::Running;
@@ -1231,17 +1232,58 @@ fn a_stop_ahead_of_the_kani_lane_s_function_writes_143_through_no_entry_left_at_
 
 #[test]
 fn a_kani_run_reuses_its_evidence_directory_with_pathname_expansion_off() {
-    assert_reused_under("noglob", &[], &[("SHELLOPTS", "noglob")]);
+    assert_reused_under("noglob", &[], &[("SHELLOPTS", "noglob")], |_| Vec::new());
 }
 
 #[test]
 fn a_kani_run_reuses_its_evidence_directory_with_brace_expansion_off() {
-    assert_reused_under("+B", &["+B"], &[]);
+    assert_reused_under("+B", &["+B"], &[], |_| Vec::new());
 }
 
 #[test]
 fn a_kani_run_reuses_its_evidence_directory_with_failglob_inherited() {
-    assert_reused_under("failglob", &[], &[("BASHOPTS", "failglob")]);
+    assert_reused_under("failglob", &[], &[("BASHOPTS", "failglob")], |_| Vec::new());
+}
+
+fn utf8(path: &std::path::Path) -> String {
+    path.to_str().expect("a scratch path is UTF-8").to_owned()
+}
+
+/// Bash reads the file `BASH_ENV` names before the script. With `GLOBIGNORE` set to `*`, Bash
+/// drops every match of a pathname pattern.
+#[test]
+fn a_kani_run_reuses_its_evidence_directory_with_globignore_set_by_its_startup_file() {
+    assert_reused_under("GLOBIGNORE", &[], &[], |fixture| {
+        let startup = fixture.lane.path("startup.sh");
+        written(&startup, "GLOBIGNORE='*'\n");
+        vec![("BASH_ENV", utf8(&startup))]
+    });
+}
+
+#[test]
+fn a_globignore_the_script_cannot_unset_ends_the_lane_ahead_of_its_evidence() {
+    let fixture = BatchLane::new();
+    let startup = fixture.lane.path("startup.sh");
+    written(&startup, "readonly GLOBIGNORE='*'\n");
+    let step = fixture.run("pr", &[("BASH_ENV", &utf8(&startup))]);
+    assert_eq!(step.code, Some(2), "{step:?}");
+    assert!(
+        step.stderr.ends_with(
+            "rust-lane.sh: GLOBIGNORE does not unset, so a pathname pattern of the lane would \
+             skip the names it matches\n"
+        ),
+        "{step:?}"
+    );
+    assert!(!exists(&fixture.evidence), "the lane made its evidence");
+}
+
+#[test]
+fn a_kani_run_reuses_its_evidence_directory_behind_an_rm_on_path_that_removes_nothing() {
+    let fixture = assert_reused_under("an rm on PATH", &[], &[], |fixture| {
+        let (name, log) = inert_rm(&fixture.lane);
+        vec![(name, utf8(std::path::Path::new(&log)))]
+    });
+    assert_evidence_unlinked_by_the_standard_rm(&fixture.lane, &fixture.evidence);
 }
 
 /// Under `nocaseglob` the pattern `kani-*.txt` matches `KANI-9.TXT`.
@@ -1351,11 +1393,107 @@ fn a_stop_that_cannot_create_exit_txt_stops_the_lane_s_command_and_exits_143() {
     assert!(!exists(&exit), "an entry stands at exit.txt");
 }
 
+#[test]
+fn a_stop_with_no_rm_on_path_replaces_a_link_at_exit_txt_with_its_143() {
+    let fixture = BatchLane::new();
+    let mut command = fixture.command("pr", &[]);
+    command.env("PATH", path_without_rm(&fixture.lane));
+    assert_stopped_in_the_lock_digest(&fixture.lane, &fixture.evidence, command, Left::Symbolic);
+}
+
+#[test]
+fn a_stop_behind_an_rm_on_path_that_removes_nothing_replaces_a_link_at_exit_txt_with_its_143() {
+    let fixture = BatchLane::new();
+    let mut command = fixture.command("pr", &[]);
+    let (name, log) = inert_rm(&fixture.lane);
+    command.env(name, log);
+    assert_stopped_in_the_lock_digest(&fixture.lane, &fixture.evidence, command, Left::Symbolic);
+    assert_evidence_unlinked_by_the_standard_rm(&fixture.lane, &fixture.evidence);
+}
+
+/// If `exit.txt` names a directory, the handler's `rm -f` fails.
+#[test]
+fn a_stop_with_standard_error_closed_exits_143_and_writes_no_failure_txt() {
+    let fixture = BatchLane::new();
+    made(&fixture.evidence);
+    let exit = fixture.evidence.join("exit.txt");
+    made(&exit);
+    let mut command = fixture.command("pr", &[]);
+    unheard(&mut command);
+    let (status, stdout, stderr) =
+        stopped_in_the_lock_digest(&fixture.lane, command, "a closed standard error");
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert!(
+        !exists(&fixture.evidence.join("failure.txt")),
+        "the stop wrote failure.txt"
+    );
+    assert!(exit.is_dir(), "the directory at exit.txt is gone");
+}
+
+#[test]
+fn a_stop_during_the_provision_writes_143_through_no_link_at_exit_txt_it_cannot_unlink() {
+    if root_ignores_the_mode() {
+        return;
+    }
+    let fixture = BatchLane::new();
+    let complete = fixture
+        .lane
+        .path(&format!("home/.cache/kestrike-kani/{KANI}/home/complete"));
+    fs::remove_file(&complete).unwrap_or_else(|error| panic!("{}: {error}", complete.display()));
+    executable(
+        &fixture.lane.bin().join("cargo"),
+        "#!/usr/bin/env bash\necho \"$$\" >> \"$STUB_PIDS\"\nexec sleep 600\n",
+    );
+    let mut command = fixture.command("pr", &[]);
+    defaulted(&mut command, &[libc::SIGTERM]);
+    let child = fixture.lane.start(command);
+    wait_for_batch(&fixture, &child);
+    let (kept, exit) = (
+        fixture.lane.path("outside.txt"),
+        fixture.evidence.join("exit.txt"),
+    );
+    Left::Symbolic.plant(&kept, &exit, "0\n");
+    {
+        let _held = Unwritable::new(&fixture.evidence);
+        signal(child.pid(), libc::SIGTERM);
+        let begun = Instant::now();
+        while !child.ended() {
+            assert!(
+                begun.elapsed() < HANG,
+                "the lane did not stop within {HANG:?}"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    no_survivors(&fixture);
+    let (status, stdout, stderr) = child.wait(HANG);
+    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
+    assert_eq!(
+        read_file(&kept),
+        "0\n",
+        "a stop wrote through the link at exit.txt: {stdout}{stderr}"
+    );
+    assert_eq!(
+        fs::read_link(&exit).ok(),
+        Some(kept),
+        "another entry stands at exit.txt"
+    );
+}
+
 /// With the supplied shell options, the second run must leave only its own batch files and
 /// preserve the log symlink targets.
-fn assert_reused_under(option: &str, options: &[&str], set: &[(&str, &str)]) {
+fn assert_reused_under(
+    option: &str,
+    options: &[&str],
+    set: &[(&str, &str)],
+    arrange: impl Fn(&BatchLane) -> Vec<(&'static str, String)>,
+) -> BatchLane {
     let fixture = BatchLane::new();
-    let planned = &fixture.pr;
+    let arranged = arrange(&fixture);
+    let mut set = set.to_vec();
+    set.extend(arranged.iter().map(|(name, value)| (*name, value.as_str())));
+    let planned = fixture.pr.clone();
+    let planned = &planned;
     assert!(planned.len() > 1, "the pr profile plans two batches");
     let outside = fixture.lane.path("outside");
     made(&outside);
@@ -1366,7 +1504,7 @@ fn assert_reused_under(option: &str, options: &[&str], set: &[(&str, &str)]) {
     let unfinished = fixture.evidence.join(format!("{RECORD}.tmp"));
     for run in ["first", "second"] {
         let row = format!("{option}, the {run} run");
-        let step = fixture.run_from(options, "pr", set, &[]);
+        let step = fixture.run_from(options, "pr", &set, &[]);
         assert_eq!(step.code, Some(0), "{row}: {step:?}");
         assert_eq!(&fixture.ran(), planned, "{row}: {step:?}");
         assert_eq!(
@@ -1411,4 +1549,5 @@ fn assert_reused_under(option: &str, options: &[&str], set: &[(&str, &str)]) {
             written(&unfinished, "{}\n");
         }
     }
+    fixture
 }

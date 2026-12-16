@@ -1,6 +1,7 @@
 //! [`Left`] selects the entry planted at an evidence name before the lane runs. The lane must put a
 //! regular file of its own at the name and leave the contents of `kept`, or its absence, unchanged.
 
+use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::time::{Duration, Instant};
 use super::super::{absent, made, read_file, written};
 use super::fixture::HANG;
 use crate::chaos_receipt_replay::defaulted;
-use crate::pre_push_checks::push::{Run, signal};
+use crate::pre_push_checks::push::{Run, signal, which};
 use crate::restart::executable;
 use crate::rust_lane::Lane;
 
@@ -149,7 +150,7 @@ PATH=${PATH#*:} exec sha256sum "$@"
 "#;
 
 /// The digest stand-in holds the lane's first lock digest until the case has sent `SIGTERM`.
-fn stopped_in_the_lock_digest(
+pub(super) fn stopped_in_the_lock_digest(
     lane: &Lane,
     mut command: Command,
     row: &str,
@@ -176,6 +177,47 @@ fn stopped_in_the_lock_digest(
     signal(child.pid(), libc::SIGTERM);
     written(&sent, "");
     child.wait(HANG)
+}
+
+pub(super) fn path_without_rm(lane: &Lane) -> OsString {
+    let linked = lane.path("no-rm");
+    made(&linked);
+    for name in ["bash", "mkdir", "sha256sum", "sleep"] {
+        symlink(which(name), linked.join(name))
+            .unwrap_or_else(|error| panic!("the link to {name}: {error}"));
+    }
+    let mut path = OsString::from(lane.bin());
+    path.push(":");
+    path.push(linked);
+    path
+}
+
+const RM_CALLS: &str = "rm-calls.txt";
+
+pub(super) fn inert_rm(lane: &Lane) -> (&'static str, OsString) {
+    executable(
+        &lane.bin().join("rm"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$STUB_RM_CALLS\"\nexit 0\n",
+    );
+    ("STUB_RM_CALLS", lane.path(RM_CALLS).into_os_string())
+}
+
+/// Any log line containing the displayed `evidence` path fails the assertion, even when the path
+/// matches only part of an argument.
+#[track_caller]
+pub(super) fn assert_evidence_unlinked_by_the_standard_rm(lane: &Lane, evidence: &Path) {
+    let evidence = evidence.display().to_string();
+    let named: Vec<String> = fs::read_to_string(lane.path(RM_CALLS))
+        .unwrap_or_default()
+        .lines()
+        .filter(|call| call.contains(&evidence))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        named,
+        Vec::<String>::new(),
+        "the lane unlinked evidence by the rm that PATH names"
+    );
 }
 
 /// On `SIGTERM` during the lock digest, the lane must replace the planted `exit.txt` entry and

@@ -12,8 +12,9 @@ use super::super::{
     quoted, read_file, run_file, string, written,
 };
 use super::left::{
-    EARLIER_LINE, Left, SUMMARY, assert_failed_provision_spared, assert_own_file,
-    assert_own_summary_replaced, assert_stopped_in_the_lock_digest, fifo,
+    EARLIER_LINE, Left, SUMMARY, assert_evidence_unlinked_by_the_standard_rm,
+    assert_failed_provision_spared, assert_own_file, assert_own_summary_replaced,
+    assert_stopped_in_the_lock_digest, fifo, inert_rm,
 };
 use super::{KANI, LIMIT, kani_command, kani_toolchain, tools_in};
 use crate::pre_push_checks::push::Run;
@@ -589,17 +590,26 @@ fn exporting(lane: &Lane) {
 
 #[test]
 fn a_comparison_reuses_its_evidence_directory_with_pathname_expansion_off() {
-    assert_reused_under("noglob", &[], &[("SHELLOPTS", OsStr::new("noglob"))]);
+    assert_reused_under("noglob", &[], &[("SHELLOPTS", OsStr::new("noglob"))], false);
 }
 
 #[test]
 fn a_comparison_reuses_its_evidence_directory_with_brace_expansion_off() {
-    assert_reused_under("+B", &["+B"], &[]);
+    assert_reused_under("+B", &["+B"], &[], false);
 }
 
-fn assert_reused_under(option: &str, options: &[&str], set: &[(&str, &OsStr)]) {
+#[test]
+fn a_comparison_reuses_its_evidence_directory_behind_an_rm_on_path_that_removes_nothing() {
+    assert_reused_under("an rm on PATH", &[], &[], true);
+}
+
+fn assert_reused_under(option: &str, options: &[&str], set: &[(&str, &OsStr)], inert: bool) {
     let fixture = Comparison::new();
     exporting(&fixture.lane);
+    let log = inert.then(|| inert_rm(&fixture.lane));
+    let mut set = set.to_vec();
+    set.extend(log.iter().map(|(name, log)| (*name, log.as_os_str())));
+    let set = &set;
     let outside = fixture.lane.path("outside");
     made(&outside);
     for printed in ["first\n", "second\n"] {
@@ -638,5 +648,8 @@ fn assert_reused_under(option: &str, options: &[&str], set: &[(&str, &OsStr)]) {
                 );
             }
         }
+    }
+    if inert {
+        assert_evidence_unlinked_by_the_standard_rm(&fixture.lane, &fixture.evidence);
     }
 }

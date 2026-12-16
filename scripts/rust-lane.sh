@@ -12,6 +12,12 @@ set +m
 # `-f` or `noglob` in an inherited SHELLOPTS leaves a pathname pattern literal, so the lane turns both expansions on.
 set -B +f
 shopt -u failglob nocaseglob nocasematch nullglob
+# A `GLOBIGNORE` that the startup file set drops matches of the lane's pathname patterns.
+# If `GLOBIGNORE` is readonly, `unset` fails and the lane exits with status 2.
+unset GLOBIGNORE || {
+  printf 'rust-lane.sh: GLOBIGNORE does not unset, so a pathname pattern of the lane would skip the names it matches\n' >&2
+  exit 2
+}
 set -Eeuo pipefail
 # Noninteractive Bash runs the startup file BASH_ENV names, and an interactive `sh` runs the file ENV names.
 # Clearing `BASH_ENV` and `ENV` prevents those startup files from restoring variables the lane cleared.
@@ -109,15 +115,16 @@ case ${1:-} in
     fi
     ;;
 esac
-# The `kani` and `kani-compare` lanes enable `noclobber` before the script installs the stop handler's trap.
+# The `kani` and `kani-compare` lanes and their provisioning child `kani-toolchain` enable `noclobber` before the
+# script installs the stop handler's trap.
 # With `noclobber`, Bash rejects `>` when the destination is a regular file or a symlink to one.
 # Each of the two lanes owns `$EVIDENCE/summary.md` when `GITHUB_STEP_SUMMARY` defaults to that path or names it
 # explicitly. `fail` replaces an owned summary; child processes inherit `GITHUB_STEP_SUMMARY=/dev/null`.
 OWN_SUMMARY=
 case ${1:-} in
-  kani | kani-compare)
+  kani | kani-compare | kani-toolchain)
     set -o noclobber
-    if [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
+    if [ "$1" != kani-toolchain ] && [ "${GITHUB_STEP_SUMMARY:-$EVIDENCE/summary.md}" = "$EVIDENCE/summary.md" ]; then
       OWN_SUMMARY=$EVIDENCE/summary.md
       export GITHUB_STEP_SUMMARY=/dev/null
     fi
@@ -232,7 +239,7 @@ unset COPY_PID
 # succeeds.
 # The lane exits 125 where that wait returns 125 and 143 after every other stop; exit.txt holds 143 in both.
 # Under `noclobber`, the handler writes 143 to `exit.txt` only if `rm -f` succeeds. If the removal or the write
-# fails, the handler reports the cause on stderr and continues the stop.
+# fails, the handler continues the stop and reports the cause on stderr after it has reaped the tool.
 # Bash leaves a `wait` for a trapped signal by a jump out of its signal
 # handler, and where the kernel had just ended that `wait` with the tool's
 # exit, the jump drops the exit: the kernel has then reaped the tool, the
@@ -244,16 +251,16 @@ unset COPY_PID
 # if the tool's record names this shell as its parent. On every other reading
 # of that file the handler signals the tool by its ID alone.
 on_signal() {
-  local copier record unwritten code=143
+  local copier record unwritten said='' code=143
   if [ -n "$STARTING" ]; then
     STARTING=stopped
     return
   fi
   trap '' TERM INT
-  if [[ $- == *C* ]] && ! unwritten=$(rm -f -- "$EVIDENCE/exit.txt" 2>&1); then
-    echo "rust-lane.sh: the lane could not unlink exit.txt in the evidence and wrote no 143 there: $unwritten" >&2
+  if [[ $- == *C* ]] && ! unwritten=$(set +h; command -p rm -f -- "$EVIDENCE/exit.txt" 2>&1); then
+    said="rust-lane.sh: the lane could not unlink exit.txt in the evidence and wrote no 143 there: $unwritten"
   elif ! unwritten=$({ printf '143\n' > "$EVIDENCE/exit.txt"; } 2>&1); then
-    echo "rust-lane.sh: the lane could not create exit.txt in the evidence and wrote no 143 there: $unwritten" >&2
+    said="rust-lane.sh: the lane could not create exit.txt in the evidence and wrote no 143 there: $unwritten"
   fi
   if [ -n "$CHILD" ]; then
     record=''
@@ -271,6 +278,10 @@ on_signal() {
   if [ -n "$copier" ]; then
     kill -KILL "$copier" 2>/dev/null || true
     wait "$copier" 2>/dev/null || true
+  fi
+  if [ -n "$said" ]; then
+    trap '' PIPE
+    echo "$said" >&2 || true
   fi
   exit "$code"
 }
@@ -368,7 +379,7 @@ judged() {
   reason=$("$@" 2>&1 >"$EVIDENCE/judged.txt") || fail "$* refused: $reason"
   [ -z "$reason" ] || printf '%s\n' "$reason" >&2
   mapfile -t lines < "$EVIDENCE/judged.txt"
-  rm -f "$EVIDENCE/judged.txt"
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/judged.txt")
 }
 
 summary() {
@@ -463,7 +474,7 @@ step() {
   echo "$name took $((SECONDS - began)) s${limit:+ of its $limit deadline}"
   [ "$code" -eq 0 ] || {
     if [ "$code" -eq 124 ]; then
-      [[ $- != *C* ]] || rm -f -- "$EVIDENCE/exit.txt"
+      [[ $- != *C* ]] || (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE/exit.txt")
       printf '124\n' > "$EVIDENCE/exit.txt"
     fi
     if [ -z "$log" ] || [ -L "$EVIDENCE/$name.txt" ]; then
@@ -1759,11 +1770,11 @@ kani() {
   local index count stem remaining begun left listed=1 opened started recorded stopped=''
   # A run first removes every batch file of either form, the run record and the judgment, credit and failure of an
   # earlier run, so nothing of an earlier run with other batches stays beside this one.
-  rm -f "$EVIDENCE"/kani.{argv,txt,exit,end} "$EVIDENCE"/kani-*.{argv,txt,exit,end} "$EVIDENCE"/kani-run.json{,.tmp} \
+  (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/kani.{argv,txt,exit,end} "$EVIDENCE"/kani-*.{argv,txt,exit,end} \
+    "$EVIDENCE"/kani-run.json{,.tmp} \
     "$EVIDENCE/kani-list.json" "$EVIDENCE/report.json" "$EVIDENCE/receipt.json" "$EVIDENCE/credit.json" \
     "$EVIDENCE/exit.txt" "$EVIDENCE/failure.txt" "$EVIDENCE/cargo-config.json" "$EVIDENCE/Cargo.lock" \
-    "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt
-  [ -z "$OWN_SUMMARY" ] || rm -f -- "$OWN_SUMMARY"
+    "$EVIDENCE"/{config,list,inventory,identity,provision,judged}.txt ${OWN_SUMMARY:+"$OWN_SUMMARY"})
   # One line a batch, its harnesses separated by spaces: the profile's sorted harnesses cut in order by the
   # declared weights within the profile's `batch_budget`. The judge refuses a profile the declaration lacks, which
   # fails the lane before Kani is provisioned.
@@ -1923,7 +1934,7 @@ kani_compare() {
     stale+=("$EVIDENCE/compare-$arm.argv" "$EVIDENCE/compare-$arm.txt" "$EVIDENCE/compare-$arm.exit"
       "$EVIDENCE/compare-$arm.end" "$EVIDENCE/compare-$arm.json")
   done
-  rm -f -- "${stale[@]}"
+  (trap - ERR; set +h; command -p rm -f -- "${stale[@]}")
   kani_setup 2
   export KANI_TOTAL="${KANI_TOTAL:-30m}"
   judged cbmc bash scripts/tool.sh judge-kani arguments
