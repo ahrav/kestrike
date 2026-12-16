@@ -28,11 +28,12 @@ gets of filled keys that the seed draws, in the same closed loop, then the owner
 not acknowledge, as where the batch's records pass the volume's payload, and a get that is no hit cut the run.
 Directly ahead of the first counted request the command prints and flushes
   BATCH {\"row\": .., \"seed\": .., \"count\": .., \"concurrency\": ..}
-and directly behind the end of the last counted request
+and, behind the end of the last counted request and one pass over the counted rows that folds their digest,
   WORK <eight hexadecimal digits>
 a CRC-32C over the counted rows in their order: a fill adds its key and the count of the bytes of its acknowledged
 record, a hit its key, the count of the bytes returned and their CRC-32C; each count and key enters as a
-little-endian 64-bit number and a hit's CRC-32C as a little-endian 32-bit number. The fills ahead of a row hit's
+little-endian 64-bit number and a hit's CRC-32C as a little-endian 32-bit number. The stretch between the two
+lines so holds that pass beside the requests. The fills ahead of a row hit's
 gets print no line.
 The command reads the monotonic clock for KESTRIKE_CELL_LIMIT_S alone and states no time.
 Run the ignored case as root in the host's PID namespace:

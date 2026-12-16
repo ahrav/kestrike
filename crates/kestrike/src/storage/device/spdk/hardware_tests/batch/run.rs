@@ -59,7 +59,7 @@ pub(super) struct Runner<'r, C> {
     lines: Vec<String>,
 }
 
-/// What a run leaves: every open record in order, refusals included, each line that was printed and flushed, and the step that cut the run. `lines` holds `WORK` behind `BATCH` only where every counted request ended as the row asks. It holds `BATCH` alone where the loop was cut, by a request, the limit or a failed read step, or where `WORK` could not be printed. A stop that fails behind `WORK` leaves both lines beside its cut.
+/// What a run leaves: every open record in order, refusals included, each line that was printed and flushed, and the step that cut the run. `lines` holds `WORK` behind `BATCH` only where every counted request ended as the row asks. It holds `BATCH` alone where the counted loop was cut, by a request, the limit or a failed read step, or where `WORK` could not be printed. It holds no line where the run was cut ahead of `BATCH`: at the zeroing, the draw or an open, and for row `hit` in the fills ahead of its counted gets, which print none. A stop that fails behind `WORK` leaves both lines beside its cut.
 pub(super) struct Ran {
     pub(super) opens: Vec<OpenRecord>,
     pub(super) lines: Vec<String>,
