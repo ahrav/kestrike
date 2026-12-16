@@ -1837,10 +1837,17 @@ and closes on one line, and it refuses:
   of number 1 with content, at a line that opens with a quote mark where no line of the paragraph
   holds one among the marks that open it, and at a line of quote marks alone, each behind at most
   three spaces and ahead of at most one space of its own, with blanks and tabs alone behind
-  them. It reads through every other line: a table row, an item of another number, a line under
-  a heading, a quote inside a quote and a line behind more than three spaces. So it can veil the
-  parentheses of a `](` that a page shows behind such a line, and it ends no paragraph where a
-  page reads on, so a link's destination stays veiled. Inside a link's parentheses it also
+  them. It reads through every other line, and it ends no paragraph where a page reads on, so
+  a link's destination stays veiled. A page can end the paragraph at a line the reader reads
+  through: a table row, an item of another number, a line under a heading, a quote inside a
+  quote, or the mark of a block behind more than three spaces or a tab. So the reader refuses a
+  `](` whose `[` stands ahead of such a line, or in another cell of its table's row, since a
+  page can show the parentheses of that `](` as text. It takes a line as text of its paragraph
+  where the line stands outside a table, holds at most the quote marks of the paragraph's first
+  line with the first mark at the same place, and opens its text with a character other than
+  `>` and `#`, with no list mark ahead of white space and with no line of `=`, `-`, `*` or `_`
+  among blanks and tabs; a line that opens with `#` behind such marks also ends the text of
+  its own `[`. Inside a link's parentheses it also
   refuses a backtick, `<`, `$`, `![` and an unescaped `[`, which a page that shows the
   parentheses reads as the opener of a link behind them. It refuses a `](` whose `]` closes a
   `[` ahead of a closed link where a later `[` of the paragraph stands behind that link, since a

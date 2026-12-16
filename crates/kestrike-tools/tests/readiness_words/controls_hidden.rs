@@ -4,8 +4,8 @@
 use super::controls::{NONE, Tree, VEILED, failed_on, row_on, within, without};
 use super::cuts::Cut;
 use super::markdown::{
-    ADDRESS, BEHIND, BOM, CELLS, DEEP, DEFINITION, DIAGRAM, HTML, IMAGE, INDENT, INFO, LEFT, LONG,
-    MATH, OPENER, REOPENED, SEPARATOR, TICK, TITLE, UNPAIRED,
+    ADDRESS, BEHIND, BOM, CARRIED, CELLS, DEEP, DEFINITION, DIAGRAM, HTML, IMAGE, INDENT, INFO,
+    LEFT, LONG, MATH, OPENER, REOPENED, SEPARATOR, TICK, TITLE, UNPAIRED,
 };
 use super::read::{Form, Row, read_file};
 use super::{table, top};
@@ -250,6 +250,17 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
     ] {
         refused(&tree, name, text, MARK, line, form);
     }
+    tree.write("underlined.md", b"a [\n=\n](s) bad s ok\n");
+    failed_on(
+        "underlined.md",
+        tree.row(&row_on(
+            "underlined.md",
+            r#"[{"after": "s"}]"#,
+            &without("bad"),
+        )),
+        &[&refusal(3, CARRIED)],
+    );
+    assert_eq!(tree.document("underlined.md"), Err(refusal(3, CARRIED)));
     for (name, text, line, form) in [
         ("pictured.md", "x](![the-gate-holds](a.png))\n", 1, IMAGE),
         ("framed.md", "[x](![the-gate-holds](a.png))\n", 1, IMAGE),
@@ -276,15 +287,75 @@ fn a_mark_that_a_page_keeps_off_the_page_refuses_its_document() {
             "carried.md",
             "2. See [the\n3. step](a[b) c](the-gate-holds)\n",
             2,
-            OPENER,
+            CARRIED,
         ),
         (
             "carried-cell.md",
             "| a | b |\n| --- | --- |\n| See [the | step](a[b) c](the-gate-holds) |\n",
             3,
-            OPENER,
+            CARRIED,
         ),
         ("opened.md", "See [x](a\\\\[the-gate-holds) d.\n", 1, OPENER),
+        (
+            "underlined-lazy.md",
+            "> See [the\nstep, which a quote's\n===\nparagraph keeps\n> to its end](the-gate-holds).\n",
+            5,
+            CARRIED,
+        ),
+        (
+            "indented.md",
+            "> See [the\n>     >\n> step](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "tabbed.md",
+            "> See [the\n>\t   >\n> step](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "tab.md",
+            "See [the\n\t***\nstep](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "tab-column.md",
+            "See [the\n  \t- - -\nstep](the-gate-holds).\n",
+            3,
+            CARRIED,
+        ),
+        (
+            "deeper.md",
+            "> See [the\n> > step](the-gate-holds).\n",
+            2,
+            CARRIED,
+        ),
+        (
+            "nested-item.md",
+            "- See [the\n    - step](the-gate-holds).\n",
+            2,
+            CARRIED,
+        ),
+        (
+            "headed.md",
+            "> # See [the\n> step](the-gate-holds).\n",
+            2,
+            CARRIED,
+        ),
+        (
+            "column-moved.md",
+            "- > See [the\n> step](the-gate-holds).\n",
+            2,
+            CARRIED,
+        ),
+        (
+            "header.md",
+            "See [the\n| a](the-gate-holds) | b |\n| - | - |\n",
+            2,
+            CARRIED,
+        ),
     ] {
         refused(&tree, name, text, ANCHORED, line, form);
     }
@@ -523,7 +594,7 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
         ),
         (
             "lazy.md",
-            "> See [the\nstep, which a quote's\n===\nparagraph keeps\n> to its end](RB-x.md#the-gate-holds).\n",
+            "> See [the\nstep, which a quote's\nparagraph keeps\n> to its end](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
         (
@@ -547,23 +618,13 @@ fn a_mark_inside_a_link_s_destination_or_a_fence_s_info_string_alone_holds_no_pl
             "[]",
         ),
         (
-            "indented.md",
-            "> See [the\n>     >\n> step](RB-x.md#the-gate-holds).\n",
+            "numbered.md",
+            "2. Do x.\n3. See [the\n   step](RB-x.md#the-gate-holds).\n",
             "[]",
         ),
         (
-            "tabbed.md",
-            "> See [the\n>\t   >\n> step](RB-x.md#the-gate-holds).\n",
-            "[]",
-        ),
-        (
-            "tab.md",
-            "See [the\n\t***\nstep](RB-x.md#the-gate-holds).\n",
-            "[]",
-        ),
-        (
-            "column.md",
-            "See [the\n  \t- - -\nstep](RB-x.md#the-gate-holds).\n",
+            "celled.md",
+            "| a | b |\n| - | - |\n| x | [the step](RB-x.md#the-gate-holds) |\n",
             "[]",
         ),
         ("escapes.md", "See [a](b\\)the-gate-holds\\(c) d.\n", "[]"),

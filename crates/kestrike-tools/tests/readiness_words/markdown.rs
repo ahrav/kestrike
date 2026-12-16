@@ -46,6 +46,11 @@ pub(super) const TICK: &str = "a backtick inside a link's parentheses; a Markdow
      read writes a link's destination with no backtick, since a page reads the \
      destination ahead of the code span that the backtick opens for the reader";
 
+pub(super) const CARRIED: &str = "a `](` whose `[` stands in another cell of its table's row, or ahead of a line at \
+     which a page can end the paragraph; a Markdown document that the word tables \
+     read opens and closes a link's text in one cell and one paragraph, since a page \
+     shows the parentheses of a `](` whose `[` it reads in another";
+
 pub(super) const DEEP: &str = "a link whose parentheses nest more than 32 pairs of parentheses; a Markdown \
      document that the word tables read nests at most 32 pairs in a link's \
      parentheses, since a page reads no link at a deeper pair and can close the `[` \
@@ -181,8 +186,19 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
             .bytes()
             .take_while(|byte| CONTAINER.contains(byte))
             .any(|byte| byte == b'>');
+        let header = lines.get(index + 1).and_then(|next| delimiter(next));
+        let tabled = width.or(header).is_some() || delimiter(line).is_some();
+        let (marks, column, text) = quotes(line, brackets.first.is_none());
+        let text = text.trim_start_matches([' ', '\t']);
+        match brackets.first {
+            None if !text.is_empty() => brackets.first = Some((marks, column)),
+            Some(first) if tabled || !continues(text, (marks, column), first) => {
+                brackets.carried = brackets.open;
+            }
+            _ => {}
+        }
         let spans = spans(line).map_err(refused)?;
-        let linked = prose(line, &spans, &mut brackets).map_err(refused)?;
+        let linked = prose(line, &spans, tabled, &mut brackets).map_err(refused)?;
         veils.extend(
             linked
                 .into_iter()
@@ -190,13 +206,14 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         );
         if begins == Some(Begins::Heading) {
             brackets = Brackets::default();
+        } else if line.bytes().find(|byte| !CONTAINER.contains(byte)) == Some(b'#') {
+            brackets.carried = brackets.open;
         }
         if blank {
             width = None;
         } else if let Some(cells) = delimiter(line) {
             width = Some(width.map_or(cells, |open| open.min(cells)));
         }
-        let header = lines.get(index + 1).and_then(|next| delimiter(next));
         if let Some(cells) = width.or(header) {
             row(line, &spans, cells).map_err(refused)?;
         }
@@ -277,6 +294,65 @@ fn marks_alone(line: &str) -> bool {
         rest = behind.strip_prefix(' ').unwrap_or(behind);
     }
     rest.trim_matches([' ', '\t']).is_empty()
+}
+
+fn item(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let digits = bytes
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    match bytes {
+        [b'-' | b'*' | b'+', ..] => Some(1),
+        _ if (1..=9).contains(&digits) && matches!(bytes.get(digits), Some(b'.' | b')')) => {
+            Some(digits + 1)
+        }
+        _ => None,
+    }
+}
+
+fn quotes(line: &str, listed: bool) -> (usize, usize, &str) {
+    let mut rest = line;
+    let (mut count, mut column) = (0, 0);
+    loop {
+        let mark = rest.trim_start_matches(' ');
+        if rest.len() - mark.len() > 3 {
+            break;
+        }
+        if let Some(behind) = mark.strip_prefix('>') {
+            if count == 0 {
+                column = line.len() - mark.len();
+            }
+            count += 1;
+            rest = behind.strip_prefix(' ').unwrap_or(behind);
+        } else if let Some(behind) = item(mark)
+            .filter(|_| listed && count == 0)
+            .and_then(|length| mark[length..].strip_prefix(' '))
+        {
+            rest = behind;
+        } else {
+            break;
+        }
+    }
+    (count, column, rest)
+}
+
+fn continues(text: &str, marks: (usize, usize), first: (usize, usize)) -> bool {
+    if marks.0 > first.0 || (marks.0 > 0 && marks.1 != first.1) {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let ruled = |mark: u8| {
+        bytes
+            .iter()
+            .all(|&byte| byte == mark || matches!(byte, b' ' | b'\t'))
+    };
+    let apart = |at: usize| matches!(bytes.get(at), None | Some(b' ' | b'\t'));
+    match bytes.first() {
+        None | Some(b'>' | b'#') => false,
+        Some(&mark @ (b'=' | b'-' | b'*' | b'_')) if ruled(mark) => false,
+        Some(_) => item(text).is_none_or(|length| !apart(length)),
+    }
 }
 
 /// `opens` returns the fence that `line`, a line outside a fenced block, opens, and `None` for a
@@ -404,8 +480,10 @@ fn closer(bytes: &[u8], mut at: usize, length: usize) -> Option<usize> {
 struct Brackets {
     open: usize,
     dead: usize,
+    carried: usize,
     fresh: bool,
     quoted: bool,
+    first: Option<(usize, usize)>,
 }
 
 /// For a line outside a fenced block, `prose` returns the byte range of each link's destination:
@@ -414,6 +492,7 @@ struct Brackets {
 fn prose(
     line: &str,
     spans: &[Range<usize>],
+    tabled: bool,
     brackets: &mut Brackets,
 ) -> Result<Vec<Range<usize>>, &'static str> {
     let bytes = line.as_bytes();
@@ -450,12 +529,19 @@ fn prose(
             (b'$', _) => {
                 return Err(MATH);
             }
+            (b'|', _) if tabled && separates(bytes, at) => brackets.carried = brackets.open,
             (b'[', _) if !escaped(bytes, at) => {
                 brackets.fresh |= brackets.dead > 0;
                 brackets.open += 1;
             }
             (b']', next) if brackets.open > 0 && !escaped(bytes, at) => {
                 brackets.open -= 1;
+                if brackets.open < brackets.carried {
+                    if next == Some(&b'(') {
+                        return Err(CARRIED);
+                    }
+                    brackets.carried = brackets.open;
+                }
                 if brackets.open < brackets.dead {
                     if brackets.fresh && next == Some(&b'(') {
                         return Err(REOPENED);
