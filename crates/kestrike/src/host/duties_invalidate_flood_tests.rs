@@ -423,28 +423,49 @@ fn restart_serves(volume: (Shared, Media), registry: Control) -> Vec<Fetched> {
     )
 }
 
-/// A tenure that opens and ends with no INVALIDATE leaves objects 1 to 4 to its restart, which serves each.
-#[test]
-fn a_restart_behind_a_quiet_tenure_serves_its_residents() {
+/// One tenure that acknowledges `count` INVALIDATEs of drawn keys and ends 40 turns later, and what its restart
+/// reads for objects 1 to 4.
+fn restart_behind(count: u64) -> Vec<Fetched> {
     let (volume, registry) = staged_over(warm_volume(), |mut stage| {
         let (mut duties, _) = flood_duties(&stage);
         let kept = (
             (stage.store.clone(), stage.media.clone()),
             stage.registry.clone(),
         );
-        let mut opened = 0;
+        let (mut issued, mut draw, mut acked, mut rest) = (0_u64, 1_u64, 0_u64, 0_u32);
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
                 let exit = duties.turn(owner, now);
-                opened += u32::from(duties.open == Open::Opened);
-                exit.or((opened > 40).then_some(Exit::Stopped))
+                if exit.is_some() || duties.open != Open::Opened {
+                    return exit;
+                }
+                acked += duties.acknowledged().len() as u64;
+                while issued < count {
+                    let entry = Keys::Drawn.entry(issued, pages(owner), &mut draw);
+                    let mut budget = WorkBudget::new(1024);
+                    owner
+                        .invalidate_interval(&entry.0, entry.1, 2, &mut budget)
+                        .expect("a held INVALIDATE");
+                    issued += 1;
+                }
+                rest += u32::from(acked == count);
+                (rest > 40).then_some(Exit::Stopped)
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(acked, count);
         kept
     });
-    assert_eq!(restart_serves(volume, registry), [Fetched::Complete; 4]);
+    restart_serves(volume, registry)
+}
+
+/// The restart behind a tenure that took no INVALIDATE serves objects 1 to 4, and so does the restart behind a
+/// tenure that acknowledged 20 INVALIDATEs of other keys, which leave both pages under their cap.
+#[test]
+fn a_restart_behind_a_tenure_under_its_pages_cap_serves_its_residents() {
+    assert_eq!(restart_behind(0), [Fetched::Complete; 4]);
+    assert_eq!(restart_behind(20), [Fetched::Complete; 4]);
 }
 
 /// INVALIDATEs of drawn keys until both of the fixture's pages read saturated. The tenure then refuses a local
