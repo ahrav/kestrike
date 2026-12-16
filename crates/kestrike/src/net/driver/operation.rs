@@ -58,7 +58,7 @@ pub enum Outcome {
     Acknowledged = 4,
     /// A put no send call was offered a frame of.
     NotStarted = 5,
-    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate whose session a READY replaced before its INVALIDATED was accepted, which may have applied.
+    /// A get that failed, with no byte; a put the owner settled as not published; an invalidate that a later session's READY ended, which may have applied: one whose session that READY replaced before the engine accepted its INVALIDATED, and one sent at the session generation's last value.
     Failed = 6,
     /// A get the owner refused under pressure.
     Pressure = 7,
