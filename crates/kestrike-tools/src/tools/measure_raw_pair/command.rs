@@ -24,7 +24,12 @@ plan prints the figures of the workload file that the raw cases of the cache cra
 line each: object_bytes, metadata_bytes, population_objects, volume_gib, concurrency, steady_s, saturation_s
 and raw_flush, each name and its values separated by single spaces.
 A workload file is read up to 1 MiB, and one whose open part, requests_per_second times steady_s, holds more
-than 33554432 rows is refused: a part of a raw samples file holds no more. Exit 0 once the output is written
+than 33554432 rows is refused: a part of a raw samples file holds no more. A workload whose tape holds more
+than 33554432 rows in a section is refused as well: requests_per_second times the longer of steady_s and
+restart_span_s in its open section, or population_objects in each of its two others. The tool holds the
+tape's text whole where it builds the tape again, and at that count the text of the rows is under 3 GB:
+33554432 rows of at most 28, 34 and 27 bytes in the load, the open and the saturation section, in a buffer
+that grows by doubling. Exit 0 once the output is written
 whole. Exit 1 for an input refused or unread, with standard output empty. Exit 2 for a usage fault or a
 target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments. Exit 3 where the duplication of
 standard output or a write of the output returns an error.";
@@ -35,11 +40,13 @@ pub enum Word {
 }
 
 /// The workload `bytes` hold, where a raw case's file of it would be read: the workload reader takes the bytes,
-/// and the open part holds no more rows than a part of a raw samples file may.
+/// the open part holds no more rows than a part of a raw samples file may, and no section of the workload's
+/// tape holds more rows than that.
 ///
 /// # Errors
 ///
-/// The workload reader's refusal, and the count of an open part above a part's rows, each as its sentence.
+/// The workload reader's refusal, the count of an open part above a part's rows and the count of a section of
+/// the tape above them, each as its sentence.
 fn admitted(bytes: &[u8]) -> Result<Workload, String> {
     let workload = Workload::read(bytes).map_err(|refusal| refusal.to_string())?;
     schedule::open_rows(&workload).map_err(|unbuilt| unbuilt.to_string())?;

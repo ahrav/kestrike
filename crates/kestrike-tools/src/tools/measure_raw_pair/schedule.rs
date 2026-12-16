@@ -5,12 +5,17 @@
 //!
 //! A part of a raw samples file holds at most `bounds::COUNT_MAX` rows, and its open part holds
 //! `requests_per_second * steady_s` rows: [`open_rows`] refuses a workload above that count, and
-//! [`Schedule::of`] refuses it before it builds the tape.
+//! [`Schedule::of`] refuses it before it builds the tape. The same count bounds each section of the tape the
+//! tool builds: its open section holds `requests_per_second * max(steady_s, restart_span_s)` rows and each of
+//! its two other sections a row for each object of the population, and a workload that gives a section more
+//! rows is refused by the same two, ahead of the tape.
 //!
 //! A schedule holds 16 bytes for each open row of the steady span, and a byte for each object of the population
 //! in each of the two other sections. While it is built, the tape's text is held whole, since the digest is
-//! taken of all of it: about 30 bytes for each row of the tape's open section, which holds
-//! `requests_per_second * max(steady_s, restart_span_s)` rows, and for each object of the population twice. The
+//! taken of all of it. A row of the load section takes at most 28 bytes of that text, one of the open section
+//! 34 and one of the saturation section 27, where a section holds at most `bounds::COUNT_MAX` rows: a key
+//! below twice that count has eight digits, an offset below 86,400 seconds eleven and a class two. So the
+//! text of the rows is under 3 GB, 33,554,432 times 89 bytes, in a buffer that grows by doubling. The
 //! text is read a line at a time and dropped as the schedule is returned.
 
 use std::fmt;
@@ -49,6 +54,12 @@ pub struct Schedule {
 pub enum Unbuilt {
     /// The workload's open part holds this many rows, more than the `bounds::COUNT_MAX` of a part.
     Rows(u64),
+    /// The open section of the workload's tape holds this many rows, `requests_per_second` times the longer of
+    /// `steady_s` and `restart_span_s`, more than the `bounds::COUNT_MAX` the tool builds a section of.
+    Open(u128),
+    /// The workload's population holds this many objects, and the tape's load and saturation sections a row
+    /// for each, more than the `bounds::COUNT_MAX` the tool builds a section of.
+    Population(u64),
     /// The tape is not printed. [`Schedule::of`] reports [`TapeError::Seed`] itself, ahead of the tape, for a
     /// seed that is none of the workload's; any other value is what `measure::tape::write` returned.
     Tape(TapeError),
@@ -64,6 +75,16 @@ impl fmt::Display for Unbuilt {
                 "the open part holds {rows} rows, requests_per_second times steady_s, and a part of a raw \
                  samples file holds at most {COUNT_MAX}"
             ),
+            Unbuilt::Open(rows) => write!(
+                f,
+                "the tape's open section holds {rows} rows, requests_per_second times the longer of steady_s \
+                 and restart_span_s, and the tool builds a tape of at most {COUNT_MAX} rows a section"
+            ),
+            Unbuilt::Population(rows) => write!(
+                f,
+                "the tape's load and saturation sections hold {rows} rows each, population_objects, and the \
+                 tool builds a tape of at most {COUNT_MAX} rows a section"
+            ),
             Unbuilt::Tape(TapeError::Seed) => write!(f, "the seed is none of the workload's seeds"),
             Unbuilt::Tape(TapeError::Write(error)) => write!(f, "the tape is not written: {error}"),
         }
@@ -71,21 +92,35 @@ impl fmt::Display for Unbuilt {
 }
 
 /// The rows of the open part of `workload`: `requests_per_second * steady_s`, which the workload reader's
-/// bounds keep inside `u64`.
+/// bounds keep inside `u64`. The workload is one whose tape the tool builds: no section of that tape holds more
+/// rows than a part of a raw samples file.
 ///
 /// # Errors
 ///
-/// [`Unbuilt::Rows`] where a part of a raw samples file holds fewer rows than that.
+/// [`Unbuilt::Rows`] where a part of a raw samples file holds fewer rows than the open part's;
+/// [`Unbuilt::Open`] where the tape's open section, which runs for the longer of `steady_s` and
+/// `restart_span_s`, holds more rows than a part; and [`Unbuilt::Population`] where the population holds more
+/// objects than a part holds rows. They are judged in that order.
 pub fn open_rows(workload: &Workload) -> Result<u64, Unbuilt> {
     open_rows_within(workload, COUNT_MAX)
 }
 
-/// [`open_rows`] with `cap` as the most rows a part holds.
+/// [`open_rows`] with `cap` as the most rows a part and a section of the tape hold.
 fn open_rows_within(workload: &Workload, cap: u64) -> Result<u64, Unbuilt> {
-    let rows = workload.requests_per_second() * workload.steady_s();
-    match rows <= cap {
+    let rate = workload.requests_per_second();
+    let rows = rate * workload.steady_s();
+    if rows > cap {
+        return Err(Unbuilt::Rows(rows));
+    }
+    let span_s = workload.steady_s().max(workload.restart_span_s());
+    let open = u128::from(rate) * u128::from(span_s);
+    if open > u128::from(cap) {
+        return Err(Unbuilt::Open(open));
+    }
+    let population = workload.population_objects();
+    match population <= cap {
         true => Ok(rows),
-        false => Err(Unbuilt::Rows(rows)),
+        false => Err(Unbuilt::Population(population)),
     }
 }
 
@@ -202,8 +237,9 @@ impl Schedule {
     /// # Errors
     ///
     /// [`Unbuilt::Tape`] with [`TapeError::Seed`] where `seed` is none of the workload's seeds, whatever the
-    /// workload's count of rows, and [`Unbuilt::Rows`] for a workload whose open part holds more rows than a
-    /// part may. Both stand ahead of the tape: no line of it is printed.
+    /// workload's count of rows, and what [`open_rows`] refuses: a workload whose open part holds more rows
+    /// than a part may, or whose tape holds more rows in a section. All stand ahead of the tape: no line of it
+    /// is printed.
     ///
     /// # Panics
     ///
@@ -219,9 +255,9 @@ impl Schedule {
         })
     }
 
-    /// [`of`](Self::of) with `cap` as the most rows a part holds and `print` as the tape's writer. The seed and
-    /// the count of rows are held ahead of `print`, which is not called for a seed or a workload that is
-    /// refused.
+    /// [`of`](Self::of) with `cap` as the most rows a part and a section of the tape hold and `print` as the
+    /// tape's writer. The seed and the counts of rows are held ahead of `print`, which is not called for a seed
+    /// or a workload that is refused.
     ///
     /// # Panics
     ///

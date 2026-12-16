@@ -324,6 +324,94 @@ fn a_workload_whose_open_part_holds_more_rows_than_a_part_may_is_refused_ahead_o
     assert_eq!(seed.to_string(), "the seed is none of the workload's seeds");
 }
 
+/// The fixture workload with `population` objects, `rate` requests a second, a steady span of `steady_s`
+/// seconds and a restart span of `restart_span_s`.
+fn shaped(population: u64, rate: u64, (steady_s, restart_span_s): (u64, u64)) -> Workload {
+    let text = fixture::paced(rate, steady_s)
+        .replace(
+            "\"population_objects\":64",
+            &format!("\"population_objects\":{population}"),
+        )
+        .replace(
+            "\"restart_span_s\":2",
+            &format!("\"restart_span_s\":{restart_span_s}"),
+        );
+    Workload::read(text.as_bytes()).expect("the workload reads")
+}
+
+/// The tool builds a tape of at most 33,554,432 rows a section, the count of a part's rows. The tape's open
+/// section runs for the longer of `steady_s` and `restart_span_s`: a workload whose restart span gives it
+/// exactly that count is taken and one of a row more is refused with a sentence, though its steady rows are
+/// few. The two other sections hold a row for each object of the population: a population of exactly that
+/// count is taken and one of an object more is refused. The widest workload the reader admits, 86,400,000,000
+/// rows by its restart span, is refused as well. Each refusal stands ahead of the tape: under a smaller cap
+/// the fixture's tape is printed once where a section holds exactly the cap, and the writer is not called
+/// where the open section or the population holds a row more. The count of the open part's own rows is judged
+/// first.
+#[test]
+fn a_workload_whose_tape_holds_more_rows_in_a_section_than_a_part_is_refused_ahead_of_its_tape() {
+    assert!(matches!(
+        open_rows(&shaped(64, 524_288, (1, 64))),
+        Ok(524_288)
+    ));
+    let over = open_rows(&shaped(64, 133_683, (1, 251))).unwrap_err();
+    assert!(matches!(over, Unbuilt::Open(33_554_433)));
+    assert_eq!(
+        over.to_string(),
+        "the tape's open section holds 33554433 rows, requests_per_second times the longer of steady_s and \
+         restart_span_s, and the tool builds a tape of at most 33554432 rows a section"
+    );
+    let widest = open_rows(&shaped(64, 1_000_000, (1, 86_400)));
+    assert!(matches!(widest, Err(Unbuilt::Open(86_400_000_000))));
+    assert!(matches!(
+        open_rows(&shaped(33_554_432, 500, (6, 2))),
+        Ok(3000)
+    ));
+    let over = open_rows(&shaped(33_554_433, 500, (6, 2))).unwrap_err();
+    assert!(matches!(over, Unbuilt::Population(33_554_433)));
+    assert_eq!(
+        over.to_string(),
+        "the tape's load and saturation sections hold 33554433 rows each, population_objects, and the tool \
+         builds a tape of at most 33554432 rows a section"
+    );
+    let both = open_rows(&shaped(33_554_433, 133_683, (251, 1)));
+    assert!(
+        matches!(both, Err(Unbuilt::Rows(33_554_433))),
+        "the open part's rows first"
+    );
+    let both = open_rows(&shaped(33_554_433, 133_683, (1, 251)));
+    assert!(
+        matches!(both, Err(Unbuilt::Open(33_554_433))),
+        "the open section ahead of the population"
+    );
+    let unprinted = |_: &mut dyn Write| -> Result<(), TapeError> { panic!("the tape is printed") };
+    // A restart span of six seconds over a steady span of two: 1,000 steady rows and 3,000 rows of the open
+    // section.
+    let restart = shaped(64, 500, (2, 6));
+    let mut printed = 0;
+    let most = Schedule::built(&restart, 3, 3000, |mut out| {
+        printed += 1;
+        tape::write(&restart, 3, &mut out)
+    });
+    let most = most.expect("a tape whose open section holds exactly the cap is built");
+    assert_eq!((most.open().len(), printed), (1000, 1));
+    let refused = Schedule::built(&restart, 3, 2999, unprinted);
+    assert!(matches!(refused, Err(Unbuilt::Open(3000))));
+    // A population of 3,001 objects over the fixture's 3,000 open rows.
+    let peopled = shaped(3001, 500, (6, 2));
+    let mut printed = 0;
+    let most = Schedule::built(&peopled, 3, 3001, |mut out| {
+        printed += 1;
+        tape::write(&peopled, 3, &mut out)
+    });
+    let most = most.expect("a tape whose population holds exactly the cap is built");
+    assert_eq!((most.open().len(), printed), (3000, 1));
+    let refused = Schedule::built(&peopled, 3, 3000, unprinted);
+    assert!(matches!(refused, Err(Unbuilt::Population(3001))));
+    let refused = Schedule::built(&peopled, 4, 3000, unprinted);
+    assert!(matches!(refused, Err(Unbuilt::Tape(TapeError::Seed))));
+}
+
 /// A schedule holds the counts of rows its workload names, which the reader follows: the open part's count, and
 /// a row or more in each cycle of a rate part. A tape that gives the fixture workload two open rows and one row
 /// in each other section is held to those counts alone, and one that lacks its saturation section gives no row
