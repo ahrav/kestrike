@@ -1505,6 +1505,9 @@ where
                 kept(&rig, volume, &what)
             }
             Held::Owner(owner) => kept(&rig, owner, "shutdown"),
+            // A custody whose release unwound was dropped in the frame that unwound, the driver with it: no
+            // stop of it is proven, whatever the transport that is left.
+            Held::Unwound(_) => Err(Cut::unproven("release unwound")),
             // An end that parks with no disk hands over its transport alone. The gated transport is the
             // in-memory link, which holds no device. This stop answers from every source the tenure's result
             // reads: where the connect left a driver's start with its stop unproven or unfinished, or the rig
