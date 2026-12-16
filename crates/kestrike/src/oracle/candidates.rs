@@ -368,7 +368,10 @@ fn closed_before(rows: &[&Row], row: &Row, log: &ActivationLog) -> bool {
 /// activated tenure from its place's floor up to its latest whose cache had
 /// not closed before it was invoked and, for a publication, whose timeline
 /// had not reached its deadline before it was invoked or at its own
-/// sample. Empty for every other row. Live rows alone count as evidence,
+/// sample. If a publication's deadline has elapsed by second 0, the
+/// result is empty and the search explores only its refused branch:
+/// every segment's clock starts at second 0. Empty for every
+/// other row. Live rows alone count as evidence,
 /// as the key search reads them, so retention and the search agree on
 /// every effect's landings.
 pub(crate) fn landings(rows: &[&Row], row: &Row, log: &ActivationLog) -> Vec<Tenure> {
@@ -379,7 +382,7 @@ pub(crate) fn landings(rows: &[&Row], row: &Row, log: &ActivationLog) -> Vec<Ten
     let lapsed = |sample: Option<u64>| {
         sample.is_some_and(|sample| expired(row.deadline, Some(ClockSample::Seconds(sample))))
     };
-    if publication && lapsed(row.sample()) {
+    if publication && (lapsed(row.sample()) || lapsed(Some(0))) {
         return Vec::new();
     }
     let candidates: Vec<Tenure> = match log.place(row) {

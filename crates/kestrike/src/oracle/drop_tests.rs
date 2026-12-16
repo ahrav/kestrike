@@ -6011,3 +6011,54 @@ fn the_only_restore_of_a_warm_tenure_that_spans_its_hit_holds_the_member_before_
     let (behind, hit) = spanning(false);
     assert!(revived_at(&behind, hit), "{:?}", check(&behind));
 }
+
+fn captured_ahead_of_a_pending_publication(deadline: Option<u64>) -> (History, OpId) {
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    let entry = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    let other = s.begin_publish(K, B, BODY, deadline);
+    s.close_custody(other, timed_out);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.lookup(K, MISSING, None);
+    (s.finish(), entry)
+}
+
+/// Every segment's clock starts at second 0, so the key model lands no publication whose deadline is second
+/// 0, and such a publication of another label takes no captured entry out of the retained set.
+#[test]
+fn a_pending_publication_whose_deadline_has_passed_at_second_0_leaves_the_captured_entry_retained()
+{
+    let judged = |deadline: Option<u64>| {
+        let (history, entry) = captured_ahead_of_a_pending_publication(deadline);
+        let rows: Vec<_> = history.rows().iter().collect();
+        let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+        let other = (rows.iter())
+            .find(|row| row.kind == ActionKind::Publish && row.label == Some(B))
+            .expect("the publication of the other label");
+        let capture = (rows.iter())
+            .find(|row| row.kind == ActionKind::Captured)
+            .expect("the capture");
+        assert!(other.pending_effect() && !other.evidence.is_recovery());
+        assert_eq!((other.deadline, other.sample()), (deadline, None));
+        assert_eq!((other.key(), log.tag(other)), (Some(K), Tenure::INITIAL));
+        assert!(capture.responded < other.invoked);
+        assert!(!rows.iter().any(|row| row.kind == ActionKind::Restore));
+        (check(&history), entry)
+    };
+    let (lost, entry) = judged(Some(0));
+    let Verdict::Violation(failed) = lost else {
+        panic!("a publication that cannot land: {lost:?}");
+    };
+    assert_eq!(
+        (failed.obligation, failed.rule, failed.op),
+        (Obligation::Restart, LOST, entry)
+    );
+    for landing in [None, Some(1)] {
+        let (excused, _) = judged(landing);
+        assert!(
+            matches!(excused, Verdict::Pass(_)),
+            "{landing:?}: {excused:?}"
+        );
+    }
+}
