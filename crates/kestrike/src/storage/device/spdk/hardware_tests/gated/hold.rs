@@ -13,7 +13,8 @@
 //!   sync pass on without it. A line that unwinds latches as one that fails, and so does a line due on a record
 //!   whose name no longer holds its file, alone and at the length its lines left.
 //! - PASS-THROUGH: With no latch, every call reaches the inner driver unchanged, and each completion is handed on
-//!   at most once, with the status and in the order the inner driver gave it.
+//!   at most once, with the status and in the order the inner driver gave it. What an inner pick pushed is handed
+//!   on ahead of that pick's unwind.
 //! - ONE-RECORD-A-CYCLE: Under an instant, a tenure records only where no entry stands at the record's name, and
 //!   runs unrecorded beside the record of its own run, cycle and instant; any other entry there is a refused
 //!   input. A command that names no instant reads no record.
@@ -155,7 +156,8 @@ pub(crate) fn armed(
     match standing(dir)? {
         None => Ok(Armed::First(instant)),
         Some(header) if (header.run.as_str(), header.cycle) != (run, cycle) => Err(format!(
-            "{WRITES} is of run {} and cycle {}: the wipe removes it ahead of a cycle's first start",
+            "{WRITES} is of run {} and cycle {}: a wipe removes it ahead of a cycle's first start, once no \
+             command or owner still uses the state directory",
             header.run, header.cycle
         )),
         Some(header) if header.instant != instant => Err(format!(
@@ -297,10 +299,9 @@ pub(crate) struct HoldAt<D> {
     writes: Rc<RefCell<Writes>>,
     passed: Vec<Passed>,
     /// Completions the inner driver gave that the caller's sink has not taken, in the inner driver's order: a
-    /// write's completion whose line did not sync, one the sink had no room for, and what a pick that unwound
-    /// left in `fresh`.
+    /// write's completion whose line did not sync or unwound, and one the sink had no room for.
     picked: VecDeque<Completion>,
-    /// The buffer of one pick from the inner driver, of the queue depth's capacity.
+    /// The buffer of one pick from the inner driver, of the queue depth's capacity. It is empty between picks.
     fresh: Vec<Completion>,
 }
 
@@ -316,7 +317,22 @@ impl<D: Disk> HoldAt<D> {
         }
     }
 
+    /// `into_inner` gives the inner driver up for its stop. The caller extracts it only once every command it
+    /// submitted through the wrapper has had its completion handed on, or a quiesce returned `Stopped`, and then
+    /// neither wraps the driver again nor submits to it or picks from it: the writes the wrapper passed on and
+    /// the completions it picked are known to it alone, so another wrapper over the driver would hand a write's
+    /// completion on with no line. The wrapper checks the part of that rule it can see; a read or a reservation
+    /// command still with the inner driver is the caller's to exclude.
+    ///
+    /// # Panics
+    ///
+    /// Where the wrapper holds a write it passed on whose completion it has not handed on, or a completion it
+    /// picked: a caller that released its driver idle, or stopped it, leaves neither.
     pub(crate) fn into_inner(self) -> D {
+        assert!(
+            self.passed.is_empty() && self.picked.is_empty() && self.fresh.is_empty(),
+            "a wrapper that owes a write's line or a picked completion gives up no driver"
+        );
         self.disk
     }
 
@@ -480,12 +496,24 @@ unsafe impl<D: Disk> Disk for HoldAt<D> {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        // What an inner pick that unwound left in `fresh` joins the queue ahead of this pick's completions.
-        self.picked.extend(self.fresh.drain(..));
-        let mut inner = CompletionSink::new(&mut self.fresh, sink.remaining());
-        self.disk.pick_completions(&mut inner);
-        self.picked.extend(self.fresh.drain(..));
+        // What an earlier pick left queued goes first, so no unwind of the inner driver keeps it back.
         self.handed(sink);
+        let unwound = {
+            let mut inner = CompletionSink::new(&mut self.fresh, sink.remaining());
+            let disk = &mut self.disk;
+            let pick = std::panic::AssertUnwindSafe(|| disk.pick_completions(&mut inner));
+            std::panic::catch_unwind(pick).err()
+        };
+        // What the inner pick pushed is handed on, each write's completion behind its synced line, whether or not
+        // the pick then unwound: a caller that catches the unwind finds in its sink what a bare driver left there.
+        self.picked.extend(self.fresh.drain(..));
+        let Some(payload) = unwound else {
+            return self.handed(sink);
+        };
+        // The caller is handed the inner pick's own unwind. A line that unwinds while that pick's pushes are handed
+        // on has latched the record and left its completion queued, and its payload gives way.
+        let _ = crate::storage::contain(|| self.handed(sink));
+        std::panic::resume_unwind(payload);
     }
 
     fn admit_medium(&mut self, gate: &Fenced) {
@@ -571,6 +599,8 @@ impl<'a, R: CellRig<'a>, W: Inside<'a, R>> Inside<'a, R> for Recording<W> {
         recapped(held, bytes)
     }
 
+    /// `unwrap` takes the wrapper off a driver the gated owner hands back for its stop: one its table released
+    /// idle or stopped, as [`HoldAt::into_inner`] requires and, for the wrapper's own state, checks.
     fn unwrap(&mut self, disk: Capped<Self::Inner>) -> R::Disk {
         let bytes = disk.geometry().capacity;
         let inner = recapped(disk.into_inner().into_inner(), bytes);

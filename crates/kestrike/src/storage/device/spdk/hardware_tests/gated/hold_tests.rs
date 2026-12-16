@@ -28,9 +28,9 @@ use crate::storage::device::sim::{
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena, arena_with, attached, config_for};
 use crate::storage::{
-    CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, DeviceStatus, Disk,
-    Fenced, IO_UNIT, Operation, PoolKind, QuiesceStatus, RefusalReason, ReservationCommand,
-    SubmitRefusal,
+    CommandTable, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange,
+    DeviceStatus, Disk, DmaRange, EngineBudget, Fenced, IO_UNIT, Operation, PoolKind,
+    QuiesceStatus, RefusalReason, ReservationCommand, SubmitRefusal, Terminal,
 };
 
 const UNIT: u64 = IO_UNIT as u64;
@@ -747,6 +747,272 @@ fn a_line_that_unwinds_latches_the_record_and_loses_no_completion() {
     );
     control.set_quiesce(QuiesceMode::Reset);
     assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+}
+
+/// The payload of the unwind an armed [`Unwinding`] raises.
+const UNWOUND: &str = "a pick that unwinds behind its pushes";
+
+/// A driver that forwards to the simulated device inside it and, once armed, unwinds behind one pick the device
+/// answered, with that pick's pushes standing in the sink.
+struct Unwinding {
+    disk: SimDisk,
+    armed: Rc<Cell<bool>>,
+}
+
+// SAFETY: every call reaches the simulated device unchanged, whose contract covers it, and an armed pick unwinds
+// behind the device's pushes, which changes nothing the device reported.
+unsafe impl Disk for Unwinding {
+    fn geometry(&self) -> DeviceGeometry {
+        self.disk.geometry()
+    }
+
+    unsafe fn submit_read(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: the caller holds the simulated device's `submit_read` preconditions for the unchanged arguments.
+        unsafe { self.disk.submit_read(token, device, memory) }
+    }
+
+    unsafe fn submit_write(
+        &mut self,
+        token: CommandToken,
+        device: DeviceRange,
+        memory: DmaRange,
+    ) -> Result<(), SubmitRefusal> {
+        // SAFETY: the caller holds the simulated device's `submit_write` preconditions for the unchanged arguments.
+        unsafe { self.disk.submit_write(token, device, memory) }
+    }
+
+    fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.disk.pick_completions(sink);
+        if self.armed.take() {
+            std::panic::panic_any(UNWOUND);
+        }
+    }
+
+    fn quiesce(&mut self) -> QuiesceStatus {
+        self.disk.quiesce()
+    }
+}
+
+/// One script over `disk`, whose inner driver is an [`Unwinding`] that `armed` arms: a write and a read the
+/// device completes, a pick that unwinds behind both pushes, and a second pick. The unwind the caller catches
+/// is the inner driver's own. It calls `caught` at the unwind and returns what the sink held there and what it
+/// held behind the second pick.
+fn unwound<D: Disk>(
+    disk: &mut D,
+    control: &SimControl,
+    armed: &Cell<bool>,
+    caught: &dyn Fn(),
+) -> [Vec<Completion>; 2] {
+    let arena = arena();
+    let write = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let read = arena.acquire(PoolKind::ReadResponse).unwrap();
+    let memory = write.range(UNIT as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffers only on this thread inside driver and control calls, and both commands complete ahead of the buffers' drop.
+    unsafe { disk.submit_write(token(1), units(9, 1), memory) }.unwrap();
+    let memory = read.range(UNIT as u32).unwrap();
+    // SAFETY: as for the write.
+    unsafe { disk.submit_read(token(2), units(ROOT_UNITS, 1), memory) }.unwrap();
+    control.tick(64);
+    armed.set(true);
+    let mut out = Vec::with_capacity(4);
+    let picked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        disk.pick_completions(&mut CompletionSink::new(&mut out, 4));
+    }));
+    let payload = picked.expect_err("the pick's unwind reaches the caller");
+    let own = payload.downcast_ref::<&str>();
+    assert_eq!(own, Some(&UNWOUND), "the inner driver's own unwind");
+    caught();
+    let at_unwind = out.clone();
+    disk.pick_completions(&mut CompletionSink::new(&mut out, 4));
+    [at_unwind, out]
+}
+
+/// The terminals a command table over `disk` delivers from a poll whose pick unwinds behind its pushes: whether
+/// each is a write's, and its status.
+fn polled<D: Disk>(disk: D, control: &SimControl, armed: &Cell<bool>) -> Vec<(bool, DeviceStatus)> {
+    let arena = arena();
+    let mut table = CommandTable::new(disk, &arena, 4, &mut EngineBudget::new(usize::MAX))
+        .unwrap_or_else(|(error, _)| panic!("{error:?}"));
+    let write = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let read = arena.acquire(PoolKind::ReadResponse).unwrap();
+    assert!(table.submit_write(write, units(9, 1)).is_ok());
+    assert!(table.submit_read(read, units(ROOT_UNITS, 1)).is_ok());
+    control.tick(64);
+    armed.set(true);
+    let mut out = Vec::with_capacity(4);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        table.poll(&mut out);
+    }));
+    assert!(
+        unwound.is_err(),
+        "the pick's unwind reaches the table's caller"
+    );
+    (out.iter())
+        .filter_map(|terminal| match terminal {
+            Terminal::Written { status, .. } => Some((true, *status)),
+            Terminal::Read { status, .. } => Some((false, *status)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// PASS-THROUGH across an inner pick that unwinds behind its pushes. The caller that catches the unwind finds in
+/// its sink what the bare driver left there, the write's completion and the read's, in the device's order. The
+/// write's completion stands there behind its durable line, and the next pick hands neither on a second time. A
+/// command table's poll delivers the same two terminals ahead of the unwind over the wrapper as over the bare
+/// driver.
+#[test]
+fn a_pick_that_unwinds_behind_its_pushes_hands_them_on_ahead_of_the_unwind() {
+    let driver = || {
+        let (disk, control) = attached(config_for(53));
+        let armed = Rc::new(Cell::new(false));
+        let unwinding = Unwinding {
+            disk,
+            armed: Rc::clone(&armed),
+        };
+        (unwinding, control, armed)
+    };
+    let (mut bare, control, armed) = driver();
+    let plain = unwound(&mut bare, &control, &armed, &|| {});
+    let (inner, control, armed) = driver();
+    let kept = Rc::new(Kept::default());
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
+    let mut held = HoldAt::new(inner, Rc::new(RefCell::new(writes)));
+    let lined = || {
+        let durable = kept.durable();
+        assert_eq!(stated(&durable, "completed"), [&json!(0)], "{durable:?}");
+    };
+    let recorded = unwound(&mut held, &control, &armed, &lined);
+    assert_eq!(recorded, plain, "the sink at the unwind and behind it");
+    let [at_unwind, behind] = plain;
+    let tokens: Vec<_> = at_unwind.iter().map(|done| done.token).collect();
+    assert_eq!(tokens.len(), 2, "{at_unwind:?}");
+    assert!(tokens.contains(&token(1)) && tokens.contains(&token(2)));
+    assert_eq!(behind, at_unwind, "nothing is handed on twice");
+    assert!(!held.lost());
+    let (bare, control, armed) = driver();
+    let plain = polled(bare, &control, &armed);
+    let (inner, control, armed) = driver();
+    let writes = Writes::over(Box::new(Journaled(Rc::new(Kept::default()))));
+    let held = HoldAt::new(inner, Rc::new(RefCell::new(writes)));
+    let recorded = polled(held, &control, &armed);
+    assert_eq!(recorded, plain, "the table's terminals ahead of the unwind");
+    assert_eq!(plain.len(), 2, "{plain:?}");
+}
+
+/// An inner pick's unwind stays the one its caller is handed where a line of that pick's pushes unwinds behind
+/// it. The record latches, the write's completion stays with the wrapper, and the next pick hands on the read's
+/// alone.
+#[test]
+fn an_inner_pick_s_unwind_reaches_the_caller_where_a_line_of_its_pushes_unwinds_too() {
+    let (disk, control) = attached(config_for(61));
+    let armed = Rc::new(Cell::new(false));
+    let inner = Unwinding {
+        disk,
+        armed: Rc::clone(&armed),
+    };
+    let kept = Rc::new(Kept::default());
+    let writes = Writes::over(Box::new(Journaled(Rc::clone(&kept))));
+    let writes = Rc::new(RefCell::new(writes));
+    let mut held = HoldAt::new(inner, Rc::clone(&writes));
+    // The write's own line syncs; the sync of its completion's line, which finds that line durable, unwinds.
+    *kept.ahead.borrow_mut() = Some(Box::new(|durable| {
+        assert!(stated(durable, "write").is_empty(), "a sync that unwinds");
+    }));
+    let latched = || {
+        *kept.ahead.borrow_mut() = None;
+        assert!(writes.borrow().latched(), "the line that unwound");
+    };
+    let [at_unwind, behind] = unwound(&mut held, &control, &armed, &latched);
+    let read: Vec<_> = behind.iter().map(|done| done.token).collect();
+    assert_eq!(read, [token(2)], "the write's completion stays withheld");
+    assert!(behind.starts_with(&at_unwind), "{at_unwind:?}");
+    assert!(stated(&kept.durable(), "completed").is_empty());
+    assert!(held.lost());
+    control.set_quiesce(QuiesceMode::Reset);
+    assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+}
+
+/// What a wrapper holds when its driver is asked of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Owed {
+    /// A write the device has not completed.
+    Queued,
+    /// A write's completion that a pick kept when its line unwound.
+    Kept,
+    /// A write's completion withheld behind a latch.
+    Withheld,
+    /// As `Kept`, behind a proven stop.
+    Stopped,
+    /// Nothing: the sink took the write's completion.
+    Nothing,
+}
+
+/// The wrapper gives its driver up only where it owes nothing. With a write still with the device, with a
+/// completion a pick kept when its line unwound, or with one a latch withholds, the extraction is refused: the
+/// driver's next wrapper would hand that write's completion on with no line. Behind a proven stop the kept
+/// completion is gone, so a pick hands nothing on and the record gains no line, and the driver comes out, as it
+/// does from a wrapper whose every completion the sink took.
+#[test]
+fn the_wrapper_gives_up_its_driver_only_where_it_owes_no_line_and_no_completion() {
+    let rows = [
+        Owed::Queued,
+        Owed::Kept,
+        Owed::Withheld,
+        Owed::Stopped,
+        Owed::Nothing,
+    ];
+    for owed in rows {
+        let Wrapped {
+            mut held,
+            control,
+            kept,
+            writes,
+        } = wrapped(config_for(59));
+        let arena = arena();
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let memory = buffer.range(UNIT as u32).unwrap();
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and no such call follows the extraction; the buffer outlives the wrapper.
+        unsafe { held.submit_write(token(1), units(9, 1), memory) }.unwrap();
+        let mut out = Vec::with_capacity(4);
+        if owed != Owed::Queued {
+            control.tick(64);
+        }
+        match owed {
+            Owed::Queued => {}
+            Owed::Kept | Owed::Stopped => {
+                let elsewhere = writes.borrow_mut();
+                let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    held.pick_completions(&mut CompletionSink::new(&mut out, 4));
+                }));
+                drop(elsewhere);
+                assert!(unwound.is_err() && !held.lost(), "{owed:?}");
+            }
+            Owed::Withheld | Owed::Nothing => {
+                kept.unsynced.set(owed == Owed::Withheld);
+                held.pick_completions(&mut CompletionSink::new(&mut out, 4));
+                assert_eq!(held.lost(), owed == Owed::Withheld, "{owed:?}");
+            }
+        }
+        if owed == Owed::Stopped {
+            control.set_quiesce(QuiesceMode::Reset);
+            assert_eq!(held.quiesce(), QuiesceStatus::Stopped);
+            held.pick_completions(&mut CompletionSink::new(&mut out, 4));
+        }
+        let handed = usize::from(owed == Owed::Nothing);
+        assert_eq!(out.len(), handed, "{owed:?}: {out:?}");
+        let durable = kept.durable();
+        assert_eq!(stated(&durable, "completed").len(), handed, "{owed:?}");
+        let extracted = std::panic::AssertUnwindSafe(move || drop(held.into_inner()));
+        let given = std::panic::catch_unwind(extracted).is_ok();
+        let owes_nothing = matches!(owed, Owed::Stopped | Owed::Nothing);
+        assert_eq!(given, owes_nothing, "{owed:?}");
+    }
 }
 
 /// LATCH where the record leaves its name. A creation whose entry moved ahead of the header's line feed is
