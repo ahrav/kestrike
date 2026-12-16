@@ -13,6 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 #[path = "../src/scratch.rs"]
+#[allow(
+    dead_code,
+    reason = "the program admits a private base alone, so this target makes its directories under the base `scratch()` prepares"
+)]
 mod scratch;
 
 /// A fresh 0700 directory under a private parent of this user's home: the
