@@ -603,6 +603,12 @@ fn a_step_of_the_wall_clock_moves_no_bound() {
         .fold(f64::MIN, f64::max);
     let observe = operator_seconds(&case, "observe_seconds");
     assert!(log.last().and_then(|l| l.time).expect("dated") >= shown + observe);
+    assert!(
+        case.stdout()
+            .contains("no longer watched: start the instance, then run restore. A start before "),
+        "a wall reading past the bound names no wait: {}",
+        case.stdout()
+    );
 
     let mut case = Case::new("step-back");
     case.faulted(

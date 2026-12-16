@@ -168,10 +168,15 @@ fn a_clean_run_sends_the_five_calls_in_order_writes_three_marks_and_exits_0() {
         "",
         "a clean run prints on standard output alone"
     );
+    let wait = (run_end + (2 * SKEW_SECONDS + 1) as f64 - case.plane.borrow().wall()).ceil();
+    assert!(
+        wait >= 1.0,
+        "premise: the run ends ahead of the bound, {wait}"
+    );
     let ended = format!(
         "host-stop-controller: {TARGET} stopped and observed for 45 s; the restoration is pending \
-         and the alarms are no longer watched: start the instance, then run restore. {bound} \
-         before the run window's end\n"
+         and the alarms are no longer watched: wait {wait:.0} s, then start the instance and run \
+         restore. {bound} before the run window's end\n"
     );
     assert!(case.stdout().ends_with(&ended), "{}", case.stdout());
     let last = log.last().expect("a call");

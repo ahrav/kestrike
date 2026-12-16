@@ -397,12 +397,14 @@ impl<S: Seam, F: Files> Controller<'_, '_, S, F> {
         let error = exact(member(run.package(), "clock_error_seconds"))
             .expect("the package check admitted the clock error");
         let margin = exact(&Number::from(2 * SKEW_SECONDS + 1).value()).expect("an integer");
-        let late = shown(&(&(&end + &margin) + &error));
+        let bound = &(&end + &margin) + &error;
+        let late = shown(&bound);
+        let next = next_act(bound.nearest() - self.wall());
         let mut line = Text::from(TOOL);
         line.push_text(run.instance());
         line.push_str(&format!(
             " stopped and observed for {} s; the restoration is pending and the alarms are no \
-             longer watched: start the instance, then run restore. A start before {late} may end \
+             longer watched: {next}. A start before {late} may end \
              the judge's observation before the run window's end",
             self.operator.observe_seconds()
         ));
@@ -779,6 +781,18 @@ pub(super) fn probe_refusal(root: &Path, error: &ProbeError) -> Halt {
             Text::from_os(root.as_os_str()),
             " can be linked to a mark's name",
         )),
+    }
+}
+
+/// `left` measures the seconds from the run's wall-clock reading to the printed start bound. For
+/// finite positive `left`, `next_act` recommends waiting `ceil(left)` seconds before starting the
+/// instance.
+fn next_act(left: f64) -> String {
+    let wait = left.ceil();
+    if wait.is_finite() && wait >= 1.0 {
+        format!("wait {wait:.0} s, then start the instance and run restore")
+    } else {
+        "start the instance, then run restore".to_owned()
     }
 }
 
