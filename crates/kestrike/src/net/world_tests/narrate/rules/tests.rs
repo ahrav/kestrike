@@ -5202,3 +5202,23 @@ fn an_include_cycle_fails_the_scan() {
         );
     }
 }
+
+#[test]
+fn a_deeply_nested_source_fails_the_scan_before_parsing() {
+    let depth = 100_000;
+    let source = format!(
+        "pub fn run() {{ Failure::Violation(0, \"deep\"); let _ = {}{}; }}",
+        "(".repeat(depth),
+        ")".repeat(depth)
+    );
+    assert_ast_refusal(
+        &ast_scan(&source),
+        "source nests delimiters deeper than 128",
+    );
+    let shallow = format!(
+        "pub fn run() {{ Failure::Violation(0, \"shallow\"); let _ = {}{}; }}",
+        "(".repeat(100),
+        ")".repeat(100)
+    );
+    assert_ast_rules(ast_scan(&shallow), &["shallow"]);
+}

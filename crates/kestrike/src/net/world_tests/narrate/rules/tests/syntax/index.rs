@@ -356,6 +356,15 @@ pub(super) fn parse(path: &str, text: &str) -> File {
         macro_block: None,
         macro_inline: String::new(),
     };
+    if let Ok(tokens) = text.parse::<TokenStream>()
+        && nesting(&tokens) > MAX_NESTING
+    {
+        index.error(
+            Span::call_site(),
+            format!("source nests delimiters deeper than {MAX_NESTING}"),
+        );
+        return index.file;
+    }
     match syn::parse_file(text) {
         Ok(file) if disabled(&file.attrs) => {
             for item in &file.items {
@@ -378,6 +387,25 @@ pub(super) fn parse(path: &str, text: &str) -> File {
 
 fn name(ident: &Ident) -> String {
     ident.unraw().to_string()
+}
+
+/// The parser and the token walkers recurse per nested group.
+const MAX_NESTING: usize = 128;
+
+/// The `pending` stack keeps the walk's call depth constant even when
+/// nesting exceeds `MAX_NESTING`.
+fn nesting(tokens: &TokenStream) -> usize {
+    let mut deepest = 0;
+    let mut pending = vec![(tokens.clone(), 0)];
+    while let Some((stream, depth)) = pending.pop() {
+        deepest = usize::max(deepest, depth);
+        for token in stream {
+            if let TokenTree::Group(group) = token {
+                pending.push((group.stream(), depth + 1));
+            }
+        }
+    }
+    deepest
 }
 
 fn rule_name(word: &str) -> bool {
