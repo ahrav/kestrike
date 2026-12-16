@@ -318,7 +318,8 @@ fn a_request_of_no_length_holds_one_slot_at_its_stamp() {
 /// Against the fixture's own workload file, whose tape's text holds more than 64 KiB, the
 /// fixture with one steady GET over, a saturation phase a microsecond short, a saturation row
 /// started at the phase's begin plus `saturation_s`, one more hit in
-/// its closing line, a steady fill left out, a fill of another key, or a fifth request in
+/// its closing line, a steady fill left out, the last steady row read as a miss with no fill
+/// behind it, a fill of another key, or a fifth request in
 /// flight in the load phase is refused for less than 4 KiB, and with a fifth request in
 /// flight in the saturation phase for less than 32 KiB, the two edges a row of the two sweeps.
 /// The command exits 1 with no line for each file.
@@ -365,6 +366,13 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
         edited(&base, |lines| drop(lines.remove(fill))),
         &[("fills", -1), ("read_back", -1)],
     );
+    let last = steady.end - 1;
+    let lost: i64 = member(&base[last], 7).parse().expect("a hit's compared");
+    let ending = with(&with(&base[last], 6, "\"miss\""), 7, "null");
+    let ending = closed(
+        edited(&base, |lines| lines[last] = ending),
+        &[("hits", -1), ("compared_bytes", -lost)],
+    );
     let row = |at: usize, what: &str| format!("line {}: {what}", at + 1);
     let flown = |phase: &str| {
         format!(
@@ -392,6 +400,7 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
             1 << 12,
         ),
         (WORKLOAD, unfilled, row(miss, UNFILLED), 1 << 12),
+        (WORKLOAD, ending, row(last, UNFILLED), 1 << 12),
         (
             WORKLOAD,
             raised(&base, fill, 4, 1),
@@ -460,8 +469,11 @@ fn a_point_that_reads_no_tape_row_is_refused_ahead_of_the_tape() {
 /// refused where the fixture's missed, with no fill behind it; a miss whose fill ended in an
 /// error; a saturation GET that missed, which gets no fill; and a load row intended ahead of
 /// its start, whose time from its intended send would hold a fifth request in flight and
-/// whose time from its start holds four; and a saturation GET started a microsecond ahead of
-/// the phase's begin plus `saturation_s` and ended behind it, in a phase that closes later.
+/// whose time from its start holds four; a saturation GET started a microsecond ahead of
+/// the phase's begin plus `saturation_s` and ended behind it, in a phase that closes later;
+/// and, in each closed loop, a request of no length on
+/// the row ahead of a request that starts at its stamp while three others span it, which holds
+/// four in flight and would hold five if the later row's start were counted beside it.
 #[test]
 fn the_schedule_takes_each_file_the_form_allows() {
     let base = driver();
@@ -501,6 +513,17 @@ fn the_schedule_takes_each_file_the_form_allows() {
         lines[last] = lasting;
         lines[closing] = counted(&base[closing], "end_us", |end| end + 10_000);
     });
+    // In the phase that starts at `first`, the fifth row ends later, so three requests span
+    // the start of the ninth, and the eighth starts and ends at that stamp.
+    let ahead = |first: usize, longer: u64| {
+        let stamp = |at: usize, place: usize| -> u64 {
+            let stamp = member(&base[at], place).parse();
+            stamp.expect("a stamp")
+        };
+        let held = with(&base[first + 4], 2, stamp(first + 4, 2) + longer);
+        let lines = edited(&base, |lines| lines[first + 4] = held);
+        instant(&lines, first + 7, stamp(first + 8, 1))
+    };
     let desk = Desk::new();
     for (lines, what) in [
         (driver_of(2), "the second seed's file"),
@@ -514,6 +537,14 @@ fn the_schedule_takes_each_file_the_form_allows() {
         (
             lasting,
             "a saturation GET started ahead of the deadline and ended behind it",
+        ),
+        (
+            ahead(load.start, 10),
+            "a load row of no length on the row ahead of a start at its stamp",
+        ),
+        (
+            ahead(saturation.start, 2_500),
+            "a saturation row of no length on the row ahead of a start at its stamp",
         ),
     ] {
         let ended = desk.lines(&lines, &[]);
