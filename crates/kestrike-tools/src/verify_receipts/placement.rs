@@ -5,10 +5,11 @@
 //! refuses a holder whose committed list holds a test its own job cites, so a holder's test
 //! that its job cites is an added one. [`Required`] reads the lists once for an admission and
 //! tells the two kinds apart by the catalog, and [`Required::resolved`] places one cited test of
-//! one job. A test that the committed list of a target of another crate than the job's holder
-//! holds belongs to that target alone: two committed lists that hold it leave it with no place,
-//! so no rule picks between them. A record of another job is judged where it was before such a
-//! list took the test: in the target of the holder whose job cites it.
+//! one job. A test that a record of the `workspace` job cites and that the committed list of a
+//! target of another crate than that job's holder holds belongs to that target alone: two
+//! committed lists that hold it leave it with no place, so no rule picks between them. A record
+//! of every other job is judged where it was before the rule: in the target of a holder that
+//! lists the test, or of the `workspace` holder where such a list took the test from it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,7 +18,7 @@ use super::shapes::check_shape;
 use super::values::{key, member, members};
 use crate::json::{Object, Text, Value};
 use crate::python;
-use crate::selector::cited_tests;
+use crate::selector::{WORKSPACE, cited_tests};
 use crate::text::text;
 
 /// A required target with its crate.
@@ -125,9 +126,10 @@ impl<'a> Required<'a> {
     /// `read` reads the `required` map of each crate under the inventory's `ordinary`. A
     /// holder's test that a record of its own job in `catalog` cites is one the declaration
     /// added, and every other test of a list is a committed one; `fuzz` names the lanes the
-    /// shape rule takes, and a record that rule fails cites nothing. A test that a holder's job
-    /// cites and the committed list of a target of another crate holds is one that list took
-    /// from the holder: the holder still answers for it to a record of another job.
+    /// shape rule takes, and a record that rule fails cites nothing. A test that the holder of
+    /// the job [`WORKSPACE`] does not list, that its job cites and that the committed list of a
+    /// target of another crate holds is one that list took from the holder: the holder still
+    /// answers for it to a record of another job.
     ///
     /// # Errors
     ///
@@ -162,12 +164,12 @@ impl<'a> Required<'a> {
                     }
                     continue;
                 };
-                let cited = match job {
+                let (cited, ruled) = match job {
                     Value::String(job) => {
                         lists.homes.insert(job, place);
-                        cited.get(job)
+                        (cited.get(job), *job == WORKSPACE)
                     }
-                    _ => None,
+                    _ => (None, false),
                 };
                 let names = holder(witnesses)?;
                 for name in &names {
@@ -175,7 +177,7 @@ impl<'a> Required<'a> {
                         lists.listed.entry(name.clone()).or_default().push(place);
                     }
                 }
-                holders.push((place, names, cited));
+                holders.push((place, names, cited.filter(|_| ruled)));
             }
         }
         for (place, names, cited) in holders {
@@ -196,18 +198,18 @@ impl<'a> Required<'a> {
         Ok(lists)
     }
 
-    /// `resolved` places `test` for a record of `job`. Where the committed list of a target of
-    /// another crate than the job's holder holds the test, the test belongs to that target if
-    /// no second committed list holds it, and to no target if one does. Every other test is
-    /// placed by a holder that answers for it: the job's own holder, else the last such holder
-    /// of that holder's crate, else the last such holder of the inventory; or by no rule. A job
-    /// that no holder names has no other crate, so no committed list takes its record's test
-    /// from the holder that answers for it.
+    /// `resolved` places `test` for a record of `job`. For the job [`WORKSPACE`], where the
+    /// committed list of a target of another crate than the job's holder holds the test, the
+    /// test belongs to that target if no second committed list holds it, and to no target if
+    /// one does. Every other test, and each test of a record of another job, is placed by a
+    /// holder that answers for it: the job's own holder, else the last such holder of that
+    /// holder's crate, else the last such holder of the inventory; or by no rule.
     pub(super) fn resolved(&self, test: &Text, job: &Text) -> Resolved<'a> {
         let listed = self.listed.get(test).map_or(&[][..], Vec::as_slice);
         let home = self.homes.get(job);
+        let ruled = home.filter(|_| *job == WORKSPACE);
         let abroad =
-            home.and_then(|home| listed.iter().position(|place| place.krate != home.krate));
+            ruled.and_then(|home| listed.iter().position(|place| place.krate != home.krate));
         let Some(abroad) = abroad else {
             let holders = self.held.get(test).map_or(&[][..], Vec::as_slice);
             let own = home.and_then(|home| {

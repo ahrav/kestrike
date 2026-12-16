@@ -16,11 +16,13 @@
 //! member: [`declare`] appends a missing `ignored` member and replaces an existing one in place. In
 //! the copy each required target that names a catalog job lists, behind its own tests, the tests that
 //! job's records cite, each once in the order the records cite them, without those another required
-//! target of its scope lists and those the registry ignores for it. For a required target of an
-//! ordinary crate, a cited test that a required target of another ordinary crate lists belongs to
-//! that crate and target and stays out as well; [`declare`] refuses one that a second required
-//! target lists too. A target of the `asan` entry takes no part in that rule: a cited test that an
-//! ordinary crate lists stays in its list. A document of another shape is a
+//! target of its scope lists and those the registry ignores for it. For the required target of an
+//! ordinary crate that names the `workspace` job, a cited test that a required target of another
+//! ordinary crate lists belongs to that crate and target and stays out as well; [`declare`] refuses
+//! one that a second required target lists too, and refuses a test that two required targets of
+//! the other crates both list, cited or not. A target that names another job, and a target of the
+//! `asan` entry, take no part in that rule: a cited test that an ordinary crate lists stays in
+//! their lists. A document of another shape is a
 //! fault that names the member and the value's type. [`declare`] reads the catalog when a required
 //! target names a job. In that case, [`declare`] reports a fault if the catalog is not a map or its
 //! `records` value is a number, a boolean or null, and refuses the catalog at its first record that
@@ -72,6 +74,10 @@ const FLEET_SCENARIOS: &str = "fleet-scenarios";
 
 /// The sanitized lane's entry.
 const ASAN: &str = "asan";
+
+/// The catalog job whose records may cite a test that a required target of another crate lists.
+/// Every other job's holder takes each test its records cite, as before that rule.
+pub(crate) const WORKSPACE: &str = "workspace";
 
 /// Each cfg that selects exact ignored tests of one target of one crate, with the entry it judges.
 const SCOPED: [(&str, &str); 1] = [("qemu", "qemu")];
@@ -931,11 +937,44 @@ fn abroad<'t, 'l>(
     Ok(abroad)
 }
 
+/// `twice` refuses an inventory in which two targets of `outside`, the required targets of the
+/// crates other than the holder's, both list one test, whether or not a record cites it: such a
+/// test could be placed in neither.
+///
+/// # Errors
+///
+/// `twice` returns [`Error::Refused`] with [`INVENTORY_MISMATCH`] for the least such test by the
+/// order of its text, with the two targets that list it in the order of `outside`.
+fn twice(outside: &[&Lister]) -> Result<(), Error> {
+    let mut listed: HashMap<&Text, &Lister> = HashMap::new();
+    let mut first: Option<(&Text, &Lister, &Lister)> = None;
+    for &lister in outside {
+        for &test in &lister.tests {
+            let Some(&earlier) = listed.get(test) else {
+                listed.insert(test, lister);
+                continue;
+            };
+            if first.is_none_or(|(least, ..)| test < least) {
+                first = Some((test, earlier, lister));
+            }
+        }
+    }
+    let Some((test, earlier, later)) = first else {
+        return Ok(());
+    };
+    let shown = |lister: &Lister| text!(lister.target, " of crate ", lister.krate);
+    let targets = text!(shown(earlier), " and ", shown(later));
+    let words = text!("the required targets ", targets, " both list ", test);
+    Err(refused(INVENTORY_MISMATCH, words))
+}
+
 /// `derived` returns the tests that catalog records contribute to `held[at]` for its job, or `None`
-/// when its `catalog` field is missing or falsy. A truthy non-string job value causes an error. A
+/// when its `catalog` field is missing or falsy. A truthy non-string job value causes an error. For
+/// the job [`WORKSPACE`], a
 /// cited test that a target of `outside`, the required targets of the other crates, lists is that
 /// target's test: `derived` leaves it out, and it is runnable on an architecture unless that
-/// target's own `unbuilt` list holds its module. Every other cited test is runnable on an
+/// target's own `unbuilt` list holds its module. Every other cited test, and each cited test of
+/// another job, is runnable on an
 /// architecture unless `ignored.of(held[at].target)` includes the test or its module is unbuilt
 /// there. For the module check, `derived` uses another target in `held` that lists the test, or falls
 /// back to `held[at]`.
@@ -943,8 +982,9 @@ fn abroad<'t, 'l>(
 /// # Errors
 ///
 /// `derived` returns [`Error::Refused`] with [`INVENTORY_MISMATCH`] for a test the target lists that
-/// the job's records cite, for the first cited test that a target of `outside` and a second required
-/// target both list, and for an architecture on which a job record that cites a test has no runnable
+/// the job's records cite, for the job [`WORKSPACE`] for the first cited test that a target of
+/// `outside` and a second required target both list and then for the refusal of [`twice`],
+/// and for an architecture on which a job record that cites a test has no runnable
 /// test: an architecture listed in the `unbuilt` map of a target of `held` or of a target of
 /// `outside` that lists a cited test. The refusal names each crate that declares modules unbuilt
 /// for that architecture, the scope first. For a target that names a job, `derived` returns the errors of [`shaped`] for the catalog
@@ -1002,7 +1042,13 @@ fn derived(
         let other = others.get(test)?;
         Some(text!(held[*other].target, " of ", scope))
     };
-    let abroad = abroad(job, &named, outside, local)?;
+    let abroad = if *job == WORKSPACE {
+        let abroad = abroad(job, &named, outside, local)?;
+        twice(outside)?;
+        abroad
+    } else {
+        HashMap::new()
+    };
     let ignores: HashSet<&Text> = ignored.of(own.target).iter().collect();
     // Each architecture with the crates that declare modules unbuilt for it: the scope where one
     // of its targets does, then the crate of each cited test whose own target does.
