@@ -1,4 +1,4 @@
-//! The probe counts the device commands and the device round trips of a hit and a fill of each `ebs` object class, and times the owner loop against a device that completes every command at the next tick, under the cell's composition and under shape records.
+//! The probe drives the cell's own operations over the simulated device under the cell's composition and under shape records. Its cases that run with the crate's cases hold the device commands of a hit and a fill of each `ebs` object class, the order of the load's writes, and the agreement of the pattern compare by words with a compare by slices. Its other cases print the owner loop's rate against a device that completes every command at the next tick, the compare's time in both forms, the commands of a clean stop and of the warm open behind it, and the load, the steady tape and the saturation under the device's clock with stated device terms.
 
 use std::num::NonZeroUsize;
 use std::time::Instant;
@@ -193,7 +193,7 @@ fn outside_probe_counts_commands_and_round_trips() {
     }
 }
 
-/// The timing cases run where `OUTSIDE_PROBE` is set and return at once where it is unset, so a run of the crate's cases takes no time for them.
+/// The cases that print a rate, a time or a restart's counts run where `OUTSIDE_PROBE` is set and return at once where it is unset, so a run of the crate's cases takes no time for them.
 fn asked() -> bool {
     std::env::var_os("OUTSIDE_PROBE").is_some()
 }
