@@ -1157,7 +1157,8 @@ impl<'ast> Visit<'ast> for Index {
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
         let previous_trait = std::mem::replace(&mut self.is_trait_impl, item.trait_.is_some());
-        let previous_owner = std::mem::replace(&mut self.impl_owner, inherent_owner(item));
+        let owner = inherent_owner(item).map(|owner| self.module_path(owner));
+        let previous_owner = std::mem::replace(&mut self.impl_owner, owner);
         let previous = self.is_failure_impl;
         self.is_failure_impl = type_ends(&item.self_ty, "Failure");
         let violation = std::mem::replace(
@@ -2165,14 +2166,22 @@ impl Index {
         ));
         self.scopes.push(Scope::default());
         let block_values = self.block_values(block);
+        // A block's inline modules and types are private to the block, so
+        // a path through one names the block's own item.
         for stmt in &block.stmts {
-            if let Stmt::Item(Item::Mod(item)) = stmt
-                && item.content.is_some()
-                && !disabled(&item.attrs)
-            {
-                let identity = self.module_identity(&item.ident);
+            let (ident, attrs) = match stmt {
+                Stmt::Item(Item::Mod(item)) if item.content.is_some() => (&item.ident, &item.attrs),
+                Stmt::Item(Item::Struct(item)) => (&item.ident, &item.attrs),
+                Stmt::Item(Item::Enum(item)) => (&item.ident, &item.attrs),
+                Stmt::Item(Item::Union(item)) => (&item.ident, &item.attrs),
+                Stmt::Item(Item::Trait(item)) => (&item.ident, &item.attrs),
+                Stmt::Item(Item::Type(item)) => (&item.ident, &item.attrs),
+                _ => continue,
+            };
+            if !disabled(attrs) {
+                let identity = self.module_identity(ident);
                 if let Some(scope) = self.scopes.last_mut() {
-                    scope.modules.insert(name(&item.ident), identity);
+                    scope.modules.insert(name(ident), identity);
                 }
             }
         }

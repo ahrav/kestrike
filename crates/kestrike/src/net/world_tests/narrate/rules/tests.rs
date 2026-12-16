@@ -4595,3 +4595,36 @@ fn violation_owners_and_aliases_read_as_rust_resolves_them() {
     let variants = "macro_rules! kinds { ($first:ident $(, $kind:ident)*) => { const ALL: [Self; 1] = [Self::$first]; } }";
     assert_ast_rules(ast_scan(variants), &[]);
 }
+
+/// A block's own type is private to the block, so a path through it names
+/// the block's item and leaves the module's type of that name its own
+/// callers. A block's glob import stands nearer than the module's items, so
+/// beside one a module constant is no sure reading: a possible declaration
+/// of the glob's module and a glob of a module outside the scan each fail
+/// the scan.
+#[test]
+fn block_types_and_block_globs_stand_nearer_than_the_module() {
+    let module = "struct S;\nimpl S { fn send(rule: &'static str) { Failure::Violation(0, rule); } }\npub fn other() { S::send(\"module\"); }";
+    for block in [
+        "pub fn run() { struct S; impl S { fn send(_: &'static str) {} } S::send(\"real\"); }",
+        "pub fn run() { enum S { A } impl S { fn send(_: &'static str) {} } fn inner() { S::send(\"real\"); } inner(); }",
+    ] {
+        assert_ast_rules(ast_scan(&format!("{module}\n{block}")), &["module"]);
+    }
+    for (source, ending) in [
+        (
+            "const RULE_TEXT: &str = \"cataloged\";\nmod other { declare!(RULE_TEXT); }\npub fn run() { use other::*; Failure::Violation(0, RULE_TEXT); }",
+            "opaque declare can declare rule constant RULE_TEXT",
+        ),
+        (
+            "const RULE_TEXT: &str = \"cataloged\";\npub fn run() { use ::outside::*; Failure::Violation(0, RULE_TEXT); }",
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+        (
+            "const RULE_TEXT: &str = \"cataloged\";\npub fn run() { use outside::*; Failure::Violation(0, RULE_TEXT); }",
+            "cannot resolve glob-imported rule constant RULE_TEXT",
+        ),
+    ] {
+        assert_ast_refusal(&ast_scan(source), ending);
+    }
+}

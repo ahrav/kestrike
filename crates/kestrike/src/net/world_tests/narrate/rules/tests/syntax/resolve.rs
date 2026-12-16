@@ -351,15 +351,31 @@ impl Corpus {
         })
     }
 
-    /// Whether a glob import of a block that holds the site is in scope.
-    fn block_glob(&self, file: usize, site: &Site) -> bool {
-        self.files[file].found.iter().any(|(at, event)| {
-            matches!(event, Event::PathImport { name, block: Some((start, end)), .. }
-                if name == "*"
+    /// The module each glob import of a block that holds the site names,
+    /// where the scan reads it as a scanned module.
+    fn block_globs(&self, file: usize, site: &Site) -> Vec<Option<String>> {
+        self.files[file]
+            .found
+            .iter()
+            .filter_map(|(at, event)| match event {
+                Event::PathImport {
+                    name,
+                    source,
+                    block: Some((start, end)),
+                    ..
+                } if name == "*"
                     && at.inline == site.inline
                     && !self.pruned[file][at.owner]
-                    && (start..=end).contains(&&site.place))
-        })
+                    && (start..=end).contains(&&site.place) =>
+                {
+                    Some(
+                        self.qualify(file, at, source)
+                            .filter(|target| self.module_names.contains(target)),
+                    )
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     fn imported(&self, file: usize, site: &Site, name: &str, include_block: bool) -> bool {
@@ -557,7 +573,12 @@ impl<'a> Solver<'a> {
         if prefix.is_empty() && self.corpus.conditional_import(file, site, name) {
             return self.error(file, site, &format!("conditional rule import {name}"));
         }
-        let block_glob = prefix.is_empty() && self.corpus.block_glob(file, site);
+        let block_globs = if prefix.is_empty() {
+            self.corpus.block_globs(file, site)
+        } else {
+            Vec::new()
+        };
+        let block_glob = !block_globs.is_empty();
         if block_glob && imported {
             return self.error(
                 file,
@@ -644,9 +665,12 @@ impl<'a> Solver<'a> {
             }
         }
         matches.sort_unstable_by_key(|matched| matched.0);
-        let selected_here = matches.first().is_some_and(|(rank, here, _, _)| {
-            *here && matches.get(1).is_none_or(|other| other.0 != *rank)
-        });
+        // A block glob stands nearer than the module's own items, so the
+        // own constant is no sure reading beside one.
+        let selected_here = !block_glob
+            && matches.first().is_some_and(|(rank, here, _, _)| {
+                *here && matches.get(1).is_none_or(|other| other.0 != *rank)
+            });
         let mut obstructed = false;
         for (other, at, macro_name, shadows) in hidden {
             if !selected_here || shadows {
@@ -660,6 +684,14 @@ impl<'a> Solver<'a> {
         }
         if obstructed {
             return;
+        }
+        // A block glob of a module outside the scan can bind the name.
+        if block_globs.iter().any(Option::is_none) {
+            return self.error(
+                file,
+                site,
+                &format!("cannot resolve glob-imported rule constant {name}"),
+            );
         }
         match matches.as_slice() {
             [] if imported => self.error(
