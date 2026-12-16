@@ -34,6 +34,18 @@ pub enum Word {
     Plan,
 }
 
+/// The workload `bytes` hold, where a raw case's file of it would be read: the workload reader takes the bytes,
+/// and the open part holds no more rows than a part of a raw samples file may.
+///
+/// # Errors
+///
+/// The workload reader's refusal, and the count of an open part above a part's rows, each as its sentence.
+fn admitted(bytes: &[u8]) -> Result<Workload, String> {
+    let workload = Workload::read(bytes).map_err(|refusal| refusal.to_string())?;
+    schedule::open_rows(&workload).map_err(|unbuilt| unbuilt.to_string())?;
+    Ok(workload)
+}
+
 pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
     let path = |value: Option<&OsString>, flag: &str| {
         value.map(PathBuf::from).ok_or(format!("{flag} is missing"))
@@ -57,10 +69,8 @@ pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
 /// a workload whose open part holds more rows than a part may among them.
 pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<String, (u8, String)> {
     let (word, path) = input::admit(os, arch, args, arguments).map_err(|reason| (2, reason))?;
-    let workload = input::file(&path, FILE_MAX_BYTES)
-        .and_then(|bytes| Workload::read(&bytes).map_err(|refusal| refusal.to_string()));
+    let workload = input::file(&path, FILE_MAX_BYTES).and_then(|bytes| admitted(&bytes));
     let workload = workload.map_err(|reason| (1, format!("{path:?}: {reason}")))?;
-    schedule::open_rows(&workload).map_err(|unbuilt| (1, format!("{path:?}: {unbuilt}")))?;
     match word {
         Word::Plan => Ok(plan::text(&workload)),
     }
