@@ -899,7 +899,13 @@ impl Index {
         false
     }
 
-    fn register(&mut self, sig: &Signature, visible: bool, associated: bool) -> usize {
+    fn register(
+        &mut self,
+        attrs: &[Attribute],
+        sig: &Signature,
+        visible: bool,
+        associated: bool,
+    ) -> usize {
         let id = self.file.functions.len();
         let site = self.site(sig.ident.span());
         let inputs = self.active_params(sig);
@@ -917,13 +923,21 @@ impl Index {
             arity,
             min_arity,
             local: !self.scopes.is_empty(),
+            definite: self.macro_names.is_empty() && !conditional(attrs),
             changed: false,
             returns: Vec::new(),
         });
         id
     }
 
-    fn function(&mut self, sig: &Signature, body: &Block, visible: bool, associated: bool) {
+    fn function(
+        &mut self,
+        attrs: &[Attribute],
+        sig: &Signature,
+        body: &Block,
+        visible: bool,
+        associated: bool,
+    ) {
         let local_impl = associated && !self.scopes.is_empty();
         let quoted = !self.macro_names.is_empty() && !self.scopes.is_empty();
         let saved_owner = self.impl_owner.clone();
@@ -933,7 +947,7 @@ impl Index {
         let id = self
             .block_functions
             .remove(&sig.ident.span().byte_range().start)
-            .unwrap_or_else(|| self.register(sig, visible, associated));
+            .unwrap_or_else(|| self.register(attrs, sig, visible, associated));
         let previous = self.function.replace(id);
         let saved_return = std::mem::replace(&mut self.observing_return, false);
         let items = self
@@ -1001,6 +1015,7 @@ impl Index {
             arity,
             min_arity,
             local: true,
+            definite: true,
             changed: false,
             returns: Vec::new(),
         });
@@ -1318,6 +1333,7 @@ impl<'ast> Visit<'ast> for Index {
             self.visit_attribute(attr);
         }
         self.function(
+            &item.attrs,
             &item.sig,
             &item.block,
             self.is_trait_impl || !matches!(item.vis, Visibility::Inherited),
@@ -1331,6 +1347,7 @@ impl<'ast> Visit<'ast> for Index {
                 self.visit_attribute(attr);
             }
             self.function(
+                &item.attrs,
                 &item.sig,
                 &item.block,
                 self.is_trait_impl || !matches!(item.vis, Visibility::Inherited),
@@ -1354,7 +1371,7 @@ impl<'ast> Visit<'ast> for Index {
             for attr in &item.attrs {
                 self.visit_attribute(attr);
             }
-            self.function(&item.sig, body, true, false);
+            self.function(&item.attrs, &item.sig, body, true, false);
         } else {
             visit::visit_trait_item_fn(self, item);
         }
@@ -2541,8 +2558,12 @@ impl Index {
                     let Some(attrs) = self.checked_attrs(&item.attrs) else {
                         continue;
                     };
-                    let id =
-                        self.register(&item.sig, !matches!(item.vis, Visibility::Inherited), false);
+                    let id = self.register(
+                        &item.attrs,
+                        &item.sig,
+                        !matches!(item.vis, Visibility::Inherited),
+                        false,
+                    );
                     let offset = item.sig.ident.span().byte_range().start;
                     self.block_functions.insert(offset, id);
                     if attrs.conditional {

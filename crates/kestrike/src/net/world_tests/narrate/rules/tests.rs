@@ -4258,7 +4258,10 @@ fn a_possible_declaration_of_macro_input_survives_pruning_and_its_module() {
 
 /// The helper resolver reads each call where Rust places it: a block's own
 /// declaration shadows an imported bare constant, a function of the call
-/// site's own module stands over an ancestor's helper, an import of
+/// site's own module shadows an ancestor's helper, the scan rejects the
+/// call when that module defines the function under an undecided `cfg` or
+/// in a macro's input, the call resolves to the ancestor's helper when
+/// another crate root defines a same-named function, an import of
 /// another path leaves the call to fail the scan, a qualified call the
 /// scan cannot place fails it, and a bare call beside a receiver method of
 /// the same name reaches no method. A captured constant read through a
@@ -4307,9 +4310,26 @@ fn helper_and_constant_reads_resolve_where_rust_places_them() {
             "const RULE_TEXT: &str = \"actual\"; pub fn run() { use self::RULE_TEXT; Failure::Violation(0, RULE_TEXT); }",
             "cannot resolve imported rule constant RULE_TEXT",
         ),
+        (
+            "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { use super::*; #[cfg(test)] fn emit(_: &'static str) {} pub fn run() { emit(\"conditional\"); } } }",
+            "a conditional or macro-written function can rebind emit",
+        ),
+        (
+            "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { use super::*; only_on_arm! { fn emit(_: &'static str) {} } pub fn run() { emit(\"macro\"); } } }",
+            "a conditional or macro-written function can rebind emit",
+        ),
     ] {
         assert_ast_refusal(&ast_scan(source), ending);
     }
+    let library = (
+        "lib.rs",
+        "mod parent { fn emit(rule: &'static str) { Failure::Violation(0, rule); } mod child { use super::*; pub fn run() { emit(\"library\"); } } }",
+    );
+    let tool = (
+        "main.rs",
+        "mod parent { mod child { pub fn emit(_: &'static str) {} } }\nfn main() {}",
+    );
+    assert_ast_rules(ast_fixture(&[library, tool], false).scan(), &["library"]);
     let other = ("other.rs", "pub const RULE_TEXT: &str = \"other\";");
     let saved = "const RULE_TEXT: &str = \"visible\";\npub fn run() { let rule = RULE_TEXT; { use crate::other::RULE_TEXT; Failure::Violation(0, rule); } }";
     assert_ast_refusal(

@@ -69,6 +69,7 @@ pub(super) struct Function {
     pub(super) arity: usize,
     pub(super) min_arity: usize,
     pub(super) local: bool,
+    pub(super) definite: bool,
     pub(super) changed: bool,
     pub(super) returns: Vec<(Site, Value)>,
 }

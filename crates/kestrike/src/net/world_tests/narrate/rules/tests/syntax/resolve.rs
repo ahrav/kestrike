@@ -178,17 +178,26 @@ impl Corpus {
         a.is_empty() || b.is_empty() || !a.is_disjoint(b)
     }
 
-    /// Whether a module declares a free function of the name.
-    fn declares_function(&self, group: &str, name: &str) -> bool {
-        self.files.iter().enumerate().any(|(file, source)| {
-            source.functions.iter().any(|other| {
-                !other.local
+    /// Considers free functions named `name` in module `group` of the same
+    /// crate as `site_file`: `Some(true)` where one of them is definite,
+    /// `Some(false)` where the module has matching declarations and all
+    /// have `definite == false`, and `None` where it has none.
+    fn declares_function(&self, site_file: usize, group: &str, name: &str) -> Option<bool> {
+        let mut found = None;
+        for (file, source) in self.files.iter().enumerate() {
+            for other in &source.functions {
+                if !other.local
                     && !other.associated
                     && other.name == name
+                    && self.same_root(file, site_file)
                     && !self.pruned[file][other.site.owner]
                     && self.group(file, &other.site.inline) == group
-            })
-        })
+                {
+                    found = Some(found.unwrap_or(false) || other.definite);
+                }
+            }
+        }
+        found
     }
 
     fn group(&self, file: usize, inline: &str) -> String {
@@ -1069,13 +1078,26 @@ impl<'a> Solver<'a> {
                     .filter(|_| !method)
                     .peekable();
                 if imports.peek().is_none() {
-                    // A function of the call site's own module stands over
-                    // an ancestor's helper of the same name.
+                    // A definite function of the call site's own module
+                    // shadows an ancestor's helper of the same name; a
+                    // conditional or macro-written one leaves the call
+                    // undetermined.
                     let site_group = self.corpus.group(file, &site.inline);
-                    let redeclared = !method
-                        && site_group != group
-                        && self.corpus.declares_function(&site_group, &function.name);
-                    in_group && !redeclared && (!function.associated || method)
+                    let redeclared = if method || site_group == group {
+                        None
+                    } else {
+                        self.corpus
+                            .declares_function(file, &site_group, &function.name)
+                    };
+                    if redeclared == Some(false) && in_group && !function.associated {
+                        self.error(
+                            file,
+                            site,
+                            &format!("a conditional or macro-written function can rebind {last}"),
+                        );
+                        continue;
+                    }
+                    in_group && redeclared.is_none() && (!function.associated || method)
                 } else {
                     // An import of the called name decides which item the
                     // call names, so the call reaches the helper only
