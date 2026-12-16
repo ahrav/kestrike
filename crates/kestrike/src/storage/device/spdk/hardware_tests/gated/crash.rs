@@ -218,7 +218,10 @@ impl<C: Call> Call for Relay<'_, C> {
     }
 }
 
-/// `unanswered` classifies channel failures and reply timeouts as unanswered calls.
+/// Whether `error` is the cell's channel's report of a call that ended with no reply or at its limit. The texts
+/// are those of `cell/channel.rs`: of `sent` and `unchecked` for a channel that ended, of `broken` for one that
+/// broke, of its `ENDED` constant for a call behind such an end, and of `left` for a passed limit. Every other
+/// error of a call names a reply or a clock.
 fn unanswered(error: &str) -> bool {
     let texts = [
         "the channel ended",
@@ -387,22 +390,29 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
     }
 }
 
-/// `filling` sends the cycle's pattern through the standing fill, then uses `given`'s instant to select the next
-/// action. `filling` holds `owner`'s state directory while it reads the cycle's records.
+/// `filling` sends the cycle's pattern through the standing fill and goes on as `given`'s instant says, under
+/// its own hold of the state directory, which `owner` owns: it reads the cycle's records, asks, watches, settles
+/// and streams in the directory that hold pins, whatever the configured path names later.
 ///
 /// At a held instant a watcher relays the owner's record while the act in flight waits for its reply; the fill
 /// sends nothing more, and its wait ends with the channel or at the limit. Beside `streaming` the fill asks for
 /// the record behind the acknowledgment of half of the first fills, relays it once it stands and streams behind
 /// the pattern's last act. With no instant it waits until the owner's record counts every acknowledged act as
-/// owed. Behind a pattern or a stream that it sent whole, a fill with an instant waits for the relay to its limit.
+/// owed. The watcher and the settlement take a record only under the session of the last start's open record.
+/// Behind a pattern or a stream that it sent whole, a fill at a held instant or behind its published ask waits
+/// for the relay to its limit; a streaming fill whose ask could not be published waits for no relay and sends
+/// no stream.
 ///
-/// `filling` returns 2 if it cannot hold the state directory.
-/// It exits 2 where the standing fill does, where the start history or the last start's armed record is refused,
-/// where `given` is not what the last start was armed with, and where `given` holds a held instant and the last
-/// start stands behind an earlier start of the cycle, which arms no hold. With an instant it exits 0 where the
-/// instant was relayed and the fill sent every act or ended on a call with no reply, and 1 otherwise: also where
-/// the owner's record is refused, the relay's line cannot be written or the watcher ended in a panic. With none
-/// it exits as the standing fill, and 1 where the acts are not owed at the limit.
+/// It exits 2 for a state directory it cannot hold, where the standing fill exits 2, where the start history,
+/// the last start's armed record or its open record is refused, where `given` is not what the last start was
+/// armed with, and where `given` holds a held instant and the last start stands behind an earlier start of the
+/// cycle, which arms no hold. With an instant it exits 0 where the instant was relayed and the fill sent every
+/// act or its call ended with no reply or at its limit, as [`unanswered`] reads the call's error, and 1
+/// otherwise: also behind a relayed instant for another error of a call, such as a reply under another session
+/// or a clock that cannot be read, and where the owner's record is refused or stands under another session, the
+/// streaming ask could not be published, the relay's line cannot be written or the watcher ended in a panic.
+/// With none it exits as the standing fill, and 1 where the acts are not owed at the limit, where the clock
+/// cannot be read, and where an ask cannot be published or is answered under another session.
 pub(crate) fn filling<C: Call>(
     exercise: &Exercise,
     owner: u32,
@@ -1276,6 +1286,13 @@ fn judged(
 /// the standing verdict holds and [`misses`] counts a miss that fails, it reads `check:missed-fill`. `flight`
 /// is the invalidation in flight that [`misses`] takes.
 ///
+/// One judgment stands ahead of every rule that withholds a result: a hit with other bytes. Where the admitted
+/// reuse record names such a hit, or the standing verdict reads `check:1`, the cycle fails with `check:1`
+/// whatever the interrupted start's record, the ledger's rows against it and the two counts of missed fills
+/// read: the changed byte is read from the bytes and the ledger and needs no owner's record. A reuse record
+/// that [`admitted`] refuses names no hit, so the refusal stands unless the standing verdict itself reads
+/// `check:1`.
+///
 /// A session's rows are placed where they number its record's acknowledged acts or more, and where they number
 /// one fewer and end inside its fill's rows: a kill can cost the ledger the row of the last acknowledgment and
 /// no other. The fill's rows of a session are the pattern's acts that the ledger holds as its first rows and,
@@ -1342,12 +1359,18 @@ pub(super) fn ruled(
             _ => None,
         }
     });
-    let cut = foreign
-        .or_else(|| unreached(latest, reused, stream, ledger))
-        .or(unrecorded)
-        .or(short)
-        .or(differ);
     let other = reused.is_some_and(|reused| !reused.other.is_empty());
+    let read_other = result["ok"].as_bool() == Some(false) && result["reason_code"] == "check:1";
+    // A hit with other bytes is read from the bytes and the ledger and needs no owner's record: no rule that
+    // withholds a result stands ahead of it.
+    let cut = match other || read_other {
+        true => None,
+        false => foreign
+            .or_else(|| unreached(latest, reused, stream, ledger))
+            .or(unrecorded)
+            .or(short)
+            .or(differ),
+    };
     let holds = result["ok"].as_bool() == Some(true);
     let rule = match (other, holds && failing > 0) {
         (true, _) => Some("check:1"),

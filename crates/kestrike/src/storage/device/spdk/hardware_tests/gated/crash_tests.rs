@@ -2647,6 +2647,95 @@ fn two_counts_of_missed_fills_that_differ_are_no_result_and_other_bytes_read_che
 }
 
 #[test]
+fn a_hit_with_other_bytes_fails_the_cycle_ahead_of_each_rule_that_withholds_a_result() {
+    let (payload, suffix) = ("payload-write-outstanding", "suffix-write-outstanding");
+    let rows = [
+        (Op::Fill, 0, 1, SESSION),
+        (Op::Fill, 3, 1, SESSION),
+        (Op::Fill, 4, 1, SESSION),
+    ];
+    let (ledger, unmissed) = (rows_of(&rows), BTreeSet::new());
+    let started = |word: &str, record: Option<Record>| Interrupted {
+        ordinal: 1,
+        session: Some(SESSION),
+        armed: Some(armed(word, (word == "streaming").then_some(2))),
+        record,
+    };
+    let mut answer = held_record("asked", (0, 0), &[]);
+    answer.ask = Some(1);
+    let pattern = Stream {
+        acts: 3,
+        refilled: 1,
+        written: 3,
+    };
+    // Each row is a cycle that one rule calls no result: the start, the stream's shape, the count of missed
+    // fills the standing report states, and the rule's reason.
+    let withheld = [
+        (
+            started(payload, None),
+            pattern,
+            0,
+            "its owner left no record",
+        ),
+        (
+            started(payload, Some(held_record(suffix, (0, 1), &[]))),
+            pattern,
+            0,
+            "held at no instant",
+        ),
+        (
+            started(payload, Some(held_record(payload, (0, 0), &[]))),
+            pattern,
+            0,
+            "names 0 device operations outstanding",
+        ),
+        (
+            started("streaming", Some(answer)),
+            ONE,
+            0,
+            "the ledger holds the stream's last act",
+        ),
+        (
+            started(payload, Some(held_record(payload, (1, 0), &[]))),
+            pattern,
+            5,
+            "counts Some(5) missed fills",
+        ),
+    ];
+    let mut met = reuse_record(0, 0);
+    met.other = vec![3];
+    for (interrupted, stream, counted, why) in withheld {
+        let rule = |standing: &str, reused: Option<&Reused>| {
+            let result = json!({"ok": standing == "opened warm", "reason_code": standing});
+            let report = json!({"missed_fills": counted, "result": result});
+            let read = (&ledger, stream, None);
+            let recorded = std::slice::from_ref(&interrupted);
+            let (report, verdict) = ruled(recorded, reused, read, &unmissed, (result, report));
+            let verdict =
+                verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
+            (verdict, report["no_result"].clone())
+        };
+        let (verdict, reason) = rule("opened warm", None);
+        let refusal = verdict.expect_err("a cycle that the rule calls no result");
+        assert!(
+            refusal.contains(why) && reason.as_str() == Some(refusal.as_str()),
+            "{why}: with no hit with other bytes the cycle is no result: {refusal}"
+        );
+        let failed = (Ok((json!(false), json!("check:1"))), Value::Null);
+        assert_eq!(
+            rule("opened warm", Some(&met)),
+            failed,
+            "{why}: a hit with other bytes in the reuse record fails the cycle ahead of the rule"
+        );
+        assert_eq!(
+            rule("check:1", None),
+            failed,
+            "{why}: a standing verdict of other bytes fails the cycle ahead of the rule"
+        );
+    }
+}
+
+#[test]
 fn a_ledger_one_row_short_is_judged_inside_its_fill_s_rows_and_is_no_result_behind_a_later_command_s_row()
  {
     let payload = "payload-write-outstanding";
