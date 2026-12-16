@@ -52,8 +52,9 @@ capture samples where the pass stood in flight for 95 percent or more of each ca
 none of either, ran to its end with its cut proven intact, and the capture samples were published. The capture
 samples are published behind the arm none's verdict: what that publication takes of the command's limit, and
 a failure of it, keeps the capture lines back and no line of the arm none. The capture arm's targets copy is
-its own and is sealed with the arm none's, ahead of the arm none's judge run: a failed seal of it keeps the
-capture lines back and no line of the arm none. Of that
+its own and is sealed behind the arm none's verdict, where the capture arm stands with its samples published:
+what that seal takes of the command's limit, and a failure of it, keeps the capture lines back and no line of
+the arm none. Of that
 run's lines the run relays those of hit-latency-p50, hit-latency-p99 and hit-throughput, each with -capture
 behind its target's name, where that judge exited 0. With a targets file each judge run reads a copy of it
 that holds the rows its arm measures and no other: for the arm none the rows of those three measures, of
@@ -68,7 +69,9 @@ span's opening reading, and the second behind the loop's return. A span of no le
 arm's lines are then withheld with the word share. capture also states the pass's units and pace and
 encode_us, the microseconds between two readings of the tenure's clock, the last one ahead of the poll that
 encoded the pass's cut and the first one behind it, and what kept the lines back: the tenure's or the pass's
-cut and the capture judge's refusal, each null where there was none.
+cut and the capture judge's refusal, each null where there was none. A pass that ended early at its unit N
+over a volume that admits no unit command again, one that is lost or closed or whose metadata work ended,
+states as its cut capture-unit N: the volume admits no unit command.
 RECORD's arms states for each arm whether its lines were printed and, where not, one word of why.
 first_recovered_hit and refill_time are the values of the arm none's lines of those names, in seconds as that
 judge printed them, or null where it printed none: a run with a targets file states null for both, since the
@@ -134,49 +137,80 @@ pub(super) fn targets_read(path: &Path) -> std::io::Result<Vec<u8>> {
     }
 }
 
-/// The inputs of the two judge runs: with a targets file each holds the path of its arm's sealed copy, and the copies live as long as this value. The capture arm's copy is the capture arm's alone: where its seal fails, `capture` holds that refusal, the capture judge is refused by it, and the arm "none"'s inputs stand.
+/// The seal of one arm's targets copy: a run seals with [`Pinned::of`].
+pub(crate) type Seal<'s> = &'s dyn Fn(&[u8]) -> std::io::Result<Pinned>;
+
+/// The inputs of the two judge runs. With a targets file the arm "none"'s inputs hold the path of that arm's sealed copy, which lives as long as this value, and the capture arm's rows stand here unsealed: [`capture_by`](Self::capture_by) seals them, so a run seals that copy only behind the arm "none"'s verdict, and what the seal takes of the run's time, and a failure of it, are the capture arm's alone.
 pub(crate) struct Judging {
     pub(crate) none: Inputs,
-    pub(crate) capture: Result<Inputs, String>,
-    _copies: Option<(Pinned, Option<Pinned>)>,
+    /// The run's inputs as they were given, which the capture arm's inputs are made of.
+    given: Inputs,
+    /// The capture arm's rows of the targets file; `None` in a run with no targets file.
+    capture: Option<Vec<u8>>,
+    _none: Option<Pinned>,
+}
+
+/// The capture arm's judge inputs with that arm's sealed targets copy, which lives as long as this value.
+pub(crate) struct CaptureInputs {
+    pub(crate) inputs: Inputs,
+    _copy: Option<Pinned>,
+}
+
+/// Seals `copy`, one arm's rows of a targets file, with `seal`. A copy longer than [`TARGETS_BYTES`] is refused ahead of its seal, as a seal that failed is: the judge reads no longer file, and a copy can be longer than the rows of its source, since the copies' renderer can write a number longer than the file spelled it.
+fn sealed(copy: &[u8], seal: Seal<'_>) -> Result<Pinned, String> {
+    match copy.len() as u64 > TARGETS_BYTES {
+        true => Err(format!(
+            "the targets file: a copy of its rows above {TARGETS_BYTES} bytes"
+        )),
+        false => seal(copy).map_err(|error| format!("the targets file: {:?}", error.kind())),
+    }
 }
 
 impl Judging {
-    /// Reads the sealed targets file that `inputs.targets` names and seals a copy of it for each arm.
+    /// Reads the sealed targets file that `inputs.targets` names, splits its rows by arm and seals the arm "none"'s copy.
     pub(crate) fn of(inputs: &Inputs) -> Result<Self, String> {
-        Self::sealed_by(inputs, Pinned::of)
+        Self::sealed_by(inputs, &Pinned::of)
     }
 
-    /// [`of`](Self::of) with `seal` as the seal of one arm's copy, called for the arm "none"'s rows and then for the capture arm's. A failed read, a file that gives no copies and a failed seal of the arm "none"'s copy refuse both arms. A copy longer than [`TARGETS_BYTES`] is refused ahead of its seal, as a seal that failed is: the judge reads no longer file, and a copy can be longer than the rows of its source, since the copies' renderer can write a number longer than the file spelled it.
-    pub(crate) fn sealed_by(
-        inputs: &Inputs,
-        mut seal: impl FnMut(&[u8]) -> std::io::Result<Pinned>,
-    ) -> Result<Self, String> {
+    /// [`of`](Self::of) with `seal` as the seal of the arm "none"'s copy. A failed read, a file that gives no copies, and a refused or failed seal of that copy ([`sealed`]) refuse both arms. The capture arm's copy is not sealed here.
+    pub(crate) fn sealed_by(inputs: &Inputs, seal: Seal<'_>) -> Result<Self, String> {
         let Some(targets) = &inputs.targets else {
             return Ok(Self {
                 none: inputs.clone(),
-                capture: Ok(inputs.clone()),
-                _copies: None,
+                given: inputs.clone(),
+                capture: None,
+                _none: None,
             });
         };
         let failed = |error: std::io::Error| format!("the targets file: {:?}", error.kind());
         let split = copies(&targets_read(targets).map_err(failed)?)?;
-        let mut sealed = |copy: &[u8]| match copy.len() as u64 > TARGETS_BYTES {
-            true => Err(format!(
-                "the targets file: a copy of its rows above {TARGETS_BYTES} bytes"
-            )),
-            false => seal(copy).map_err(failed),
-        };
-        let none = sealed(&split.none)?;
-        let capture = sealed(&split.capture);
-        let under = |copy: &Pinned| Inputs {
-            targets: Some(copy.path()),
-            ..inputs.clone()
-        };
+        let none = sealed(&split.none, seal)?;
         Ok(Self {
-            none: under(&none),
-            capture: capture.as_ref().map(under).map_err(Clone::clone),
-            _copies: Some((none, capture.ok())),
+            none: Inputs {
+                targets: Some(none.path()),
+                ..inputs.clone()
+            },
+            given: inputs.clone(),
+            capture: Some(split.capture),
+            _none: Some(none),
+        })
+    }
+
+    /// The capture arm's inputs, with that arm's copy sealed by `seal`: the run's inputs as they were given where the run has no targets file, and the refusal of a copy above the bound or of a failed seal ([`sealed`]) otherwise, which refuses the capture judge alone.
+    pub(crate) fn capture_by(&self, seal: Seal<'_>) -> Result<CaptureInputs, String> {
+        let Some(rows) = &self.capture else {
+            return Ok(CaptureInputs {
+                inputs: self.given.clone(),
+                _copy: None,
+            });
+        };
+        let copy = sealed(rows, seal)?;
+        Ok(CaptureInputs {
+            inputs: Inputs {
+                targets: Some(copy.path()),
+                ..self.given.clone()
+            },
+            _copy: Some(copy),
         })
     }
 }
@@ -417,20 +451,22 @@ pub(crate) fn relayed(
     judged.map(|lines| renamed(&lines, kind, (names, suffix)))
 }
 
-/// The capture arm's lines of a run whose arm "none" was judged: the three renamed lines of the capture samples' judge run, or what refused them. `None` where the capture arm does not stand or its samples file was not published.
+/// The capture arm's lines of a run whose arm "none" was judged: the three renamed lines of the capture samples' judge run, or what refused them. `None` where the capture arm does not stand or its samples file was not published; only past that is the arm's targets copy sealed, with `seal`.
 fn capture_lines(
     (judging, tools): (&Judging, &Tools),
     kind: &str,
     (captured, digest): (&Captured, Option<&str>),
     clock: Clock<'_>,
+    seal: Seal<'_>,
 ) -> Option<Result<Vec<String>, String>> {
     if !captured.stands() || digest.is_none() {
         return None;
     }
-    let inputs = match &judging.capture {
-        Ok(inputs) => inputs,
-        Err(unsealed) => return Some(Err(unsealed.clone())),
+    let sealed = match judging.capture_by(seal) {
+        Ok(sealed) => sealed,
+        Err(unsealed) => return Some(Err(unsealed)),
     };
+    let inputs = &sealed.inputs;
     let samples = inputs.state.join(CAPTURE_SAMPLES);
     Some(relayed(
         (inputs, tools),
@@ -550,7 +586,7 @@ pub(super) fn saturated(
     })
 }
 
-/// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the run's limit, the workload's open-loop rate and the arm "none"'s saturation span.
+/// What the end of a run judges with: the run's inputs and kind, the pinned tools, the owner lock the samples files were published under, the run's limit, the workload's open-loop rate, the arm "none"'s saturation span and the seal of an arm's targets copy.
 pub(super) struct End<'e> {
     pub(super) inputs: &'e Inputs,
     pub(super) kind: &'e str,
@@ -559,6 +595,7 @@ pub(super) struct End<'e> {
     pub(super) limit_us: u64,
     pub(super) rate: u64,
     pub(super) saturation: Option<Saturated>,
+    pub(super) seal: Seal<'e>,
 }
 
 impl End<'_> {
@@ -574,7 +611,7 @@ impl End<'_> {
         self.capture_amended(ended, judging.as_ref(), capture, install_run)
     }
 
-    /// The first half of [`judged`](Self::judged): the cell's own end over the arm "none", with its judge run and that run's checks, and the judge inputs that run sealed. Both arms' targets copies are sealed in it, ahead of the judge's run: the seal of the capture arm's copy takes of this half's time, and only a failure of it is the capture arm's alone. No other step of the capture arm stands in it, so a run can publish the capture samples behind it: what that publication takes of the run's time, and a failure of it, are then the capture arm's alone.
+    /// The first half of [`judged`](Self::judged): the cell's own end over the arm "none", with its judge run and that run's checks, and the judge inputs that run made. Of the targets file it seals the arm "none"'s copy alone, ahead of the judge's run. No step of the capture arm stands in it, so a run can publish the capture samples behind it: what that publication and the seal of the capture arm's copy take of the run's time, and a failure of either, are then the capture arm's alone.
     pub(super) fn none_judged(
         &self,
         ran: Result<&Ran, String>,
@@ -589,7 +626,7 @@ impl End<'_> {
         let judge = || {
             let judge = || {
                 let tools = self.tools.as_ref().map_err(Clone::clone)?;
-                let of = Judging::of(inputs)?;
+                let of = Judging::sealed_by(inputs, self.seal)?;
                 binding::state_held(self.sealing, &inputs.state)?;
                 let clock: Clock<'_> = (&mut now, limit_us);
                 let lines = judged((&of.none, tools), self.kind, &samples, clock)?;
@@ -624,7 +661,7 @@ impl End<'_> {
         )
     }
 
-    /// The capture arm's judge run, behind an arm "none" whose own judge run and checks have ended: the lines of [`capture_lines`] where, behind that run, the state directory is still the held one, the tools are unchanged and the run's limit has not passed, and what refused them otherwise. The arm "none"'s verdict stands whatever this returns.
+    /// The capture arm's judge run, behind an arm "none" whose own judge run and checks have ended: the lines of [`capture_lines`], which seals the arm's targets copy first, where behind that run the state directory is still the held one, the tools are unchanged and the run's limit has not passed, and what refused them otherwise. The arm "none"'s verdict stands whatever this returns.
     fn capture_judged(
         &self,
         (judging, tools): (&Judging, &Tools),
@@ -633,7 +670,7 @@ impl End<'_> {
         let (inputs, limit_us) = (self.inputs, self.limit_us);
         let mut now = clock_us;
         let clock: Clock<'_> = (&mut now, limit_us);
-        let lines = capture_lines((judging, tools), self.kind, arm, clock)?;
+        let lines = capture_lines((judging, tools), self.kind, arm, clock, self.seal)?;
         Some(lines.and_then(|lines| {
             binding::state_held(self.sealing, &inputs.state)?;
             tools.unchanged((&mut now, limit_us))?;
@@ -892,6 +929,7 @@ fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> i32 {
         limit_us,
         rate: plan.rate,
         saturation,
+        seal: &Pinned::of,
     };
     let none = ran.as_ref().map_err(Clone::clone);
     let (ended, judging, install_run) = end.none_judged(none, released, provenance);

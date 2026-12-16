@@ -195,6 +195,7 @@ impl Run {
             limit_us: clock_us().unwrap() + 600_000_000,
             rate: 3,
             saturation: None,
+            seal: &Pinned::of,
         };
         let arm = capture.then_some((&self.capture, self.digests.1.as_deref()));
         let released = Ok("ok".to_owned());
@@ -315,11 +316,12 @@ fn the_relay_of_the_judge_returns_its_caller_s_measures_under_its_caller_s_suffi
     std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let judging = Judging::of(&inputs).unwrap();
+    let sealed = judging.capture_by(&Pinned::of).unwrap();
     let tools = run.tools.as_ref().unwrap();
     let samples = run.state.path().join(CAPTURE_SAMPLES);
     let limit_us = clock_us().unwrap() + 600_000_000;
     let mut now = clock_us;
-    let capture = (judging.capture.as_ref().unwrap(), tools);
+    let capture = (&sealed.inputs, tools);
     let relayed_capture = relayed(
         capture,
         "made",
@@ -475,13 +477,18 @@ fn a_targets_copy_that_renders_above_the_judge_s_bound_is_refused_ahead_of_its_s
             "premise: a file in bound"
         );
         std::fs::write(inputs.targets.as_ref().unwrap(), text).unwrap();
-        let mut seals = 0;
-        let judging = Judging::sealed_by(&inputs, |bytes| {
-            seals += 1;
+        let seals = std::cell::Cell::new(0);
+        let seal = |bytes: &[u8]| {
+            seals.set(seals.get() + 1);
             assert!(bytes.len() as u64 <= TARGETS_BYTES, "a copy in bound");
             Pinned::of(bytes)
+        };
+        let judging = Judging::sealed_by(&inputs, &seal);
+        let capture = judging.as_ref().ok().map(|judging| {
+            let sealed = judging.capture_by(&seal);
+            sealed.map(|sealed| sealed.inputs.targets.is_some_and(|copy| copy.exists()))
         });
-        (judging, seals)
+        (judging, capture, seals.get())
     };
     let above = format!("the targets file: a copy of its rows above {TARGETS_BYTES} bytes");
 
@@ -490,20 +497,20 @@ fn a_targets_copy_that_renders_above_the_judge_s_bound_is_refused_ahead_of_its_s
         rendered.none.len() as u64 > TARGETS_BYTES && rendered.capture.len() < 200,
         "premise: the arm none's copy alone renders above the bound"
     );
-    let (both, seals) = sealed(&file(&long, "0"));
+    let (both, _, seals) = sealed(&file(&long, "0"));
     assert_eq!((both.err(), seals), (Some(above.clone()), 0), "both arms");
 
-    let (capture, seals) = sealed(&file("0", &long));
-    let judging = capture.expect("the arm none's inputs");
+    let (judging, capture, seals) = sealed(&file("0", &long));
+    let judging = judging.expect("the arm none's inputs");
     assert_eq!(seals, 1, "the arm none's copy alone is sealed");
-    assert_eq!(judging.capture.as_ref().err(), Some(&above));
+    assert_eq!(capture, Some(Err(above.clone())));
     assert!(
         (judging.none.targets.as_ref()).is_some_and(|copy| copy.exists()),
         "the arm none's copy stands"
     );
 
-    let (whole, seals) = sealed(&file("0", "0"));
-    assert!(whole.is_ok_and(|judging| judging.capture.is_ok()) && seals == 2);
+    let (whole, capture, seals) = sealed(&file("0", "0"));
+    assert!(whole.is_ok() && capture == Some(Ok(true)) && seals == 2);
 
     let one = |pad: usize| {
         let note = "x".repeat(pad);
@@ -518,9 +525,9 @@ fn a_targets_copy_that_renders_above_the_judge_s_bound_is_refused_ahead_of_its_s
         (TARGETS_BYTES, TARGETS_BYTES + 1),
         "premise: the renderer writes 1e1 a byte longer, so each file is in bound"
     );
-    let (exact, seals) = sealed(&one(at));
+    let (exact, _, seals) = sealed(&one(at));
     assert!(exact.is_ok() && seals == 2, "a copy of the bound's length");
-    let (over, seals) = sealed(&one(at + 1));
+    let (over, _, seals) = sealed(&one(at + 1));
     assert_eq!((over.err(), seals), (Some(above), 0), "a byte above it");
 }
 
@@ -1599,10 +1606,8 @@ fn the_judge_runs_inputs_name_a_sealed_targets_copy_for_each_arm() {
     let dir = Dir::new();
     let plain = inputs(dir.path(), false);
     let judging = Judging::of(&plain).unwrap();
-    assert_eq!(
-        (&judging.none, judging.capture.as_ref().ok()),
-        (&plain, Some(&plain))
-    );
+    let unsplit = judging.capture_by(&Pinned::of).unwrap();
+    assert_eq!((&judging.none, &unsplit.inputs), (&plain, &plain));
 
     let candidate = inputs(dir.path(), true);
     let unread = Judging::of(&candidate).err();
@@ -1615,7 +1620,8 @@ fn the_judge_runs_inputs_name_a_sealed_targets_copy_for_each_arm() {
     std::fs::write(&targets, TARGETS).unwrap();
     let judging = Judging::of(&candidate).unwrap();
     let split = copies(TARGETS.as_bytes()).unwrap();
-    let sealed = judging.capture.as_ref().unwrap();
+    let sealed = judging.capture_by(&Pinned::of).unwrap();
+    let sealed = &sealed.inputs;
     for (arm, copy) in [(&judging.none, &split.none), (sealed, &split.capture)] {
         let path = arm.targets.clone().unwrap();
         assert!(
@@ -1631,7 +1637,7 @@ fn the_judge_runs_inputs_name_a_sealed_targets_copy_for_each_arm() {
     assert_ne!(judging.none.targets, sealed.targets);
 }
 
-/// The capture arm's targets copy and the capture samples' publication are steps of the capture arm alone. A seal of the capture copy that fails refuses the capture judge by its reason, and a capture arm taken up behind the command's limit, as behind a publication that spent it, is refused as late: in both the arm "none" keeps its exit 0 and its lines, and no capture line is printed. A seal of the arm "none"'s copy that fails refuses both arms.
+/// The capture arm's targets copy and the capture samples' publication are steps of the capture arm alone. The arm "none"'s half of the end seals that arm's copy and no other; the capture arm's copy is sealed in the second half, behind the arm "none"'s verdict. A seal of the capture copy that fails refuses the capture judge by its reason, a seal of it that takes the run past the command's limit refuses the capture judge as late, and so does a capture arm taken up behind that limit, as behind a publication that spent it: in each the arm "none" keeps its exit 0 and its lines, and no capture line is printed. A seal of the arm "none"'s copy that fails refuses both arms.
 #[test]
 fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict() {
     let run = Run::new(None);
@@ -1639,6 +1645,18 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
     std::fs::write(inputs.targets.as_ref().unwrap(), TARGETS).unwrap();
     stand_in(&inputs, &CAPTURE_LINES, 0);
     let none = membered(&NONE_LINES);
+    let seals = std::cell::Cell::new(0);
+    let (fails, slow_us) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    let seal = |bytes: &[u8]| {
+        seals.set(seals.get() + 1);
+        if seals.get() == 2 {
+            std::thread::sleep(std::time::Duration::from_micros(slow_us.get()));
+        }
+        match seals.get() == fails.get() {
+            true => Err(std::io::ErrorKind::OutOfMemory.into()),
+            false => Pinned::of(bytes),
+        }
+    };
     let end = |limit_us: u64| End {
         inputs: &inputs,
         kind: "made",
@@ -1647,38 +1665,36 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
         limit_us,
         rate: 3,
         saturation: None,
+        seal: &seal,
     };
     let far = clock_us().unwrap() + 600_000_000;
     let arm = Some((&run.capture, run.digests.1.as_deref()));
-    let first = || {
+    let first = |fail: usize| {
+        seals.set(0);
+        fails.set(fail);
         let released = Ok("ok".to_owned());
-        end(far).none_judged(Ok(&run.none), released, provenance(run.digests.0.clone()))
+        let half = end(far).none_judged(Ok(&run.none), released, provenance(run.digests.0.clone()));
+        (half, seals.get())
     };
     let withheld = json!({"printed": false, "withheld": "judge"});
-
-    let failing = |fails: usize| {
-        let mut seals = 0;
-        Judging::sealed_by(&inputs, move |bytes| {
-            seals += 1;
-            match seals == fails {
-                true => Err(std::io::ErrorKind::OutOfMemory.into()),
-                false => Pinned::of(bytes),
-            }
-        })
-    };
-    let unsealed = failing(2).expect("the arm none's copy");
     let reason = "the targets file: OutOfMemory";
-    assert_eq!(
-        unsealed.capture.as_ref().err().map(String::as_str),
-        Some(reason)
-    );
+
+    let ((ended, judging, _), sealed) = first(1);
     assert!(
-        (unsealed.none.targets.as_ref()).is_some_and(|copy| copy.exists()),
+        ended.exit != 0 && ended.measures.is_empty() && judging.is_none(),
+        "both arms: {}",
+        ended.record
+    );
+    assert_eq!(sealed, 1);
+
+    let ((ended, unsealed, install_run), sealed) = first(2);
+    assert_eq!(sealed, 1, "the arm none's half seals that arm's copy alone");
+    assert!(
+        (unsealed.as_ref()).is_some_and(|judging| judging.none.targets.is_some()),
         "the arm none's copy stands"
     );
-    assert_eq!(failing(1).err().as_deref(), Some(reason), "both arms");
-    let (ended, _, install_run) = first();
-    let ended = end(far).capture_amended(ended, Some(&unsealed), arm, install_run);
+    let ended = end(far).capture_amended(ended, unsealed.as_ref(), arm, install_run);
+    assert_eq!(seals.get(), 2, "the capture arm's copy, in the second half");
     assert_eq!(
         (ended.exit, &ended.measures),
         (0, &none),
@@ -1689,12 +1705,23 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
     assert_eq!(ended.record["arms"]["capture"], withheld);
     assert_eq!(ended.record["arms"]["none"]["printed"], true);
 
-    let (ended, judging, install_run) = first();
-    assert!(
-        judging
-            .as_ref()
-            .is_some_and(|sealed| sealed.capture.is_ok())
+    let ((ended, judging, install_run), _) = first(0);
+    slow_us.set(60_000);
+    let near = clock_us().unwrap() + 50_000;
+    let ended = end(near).capture_amended(ended, judging.as_ref(), arm, install_run);
+    slow_us.set(0);
+    assert_eq!(seals.get(), 2);
+    assert_eq!(
+        (ended.exit, &ended.measures),
+        (0, &none),
+        "a seal past the limit: {}",
+        ended.record
     );
+    let late = "cell-measures: the limit passed ahead of its start";
+    assert_eq!(ended.record["capture"]["judge"], late);
+    assert_eq!(ended.record["arms"]["capture"], withheld);
+
+    let ((ended, judging, install_run), _) = first(0);
     let ended = end(0).capture_amended(ended, judging.as_ref(), arm, install_run);
     assert_eq!(
         (ended.exit, &ended.measures),
@@ -1702,7 +1729,6 @@ fn a_capture_seal_that_fails_and_a_late_capture_arm_leave_the_arm_none_s_verdict
         "{}",
         ended.record
     );
-    let late = "cell-measures: the limit passed ahead of its start";
     assert_eq!(ended.record["capture"]["judge"], late);
     assert_eq!(ended.record["arms"]["capture"], withheld);
     let digest = sha256_of(run.capture.samples.text().as_bytes());
