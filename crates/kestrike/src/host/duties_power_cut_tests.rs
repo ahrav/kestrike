@@ -2887,3 +2887,94 @@ fn a_restart_under_the_same_limits_and_another_index_key_pair_holds_where_a_shar
     assert_eq!(rekeyed.swept.cuts, same.swept.cuts);
     unmarked("another pair", &rekeyed.swept);
 }
+
+/// The named standby's takeover of the volume, its tenure under the storage `make` builds, and that tenure's
+/// answers to a GET of every key.
+fn taken_over_made(store: &Shared, media: &Media, make: Make) -> Opened {
+    use crate::host::recover_tests::Identity;
+    use crate::host::serve::loop_tests::{staged_restart_made_as, take_over};
+    let registry = crate::host::recover_tests::own_holds();
+    let volume = (store.clone(), media.clone());
+    let ran = crate::sim::unwind::caught(|| {
+        take_over(&registry, media, store);
+        staged_restart_made_as(Identity::standby(), (volume, registry), make, read_keys)
+    });
+    ran.unwrap_or_else(Opened::Panicked)
+}
+
+/// Cuts one warm tenure under the tenure's storage at every round and has the named standby take the volume over
+/// behind each cut under the storage `make` builds. For each cut: the objects the standby's load installed and its
+/// GETs' answers against the state behind the whole ledger, in which a hit of an object of an earlier prefix
+/// counts as other bytes.
+fn sweep_takeover(seed: u64, make: Make) -> Result<Vec<(usize, Answers)>, String> {
+    let held = warm_objects();
+    let base = warm_volume_certified(0);
+    let from = |base: &(Shared, Media)| (copied_store(&base.0), copied_media(&base.1));
+    let run = |cut| {
+        let (choices, fills) = (&mut Choices::of(seed), &mut 0);
+        tenure(
+            from(&base),
+            &held,
+            choices,
+            fills,
+            PLAIN,
+            &Start::Owner,
+            cut,
+        )
+    };
+    let whole = run(None)?;
+    let mut reads = Vec::new();
+    for offset in 0..=whole.rounds - whole.first {
+        let left = run(Some((offset, offset)))?;
+        let state = state_after(&held, &left.acked, left.acked.len());
+        match taken_over_made(&left.store, &left.media, make) {
+            Opened::Live {
+                installed, served, ..
+            } => {
+                let installed = installed
+                    .parse::<usize>()
+                    .map_err(|_| format!("round {offset}: installed {installed}"))?;
+                reads.push((installed, answers(&served, &state)));
+            }
+            other => return Err(format!("round {offset}: the takeover ended {other:?}")),
+        }
+    }
+    Ok(reads)
+}
+
+#[test]
+fn a_takeover_under_another_chunk_length_opens_warm_and_no_installed_object_reads() {
+    let row = |name: &str| {
+        let limit = LIMITS.iter().find(|limit| limit.name == name);
+        limit.expect("the limit's row").make
+    };
+    let (mut cuts, mut objects) = (0, 0);
+    for seed in 1..=3 {
+        let same = sweep_takeover(seed, plain_storage)
+            .unwrap_or_else(|failure| panic!("seed {seed}: {failure}"));
+        let read = |(installed, read): &(usize, Answers)| {
+            *installed > 0 && (read.hits + read.wrong, read.failed) == (*installed, 0)
+        };
+        assert!(
+            !same.is_empty() && same.iter().all(read),
+            "seed {seed}: under the tenure's chunk length the standby returns each installed object's bytes: {same:?}"
+        );
+        for name in ["chunk 8192 to 4096", "chunk 8192 to 16384"] {
+            let other = sweep_takeover(seed, row(name))
+                .unwrap_or_else(|failure| panic!("{name}: seed {seed}: {failure}"));
+            let failed = |(installed, read): &(usize, Answers)| {
+                *installed > 0 && (read.hits + read.wrong, read.failed) == (0, *installed)
+            };
+            assert!(
+                other.len() == same.len() && other.iter().all(failed),
+                "{name}: seed {seed}: the standby reads no installed object: {other:?}"
+            );
+            cuts += other.len();
+            objects += other.iter().map(|(installed, _)| installed).sum::<usize>();
+        }
+    }
+    assert!(
+        cuts >= 200 && objects >= 800,
+        "{cuts} cuts, {objects} objects"
+    );
+}
