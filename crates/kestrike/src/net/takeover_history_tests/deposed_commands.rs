@@ -60,7 +60,8 @@
 //! Neither run establishes END-foreign. END-self is an external premise of the preservation model's END; this history
 //! runs no in-tenure barrier, which [`run`] asserts on C's reservation commands, and neither relies on nor
 //! establishes it. NEW-EXCLUSION is the premise of the successor's fence for a command issued behind it, and C issues
-//! no command behind the fence, which [`run`] asserts, so this history does not exercise it.
+//! no command behind the fence, which [`run`] asserts on the count of medium submissions C's driver keeps, admitted
+//! or refused, across C's [`BEHIND`] steps there, so this history does not exercise it.
 //!
 //! The model's run takes the fill ahead of the capture. The history takes the held write last: the ownership rule
 //! passes a write the monitor saw accepted before the fence, and the control needs one it did not. The order changes
@@ -447,18 +448,29 @@ impl<'a, 'w> Capturing<'a, 'w> {
 
     /// Step 4: C's rounds behind D's fence, without its duties, from the count `submitted` of commands its device
     /// had accepted at the fence. The device completes a held write with Reservation Conflict unless `window`
-    /// clears that script, C issues no further command, and the media changes only where the script is cleared.
-    /// Under the script C's authority withdraws on the conflict.
+    /// clears that script. C issues no command in those rounds: its device accepts none, and the count of medium
+    /// submissions its driver keeps, admitted or refused, does not move. The media changes only where the script
+    /// is cleared. Under the script C's authority withdraws on the conflict.
     fn fenced(&mut self, world: &World, window: Window, submitted: u64) {
         self.c.scripts_conflict = window != Window::Unfenced;
         let media = world.a.media.borrow().clone();
+        // The driver counts each read and write submitted to it ahead of forwarding it, so the count holds a
+        // submission its device refuses.
+        let calls = self.c.registry.borrow().medium;
         for _ in 0..BEHIND {
             self.c.step();
         }
+        let device = &self.c.control;
+        let behind = (
+            device.pending(),
+            accepted_by(device),
+            self.c.registry.borrow().medium,
+        );
         assert_eq!(
-            (self.c.control.pending(), accepted_by(&self.c.control)),
-            (0, submitted),
-            "the held write reached its terminal and C issued no command behind the fence"
+            behind,
+            (0, submitted, calls),
+            "the held write reached its terminal, and behind the fence C's device accepted no command and its driver \
+             counted no medium submission"
         );
         let landed = world.a.media.borrow()[..] != media[..];
         assert_eq!(
@@ -622,16 +634,22 @@ fn run(drawn: Drawn, window: Window) -> Ran {
         let sent = capturing.sent.take();
         let submitted = accepted_by(&capturing.c.control);
         let read_back = capturing.c.control.accepted(Operation::Read) - noted.reads;
-        let reports = capturing.c.registry.borrow().reports();
-        assert_eq!(
-            capturing.c.registry.borrow().log.len(),
-            reports,
-            "C's reservation commands are its Reports alone: it ran no in-tenure barrier"
-        );
         capturing.fenced(world, window, submitted);
         // The history keeps the fill across the fence, so it ends no fill whose write the device still holds.
         // The fill ends here, behind that write's terminal and ahead of D's tenure.
         drop(held);
+        // C takes no round after this point, so its driver's log holds every reservation command of its tenure,
+        // those of its rounds behind the fence included.
+        let other = {
+            let table = capturing.c.registry.borrow();
+            let mut logged = table.log.iter().copied().enumerate();
+            logged.find(|(_, command)| !command.is_report())
+        };
+        assert!(
+            other.is_none(),
+            "C's reservation commands are its Reports alone, so it ran no in-tenure barrier: the first other \
+             command, with its place in the log, is {other:?}"
+        );
         // C's recorded suffix ahead of D's attach: the bytes of step 2, and behind a window that holds C's commands
         // the block of its INVALIDATE's removal record in the suffix's first block.
         let (suffix, mut journal) = noted.suffix.clone();
