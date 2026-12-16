@@ -70,6 +70,24 @@ fn family_templates_declare_the_exact_cases_in_recipe_order() {
     );
 }
 
+/// An empty recipe would place the `runWitness` check at turn 0, where a true outcome would violate the
+/// invariant in the initial state.
+#[test]
+fn a_directed_run_refuses_an_empty_recipe_by_name_and_takes_a_recipe_of_one_action() {
+    let refused = directed("f", "f-run-idle", &[], "done").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "f-run-idle: a directed run takes a recipe of one action or more"
+    );
+    let [run, reached] = directed("f", "f-run-one", &["a"], "done").unwrap();
+    assert_eq!(run.fields().recipe, ["a"]);
+    assert_eq!(reached.fields().trace, Some(Integer::from(2usize)));
+    assert_eq!(
+        reached.fields().extra,
+        "  val runWitness = not(turn == 1 and (done))\n"
+    );
+}
+
 #[test]
 fn an_instance_takes_its_main_name_bindings_and_scheduler_separately() {
     assert_eq!(grouped(Some(&[])), "");
@@ -277,6 +295,29 @@ fn the_judge_passes_each_directed_reach_twin_on_its_recipe_s_whole_trace_and_on_
     assert!(twins.values().all(|(_, refused_on_two)| *refused_on_two));
     let changed: usize = REACH_TWINS.iter().map(|(_, count)| count).sum();
     assert_eq!(changed, 131);
+    let mut outside: Vec<_> = listed
+        .iter()
+        .map(Case::fields)
+        .filter(|f| f.name.ends_with("-reached") && !recorded_tests::reach_twin(f))
+        .map(|f| (f.name.as_str(), f.trace.is_some(), f.after.is_some()))
+        .collect();
+    outside.sort_unstable();
+    assert_eq!(
+        outside,
+        [
+            ("loss-guard-flip-refuses-foreign-spare-reached", false, true),
+            (
+                "tenure-mutant-reclaim-takeover-refuses-ended-holder-reached",
+                true,
+                false
+            ),
+            (
+                "tenure-takeover-afterSupersededPreempt-reached",
+                true,
+                false
+            ),
+        ]
+    );
 }
 
 #[test]
