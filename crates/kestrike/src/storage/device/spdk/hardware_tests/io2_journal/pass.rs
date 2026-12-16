@@ -3,7 +3,7 @@
 //! - ONE-SET: the pass stages its units through the tenure's one possibly-named set, which the tenure's first Publish settled with that checkpoint's slot named. The pass reserves another slot, so no unit write of the pass reaches the units the store's record names.
 //! - PACED-PAST-THE-SPAN: unit writes are paced at one interval, the least whole number of microseconds that, taken once for each unit of the stage, sums past the time the pass is to outlast. The first write is due one interval behind the encode and each later one an interval behind the write before it, so the last is staged past that time.
 //! - IN-FLIGHT: a pass is in flight from its start until it ends, and while an unrecorded membership change has not released it. A fill over the open log appends its record by its publication, so it releases no pass.
-//! - ONE-PASS: a pass that is dropped ahead of its end leaves its reservation in the tenure's set and the storage's pass in flight; the storage and the set then refuse the start of another pass on that tenure.
+//! - ONE-PASS: a pass that is dropped ahead of its end leaves the storage's pass in flight, so the storage refuses the start of another pass on that tenure; dropped between its encode and its end it also leaves its reservation in the tenure's set, which then offers no free slot.
 //!
 //! The pass's unit commands and the log's sealed blocks share the volume's journal cell and its maintenance buffers: a unit command is refused `Busy` while a sealed block waits or is being written, and a block that seals while a unit command is out is staged at that command's terminal.
 

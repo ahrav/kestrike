@@ -1,6 +1,6 @@
 //! The paced capture pass over a journal tenure of the simulated rig, while fills and gets run over the tenure.
 //!
-//! The cases' clock gains in [`ticked`] alone, one step of [`STEP_US`] ahead of each step of the operations. The operations' own helpers (`sent`, `until`) step at a standing reading, so under them a paced unit write does not come due and the pass waits at it.
+//! The cases' clock gains ahead of each step of [`ticked`], one step of [`STEP_US`], and where a case sets it by hand ahead of a request. The operations' own helpers (`sent`, `until`) step at a standing reading, so under them a paced unit write that is not yet due does not come due, and the pass waits at it.
 
 use std::cell::{Cell, RefCell};
 
@@ -97,7 +97,7 @@ impl<'a> Rig<'a> for Watched<'_, 'a, '_, '_> {
     }
 }
 
-/// A step of the paced rig makes the pass's transition ahead of the rig's own step: at each of its steps the rig under it finds the pass at the turn that step's transition brought it to.
+/// A step of the paced rig makes the pass's transition ahead of the rig's own step: at each of its steps the rig under it finds the pass at the turn that step's transition brought it to. The walk over a pool of fewer slots than one turn visits takes one turn and a second that finds no slot.
 #[test]
 fn the_paced_rig_steps_the_pass_ahead_of_the_device_s_poll() {
     let plan = planned(8);
@@ -119,19 +119,15 @@ fn the_paced_rig_steps_the_pass_ahead_of_the_device_s_poll() {
         let mut ops = Journaled::over(&mut paced, volume, SEED, &plan.shape.classes).unwrap();
         ticked(&mut ops, &now, || pass.borrow().turn() == Turn::Save);
         drop(ops);
-        assert_eq!(watched.seen.last(), Some(&Turn::Save));
-        assert!(
-            watched
-                .seen
-                .iter()
-                .rev()
-                .skip(1)
-                .all(|turn| *turn == Turn::Walk)
+        assert_eq!(
+            watched.seen,
+            [Turn::Walk, Turn::Save],
+            "one turn of the walk"
         );
     });
 }
 
-/// Blocks that seal while a unit command of the pass is out, a unit's write or its read-back, are written once that command has ended, and no fill is refused. The command is held at the device, so the journal cell stays occupied: fills seal two blocks, each is acknowledged, the volume's writer takes none of the blocks, and the pass stays in flight. Behind the command's release the writer writes both blocks while the pass waits at its next paced write. The fills go on to the plan's count, the pass runs to its end intact, and every block the log sealed is written.
+/// Blocks that seal while a unit command of the pass is out, a unit's write or its read-back, are written once that command has ended, and no fill is refused. The command is held at the device, so the journal cell stays occupied: fills seal two blocks, each is acknowledged, the volume's writer takes none of the blocks, and the pass stays in flight. Behind the command's release the writer writes both blocks ahead of the pass's next unit command, which the journal cell refuses until then. The fills go on to the plan's count, the pass runs to its end intact, and every block the log sealed is written.
 ///
 /// The tenure's clock stands still, so a stage of a sealed block that took no block would not be tried again by time. The case shows that no such stage is made while a unit command occupies the cell, and that the block is staged at the command's terminal.
 #[test]
@@ -186,11 +182,14 @@ fn blocks_that_seal_while_a_unit_command_is_out_are_written_behind_it() {
 
             control.release(command);
             let written = until(&mut ops, |log| log.written == log.sealed);
-            assert_eq!(written.sealed, held.sealed, "{out:?}");
-            assert!(
-                !pass.borrow().ended(),
-                "{out:?}: written behind the command"
-            );
+            let both = (held.sealed, held.sealed);
+            assert_eq!((written.sealed, written.written), both, "{out:?}");
+            let next = match out {
+                Unit::Written(_) => Unit::Read(0),
+                _ => Unit::Write(1),
+            };
+            let waiting = pass.borrow().turn();
+            assert_eq!(waiting, Turn::Unit(next), "{out:?}: its next command");
             for key in keys {
                 assert_eq!(sent(&mut ops, &[key]), [Outcome::Acked], "{out:?} {key:?}");
             }
@@ -205,7 +204,7 @@ fn blocks_that_seal_while_a_unit_command_is_out_are_written_behind_it() {
     }
 }
 
-/// The pass stages its units through the tenure's one set, in which the first Publish named its checkpoint's slot, so it reserves another slot than the one the store's record names; a set built with no checkpoint named would reserve that slot. The pass ends unpublished behind a unit write: its slot is quarantined in the tenure's set, the named slot stays the record's, and the record is as the opening left it.
+/// The pass stages its units through the tenure's one set, in which the first Publish named its checkpoint's slot, so it reserves another slot than the one the store's record names; a set built with no checkpoint named would reserve that slot. A pass that has started is not started again, in flight or behind its end. The pass ends unpublished behind a unit write: its slot is quarantined in the tenure's set, the named slot stays the record's, and the record is as the opening left it.
 #[test]
 fn the_pass_stages_through_the_tenure_s_set_and_reserves_no_slot_its_record_names() {
     let plan = planned(8);
@@ -232,7 +231,13 @@ fn the_pass_stages_through_the_tenure_s_set_and_reserves_no_slot_its_record_name
         };
         let mut ops = Journaled::over(&mut paced, volume, SEED, &plan.shape.classes).unwrap();
         assert_eq!(sent(&mut ops, &[fill(0, 1)]), [Outcome::Acked]);
+        let started = |pass: &RefCell<Pass<'_, '_>>| {
+            let again = pass.borrow_mut().start(now.get()).unwrap_err();
+            assert_eq!(again.what, "capture-start: the pass has started");
+        };
+        started(&pass);
         ticked(&mut ops, &now, || pass.borrow().ended());
+        started(&pass);
         drop(ops);
         let pass = pass.into_inner();
         let slot = pass.slot().expect("the pass encoded its stage");
@@ -248,7 +253,7 @@ fn the_pass_stages_through_the_tenure_s_set_and_reserves_no_slot_its_record_name
     });
 }
 
-/// A span under the pass, with fills and gets in it while the pass waits for the pace of its first unit write: each acknowledged fill is recorded in the log, a fill of a new key and the replacement of a loaded one alike, each get hits, and the pass stays in flight and unreleased. The span's close reads once more, so its sum in flight is its length to that reading and its released sum is nothing. The pass takes its transitions in the order of a tenure's duties, its unit writes one pace apart, so at the span's end it waits at its last unit's write. With its pacing ended it stages that write at the next step and runs to its end intact; a span open across that end counts the time up to the step that ended the pass, and none behind it.
+/// A span under the pass, with fills and gets in it while the pass waits for the pace of its first unit write: each acknowledged fill is recorded in the log, a fill of a new key and the replacement of a loaded one alike, each get hits, and the pass stays in flight and unreleased. The span's close reads once more, so its sum in flight is its length to that reading and its released sum is nothing. The pass takes its transitions in the order of a tenure's duties, its unit writes one pace apart, so at the span's end it waits at its last unit's write. With its pacing ended it stages that write at the next step and runs to its end intact; a span open across that end counts the time up to the step that ended the pass, and none behind it. The time of the step that encoded the cut runs to the reading of the step behind it, which the case sets three steps of the clock later.
 #[test]
 fn the_pass_stays_in_flight_through_a_span_whose_fills_are_recorded() {
     let plan = planned(24);
@@ -279,6 +284,7 @@ fn the_pass_stays_in_flight_through_a_span_whose_fills_are_recorded() {
             seen(&pass, &mut turns) == Turn::Unit(Unit::Write(0))
         });
         let mut records = 2;
+        now.set(now.get() + 2 * STEP_US);
         for request in (2..12).map(|at| fill(2 * at, 1)).chain([fill(0, 2)]) {
             now.set(now.get() + STEP_US);
             assert_eq!(sent(&mut ops, &[request]), [Outcome::Acked], "{request:?}");
@@ -326,13 +332,13 @@ fn the_pass_stays_in_flight_through_a_span_whose_fills_are_recorded() {
         let encode_us = pass.borrow().encode_us();
         assert_eq!(
             encode_us,
-            Some(STEP_US),
-            "from the encode's step to the next"
+            Some(3 * STEP_US),
+            "from the encode's step to the step behind it"
         );
     });
 }
 
-/// A span sums the time between its reads under the word each read finds: in flight up to the read behind an unrecorded insertion, and released from there. The released pass ends early at its next unit write, with no proof, ahead of any unit write, so its slot goes free in the tenure's set.
+/// A span sums the time between its reads under the word each read finds: in flight up to the last read ahead of an unrecorded insertion, and released from that read on. The released pass ends early at its next unit write, with no proof, ahead of any unit write, so its slot goes free in the tenure's set.
 #[test]
 fn a_span_sums_released_time_apart_and_a_released_pass_ends_early_with_its_slot_free() {
     let plan = planned(8);
@@ -382,6 +388,42 @@ fn a_span_sums_released_time_apart_and_a_released_pass_ends_early_with_its_slot_
         drop(pass);
         let (_, set) = tenure.parts().expect("the log is open");
         assert_eq!((set.quarantined(), set.free_slot()), (&[][..], Some(slot)));
+    });
+}
+
+/// The pass reads intact only behind the storage's proof: a pass that an unrecorded insertion releases behind its last read-back ends early at the proof, with every unit written and read back, and its slot is quarantined in the tenure's set.
+#[test]
+fn a_pass_released_ahead_of_its_proof_ends_early_and_does_not_read_intact() {
+    let plan = planned(8);
+    over(&plan, |rig, tenure| {
+        let now = Cell::new(FIRST_US);
+        let (volume, set) = tenure.parts().expect("the log is open");
+        let storage = volume.storage();
+        let pass = RefCell::new(Pass::new(volume, set, 1).unwrap());
+        let mut paced = Paced {
+            rig,
+            pass: &pass,
+            read_us: &now,
+        };
+        let mut ops = Journaled::over(&mut paced, volume, SEED, &plan.shape.classes).unwrap();
+        pass.borrow_mut().start(now.get()).unwrap();
+        ticked(&mut ops, &now, || pass.borrow().turn() == Turn::Prove);
+        let capture = storage.pool().capture_membership_lock();
+        capture.unwrap().joined(false);
+        let mut turns = vec![Turn::Prove];
+        ticked(&mut ops, &now, || seen(&pass, &mut turns) == Turn::Ended);
+        assert_eq!(turns, [Turn::Prove, Turn::Finish, Turn::Ended]);
+        drop(ops);
+        let pass = pass.into_inner();
+        let cut = pass.ended_early().map(|cut| cut.what.as_str());
+        assert_eq!(
+            (cut, pass.intact()),
+            (Some("capture-proof Released"), false)
+        );
+        let slot = pass.slot().expect("the pass encoded its stage");
+        drop(pass);
+        let (_, set) = tenure.parts().expect("the log is open");
+        assert_eq!(set.quarantined(), &[slot][..]);
     });
 }
 
