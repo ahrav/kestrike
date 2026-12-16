@@ -4222,16 +4222,10 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
             "let lock = OwnerLock::acquire(&self.state_dir)",
             "\n    }\n",
         ),
-        &[
-            (
-                "OwnerLock::acquire(&self.state_dir)",
-                "OwnerLock::acquire(self.state_dir())",
-            ),
-            (
-                "self.release_under(lock,serial,whole)",
-                "self.release_under(lock,serial,whole,left)",
-            ),
-        ],
+        &[(
+            "OwnerLock::acquire(&self.state_dir)",
+            "OwnerLock::acquire(self.state_dir())",
+        )],
     );
     let ours = "let lock = OwnerLock::acquire(self.state_dir())";
     assert_eq!(between(kinds, ours, "\n    }\n"), locked);
@@ -4240,7 +4234,7 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
         &[
             ("pub(crate)fnrelease_under(", "fnreleased_within("),
             (
-                "whole:Option<&Recorded>,)->Result<Recorded,String>{",
+                "whole:Option<&Recorded>,left:Left<'_>,)->Result<Recorded,String>{",
                 "whole:Option<&Recorded>,(kernel,left,ahead):(implKernel,Left<'_>,Ahead<'_>),)->Result<Recorded,String>{",
             ),
             (
@@ -4258,7 +4252,7 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
                 "!Resolved(live).sits_at(&admitted)",
             ),
             (
-                "Restoring::of(&self.host,&admitted)",
+                "Restoring::of(&self.host,&admitted,left)",
                 "Restoring::of(self,&admitted,kernel,left).ending(ahead)",
             ),
             (

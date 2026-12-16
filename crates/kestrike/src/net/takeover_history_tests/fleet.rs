@@ -2295,7 +2295,10 @@ fn judge(
             at.map(|at| open.swap_remove(at)).is_some()
         };
         let sweeps = shard.recoveries.iter().map(|recovered| recovered.sweep);
-        let dropped = (evidence.drops.iter()).any(|drop| drop.shard == row.shard);
+        let behind_a_drop = |tenure: Tenure| {
+            let mut drops = (evidence.drops.iter()).filter(|drop| drop.shard == row.shard);
+            drops.any(|drop| drop.tenure < tenure)
+        };
         let listed = |recovered: &Recovered| {
             let missed = (shard.unserved.iter()).filter(|(of, _)| *of == recovered.tenure);
             let missed = missed.count() as u64;
@@ -2303,9 +2306,8 @@ fn judge(
                 .is_none_or(|(asked, served)| u64::from(served) + missed == u64::from(asked))
         };
         let swept_by = |tenure: Tenure| shard.recoveries.iter().any(|r| r.tenure == tenure);
-        let accounted = dropped
-            || (shard.recoveries.iter().all(listed)
-                && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure)));
+        let accounted = (shard.recoveries.iter()).all(|r| behind_a_drop(r.tenure) || listed(r))
+            && shard.unserved.iter().all(|&(tenure, _)| swept_by(tenure));
         shard.recoveries.iter().all(takes) && sweeps.eq(row.sweeps.iter().copied()) && accounted
     };
     let retained = match oracles::retained(&evidence.retention) {

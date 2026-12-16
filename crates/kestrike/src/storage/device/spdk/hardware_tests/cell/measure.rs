@@ -410,9 +410,9 @@ impl Steps for Binder {
         &self,
         serial: &str,
         whole: Option<&Recorded>,
-        _: Left<'_>,
+        left: Left<'_>,
     ) -> Result<Recorded, String> {
-        Binder::release(self, serial, whole)
+        Binder::release(self, serial, whole, left)
     }
 }
 

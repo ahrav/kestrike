@@ -2596,6 +2596,10 @@ fn drop_write() -> (u32, &'static Report) {
     (*passes, report)
 }
 
+pub(super) fn committed_drop() -> Report {
+    hosted_drop(COMMITTED, Then::End, drop_write().0)
+}
+
 #[test]
 fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_incarnation_serves_cold()
  {

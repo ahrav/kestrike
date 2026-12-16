@@ -1211,9 +1211,41 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
     let reopened = faulted.recoveries[0].tenure;
     let beside_a_drop: Edit<'_> =
         &|report| report.shards[hosts::FAULTED].unserved.push((reopened, 2));
+    assert!(Tenure::INITIAL < own.tenure);
+    let above_a_neighbours_drop: Edit<'_> = &|report| {
+        report.evidence.drops[0].tenure = Tenure::INITIAL;
+        listed(report);
+    };
+
+    let cleared = super::fallback_tests::committed_drop();
+    let late = &cleared.shards[hosts::FAULTED];
+    let ([warm, behind], [recorded]) = (&late.recoveries[..], &cleared.evidence.drops[..]) else {
+        panic!(
+            "two recoveries and one drop: {late:?} {:?}",
+            cleared.evidence.drops
+        );
+    };
+    assert_eq!(recorded.shard, late.placement.shard);
+    assert!(warm.tenure < recorded.tenure && recorded.tenure < behind.tenure);
+    assert_eq!((warm.sweep, behind.sweep), (Some((7, 7)), Some((0, 0))));
+    assert_eq!(late.unserved, []);
+    assert_eq!(cleared.verdicts.retained, Verdict::Pass);
+    let exited = cleared.credit();
+    assert_eq!(exited.rule(), Some(hosts::DUTY_EXIT));
+    let ahead_of_a_drop: Edit<'_> = &|report| {
+        report.shards[hosts::FAULTED]
+            .unserved
+            .push((warm.tenure, 2))
+    };
+    let at_a_drop: Edit<'_> = &|report| {
+        let shard = &mut report.shards[hosts::FAULTED];
+        shard.recoveries[1].tenure = recorded.tenure;
+        shard.unserved.push((recorded.tenure, 2));
+    };
+    let unbacked_exit = |shard: u32| (unbacked(shard).0, exited.clone());
 
     type Arm<'e> = (&'e str, &'e Report, Edit<'e>, (Verdict, Verdict));
-    let arms: [Arm<'_>; 16] = [
+    let arms: [Arm<'_>; 19] = [
         (
             "a planned run's short boot sweep beside a copy of the next shard's passing row under its shard's id",
             &planned,
@@ -1303,6 +1335,24 @@ fn a_retention_row_that_its_shards_row_does_not_back_fails_the_retained_set_and_
             &cold,
             beside_a_drop,
             (Verdict::Pass, Verdict::Pass),
+        ),
+        (
+            "an unserved object listed beside a full sweep of a tenure above another shard's recorded drop",
+            &cold,
+            above_a_neighbours_drop,
+            unbacked(5),
+        ),
+        (
+            "an unserved object listed under the warm boot tenure ahead of a recorded drop, beside its full sweep",
+            &cleared,
+            ahead_of_a_drop,
+            unbacked_exit(4),
+        ),
+        (
+            "the recovery behind a recorded drop refiled under the drop's tenure, with an unserved object listed there",
+            &cleared,
+            at_a_drop,
+            unbacked_exit(4),
         ),
         (
             "a planned run's rows in the other order",
