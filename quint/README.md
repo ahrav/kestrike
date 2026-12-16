@@ -207,9 +207,14 @@ checks of the runner's names, of the `tests` list, of the `cases` map and of
 the `blocked` map, over parsed values, to rows recorded from the judge, and
 require the committed entry of each control an obligation record of the Quint
 job cites to equal the text that `control_text` of the receipt verifier gave
-for that control when the rows were recorded. `verify-receipts admit`
-requires the control's violation text to equal its `control_text` at the
-time it runs.
+for that control when the rows were recorded. The rows that the member
+`written` of `crates/kestrike-tools/src/judge_quint/registry_recorded.json`
+lists were written by hand: for each of them the cases require the row's
+`control_text` to equal the committed entry and what `outcome` of
+`crates/kestrike-tools/src/judge_quint/registry.rs` gives for the row's case,
+and the row's `shard` to be the shard in which `shard_cases` of that file
+selects the case. `verify-receipts admit` requires the control's violation
+text to equal its `control_text` at the time it runs.
 
 A count is exact and belongs to the tool pins: a tool bump or a model edit
 updates the counts in the same change. The judge compares the count the
@@ -2749,11 +2754,18 @@ the retained set to be served with its exact bytes or to lie on a unit the
 test damaged. Every host's card and every tenure's medium commands share one
 reservation table: a read or write a deposed tenure has not yet executed
 completes with Reservation Conflict, the NEW-EXCLUSION premise for a command
-issued after the preempt. The no-fence control alone clears that scripted
-status after the takeover and its preempt, so its deposed write lands. A
+issued after the preempt. The no-fence control clears that scripted status
+after the takeover and its preempt, so its deposed write lands, and the
+control of the deposed-commands history, described below, clears it for the
+one write its deposed tenure holds. A
 command already executed keeps its bytes, and each test asserts that a tenure
 it keeps stepping holds no waiting command when a takeover preempts it, so no
-test establishes or relies on END. The
+test with a takeover preempt establishes or relies on END. The
+deposed-commands history is the one exception: its deposed tenure holds one
+write, submitted ahead of the preempt and not yet executed, and the script
+ends it, which supplies END-foreign there and establishes nothing. The same
+script ends a waiting read after hand removal in the fenced arm of
+`fleet::host_tests::window_step`. The
 device's Reservation Report is answered from a table of the tenure's own,
 which takes the shared reservation's registrants once the tenure is deposed.
 Each tenure's serving clock reads the elapsed time of the tenure's own rounds
@@ -2805,12 +2817,97 @@ table entry states.
 | `run-tombCompleted` | A certified removal record excludes its object. |
 | `run-tombLanded` | A removal record on the media whose suffix the store never certified excludes its object. |
 | `run-tombLost`, suffix `run-tombLost` | A removal record that never reached the media leaves its object in the cut, and it is served. |
+| `run-deposedWrites` | A witness with the limits its entry below states. Between the successor's takeover write and its preempt the deposed tenure invalidates an object, runs a capture pass whose Publish is refused on the record's version, and submits a fill's write; the successor recovers the named cut less the invalidated object, and the held write has its terminal behind the fence the harness scripts, with no byte moved. |
 | suffix `run-wrapRefused` | The store refuses a suffix reservation whose end would take a unit at or above the floor, and with that bound planted away the `SuffixLog` the test drives refuses the append. |
 | `mutant-all-or-nothing-load-row` | Planted in the slot reader: a refusal of the whole slot on one damaged row unit loses objects outside the damage set. |
 | suffix `mutant-wrap-before-floor` | Planted in both places the capacity rule holds, the store's reservation bound and the log's capacity: a block lands over the replacement record the replay needs, and the replaced label is lost. A plant in either place alone is refused by the other. |
 
-`run-deposedWrites` has no witness. Its deposed commands all precede the
-fence and its outcome is an attempt the fence ended. The test
+`run-deposedWrites` is witnessed by the history
+`a_deposed_tenures_refused_publish_keeps_the_named_checkpoint_and_slot`
+in `crates/kestrike/src/net/takeover_history_tests/deposed_commands.rs`. The
+history is written by hand and carries no trace-replay credit: no ITF trace,
+model digest or registry entry binds it to the run, and a trace replay of the
+preservation model, which the repository does not hold, would. A takeover's
+device runs the deposed tenure between the successor's takeover write and its
+preempt. There the deposed tenure takes an INVALIDATE of one object, which
+its serving duties acknowledge; its duties run a capture pass of their own,
+which writes and reads back its units and sends its Publish at the version
+the duties hold as their read; and the tenure submits a fill's write, which the
+device has not executed when the fence lands. The Publish is refused on the
+record's version; the units of the slot the store names hold, at the window's
+end and after the successor's load, the bytes they held before the window,
+read as three images of the slot; the successor loads the named cut less the
+invalidated object; and the held write ends with no byte moved. The witness
+claims that composition. The refusal of
+a Publish on a stale version as one step belongs to the record
+`store-named-checkpoint-slots`.
+
+Its premises: the refusal rests on the store's exact-version condition alone,
+which the store double decides, and the kept slot on the possibly named set;
+neither rests on a fence premise. In the test's names C is the deposed tenure
+and D its successor: the harness runs C's INVALIDATE and capture commands
+before D's fence in both the witness and the control; the Reservation
+Conflict script stands in for END-foreign for the held write, which reaches
+its terminal without moving a byte. The harness supplies that premise: its
+Reservation Conflict script completes a command the
+device has not executed once the preempt removed the tenure's registration.
+The harness documents that script for a command issued after the preempt, and
+this history is the one exception to the rule that a stepped tenure holds no
+waiting command at a takeover's preempt. The simulated device draws no line
+between a
+write submitted ahead of the preempt and not yet executed and a write issued
+behind it, so the ownership monitor records the held write as accepted after
+the fence: the device counts the write accepted at its submit, and the
+deposed tenure takes no turn between the submit and the fence. The script's
+terminal is the Reservation Conflict status, so the
+history reads the deposed tenure's withdrawal on a conflict and not on the
+status of a command that a Preempt-and-Abort aborted. NEW-EXCLUSION is the
+premise of the successor's fence for a command issued behind it, and the
+deposed tenure issues no command behind the fence, which the history asserts
+on the count of medium submissions the deposed tenure's driver keeps,
+admitted or refused, across its four steps there,
+so this history does not exercise it. END-self is an external premise of the
+preservation model's END; this history runs no in-tenure barrier and neither
+relies on nor establishes it. Test builds alone build the host's
+composition, so the duties that turn the pass run in no deployed binary.
+END-self, END-foreign and NEW-EXCLUSION, none of them read as established,
+and that deployment assumption are external assumptions, and
+neither the history nor its control establishes END.
+
+Its order: the model's run takes the fill ahead of the capture, and the
+history takes the held write last. The ownership monitor's O1 passes a write
+it saw accepted before the fence, and the control needs one it did not. The
+order changes what the capture and the recovery meet. In the model the fill's
+payload is on the media and the capture stages a row of it in its unnamed
+slot; the recovery reads the named cut and excludes the invalidated payload,
+and the run then probes the landing of the fill's write. In the history the
+fill's write is still waiting at the successor's fence and the deposed
+tenure's next device round completes it with no byte moved, its stage holds
+no row of the invalidated key, and the write has its terminal before the
+successor loads. The pass's start seals the INVALIDATE's removal record into
+the deposed tenure's suffix, which lands ahead of the fence and which the
+successor replays, so the successor's miss does not tell that replay from the
+fenced coverage. Two readings of the history stand beside the miss. The first
+reads the recorded range and its bytes ahead of the successor's attach: the
+record the successor takes over holds the deposed tenure's suffix as it stood
+before the window, with its cut at or below the suffix's start, and the suffix
+holds on the media the block of the removal record in its first block. The
+second reads the count of entries the successor's warm load omitted, which is
+zero: an entry that the replay removed never reaches the coverage's omission.
+The successor's device reads no
+unit of a checkpoint slot but those of the named checkpoint. The
+control clears the script for the held write, which lands behind the fence
+and fails O1, a second control drops the deposed tenure's suffix from the
+takeover's write and requires the history to fail at the comparison with the
+descriptor saved before the window, before the successor attaches or the
+history reads the omitted count, and a sibling with
+no deposed command in the window passes. The
+history runs under three pinned roots, which draw the invalidated object and
+the rounds between the window's commands; its class is a simulation result.
+The record `takeover-history-deposed-commands-precede-the-fence` carries it
+and lifts no block of the Quint registry.
+
+The test
 `a_deposed_tenures_fill_after_the_successors_fence_writes_nothing_and_withdraws_it`
 runs under a different premise, NEW-EXCLUSION, which the harness supplies: a
 deposed successor's fill issued after the later takeover's preempt reaches
@@ -2849,7 +2946,6 @@ These preservation runs have no witness:
 |---|---|
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; no tenure on this base releases a quarantined unit. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt a successor's fence ended, END-foreign, after reuse of the deposed tenure's unit. |
-| `deposedWrites` | Its deposed commands precede the fence, and its outcome is the attempt the fence ended, END-foreign. |
 | `replaceRefused`, `releaseReuse`, `journalWrap`, `slotsExhausted`, `logFull`, `payloadFull`, `exhaustedTakeover` | The refusals and releases belong to the owner's suffix and capture writer, which the owner does not run; the saturation tests check the refusals at the library seams. |
 | `damageRepairedByCapture` | Needs the successor's capture writer. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
