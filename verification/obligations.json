@@ -1995,7 +1995,7 @@
       "controls": [
         {"test": "net::put_tests::negative_control_a_cancel_after_the_writes_ended_keeps_no_fill_live", "violation": "the fill drains its writes"}
       ],
-      "reference": "the simulated device's accepted and held write tokens, the owner's live census and a GET through a fresh session, read outside the fill; limit: the control checks for a PUT result and zero live requests before the cancel; two polls after the cancel it checks that the census is still empty and expects the check for zero active requests and one draining request to fail; the reported one-line change in net/put.rs would let a draining upload leave the request table with commands outstanding, but the run is not recorded in the repository; the census cannot show whether a buffer or an extent was reused while a write was in flight"
+      "reference": "the simulated device's accepted and held write tokens, the owner's live census and a GET through a fresh session, read outside the fill; limit: the control checks for a PUT result and zero live requests before the cancel; two polls after the cancel it checks that the census is still empty and expects the check for zero active requests and one draining request to fail; the census cannot show whether a buffer or an extent was reused while a write was in flight"
     },
     {
       "id": "read-one-done-ordered-verified-chunks",
