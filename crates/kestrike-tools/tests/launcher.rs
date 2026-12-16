@@ -3708,6 +3708,10 @@ fn a_caller_s_readonly_function_named_refuse_ends_the_call_with_status_126() {
     );
     assert!(output.stdout.is_empty(), "{output:?}");
     assert_eq!(tree.take_log(), Vec::<String>::new(), "a readonly printf");
+    assert!(
+        tree.at("marks").exists(),
+        "the caller's readonly printf runs in place of the builtin"
+    );
 }
 
 #[test]
