@@ -42,6 +42,7 @@ pub use fleet_scenarios::judge_fleet_scenarios;
 #[cfg(target_os = "linux")]
 pub(crate) use input::read_within;
 pub use input::{Inputs, READ_BYTES, read, read_bytes, read_stream};
+#[cfg(any(target_os = "linux", test))]
 pub(crate) use inventory::WORKSPACE;
 pub use inventory::{
     Committed, FLEET_JUDGE_IDS, FUZZ_TARGETS, ISA_ARCHES, Lanes, TEST_KINDS, check_inventory,

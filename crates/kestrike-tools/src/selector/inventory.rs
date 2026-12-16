@@ -75,8 +75,10 @@ const FLEET_SCENARIOS: &str = "fleet-scenarios";
 /// The sanitized lane's entry.
 const ASAN: &str = "asan";
 
-/// The catalog job whose records may cite a test that a required target of another crate lists.
-/// Every other job's holder takes each test its records cite, as before that rule.
+/// The catalog job whose records may cite a test that a required target of another crate lists:
+/// its holder leaves such a test to that target. A holder of every other job takes each test its
+/// records cite, less the ones another target of its own crate lists and the ones its target
+/// ignores.
 pub(crate) const WORKSPACE: &str = "workspace";
 
 /// Each cfg that selects exact ignored tests of one target of one crate, with the entry it judges.
@@ -840,7 +842,8 @@ struct Witnessed<'a> {
 }
 
 /// `Lister` is one `required` target of a crate with the tests the committed inventory lists for
-/// it. To the derivation of another crate, a test such a target lists is that target's test.
+/// it. To the derivation of the `workspace` holder of another crate, a test such a target lists
+/// is that target's test; the derivation of a holder of another job reads no `Lister`.
 struct Lister<'a> {
     krate: &'a Text,
     target: &'a Text,
@@ -987,15 +990,16 @@ fn twice(outside: &[&Lister]) -> Result<(), Error> {
 /// the job's records cite, for the job [`WORKSPACE`] for the first cited test that a target of
 /// `outside` and a second required target both list and then for the refusal of [`twice`],
 /// and for an architecture on which a job record that cites a test has no runnable
-/// test: an architecture listed in the `unbuilt` map of a target of `held` or of a target of
-/// `outside` that lists a cited test. The refusal names each crate that declares modules unbuilt
+/// test: an architecture listed in the `unbuilt` map of a target of `held` or, for the job
+/// [`WORKSPACE`], of a target of `outside` that lists a cited test. The refusal names each crate that declares modules unbuilt
 /// for that architecture, the scope first. For a target that names a job, `derived` returns the errors of [`shaped`] for the catalog
 /// ahead of those: a fault for a catalog [`records_of`] rejects and a refusal with [`TOOL_FAILURE`]
-/// for a record [`check_shape`] fails. For a target of `outside` that lists a cited test, `derived`
-/// returns the fault of [`unbuilt`] on an architecture that a target of `held` or another such
-/// target declares: where the target's `unbuilt` member is no map, and where its list for that
-/// architecture is no list of strings. A member that is no map names no architecture of its own, so
-/// it faults only where another target brings the architecture in.
+/// for a record [`check_shape`] fails. For the job [`WORKSPACE`] and a target of `outside` that lists a
+/// cited test, `derived` returns the fault of [`unbuilt`]: for a list of that target's `unbuilt`
+/// map that is no list of strings, on the architecture of its own key, which the map brings in
+/// whatever the list holds; and for an `unbuilt` member that is no map, which names no
+/// architecture of its own, on an architecture that a target of `held` or another such target
+/// declares.
 fn derived(
     scope: &Text,
     held: &[Witnessed],
