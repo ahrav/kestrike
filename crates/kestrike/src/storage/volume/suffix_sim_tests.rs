@@ -7,9 +7,10 @@
 //! the predecessor's suffix and opens its own; behind a crash that left a REMOVE block unwritten, a history of its
 //! own shows the successor's warm load restoring that block's entry and reading its published bytes; and where a
 //! removal's durable block at or above the certified end is damaged at rest after the removed entry's slot
-//! returned, a second history shows the load taking that block for the unflushed tail and restoring the entry, and
-//! a read of the entry's key delivering nothing that is not the entry's own published bytes, also where a fill of
-//! another key took its unit.
+//! returned, a second history shows the load taking that block for the unflushed tail: it is the last block the
+//! tenure wrote and it fails its header check or its chunk checksum, so no block of the suffix that passes those
+//! checks follows it. That load restores the entry, and a read of the entry's key delivers nothing that is not the
+//! entry's own published bytes, also where a fill of another key took its unit.
 
 use super::super::super::checkpoint::{
     PossiblyNamed, StagedCheckpoint, SuffixBounds, SuffixDue, SuffixLimits, open_suffix,
@@ -843,7 +844,8 @@ struct RemovalDraw {
     /// The one length of every body of the run, within the fixture's body cap of 200 bytes.
     len: usize,
     /// The volume ticks, and the service drains beyond the first, between the durable removal and the refill. A
-    /// drain is a fill-table service, then eight grace certifications and eight slot-service passes.
+    /// drain is one call of the fill-table service, then eight rounds of one grace-certification call and one
+    /// slot-service call, in that order; a call of either can return with no pass made.
     idle: u64,
     service: u64,
     /// The sectors of the removal's block that the damage changes, one bit a sector, at least one.
@@ -941,8 +943,9 @@ struct RemovalSeen {
 ///    block `r`.
 /// 3. The tenure ticks until the durable prefix passes `r`.
 /// 4. The volume ticks the drawn times, and one service drain runs and then the drawn further ones, which returns
-///    the entry's unit. A drain is a fill-table service, then eight grace certifications and eight slot-service
-///    passes.
+///    the entry's unit. A drain is one call of the fill-table service, then eight rounds of one
+///    grace-certification call and one slot-service call, in that order; a call of either can return with no pass
+///    made.
 /// 5. A refilled removal publishes the refill. No tick follows, so the refill's INSERT stays in the log's open
 ///    block and no block above `r` reaches the medium.
 /// 6. The tenure's device is dropped with no quiesce, the medium changes as `at_rest` says, and the standby takes
