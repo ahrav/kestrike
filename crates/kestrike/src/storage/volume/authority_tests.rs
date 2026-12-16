@@ -719,9 +719,9 @@ fn negative_control_a_write_terminal_with_no_withdrawal_fails_the_withdrawn_judg
 
 /// Judges `run` as a write whose terminal followed a withdrawal: the device
 /// delivered the write's success, the events counted nothing, the terminal
-/// counted one failed write and none written, the custody check held the
-/// write before the terminal, publication refused as `Closed`, the key
-/// stayed missing and no command stayed pending.
+/// counted one failed write and none written, the custody check judged the
+/// device-held write in storage custody before the terminal, publication
+/// refused as `Closed`, the key stayed missing and no command stayed pending.
 fn withdrawn(run: &LateWrite) {
     let events = &run.events;
     assert!(run.delivered, "{events:?}");

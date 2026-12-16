@@ -641,7 +641,7 @@ fn negative_control_a_cancelled_read_whose_terminal_arrived_is_not_quarantined()
     cancelled_read(true);
 }
 
-/// A cancelled read from its submit to the table's stop. With `terminal_taken`, the device posts the read's terminal and the table takes it between the cancel and the quarantine check.
+/// Three reads in turn: one cancelled and followed to its terminal, one delivered, and one pending across the table's close and stop. A second cancel of the first, a cancel of the delivered read and a cancel of the pending read after the close and after the stop are each refused as stale. With `terminal_taken`, the device posts the cancelled read's terminal and the table takes it between the cancel and the quarantine check.
 fn cancelled_read(terminal_taken: bool) {
     let (arena, _log) = arena();
     let (mut table, control) = table_with(&arena, config(8), 4);
