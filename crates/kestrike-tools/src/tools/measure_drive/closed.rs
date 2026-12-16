@@ -10,15 +10,18 @@ use super::samples::{Op, Phase, Row};
 use super::tape::Request;
 
 impl<C: Client, W: Write> Run<'_, C, W> {
-    /// Runs the requests `next(at, now_us)` for `at` from 0, in that order, until `next` gives
-    /// none and no request is in flight. The load puts each request's content and the other loops
-    /// GET it. A request the client answers `busy` is offered again on the next turn; a fill is
-    /// kept with its content and offered again as it stands, so `next` is not asked for it a
-    /// second time. Row `at` of `rows` is request `at`, with `intended_us` and `attempted_us`
-    /// equal to its `start_us`; a read-back sets no row. A fill's `start_us` is read behind the
-    /// generation of its content.
+    /// Runs the requests `next(at, now_us)` for `at` from 0, in that order, and ends at the first
+    /// answer of none that `next` gives while no request is in flight and no fill is kept; an
+    /// answer of none with a request in flight is asked again behind the next turn. The load puts
+    /// each request's content and the other loops GET it. A request the client answers `busy` is
+    /// offered again on the next turn; a fill is kept with its content and offered again as it
+    /// stands, so `next` is not asked for it a second time. Row `at` of `rows` is request `at`,
+    /// with `intended_us` and `attempted_us` equal to its `start_us`; a read-back sets no row. A
+    /// fill's `start_us` is read behind the generation of its content.
     /// In the saturation `next` gives no request once the phase's span has passed, so a GET the
-    /// client answered `busy` in the span's last turn is not offered again.
+    /// client answered `busy` in the span's last turn is not offered again: with no request in
+    /// flight, the loop asks `next` for the place of that GET once more ahead of the turn and ends
+    /// where it gives none.
     ///
     /// # Errors
     ///
@@ -39,11 +42,14 @@ impl<C: Client, W: Write> Run<'_, C, W> {
         // The fill the client answered `busy`, kept with its content for its next offer.
         let mut kept: Option<Fill<'t>> = None;
         loop {
+            // Whether the offers of this pass ended at an answer of none.
+            let mut ended = false;
             while flights.len() < concurrency {
                 let mut start_us = self.now();
                 let waiting = kept.take();
                 let again = waiting.as_ref().map(Fill::request);
                 let Some(request) = again.or_else(|| next(at, start_us)) else {
+                    ended = true;
                     break;
                 };
                 let token = match op {
@@ -74,7 +80,10 @@ impl<C: Client, W: Write> Run<'_, C, W> {
                 flights.insert(token, flight);
                 at += 1;
             }
-            if flights.is_empty() && kept.is_none() && next(at, self.now()).is_none() {
+            // With no request in flight and no fill kept, the offers ended at an answer of none
+            // or at a GET the client answered `busy`, whose place `next` is asked for once more.
+            let idle = flights.is_empty() && kept.is_none();
+            if idle && (ended || next(at, self.now()).is_none()) {
                 return Ok(());
             }
             self.turn(phase, &mut flights, rows)?;

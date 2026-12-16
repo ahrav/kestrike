@@ -4,6 +4,7 @@
 use super::{Admission, Client, Decided, Decision, Phase, Plan, StandIn, Stop, Tape};
 use super::{client, command, content, drive, samples, tape};
 
+mod closed_tests;
 mod command_tests;
 mod generation_tests;
 mod readers_tests;
