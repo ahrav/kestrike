@@ -132,15 +132,16 @@ pub(super) fn reach_twin(fields: &CaseFields) -> bool {
 /// over a frozen null trace, and any other difference.
 pub(super) fn departs(declared: &CaseFields, frozen: &CaseFields) -> Result<bool, String> {
     let short = reach_twin(frozen) && frozen.trace.is_none();
-    let held = CaseFields {
-        trace: if short {
-            Some(Integer::from(frozen.recipe.len() + 1))
-        } else {
-            frozen.trace.clone()
-        },
-        ..frozen.clone()
+    let follows = if short {
+        let exact = CaseFields {
+            trace: Some(Integer::from(frozen.recipe.len() + 1)),
+            ..frozen.clone()
+        };
+        *declared == exact
+    } else {
+        declared == frozen
     };
-    if *declared == held {
+    if follows {
         return Ok(short);
     }
     Err(format!(
@@ -214,7 +215,6 @@ fn a_departure_is_a_reach_twin_s_exact_trace_over_a_frozen_null_one_and_nothing_
         |f: &mut CaseFields| f.extra = "  val runWitness = not(turn == 3 and (lost))\n".into(),
         |f: &mut CaseFields| f.extra = "  val runSafety = not(turn == 2 and (lost))\n".into(),
         |f: &mut CaseFields| f.invariant = None,
-        |f: &mut CaseFields| f.recipe.clear(),
         |f: &mut CaseFields| f.expected = Expected::Ok,
     ] {
         let mut plain = frozen.clone();
@@ -222,16 +222,22 @@ fn a_departure_is_a_reach_twin_s_exact_trace_over_a_frozen_null_one_and_nothing_
         assert_eq!(departs(&plain, &plain), Ok(false), "{plain:?}");
         refused(&traced(&plain, 3), &plain);
     }
+    let mut idle = frozen.clone();
+    idle.recipe.clear();
+    idle.extra = "  val runWitness = not(turn == 0 and (lost))\n".into();
+    assert_eq!(departs(&idle, &idle), Ok(false));
+    refused(&traced(&idle, 1), &idle);
 }
 
 #[test]
 fn the_untraced_text_of_a_listed_twin_holds_a_null_trace_and_every_other_member_in_place() {
-    let listed = |extra: &str, trace: &str| {
+    let row = |recipe: &str, extra: &str, trace: &str| {
         json::parse_unique(&format!(
-            r#"{{"name": "gate-run-given-reached", "command": "tlc", "settings": {{"BOUND": "2"}}, "invariant": "runWitness", "temporal": null, "extra": "  val runWitness = not({extra}(lost))\n", "expected": "violation", "lasso": false, "family": "gate", "recipe": ["seal", "lose"], "mutations": [], "step": null, "trace": {trace}, "depth": null, "after": null, "deadline": null, "inputs": {{}}, "module": null}}"#
+            r#"{{"name": "gate-run-given-reached", "command": "tlc", "settings": {{"BOUND": "2"}}, "invariant": "runWitness", "temporal": null, "extra": "  val runWitness = not({extra}(lost))\n", "expected": "violation", "lasso": false, "family": "gate", "recipe": {recipe}, "mutations": [], "step": null, "trace": {trace}, "depth": null, "after": null, "deadline": null, "inputs": {{}}, "module": null}}"#
         ))
         .unwrap()
     };
+    let listed = |extra: &str, trace: &str| row(r#"["seal", "lose"]"#, extra, trace);
     let turned = "turn == 2 and ";
     assert_eq!(
         untraced_text(&listed(turned, "3")),
@@ -243,6 +249,7 @@ fn the_untraced_text_of_a_listed_twin_holds_a_null_trace_and_every_other_member_
     for extra in ["", "turn == 3 and "] {
         assert_eq!(untraced_text(&listed(extra, "3")), None, "{extra}");
     }
+    assert_eq!(untraced_text(&row("[]", "turn == 0 and ", "1")), None);
     let Value::Object(mut short) = listed(turned, "3") else {
         panic!("a listed case is an object");
     };
@@ -708,7 +715,7 @@ fn module_file(name: &str) -> String {
     }
 }
 
-fn sixteen_fields(row: &Value) -> bool {
+pub(super) fn sixteen_fields(row: &Value) -> bool {
     let row = object(row);
     row.len() == FIELDS.len() && FIELDS.iter().all(|key| row.get(key).is_some())
 }
