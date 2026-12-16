@@ -1704,7 +1704,7 @@ fn located(path: &Path) -> io::Result<PathBuf> {
 }
 
 /// An owned top-level name reserves its entire subtree under `state`, including when the name carries a `.tmp` suffix.
-fn owned(state: &Path, entry: &Path) -> bool {
+pub(crate) fn owned(state: &Path, entry: &Path) -> bool {
     let own = [
         super::record::RECORD,
         super::record::SAMPLES,

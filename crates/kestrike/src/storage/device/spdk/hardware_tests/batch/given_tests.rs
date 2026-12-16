@@ -1,6 +1,6 @@
 //! The inputs of `measure`: what `given` takes of the variables and of the workload file, and each variable it refuses ahead of any act.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,8 @@ use super::super::cell::measure::clock_us;
 use super::super::cell::ops::Class;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::tools::sha256_of;
-use super::given::{given, held_inputs};
+use super::given::{Given, given, held_inputs};
+use super::kept;
 use super::requests::{Batch, Row};
 use super::run_tests::Scratch;
 
@@ -19,7 +20,7 @@ use super::run_tests::Scratch;
 const WORKLOAD: &str = include_str!("../cell/fixtures/workload.json");
 const BYTES: u64 = 64 << 20;
 
-/// The variables of one run beside a scratch directory that holds the workload file. The state directory they name is yet to be made.
+/// The variables of one run beside a scratch directory that holds the workload file and the manifest. The state directory they name is yet to be made.
 pub(super) struct Inputs {
     scratch: Scratch,
     pairs: Vec<(&'static str, OsString)>,
@@ -31,6 +32,7 @@ impl Inputs {
         let scratch = Scratch::new();
         let workload = scratch.path().join("workload.json");
         std::fs::write(&workload, WORKLOAD.replace("made-warm", kind)).unwrap();
+        std::fs::write(scratch.path().join("wc-manifest"), "{}").unwrap();
         let pairs: Vec<(&'static str, OsString)> = vec![
             ("RUN", "batch-7".into()),
             ("CYCLE", "4".into()),
@@ -137,7 +139,7 @@ fn given_of(inputs: Inputs) -> Result<Batch, String> {
     given(&inputs.var()).map(|given| given.batch)
 }
 
-/// An input that is the entry at a name the state directory keeps is refused under any path name. A hard link of the workload file, and of the manifest, at a name of the cell's records or of this module's has the file's device and inode, and `given` names the variable whose file it is, though the file's own path stands in another directory under a name of its own. A hard link at a name the state directory does not keep, one at such a name that is no text, a symbolic link to the file at a kept name, and a copy of the file there are no such entry, and the inputs pass.
+/// An input that is the entry at a name the state directory keeps is refused under any path name. A hard link of the workload file, and of the manifest, at a name of the cell's records or of this module's has the file's device and inode, and `given` names the variable whose file it is, though the file's own path stands in another directory under a name of its own. A hard link at a name the state directory does not keep, one at such a name that is no text, and a copy of the file at a kept name are no such entry, and the inputs pass. A symbolic link to the file at a kept name is no such entry either, but at the name of the run's own record, which the command looks up through any link: there the input is refused.
 #[test]
 fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
     let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
@@ -147,6 +149,7 @@ fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
         "cell-owner",
         "cell-unstopped",
         "cell-batch.batch-7.4",
+        "cell-batch.batch-7.5",
     ];
     for name in kept {
         for short in ["WORKLOAD", "WC_MANIFEST"] {
@@ -163,7 +166,9 @@ fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
             assert_eq!(refused.err(), named(short), "{name}: a hard link");
             std::fs::remove_file(&entry).unwrap();
             std::os::unix::fs::symlink(&file, &entry).unwrap();
-            assert!(given(&inputs.var()).is_ok(), "{name} {short}: a link to it");
+            let linked = given(&inputs.var()).map(drop).err();
+            let own = (name == "cell-batch.batch-7.4").then(|| named(short));
+            assert_eq!(linked, own.flatten(), "{name} {short}: a link to it");
             std::fs::remove_file(&entry).unwrap();
             std::fs::copy(&file, &entry).unwrap();
             assert!(given(&inputs.var()).is_ok(), "{name} {short}: a copy");
@@ -176,21 +181,27 @@ fn an_input_that_is_the_entry_at_a_kept_state_name_is_refused_under_any_path() {
     }
 }
 
-/// A name the state directory keeps is refused for a state directory that is yet to be made as for one that stands, where a link stands above it: the directory's path is resolved through its deepest level that stands. A manifest named at a kept name of that directory, by the path the link leads to, is refused, and one at a free name there is taken.
+/// An input must stand where the first gate reads it, so no input stands below a state directory that is yet to be made: a manifest named there, at a name the cell keeps or at a free one, is refused as a file that is absent. Once the directory stands, reached through a link above it, the manifest at a kept name of it is refused by that name and the one at a free name is taken.
 #[test]
-fn a_kept_name_of_a_state_directory_yet_to_be_made_is_refused_through_a_link_above_it() {
+fn an_input_named_in_a_state_directory_stands_there_and_is_judged_by_its_name_in_it() {
     let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
-    let place = |manifest: &str| {
+    for (manifest, kept) in [("cell-samples", true), ("notes", false)] {
         let inputs = Inputs::new("ebs");
         let (real, link) = (inputs.dir().join("real"), inputs.dir().join("link"));
         std::fs::create_dir(&real).unwrap();
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        let inputs = inputs.with("STATE", link.join("state"));
-        inputs.with("WC_MANIFEST", real.join("state").join(manifest))
-    };
-    let refused = given(&place("cell-samples").var()).map(drop);
-    assert_eq!(refused.err(), named("WC_MANIFEST"));
-    assert!(given(&place("notes").var()).is_ok(), "a free name");
+        let file = real.join("state").join(manifest);
+        let inputs = inputs
+            .with("STATE", link.join("state"))
+            .with("WC_MANIFEST", &file);
+        let absent = given(&inputs.var()).map(drop);
+        assert_eq!(absent.err(), named("WC_MANIFEST"), "{manifest}: absent");
+        std::fs::create_dir(real.join("state")).unwrap();
+        std::fs::write(&file, "{}").unwrap();
+        let stands = given(&inputs.var()).map(drop);
+        let refused = kept.then(|| named("WC_MANIFEST")).flatten();
+        assert_eq!(stands.err(), refused, "{manifest}: in the directory");
+    }
 }
 
 /// Behind the admission the inputs are read again against the directory the admission lock holds. `given` takes inputs whose state directory is yet to be made; a state directory that then stands at the path with a hard link of the workload file, or of the manifest, at a kept name is the one the lock is taken on, and `held_inputs` names the variable whose file it is. With the links gone it passes. Once another directory has taken the state directory's path, `held_inputs` still reads the directory the lock holds: a link at a kept name there is refused, and one in the directory at the path is not read.
@@ -201,6 +212,10 @@ fn the_inputs_are_read_again_against_the_directory_the_lock_holds() {
     let (workload, manifest) = (inputs.dir().join("workload.json"), inputs.dir().join("wc"));
     std::fs::write(&manifest, "{}").unwrap();
     let inputs = inputs.with("WC_MANIFEST", &manifest);
+    assert!(
+        !inputs.state().exists(),
+        "the first gate lists no directory"
+    );
     let given = given(&inputs.var()).unwrap();
     assert_eq!(given.workload, workload);
     let state = inputs.state();
@@ -279,6 +294,328 @@ fn an_input_that_the_record_s_name_resolves_to_in_the_held_directory_is_refused(
     }
 }
 
+/// The state directory of `inputs`, made with the mode the admission asks, under its owner lock, and the path of the lock's descriptor, by which the second gate lists the directory.
+fn locked(inputs: &Inputs) -> (OwnerLock, PathBuf) {
+    let state = inputs.state();
+    if !state.is_dir() {
+        std::fs::create_dir(&state).unwrap();
+    }
+    std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let held = binding::held_state(&lock);
+    (lock, held)
+}
+
+/// One of the two inputs of a run: its variable's short name and the path [`Inputs::new`] gives it.
+fn input(inputs: &Inputs, index: usize) -> (&'static str, PathBuf) {
+    let (short, name) = [
+        ("WORKLOAD", "workload.json"),
+        ("WC_MANIFEST", "wc-manifest"),
+    ][index];
+    (short, inputs.dir().join(name))
+}
+
+/// The refusal of both gates for the input of the variable `short`.
+fn refusal(short: &str) -> Result<(), String> {
+    Err(format!("KESTRIKE_CELL_{short}"))
+}
+
+/// What the first gate says of `inputs` as they stand.
+fn first(inputs: &Inputs) -> Result<(), String> {
+    given(&inputs.var()).map(drop)
+}
+
+/// What the second gate says of the file at `path`, as if the first gate had opened that file by that path for the variable `short`: `read` with the path and the file's device and inode in the input's place.
+fn second(read: &Given, held: &Path, short: &str, path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).unwrap();
+    let (mut read, file) = (read.clone(), (meta.dev(), meta.ino()));
+    match short {
+        "WORKLOAD" => (read.workload, read.workload_file) = (path.to_owned(), file),
+        _ => (read.base.wc_manifest, read.manifest_file) = (path.to_owned(), file),
+    }
+    held_inputs(&read, held)
+}
+
+/// An input is known at the second gate by the file the first gate opened, by device and inode, and no path name stands in for it. An input that is moved to the name of the run's record behind the first gate is refused at the second, where its old name is left absent and where another file of the same bytes stands there: the retirement would unlink the last name of the file that was read. The unchanged input passes, and so does the input put back at its name.
+#[test]
+fn an_input_moved_to_the_record_s_name_behind_the_first_gate_is_refused_at_the_second() {
+    for index in 0..2 {
+        for replaced in [false, true] {
+            let inputs = Inputs::new("ebs");
+            let (short, path) = input(&inputs, index);
+            let read = given(&inputs.var()).unwrap();
+            let (_lock, held) = locked(&inputs);
+            assert_eq!(held_inputs(&read, &held), Ok(()), "{short}: unchanged");
+            let bytes = std::fs::read(&path).unwrap();
+            let record = inputs.state().join("cell-batch.batch-7.4");
+            std::fs::rename(&path, &record).unwrap();
+            if replaced {
+                std::fs::write(&path, &bytes).unwrap();
+            }
+            let moved = held_inputs(&read, &held);
+            assert_eq!(moved, refusal(short), "{short}: another file {replaced}");
+            std::fs::rename(&record, &path).unwrap();
+            assert_eq!(held_inputs(&read, &held), Ok(()), "{short}: put back");
+        }
+    }
+}
+
+/// An input stands as a regular file whose last name is no symbolic link, at both gates. An input that is absent, a directory at its name, and a symbolic link at its name are each refused by the first gate, and by the second where the name changed behind the first. The link leads to the very file that was read, moved to a free name beside it, so the file and its route are free and the link at the last name alone refuses it.
+#[test]
+fn an_input_that_is_absent_no_regular_file_or_a_link_at_its_last_name_is_refused_at_both_gates() {
+    for index in 0..2 {
+        for change in ["absent", "a directory", "a link"] {
+            let inputs = Inputs::new("ebs");
+            let (short, path) = input(&inputs, index);
+            let read = given(&inputs.var()).unwrap();
+            let (_lock, held) = locked(&inputs);
+            let aside = inputs.dir().join("aside");
+            std::fs::rename(&path, &aside).unwrap();
+            match change {
+                "a directory" => std::fs::create_dir(&path).unwrap(),
+                "a link" => std::os::unix::fs::symlink(&aside, &path).unwrap(),
+                _ => {}
+            }
+            assert_eq!(held_inputs(&read, &held), refusal(short), "{change}");
+            assert_eq!(first(&inputs), refusal(short), "{change}: a fresh given");
+        }
+    }
+}
+
+/// Both gates refuse the same routes. An input that is moved into the soak store behind the first gate, with a symbolic link to it left at its old name, is refused at the second gate as a fresh `given` refuses it. So is an input whose directory is replaced, behind the first gate, by a link to a directory of the store that holds the file by then: its path still leads to the file that was read, through a name the state directory keeps.
+#[test]
+fn an_input_moved_into_the_store_with_a_link_at_its_old_name_is_refused_at_both_gates() {
+    use std::os::unix::fs::symlink;
+    for index in 0..2 {
+        for above in [false, true] {
+            let inputs = Inputs::new("ebs");
+            let (short, plain) = input(&inputs, index);
+            let dir = inputs.dir().join("in");
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join("input");
+            std::fs::rename(&plain, &path).unwrap();
+            let inputs = inputs.with(short, &path);
+            let read = given(&inputs.var()).unwrap();
+            let (_lock, held) = locked(&inputs);
+            assert_eq!(held_inputs(&read, &held), Ok(()), "{short}: unchanged");
+            let nested = inputs.state().join("soak-store").join("nested");
+            std::fs::create_dir_all(&nested).unwrap();
+            std::fs::rename(&path, nested.join("input")).unwrap();
+            match above {
+                false => symlink(nested.join("input"), &path).unwrap(),
+                true => {
+                    std::fs::remove_dir(&dir).unwrap();
+                    symlink(&nested, &dir).unwrap();
+                }
+            }
+            let again = held_inputs(&read, &held);
+            assert_eq!(again, refusal(short), "{short}: a link above it {above}");
+            let fresh = first(&inputs);
+            assert_eq!(fresh, refusal(short), "{short}: a fresh given {above}");
+        }
+    }
+}
+
+/// A free entry of the state directory is judged by its name and is never resolved, so a symbolic link there whose target is absent is no entry the directory keeps. The link `notes` names `inputs` beside itself, and no `inputs` stands in the state directory. A hard link of that link in the scratch directory names `inputs` beside itself there, which holds the workload file: the file reached through it passes both gates, though the link on its route has the device and inode of an entry of the state directory.
+#[test]
+fn a_free_link_to_an_absent_target_is_followed_by_neither_gate() {
+    let inputs = Inputs::new("ebs");
+    std::fs::create_dir(inputs.state()).unwrap();
+    let notes = inputs.state().join("notes");
+    std::os::unix::fs::symlink("inputs", &notes).unwrap();
+    let dangling = std::fs::metadata(&notes).unwrap_err();
+    assert_eq!(dangling.kind(), std::io::ErrorKind::NotFound);
+    let beside = inputs.dir().join("inputs");
+    std::fs::create_dir(&beside).unwrap();
+    std::fs::copy(inputs.dir().join("workload.json"), beside.join("input")).unwrap();
+    let route = inputs.dir().join("route");
+    std::fs::hard_link(&notes, &route).unwrap();
+    assert_eq!(inode(&route), inode(&notes), "one link under two names");
+    let inputs = inputs.with("WORKLOAD", route.join("input"));
+    let read = given(&inputs.var()).unwrap();
+    let (_lock, held) = locked(&inputs);
+    assert_eq!(held_inputs(&read, &held), Ok(()));
+}
+
+/// The inode of the entry at `path`, read with no link followed.
+fn inode(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).unwrap().ino()
+}
+
+/// An entry of the state directory is reserved by the device and inode that the listing took of it, whatever stands at its name later in the scan. The workload file has a hard link at `cell-record`. Once the listing has taken that entry, a link to a free file is put at the name in its place, so a second look at the name would find an entry that is not the input: both gates still refuse the input, by the identity the listing took.
+#[test]
+fn an_entry_replaced_at_a_kept_name_during_the_scan_is_reserved_by_the_identity_the_listing_took() {
+    let inputs = Inputs::new("ebs");
+    let workload = inputs.dir().join("workload.json");
+    let read = given(&inputs.var()).unwrap();
+    let (_lock, held) = locked(&inputs);
+    let entry = inputs.state().join("cell-record");
+    let (free, link) = (inputs.dir().join("free"), inputs.dir().join("link"));
+    std::fs::write(&free, "a free file").unwrap();
+    for gate in ["the first gate", "the second gate"] {
+        std::fs::hard_link(&workload, &entry).unwrap();
+        std::os::unix::fs::symlink(&free, &link).unwrap();
+        let (from, to) = (link.clone(), entry.clone());
+        let put = move |name: &OsStr| {
+            if name == "cell-record" && from.exists() {
+                std::fs::rename(&from, &to).unwrap();
+            }
+        };
+        kept::LISTED.set(Some(Box::new(put)));
+        let refused = match gate {
+            "the first gate" => first(&inputs),
+            _ => held_inputs(&read, &held),
+        };
+        kept::LISTED.set(None);
+        assert_eq!(refused, refusal("WORKLOAD"), "{gate}");
+        let replaced = std::fs::symlink_metadata(&entry).unwrap();
+        assert!(replaced.is_symlink(), "{gate}: the link took the name");
+        std::fs::remove_file(&entry).unwrap();
+        assert_eq!(held_inputs(&read, &held), Ok(()), "{gate}: no entry");
+    }
+}
+
+/// The entries below a directory that the state directory keeps are reserved with it, each read with no link followed. A hard link of the soak store's `watermark`, of a file three directories deep in a kept store, and of a file of the handoff directory, each in the scratch directory under a name of its own, is refused as an input at both gates, as a hard link of `cell-record` is. A hard link of a file at a free name of the state directory, and of a file below a free directory there, passes both.
+#[test]
+fn a_hard_link_of_a_file_below_a_kept_directory_is_refused_at_both_gates() {
+    let rows = [
+        ("soak-store/watermark", true),
+        ("soak-store.kept.3/a/b/record", true),
+        ("cell-release/claim", true),
+        ("cell-record", true),
+        ("notes", false),
+        ("shelf/watermark", false),
+    ];
+    for (entry, kept) in rows {
+        for index in 0..2 {
+            let inputs = Inputs::new("ebs");
+            let (short, path) = input(&inputs, index);
+            let read = given(&inputs.var()).unwrap();
+            let (_lock, held) = locked(&inputs);
+            let linked = inputs.state().join(entry);
+            std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+            std::fs::hard_link(&path, &linked).unwrap();
+            let expected = match kept {
+                true => refusal(short),
+                false => Ok(()),
+            };
+            assert_eq!(held_inputs(&read, &held), expected, "{entry} {short}");
+            assert_eq!(first(&inputs), expected, "{entry} {short}: given");
+        }
+    }
+}
+
+/// A listing that does not end inside its bounds refuses the state directory at both gates, in words that name the directory and the bound it passes. A kept tree of `DEPTH` levels of directories, 4, is listed, and one level more is refused; `ENTRIES` entries, 4096, the state directory's own and those below a directory it keeps, are listed, and one more is refused. A free directory is not listed, whatever it holds.
+#[test]
+fn a_state_directory_whose_listing_passes_its_bounds_is_refused_at_both_gates() {
+    assert_eq!((kept::DEPTH, kept::ENTRIES), (4, 4096));
+    let inputs = Inputs::new("ebs");
+    let state = inputs.state();
+    let refused = |bound: &str| {
+        let state = state.display();
+        Err(format!(
+            "KESTRIKE_CELL_STATE: the state directory {state}: {bound}"
+        ))
+    };
+    let deep = || refused("a directory it keeps holds more than 4 levels of directories");
+    let many = || {
+        refused("it holds more than 4096 entries, its own and those below the directories it keeps")
+    };
+    let read = given(&inputs.var()).unwrap();
+    let (_lock, held) = locked(&inputs);
+    let store = inputs.state().join("soak-store");
+    let mut deepest = store.clone();
+    for _ in 1..kept::DEPTH {
+        deepest.push("level");
+    }
+    std::fs::create_dir_all(&deepest).unwrap();
+    std::fs::write(deepest.join("record"), "a record").unwrap();
+    assert_eq!(held_inputs(&read, &held), Ok(()), "the deepest level");
+    assert_eq!(first(&inputs), Ok(()), "the deepest level: given");
+    std::fs::create_dir(deepest.join("level")).unwrap();
+    assert_eq!(held_inputs(&read, &held), deep(), "a level more");
+    assert_eq!(first(&inputs), deep(), "a level more: given");
+    std::fs::remove_dir(deepest.join("level")).unwrap();
+
+    let free = inputs.state().join("notes");
+    std::fs::create_dir(&free).unwrap();
+    for index in 0..8 {
+        std::fs::write(free.join(index.to_string()), "a note").unwrap();
+    }
+    let count = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+    let listed = count(&inputs.state()) + count(&store) + (kept::DEPTH - 1);
+    for index in listed..kept::ENTRIES {
+        std::fs::write(store.join(format!("record-{index}")), "").unwrap();
+    }
+    assert_eq!(held_inputs(&read, &held), Ok(()), "the most entries");
+    assert_eq!(first(&inputs), Ok(()), "the most entries: given");
+    std::fs::write(store.join("one-more"), "").unwrap();
+    assert_eq!(held_inputs(&read, &held), many(), "an entry more");
+    assert_eq!(first(&inputs), many(), "an entry more: given");
+    std::fs::remove_file(store.join("one-more")).unwrap();
+    std::fs::write(inputs.state().join("a-free-file"), "").unwrap();
+    assert_eq!(held_inputs(&read, &held), many(), "a free entry more");
+}
+
+/// Every route to a file below a kept name is refused at both gates, the one that spells the name out and the one through a hard link of the link at that name. `notes` is a symbolic link of the state directory to a directory outside it, and `route` is a hard link of that link in the scratch directory. The input below `route` passes both gates while the link stands at the free name. Once the link is renamed to `cell-samples`, the input below `route` is refused by both: the link on its route has the device and inode of an entry the state directory keeps, though no name of the route is a kept one and the file is no kept entry. The input spelled out below `cell-samples` in the state directory is refused by both as well.
+#[test]
+fn a_file_below_a_hard_link_of_the_link_at_a_kept_name_is_refused_at_both_gates() {
+    for index in 0..2 {
+        let inputs = Inputs::new("ebs");
+        let (short, plain) = input(&inputs, index);
+        let outside = inputs.dir().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::rename(&plain, outside.join("input")).unwrap();
+        std::fs::create_dir(inputs.state()).unwrap();
+        let (notes, route) = (inputs.state().join("notes"), inputs.dir().join("route"));
+        std::os::unix::fs::symlink(&outside, &notes).unwrap();
+        std::fs::hard_link(&notes, &route).unwrap();
+        assert_eq!(inode(&route), inode(&notes), "one link under two names");
+        let inputs = inputs.with(short, route.join("input"));
+        let read = given(&inputs.var()).unwrap();
+        let (_lock, held) = locked(&inputs);
+        assert_eq!(held_inputs(&read, &held), Ok(()), "{short}: a free link");
+        let samples = inputs.state().join("cell-samples");
+        std::fs::rename(&notes, &samples).unwrap();
+        assert_eq!(held_inputs(&read, &held), refusal(short), "{short}");
+        assert_eq!(first(&inputs), refusal(short), "{short}: given");
+        let spelled = samples.join("input");
+        let again = second(&read, &held, short, &spelled);
+        assert_eq!(again, refusal(short), "{short}: spelled out");
+        let inputs = inputs.with(short, &spelled);
+        assert_eq!(
+            first(&inputs),
+            refusal(short),
+            "{short}: spelled out: given"
+        );
+    }
+}
+
+/// An input that stands in the state directory at a free name passes both gates: a route that enters the state directory is judged there by its next name, and goes on along its own walk. A file below a free directory of the state directory passes, and so does a file reached through a free link there that names a directory beside the state directory by its parent.
+#[test]
+fn an_input_at_a_free_name_of_the_state_directory_passes_both_gates() {
+    for index in 0..2 {
+        for through in ["notes", "shelf"] {
+            let inputs = Inputs::new("ebs");
+            let (short, plain) = input(&inputs, index);
+            let state = inputs.state();
+            std::fs::create_dir(&state).unwrap();
+            let beside = inputs.dir().join("inputs");
+            std::fs::create_dir(&beside).unwrap();
+            std::fs::create_dir(state.join("notes")).unwrap();
+            std::os::unix::fs::symlink("../inputs", state.join("shelf")).unwrap();
+            let path = state.join(through).join("input");
+            std::fs::rename(&plain, &path).unwrap();
+            let inputs = inputs.with(short, &path);
+            let read = given(&inputs.var()).unwrap();
+            let (_lock, held) = locked(&inputs);
+            assert_eq!(held_inputs(&read, &held), Ok(()), "{short} {through}");
+        }
+    }
+}
+
 const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
 
 /// Binds the directory `from` over the directory `over`, or says why the namespace does not.
@@ -292,64 +629,115 @@ fn bound_over(from: &Path, over: &Path) -> Result<(), String> {
     }
 }
 
-/// The body of the case below, in its mount namespace. It returns the premise that failed where the namespace binds no directory.
+/// The body of the case below, in its mount namespace. It returns the premise that failed where the namespace binds no directory, and fails where a bind behind the first two is refused.
 fn inputs_through_second_mounts_are_refused() -> Result<(), String> {
-    let named = |short: &str| Some(format!("KESTRIKE_CELL_{short}"));
     let inputs = Inputs::new("ebs");
     let (state, file) = (inputs.state(), inputs.dir().join("workload.json"));
     let (alias, store) = (inputs.dir().join("alias"), inputs.dir().join("store"));
+    let elsewhere = inputs.dir().join("elsewhere");
+    let (view, cover) = (elsewhere.join("view"), inputs.dir().join("cover"));
+    let release = state.join("cell-release");
     for dir in [
         &state,
         &state.join("soak-store"),
         &state.join("notes"),
+        &release,
         &alias,
         &store,
+        &elsewhere,
+        &view,
+        &elsewhere.join("inputs"),
+        &cover,
     ] {
         std::fs::create_dir(dir).unwrap();
     }
-    for entry in ["cell-record", "soak-store/record", "notes/workload.json"] {
+    let entries = [
+        "cell-record",
+        "soak-store/record",
+        "notes/workload.json",
+        "cell-release/claim",
+    ];
+    for entry in entries {
         std::fs::copy(&file, state.join(entry)).unwrap();
     }
+    std::fs::copy(&file, elsewhere.join("inputs/workload.json")).unwrap();
     let outside = inputs.dir().join("outside");
     std::fs::create_dir(&outside).unwrap();
     std::fs::copy(&file, outside.join("workload.json")).unwrap();
     std::os::unix::fs::symlink(&outside, state.join("cell-samples")).unwrap();
+    // `shelf` names `inputs` beside the directory it is reached in: beside the second mount that holds the file, and beside the state directory's own path nothing.
+    std::os::unix::fs::symlink("../inputs", state.join("shelf")).unwrap();
+    assert!(!inputs.dir().join("inputs").exists());
+    let route = inputs.dir().join("route");
+    std::os::unix::fs::symlink(alias.join("cell-samples"), &route).unwrap();
     bound_over(&state, &alias)?;
     bound_over(&state.join("soak-store"), &store)?;
-    let taken = |path: PathBuf, short: &'static str| {
-        let inputs = Inputs::new("ebs").with("STATE", &state).with(short, path);
-        given(&inputs.var()).map(drop).err()
-    };
+    bound_over(&state, &view).expect("a further bind of the state directory");
+    // The cover hides the handoff directory in the state directory's own mount alone: under the second mounts the entry at the kept name is the covered directory, which the listing does not read.
+    bound_over(&cover, &release).expect("a bind over a kept directory");
+
+    let read = given(&inputs.var()).unwrap();
+    let (_lock, held) = locked(&inputs);
+    let rows = [
+        (alias.join("cell-record"), true, "a kept name"),
+        (
+            alias.join("soak-store/record"),
+            true,
+            "below a kept directory",
+        ),
+        (store.join("record"), true, "a kept directory"),
+        (
+            alias.join("cell-samples/workload.json"),
+            true,
+            "below a link at a kept name",
+        ),
+        (
+            route.join("workload.json"),
+            true,
+            "below a link to the link at a kept name",
+        ),
+        (
+            alias.join("cell-release/claim"),
+            true,
+            "below a kept name whose entry the listing does not read",
+        ),
+        (
+            view.join("cell-record"),
+            true,
+            "a kept name beside a free link",
+        ),
+        (alias.join("notes/workload.json"), false, "free"),
+        (
+            view.join("shelf/workload.json"),
+            false,
+            "through a free link by its parent",
+        ),
+        (
+            elsewhere.join("inputs/workload.json"),
+            false,
+            "the same file by its own path",
+        ),
+    ];
     for short in ["WORKLOAD", "WC_MANIFEST"] {
-        let refused = named(short);
-        assert_eq!(
-            taken(alias.join("cell-record"), short),
-            refused,
-            "a kept name"
-        );
-        let below = alias.join("soak-store/record");
-        assert_eq!(taken(below, short), refused, "below a kept directory");
-        assert_eq!(
-            taken(store.join("record"), short),
-            refused,
-            "a kept directory"
-        );
-        let linked = alias.join("cell-samples/workload.json");
-        assert_eq!(taken(linked, short), refused, "below a link at a kept name");
-        assert_eq!(
-            taken(alias.join("notes/workload.json"), short),
-            None,
-            "free"
-        );
+        for (path, kept, row) in &rows {
+            let expected = match kept {
+                true => refusal(short),
+                false => Ok(()),
+            };
+            let fresh = Inputs::new("ebs").with("STATE", &state).with(short, path);
+            assert_eq!(first(&fresh), expected, "{short}: {row}: given");
+            let again = second(&read, &held, short, path);
+            assert_eq!(again, expected, "{short}: {row}: the second gate");
+        }
     }
-    for mounted in [&alias, &store] {
+    for mounted in [&release, &view, &alias, &store] {
         let unmounted = std::process::Command::new("umount").arg(mounted).status();
         assert!(unmounted.is_ok_and(|ended| ended.success()), "{mounted:?}");
     }
     Ok(())
 }
 
-/// An input that is reached through a second mount is refused where it is an entry the state directory keeps, though no name of its path is one: at a kept name through a second mount of the state directory, below a directory the cell keeps through that mount, and below a second mount of such a directory itself. A file below a link that stands at a kept name is refused through the second mount as well: no entry the directory keeps has its device and inode, and its name in the state directory judges it. A file at a free name through the second mount is taken. The case binds the directories in a mount namespace of a child of its own, and says that it is skipped where the host gives no such namespace or binds no directory there.
+/// An input that is reached through a second mount is refused at both gates where the state directory keeps it, though no name of its path as spelled is a kept one: at a kept name through a second mount of the state directory, below a directory the cell keeps through that mount, and below a second mount of such a directory itself. A file below a link that stands at a kept name is refused through the second mount, spelled out and through a link that names that link there: no entry the directory keeps has the file's device and inode, and the name its route takes in the state directory judges it. The name alone judges a file below the handoff directory as the second mount shows it, where a mount covers that directory in the state directory's own mount and the listing reads the cover. A file at a free name through the second mount passes both gates, and so does a file reached there through a free link that names a directory by its parent, which leads nowhere from the state directory's own path. The case binds the directories in a mount namespace of a child of its own, and says that it is skipped where the host gives no such namespace or binds no directory there.
 #[test]
 fn an_input_reached_through_a_second_mount_is_refused_where_the_state_directory_keeps_it() {
     use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
@@ -475,6 +863,8 @@ fn a_missing_or_refused_variable_is_named() {
     let inputs = Inputs::new("ebs");
     let other = inputs.dir().join("other");
     std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("cell-batches"), "{}").unwrap();
+    std::fs::write(other.join("cell-batch.manifest"), "{}").unwrap();
     let beside = given_of(Inputs::new("ebs").with("WC_MANIFEST", other.join("cell-batches")));
     assert!(beside.is_ok(), "{beside:?}");
     let refused = given_of(inputs.with("WC_MANIFEST", other.join("cell-batch.manifest")));

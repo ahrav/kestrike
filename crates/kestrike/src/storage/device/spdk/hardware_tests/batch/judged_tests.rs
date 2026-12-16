@@ -53,6 +53,8 @@ pub(super) fn given(row: Row, state: &Path) -> Given {
         workload: "/etc/kestrike/workload.json".into(),
         kind: "ebs".to_owned(),
         workload_sha256: "5".repeat(64),
+        manifest_file: (0, 0),
+        workload_file: (0, 0),
     }
 }
 
