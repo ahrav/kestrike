@@ -134,9 +134,9 @@ pub(crate) struct Timed<D> {
     clock: Micros,
     /// Reads the driver's own count of timeout reports.
     reports: fn(&mut D) -> u64,
-    /// The driver's count at the wrapper's last reading of it; the first is taken as the wrapper takes the
-    /// driver, so the reports of the driver's start count in no tenure.
-    seen: u64,
+    /// The driver's count at the wrapper's last reading of it that returned, and `None` until one does. The
+    /// first is taken as the wrapper takes the driver, so the reports of the driver's start count in no tenure.
+    seen: Option<u64>,
     counts: Rc<Counts>,
     /// The commands the driver accepted and has not handed a terminal for.
     issued: Vec<(CommandToken, Kind, u64)>,
@@ -145,8 +145,8 @@ pub(crate) struct Timed<D> {
 
 impl<D: Disk> Timed<D> {
     /// The wrapper of `disk` that counts on `clock` into `counts`. It reads the driver's own count of timeout
-    /// reports through `reports`, once here and once behind each pick, and adds each rise to `counts`. A first
-    /// reading that unwinds is taken as 0, so the next one adds the driver's whole count.
+    /// reports through `reports`, once here and once behind each pick, and adds each rise to `counts`. Where the
+    /// reading here unwinds, the next one that returns stands in its place and adds none.
     ///
     /// # Safety
     ///
@@ -159,7 +159,7 @@ impl<D: Disk> Timed<D> {
         reports: fn(&mut D) -> u64,
         counts: Rc<Counts>,
     ) -> Self {
-        let seen = contain(|| reports(&mut disk)).unwrap_or(0);
+        let seen = contain(|| reports(&mut disk)).ok();
         Self {
             disk,
             clock,
@@ -210,15 +210,18 @@ impl<D: Disk> Timed<D> {
     }
 
     /// `sampled` adds the rise of the driver's own count of timeout reports since the wrapper's last reading
-    /// of it. A reader that unwinds adds none and leaves the last reading as it stands.
+    /// of it that returned. A reader that unwinds adds none and leaves that reading as it stands, and the first
+    /// reading that returns adds none: it is what the later ones rise over.
     fn sampled(&mut self) {
         let (reports, disk) = (self.reports, &mut self.disk);
-        if let Ok(read) = contain(|| reports(disk)) {
-            let rise = read.saturating_sub(self.seen);
-            self.seen = read;
+        let Ok(read) = contain(|| reports(disk)) else {
+            return;
+        };
+        if let Some(seen) = self.seen {
             let reports = &self.counts.reports;
-            reports.set(reports.get() + rise);
+            reports.set(reports.get() + read.saturating_sub(seen));
         }
+        self.seen = Some(read);
     }
 }
 

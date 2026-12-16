@@ -824,9 +824,14 @@ fn the_wrapper_states_the_rise_of_the_driver_s_count_behind_its_first_reading() 
     bench.script.borrow_mut().unread = false;
     assert_eq!(
         (bench.pick(1), bench.stated().reports),
-        (vec![], 6),
-        "a reader that unwinds as the wrapper takes the driver ends no start: the first reading is taken \
-         as 0, and the next one adds the driver's whole count"
+        (vec![], 0),
+        "a reader that unwinds as the wrapper takes the driver ends no start, and the first reading that \
+         returns adds none of the driver's reports ahead of it"
+    );
+    assert_eq!(
+        (bench.pick(1), bench.stated().reports),
+        (vec![], 1),
+        "the later readings rise over that one"
     );
 }
 
@@ -859,6 +864,30 @@ fn the_wrapper_hands_the_sink_what_a_pick_that_unwinds_pushed_and_counts_it_once
         (bench.pick(4), bench.late()),
         (vec![], (2, 0, 0)),
         "no completion is handed out twice"
+    );
+    // Where the clock unwinds behind a pick of the driver that unwound, the unwind that goes on is the driver's.
+    assert!(bench.submit(Op::Fill, 3));
+    bench.script.borrow_mut().unwinding = true;
+    bench.broken.set(true);
+    let mut out = Vec::with_capacity(4);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        bench
+            .timed
+            .pick_completions(&mut CompletionSink::new(&mut out, 4));
+    }));
+    let payload = unwound.expect_err("the driver's unwind goes on past the wrapper");
+    assert_eq!(
+        (
+            payload.downcast_ref::<&str>().copied(),
+            out.len(),
+            bench.late()
+        ),
+        (
+            Some("the scripted pick unwinds behind its pushes"),
+            1,
+            (2, 0, 0)
+        ),
+        "the sink holds the completion, its terminal counts in none, and the payload is the driver's"
     );
 }
 
