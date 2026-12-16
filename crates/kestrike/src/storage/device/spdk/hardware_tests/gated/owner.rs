@@ -1266,7 +1266,8 @@ where
     };
     // The reading above dates the recovery's start. The first reading an incarnation asks for is that start, and
     // it takes this one, so no reading of the turn clock falls between the validated one and the sequence.
-    let entry = Cell::new(Some(started));
+    // `lane` stores its clock reading in `sampled` so the incarnation builds duties at that timestamp.
+    let sampled = Cell::new(Some(started));
     let stop = |disk: Relayed<W::Inner>| {
         let capped = inside.borrow_mut().unwrap(disk.into_capped());
         rig.borrow_mut().stop_driver(capped)
@@ -1387,16 +1388,14 @@ where
     let _replanted =
         Replanted(incarnation::AT.with(|at| at.borrow_mut().replace(Box::new(planted))));
     let wires = Rc::clone(&net);
-    let (live, dutied) = (Cell::new(false), Cell::new(true));
+    let (live, dutied) = (Cell::new(false), Cell::new(false));
     let withdrawn = Cell::new(false);
     // A stop request withdraws a bring-up between its attach and its end. Once the lane started, a clock read
-    // with no serving turn behind the last one is the teardown's, which the link's kill lets drain. `dutied`
-    // starts set, which covers the one reading the duties are built at behind the lane's start; telling the
-    // accepted open sets it again for the serving loop's first reading, and each serving turn sets it for the
-    // reading behind it.
+    // with no serving turn behind the last one is the teardown's, which the link's kill lets drain. The
+    // incarnation uses `sampled` as the timestamp for building duties.
     let now = || {
-        if let Some(started) = entry.take() {
-            return started;
+        if let Some(sampled) = sampled.take() {
+            return sampled;
         }
         if live.get() {
             if !dutied.replace(false) {
@@ -1430,6 +1429,7 @@ where
         });
     };
     let (installed, observed) = (Cell::new(0), Cell::new(None::<u64>));
+    let unstarted = Cell::new(None::<String>);
     let serving: RefCell<Option<Result<Serving<'_, '_>, String>>> = RefCell::new(None);
     let release = |held: Held<'_, '_, '_, TestPlatform, Relayed<W::Inner>, _>| {
         halt.store(true, Ordering::Release);
@@ -1483,6 +1483,11 @@ where
         // The owner is `Live`: the writer thread, the operations' wire and the store lane start here.
         let lane = |client| {
             live.set(true);
+            let Some(read) = turns.read() else {
+                unstarted.set(Some("capture clock".to_owned()));
+                return Err(io::ErrorKind::Other.into());
+            };
+            sampled.set(Some(read));
             let spawned = match WRITER_REFUSED.with(|refused| refused.replace(false)) {
                 true => Err(io::Error::from(io::ErrorKind::WouldBlock)),
                 false => std::thread::Builder::new()
@@ -1601,6 +1606,7 @@ where
         incarnation::Stopped::Nothing(_) => Ok(()),
     };
     if let Opening::Refused(cause) = outcome {
+        let exit = unstarted.take().map_or(exit, Exit::Fault);
         return Err(clocked(refused(
             (&exit, cause, class),
             (barred.borrow_mut().take(), released),
