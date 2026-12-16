@@ -135,25 +135,28 @@ fn a_slow_writer_times_out_without_replacing_the_leaf() {
     assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 1);
 }
 
-/// The limit bounds the wait that follows the writer's start and the callback's return. The
-/// writer's shell runs in the staging directory and waits for a file beside it, which the callback
-/// makes once it has run for longer than the limit, so the writer still runs at the first look for
-/// its exit and then has the whole limit to copy.
+/// The limit bounds the wait that follows the writer's start and the callback's return. The writer
+/// sleeps far past the limit and the callback returns once it has run for the whole limit, so a
+/// limit counted from a moment ahead of the callback has passed when the wait begins and stops the
+/// writer at once. The case holds the stop to a lower bound alone, the limit behind the callback's
+/// return, which load on the host cannot break.
 #[test]
-fn a_callback_that_outlasts_the_limit_leaves_the_writer_its_whole_limit() {
+fn a_timeout_comes_no_sooner_than_the_limit_behind_the_callback_s_return() {
     let scratch = Scratch::new();
     let leaf = scratch.0.join("executable");
-    let limit = Duration::from_secs(1);
-    let waits = "while [ ! -e ../release ]; do /bin/sleep 0.01; done; \
-                 set -C; umask 077; exec /bin/cat > executable";
-    let began = Instant::now();
-    install_with(&leaf, SCRIPT.as_bytes(), 0o711, waits, limit, |_| {
-        std::thread::sleep(limit + Duration::from_millis(200));
-        File::create_new(scratch.0.join("release")).map(drop)
+    let limit = Duration::from_millis(500);
+    let mut returned = None;
+    let error = install_with(&leaf, b"", 0o711, "exec /bin/sleep 600", limit, |_| {
+        std::thread::sleep(limit);
+        returned = Some(Instant::now());
+        Ok(())
     })
-    .expect("the writer ends within its limit behind the callback");
-    assert!(began.elapsed() > limit);
-    assert_eq!(fs::metadata(&leaf).unwrap().mode() & 0o7777, 0o711);
-    assert_eq!(fs::read(&leaf).unwrap(), SCRIPT.as_bytes());
-    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 2);
+    .expect_err("the writer needs to be killed");
+    let waited = returned.expect("the callback ran").elapsed();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+    assert!(
+        waited >= limit,
+        "the writer was stopped {waited:?} behind the callback's return, ahead of {limit:?}"
+    );
+    assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 0);
 }
