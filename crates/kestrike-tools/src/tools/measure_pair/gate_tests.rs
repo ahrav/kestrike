@@ -278,8 +278,8 @@ fn a_rate_that_does_not_divide_a_second_is_held_to_the_floor_of_each_offset() {
 /// The reader draws with the workload file's weights, the large row follows its
 /// `large_object_bytes`, and the record's table its sizes: under weights of 0, 1, 0 and 0 with
 /// the 15,743-byte object as the large one, every line's record is 1 and the file is taken;
-/// the large row's line holds the figures of `hit-latency-p99`; the record's 3,152 hits of that
-/// size stand at the nearest ranks, p99.9 at rank 3,149 and below the largest; and a line that
+/// the large row's line holds the figures of `hit-latency-p99`; the record's 3,197 hits of that
+/// size stand at the nearest ranks, p99.9 at rank 3,194 and below the largest; and a line that
 /// names a record of weight 0 is refused by the draw.
 #[test]
 fn the_draw_the_large_row_and_the_table_follow_the_workload_file() {
@@ -310,7 +310,7 @@ fn the_draw_the_large_row_and_the_table_follow_the_workload_file() {
     let n = sorted.len();
     let ranked = |a: usize, b: usize| sorted[(n * a).div_ceil(b) - 1];
     let (p99, p999) = (ranked(99, 100), ranked(999, 1000));
-    assert_eq!((n, (n * 999).div_ceil(1000)), (3_152, 3_149));
+    assert_eq!((n, (n * 999).div_ceil(1000)), (3_197, 3_194));
     assert!(p999 < sorted[n - 1], "p99.9 stands below the largest");
     let record = fs::read_to_string(&path).expect("the record stands");
     let table = format!(

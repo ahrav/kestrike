@@ -29,7 +29,11 @@ standard error. The first line of the samples file names its form: an object who
 measuring driver's file, which gives a line for each of seven rows, and an object with workload,
 records and rate is the file of the open-loop hit gate's client cell, which gives a line for each
 of the four hit-latency rows. A row with no counting sample, with no rank on one side of its
-interval or, for a driver's load phase, over a span of no time gives a note and no line.
+interval or, for a driver's load phase, over a span of no time gives a note and no line. So does
+a latency row where more than one in a thousand of the requests it expects ended with another
+outcome: a hit row expects the steady GETs of a key of the population, every GET in the hit
+gate's file, the large row those of the large object, and the fills' row the steady GETs of a
+key outside the population with their fills; the note names both counts.
 A driver's file is refused where its header, its rows or its counts differ from the tape of the
 workload file and the header's seed, where a closed loop holds more requests in flight than the
 workload file's concurrency, where the saturation phase spans less than its saturation_s or a
@@ -50,7 +54,8 @@ most 4,096.
 --targets prints a line only for a row the targets file holds, with a note for each row left
 out. --member adds one member to every line printed for the hit gate's file and is refused beside a
 driver's file, whose header names the run's members. --record creates FILE new, ahead of the
-lines, with one JSON object of the run's counts, its table by object size and its closed-loop
+lines, with one JSON object of the run's counts, its table by object size, the two counts of
+each latency row and its closed-loop
 rates; an entry at FILE is refused, and where the write or its sync fails the command removes
 the entry it created. The sync covers the record's bytes and not its directory entry, so a host
 crash behind the command's end can leave no entry at FILE.
@@ -214,7 +219,7 @@ fn judged(asked: &Asked) -> Result<(String, Vec<String>), String> {
         let driven = driven::read(&bytes).map_err(refused)?;
         drop(bytes);
         schedule::held(&workload, &driven).map_err(refused)?;
-        driven.run()
+        driven.run(workload.population_objects())
     } else if gated.iter().all(|key| holds(key).is_some()) {
         let mut run = gate::read(&bytes, &workload).map_err(refused)?;
         drop(bytes);

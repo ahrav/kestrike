@@ -170,8 +170,10 @@ pub(crate) fn gate() -> Vec<String> {
 
 /// The lines of a samples file in the hit gate's form for `workload` and `seed`: the header,
 /// with the workload's sizes and weights and its members in the cell's order, then one
-/// GET a request, intended on the fixed-interval schedule of the workload's rate, 8 of them
-/// misses, 16 refusals and 24 errors where the rate is [`WORKLOAD`]'s and the others hits. A
+/// GET a request, intended on the fixed-interval schedule of the workload's rate. One GET in
+/// each full thousand of requests ends with another outcome, a miss, a refusal and an error
+/// where the rate is [`WORKLOAD`]'s, none of them of the large record where the workload draws
+/// another as well, and the others are hits. A
 /// GET is first tried up to 2 microseconds behind its intended send, admitted into the one of
 /// the header's two slots that is free first, at or behind that slot's last end, and ended
 /// 300 to 6,300 microseconds later, so at [`WORKLOAD`]'s rate runs of long GETs fill both
@@ -192,6 +194,14 @@ pub(crate) fn gate_of(workload: &Workload, seed: u64) -> Vec<String> {
          \"started_unix_ms\":1700000000000,\"weights\":[{weights}],\"workload\":\"request-weighted\"}}"
     )];
     let mut free = [0u64; 2];
+    let large = workload.large_object_bytes();
+    let large = workload
+        .object_bytes()
+        .iter()
+        .position(|size| *size == large);
+    let several = workload.weights().iter().filter(|weight| **weight > 0);
+    let several = several.count() > 1;
+    let (mut owed, mut placed) = (0u64, 0usize);
     for i in 0..requests {
         let intended = 5_000_000 + i * 1_000_000 / rate;
         let attempted = intended + i % 3;
@@ -200,11 +210,15 @@ pub(crate) fn gate_of(workload: &Workload, seed: u64) -> Vec<String> {
         let end = admitted + 300 + (i * 7919 % 4001) * 3 / 2;
         free[slot] = end;
         let record = hit_gate::draw(seed, i, workload.weights()).expect("the weights sum above 0");
-        let stratum = match i % 400 {
-            7 => "miss",
-            8 | 108 => "refused",
-            9 | 109 | 209 => "error",
-            _ => "hit",
+        if i % 1000 == 7 && i / 1000 < requests / 1000 {
+            owed += 1;
+        }
+        let stratum = if owed > 0 && !(several && Some(record) == large) {
+            owed -= 1;
+            placed += 1;
+            ["miss", "refused", "error"][(placed - 1) % 3]
+        } else {
+            "hit"
         };
         lines.push(format!(
             "[{intended},{attempted},{admitted},{end},{record},\"{stratum}\",0]"

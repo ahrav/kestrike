@@ -13,7 +13,9 @@
 //! run's one routed owner, which every row carries; `sizes`, for each body size of the workload file the
 //! `hits` and the `fills` of the steady phase that count for a measure, each with its `count` and
 //! the nearest-rank `p50_us`, `p90_us`, `p99_us` and `p999_us` of its latencies, `null` where it
-//! holds no sample; `lag_us`, the largest first attempt less intended send among the steady GET
+//! holds no sample; `expected`, for each latency row of the form the count of the `requests` it
+//! expects and of the `others` among them, which ended with another outcome, as `rows` counts
+//! them for the bound of one in a thousand; `lag_us`, the largest first attempt less intended send among the steady GET
 //! rows; `rates`, for each closed-loop phase its rows of every outcome a second over its span,
 //! a whole number rounded down, so a phase of less than one row a second reads 0 as a phase
 //! of no row does, and `null` for a phase that spans no time; `in_flight`, the
@@ -25,6 +27,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::rows::{ROWS, tallies};
 use super::run::{Form, Run, Stage, in_flight, object};
 use crate::hit_gate::{QUANTILES, quantile};
 use crate::measure::samples::Outcome;
@@ -114,6 +117,23 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
         Form::Driven => "2",
         Form::Gate { .. } => "\"hit-gate\"",
     };
+    let [hits, large, fills] = tallies(workload, run);
+    let tallied = [&hits, &hits, &hits, &large, &fills].into_iter();
+    let latency_rows = match run.form {
+        Form::Driven => 5,
+        Form::Gate { .. } => 4,
+    };
+    let expected = ROWS
+        .iter()
+        .zip(tallied)
+        .take(latency_rows)
+        .map(|(name, tally)| {
+            let counts = [
+                ("requests".to_owned(), tally.expected.to_string()),
+                ("others".to_owned(), tally.others.to_string()),
+            ];
+            ((*name).to_owned(), object(counts))
+        });
     let mut members = vec![
         ("form".to_owned(), form.to_owned()),
         ("workload_sha256".to_owned(), quoted(workload.sha256())),
@@ -125,6 +145,7 @@ pub(super) fn text(workload: &Workload, run: &Run) -> String {
             object(owners.map(|(owner, count)| (number(owner), count.to_string()))),
         ),
         ("sizes".to_owned(), object(sizes)),
+        ("expected".to_owned(), object(expected)),
         (
             "lag_us".to_owned(),
             number(gets.map(|get| get.lag_us).max()),

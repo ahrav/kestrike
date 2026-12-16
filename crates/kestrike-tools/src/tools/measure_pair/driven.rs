@@ -101,12 +101,13 @@ pub(super) struct Driven {
 
 impl Driven {
     /// What the figures and the record read of the file.
-    pub(super) fn run(&self) -> Run {
+    pub(super) fn run(&self, population: u64) -> Run {
         let staged = || Stage::ALL.into_iter().zip(&self.spans);
         let requests = staged().flat_map(|(stage, span)| {
             span.entries.iter().map(move |entry| Request {
                 stage,
                 fill: entry.fill,
+                absent: entry.key >= population,
                 outcome: entry.outcome,
                 owner: entry.owner,
                 bytes: entry.bytes,

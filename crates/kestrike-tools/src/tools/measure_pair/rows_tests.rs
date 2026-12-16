@@ -53,12 +53,20 @@ fn nearest_rank_held(out: &str, figures: &[Figure<'_>]) {
 
 /// On each fixture's latencies, each latency line's value is the sample at the nearest rank and
 /// its bounds the samples at the two ranks of the 95 percent interval: on the driver fixture's
-/// 2,401 steady hits, where no `q * n` is whole, with one hit ended as an error, where 2,400
-/// hits make each `q * n` a whole rank, and on the four hit rows of the hit gate's fixture.
+/// 2,401 steady hits, where no `q * n` is whole, with one hit of another object than the large
+/// one ended as an error, where 2,400 hits make each `q * n` a whole rank and one request in
+/// 2,401 stands under the bound on other outcomes, and on the four hit rows of the hit gate's
+/// fixture.
 #[test]
 fn each_latency_line_stands_at_the_nearest_rank_between_the_interval_s_ranks() {
     let base = driver();
-    let whole = errored(&base, rows(&base, "steady").start);
+    let small =
+        |at: &usize| base[*at].contains("\"hit\"") && !base[*at].contains(",241011,\"hit\"");
+    let small = rows(&base, "steady").find(small);
+    let whole = errored(
+        &base,
+        small.expect("a hit of another object than the large one"),
+    );
     assert_eq!(samples(&base)[0].len(), 2_401);
     assert_eq!(samples(&whole)[0].len(), 2_400);
     for driver in [base, whole] {

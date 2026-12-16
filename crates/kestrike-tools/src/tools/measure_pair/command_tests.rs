@@ -6,11 +6,13 @@ use std::fs;
 use std::io::{self, Write};
 
 use super::super::fixtures::{
-    Desk, counted, driver, flying, gate, latencies, number, rows, with, workload,
+    Desk, SEED, WORKLOAD, counted, driver, errored, flying, gate, gate_of, latencies, member,
+    number, rows, with, workload,
 };
 use super::super::rows::ROWS;
 use super::{created, ended};
 use crate::json::{self, Value};
+use crate::measure::workload::Workload;
 
 /// The target of a `MEASURE` line with its value, its low and its high.
 fn figures(line: &str) -> (String, [f64; 3]) {
@@ -58,7 +60,7 @@ fn the_hit_gate_s_file_prints_the_four_hit_latency_lines() {
     assert_eq!(ended.code, 0, "{:?}", ended.err);
     assert_eq!(targets(&ended.out), kind_rows(&ROWS[..4]));
     assert!(!ended.out.contains("members"), "{}", ended.out);
-    let note = "measure-pair: 48 samples are neither a hit nor an acknowledged fill and count for \
+    let note = "measure-pair: 3 samples are neither a hit nor an acknowledged fill and count for \
                 no measure";
     assert_eq!(ended.err, [note]);
 }
@@ -238,41 +240,154 @@ fn a_line_carries_the_members_the_run_names() {
 }
 
 /// A row with no counting sample, and one whose samples give no rank on one side of the
-/// interval, gives a note and no line, and the other six lines stand. A refused fill is a row:
-/// the file is taken where the closing line's `fills` and `read_back` leave it out, and the note
-/// on the samples that count for no measure counts it.
+/// interval, gives a note and no line, and the other lines stand. Under weights that draw no
+/// GET of the large record, the large row of the hit gate's file expects no request and holds
+/// no counting sample; under weights that draw the large record once in 301, its hits give no
+/// upper rank for the 99th percentile.
 #[test]
 fn a_row_without_a_rank_gives_a_note_and_no_line() {
-    let base = driver();
-    let steady = rows(&base, "steady");
-    let misses = steady
-        .clone()
-        .filter(|at| base[*at].contains("\"miss\""))
-        .count() as u64;
-    let no_rank = "fill-latency-p99: 100 samples give no upper order rank at 95 percent";
-    for (kept, note) in [(0, "fill-latency-p99: no counting sample"), (100, no_rank)] {
-        let mut lines = base.clone();
-        let fills = steady.clone().filter(|at| base[*at].contains("\"fill\""));
-        for at in fills.skip(kept) {
-            lines[at] = lines[at].replace("\"acked\"", "\"refused\"");
-        }
-        let refused = misses - kept as u64;
-        let closing = counted(&base[base.len() - 1], "fills", |fills| fills - refused);
-        *lines.last_mut().expect("a line") = counted(&closing, "read_back", |read| read - refused);
-        let ended = Desk::new().lines(&lines, &[]);
+    for (weights, none) in [("[1, 1, 0, 1]", true), ("[100, 100, 1, 100]", false)] {
+        let file = WORKLOAD.replace("[1, 1, 1, 1]", weights);
+        let desk = Desk::new();
+        desk.put("workload.json", &file);
+        let file = Workload::read(file.as_bytes()).expect("the workload reads");
+        let lines = gate_of(&file, SEED);
+        let large = lines[1..]
+            .iter()
+            .filter(|line| line.contains(",2,\"hit\","));
+        let large = large.count();
+        assert_eq!(large == 0, none, "{large} hits of the large record");
+        let ended = desk.lines(&lines, &[]);
         assert_eq!(ended.code, 0, "{:?}", ended.err);
-        let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
-        assert_eq!(targets(&ended.out), kind_rows(&printed));
-        let uncounted = misses + refused;
+        assert_eq!(targets(&ended.out), kind_rows(&ROWS[..3]));
+        let note = match large {
+            0 => "no counting sample".to_owned(),
+            large => format!("{large} samples give no upper order rank at 95 percent"),
+        };
         let notes = [
-            format!(
-                "measure-pair: {uncounted} samples are neither a hit nor an acknowledged fill and \
-                 count for no measure"
-            ),
-            format!("measure-pair: {note}"),
+            "measure-pair: 3 samples are neither a hit nor an acknowledged fill and count for no \
+             measure"
+                .to_owned(),
+            format!("measure-pair: hit-latency-large-p99: {note}"),
         ];
         assert_eq!(ended.err, notes);
     }
+}
+
+/// The note of a latency row that the bound on other outcomes leaves out.
+fn others(row: &str, others: usize, expected: usize) -> String {
+    format!(
+        "measure-pair: {row}: {others} of the {expected} requests the row expects ended with \
+         another outcome, above one in a thousand"
+    )
+}
+
+/// A latency row gives its line where at most one in a thousand of the requests it expects
+/// ended with another outcome, and a note with both counts and no line past that, in both
+/// forms; the record states the two counts of each latency row.
+///
+/// The hit gate's fixture holds 3,200 GETs, three of them no hits and none of those of the
+/// large record: its four lines stand. With a fourth GET of a small record ended in an error,
+/// the three hit quantiles give their notes and the large row its line; with a GET of the
+/// large record missed instead, the large row gives its note as well, since one of its some
+/// 800 requests is more than one in a thousand.
+///
+/// The driver's fixture holds 2,401 steady GETs of a key of the population, all hits, and 799
+/// of a key outside it, each a miss with its acknowledged fill. With two GETs of the
+/// population ended in an error the seven lines stand, and with a third the three hit
+/// quantiles give their notes. With one fill refused, the fills' row gives its note, and a
+/// refused fill is a row the file may hold.
+#[test]
+fn a_latency_row_under_other_outcomes_gives_a_note_past_one_in_a_thousand() {
+    let uncounted = |count: usize| {
+        format!(
+            "measure-pair: {count} samples are neither a hit nor an acknowledged fill and count \
+             for no measure"
+        )
+    };
+    let desk = Desk::new();
+    let record = |lines: &[String], name: &str| {
+        let path = desk.path(name);
+        let ended = desk.lines(lines, &["--record", path.to_str().expect("UTF-8")]);
+        assert_eq!(ended.code, 0, "{:?}", ended.err);
+        let record = fs::read_to_string(&path).expect("the record stands");
+        (ended, json::parse(&record).expect("the record is JSON"))
+    };
+
+    let gate = gate();
+    let hit = |large: bool| {
+        let hit = (1..gate.len())
+            .find(|at| gate[*at].contains("\"hit\"") && gate[*at].contains(",2,\"hit\",") == large);
+        hit.expect("a hit")
+    };
+    let ended_as = |at: usize, stratum: &str| {
+        let mut lines = gate.clone();
+        lines[at] = lines[at].replace("\"hit\"", stratum);
+        lines
+    };
+    let larges = gate[1..].iter().filter(|line| member(line, 4) == "2");
+    let larges = larges.count();
+    let (ended, stated) = record(&gate, "under.json");
+    assert_eq!(targets(&ended.out), kind_rows(&ROWS[..4]));
+    assert_eq!(ended.err, [uncounted(3)]);
+    let counts = |requests: usize, others: usize| {
+        format!(r#"{{"requests": {requests}, "others": {others}}}"#)
+    };
+    for row in &ROWS[..3] {
+        assert_eq!(held(&stated, &["expected", *row]), counts(3200, 3), "{row}");
+    }
+    assert_eq!(held(&stated, &["expected", ROWS[3]]), counts(larges, 0));
+    let (ended, stated) = record(&ended_as(hit(false), "\"error\""), "over.json");
+    assert_eq!(targets(&ended.out), kind_rows(&ROWS[3..4]));
+    let hits = ROWS[..3].iter().map(|row| others(row, 4, 3200));
+    let notes: Vec<String> = [uncounted(4)].into_iter().chain(hits).collect();
+    assert_eq!(ended.err, notes);
+    assert_eq!(held(&stated, &["expected", ROWS[0]]), counts(3200, 4));
+    let ended = desk.lines(&ended_as(hit(true), "\"miss\""), &[]);
+    assert_eq!((ended.code, ended.out.as_str()), (0, ""), "{:?}", ended.err);
+    assert_eq!(ended.err[4], others(ROWS[3], 1, larges));
+
+    let driver = driver();
+    let steady = rows(&driver, "steady");
+    let marked = |mark: &str| {
+        let marked = steady.clone().filter(|at| driver[*at].contains(mark));
+        marked.collect::<Vec<usize>>()
+    };
+    let (hits, misses) = (marked("\"hit\""), marked("\"miss\"").len());
+    let small = hits
+        .iter()
+        .filter(|at| !driver[**at].contains(",241011,\"hit\""));
+    let small: Vec<usize> = small.copied().collect();
+    let failed = |count: usize| {
+        let failed = small[..count].iter();
+        failed.fold(driver.clone(), |lines, at| errored(&lines, *at))
+    };
+    let under = hits.len() / 1000;
+    assert_eq!((hits.len(), misses, under), (2_401, 799, 2));
+    let (ended, stated) = record(&failed(under), "driver-under.json");
+    assert_eq!(targets(&ended.out), kind_rows(&ROWS));
+    assert_eq!(ended.err, [uncounted(misses + under)]);
+    assert_eq!(held(&stated, &["expected", ROWS[0]]), counts(2_401, 2));
+    assert_eq!(held(&stated, &["expected", ROWS[4]]), counts(799, 0));
+    let ended = desk.lines(&failed(under + 1), &[]);
+    assert_eq!(ended.code, 0, "{:?}", ended.err);
+    assert_eq!(targets(&ended.out), kind_rows(&ROWS[3..]));
+    let hits = ROWS[..3].iter().map(|row| others(row, 3, 2_401));
+    let notes: Vec<String> = [uncounted(misses + 3)].into_iter().chain(hits).collect();
+    assert_eq!(ended.err, notes);
+
+    let fill = steady.clone().find(|at| driver[*at].contains("\"fill\""));
+    let fill = fill.expect("a fill");
+    let mut refused = driver.clone();
+    refused[fill] = refused[fill].replace("\"acked\"", "\"refused\"");
+    let last = refused.len() - 1;
+    let closing = counted(&refused[last], "fills", |fills| fills - 1);
+    refused[last] = counted(&closing, "read_back", |read| read - 1);
+    let (ended, stated) = record(&refused, "fills-over.json");
+    let printed: Vec<&str> = ROWS.iter().copied().filter(|row| *row != ROWS[4]).collect();
+    assert_eq!(targets(&ended.out), kind_rows(&printed));
+    assert_eq!(ended.err, [uncounted(misses + 1), others(ROWS[4], 1, 799)]);
+    assert_eq!(held(&stated, &["expected", ROWS[4]]), counts(799, 1));
 }
 
 /// The member of `value` that the keys of `path` lead to, as one line of JSON.
@@ -389,7 +504,7 @@ fn the_record_holds_the_table_and_the_counts_and_changes_no_line() {
         (&["zero_unix_us"], "1700000000000000".to_owned()),
         (
             &["outcomes"],
-            r#"{"hit": 3152, "miss": 8, "acked": 0, "refused": 16, "error": 24}"#.to_owned(),
+            r#"{"hit": 3197, "miss": 1, "acked": 0, "refused": 1, "error": 1}"#.to_owned(),
         ),
         (&["owners"], r#"{"1": 3200}"#.to_owned()),
         (

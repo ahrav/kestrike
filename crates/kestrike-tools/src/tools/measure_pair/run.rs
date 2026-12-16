@@ -31,6 +31,10 @@ impl Stage {
 pub(super) struct Request {
     pub(super) stage: Stage,
     pub(super) fill: bool,
+    /// Whether the request's key lies outside the workload file's population, so the tape
+    /// plans its GET as a miss with its fill. No request of the hit gate's form is: each of its
+    /// GETs is of a record the cell holds.
+    pub(super) absent: bool,
     pub(super) outcome: Outcome,
     /// The index of the owner endpoint that answered, where one did. A row of the hit gate's
     /// form holds the label of the run's one routed owner, answered or not.

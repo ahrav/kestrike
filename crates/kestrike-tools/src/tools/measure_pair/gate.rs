@@ -218,6 +218,7 @@ pub(super) fn read(bytes: &[u8], workload: &Workload) -> Result<Run, String> {
         run.requests.push(Request {
             stage: Stage::Steady,
             fill: false,
+            absent: false,
             outcome: match sample.stratum() {
                 Stratum::Hit => Outcome::Hit,
                 Stratum::Miss => Outcome::Miss,
