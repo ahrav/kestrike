@@ -2853,7 +2853,7 @@ impl Index {
         if words.contains("macro_rules") {
             self.file.macros.extend(words.iter().cloned());
         }
-        if words.contains("mod") {
+        if words.contains("mod") && !quoting {
             let inline = self.inline_name();
             self.file
                 .possible_modules

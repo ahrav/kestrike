@@ -4840,6 +4840,30 @@ fn a_binary_root_import_names_the_binary_item() {
     assert_ast_rules(ast_fixture(&[library, tool], false).scan(), &["actual"]);
 }
 
+/// The library's `stringify!` quotes its tokens, so a `mod` it writes
+/// counts as string content; the scan treats `wrap!(mod hidden)` as a
+/// possible route to `hidden.rs`.
+#[test]
+fn a_quoted_module_keeps_no_disabled_file_live() {
+    let hidden = (
+        "hidden.rs",
+        "pub fn run() { Failure::Violation(0, \"hidden\"); }",
+    );
+    for quote in [
+        "pub fn note() { let _ = ::core::stringify!(mod hidden); }",
+        "pub fn note() { let _ = stringify!(mod hidden;); }",
+        "const NOTE: &str = ::core::stringify!(mod hidden);",
+    ] {
+        let root = format!("#[cfg(any())] mod hidden;\n{quote}");
+        assert_ast_rules(ast_fixture(&[("lib.rs", &root), hidden], false).scan(), &[]);
+    }
+    let root = "#[cfg(any())] mod hidden;\nwrap!(mod hidden);";
+    assert_ast_rules(
+        ast_fixture(&[("lib.rs", root), hidden], false).scan(),
+        &["hidden"],
+    );
+}
+
 /// The scan refuses a bare `send` call inside the block of a glob import,
 /// since the glob can rebind `send` over the module's or an outer block's
 /// function. The scan credits a bare `send` call outside the importing
