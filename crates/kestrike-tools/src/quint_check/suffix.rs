@@ -5,6 +5,8 @@
 //! ends in a state holding that outcome. A mutant replaces model text and declares a violating trace of its
 //! recipe's length plus one states. A case concatenates a recipe's parts in turn order, so related recipes
 //! share turns.
+//!
+//! A trace of a recipe's length plus one states holds the initial state and the state after each action.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -349,7 +351,7 @@ fn cases(_witness_model: Option<&str>) -> Result<Vec<Case>, Refusal> {
     for &(name, recipe, outcome) in RUNS {
         let recipe = recipe.concat();
         let bound = settings(recipe.len(), run_settings(name));
-        cases.extend(run_cases(name, &recipe, outcome, bound, None)?);
+        cases.extend(run_cases(name, &recipe, outcome, bound)?);
     }
     for &(name, run, property, mutations) in MUTANTS {
         let Some(&(_, run_recipe, _)) = RUNS.iter().find(|row| row.0 == run) else {
@@ -428,13 +430,8 @@ fn handoff_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
     }
     for &(name, recipe, outcome) in HANDOFF_RUNS {
         let recipe = recipe.concat();
-        cases.extend(run_cases(
-            name,
-            &recipe,
-            outcome,
-            settings(recipe.len(), &[]),
-            Some(Integer::from(recipe.len() + 1)),
-        )?);
+        let bound = settings(recipe.len(), &[]);
+        cases.extend(run_cases(name, &recipe, outcome, bound)?);
     }
     for &(name, property, recipe, mutations) in HANDOFF_MUTANTS {
         cases.push(mutant(name, property, recipe, mutations, &[])?);
@@ -464,12 +461,12 @@ fn mutant(
 }
 
 /// A run's safety case and its `-reached` twin share the recipe and `settings`. The twin checks `unreached`.
+/// A trace shorter than the twin's declared length ends before the recipe's last action.
 fn run_cases(
     name: &str,
     recipe: &[&str],
     outcome: &str,
     settings: Settings,
-    trace: Option<Integer>,
 ) -> Result<[Case; 2], Refusal> {
     let len = recipe.len();
     let mut run = forms::declaration(FAMILY, format!("{FAMILY}-run-{name}"));
@@ -481,7 +478,7 @@ fn run_cases(
     reached.name.push_str("-reached");
     reached.invariant = Some("unreached".into());
     reached.expected = Expected::Violation;
-    reached.trace = trace;
+    reached.trace = Some(Integer::from(len + 1));
     reached.extra = format!("  val unreached = not(turn == {len} and ({outcome}))\n");
     Ok([Case::try_from(run)?, Case::try_from(reached)?])
 }

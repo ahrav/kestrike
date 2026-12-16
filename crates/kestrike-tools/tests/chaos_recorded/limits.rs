@@ -265,6 +265,17 @@ impl Image {
         self.sizes.span_kib > limit_kib
     }
 
+    /// # Errors
+    ///
+    /// `read` returns `Err` if any requirement below fails. The listing must contain exactly one
+    /// `Elf file type is ` line whose suffix starts with `DYN `, and at least one `LOAD` line.
+    /// Each `LOAD` line must give the segment start, file size, and memory size as `0x`-prefixed
+    /// hexadecimal `u64` values in fields 3, 5, and 6, respectively. Each segment starts at or
+    /// above the end of the segment before it and holds at most as many file bytes as memory,
+    /// and the first holds file bytes. `page` is a whole number of kibibytes above zero.
+    /// `release` must consist entirely of non-control characters, and `empty_page(release)` must
+    /// return `Some`. Each segment's start plus its memory size must fit in `u64`. `kept` and
+    /// `span` must each return `Some`.
     fn read(listing: &str, page: u64, release: &str) -> Result<Self, String> {
         let kinds: Vec<&str> = listing
             .lines()
@@ -554,6 +565,12 @@ fn halted(child: &mut std::process::Child) -> String {
 }
 
 /// `image` reads the segments of the built tool image once for the test process.
+///
+/// # Panics
+///
+/// Initialization panics if `readelf` fails to run, exits unsuccessfully, or emits invalid UTF-8;
+/// if `sysconf` returns a negative page size; if `fs::read_to_string` fails; or if `Image::read`
+/// returns an error.
 pub(super) fn image() -> &'static Image {
     static IMAGE: OnceLock<Image> = OnceLock::new();
     IMAGE.get_or_init(|| {
