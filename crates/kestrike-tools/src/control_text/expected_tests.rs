@@ -442,6 +442,20 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
             "#[test]\nfn t() -> &'static ! {\n    #![should_panic]\n}\n",
             Unreadable,
         ),
+        // The pinned compiler refuses the never type behind a reference as experimental, so the
+        // row holds the reader's answer alone and no test of that form is built.
+        (
+            "in an inner attribute of a body behind a reference of a raw lifetime to the never type",
+            "#[test]\nfn t<'r#a>() -> &'r#a ! {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        // The pinned compiler refuses the never type in a bound's return type as experimental,
+        // so the row holds the reader's answer alone and no test of that form is built.
+        (
+            "in an inner attribute of a body behind a clause that ends in such a reference",
+            "#[test]\nfn t<'r#a>() where fn() -> &'r#a !: Fn() -> &'r#a ! {\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
         (
             "in an inner attribute of a body behind a pointer to the never type",
             "#[test]\nfn t() -> *const ! {\n    #![should_panic]\n}\n",

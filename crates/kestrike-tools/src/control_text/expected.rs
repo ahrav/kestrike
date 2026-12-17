@@ -149,7 +149,8 @@ fn body_open(code: &str, from: usize) -> Option<usize> {
 
 /// Whether `head` ends in the name and the `!` of a macro call, whose input follows. The name
 /// is an identifier, plain or raw. The `!` of the never type follows none: it stands behind an
-/// arrow, behind a lifetime, or behind the `const` or `mut` of a pointer or a reference.
+/// arrow, behind a lifetime, plain or raw, or behind the `const` or `mut` of a pointer or a
+/// reference.
 fn macro_call(head: &str) -> bool {
     let Some(path) = head.trim_end_matches(is_white).strip_suffix('!') else {
         return false;
@@ -157,8 +158,9 @@ fn macro_call(head: &str) -> bool {
     let path = path.trim_end_matches(is_white);
     let ahead = path.trim_end_matches(is_xid_continue);
     let name = &path[ahead.len()..];
-    let qualifier = ["const", "mut"].contains(&name) && !ahead.ends_with("r#");
-    !name.is_empty() && !qualifier && !ahead.ends_with('\'')
+    let raw = ahead.strip_suffix("r#");
+    let qualifier = ["const", "mut"].contains(&name) && raw.is_none();
+    !name.is_empty() && !qualifier && !raw.unwrap_or(ahead).ends_with('\'')
 }
 
 /// Each string and char literal of `source`, as its kind and its span there. The mask blanks a
