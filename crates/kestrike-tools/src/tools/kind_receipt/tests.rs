@@ -1,7 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
-use std::io;
+use std::io::{self, Seek};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::receipt::{
-    DIGESTS, LISTING, LOCK, OPENED, READ_OPENS, Receipt, check, check_through, seed, seed_with,
+    JUDGED, KEPT_LIMIT, KEPT_READS, Kept, LISTING, LOCK, OPENED, READ_OPENS, Receipt, bytes_of,
+    check, check_through, judged, seed, seed_with,
 };
 use crate::gameday::{FileId, Standing};
 use crate::genmc::case::tests::socket_at;
@@ -506,14 +507,14 @@ fn check_refuses_an_entry_s_type_ahead_of_the_receipt_s_mode_and_hashes_behind_i
         seed.display()
     );
     let judged = |row: &str, refusal: String| {
-        DIGESTS.set(0);
+        KEPT_READS.set(0);
         assert_eq!(check(&kind), Err(refusal), "{row}");
-        assert_eq!(DIGESTS.get(), 0, "{row}: no digest is taken");
+        assert_eq!(KEPT_READS.get(), 0, "{row}: no kept file is read");
     };
     receipted(&kind, own.as_bytes());
-    DIGESTS.set(0);
+    KEPT_READS.set(0);
     assert_eq!(check(&kind), Ok(()));
-    assert_eq!(DIGESTS.get(), 2, "a passing check takes both digests");
+    assert_eq!(KEPT_READS.get(), 2, "a passing check reads both kept files");
     fs::set_permissions(&seed, Permissions::from_mode(0o664)).unwrap();
     judged("a receipt its group may write", shared);
     fs::remove_file(kind.join(LISTING)).unwrap();
@@ -617,6 +618,169 @@ fn check_judges_the_bytes_of_the_file_it_opened_where_another_file_takes_the_ent
             path.display()
         );
         fs::rename(&aside, &path).unwrap();
+    }
+}
+
+const SELECTED: [(Kept, &str, &str, &str); 2] = [
+    (Kept::Lock, LOCK, KEPT.0, "other-lock\n"),
+    (Kept::Listing, LISTING, KEPT.1, "c v2\n"),
+];
+
+#[test]
+fn judged_returns_the_selected_file_s_bytes_and_refuses_both_files_where_either_holds_another_digest()
+ {
+    let scratch = Scratch::new("kind-receipt-judged");
+    let kind = kind_of(&scratch, KEPT.0, KEPT.1);
+    receipted(&kind, text(COMMIT, KEPT.0, KEPT.1).as_bytes());
+    for (selected, name, kept, _) in SELECTED {
+        assert_eq!(judged(&kind, selected), Ok(kept.into()), "{name}");
+    }
+    for (_, name, kept, other) in SELECTED {
+        fs::write(kind.join(name), other).unwrap();
+        for (selected, asked, _, _) in SELECTED {
+            assert_eq!(
+                judged(&kind, selected),
+                Err(unreceipted(&kind)),
+                "{asked} asked with {name} replaced"
+            );
+        }
+        fs::write(kind.join(name), kept).unwrap();
+    }
+}
+
+type Changed = (Box<dyn FnMut(&OsStr)>, Rc<Cell<u32>>);
+
+fn changing(entry: PathBuf, aside: PathBuf, other: &'static str, in_place: bool) -> Changed {
+    let ran = Rc::new(Cell::new(0));
+    let seen = Rc::clone(&ran);
+    let hook = move |name: &OsStr| {
+        if Some(name) == entry.file_name() {
+            if !in_place {
+                fs::rename(&entry, &aside).unwrap();
+            }
+            fs::write(&entry, other).unwrap();
+            seen.set(seen.get() + 1);
+        }
+    };
+    (Box::new(hook), ran)
+}
+
+#[test]
+fn judged_returns_the_bytes_the_receipt_comparison_read_where_the_file_changes_behind_it() {
+    let scratch = Scratch::new("kind-receipt-judged-behind");
+    let kind = kind_of(&scratch, KEPT.0, KEPT.1);
+    receipted(&kind, text(COMMIT, KEPT.0, KEPT.1).as_bytes());
+    let aside = scratch.0.join("aside");
+    for (selected, name, kept, other) in SELECTED {
+        for in_place in [false, true] {
+            let row = format!("{name}, written in place: {in_place}");
+            let path = kind.join(name);
+            let (hook, ran) = changing(path.clone(), aside.clone(), other, in_place);
+            JUDGED.set(Some(hook));
+            let read = judged(&kind, selected);
+            JUDGED.set(None);
+            assert_eq!(ran.get(), 1, "{row}: the change ran");
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                other,
+                "{row}: the name holds the other bytes when the read returns"
+            );
+            assert_eq!(read, Ok(kept.into()), "{row}");
+            assert_eq!(
+                judged(&kind, selected),
+                Err(unreceipted(&kind)),
+                "{row}: a later read takes the changed file"
+            );
+            if in_place {
+                fs::write(&path, kept).unwrap();
+            } else {
+                fs::rename(&aside, &path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn judged_reads_the_file_it_opened_where_the_name_or_the_bytes_change_behind_the_open() {
+    let scratch = Scratch::new("kind-receipt-judged-opened");
+    let kind = kind_of(&scratch, KEPT.0, KEPT.1);
+    receipted(&kind, text(COMMIT, KEPT.0, KEPT.1).as_bytes());
+    let aside = scratch.0.join("aside");
+    for (selected, name, kept, other) in SELECTED {
+        for in_place in [false, true] {
+            let row = format!("{name}, written in place: {in_place}");
+            let path = kind.join(name);
+            let (hook, ran) = changing(path.clone(), aside.clone(), other, in_place);
+            OPENED.set(Some(hook));
+            let read = judged(&kind, selected);
+            OPENED.set(None);
+            assert_eq!(ran.get(), 1, "{row}: the change ran");
+            if in_place {
+                assert_eq!(
+                    read,
+                    Err(unreceipted(&kind)),
+                    "{row}: the read takes the bytes written into the opened file"
+                );
+                fs::write(&path, kept).unwrap();
+            } else {
+                assert_eq!(
+                    read,
+                    Ok(kept.into()),
+                    "{row}: the read takes the opened file and not the one at its name"
+                );
+                fs::rename(&aside, &path).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn bytes_of_refuses_a_longer_file_with_its_read_one_byte_past_the_limit() {
+    let scratch = Scratch::new("kind-receipt-bounded");
+    let path = scratch.0.join(LOCK);
+    fs::write(&path, "k".repeat(KEPT_LIMIT + 2)).unwrap();
+    let file = File::open(&path).unwrap();
+    let read = bytes_of(&file, &path);
+    let at = (&mut &file).stream_position().unwrap();
+    let refusal = format!("{} holds more than {KEPT_LIMIT} bytes", path.display());
+    assert_eq!(
+        (read, at),
+        (Err(refusal), KEPT_LIMIT as u64 + 1),
+        "the read stops at the first byte past the limit and leaves the next unread"
+    );
+}
+
+#[test]
+fn a_kept_file_of_the_limit_s_length_is_read_whole_and_one_byte_longer_is_refused() {
+    let scratch = Scratch::new("kind-receipt-limit");
+    let kind = kind_of(&scratch, KEPT.0, KEPT.1);
+    let most = "k".repeat(KEPT_LIMIT);
+    let longer = "k".repeat(KEPT_LIMIT + 1);
+    for (selected, name, kept, _) in SELECTED {
+        let both = |long: &str| match selected {
+            Kept::Lock => text(COMMIT, long, KEPT.1),
+            Kept::Listing => text(COMMIT, KEPT.0, long),
+        };
+        fs::write(kind.join(name), &most).unwrap();
+        receipted(&kind, both(&most).as_bytes());
+        assert_eq!(check(&kind), Ok(()), "{name} of {KEPT_LIMIT} bytes");
+        let read = judged(&kind, selected).expect("a file of the limit's length");
+        assert!(read == most.as_bytes(), "{name}: every byte is returned");
+        fs::write(kind.join(name), &longer).unwrap();
+        receipted(&kind, both(&longer).as_bytes());
+        let refusal = format!(
+            "{} holds more than {KEPT_LIMIT} bytes",
+            kind.join(name).display()
+        );
+        assert_eq!(
+            check(&kind),
+            Err(refusal.clone()),
+            "{name}, one byte longer"
+        );
+        for (asked, _, _, _) in SELECTED {
+            assert_eq!(judged(&kind, asked), Err(refusal.clone()), "{name}");
+        }
+        fs::write(kind.join(name), kept).unwrap();
     }
 }
 

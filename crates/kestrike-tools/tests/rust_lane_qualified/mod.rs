@@ -7,11 +7,12 @@ mod fixture;
 use std::collections::BTreeSet;
 
 use kestrike_tools::json::Value;
+use kestrike_tools::text::Text;
 
-use self::fixture::{Fixture, Output};
+use self::fixture::{Fixture, Output, witness_lines};
 use crate::rust_lane::cancel::cancel;
 use crate::rust_lane::receipt::{credit, items, member, parsed, string, words};
-use crate::rust_lane_workflows::workflow::{HARDWARE_WORKFLOW, WORKFLOW, lane_commands, read};
+use crate::rust_lane_workflows::workflow::checkout_lane_commands;
 
 const LANES: [&str; 4] = ["long-run", "campaigns", "search", "search-nightly"];
 
@@ -241,7 +242,7 @@ fn a_qualified_lane_refuses_a_zero_selection_an_interruption_a_missing_summary_a
 
 #[test]
 fn a_cancelled_qualified_step_leaves_no_process_and_keeps_its_first_artifacts() {
-    let commands = lane_commands(&(read(WORKFLOW) + &read(HARDWARE_WORKFLOW)));
+    let commands = checkout_lane_commands();
     for job in LANES {
         let fixture = Fixture::new(job);
         let lane = &fixture.lane;
@@ -263,4 +264,62 @@ fn a_cancelled_qualified_step_leaves_no_process_and_keeps_its_first_artifacts() 
         let credit = credit(lane, job);
         assert!(refusals(&credit).contains("timeout"), "{job}: {credit:?}");
     }
+}
+
+/// What the fixture's reader makes of an entry whose one item is a literal line. `escaped` is the literal as
+/// the fixture's file would hold it, between the quotes of a JSON string. The first value is the literal as the
+/// JSON reader holds it; the second is the reader's lines, or the text of its panic where it refuses the entry.
+fn literal_read(escaped: &str) -> (Text, Result<Vec<String>, String>) {
+    let entry = parsed(&format!("[\"{escaped}\"]"));
+    let [Value::String(literal)] = items(&entry) else {
+        panic!("one literal: {entry:?}")
+    };
+    let read = std::panic::catch_unwind(|| {
+        witness_lines(&entry)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    })
+    .map_err(|panic| {
+        *panic
+            .downcast::<String>()
+            .expect("the reader refuses with a formatted text")
+    });
+    (literal.clone(), read)
+}
+
+/// The judge splits a run's output into lines by the rule of `Text::splitlines`, so a literal that the rule
+/// splits, or reads as no line, is not the one line its entry claims: the reader refuses it, by its own
+/// assertion, at each code point that ends a line under the rule, and takes as written a literal that the rule
+/// reads as one line.
+#[test]
+fn the_fixture_reader_takes_a_literal_line_only_where_the_judge_reads_it_as_that_one_line() {
+    const REFUSAL: &str = "a literal witness line is one line as the judge splits lines";
+    for code in [0x2028, 0x2029, 0x85, 0x1c, 0x1d, 0x1e, 0xa, 0xb, 0xc, 0xd] {
+        let (literal, read) = literal_read(&format!("a\\u{code:04x}b"));
+        assert_eq!(
+            literal.splitlines(),
+            [Text::from("a"), Text::from("b")],
+            "U+{code:04X}"
+        );
+        assert!(
+            matches!(&read, Err(refusal) if refusal.contains(REFUSAL)),
+            "U+{code:04X} between two lines: {read:?}"
+        );
+    }
+    for (example, escaped, judged) in [
+        ("an empty literal", "", vec![]),
+        ("a terminator at the end", "a\\n", vec![Text::from("a")]),
+    ] {
+        let (literal, read) = literal_read(escaped);
+        assert_eq!(literal.splitlines(), judged, "{example}");
+        assert!(
+            matches!(&read, Err(refusal) if refusal.contains(REFUSAL)),
+            "{example}: {read:?}"
+        );
+    }
+    // A tab and U+001F are spaces to the judge and end no line.
+    let (literal, read) = literal_read("a\\tb\\u001fc");
+    assert_eq!(literal.splitlines(), [literal]);
+    assert_eq!(read, Ok(vec!["a\tb\u{1f}c".to_owned()]));
 }

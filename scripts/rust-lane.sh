@@ -138,6 +138,11 @@ esac
 REGISTRY_TESTS=4
 # The simulation worker's protocol contract case, which the workspace lane runs under cfg(protocol_contract).
 CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
+# The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg.
+LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
+  lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
+  lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
+  lab_tests::the_stored_assignment_under_another_key_verifies_to_no_assignment)
 # With four test threads, the workspace lane caps each process matched by `UNIT_TEST_PROCESSES` at
 # `LIBRARY_PEAK_MIB` MiB of peak resident memory. With every unit test in the
 # library's process, that process peaked at 2.2 to 3.1 GiB on aarch64 and at 2385 MiB in the lane's run on the
@@ -849,18 +854,28 @@ compiler_bound() {
 }
 
 # Writes `cargo tree`'s packages of a selection of `test --workspace`, each with the features the selection
-# gives it, to `<name>-features.txt` in the evidence: the whole selection under the name `workspace`, and under
+# gives it, to `<name>-features.txt` and `<name>-target-features.txt` in the evidence: the whole selection under
+# the name `workspace`, and under
 # a build step's name the selection less the members that step excludes. Cargo gives a package the features
 # that the members of a selection enable. Where an excluded member alone enables a feature of a package that a
 # step's target reaches, the step builds that target under one hash and the suite needs it under another, so
 # a later step compiles the target again beside its own compilers, two of the lane's largest in one build
 # runner's memory. For a build step, `same_features` fails the lane ahead of every compile where a line of the
-# step's listing is absent from `workspace-features.txt`, with each such package and its features, and where
+# step's listing is absent from the `workspace` listing of the same edges, with each such package and its
+# features, and where
 # the step's listing names no package. A package's line holds its name, `v` and its version, each note in
 # parentheses and then its features in brackets, as `cargo tree` resolves the package for the host's target,
 # and is read without the mark of a repeated package. Every other line of a listing counts for nothing: the
 # empty line between two members' trees, and a line of Cargo's own, as the one it writes while it waits for
-# the lock on the package cache.
+# the lock on the package cache. The `PACKAGE` pattern in `crates/kestrike-tools/src/tools/lane_read/listed.rs`
+# defines which lines count as packages.
+# A line identifies a package by its name, version and notes, so a step's line passes if any copy of that package in
+# the `workspace` listing of the same edges has the line's features.
+# `<name>-features.txt` lists package features across all dependency edges;
+# `<name>-target-features.txt` lists them across normal and dev edges, with build and procedural-macro
+# dependencies left out (`-e no-build,no-proc-macro`). Each of the six listings, two for each of the three
+# selections, has a deadline of 5 s.
+# The tool `lane-read other-features` makes the comparison and prints each step line the `workspace` listing lacks.
 same_features() {
   local name=$1 kind differ
   local -a edges
@@ -879,7 +894,7 @@ same_features() {
 }
 
 workspace() {
-  local built library tools_library record began status=0
+  local built library tools_library record began status=0 lab lab_flags lab_case
   # Debug assertions and overflow checks keep their dev-profile defaults. The build override gives the units
   # that build scripts and procedural macros depend on the debug level of the ordinary units. At Cargo's default
   # such a unit takes the ordinary level only where the selection also holds it as an ordinary dependency, as
@@ -890,24 +905,19 @@ workspace() {
   export CARGO_PROFILE_DEV_BUILD_OVERRIDE_DEBUG=$CARGO_PROFILE_DEV_DEBUG
   pins
   printf '%s\n' "${PINS[@]}" > "$EVIDENCE/pins.txt"
-  step fmt deadline 5m "${STABLE_CARGO[@]}" fmt --all -- --check
-  step check deadline 4m "${STABLE_CARGO[@]}" check --locked --workspace
-  # The launcher builds the tools' binary at the lane's first `deadline`, ahead of that step's limit: `deadline`
-  # starts its command through the launcher, whose build stands under no limit of the lane. A build that fails
-  # there fails that step with the launcher's 127. This step's four minutes hold the launcher's check of the
-  # built tool and the tool's start, so the one-minute census step holds the same check and the census check.
-  # The step's line in the lane's output matches `step`'s timing format.
+  step fmt deadline 2m "${STABLE_CARGO[@]}" fmt --all -- --check
+  step check deadline 3m "${STABLE_CARGO[@]}" check --locked --workspace
   began=$SECONDS
-  deadline 4m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
+  deadline 3m bash scripts/tool.sh classify-atomics --help > "$EVIDENCE/classify-atomics-build.txt" 2>&1 \
     || status=$?
-  echo "classify-atomics build took $((SECONDS - began)) s of its 4m deadline"
+  echo "classify-atomics build took $((SECONDS - began)) s of its 3m deadline"
   [ "$status" -eq 0 ] \
     || fail "the classify-atomics tool did not build; see classify-atomics-build.txt in the evidence"
   step clippy deadline 31m "${STABLE_CARGO[@]}" clippy --locked --workspace --all-targets --jobs 1 -- -D warnings
   # The launcher built the tools' binary at the lane's first `deadline`, ahead of that step's limit, so this step
   # finds the binary built. Exit 0 says that the tool `peak-rss` is registered and started and that its child
   # `true` ended with 0.
-  step tool deadline 2m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
+  step tool deadline 1m env PEAK_RSS_RECORD=/dev/null bash scripts/tool.sh peak-rss run true
   # `check` and `clippy` link no test binary, so the build steps are the lane's first commands that compile and
   # link the test binaries, all of them where the target directory holds none. The simulation worker, `net_unit`,
   # `failover_unit`, `storage_unit` and the library's test target each compile Kestrike's whole module tree, and
@@ -946,7 +956,10 @@ workspace() {
   # 2026-12-11 the seven build steps took 226 s, 444 s, 218 s, 281 s, 532 s, 534 s and 530 s, and their largest
   # processes read 5,939, 9,659, 7,292, 7,874, 10,394, 9,345 and 4,064 MiB. Each build step's deadline holds
   # twice its build and at most three times it, and the deadlines of `check` and `clippy` hold above four
-  # times theirs. Each of `same_features`' three listings took under a second and has 10 s. On such a host
+  # times theirs: `build-failover` has 8 minutes for its 218 s of 2026-12-11 and `check` 3 for its 37 s.
+  # `lane-supervise` counts each step's deadline on the monotonic clock from the return of its command's start.
+  # Each of `same_features`' six listings has 5 s; in the lane's frame each of the three over every edge took
+  # at most a second. On such a host
   # and in such a cgroup on 2026-12-11, on four test threads and from built test binaries, the suite took
   # 3,990 s: the `tools` test executable 1,595 s of them, the tools crate's library tests 676 s, the kernel
   # library's 382 s, the supervisor library's 376 s and `net_unit` 339 s. The `tools` executable alone took
@@ -954,6 +967,8 @@ workspace() {
   # 3,990 s and at most three times it, as a build step's deadline holds its build. The lane's
   # deadlines, the 60 s of the run of the cases that mount, the 30 s of the probe of the suite's hold and the 30 s of
   # those listings among them, sum to 298 minutes, leaving 5 minutes in the workflow's 303-minute step.
+  # At two Cargo jobs in such a cgroup on an aarch64 host of 16 CPUs (Neoverse V2), `fmt` took 25 s and the
+  # `tool` step, which finds the binary built, under a second; their deadlines hold above four times those runs.
   # The `build` step also prints Cargo's artifact messages, which name each unit's files whether the step compiled
   # the unit or found it built. The message of the kernel crate's library built outside `cfg(test)` names its
   # `.rlib`, and the dependency file rustc wrote for that unit stands beside it under the unit's name. The lookup
@@ -978,7 +993,7 @@ workspace() {
     "$EVIDENCE/build-peak.txt"
   step build-worker deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-worker-peak.txt" "${built[@]}" --test sim_worker
   step build-net deadline 15m env PEAK_RSS_RECORD="$EVIDENCE/build-net-peak.txt" "${built[@]}" --test net_unit
-  step build-failover deadline 7m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
+  step build-failover deadline 8m env PEAK_RSS_RECORD="$EVIDENCE/build-failover-peak.txt" "${built[@]}" --test failover_unit
   step build-storage deadline 11m env PEAK_RSS_RECORD="$EVIDENCE/build-storage-peak.txt" "${built[@]}" --test storage_unit
   step build-library deadline 18m env PEAK_RSS_RECORD="$EVIDENCE/build-library-peak.txt" "${built[@]}" --lib \
     "${library[@]}"
@@ -1027,6 +1042,42 @@ workspace() {
     -- --exact "$CONTRACT_CASE"
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
     || fail "the protocol contract case $CONTRACT_CASE did not run and pass; see contract.txt in the evidence"
+  # The lab step lints and tests the owner binary's package under the lab cfg, the build cfg under which the lab
+  # constructors of the host gate and the standby gate compile. Each of its two commands sets the cfg in its own
+  # RUSTFLAGS with CARGO_ENCODED_RUSTFLAGS unset, names the one package with `-p`, and builds into a target
+  # directory of the step's own, which CARGO_BUILD_BUILD_DIR names as well: Cargo writes a build's intermediate
+  # units and its build lock into its build directory, which an inherited variable or a `build.build-dir` of a
+  # configuration file would otherwise place elsewhere. So the step hands the cfg to no other command of the
+  # lane, and no artifact a later
+  # lane reuses holds it; a cfg that the lane's own environment carried would reach every command, and nothing
+  # in the lane refuses one. `-D warnings` stands in the same flags: Cargo gives them to every workspace unit of the
+  # build, so a compiler warning in a lab item of the kernel crate fails the step. Clippy lints the package's
+  # targets and the library of each workspace crate the package depends on, the kernel crate's among them, with
+  # the lab items compiled; the kernel crate's test targets stand outside the build. A set RUSTFLAGS replaces the
+  # flags of `.cargo/config.toml`, and the lab cfg is no exemption of the kernel crate's LSE guard, so on aarch64
+  # the flags carry the `lse` target feature. The step runs no doctest: the `compile_fail` doctests that name a
+  # lab constructor pass only where the cfg is unset. A run that selects no case exits 0, so the lane also
+  # requires the passing line of each lab case. The line ahead of the step states its flags, its package and its
+  # target and build directory in the lane's output.
+  # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
+  # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
+  # The deadline of `lab-clippy` holds five times its run, as those of `check` and `clippy` hold above four times
+  # theirs, and that of `lab-test` holds twice its build and at most three times it, as a build step's does.
+  # These two figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
+  # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
+  # figures these five deadlines are judged by: a step whose run there stands under the multiple its deadline
+  # is stated to hold is rebalanced inside the lane's sum.
+  lab_flags="--cfg kestrike_lab -D warnings"
+  [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
+  lab=(env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$lab_flags" CARGO_TARGET_DIR="$CARGO_TARGET_DIR-lab"
+    CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR-lab" "${STABLE_CARGO[@]}")
+  echo "lab: RUSTFLAGS=\"$lab_flags\" with CARGO_ENCODED_RUSTFLAGS unset, package kestrike-aws, target and build directory $CARGO_TARGET_DIR-lab"
+  step lab-clippy deadline 2m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
+  step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
+  for lab_case in "${LAB_CASES[@]}"; do
+    grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
+      || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
+  done
   unheld_kept
 }
 
@@ -2568,8 +2619,8 @@ fuzz() {
   # The pinned nightly's rustdoc fails a `compile_fail` block whose stated error code the compiler does not give;
   # the pinned stable's, under which the workspace lane runs the doctests, checks only that the block fails to
   # compile. The step names the crates whose documentation holds such blocks. From an empty target directory on an
-  # aarch64 host of 16 processors, at four Cargo jobs and four test threads, the command took 86, 88 and 87 s,
-  # 79, 80 and 80 s of them the build, and 7 s on a built directory; the deadline holds four times the longest of
+  # aarch64 host of 16 processors, at four Cargo jobs and four test threads, the command took 87, 85 and 86 s,
+  # 78, 76 and 77 s of them the build, and 8 s on a built directory; the deadline holds four times the longest of
   # these runs. The figures are of that aarch64 host; on the x86-64 runner classes that run the two lanes, the
   # measure is the step's `took` line in the log of a job whose fuzz target directory held no build: a built
   # directory's line of a few seconds says nothing of the cold build. The step stands behind the seeds-only
@@ -2577,7 +2628,7 @@ fuzz() {
   # doctest run that fails or is stopped in an evidence directory an earlier attempt filled leaves neither that
   # attempt's runs nor its exit.
   rm -f -- "$EVIDENCE/exit.txt"
-  step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler
+  step doctests deadline 6m cargo "+$NIGHTLY" test --locked --doc -p kestrike -p campaign-supervisor -p kestrike-reconciler -p kestrike-aws
   code=0
   deadline 20m cargo "+$NIGHTLY" fuzz run --fuzz-dir "$dir" --sanitizer address frame \
     "$EVIDENCE/seeds" -- -max_total_time="$FRAME_SECONDS" -dict="$PWD/$dir/frame.dict" \

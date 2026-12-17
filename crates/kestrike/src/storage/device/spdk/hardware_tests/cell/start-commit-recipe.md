@@ -49,7 +49,7 @@ commit lacks, and the rigs' other files call each of them through it. The two fo
 | `staging_refused`, `install_refused`, `installed_unsynced` | the typed cause of the record writer's error: the staging name, or the record's name, links another file than the one written, or the record's name links the written file and the directory sync failed | `false`: the start commit's writer carries no typed cause |
 | `unstaged` | nothing: the head's record writer removes the staging file it created where a write fails | the unlink of the staging name behind a failed write, where the start commit's writer leaves its staging file |
 | `records_refused` | whether a draw's panic payload is the soak's `RecordsRefused`, which the opener's draw raises where the store's own records give no session | `false`: the start commit's opener raises no typed refusal, so no opener refusal answers the removal behind a refused draw |
-| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it, and the tenure's store recovery (`recover_held_store`) resolves each of its names under it | the lock's state path, which the tenure's store recovery (`recover_store`) takes |
+| `held_state` | the directory the owner lock holds, as the path of its descriptor under `/proc/thread-self/fd`: the measure's seal and the merge publish and remove through it, the device rig's draw reads and removes the retirement marker and removes the store behind a refused draw through it, the tenure's store recovery (`recover_held_store`) resolves each of its names under it, and the release reads the stop mark and clears, creates and fills its handoff directory `cell-release` through it | the lock's state path, which the tenure's store recovery (`recover_store`) takes |
 | `state_held` | the refusal of a state path whose entry, read with no link followed at its last component, is another than the directory the owner lock holds, so a link at the path is refused. The measure reads it on both sides of its judge's run, and the device rig's `Sessions::draw` reads it ahead of its draws | `Ok`: the start form's acts all go by the path |
 | `removed` | an unlink and a sync through one held descriptor of the directory, where `NotFound` counts as removed at the unlink alone | the path writer's discard, with `NotFound` from any of its steps answered by a sync of the directory by its path |
 | `record_discarded` | the unlink of the mappings record in the directory the owner lock holds | the discard of the mappings record by the state path |
@@ -299,7 +299,8 @@ line fails and ends the block. A block sets
 `set -e -o pipefail` inside the parentheses, so it ends at the first failure that its own text
 does not handle, a command that feeds a pipeline included, and nothing of the block runs behind such a
 refusal: a `cargo tree` that fails ends its block at the command that holds it, a later build ahead of the
-listing's hash and comparison, a further tree of the start form at its compare with the kind's listing and
+listing's hash and comparison, a further tree of the start form at the assignment that takes its listing,
+ahead of its compare with the kind's listing, and
 a seeding ahead of both renames and the receipt, with its two staged files removed, and the one
 inside `depends` ends it ahead of the filters. A block handles some failures itself, in an `if` or with
 `||`, where its text names the next step. That holds for a block run as a command of its own. As the
@@ -340,7 +341,7 @@ hash -r
 shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
   listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \
-  digest binder second sums counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
+  digest binder second sums locksum listsum treesum compared counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
   CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT
@@ -591,9 +592,10 @@ exec 9>> "$kind/.publish.lock"
 flock -n 9 || { echo "another run holds $kind" >&2; false; }
 if test -e "$kind/start-form.lock"; then
   regular "$kind/start-form.lock" "$kind/closure.txt"
-  env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$kind"
-  (set -C; cat "$kind/start-form.lock" > Cargo.lock)
-  listing | cmp - "$kind/closure.txt"
+  (set -C; env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt lock "$kind" > Cargo.lock)
+  compared="$(listing)"
+  test -n "$compared" || { echo "no listing of this tree was taken" >&2; false; }
+  env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt listing "$kind" | cmp - /dev/fd/3 3<<<"$compared"
 else
   test ! -e "$kind.seed" && test ! -L "$kind.seed" || { printf '%s stands, the receipt of an earlier seeding\n' "$kind.seed" >&2; false; }
   (set -C; git -C "$root" cat-file blob "$head:Cargo.lock" > Cargo.lock)
@@ -673,9 +675,12 @@ clean "$root"
 regular "$kind/start-form.lock" "$kind/closure.txt"
 overlaid
 configured "$tree" "$start"
-cmp Cargo.lock "$kind/start-form.lock"
-sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")"
-env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$kind"
+env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt lock "$kind" | cmp Cargo.lock -
+locksum="$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt lock "$kind" | sha256sum)"
+listsum="$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt listing "$kind" | sha256sum)"
+treesum="$(sha256sum Cargo.lock)"
+test "${#locksum}:${#treesum}:${#listsum}" = 67:76:67 || { printf 'no digest was taken of a kept file of %s or of Cargo.lock\n' "$kind" >&2; false; }
+sums="${locksum%% *}  $kind/start-form.lock"$'\n'"$treesum"$'\n'"${listsum%% *}  $kind/closure.txt"
 if regular "$copy" "$kept" "$pair"; then
   (cd "$kind" && sha256sum -- "${copy##*/}" "${kept##*/}" | cmp -s -- - "${pair##*/}") \
     && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2
@@ -726,8 +731,9 @@ The start checkout is the first build of a kind. The start commit tracks no `Car
 with none. The block writes the head's tracked `Cargo.lock` into the start tree as a working copy, `cargo
 metadata` adapts that copy once to the start tree's manifests, and the block keeps the adapted file as
 `$kind/start-form.lock` beside the listing of the executable's packages. A further tree of the start form is
-the same block run where `$kind/start-form.lock` stands: it copies the kept file, adapts nothing and compares
-its listing with the kind's. Every later build of the kind (this commit's tree, each candidate's tree) builds
+the same block run where `$kind/start-form.lock` stands: it creates its working copy from the bytes of the
+kept lock that the receipt tool's `lock` writes behind its check, adapts nothing and compares its listing
+with the bytes of the kind's listing that the tool's `listing` writes the same way. Every later build of the kind (this commit's tree, each candidate's tree) builds
 under the `Cargo.lock` its own commit tracks and runs these commands from the root of its own checkout, which
 stands beside the kind's directory as the first build's checkout does:
 
@@ -738,7 +744,7 @@ hash -r
 shopt -u nocasematch
 set -- IFS name exported names start head cell measure volume parent overlay probe root tree kind seeded closure sown noted \
   listed whole lane held release program measured copy kept pair staged paired earlier summed counted made mated aside blank filed tallied \
-  digest binder second sums counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
+  digest binder second sums locksum listsum treesum compared counts mask CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR CARGO_RESOLVER_LOCKFILE_PATH CARGO_TERM_COLOR \
   CARGO_TERM_QUIET CARGO_TERM_VERBOSE LC_ALL
 unset -n "$@" GIT_NO_REPLACE_OBJECTS KESTRIKE_MEASURE_INSTALL_RUN CARGO_PROFILE_DEV_OPT_LEVEL \
   CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_RELEASE_CODEGEN_UNITS ROOT
@@ -933,15 +939,15 @@ whole="$(sha256sum <<<"$listed")"
 printf '%s  the whole listing of %s\n' "${whole%% *}" "$head"
 depends unit-test-attribute ''
 depends kept-threads 'libc v0.2.191,loom v0.7.2'
-regular "$kind/closure.txt"
-env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$kind"
-LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
+regular "$kind/start-form.lock" "$kind/closure.txt"
+compared="$(LC_ALL=C command grep -v -x -F 'unit-test-attribute v0.1.0 (proc-macro) (crates/unit-test-attribute)' <<<"$listed" \
   | LC_ALL=C command grep -v -x -F 'kept-threads v0.1.0 (crates/kept-threads) child' \
   | LC_ALL=C command grep -v -x -F 'litrs v1.1.0' \
   | LC_ALL=C command grep -v -x -F 'proc-macro2 v1.0.107 default,proc-macro,span-locations' \
   | LC_ALL=C command grep -v -x -F 'quote v1.0.47 proc-macro' \
-  | LC_ALL=C command grep -v -x -F 'syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit' \
-  | cmp - "$kind/closure.txt"
+  | LC_ALL=C command grep -v -x -F 'syn v2.0.119 clone-impls,default,derive,full,parsing,printing,proc-macro,visit')"
+test -n "$compared" || { echo "no listing of this tree was taken" >&2; false; }
+env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt listing "$kind" | cmp - /dev/fd/3 3<<<"$compared"
 
 lane="$(CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only \
   cargo test --locked -p kestrike --lib --no-run 2>&1 | built)"
@@ -990,8 +996,11 @@ clean "$root"
 locked
 configured "$root" "$head"
 regular "$kind/start-form.lock" "$kind/closure.txt"
-sums="$(sha256sum "$kind/start-form.lock" Cargo.lock "$kind/closure.txt")"
-env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt check "$kind"
+locksum="$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt lock "$kind" | sha256sum)"
+listsum="$(env -u CARGO_RESOLVER_LOCKFILE_PATH bash "$root/scripts/tool.sh" kind-receipt listing "$kind" | sha256sum)"
+treesum="$(sha256sum Cargo.lock)"
+test "${#locksum}:${#treesum}:${#listsum}" = 67:76:67 || { printf 'no digest was taken of a kept file of %s or of Cargo.lock\n' "$kind" >&2; false; }
+sums="${locksum%% *}  $kind/start-form.lock"$'\n'"$treesum"$'\n'"${listsum%% *}  $kind/closure.txt"
 if regular "$copy" "$kept" "$pair"; then
   (cd "$kind" && sha256sum -- "${copy##*/}" "${kept##*/}" | cmp -s -- - "${pair##*/}") \
     && echo "the earlier pair passes its check" >&2 || echo "the earlier pair fails its check" >&2
@@ -1084,13 +1093,54 @@ where the kind's name is no directory, where the receipt has a second name or ma
 group or by others, and
 where the receipt's bytes, of which it reads 4,097 at most, are
 not exactly those three lines for the digests it takes of the two files as they stand: a first line of
-another form, a digest that differs and a fourth line each end it. Each block starts the tool through
+another form, a digest that differs and a fourth line each end it. It reads each of the two files whole
+through that one open, 4,194,305 bytes at most, takes the digest of the bytes it read, and exits 1 with a
+line that names the file where a file holds more than 4,194,304 bytes.
+The tool's `lock`, `bash scripts/tool.sh kind-receipt lock <kind>`, makes the read of `check` and then
+writes the bytes it read of `start-form.lock` to its standard output, and its `listing`,
+`bash scripts/tool.sh kind-receipt listing <kind>`, those of `closure.txt`. Each writes behind the
+comparison with the receipt and from the bytes that comparison took the digest of, so a refusal of the
+kind, at any check above, writes no byte of a kept file, and a pass writes the bytes the receipt names
+whatever stands at the file's name by then. A write to standard output that fails can follow bytes
+already written: the tool then writes the line `kind-receipt: standard output:` and the kind of the
+error, and exits 120. A start with its standard output closed
+writes to no reader and exits 0; no line of a block starts the tool so.
+Each block starts the tool through
 the launcher with `CARGO_RESOLVER_LOCKFILE_PATH` taken out of its environment, since the launcher builds
 the tools under the checkout's own lock file; the launcher's first call in a checkout compiles the tools.
-A further tree of the start form calls the check
-ahead of its copy of the kept lock. A later build calls it ahead of its compare with the kind's listing.
-Each publishing block calls it again at its second read, behind the three SHA-256 values it prints at its
-end. The block of the section "Reading a pair" calls it under its lock, ahead of its read
+
+A publishing block takes each byte of the kind's two files from the standard output of `lock` and of
+`listing`, and opens neither file itself. A further tree of the start form creates its working copy,
+under `set -C`, from the output of `lock`, takes its own listing into the variable `compared`, and compares
+the output of `listing` with it. A later build takes its filtered listing into `compared` and makes the
+same compare. In that compare `cmp` reads the tool's output as `-` and the tree's listing from a
+here-string on descriptor 3, so the tree's listing reaches `cmp` as the block's shell holds it: with no
+NUL byte, and with one line end behind its last line. At its second read each publishing block takes the
+SHA-256 of the output of `lock` into `locksum`, that of the output of `listing` into `listsum` and that of
+the tree's own `Cargo.lock` into `treesum`, and prints the three at its end; the first block compares
+the output of `lock` with its working copy ahead of them. Each start of the tool opens both files anew and
+holds them to the receipt, whichever file it writes, so a file of other bytes that stands at either name at
+a later start ends the block there, at the tool's line. The one copy of a kept file that a block keeps
+between two starts is a further tree's working copy `Cargo.lock`, which its second read compares with the
+output of `lock`. Where a start that feeds `cmp` writes no byte, as at a refusal of the tool, `cmp` adds
+its line `cmp: EOF on - which is empty`, which says nothing of the tree's listing or its working copy;
+where `cmp` ends at a difference while the tool still writes, the tool's line
+`kind-receipt: standard output: BrokenPipe` can stand beside `cmp`'s. The block ends in each case.
+A start of `lock` that fails at a further tree's copy leaves a `Cargo.lock` in the start tree that is
+empty, cut short or whole; the block ends at that line, and the start tree is removed ahead of the next
+run of the block, which ends at `git worktree add` while the tree stands.
+
+Where bash cannot make the pipe of a command substitution, it gives the assignment the empty string with
+status 0 and starts no command of the substitution. A block therefore tests four names that it fills
+through a substitution, each ahead of its first use: `compared` holds a byte,
+or the block ends with `no listing of this tree was taken`, and `locksum`, `treesum` and `listsum` hold
+67, 76 and 67 characters, the lengths of the lines that `sha256sum` prints for its standard input and for
+`Cargo.lock`, or the block ends with `no digest was taken of a kept file of <kind> or of Cargo.lock`. The
+line that composes the three printed values holds no command substitution. The tests hold those four
+names; this section states nothing of a block's other command substitutions.
+
+A seeding holds the files it installed with the check of
+the kind alone. The block of the section "Reading a pair" calls that check under its lock, ahead of its read
 of the pair file.
 
 A kind whose `start-form.lock` and `closure.txt` were replaced together therefore passes no later build and
@@ -1100,31 +1150,46 @@ that holds the kind's directory, so it holds against a writer of the kind's dire
 that parent directory can replace the receipt with the two files, which the recorded administration of the
 kind's directory and its parents covers. The check opens the receipt, the kind's directory and the two
 files one after another,
-so an exchange made and taken back between two opens is not seen, and the link count and the mode say what
-stood at the check alone. The receipt's mode keeps out a writer that is neither its owner nor root.
+so an exchange made and taken back between two of its opens is not seen by the check, and the link count
+and the mode say what stood at the check alone. No read of a publishing block rests on a name behind a
+check: the bytes a block takes of a kept file are the bytes that one start of the tool read through its
+one open of that file and held to the receipt before it wrote them, so an entry put at either name behind
+that open, taken back or left, and a write made in place to a file that stood there reach no byte that
+start writes. A later start opens the names anew: it ends the block where a file of other bytes stands at
+either name then, and it passes a file of the kept file's bytes, whose bytes the block then takes. The
+starts of one block are separate checks, each against the receipt as it stands then, so a writer of the
+parent directory who replaces the receipt with the two files between two starts gives one block bytes
+under two receipts; the recorded administration covers that writer, as above. The receipt's mode keeps
+out a writer that is neither its
+owner nor root.
 
-A seeding whose process ends behind its last rename leaves one of three states. Where it ended ahead of the
+A seeding whose process ends behind its last rename leaves one of four states. Where it ended ahead of the
 receipt's link at its name, the kind holds no receipt, and every later run refuses it. Where the tool's
 check at the hold behind that link refused the kind with its line of a receipt that is not the two
 files', the receipt names the seeding's own bytes and a file
 of the kind differs
-from it, and every later run refuses the kind as the hold did. Where it ended behind the hold, at a later
-step of the block, or ended between the link and the check's verdict with the kind's files unchanged, as
+from it, and every later run refuses the kind as the hold did. Where that check refused the kind with its
+line of a file that holds more than 4,194,304 bytes, the receipt names the seeding's own bytes, every later
+run refuses the kind with that line, and a seeding of the same tree ends at the same line, so such a tree
+has no kind under this tool. Where it ended behind the hold, at a later
+step of the block, or ended between the link and the check's verdict with the kind's files unchanged and
+each of at most 4,194,304 bytes, as
 where it was killed there, the launcher could not build or start the tool, or the tool ended at a read
 error, the kind
 passes the check and nothing of the kind is removed. A hold that ended with no refusal line of the tool
 shows no mismatch: the check is run again on that kind under its lock, as
 `flock -n <kind>/.publish.lock env -u CARGO_RESOLVER_LOCKFILE_PATH bash scripts/tool.sh kind-receipt check <kind>`,
-and its verdict names the state. In the first two states, ahead of the next seeding
+and its verdict names the state. In the first three states, ahead of the next seeding
 the start tree of that run is removed from the checkout
 whose recipe made it, with `git worktree remove --force` while its directory stands and with
 `git worktree prune` where the directory is already gone, and the kind's directory of that run and a
-receipt it left are removed by hand. The three states are those of a process that ends. The seeding
+receipt it left are removed by hand. The four states are those of a process that ends. The seeding
 syncs neither the receipt nor the kind's files nor a directory, so behind a loss of power the receipt's
 name can be gone, the receipt can be empty or cut short, and a file of the kind can be cut short: the
 check is run again then. A kind it refuses with its line of an entry that is no regular file or no
 directory, or of a receipt that is not the two files', is removed and seeded again as in the first two
-states. A line that ends in the kind of an error, as `<path>: PermissionDenied` does, or that says
+states. A kind it refuses with its line of a file that holds more than 4,194,304 bytes is removed as in
+the third state. A line that ends in the kind of an error, as `<path>: PermissionDenied` does, or that says
 `/proc/self/fd` does not resolve, reports an open or a read that failed and shows no mismatch: nothing
 of the kind is removed, and the check is run again once that open or read succeeds.
 
@@ -1388,7 +1453,7 @@ as no pair.
   builds the tools under that checkout's `target/tools`.
 - Each block reads its checkout twice: ahead of its first build, and again behind every build of the block,
   the binder's included, and ahead of the copy's rename, so none of the block's own Cargo commands stands
-  behind the second read. The launcher's start of `kind-receipt` behind that read runs
+  behind the second read. Each start of `kind-receipt` through the launcher behind that read runs
   `cargo build --locked` for the tools in the checkout whose recipe runs, with its output under that
   checkout's `target/tools`; the two reads say nothing of that build.
   A later build ends at either read where its checkout, read by its path, reads another `HEAD` than the commit
@@ -1463,7 +1528,8 @@ as no pair.
   read the function `locked` holds the file itself: a regular file and no link, whose blob, taken without
   filters, is the commit's. The start
   commit tracks no `Cargo.lock`, so the first block gives the start tree a working copy: it ends where an
-  entry of that name stands in the tree, and it creates the file exclusively from the head's blob of
+  entry of that name stands in the tree, and it creates the file under `set -C`, which refuses a regular
+  file at the name and opens a FIFO or a device that stands there, from the head's blob of
   `Cargo.lock`. `cargo metadata` then adapts the copy once without `--locked`, to the start tree's manifests.
   The function `adapted` prints each package of the tracked file that the adapted file leaves out, and ends
   the block where the adapted file holds a package, by name, version, source and checksum, that the tracked
@@ -1485,8 +1551,9 @@ as no pair.
   block where a line of the comparison is none of that format's lines (a change command such as `3a4` or
   `1,2c1,3`, a row behind `< ` or `> `, the line `---`), as with a `diff` on the `PATH` that prints the
   unified format, and where the two listings differ and the comparison holds no row. `diff` and the three
-  `grep` commands start through `command`, which passes over an alias and a function of that name in the calling
-  shell and runs the program bash finds for the name, at a location its hash table of commands holds or
+  `grep` commands start through `command`: bash takes a command's first word alone for an alias, so an
+  alias of that name in the calling shell is not expanded there, and `command` passes over a function of
+  that name and runs the program bash finds for the name, at a location its hash table of commands holds or
   else on the `PATH`; the block's opening `hash -r` emptied that table, and under the run form it starts
   empty. Each of those three
   `grep` commands runs under `LC_ALL=C` and so reads a line by its bytes: under another locale GNU grep prints
@@ -1512,18 +1579,27 @@ as no pair.
   file it staged, as a rename that took effect and then reported a failure leaves them, or where the read
   of `$kind/start-form.lock` fails. A block that ends behind both renames
   removes nothing of the kind, and a later form's run on that kind ends at the receipt's check unless the
-  receipt stands and the kind's two files are the ones it names. The next
+  receipt stands and the kind's two files are the ones it names, each of at most 4,194,304 bytes. The next
   run of this block then ends at `git worktree add`, since the start tree
   stands; with the start tree removed it runs as a further tree of the start form, and ends at the
-  receipt's check unless the receipt stands and the kind's two files are the ones it names.
+  receipt's check unless the receipt stands and the kind's two files are the ones it names, each of at
+  most 4,194,304 bytes.
   Every Cargo command behind that carries `--locked`, so Cargo writes no lock file, and at its second read
-  the block compares the working copy with the kept file byte for byte and ends where they differ; a change
-  of the working copy made and taken back ahead of that comparison is not seen.
-- Where `$kind/start-form.lock` stands, the first block builds a further tree of the start form: it holds
-  the kept lock and the listing to the kind's receipt, creates
-  the working copy exclusively from the kept file, runs no `cargo metadata`, and compares the tree's listing
-  with `$kind/closure.txt` in place of writing it. Its Cargo commands all carry `--locked`, and its second
-  read compares the working copy with the kept file as the first build's does.
+  the block compares the working copy byte for byte with the bytes of the kept lock that a start of the
+  receipt tool's `lock` wrote behind its check, and ends where they differ; a change
+  of the working copy made and taken back ahead of that comparison is not seen. The comparison stands
+  ahead of the three digests the block prints. The second value is the digest of the bytes that
+  `sha256sum` reads of `Cargo.lock` then: a change of the working copy made behind the comparison and
+  still standing at that read shows as a second value that differs from the first and does not end the
+  block, a change made behind that read or taken back ahead of it does not show, and a read that fails
+  ends the block.
+- Where `$kind/start-form.lock` stands, the first block builds a further tree of the start form: it creates
+  the working copy under `set -C`, which refuses a regular file at the name and opens a FIFO or a device
+  that stands there, from the bytes of the kept lock that the receipt tool's `lock` wrote behind
+  its check, runs no `cargo metadata`, and compares the tree's listing
+  with the bytes of the kind's listing that the tool's `listing` wrote the same way, in place of writing it.
+  Its Cargo commands all carry `--locked`, and its second
+  read compares the working copy with the kept lock's bytes, taken from the tool again, as the first build's does.
 - The `cmp` of a later build, and of a further tree of the start form, compares the packages of `kestrike`'s
   normal, build and dev dependencies, each by name, version, source and enabled features, with the first
   build's listing, byte for byte, and the build ends there where they differ. A line of the listing is a
@@ -1563,18 +1639,21 @@ as no pair.
   The six lines are no leave to leave out test-support crates: each line is named by itself, and the `cmp`
   compares every other line of the listing. Under `LC_ALL=C` each filter compares a line by its bytes: under
   another locale GNU grep prints no line whose bytes are no text of that locale's encoding and still exits 0,
-  so such a line would leave the listing ahead of the `cmp`. Each filter starts `grep` through `command`: bash
-  expands an alias where it reads a command, and it reads a block whole ahead of the block's first line, so a
-  line of the block clears no alias of the shell the block is pasted into, and `command` passes over an alias
-  and a function named `grep` in that shell and runs the program bash finds for the name, at a location its
+  so such a line would leave the listing ahead of the `cmp`. Each filter starts `grep` through `command`.
+  Bash takes a command's first word alone for an alias, and in `command grep` that word is `command`, so
+  an alias named `grep` in the shell the block is pasted into is not expanded there, whether bash parses
+  the filters when it reads the block, whole and ahead of the block's first line, or when it runs the
+  command substitution that holds them. `command` passes over a function named `grep` and runs the
+  program bash finds for the name, at a location its
   hash table of commands holds or else on the `PATH`. The block's opening `hash -r` emptied that table. Under
   the run form the table starts empty and the
   shell holds no alias and no function; an alias or a function named `command` stands outside the recipe.
   Another version, path or feature of one of the six crates
   leaves a line that no filter takes, and so does a seventh crate's line, so the `cmp` ends the build there. A
-  dependency one of the crates gains is held by the lock file: the listing holds each package once, so a
-  dependency on a package it already names with the features it lists, such as `quote`, leaves every line as
-  it stood. Ahead of the filters the function `depends` reads the dependencies of each of the workspace's two
+  dependency one of the crates gains is held by the lock file: the listing holds a package once for each
+  feature set it is built with, so a dependency on a package it already names, asking for no feature beyond
+  those a line of the listing gives the package in the same build, leaves every line as it stood.
+  Ahead of the filters the function `depends` reads the dependencies of each of the workspace's two
   crates among the six, `unit-test-attribute` and `kept-threads`, as Cargo resolves
   them under the tracked `Cargo.lock`: one `cargo tree --locked` on the crate, over every target and feature
   and over normal, build and dev edges, so the read is of the lock as Cargo reads it, whatever its spelling.
@@ -1606,12 +1685,18 @@ as no pair.
   own: another version, path or feature of one of the six crates, a seventh crate's line, or another
   dependency of `unit-test-attribute` or `kept-threads`, by name, version or source.
   A kind's first build writes its whole listing as the kind's, and a further
-  tree of the start form compares its whole listing with that file.
-- A `cmp` that fails means the later tree's manifests or its tracked lock file change a package of the
+  tree of the start form compares its whole listing with the bytes of that file that the receipt tool's
+  `listing` writes behind its check.
+- A `cmp` that reports a difference, behind a start of the tool that wrote the kind's listing, means the
+  later tree's manifests or its tracked lock file change a package of the
   executable's closure, its source or its features, so that tree cannot be built under the kind's set. Such a
   candidate is built only by a ruling that names each line that differs.
-- Each build prints three SHA-256 values ahead of its receipt: the kept file `start-form.lock`, the tree's own lock file (the
-  same bytes in a start tree, the tracked file in a later tree) and the kind's listing, `closure.txt`. A later
+- Each build prints three SHA-256 values ahead of its receipt: the kept file `start-form.lock`, the tree's own lock file
+  as `sha256sum` reads `Cargo.lock` behind the block's checks of it (the working copy that the second read
+  compared in a start tree, the file that `locked` held to the commit's blob in a later tree) and the
+  kind's listing, `closure.txt`. The
+  first and the third are taken of the bytes that the second read's starts of the receipt tool's `lock` and
+  `listing` wrote behind their checks. A later
   build prints two digests of a listing: at its start the digest of its own whole listing, beside its commit,
   and at its end the digest of the kind's listing, which the kind's first build wrote. Whoever starts a
   measured run records the tree's lock digest beside the executable's; the command's own `RECORD` holds the
@@ -1696,7 +1781,7 @@ as no pair.
   setting: its binding file's `refusal_cases!` expands to nothing, and the start commit's allocator holds
   no refusal.
 - Ahead of the first rename the block takes the three SHA-256 values it prints at its end, and ahead of each
-  read of `$kind/start-form.lock` and `$kind/closure.txt` it ends where the name is a link or no regular file,
+  of its reads of the kind's two files it ends where `$kind/start-form.lock` or `$kind/closure.txt` is a link or no regular file,
   so a later build ends ahead of both renames where either is missing. It ends where a final name stands as
   a link or as anything but a regular file. Where an earlier measure copy stands, the block records its
   device and inode from its final name and keeps it under a fresh name in `$kind` while it renames, by a
