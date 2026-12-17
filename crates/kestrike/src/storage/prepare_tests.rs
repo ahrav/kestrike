@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::batch_tests::{key, publish, ready};
 use super::budget::WorkBudget;
+use super::free::{WINDOW, window_of};
 use super::lookup::LookupError;
 use super::owner::Storage;
-use super::prefetch::READ_HINTS;
+use super::prefetch::{HINT_LOG, READ_HINTS};
 use super::prepare::{DEPTH, PEEK, Preparation, SLOTS, STAGE};
 use super::publish_tests::{RETRIES, index_config, install_seam, spread, storage};
 use super::test_platform::TestPlatform;
@@ -539,4 +540,119 @@ fn a_record_hint_needs_an_admitted_pair_naming_a_slot_of_the_pool() {
         hints_with(false, Some(last)),
         expected_read_hints(None, false)
     );
+}
+
+/// The hints `run` issues on this thread, in call order: each hint's
+/// address and whether it asked for a store.
+fn hints_of(run: impl FnOnce()) -> Vec<(usize, bool)> {
+    HINT_LOG.with(|log| log.replace(Some(Vec::new())));
+    run();
+    HINT_LOG.with(|log| log.take()).unwrap_or_default()
+}
+
+/// The read hints for `slot`'s record, generation and version in
+/// `storage`'s pool, in the order a lone context's peek issues them.
+fn slot_reads(storage: &Storage<TestPlatform>, slot: usize) -> Vec<(usize, bool)> {
+    let pool = storage.live_pool().unwrap();
+    vec![
+        (pool.records().as_ptr().wrapping_add(slot).addr(), false),
+        (pool.generations().as_ptr().wrapping_add(slot).addr(), false),
+        (pool.versions().as_ptr().wrapping_add(slot).addr(), false),
+    ]
+}
+
+/// A lone context's peek requests, for reading, the record, generation and
+/// version of the slot its key's pair names when that slot lies outside
+/// the key's placement window, and nothing else; for a key whose slot lies
+/// inside its window, and for a context with no route, it requests
+/// nothing; and the peeked context still looks its key up from its route.
+/// The seam places every key in the pool's first window, so four published
+/// keys fill it and the fifth is claimed outside it.
+#[test]
+fn a_lone_contexts_peek_hints_a_slot_outside_its_keys_window() {
+    let storage = ready();
+    storage.platform.ticks(&[Some(1)]);
+    let ids: Vec<_> = (0x41..=0x45u8)
+        .map(|n| publish(&storage, key(n), DEADLINE, &[n; 24]))
+        .collect();
+    let count = storage.live_pool().unwrap().descriptor().slot_count;
+    let window = |n| window_of(storage.route(&key(n)).unwrap().fingerprint(), count).unwrap();
+    let (inside, outside) = (key(0x41), key(0x45));
+    assert_eq!(
+        ids[0].slot_index() / WINDOW,
+        window(0x41) / WINDOW,
+        "the first key's slot stands inside its placement window"
+    );
+    let slot = ids[4].slot_index();
+    assert_ne!(
+        slot / WINDOW,
+        window(0x45) / WINDOW,
+        "the fifth key's slot stands outside its placement window"
+    );
+
+    let preparation = Preparation::new(&storage);
+    let lone = preparation.lone(&outside);
+    assert_eq!(hints_of(|| lone.peek()), slot_reads(&storage, slot));
+    let (within, unrouted) = (preparation.lone(&inside), preparation.scalar(&outside));
+    assert_eq!(hints_of(|| within.peek()), vec![]);
+    assert_eq!(hints_of(|| unrouted.peek()), vec![]);
+
+    let mut reader = storage.register().unwrap();
+    let derived = DERIVATIONS.with(std::cell::Cell::get);
+    let lease = reader
+        .lookup_prepared(&lone, RETRIES, &mut generous())
+        .unwrap();
+    assert_eq!((lease.id(), *lease.key()), (ids[4], outside));
+    assert_eq!(DERIVATIONS.with(std::cell::Cell::get), derived);
+}
+
+/// A lone context's peek hints only a slot of the pool, outside the key's
+/// placement window, that a pair under an admitting summary names. Each
+/// storage holds one forged base bucket, so each case is one state. Under
+/// an admitting summary, an empty bucket takes no hint, a pair naming the
+/// pool's last slot, which lies outside the key's window, takes that
+/// slot's three hints, a pair naming a slot of the key's window takes
+/// none, since the route's hints named that window's lines, and a pair
+/// naming the slot count or the largest slot a pair can hold takes none,
+/// so every address the peek forms lies inside the pool's tables. Under a
+/// summary that excludes the tag, a pair naming the last slot takes none.
+/// The peek is the only reader of the forged tables.
+#[test]
+fn a_lone_contexts_peek_needs_an_admitted_pair_naming_a_slot_outside_the_window() {
+    let forged = key(0x41);
+    let count = ready().live_pool().unwrap().descriptor().slot_count;
+    let last = u32::try_from(count).unwrap() - 1;
+    let window = window_of(ready().route(&forged).unwrap().fingerprint(), count).unwrap();
+    assert_ne!(
+        last as usize / WINDOW,
+        window / WINDOW,
+        "the pool's last slot stands outside the key's placement window"
+    );
+    let inside = u32::try_from(window).unwrap() + 1;
+    let peeked = |admits: bool, slot: Option<u32>| {
+        let storage = ready();
+        let tag = storage.route(&forged).unwrap().tag();
+        let (bucket, summary) = search_start(&storage, &forged);
+        if admits {
+            summary.store(summary_bits(tag), Ordering::Relaxed);
+        }
+        if let Some(slot) = slot {
+            let planted = bucket.plant(Identity {
+                tag,
+                incarnation_low: 1,
+                slot,
+            });
+            assert_eq!(planted, Some(0));
+        }
+        let lone = Preparation::new(&storage).lone(&forged);
+        let hinted = hints_of(|| lone.peek());
+        let expected = slot_reads(&storage, last as usize);
+        (hinted.is_empty(), hinted == expected)
+    };
+    assert_eq!(peeked(true, None), (true, false));
+    assert_eq!(peeked(true, Some(last)), (false, true));
+    assert_eq!(peeked(true, Some(inside)), (true, false));
+    assert_eq!(peeked(true, Some(last + 1)), (true, false));
+    assert_eq!(peeked(true, Some(u32::MAX)), (true, false));
+    assert_eq!(peeked(false, Some(last)), (true, false));
 }

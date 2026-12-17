@@ -814,6 +814,48 @@ fn a_lone_get_derives_its_route_before_its_tag_is_compared() {
     });
 }
 
+/// A lone GET's context is peeked once its frame's tag has verified and
+/// never before. A lone GET whose tag fails is dropped unpeeked, with the
+/// read hints of its route alone: the chain summary, the base bucket's two
+/// lines, and the generation and version lines of each end of its key's
+/// placement window. A lone GET that verifies is peeked once, and its
+/// lookup runs in the same poll.
+#[test]
+fn a_lone_get_is_peeked_only_behind_a_verified_tag() {
+    use crate::storage::PEEKS;
+    use crate::storage::prefetch::READ_HINTS;
+    /// Read hints of one lone route: the summary, the bucket's two lines,
+    /// and two generation and two version lines.
+    const ROUTE_READS: usize = 1 + 2 + 2 + 2;
+    windowed(8, 8, |mut scene| {
+        let hints = || READ_HINTS.with(|count| count.replace(0));
+        let peeks = || PEEKS.with(|count| count.replace(0));
+        let unauthenticated = super::DropReason::Unauthenticated as usize;
+        let dropped = scene.owner.report().dropped_by[unauthenticated];
+        let forged = scene.get(0, request(0, 1), 1);
+        let mut datagram = scene.sealed(0, &forged, &[], |_| {});
+        // The tag is the header's last sixteen bytes, and a GET has no body.
+        *datagram.last_mut().expect("a header") ^= 1;
+        scene.nets[0].borrow_mut().inject(1, &datagram);
+        hints();
+        peeks();
+        scene.polls(1);
+        assert_eq!(
+            scene.owner.report().dropped_by[unauthenticated] - dropped,
+            1
+        );
+        assert_eq!(peeks(), 0, "a frame whose tag fails is not peeked");
+        assert_eq!(hints(), ROUTE_READS, "its route's hints alone go out");
+
+        let lookups = scene.owner.lookups();
+        let get = scene.get(0, request(1, 1), 1);
+        scene.inject(0, &get);
+        scene.polls(1);
+        assert_eq!(peeks(), 1, "a verified lone GET is peeked once");
+        assert_eq!(scene.owner.lookups() - lookups, 1);
+    });
+}
+
 /// An allowance below one lookup's guard bundle and hash charge prepares no
 /// window: every GET takes the scalar path and is refused `Contended`
 /// before hashing anything.
