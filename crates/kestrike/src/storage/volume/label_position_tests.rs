@@ -400,6 +400,76 @@ fn a_close_during_the_read_of_another_position_ends_the_open_with_no_write() {
 }
 
 #[test]
+fn a_deadline_past_the_read_of_another_position_ends_the_open_held_with_the_outcome_bootstrapping()
+{
+    use crate::storage::gate_fixture::BOOTSTRAP_COMMAND_BOUND_NS as BOUND;
+    const T0: u64 = 5_000_000_000;
+    let _unit = Unit::hold(4096);
+    let arena = arena_maintaining(1, 4096);
+    let storage = plain(2);
+    let store = media(MEDIA);
+    let (disk, control) = over(&store);
+    storage.platform.ticks(&[Some(T0)]);
+    let session = crate::storage::session_at(1, 7);
+    let authority =
+        crate::storage::ServingAuthority::fixture_under(session).labeled(Labeled::Unlabeled);
+    let mut volume = attach_with(&storage, &arena, disk, authority);
+    let held = (0..64).find_map(|_| {
+        tick(&mut volume, &control);
+        let reads = submitted(&control, Operation::Read);
+        reads.iter().find(|(_, start)| *start == 8192).copied()
+    });
+    let (token, _) = held.expect("premise: the scan submits the read at byte 8192");
+    control.hold(token);
+    let seen = |volume: &super::super::volume_tests::TestVolume<'_, '_>| {
+        (
+            volume.metadata_outcome(),
+            volume.readiness(),
+            storage.is_closed(),
+        )
+    };
+    storage.platform.ticks(&[Some(T0 + BOUND)]);
+    for _ in 0..8 {
+        tick(&mut volume, &control);
+    }
+    assert_eq!(
+        seen(&volume),
+        (
+            MetadataOutcome::Bootstrapping,
+            crate::storage::Readiness::Loading,
+            false
+        ),
+        "premise: at equality with the bound the scan still loads"
+    );
+    storage.platform.ticks(&[Some(T0 + BOUND + 1)]);
+    tick(&mut volume, &control);
+    let expired = seen(&volume);
+    let done = volume.report().metadata_done;
+    control.release(token);
+    for _ in 0..8 {
+        tick(&mut volume, &control);
+    }
+    assert_eq!(
+        (expired, seen(&volume), volume.report().metadata_done),
+        (
+            (
+                MetadataOutcome::Bootstrapping,
+                crate::storage::Readiness::Withheld,
+                true
+            ),
+            (
+                MetadataOutcome::Bootstrapping,
+                crate::storage::Readiness::Withheld,
+                true
+            ),
+            done + 1
+        ),
+        "past the bound the held scan read ends the open held and undecided, and its late terminal changes nothing"
+    );
+    assert!(writes(&control).is_empty(), "the held open writes nothing");
+}
+
+#[test]
 fn a_close_during_a_nominal_probe_or_a_sealed_area_s_scan_keeps_the_outcome_bootstrapping() {
     for (at, sealed) in [(0, false), (4096, false), (8192, true)] {
         let (outcome, reads, _) = closed_during_the_read_at(at, sealed);
