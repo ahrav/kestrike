@@ -31,7 +31,7 @@ use std::io::{self, Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::symlink;
 use std::os::unix::process::CommandExt as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -41,7 +41,8 @@ use kestrike_tools::tools::chaos_validate_contract::NAME;
 
 use super::contract_host::{member, text, unhex};
 use super::support::{COMMIT, PYTHON};
-use crate::pre_push_checks::push::{alive, executable, fresh, process_id};
+use crate::paths::tests::Scratch;
+use crate::pre_push_checks::push::{alive, executable, process_id};
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
@@ -150,20 +151,20 @@ const ABSENT: &str = "0123456789abcdef0123456789abcdef01234567";
 const LIMIT: Duration = Duration::from_secs(60);
 
 /// The scratch directory of one case. The drop removes it.
-struct Scratch(PathBuf);
+struct Tree(Scratch);
 
-impl Scratch {
+impl Tree {
     fn new() -> Self {
-        let scratch = Self(fresh(scratch_root(), "chaos-contract-child-"));
-        fs::write(scratch.0.join("ledger.json"), LEDGER).expect("the ledger is written");
-        fs::write(scratch.0.join("project.yaml"), PROJECT).expect("the project file is written");
+        let scratch = Self(Scratch::within(scratch_root(), "chaos-contract-child"));
+        fs::write(scratch.0.0.join("ledger.json"), LEDGER).expect("the ledger is written");
+        fs::write(scratch.0.0.join("project.yaml"), PROJECT).expect("the project file is written");
         scratch
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Tree {
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.0);
+        let removed = fs::remove_dir_all(&self.0.0);
         if !std::thread::panicking() {
             removed.expect("the scratch directory is removed");
         }
@@ -211,8 +212,8 @@ fn words(value: &Value) -> String {
 /// its name below the directory. An entry marked `streams` gets the ledger or the project file of
 /// `chaos_contract_streams`, whose SHA-256 must be the one the entry names; every other entry
 /// gets its `hex` at the mode 755 it names.
-fn built(row: &Object) -> Scratch {
-    let scratch = Scratch(fresh(scratch_root(), "chaos-contract-child-"));
+fn built(row: &Object) -> Tree {
+    let scratch = Tree(Scratch::within(scratch_root(), "chaos-contract-child"));
     for entry in list(member(row, "tree")) {
         let Value::Object(entry) = entry else {
             panic!("{entry:?} is no entry of a tree");
@@ -225,7 +226,7 @@ fn built(row: &Object) -> Scratch {
             plain && !name.is_empty(),
             "{name} names an entry below the tree"
         );
-        let path = scratch.0.join(&name);
+        let path = scratch.0.0.join(&name);
         let parent = path.parent().expect("an entry has a parent");
         fs::create_dir_all(parent).expect("the entry's directory is made");
         if let Some(fixture) = entry.get("streams") {
@@ -259,11 +260,11 @@ fn built(row: &Object) -> Scratch {
 /// `command` is the validator's command on the row's arguments in the row's tree at `scratch`,
 /// under the row's locale, with the tree's `bin` ahead of `/usr/bin` and `/bin` on its search
 /// path.
-fn command(scratch: &Scratch, row: &Object) -> Command {
-    let path = format!("{}:/usr/bin:/bin", scratch.0.join("bin").display());
+fn command(scratch: &Tree, row: &Object) -> Command {
+    let path = format!("{}:/usr/bin:/bin", scratch.0.0.join("bin").display());
     let args: Vec<String> = list(member(row, "args")).iter().map(words).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let mut command = tool(&scratch.0, &path, &args);
+    let mut command = tool(&scratch.0.0, &path, &args);
     command.env("LC_ALL", text(member(row, "locale")));
     command
 }
@@ -366,15 +367,15 @@ fn finished(mut child: Child, label: &str) -> (String, String, Option<i32>) {
 /// it at the `MemoryError`.
 #[test]
 fn a_git_child_whose_output_no_buffer_holds_is_killed_and_reaped_at_the_memory_error() {
-    let scratch = Scratch::new();
-    let bin = scratch.0.join("bin");
+    let scratch = Tree::new();
+    let bin = scratch.0.0.join("bin");
     fs::create_dir(&bin).expect("the stand-in's directory is made");
     let flood = "#!/bin/sh\necho $$ > \"$0.new\" && mv \"$0.new\" \"$0.pid\"\ntrap '' PIPE\nyes\n\
                  sleep 90\n";
     executable(&bin.join("git"), flood);
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let args = ["ledger.json", "--root", ".", "--project", "project.yaml"];
-    let mut command = tool(&scratch.0, &path, &args);
+    let mut command = tool(&scratch.0.0, &path, &args);
     command.args(["--freeze-commit", ABSENT]);
     let run = finished(limited(command, SPACE), "flood");
     assert_eq!(run, (String::new(), EXHAUSTED.to_owned(), Some(2)));
@@ -387,15 +388,15 @@ fn a_git_child_whose_output_no_buffer_holds_is_killed_and_reaped_at_the_memory_e
 /// subsequent wait fails with `ECHILD`. The stand-in is gone when the script has ended.
 #[test]
 fn a_flooding_git_child_is_killed_at_the_memory_error_where_sigchld_is_ignored() {
-    let scratch = Scratch::new();
-    let bin = scratch.0.join("bin");
+    let scratch = Tree::new();
+    let bin = scratch.0.0.join("bin");
     fs::create_dir(&bin).expect("the stand-in's directory is made");
     let flood = "#!/bin/sh\necho $$ > \"$0.new\" && mv \"$0.new\" \"$0.pid\"\ntrap '' PIPE\nyes\n\
                  sleep 90\n";
     executable(&bin.join("git"), flood);
     let path = format!("{}:/usr/bin:/bin", bin.display());
     let args = ["ledger.json", "--root", ".", "--project", "project.yaml"];
-    let mut command = tool(&scratch.0, &path, &args);
+    let mut command = tool(&scratch.0.0, &path, &args);
     command.args(["--freeze-commit", ABSENT]);
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `signal`, and an
     // ignored signal stays ignored across `execve`.
@@ -454,7 +455,7 @@ fn a_flooding_git_child_is_killed_where_sigchld_is_ignored_and_no_descriptor_ope
     assert!(unopened_rows.next().is_none(), "one row started unopened");
     assert_eq!(text(member(row, "child")), "gone");
     let scratch = built(row);
-    let bin = scratch.0.join("bin");
+    let bin = scratch.0.0.join("bin");
     let mut command = command(&scratch, row);
     let mut filter = unopened();
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `signal` and
@@ -561,13 +562,13 @@ fn replayed(archive: bool) -> (usize, usize) {
             continue;
         }
         ran += 1;
-        let scratch = Scratch::new();
-        let bin = scratch.0.join("bin");
+        let scratch = Tree::new();
+        let bin = scratch.0.0.join("bin");
         fs::create_dir(&bin).expect("the stand-in's directory is made");
         executable(&bin.join("git"), &sized(row.size));
         let path = format!("{}:/usr/bin:/bin", bin.display());
         let args = ["ledger.json", "--root", ".", "--project", "project.yaml"];
-        let mut command = tool(&scratch.0, &path, &args);
+        let mut command = tool(&scratch.0.0, &path, &args);
         command.args(["--freeze-commit", ABSENT]);
         command.env("LC_ALL", row.locale);
         let space = row.limit.checked_mul(1024).expect("a limit in bytes");
@@ -603,10 +604,10 @@ fn a_git_output_is_refused_at_the_join_and_held_below_it_where_no_archive_decide
 /// existing allocations would exceed the limit.
 #[test]
 fn a_ledger_past_the_address_space_limit_ends_with_the_memory_error_line() {
-    let scratch = Scratch::new();
-    let ledger = File::create(scratch.0.join("big.json")).expect("the ledger is made");
+    let scratch = Tree::new();
+    let ledger = File::create(scratch.0.0.join("big.json")).expect("the ledger is made");
     ledger.set_len(SPACE).expect("the ledger is sized");
-    let command = tool(&scratch.0, "/usr/bin:/bin", &["big.json"]);
+    let command = tool(&scratch.0.0, "/usr/bin:/bin", &["big.json"]);
     let run = finished(limited(command, SPACE), "big-ledger");
     assert_eq!(run, (String::new(), EXHAUSTED.to_owned(), Some(2)));
 }
@@ -616,9 +617,9 @@ fn a_ledger_past_the_address_space_limit_ends_with_the_memory_error_line() {
 /// output, so the script reports only that [`ABSENT`] is no commit of this repository.
 #[test]
 fn a_git_child_s_exit_reads_as_0_where_sigchld_is_ignored() {
-    let scratch = Scratch::new();
+    let scratch = Tree::new();
     let args = ["ledger.json", "--root", ".", "--project", "project.yaml"];
-    let mut command = tool(&scratch.0, "/usr/bin:/bin", &args);
+    let mut command = tool(&scratch.0.0, "/usr/bin:/bin", &args);
     command.args(["--freeze-commit", ABSENT]);
     // SAFETY: between fork and `execve`, the closure calls the async-signal-safe `signal`, and an
     // ignored signal stays ignored across `execve`.
@@ -646,15 +647,15 @@ fn a_receipts_link_is_listed_by_the_bytes_the_codec_encodes_its_decoded_target_t
         super::contract_host::installed("ja_JP.eucjp"),
         "the case needs the locale ja_JP.eucjp installed"
     );
-    let scratch = Scratch::new();
-    let top = fs::canonicalize(&scratch.0).expect("the scratch resolves");
-    let chaos = scratch.0.join("chaos");
+    let scratch = Tree::new();
+    let top = fs::canonicalize(&scratch.0.0).expect("the scratch resolves");
+    let chaos = scratch.0.0.join("chaos");
     fs::create_dir(&chaos).expect("the contract's directory is made");
     let target = OsStr::from_bytes(b"rec\x8f\xa2\xb7");
     fs::create_dir(chaos.join(target)).expect("the link's target is made");
     symlink(target, chaos.join("receipts")).expect("the link is made");
     let args = ["ledger.json", "--root", ".", "--receipts", "chaos/receipts"];
-    let mut command = tool(&scratch.0, "/usr/bin:/bin", &args);
+    let mut command = tool(&scratch.0.0, "/usr/bin:/bin", &args);
     command.env("LC_ALL", "ja_JP.eucjp");
     let run = finished(command.spawn().expect("the tool starts"), "spelling");
     let words = format!(

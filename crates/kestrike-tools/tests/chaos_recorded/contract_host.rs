@@ -34,7 +34,7 @@ use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::tools::chaos_validate_contract::NAME;
 
-use crate::pre_push_checks::push::fresh;
+use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 use super::support::{COMMIT, PYTHON};
@@ -112,11 +112,11 @@ pub(super) fn unhex(digits: &str) -> Vec<u8> {
 }
 
 /// The scratch directory of the replay. The drop removes it.
-pub(super) struct Scratch(pub(super) PathBuf);
+pub(super) struct Tree(pub(super) Scratch);
 
-impl Scratch {
+impl Tree {
     fn at(&self, name: &[u8]) -> PathBuf {
-        self.0.join(OsString::from_vec(name.to_vec()))
+        self.0.0.join(OsString::from_vec(name.to_vec()))
     }
 
     pub(super) fn write(&self, name: &[u8], data: impl AsRef<[u8]>) {
@@ -130,7 +130,7 @@ impl Scratch {
     fn git(&self, words: &[&str]) -> String {
         let output = Command::new("git")
             .args(words)
-            .current_dir(&self.0)
+            .current_dir(&self.0.0)
             .env_clear()
             .envs(GIT)
             .stdin(Stdio::null())
@@ -141,9 +141,9 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for Tree {
     fn drop(&mut self) {
-        let removed = fs::remove_dir_all(&self.0);
+        let removed = fs::remove_dir_all(&self.0.0);
         if !std::thread::panicking() {
             removed.expect("the scratch directory is removed");
         }
@@ -157,8 +157,8 @@ impl Drop for Scratch {
 /// two-byte sequences of GB2312. The repository's single commit includes `one/r\xe9.txt`, whose
 /// name contains a byte invalid in UTF-8, and `two/\xd0\xb1.txt`, whose name contains U+0431
 /// encoded in UTF-8.
-pub(super) fn planted() -> (Scratch, String) {
-    let scratch = Scratch(fresh(scratch_root(), "chaos-contract-host-"));
+pub(super) fn planted() -> (Tree, String) {
+    let scratch = Tree(Scratch::within(scratch_root(), "chaos-contract-host"));
     let systems = [
         ("ledger.json", "kestrike-simulated"),
         ("accent.json", "kestrik\u{e9}-simulated"),
@@ -422,8 +422,8 @@ fn wide(lengths: &Value) -> String {
 
 /// `fixtures` makes the tree of the link, pipe and terminal rows: the ledger and the project file
 /// at the top and under `real/`, with `real/policy.md` and `real/receipts/`, and `empty.json`.
-fn fixtures() -> Scratch {
-    let scratch = Scratch(fresh(scratch_root(), "chaos-contract-host-"));
+fn fixtures() -> Tree {
+    let scratch = Tree(Scratch::within(scratch_root(), "chaos-contract-host"));
     scratch.directory(b"real");
     scratch.directory(b"real/receipts");
     for folder in [&b""[..], b"real/"] {
@@ -437,13 +437,13 @@ fn fixtures() -> Scratch {
 
 /// `tool` configures the command to run in `scratch` with `args` and `LC_ALL=C.UTF-8`, with the
 /// null device as standard input and a pipe as standard error.
-fn tool(scratch: &Scratch, args: &[&str]) -> Command {
+fn tool(scratch: &Tree, args: &[&str]) -> Command {
     let mut command = Command::new(BINARY);
     command
-        .arg(&scratch.0)
+        .arg(&scratch.0.0)
         .arg(NAME)
         .args(args)
-        .current_dir(&scratch.0)
+        .current_dir(&scratch.0.0)
         .env_clear()
         .envs([("LC_ALL", "C.UTF-8"), ("PATH", "/usr/bin:/bin")])
         .stdin(Stdio::null())
@@ -501,7 +501,7 @@ fn the_tool_reads_and_writes_by_the_codec_of_its_locale_as_the_script_does() {
     );
     let mut differing = Vec::new();
     for row in &rows {
-        let (out, err, code) = ran(row, &scratch.0);
+        let (out, err, code) = ran(row, &scratch.0.0);
         let streams: [(&str, &[u8]); 2] = [("stdout", &out), ("stderr", &err)];
         noted(&mut differing, row, differences(row, &streams, code));
     }
