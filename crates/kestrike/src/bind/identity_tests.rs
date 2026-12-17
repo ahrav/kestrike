@@ -8079,8 +8079,9 @@ fn a_bind_of_the_proc_instance_s_sys_directory_on_itself_covers_no_entry_below_i
 /// lists first. The tables behind the loop are read through one entry each. A mount on the IPv6 switch's lookup
 /// that the bind hides changes no read; its copy attached to the bind covers the switch, and the pair, whose
 /// lookup the copy stands off, still reads. Another directory of the instance bound on itself directly below the
-/// base covers its entries. The boot ID spelled through a `..` below the base reads under the whole `proc` alone
-/// and counts as covered under the admitted bind, which answers for a descent alone. A `sysfs` and a `debugfs`
+/// base covers its entries. The boot ID spelled through a `..`, below the base or in the base's own spelling,
+/// reads under the whole `proc` alone and counts as covered under the admitted bind, which answers for a descent
+/// alone. A `sysfs` and a `debugfs`
 /// record of the admitted shape below their own bases cover their entries, since the layout is the `proc` base's
 /// alone. A mount over a directory whose link leads to the boot ID, listed ahead of the admitted bind, covers the
 /// link: a link is the entry of the mount that holds it, so the bind on top of the listing does not speak for it.
@@ -8270,6 +8271,23 @@ fn every_other_mount_below_a_base_covers_beside_the_proc_instance_s_own_sys_bind
         host.kernel_text(&stepped),
         None,
         "the boot ID spelled through a parent step, under the admitted bind"
+    );
+    let aliased = Host {
+        proc: host.proc.join("../proc"),
+        ..host.clone()
+    };
+    let through = aliased.proc.join("sys/kernel/random/boot_id");
+    fixture.table(&format!("{OWN_SYS_ROOT}{OWN_SYS_PROC}"));
+    assert_eq!(
+        aliased.kernel_text(&through).as_deref(),
+        Some(BOOT),
+        "premise: the boot ID below a base spelled through a parent step, under the whole proc alone"
+    );
+    table(&admitted);
+    assert_eq!(
+        aliased.kernel_text(&through),
+        None,
+        "the boot ID below a base spelled through a parent step, under the admitted bind"
     );
     fixture.file("sys/sys/state", "1\n");
     let state = host.sys.join("sys/state");

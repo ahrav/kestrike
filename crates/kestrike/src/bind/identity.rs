@@ -2008,10 +2008,10 @@ impl Host {
     /// record's place, type, root, parent and device. The bind's access
     /// mode is no part of it: the bind ahead of its read-only remount shows
     /// the same directory. The layout answers for an entry spelled as a
-    /// descent from `proc` alone. An entry whose path below `proc` names a
-    /// `..` counts as covered under the bind: the lookups step such a name
-    /// back lexically, where the kernel's step up to the thread's root
-    /// directory enters a mount stacked on it.
+    /// descent alone. An entry whose path names a `..`, below `proc` or in
+    /// the spelling of `proc` itself, counts as covered under the bind: the
+    /// lookups step such a name back lexically, where the kernel's step up
+    /// to the thread's root directory enters a mount stacked on it.
     ///
     /// Every other mount below `proc` counts:
     ///
@@ -2190,7 +2190,7 @@ impl Host {
     /// it unless `base` is [`proc`](Self::proc), the mount is the only
     /// candidate below `base`, it is the
     /// [bind of that base's `sys` directory on itself](Mounts::own_sys_bind)
-    /// and `entry` names no `..` below `base`, the exception
+    /// and `entry` names no `..`, the exception
     /// [`procfs_covered`](Self::procfs_covered) states. An
     /// entry whose mounts at or below `base` are all
     /// [hidden](Mounts::hidden) counts as covered. Resolution failures and
@@ -2234,10 +2234,11 @@ impl Host {
         let Ok(inside) = resolved.strip_prefix(&real) else {
             return true;
         };
-        let Ok(spelled) = entry.strip_prefix(base) else {
-            return true;
-        };
-        let Some(lookups) = lookups(&real, spelled) else {
+        let Some(lookups) = entry
+            .strip_prefix(base)
+            .ok()
+            .and_then(|below| lookups(&real, below))
+        else {
             return true;
         };
         let initial = named.as_os_str().as_encoded_bytes().first().copied();
@@ -2291,9 +2292,7 @@ impl Host {
                 if at_base {
                     !table[top].whole(own)
                 } else {
-                    let stepped = spelled
-                        .components()
-                        .any(|part| part == Component::ParentDir);
+                    let stepped = entry.components().any(|part| part == Component::ParentDir);
                     base != self.proc || stepped || !mounts.own_sys_bind(&candidates, top, own)
                 }
             }
