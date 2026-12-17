@@ -1072,6 +1072,27 @@ fn a_rebound_qualifier_in_the_helpers_own_group_fails_the_scan() {
 }
 
 #[test]
+fn an_import_source_through_a_rebound_module_fails_the_scan() {
+    let provider = "mod other { pub fn thing() {} } mod provider { fn send(rule: &'static str) { let _ = crate::Failure::Violation(0, rule); } pub fn run() { use crate::provider;";
+    for (block, failures) in [
+        (
+            "{ use crate::other::thing as provider; use provider::send as relay; relay(\"hidden\"); }",
+            &["lib.rs:1:213: send may name a helper of a rebound module"][..],
+        ),
+        (
+            "fn send(_: &'static str) {} { use crate::other::thing as provider; use provider::send; send(\"hidden\"); }",
+            &[
+                "lib.rs:1:241: send may name a helper of a rebound module",
+                "lib.rs:1:247: an import can rebind send",
+            ][..],
+        ),
+    ] {
+        let root = format!("{provider} {block} }} }}");
+        assert_ast_refusals(&ast_fixture(&[("lib.rs", &root)], false).scan(), failures);
+    }
+}
+
+#[test]
 fn a_type_alias_of_a_projection_or_a_reference_leaves_a_helper_path_through_it_unresolved() {
     let owner = "struct Checker;\ntrait Identity { type Output; }\nimpl Identity for Checker { type Output = Checker; }\nimpl Checker { fn check(&self, rule: &'static str) { Failure::Violation(0, rule); } fn make(rule: &'static str) { Failure::Violation(0, rule); } }";
     for (alias, body, failure) in [

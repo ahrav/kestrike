@@ -2706,6 +2706,10 @@ impl Index {
             && self.rebound(&name(&path.segments[0].ident))
     }
 
+    fn rebound_source(&self, path: &[String]) -> Option<Hiding> {
+        (path.len() > 1 && self.rebound(&path[0])).then_some(Hiding::Rebound)
+    }
+
     fn import(&mut self, tree: &syn::UseTree, prefix: &mut Vec<String>) {
         use syn::UseTree;
         let rename = match tree {
@@ -2763,7 +2767,8 @@ impl Index {
                     );
                 }
                 if !path.is_empty() && !uses_recorded {
-                    self.push(alias.span(), Event::Reference(path, local, None));
+                    let module = self.rebound_source(&path);
+                    self.push(alias.span(), Event::Reference(path, local, module));
                 }
                 matches!(original.as_str(), "Failure" | "Violation")
             }
@@ -2780,7 +2785,8 @@ impl Index {
                 if !self.scopes.is_empty() && self.lookup(&name).is_some() {
                     let mut path = prefix.clone();
                     path.push(name.clone());
-                    self.push(leaf.span(), Event::Reference(path, None, None));
+                    let module = self.rebound_source(&path);
+                    self.push(leaf.span(), Event::Reference(path, None, module));
                 }
                 let mut source = prefix.clone();
                 source.push(name.clone());
