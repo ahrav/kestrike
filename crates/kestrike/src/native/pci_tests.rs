@@ -11,7 +11,7 @@ pub(super) struct Dir(pub(super) PathBuf);
 impl Dir {
     pub(super) fn new(command: u16, capabilities: Option<bool>) -> Self {
         let base = crate::bind::fixture::temp_base();
-        let dir = crate::scratch::own_dir(&base, "pci-fixture", 0o777);
+        let dir = crate::scratch::own_dir(&base, "pci-fixture", 0o700);
         let mut config = [0u8; 256];
         config[4..6].copy_from_slice(&command.to_le_bytes());
         if let Some(flr) = capabilities {
@@ -46,10 +46,12 @@ impl Drop for Dir {
     }
 }
 
-/// The scripted function's directory is an entry of the checked scratch base, so no other user can rename it, or a directory on the path to it, under a case that reads its files.
+/// The scripted function's directory grants group and others nothing and is an entry of the checked scratch base, so no other user can replace its `config` or its `reset`, or rename it or a directory on the path to it, under a case that reads its files.
 #[test]
 fn the_scripted_function_s_directory_is_the_test_user_s_own() {
     let dir = Dir::new(0x0406, None);
+    let mode = fs::metadata(&dir.0).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "the fixture's directory: {mode:o}");
     let base = crate::bind::fixture::temp_base();
     assert_eq!(dir.0.parent(), Some(base.as_path()), "the fixture's base");
 }
