@@ -3,6 +3,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use super::super::children::tests::{HANG, released};
 use super::super::inputs::tests::{complete, read as environment};
 use super::*;
 use crate::paths::tests::Scratch;
@@ -249,21 +250,31 @@ fn a_refusal_that_replaces_a_record_of_exit_0_is_published_ahead_of_its_diagnost
 #[test]
 fn a_refused_run_s_read_held_past_its_bound_leaves_the_record_its_publication() {
     let scratch = Scratch::new("measure-raw-run-reads");
-    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(5));
+    let (reads, last) = (Duration::from_millis(200), Duration::from_secs(600));
     let run = admitted_in(&scratch, reads, last);
-    let held = |_: &Admitted, _: &Inputs, _: &Watch| {
-        std::thread::sleep(Duration::from_secs(60));
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (leaves, left) = std::sync::mpsc::channel();
+    let held = move |_: &Admitted, _: &Inputs, _: &Watch| {
+        let _ = leaves.send(released(&gate).map_err(|error| error.kind()));
         Collected::default()
     };
-    let begun = Instant::now();
     assert_eq!(run.refused_by(Left::Unread, held), 1);
-    let took = begun.elapsed();
-    assert!(took < last, "the read held the command for {took:?}");
     let record = fs::read_to_string(scratch.0.join("state").join(RECORD))
         .expect("the record of exit 1 is published");
     assert!(
         record.contains("\"samples_sha256\": null, ") && record.ends_with("\"exit\": 1}\n"),
         "{record}"
+    );
+    assert_eq!(
+        left.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty),
+        "the read stays at its gate while the published record is read"
+    );
+    release.send(()).expect("the read holds its gate");
+    assert_eq!(
+        left.recv_timeout(HANG),
+        Ok(Ok(())),
+        "the read leaves its gate at the case's message"
     );
 }
 

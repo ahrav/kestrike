@@ -61,7 +61,7 @@ fn later() -> Instant {
     Instant::now() + Duration::from_secs(60)
 }
 
-const HANG: Duration = Duration::from_secs(60);
+pub(in super::super) const HANG: Duration = Duration::from_secs(60);
 const STILL_OUT: &str = "the thread of a start the command left still runs ";
 const CUT: &str = "the start of the supervisor of own did not return ahead of signal 15";
 
@@ -69,16 +69,16 @@ fn far() -> Instant {
     Instant::now() + HANG * 3
 }
 
-fn released(gate: &mpsc::Receiver<()>) -> io::Result<()> {
+pub(in super::super) fn released(gate: &mpsc::Receiver<()>) -> io::Result<()> {
     match gate.recv_timeout(HANG) {
         Ok(()) => Ok(()),
         Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::new(
             io::ErrorKind::ConnectionAborted,
-            "the case ended ahead of the start's release",
+            "the case ended ahead of the gate's opening",
         )),
         Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
             io::ErrorKind::TimedOut,
-            "the case did not release the start",
+            "the case did not open the gate",
         )),
     }
 }
