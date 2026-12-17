@@ -71,7 +71,8 @@ pub struct ServeConfig {
     /// A full ring drops the reply and counts it. One receive step of the owner, the part of a poll that handles one receive
     /// call's datagrams, handles up to `OwnerConfig::batch * MAX_PACKED_GETS` GET frames. A peer's ring drops none of
     /// that step's replies when the step starts with the ring empty and `replies` is at least the replies that peer's
-    /// frames in the step can draw: refusals, replays, PUT replies and one PARKED answer for each GET frame of a parked request. Start does not check this.
+    /// frames in the step can draw: refusals, replays, PUT replies and one PARKED answer for each GET frame of a parked
+    /// request, of which one peer may hold `FollowConfig::peer_followers`. Start does not check this.
     pub replies: u32,
     /// The longest a request may run, in microseconds, whatever duration its GET names.
     pub max_wait_us: u64,

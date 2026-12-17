@@ -40,27 +40,11 @@ fn ladder_us(fetch: &FetchConfig) -> u64 {
 }
 
 /// One turn that polls both clients before the owner, adding to `cancels`
-/// the CANCEL frames client 1 sent in it: the datagrams its poll queued
-/// toward the owner behind those already in flight.
+/// the CANCEL frames client 1 sent in it.
 fn turn(scene: &mut Scene<'_, '_>, cancels: &mut u32) {
-    let crc = Crc32c::detect();
-    scene.turn_with(&mut [
-        (Actor::Client(0), &mut |clients, _, now| {
-            let _ = clients[0].poll(now);
-        }),
-        (Actor::Client(1), &mut |clients, nets, now| {
-            let in_flight = nets[1].borrow().pending(1);
-            let _ = clients[1].poll(now);
-            let mut at = 0;
-            nets[1].borrow_mut().retain(1, |bytes| {
-                let cancel =
-                    parse(crc, bytes, false).is_ok_and(|frame| frame.header().kind == Kind::Cancel);
-                *cancels += u32::from(at >= in_flight && cancel);
-                at += 1;
-                true
-            });
-        }),
-    ]);
+    let mut wire = Wire::default();
+    turn_watched(scene, &mut wire, |_| false);
+    *cancels += wire.cancels;
 }
 
 /// A healthy owner whose fill publishes behind the end of the reader's
@@ -110,7 +94,7 @@ fn a_get_parked_behind_a_slow_fill_completes_with_its_bytes_and_sends_no_cancel(
 /// The planted owner queues no answer, so the reader's ladder runs out on a
 /// healthy owner and the slow fill's case fails.
 #[test]
-#[should_panic(expected = "a get parked behind a slow fill waits for it")]
+#[should_panic(expected = "waits for it: Some(Failed(OwnerUnavailable)) with 0 of 16384 bytes")]
 fn negative_control_an_owner_that_queues_no_answer_fails_the_slow_fill() {
     PLANT.with(|plant| plant.set(Plant::NoAnswer));
     a_slow_fill();
@@ -128,10 +112,14 @@ struct Wire {
     lost: u32,
     /// The highest session sequence among the PARKED frames counted.
     seen: u64,
+    /// Whether the link carries each PARKED frame it keeps a second time.
+    twice: bool,
 }
 
-/// [`turn`], which also reads into `wire` the PARKED frames the owner sent
-/// toward client 1 in the turn and takes off the link each frame toward
+/// One turn that polls both clients before the owner. It adds to `wire` the
+/// CANCEL frames client 1 sent in the turn, the datagrams its poll queued
+/// toward the owner behind those already in flight, and the PARKED frames
+/// the owner sent toward client 1, and takes off the link each frame toward
 /// client 1 that `lose` names.
 fn turn_watched(scene: &mut Scene<'_, '_>, wire: &mut Wire, lose: impl Fn(&Header) -> bool) {
     let crc = Crc32c::detect();
@@ -141,6 +129,7 @@ fn turn_watched(scene: &mut Scene<'_, '_>, wire: &mut Wire, lose: impl Fn(&Heade
         answers,
         lost,
         seen,
+        twice,
     } = wire;
     scene.turn_then(
         &mut [
@@ -161,6 +150,7 @@ fn turn_watched(scene: &mut Scene<'_, '_>, wire: &mut Wire, lose: impl Fn(&Heade
             }),
         ],
         &mut |_, nets| {
+            let mut copies = Vec::new();
             nets[1].borrow_mut().retain(0, |bytes| {
                 let Ok(frame) = parse(crc, bytes, false) else {
                     return true;
@@ -172,12 +162,18 @@ fn turn_watched(scene: &mut Scene<'_, '_>, wire: &mut Wire, lose: impl Fn(&Heade
                     *seen = header.sequence;
                     if keep {
                         answers.push((now, header.request));
+                        if *twice {
+                            copies.push(bytes.to_vec());
+                        }
                     } else {
                         *lost += 1;
                     }
                 }
                 keep
             });
+            for copy in copies {
+                nets[1].borrow_mut().inject(0, &copy);
+            }
         },
     );
 }
@@ -286,7 +282,7 @@ fn a_get_behind_a_prompt_fill_completes_and_draws_no_answer_once_it_reads() {
 /// The planted owner answers every duplicate GET of a live request, so the
 /// two duplicates behind the wake draw PARKED frames and the control fails.
 #[test]
-#[should_panic(expected = "the owner answered no GET frame of a request it did not hold parked")]
+#[should_panic(expected = "did not hold parked: 1 answers at the wake and 3 at the end")]
 fn negative_control_an_owner_that_answers_every_duplicate_fails_the_prompt_fill() {
     PLANT.with(|plant| plant.set(Plant::AnswerEvery));
     a_prompt_fill();
@@ -340,10 +336,9 @@ fn a_silent_owner() {
             ),
             "a get whose owner stops answering ends by its reader's own wait one ladder behind its last answer: {ended:?} against a ladder of {ladder}"
         );
-        assert!(
-            wire.lost > fetch.attempts / 2,
-            "premise: the link lost the first GET's answers, {} of them",
-            wire.lost
+        assert_eq!(
+            wire.lost, fetch.attempts,
+            "premise: the link lost the answer to each resend of the first GET's last ladder"
         );
         assert_eq!(
             scene.clients[1].outcome(answered),
@@ -376,7 +371,7 @@ fn a_get_whose_owner_stops_answering_ends_owner_unavailable_by_its_own_wait() {
 /// that name the second, so the first GET outlasts its ladder and the case
 /// fails.
 #[test]
-#[should_panic(expected = "a get whose owner stops answering ends by its reader's own wait")]
+#[should_panic(expected = "one ladder behind its last answer: None against a ladder of 744000")]
 fn negative_control_a_reader_that_restarts_on_another_requests_frame_fails_the_silent_owner() {
     PLANT.with(|plant| plant.set(Plant::AnswerRestartsAll));
     a_silent_owner();
@@ -424,9 +419,10 @@ fn sent_in(scene: &mut Scene<'_, '_>, turns: u64) -> Vec<Header> {
 /// The owner answers each GET frame it takes for a request it holds parked,
 /// the first and every duplicate, with one PARKED frame. A full ring drops
 /// an answer with the count and ends nothing. A GET frame of a request
-/// bound to a read draws none, and neither does one of a request that ended
-/// in the same receive step, whose follower still stands in the parked
-/// table.
+/// bound to a read draws none. In one receive step that brings a GET frame,
+/// the request's CANCEL and a further GET frame, the first draws an answer
+/// that the CANCEL clears off the ring, and the last, of a request that
+/// ended while its follower still stands in the parked table, draws none.
 #[test]
 fn the_owner_answers_each_get_frame_of_a_parked_request_once_and_no_other() {
     let config = OwnerConfig {
@@ -502,6 +498,7 @@ fn the_owner_answers_each_get_frame_of_a_parked_request_once_and_no_other() {
                 "GET frame {frame} of a request bound to a read draws its transfer and no PARKED frame: {sent:?}"
             );
         }
+        let first = scene.get(1, at, NAME);
         let cancel = Header {
             kind: Kind::Cancel,
             status: Status::Cancelled as u16,
@@ -511,17 +508,18 @@ fn the_owner_answers_each_get_frame_of_a_parked_request_once_and_no_other() {
             remaining_ms: 0,
             ..scene.get(1, at, NAME)
         };
-        let get = scene.get(1, at, NAME);
-        scene.inject(1, &cancel);
-        scene.inject(1, &get);
+        let last = scene.get(1, at, NAME);
+        for frame in [&first, &cancel, &last] {
+            scene.inject(1, frame);
+        }
         let sent = sent_in(&mut scene, 3);
         let report = scene.owner.report().parked;
         assert!(
             sent.iter().all(|sent| sent.kind != Kind::Parked)
-                && report.answers == 4 + taken + 1
+                && report.answers == 4 + taken + 2
                 && report.answers_dropped == lost
                 && report.detached == 1,
-            "a GET frame behind its request's CANCEL draws no PARKED frame: {sent:?}, {report:?}"
+            "a CANCEL clears its request's queued answer, and a GET frame behind the CANCEL draws none: {sent:?}, {report:?}"
         );
         assert_eq!(
             parked(&scene),
@@ -571,7 +569,7 @@ fn a_parked_get_costs_each_end_one_frame_in_each_capped_wait() {
                 owner.get_frames - before.0.get_frames,
                 owner.parked.answers,
                 owner.parked.answers_dropped,
-                reader.answered,
+                reader.parked_answers,
             ),
             (frames - 1, frames, frames, 0, frames),
             "the reader's resends, the GET frames the owner took, its answers, its dropped answers and the answers the reader counted"
@@ -588,6 +586,103 @@ fn a_parked_get_costs_each_end_one_frame_in_each_capped_wait() {
             (scene.clients[1].outcome(id), bytes == object, wire.cancels),
             (Some(Outcome::Complete), true, 0),
             "the GET reads the published bytes and its reader sent no CANCEL"
+        );
+    });
+}
+
+/// The reader admits a PARKED frame under its session ahead of the fetch
+/// core: the link carries each of a parked GET's four answers twice, the
+/// first frame's and those of its resends 1, 2 and 4 retry times apart, and
+/// the reader counts each once while its session refuses each copy as a
+/// duplicate.
+#[test]
+fn a_parked_frame_the_link_carries_twice_counts_once() {
+    scene(&PRINCIPALS, |mut scene| {
+        let _open = open_upload(&mut scene);
+        settle(&mut scene);
+        let before = (
+            scene.clients[1].fetch_report().parked_answers,
+            scene.clients[1].session_report().duplicate,
+        );
+        let id = get(&mut scene, 1, WAIT_US);
+        let mut wire = Wire {
+            twice: true,
+            ..Wire::default()
+        };
+        for _ in 0..8 * client_config(1).fetch.retry_us / TURN_US {
+            turn_watched(&mut scene, &mut wire, |_| false);
+        }
+        assert_eq!(
+            (
+                wire.answers.len(),
+                scene.clients[1].fetch_report().parked_answers - before.0,
+                scene.clients[1].session_report().duplicate - before.1,
+            ),
+            (4, 4, 4),
+            "the answers the owner sent, those the reader counted, and the copies its session refused"
+        );
+        assert_eq!(scene.clients[1].outcome(id), None, "the GET waits on");
+    });
+}
+
+/// The owner's turns allocate nothing while it answers: two GETs of one
+/// peer park, and over their first frames and three rounds of resends the
+/// owner takes eight GET frames with the parked table occupied, finds each
+/// frame's request there and queues and sends its answer.
+#[test]
+fn the_owners_turns_allocate_nothing_while_it_answers_parked_gets() {
+    use crate::sim::round::{Act, round};
+    scene(&PRINCIPALS, |mut scene| {
+        let _open = open_upload(&mut scene);
+        settle(&mut scene);
+        let _gets = [get(&mut scene, 1, WAIT_US), get(&mut scene, 1, WAIT_US)];
+        let mut allocations = 0;
+        for _ in 0..8 * client_config(1).fetch.retry_us / TURN_US {
+            let turn = scene.turn;
+            let now = turn * TURN_US;
+            {
+                let Scene {
+                    owner,
+                    nets,
+                    clients,
+                    control,
+                    ..
+                } = &mut scene;
+                let [first, second] = clients;
+                let mut links: Vec<_> = nets
+                    .iter()
+                    .map(|net| move || net.borrow_mut().advance(turn))
+                    .collect();
+                let mut client0 = || {
+                    let _ = first.poll(now);
+                };
+                let mut client1 = || {
+                    let _ = second.poll(now);
+                };
+                let mut tick = || control.tick(64);
+                let mut poll = || {
+                    let before = crate::instrument::allocations();
+                    owner.poll(now);
+                    allocations += crate::instrument::allocations() - before;
+                };
+                let mut acts = Vec::new();
+                for link in &mut links {
+                    acts.push(Act::new(Actor::Link(0), link));
+                }
+                acts.push(Act::new(Actor::Client(0), &mut client0));
+                acts.push(Act::new(Actor::Client(1), &mut client1));
+                acts.push(Act::new(Actor::Disk(0), &mut tick));
+                acts.push(Act::new(Actor::Owner(0), &mut poll));
+                round(&mut acts);
+            }
+            scene.turn += 1;
+        }
+        let report = scene.owner.report().parked;
+        assert_eq!(parked(&scene), 2, "premise: both GETs stay parked");
+        assert_eq!(
+            (allocations, report.answers, report.answers_dropped),
+            (0, 8, 0),
+            "the allocations of the owner's turns, and the answers it queued and dropped in them"
         );
     });
 }

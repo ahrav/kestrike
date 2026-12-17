@@ -157,7 +157,7 @@ fn expected(kind: Kind) -> OwnershipBody<'static> {
     }
 }
 
-/// Every version 3 kind round-trips through its vector: the header re-encodes byte for byte, READY decodes to caps `(8, 64)`, shard 7 and the tenure `(11, 10, HOST)`, and each ownership body decodes to the literal fields of its bytes and re-encodes to them. Kinds 1 to 28 all appear, exactly kinds 12 to 20 are PUT kinds and exactly kinds 21 to 26 are ownership kinds. A reply naming a retired volume with no tenure round-trips with an all-zero tenure.
+/// Every version 3 kind round-trips through its vector: the header re-encodes byte for byte, READY decodes to caps `(8, 64)`, shard 7 and the tenure `(11, 10, HOST)`, and each ownership body decodes to the literal fields of its bytes and re-encodes to them. Kinds 1 to 29 all appear, exactly kinds 12 to 20 are PUT kinds and exactly kinds 21 to 26 are ownership kinds. A reply naming a retired volume with no tenure round-trips with an all-zero tenure.
 #[test]
 fn v3_vectors_round_trip() {
     let mut seen = [false; 29];

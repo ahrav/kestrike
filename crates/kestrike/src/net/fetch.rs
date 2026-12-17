@@ -39,7 +39,7 @@ pub const GAP_ACK_US: u64 = 1_000;
 
 /// Timing of the client's retries and its window.
 ///
-/// `retry_us` and `attempts` are the fetch ladder: an unanswered request resends after waits of `retry_us × 2^min(i, RETRY_DOUBLINGS)` for `i` from 0, `attempts` times, and ends once the wait behind its last resend passed, `retry_us × Σ(i = 0..attempts) 2^min(i, RETRY_DOUBLINGS)` after its first frame. [`new`](FetchCore::new) takes any two values; a product start holds them to their low ends with [`check_ladder`](Self::check_ladder).
+/// `retry_us` and `attempts` are the fetch ladder: an unanswered request resends after waits of `retry_us × 2^min(i, RETRY_DOUBLINGS)` for `i` from 0, `attempts` times, and ends once the wait behind its last resend passed, `retry_us × Σ(i = 0..attempts) 2^min(i, RETRY_DOUBLINGS)` after its admission. [`new`](FetchCore::new) takes any two values; a product start holds them to their low ends with [`check_ladder`](Self::check_ladder).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FetchConfig {
     /// Microseconds before the first GET retry before START, or ACK retry after it; each retry since the last progress doubles the wait, up to [`RETRY_DOUBLINGS`](super::RETRY_DOUBLINGS) times.
@@ -445,8 +445,8 @@ pub struct Fetch {
     progress_us: u64,
     /// Retries since the request's last progress, which double its retry wait.
     attempts: u32,
-    /// `attempts` as it stood at the request's latest PARKED answer, and zero while none came since its last progress. `attempts - answered` counts the retries in a row without an answer, and the request ends when a further retry falls due with that count at the configured `attempts`.
-    answered: u32,
+    /// `attempts` as it stood at the request's latest PARKED answer, and zero while none came since its last progress. It is nonzero only while no manifest is bound: [`FetchCore::parked`] writes it there alone, binding the manifest zeroes it with `attempts`, and each later reset of `attempts` therefore finds it zero. So it never exceeds `attempts`, and [`unanswered`](Self::unanswered) is their difference.
+    answered_at: u32,
     /// When the current gap opened, or when its last gap ACK was queued; `None` outside a gap.
     gap_us: Option<u64>,
     /// A gap ACK went out for the current gap, so the next one waits [`GAP_ACK_US`] rather than [`GAP_WAIT_US`].
@@ -560,6 +560,15 @@ impl Fetch {
             .saturating_add(retry_wait(retry_us, self.attempts))
     }
 
+    /// Retries in a row that drew no answer: those since the request's latest PARKED answer, or since its last progress where none came behind it. The request ends when a further retry falls due with this count at the configured `attempts`.
+    fn unanswered(&self) -> u32 {
+        debug_assert!(
+            self.answered_at <= self.attempts,
+            "a PARKED answer is recorded at the retry count it found"
+        );
+        self.attempts.saturating_sub(self.answered_at)
+    }
+
     /// Whether DATA `header`, naming `manifest`, lies in this request's window: the request is undecided, the index lies at or above the base, below the grant and the manifest's count, and the manifest matches the bound one, or none is bound yet.
     fn fits(&self, header: &Header, manifest: Manifest) -> bool {
         self.outcome.is_none()
@@ -590,7 +599,7 @@ pub struct FetchReport {
     /// Gap ACKs queued: one when a gap outlasts the wait, and one per interval it outlasts after that.
     pub gap_acks: u64,
     /// PARKED frames that restarted a request's count of retries without an answer: each named an undecided request with no manifest bound, by its session, wire ID and key.
-    pub answered: u64,
+    pub parked_answers: u64,
     /// Fragments held after a higher fragment of their request: the network delivered them out of order.
     pub reordered: u64,
     /// Fragments dropped as duplicates, outside the window, against the manifest, or naming no live request.
@@ -837,7 +846,7 @@ impl<'p> FetchCore<'p> {
     ) {
         if let Some(fetch) = requests.fetch_mut(id) {
             fetch.attempts = attempts;
-            fetch.answered = 0;
+            fetch.answered_at = 0;
             self.retime(id.slot(), fetch);
         }
     }
@@ -899,7 +908,7 @@ impl<'p> FetchCore<'p> {
                     cancel_due: None,
                     progress_us: now_us,
                     attempts: 0,
-                    answered: 0,
+                    answered_at: 0,
                     gap_us: None,
                     gap_reported: false,
                     gap_ack_due: false,
@@ -957,7 +966,7 @@ impl<'p> FetchCore<'p> {
         self.marked.set(id.slot());
         fetch.progress_us = now_us;
         fetch.attempts = 0;
-        fetch.answered = 0;
+        fetch.answered_at = 0;
         // Fragments held before binding may name another manifest; `data` holds a later fragment only when it matches.
         let window = &mut self.held[entries(id, self.config.window)];
         let filled = fetch.filled;
@@ -1135,22 +1144,14 @@ impl<'p> FetchCore<'p> {
         self.check_pair(requests);
         #[cfg(test)]
         if super::parked::planted(super::parked::Plant::AnswerRestartsAll) {
-            for slot in 0..requests.table().high_water() {
-                if let Some((_, fetch)) = requests.live_fetch_mut(slot)
-                    && fetch.epoch == session.epoch
-                    && fetch.outcome.is_none()
-                    && fetch.manifest.is_none()
-                {
-                    fetch.answered = fetch.attempts;
-                }
-            }
+            answer_all(requests, session);
         }
         let Some((_, fetch)) = named(requests, session, header) else {
             return;
         };
         if fetch.outcome.is_none() && fetch.manifest.is_none() {
-            fetch.answered = fetch.attempts;
-            self.report.answered += 1;
+            fetch.answered_at = fetch.attempts;
+            self.report.parked_answers += 1;
         }
     }
 
@@ -1347,7 +1348,7 @@ impl<'p> FetchCore<'p> {
                 self.timers.set(slot, Some(fetch.timer(retry_us)));
                 continue;
             }
-            if fetch.attempts - fetch.answered >= attempts {
+            if fetch.unanswered() >= attempts {
                 self.finish(requests, id, Status::OwnerUnavailable, Decider::Wait);
                 continue;
             }
@@ -1656,6 +1657,11 @@ impl FetchCore<'_> {
             }
             let at = fetch.timer(retry_us);
             assert_eq!(timer, Some(at), "slot {slot}'s timer");
+            assert!(
+                fetch.answered_at <= fetch.attempts
+                    && (fetch.manifest.is_none() || fetch.answered_at == 0),
+                "slot {slot} records a PARKED answer at or below its retry count, and none once its manifest is bound"
+            );
             due |= fetch.get_due
                 || fetch.ack_due
                 || (fetch.owed()
@@ -1707,6 +1713,20 @@ fn named<'t>(
     let id = requests.route(session.peer, header.request, Operation::Get)?;
     let fetch = requests.fetch_mut(id)?;
     fetch.names(session, header).then_some((id, fetch))
+}
+
+/// The planted reader's rule: a PARKED frame restarts the count of every undecided request of `session` with no manifest bound, whichever request it names.
+#[cfg(test)]
+fn answer_all(requests: &mut ClientRequests<'_>, session: Admitted) {
+    for slot in 0..requests.table().high_water() {
+        if let Some((_, fetch)) = requests.live_fetch_mut(slot)
+            && fetch.epoch == session.epoch
+            && fetch.outcome.is_none()
+            && fetch.manifest.is_none()
+        {
+            fetch.answered_at = fetch.attempts;
+        }
+    }
 }
 
 /// Moves `fetch`'s receipt base over the contiguous fragments its `window` entries hold once a manifest is bound, marking the ACK due when the base moves; by then every held fragment matches that manifest.

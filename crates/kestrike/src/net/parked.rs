@@ -71,7 +71,15 @@
 //!   holds the GET, never that bytes are ready. A full ring drops it with
 //!   the count; a send and a drop alike change neither the request, its
 //!   deadline nor its follower. A GET frame of a request that is bound to a
-//!   read, ended or refused draws none.
+//!   read, ended or refused draws none. A peer's parked GETs that were
+//!   admitted in one turn resend in one turn, in the same order, and the
+//!   owner takes those frames in one receive step. The peer's reply ring
+//!   therefore holds at least as many entries as one peer may park
+//!   (`ServeConfig::replies` against `peer_followers`), which start does
+//!   not check. With a narrower ring the same requests' answers drop in
+//!   every round, those GETs end `OwnerUnavailable` by their reader's wait
+//!   on a healthy owner, one ladder behind their last answer, and
+//!   [`ParkedReport::answers_dropped`] counts each drop.
 //!
 //! What a parked GET holds, and how it ends:
 //!
@@ -96,17 +104,17 @@
 //!   reader records the owner as its decider
 //!   ([`Decider::Owner`](super::Decider::Owner)), an answering owner's own
 //!   `OwnerUnavailable` included.
-//! - The reader's own endings name another decider and reach the owner as
-//!   the request's end: its deadline (`TimedOut`, with a CANCEL), its
-//!   caller's cancel (`Cancelled`, with a CANCEL), its session's end
-//!   (`SessionMismatch`, with none), and a spent ladder. The ladder is spent
+//! - The reader's own endings name another decider: its deadline
+//!   (`TimedOut`, with a CANCEL), its caller's cancel (`Cancelled`, with a
+//!   CANCEL), its session's end (`SessionMismatch`, with none), and a spent
+//!   ladder (with a CANCEL). The ladder is spent
 //!   once the reader resent its GET `attempts` times in a row with no PARKED
 //!   answer and the wait behind the last resend passed: the GET then ends
 //!   `OwnerUnavailable` by the reader's wait
 //!   ([`Decider::Wait`](super::Decider::Wait)). An owner that answers keeps
 //!   the ladder open, so the reader's own `OwnerUnavailable` means an owner
-//!   that sent no answer, and its decider tells it from the status of an
-//!   owner that answered.
+//!   whose answers did not arrive, and its decider tells it from the status
+//!   of an owner that answered.
 
 use crate::index::ShardIndex;
 use crate::storage::{FillFailure, FillFollower, JoinedReadError, Platform};
@@ -136,6 +144,9 @@ pub struct FollowConfig {
     /// Followers one fill admits.
     pub fill_followers: u32,
     /// Parked GETs one peer holds at once; its request share bounds them too.
+    /// A peer's reply ring (`ServeConfig::replies`) holds at least as many
+    /// entries as one peer may park, since each parked GET may draw one
+    /// PARKED answer in a receive step; start does not check this.
     pub peer_followers: u32,
     /// Visits to parked entries and observations of checked fills one
     /// turn's wake and detach pass makes.
@@ -698,7 +709,7 @@ impl<'s, P: Platform> Parked<'s, P> {
     /// Counts the PARKED answer to one GET frame the owner took for a parked
     /// request: `queued` says whether its peer's reply ring took the answer
     /// or, full, dropped it.
-    pub(super) fn answered(&mut self, queued: bool) {
+    pub(super) fn count_answer(&mut self, queued: bool) {
         if queued {
             self.report.answers += 1;
         } else {
@@ -873,8 +884,10 @@ pub(super) fn failure_status(failure: FillFailure) -> Status {
     }
 }
 
-/// A fault a test plants in the parked path, for the controls that must
-/// fail the follower-independence checks.
+/// A fault a test plants on its thread: in the parked path, for the controls
+/// that must fail the follower-independence checks, and in the owner's
+/// answer and the reader's count ([`FetchCore::parked`](super::FetchCore::parked)),
+/// for the controls that must fail the answer cases.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {

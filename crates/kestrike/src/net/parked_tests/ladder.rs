@@ -7,15 +7,18 @@
 //! Each run fetches under a retry time `R` of 1,000 microseconds and three
 //! resends, the low ends, so the ladder is the waits 1,000, 2,000, 4,000 and
 //! 8,000: the GET is resent at 1,000, 3,000 and 7,000 and, unanswered, ends
-//! at 15,000. The clock moves in steps of 250 microseconds, `tick` and
-//! `poll` run at every step, and a run reads the times at which
-//! `FetchReport::get_retries` rose and the time and the terminal of the
-//! GET's end. Every expected time is stated from those four waits.
+//! at 15,000. The clock moves in steps of 250 microseconds. At every step
+//! the run hands the core the frames of that time, then calls `tick` and
+//! `poll`, as the client's turn receives before it ticks. A run reads the
+//! times at which the core sent the watched GET's frame again, the time and
+//! the terminal of its end, and the answers the core counted. Every
+//! expected time is stated from those four waits.
 
 use crate::net::fetch::{Decider, FetchConfig, FetchLadderError, GAP_WAIT_US, Outcome, Releases};
 use crate::net::fetch_tests::{Fetcher, SESSION};
 use crate::net::frame::{Header, Kind, Status};
-use crate::net::requests::{RequestId, RequestTable};
+use crate::net::requests::RequestTable;
+use crate::net::serve::{Manifest, header, manifest_header};
 use crate::net::session::Admitted;
 use crate::storage::EngineBudget;
 
@@ -28,36 +31,50 @@ const ATTEMPTS: u32 = 3;
 /// The clock step of every run, which divides `R` and every event time.
 const STEP: u64 = 250;
 
-/// The wait every GET names, far behind every ladder here.
+/// The wait a GET names where its run ends on the ladder, far behind it.
 const WAIT_US: u64 = 1_000_000;
 
-/// The key of the GET the runs watch.
+/// The key of the GET the runs watch, and the key of the second GET.
 const KEY: [u8; 32] = [7; 32];
+const OTHER_KEY: [u8; 32] = [8; 32];
 
 /// What a run showed of the watched GET.
 #[derive(Debug, PartialEq, Eq)]
 struct Run {
-    /// The times at which the core resent a GET.
-    resends: Vec<u64>,
+    /// The times behind its first frame at which the core sent the GET's
+    /// frame again: a GET before START, an ACK from START on.
+    sent: Vec<u64>,
     /// When the GET ended, with its outcome and its decider.
     ended: Option<(u64, Outcome, Decider)>,
     /// PARKED frames the core counted as restarting a count.
     answered: u64,
 }
 
-/// A frame the owner sends at a time of a run, named for the watched GET
-/// `id` and a second GET of another key.
-type Frames = fn(&Fetcher<'_>, RequestId, RequestId) -> Vec<(u64, Admitted, Header)>;
+/// The frames the owner sends in a run, each with its time and the session
+/// it is admitted under, given the wire IDs of the watched GET and of the
+/// second GET.
+type Frames = fn(u64, u64) -> Vec<(u64, Admitted, Header)>;
 
 /// The PARKED frame that names the request of wire ID `wire` for `key`.
 fn parked(wire: u64, key: [u8; 32]) -> Header {
-    crate::net::serve::header(Kind::Parked, wire, key)
+    header(Kind::Parked, wire, key)
 }
 
-/// Fetches the watched GET and a second GET of another key at 0, both
-/// unanswered but for `frames`, and steps the clock to `until_us`. With
-/// `watch_second` the run reads the second GET's resends and end.
-fn run(until_us: u64, frames: Frames, watch_second: bool) -> Run {
+/// The START of a four-fragment object for the request of wire ID `wire`.
+fn start(wire: u64) -> Header {
+    let manifest = Manifest {
+        allocation: 9,
+        metadata_len: 0,
+        body_len: 4 * 8192,
+    };
+    manifest_header(Kind::Start, wire, KEY, &manifest)
+}
+
+/// Fetches the watched GET, which names a wait of `wait_us`, and a second
+/// GET of another key at 0, hands the core `frames` at their times, and
+/// steps the clock to `until_us`. With `watch_second` the run reads the
+/// second GET's frames and end.
+fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
     let releases =
         Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("the releases fit their budget");
     let config = FetchConfig {
@@ -74,27 +91,35 @@ fn run(until_us: u64, frames: Frames, watch_second: bool) -> Run {
     )
     .expect("the client core fits its budget");
     let id = client
-        .fetch(SESSION, KEY, 0, 1 << 20, 0, WAIT_US)
+        .fetch(SESSION, KEY, 0, 1 << 20, 0, wait_us)
         .expect("premise: an idle client admits the fetch");
     let second = client
-        .fetch(SESSION, [8; 32], 0, 1 << 20, 0, WAIT_US)
+        .fetch(SESSION, OTHER_KEY, 0, 1 << 20, 0, WAIT_US)
         .expect("premise: the client admits a second fetch");
-    let watched = if watch_second { second } else { id };
-    let wire = client.wire(watched).expect("a live request");
-    let frames = frames(&client, id, second);
-    let mut resends = Vec::new();
+    let wires = [id, second].map(|id| client.wire(id).expect("a live request"));
+    let (watched, wire) = if watch_second {
+        (second, wires[1])
+    } else {
+        (id, wires[0])
+    };
+    let frames = frames(wires[0], wires[1]);
+    let mut sent = Vec::new();
     let mut ended = None;
     let mut now = 0;
     while now <= until_us {
         for (_, session, header) in frames.iter().filter(|(at, _, _)| *at == now) {
-            client.parked(*session, header);
+            match header.kind {
+                Kind::Start => client.start(*session, header, now),
+                _ => client.parked(*session, header),
+            }
         }
         client.tick(now);
         client.check_timers();
         client.poll(now, 8, |ask| {
-            // The watched GET's first frame leaves at 0, so each later one is a resend.
-            if ask.header.kind == Kind::Get && ask.header.request == wire && now > 0 {
-                resends.push(now);
+            // The watched GET's first frame leaves at 0, so each later GET or ACK is sent again.
+            let again = matches!(ask.header.kind, Kind::Get | Kind::Ack) && now > 0;
+            if again && ask.header.request == wire {
+                sent.push(now);
             }
             true
         });
@@ -106,9 +131,9 @@ fn run(until_us: u64, frames: Frames, watch_second: bool) -> Run {
         now += STEP;
     }
     Run {
-        resends,
+        sent,
         ended,
-        answered: client.report().answered,
+        answered: client.report().parked_answers,
     }
 }
 
@@ -122,41 +147,41 @@ fn spent(at: u64) -> Option<(u64, Outcome, Decider)> {
 /// own wait.
 #[test]
 fn an_unanswered_get_ends_at_its_ladders_end() {
-    let unanswered = run(40_000, |_, _, _| Vec::new(), false);
+    let unanswered = run(WAIT_US, 40_000, |_, _| Vec::new(), false);
     assert_eq!(
         unanswered,
         Run {
-            resends: vec![1_000, 3_000, 7_000],
+            sent: vec![1_000, 3_000, 7_000],
             ended: spent(15_000),
             answered: 0,
         }
     );
 }
 
-/// A PARKED frame at 7,500 names the GET behind its third resend, the last
-/// its ladder holds. The GET then resends three more times, each 8,000
-/// after the one before, since the wait keeps its doubled length, and ends
-/// 8,000 behind the last: 32,000 behind the answered resend, three resends
-/// and the wait behind them. The frame makes no frame due and moves no
-/// timer: the next resend comes at 15,000, where the unanswered GET ended.
+/// A PARKED frame names the GET behind its third resend, the last its
+/// ladder holds: at 7,500, and in a second run at 15,000, the step at which
+/// the unanswered GET ended, where the core takes the frame ahead of its
+/// timers. Either way the GET resends three more times, each 8,000 after
+/// the one before, since the wait keeps its doubled length, and ends 8,000
+/// behind the last: 32,000 behind the answered resend, three resends and
+/// the wait behind them. The frame makes no frame due and moves no timer.
 #[test]
 fn a_parked_frame_restarts_the_count_and_keeps_the_doubled_wait() {
-    let answered = run(
-        50_000,
-        |client, id, _| {
-            let wire = client.wire(id).expect("a live request");
-            vec![(7_500, SESSION, parked(wire, KEY))]
-        },
-        false,
-    );
-    assert_eq!(
-        answered,
-        Run {
-            resends: vec![1_000, 3_000, 7_000, 15_000, 23_000, 31_000],
-            ended: spent(39_000),
-            answered: 1,
-        }
-    );
+    let frames: [Frames; 2] = [
+        |wire, _| vec![(7_500, SESSION, parked(wire, KEY))],
+        |wire, _| vec![(15_000, SESSION, parked(wire, KEY))],
+    ];
+    for frames in frames {
+        let answered = run(WAIT_US, 50_000, frames, false);
+        assert_eq!(
+            answered,
+            Run {
+                sent: vec![1_000, 3_000, 7_000, 15_000, 23_000, 31_000],
+                ended: spent(39_000),
+                answered: 1,
+            }
+        );
+    }
 }
 
 /// A PARKED frame at 1,500 names the GET behind its first resend, below the
@@ -168,17 +193,15 @@ fn a_parked_frame_restarts_the_count_and_keeps_the_doubled_wait() {
 #[test]
 fn a_parked_frame_below_the_capped_wait_leaves_the_waits_doubling() {
     let answered = run(
+        WAIT_US,
         50_000,
-        |client, id, _| {
-            let wire = client.wire(id).expect("a live request");
-            vec![(1_500, SESSION, parked(wire, KEY))]
-        },
+        |wire, _| vec![(1_500, SESSION, parked(wire, KEY))],
         false,
     );
     assert_eq!(
         answered,
         Run {
-            resends: vec![1_000, 3_000, 7_000, 15_000],
+            sent: vec![1_000, 3_000, 7_000, 15_000],
             ended: spent(23_000),
             answered: 1,
         }
@@ -190,9 +213,9 @@ fn a_parked_frame_below_the_capped_wait_leaves_the_waits_doubling() {
 #[test]
 fn an_answered_get_outlasts_its_ladder_at_one_resend_a_wait() {
     let answered = run(
+        WAIT_US,
         46_000,
-        |client, id, _| {
-            let wire = client.wire(id).expect("a live request");
+        |wire, _| {
             (0..5)
                 .map(|resend| (7_500 + 8_000 * resend, SESSION, parked(wire, KEY)))
                 .collect()
@@ -202,9 +225,34 @@ fn an_answered_get_outlasts_its_ladder_at_one_resend_a_wait() {
     assert_eq!(
         answered,
         Run {
-            resends: vec![1_000, 3_000, 7_000, 15_000, 23_000, 31_000, 39_000],
+            sent: vec![1_000, 3_000, 7_000, 15_000, 23_000, 31_000, 39_000],
             ended: None,
             answered: 5,
+        }
+    );
+}
+
+/// The reader's deadline stands under answers: a GET that names a wait of
+/// 20,000 and draws an answer behind each of its resends ends `TimedOut` by
+/// its own wait at 20,000, its last resend at 15,000.
+#[test]
+fn an_answered_get_ends_at_its_deadline() {
+    let answered = run(
+        20_000,
+        30_000,
+        |wire, _| {
+            [1_500, 3_500, 7_500, 15_500]
+                .map(|at| (at, SESSION, parked(wire, KEY)))
+                .to_vec()
+        },
+        false,
+    );
+    assert_eq!(
+        answered,
+        Run {
+            sent: vec![1_000, 3_000, 7_000, 15_000],
+            ended: Some((20_000, Outcome::Failed(Status::TimedOut), Decider::Wait)),
+            answered: 4,
         }
     );
 }
@@ -216,34 +264,32 @@ fn an_answered_get_outlasts_its_ladder_at_one_resend_a_wait() {
 /// restart none.
 #[test]
 fn a_parked_frame_of_another_request_key_or_session_changes_nothing() {
-    let frames: Frames = |client, id, second| {
-        let wire = client.wire(id).expect("a live request");
-        let other = client.wire(second).expect("a live request");
+    let frames: Frames = |wire, other| {
         let later = Admitted {
             epoch: SESSION.epoch + 1,
             ..SESSION
         };
         vec![
-            (7_500, SESSION, parked(other, [8; 32])),
-            (7_500, SESSION, parked(wire, [8; 32])),
+            (7_500, SESSION, parked(other, OTHER_KEY)),
+            (7_500, SESSION, parked(wire, OTHER_KEY)),
             (7_500, later, parked(wire, KEY)),
         ]
     };
-    let watched = run(50_000, frames, false);
+    let watched = run(WAIT_US, 50_000, frames, false);
     assert_eq!(
         watched,
         Run {
-            resends: vec![1_000, 3_000, 7_000],
+            sent: vec![1_000, 3_000, 7_000],
             ended: spent(15_000),
             answered: 1,
         },
         "the watched GET keeps its ladder"
     );
-    let named = run(50_000, frames, true);
+    let named = run(WAIT_US, 50_000, frames, true);
     assert_eq!(
         named,
         Run {
-            resends: vec![1_000, 3_000, 7_000, 15_000, 23_000, 31_000],
+            sent: vec![1_000, 3_000, 7_000, 15_000, 23_000, 31_000],
             ended: spent(39_000),
             answered: 1,
         },
@@ -257,19 +303,74 @@ fn a_parked_frame_of_another_request_key_or_session_changes_nothing() {
 #[test]
 fn a_parked_frame_of_a_decided_get_changes_nothing() {
     let late = run(
+        WAIT_US,
         30_000,
-        |client, id, _| {
-            let wire = client.wire(id).expect("a live request");
-            vec![(20_000, SESSION, parked(wire, KEY))]
-        },
+        |wire, _| vec![(20_000, SESSION, parked(wire, KEY))],
         false,
     );
     assert_eq!(
         late,
         Run {
-            resends: vec![1_000, 3_000, 7_000],
+            sent: vec![1_000, 3_000, 7_000],
             ended: spent(15_000),
             answered: 0,
+        }
+    );
+}
+
+/// A PARKED frame that names a started GET changes nothing. START at 1,500
+/// binds the manifest, the ACK that answers it leaves at once, and with no
+/// DATA behind it the ACK is resent at 2,500, 4,500 and 8,500 and the GET
+/// ends at 16,500. A PARKED frame at 3,500, behind the first of those
+/// resends, leaves every one of those times and counts as no answer.
+#[test]
+fn a_parked_frame_of_a_started_get_changes_nothing() {
+    let started: [Frames; 2] = [
+        |wire, _| vec![(1_500, SESSION, start(wire))],
+        |wire, _| {
+            vec![
+                (1_500, SESSION, start(wire)),
+                (3_500, SESSION, parked(wire, KEY)),
+            ]
+        },
+    ];
+    for frames in started {
+        let seen = run(WAIT_US, 30_000, frames, false);
+        assert_eq!(
+            seen,
+            Run {
+                sent: vec![1_000, 1_500, 2_500, 4_500, 8_500],
+                ended: spent(16_500),
+                answered: 0,
+            }
+        );
+    }
+}
+
+/// START restarts the count with the retries: a GET answered at 7,500,
+/// behind its third resend, and started at 8,000 sends its ACK at once and,
+/// with no DATA behind it, resends it after waits of 1,000, 2,000 and
+/// 4,000, and ends 8,000 behind the last, as a GET with no answer behind it
+/// does.
+#[test]
+fn a_start_behind_a_parked_frame_restarts_the_count() {
+    let answered = run(
+        WAIT_US,
+        40_000,
+        |wire, _| {
+            vec![
+                (7_500, SESSION, parked(wire, KEY)),
+                (8_000, SESSION, start(wire)),
+            ]
+        },
+        false,
+    );
+    assert_eq!(
+        answered,
+        Run {
+            sent: vec![1_000, 3_000, 7_000, 8_000, 9_000, 11_000, 15_000],
+            ended: spent(23_000),
+            answered: 1,
         }
     );
 }

@@ -3241,7 +3241,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                                 header.request,
                                 header.key,
                             );
-                            self.parked.answered(queued);
+                            self.parked.count_answer(queued);
                         }
                     }
                     Kind::Ack => {
