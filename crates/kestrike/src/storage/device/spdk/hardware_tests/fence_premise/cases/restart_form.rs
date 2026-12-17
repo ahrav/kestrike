@@ -30,11 +30,12 @@ use crate::storage::{BufferArena, QuiesceProgress, Quiesced, ReservationLimits};
 /// medium behind a Report that shows that pair holding, and writes as the holder does. The trial's seeded time
 /// behind its first completed write it ends by the proven stop: a controller disable written with its writes
 /// outstanding, with no shutdown notice, wait or abort ahead of it, proven by CC.EN and CSTS.RDY read as zero.
-/// It then detaches. An incarnation with no write outstanding, one whose first step failed among them, ends
-/// through the shared proven stop. A stop that stays unproven leaves the controller able to write every
-/// outstanding buffer, so nothing unwinds and nothing returns: the trial's line and the record's end are written
-/// with the stop's failure as the trial's fault, and the case then parks with its table, its registration and
-/// every buffer held, as the shared proven stop does.
+/// It then detaches. An incarnation with no write outstanding, one whose first step failed or whose trials'
+/// regions do not lie whole on the volume among them, ends through the shared proven stop. A stop that stays
+/// unproven leaves the controller able to write every outstanding buffer, so nothing unwinds and nothing
+/// returns: the trial's line and the record's end are written with the stop's failure leading the trial's
+/// fault, and the case then parks with its table, its registration and every buffer held, as the shared proven
+/// stop does.
 fn earlier<'a>(
     side: &mut Side<'_>,
     (lock, env, arena): (&OwnerLock, &'a Environment, &'a BufferArena<TestPlatform>),
@@ -44,7 +45,14 @@ fn earlier<'a>(
     let (registration, mut table, in_flight) = writing((lock, env, arena), (own, limits));
     let mut writer = side.writer(trial.number, in_flight);
     let wait = side.inputs.wait(trial.number);
-    let wrote = held(side, &mut table, trial).and_then(|()| {
+    // The successor scans the trial's region whole, so a plan that does not lie whole on the volume takes no
+    // step past the attach: neither the reservation nor the medium is touched, and the trial fails.
+    let whole = side.inputs.fits(trial.number, table.geometry().capacity());
+    let whole = whole
+        .then_some(())
+        .ok_or("the trials' regions do not lie whole on the volume");
+    let wrote = whole.map_err(str::to_owned).and_then(|()| {
+        held(side, &mut table, trial)?;
         writer.start(&mut table, arena, pace);
         let waited = |writer: &Writer| writer.ready.is_some_and(|at| pace.now() >= at + wait);
         write_until(side, &mut writer, (&mut table, arena), waited, STEP)?;
@@ -79,11 +87,16 @@ fn earlier<'a>(
                 trial.notes.push((at, fault.clone()));
                 // The terminals the stop's calls delivered are taken, and every write still held was outstanding.
                 let taken = writer.stopped(out, at);
-                trial.fault.get_or_insert(fault.clone());
                 trial.notes.extend(taken.err().map(|fault| (at, fault)));
+                // The stop's failure leads the fault, with a fault of the writing behind it.
+                trial.fault = Some(match trial.fault.take() {
+                    Some(wrote) => format!("{fault}; {wrote}"),
+                    None => fault.clone(),
+                });
                 trial.writes = Some(writer);
                 side.record.trial(trial);
                 side.end();
+                say_refused(side.record.refused().map(str::to_owned));
                 connect::hold(&fault)
             }
         };

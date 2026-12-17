@@ -98,3 +98,44 @@ fn a_refused_completion_ahead_of_the_disable_fails_the_restarts_trial() {
     trial.fault = Some(fault);
     assert_eq!(trial.word(), Word::Failure);
 }
+
+/// A refusal in the stop's first poll with every write returned, so that the stop ended none, fails the trial
+/// the same way: no write was outstanding at the disable, and the refusal's own meeting, with none in flight,
+/// would have read `apart`.
+#[test]
+fn a_refused_completion_with_every_write_returned_fails_the_restarts_trial() {
+    let (rig, [holder, _]) = Rig::new();
+    let mut side = rig.side(1, 9, PLAN);
+    let mut table = rig.table(holder, 2);
+    let (mut trial, mut writer, _) = kept(&rig, &mut side, &mut table, (0, 2));
+    let buffer = || rig.arenas[0].acquire(PoolKind::ReceiveWrite).unwrap();
+    let [written, refused] = writer.tokens()[..] else {
+        panic!("two kept writes");
+    };
+    let terminals = vec![
+        Terminal::Written {
+            token: written,
+            buffer: buffer(),
+            status: status(0),
+        },
+        Terminal::Failed {
+            token: refused,
+            op: Operation::Write,
+            buffer: buffer(),
+            status: status(RESERVATION_CONFLICT),
+            failure: Failure::Deposed,
+        },
+    ];
+    let fault = writer.stopped(terminals, 50 * MS);
+    let fault = fault.expect_err("the refusal ahead of the disable");
+    assert_eq!(
+        fault,
+        "a refused completion met the writer ahead of its disable"
+    );
+    assert!(writer.tokens().is_empty(), "every terminal is taken");
+    assert_eq!(writer.met.map(|met| met.in_flight), Some(0));
+    trial.writes = Some(writer);
+    assert_eq!(trial.word(), Word::Apart);
+    trial.fault = Some(fault);
+    assert_eq!(trial.word(), Word::Failure);
+}
