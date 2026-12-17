@@ -17,7 +17,7 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::{CacheVersion, EngineBudget, Storage};
 
 use super::client::route::ShardRoutes;
-use super::client::{ClientError, SessionState};
+use super::client::{ClientConfig, ClientError, SessionState};
 use super::datagram::PeerId;
 use super::driver::{
     Counters, Driver, DriverConfig, DriverError, DriverMemory, KeyFunction, Limits, Object,
@@ -144,6 +144,32 @@ fn scene_with(
     published: &[([u8; 32], usize, &[u8])],
     body: impl FnOnce(Scene<'_, '_>),
 ) {
+    scene_sized(seed, key_function, published, SIZES, body);
+}
+
+/// What a scene is built with beside the fixtures' own values: the client's batch, which is the receive pool's reserve too, the table's entries, and the PUTs the owner lets the driver's principal run at once.
+#[derive(Debug, Clone, Copy)]
+struct Sizes {
+    batch: u32,
+    entries: u32,
+    peer_puts: u32,
+}
+
+/// The sizes of every scene that names none: a batch of eight, [`ENTRIES`] entries and the fixtures' one PUT a peer.
+const SIZES: Sizes = Sizes {
+    batch: SHAPE.batch,
+    entries: ENTRIES,
+    peer_puts: OWNER.put.peer_puts,
+};
+
+/// [`scene_with`] for a scene of `sizes`: the driver's receive pool reserves one batch beside the 24 buffers every scene keeps for data, each direction of the link carries 64 datagrams or two batches, whichever is more, and the owner's request slots for a peer hold its PUTs beside its GET reserve.
+fn scene_sized(
+    seed: u64,
+    key_function: KeyFunction,
+    published: &[([u8; 32], usize, &[u8])],
+    sizes: Sizes,
+    body: impl FnOnce(Scene<'_, '_>),
+) {
     let _sessions = crate::storage::restart_sessions();
     let shape = Shape {
         units: 512,
@@ -159,28 +185,44 @@ fn scene_with(
         (2 * storage.fill_capacity() as u32).max(4),
     );
     let owner_receive = pool();
-    let (packets, sourcing) = (test_arena(32, 16384), arena(4));
+    let shape = EndpointConfig {
+        receive_reserve: sizes.batch,
+        batch: sizes.batch,
+        ..SHAPE
+    };
+    let (packets, sourcing) = (test_arena(sizes.batch + 24, 16384), arena(4));
     let mut budget = EngineBudget::new(1 << 24);
-    let endpoint = SHAPE.validate(packets.config()).unwrap();
+    let endpoint = shape.validate(packets.config()).unwrap();
     let receive = PacketPool::new(
         &packets,
         crate::storage::PoolKind::PacketReceive,
-        SHAPE.receive_reserve,
+        shape.receive_reserve,
     )
     .unwrap();
     let releases = Releases::new(SHAPE.request_slots, &mut budget).unwrap();
     let routes = super::client_tests::routes();
-    let (end, owner_end, net) = network(64, 8384, seed, [super::link::Faults::default(); 2]);
+    let capacity = 64.max(2 * sizes.batch as usize);
+    let (end, owner_end, net) = network(capacity, 8384, seed, [super::link::Faults::default(); 2]);
     let mut device = Device::new(&storage, &buffers);
     for (key, metadata, bytes) in published {
         publish(&storage, &mut device, key, *metadata, bytes);
     }
+    let owner_config = super::OwnerConfig {
+        peer_requests: OWNER
+            .peer_requests
+            .max(sizes.peer_puts + OWNER.peer_get_reserve),
+        put: super::PutConfig {
+            peer_puts: sizes.peer_puts,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
     let (mut owner, control) = super::put_tests::start_on(
         device,
         &storage,
         &owner_receive,
         vec![owner_end],
-        (OWNER, &PRINCIPALS[..1]),
+        (owner_config, &PRINCIPALS[..1]),
         fixed(0xA0),
     )
     .map_err(|(refused, _)| refused)
@@ -199,8 +241,11 @@ fn scene_with(
         routes: routes.clone(),
     };
     let config = DriverConfig {
-        client: client_config(0),
-        entries: ENTRIES,
+        client: ClientConfig {
+            batch: sizes.batch,
+            ..client_config(0)
+        },
+        entries: sizes.entries,
         limits: LIMITS,
         slots: ONE_SLOT,
         key_function,
@@ -2171,15 +2216,15 @@ fn an_entry_at_its_last_generation_retires_with_its_operation() {
     an_entry_at_its_last_generation_retires(true);
 }
 
-/// A driver takes one slot that holds endpoint 0 alone and a table of at least one entry. A refused build leaves the budget as it was: for any other slots and for no entry, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce.
+/// A driver takes one slot that holds endpoint 0 alone, a table of at least one entry and a client batch of at most the engine's 64 INVALIDATED frames. A refused build leaves the budget as it was: for any other slots, for no entry and for a batch of 65, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce. A batch of 64 builds over a receive pool that reserves as many.
 #[test]
 fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
-    let (packets, sourcing) = (test_arena(32, 16384), arena(4));
+    let (packets, sourcing) = (test_arena(64 + 24, 16384), arena(4));
     let endpoint = SHAPE.validate(packets.config()).unwrap();
     let kind = crate::storage::PoolKind::PacketReceive;
-    let receive = PacketPool::new(&packets, kind, SHAPE.receive_reserve).unwrap();
+    let receive = PacketPool::new(&packets, kind, 64).unwrap();
     let releases = Releases::new(SHAPE.request_slots, &mut EngineBudget::new(1 << 20)).unwrap();
-    let build = |slots: &[&[u32]], capacity, budget: &mut EngineBudget| {
+    let build = |slots: &[&[u32]], (capacity, batch): (u32, u32), budget: &mut EngineBudget| {
         let memory = DriverMemory {
             receive: &receive,
             releases: &releases,
@@ -2188,7 +2233,10 @@ fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
             routes: super::client_tests::routes(),
         };
         let config = DriverConfig {
-            client: client_config(0),
+            client: ClientConfig {
+                batch,
+                ..client_config(0)
+            },
             entries: capacity,
             limits: LIMITS,
             slots,
@@ -2210,22 +2258,31 @@ fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
         refused
     };
     let mut budget = EngineBudget::new(1 << 24);
+    let fits = (ENTRIES, SHAPE.batch);
     let other: [&[&[u32]]; 5] = [&[], &[&[]], &[&[1]], &[&[0, 1]], &[&[0], &[0]]];
     for slots in other {
-        assert_eq!(build(slots, ENTRIES, &mut budget), Some(DriverError::Slots));
+        assert_eq!(build(slots, fits, &mut budget), Some(DriverError::Slots));
     }
-    assert_eq!(build(ONE_SLOT, 0, &mut budget), Some(DriverError::Entries));
+    let empty = (0, SHAPE.batch);
     assert_eq!(
-        build(ONE_SLOT, ENTRIES, &mut budget),
-        None,
-        "the build fits"
+        build(ONE_SLOT, empty, &mut budget),
+        Some(DriverError::Entries)
     );
+    // The driver's bound on the batch stands at the engine's 64 INVALIDATED frames: 65 is refused ahead of every charge, and 64 builds.
+    assert_eq!(
+        build(ONE_SLOT, (ENTRIES, 65), &mut budget),
+        Some(DriverError::Batch),
+        "a batch above the engine's inbox of INVALIDATED frames builds"
+    );
+    let at_bound = build(ONE_SLOT, (ENTRIES, 64), &mut EngineBudget::new(1 << 24));
+    assert_eq!(at_bound, None, "a batch of the engine's inbox builds");
+    assert_eq!(build(ONE_SLOT, fits, &mut budget), None, "the build fits");
     let charge = budget.used();
     assert!(
         charge > endpoint.charge(),
         "the table and the client are charged too"
     );
-    let short = build(ONE_SLOT, ENTRIES, &mut EngineBudget::new(charge - 1));
+    let short = build(ONE_SLOT, fits, &mut EngineBudget::new(charge - 1));
     let unfunded = |refused: ClientError| {
         matches!(
             refused,
@@ -2236,6 +2293,52 @@ fn a_driver_takes_one_slot_of_one_endpoint_and_charges_its_build_or_nothing() {
         matches!(short, Some(DriverError::Client(refused)) if unfunded(refused)),
         "{short:?}"
     );
-    let none = build(ONE_SLOT, ENTRIES, &mut EngineBudget::new(1));
+    let none = build(ONE_SLOT, fits, &mut EngineBudget::new(1));
     assert!(matches!(none, Some(DriverError::Budget(_))), "{none:?}");
+}
+
+/// A driver whose client batch stands at the bound of its build, the engine's 64 INVALIDATED frames, loses no acknowledgment of one receive. Sixty-four invalidates of one key, each of its own interval, leave in one turn; the driver then takes no turn while the owner answers each, so all 64 INVALIDATEDs stand on the link. The next turn's one receive takes the 64, and that turn ends every invalidate `Acknowledged`, by the endpoint, with nothing counted late. An engine that kept fewer than 64 would drop the rest of that receive, and their invalidates would have no terminal in that turn.
+#[test]
+fn a_batch_at_the_inbox_bound_acknowledges_every_invalidate_of_one_receive() {
+    let sizes = Sizes {
+        batch: 64,
+        entries: 64,
+        ..SIZES
+    };
+    scene_sized(0xB64, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        let ids: Vec<OperationId> = (0..64)
+            .map(|high| {
+                let asked = Request::Invalidate { low: 0, high };
+                scene.submit(key(1), asked, &[], 400_000)
+            })
+            .collect();
+        scene.round();
+        scene.held = true;
+        for _ in 0..20 {
+            scene.round();
+        }
+        scene.held = false;
+        let tap = scene.net.borrow().pending(0);
+        assert_eq!(
+            tap, 64,
+            "the INVALIDATED of each invalidate stands on the link"
+        );
+        let (now, received) = (scene.now(), scene.net.borrow().report(0).delivered);
+        scene.round();
+        let received = scene.net.borrow().report(0).delivered - received;
+        assert_eq!(received, 64, "one receive took the 64");
+        for id in ids {
+            let Taken::Done(terminal) = scene.take(id) else {
+                panic!("an INVALIDATED of the one receive acknowledged nothing");
+            };
+            assert_eq!(
+                (terminal.outcome, terminal.endpoint, terminal.decided_us),
+                (Outcome::Acknowledged, Some(0), now)
+            );
+        }
+        let late = scene.driver.counters().late_results;
+        assert_eq!(late, 0, "each INVALIDATED named its invalidate");
+        scene.drain();
+    });
 }
