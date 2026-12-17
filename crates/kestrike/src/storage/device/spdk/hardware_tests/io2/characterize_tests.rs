@@ -776,12 +776,61 @@ fn a_run_that_a_tool_ends_prints_its_record_and_no_line_with_exit_1() {
         "no judge behind a changed fio"
     );
 
-    let earlier = state.path().join(format!("{RECEIPT}.made-run-1.1"));
-    assert!(earlier.exists(), "the run above left its receipt");
-    std::fs::write(&earlier, "an earlier run's").unwrap();
-    let again = ended_as(&tools(), &fio_sha256());
-    unprinted(&again, "measure-judge fio-run exited 1");
-    assert_eq!(std::fs::read(&earlier).unwrap(), b"an earlier run's");
+    // `fio-run` rejects a run if an existing entry, including a dangling symlink, occupies the job, output, receipt, or receipt `.part` path.
+    let listed = |state: &Path| {
+        let mut entries: Vec<_> = (std::fs::read_dir(state).unwrap())
+            .map(|entry| {
+                let at = entry.unwrap().path();
+                let name = at.file_name().unwrap().to_str().unwrap().to_owned();
+                let read = std::fs::read(&at).ok().map(|bytes| sha256_of(&bytes));
+                (name, std::fs::read_link(&at).ok(), read)
+            })
+            .collect();
+        entries.sort();
+        entries
+    };
+    let named = |name: &str, behind: &str| format!("{name}.made-run-1.1{behind}");
+    let standing = [
+        (named(JOB, ""), false),
+        (named(OUTPUT, ""), false),
+        (named(RECEIPT, ""), false),
+        (named(RECEIPT, ".part"), false),
+        (named(OUTPUT, ""), true),
+    ];
+    for (name, link) in standing {
+        let state = Dir::new();
+        let inputs = characterizing(state.path());
+        let fio = StandIn::whole().written(&inputs);
+        let stood = state.path().join(&name);
+        match link {
+            true => std::os::unix::fs::symlink("nowhere", &stood).unwrap(),
+            false => std::fs::write(&stood, "an earlier run's").unwrap(),
+        }
+        let before = listed(state.path());
+        let limit_us = clock_us().unwrap() + 600_000_000;
+        let (tools, digest) = (tools(), fio_sha256());
+        let run = raw(&inputs, &tools, (&fio, &digest), limit_us);
+        let ended = run.marked(&stated(), &mut clock_us).expect("the mark");
+        assert_eq!(ended.exit, 1, "{name}, a link: {link}");
+        unprinted(&ended, "measure-judge fio-run exited 1");
+        assert_eq!(words(state.path()).len(), 1, "{name}: no judge started");
+        match link {
+            true => assert_eq!(
+                std::fs::read_link(&stood).unwrap(),
+                Path::new("nowhere"),
+                "{name}"
+            ),
+            false => assert_eq!(
+                std::fs::read(&stood).unwrap(),
+                b"an earlier run's",
+                "{name}"
+            ),
+        }
+        let own = ["words", "handed", "marked", MARK];
+        let mut after = listed(state.path());
+        after.retain(|(entry, ..)| !own.contains(&entry.as_str()));
+        assert_eq!(after, before, "{name} alone stood, a link: {link}");
+    }
 }
 
 /// A run whose limit has passed starts no tool: it ends with exit 1, the limit's note and no word of a fio left running. A run whose two tools ended inside the limit and whose reading behind them lies past it prints no line either, and states the judge's lines with the limit's note.
