@@ -3841,17 +3841,13 @@ impl<'c> Fleet<'c> {
                 .map(|&zone| super::reconcile::zone_double(self, zone))
                 .collect();
             self.zone_requests = vec![[0; 3]; self.zones.len()];
-            let cap = usize::from(self.config.shape.cap);
-            let reconcilers = usize::from(self.config.shape.reconcilers);
-            let per_zone = (zones.iter()).flat_map(|&zone| std::iter::repeat_n(zone, reconcilers));
-            self.reconcilers = (per_zone.enumerate())
-                .map(|(index, zone)| ReconcilerActor::new(index, zone, cap))
+            let roster = super::roster::Roster::of(self.config);
+            self.reconcilers = (roster.entries().iter().enumerate())
+                .map(|(index, entry)| {
+                    ReconcilerActor::new(index, Zone(entry.zone), entry.cap.into())
+                })
                 .collect();
-            if self.config.planted(Plant::WideCap) {
-                self.planted = true;
-                let index = self.reconcilers.len();
-                (self.reconcilers).push(ReconcilerActor::new(index, Zone(1), cap + 1));
-            }
+            self.planted |= self.config.planted(Plant::WideCap);
             // `ReconcilerReadUnaimed` removed the aimed read a running reconciler would have served.
             self.planted |= self.config.script().1 && !self.reconcilers.is_empty();
         }
