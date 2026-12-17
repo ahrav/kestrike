@@ -401,7 +401,21 @@ impl<'s, P: Platform> Builder<'s, P> {
                     }
                 }
                 let payload = extent.payload() as usize;
-                let run = match extents.reserve_run(units, wanted, payload, tail, limit, budget) {
+                // A probe's setting selects the run by the span of the extents left; with the setting unset the call returns `None`.
+                #[cfg(test)]
+                let spanned = {
+                    let last = (full > 0 && wanted == full)
+                        .then(|| (last.units as u32, last.payload() as usize));
+                    extents.reserve_span(units, wanted, payload, last)
+                };
+                #[cfg(test)]
+                let reserved = match spanned {
+                    Some(run) => Ok(run),
+                    None => extents.reserve_run(units, wanted, payload, tail, limit, budget),
+                };
+                #[cfg(not(test))]
+                let reserved = extents.reserve_run(units, wanted, payload, tail, limit, budget);
+                let run = match reserved {
                     Ok(run) => run,
                     Err(ExtentRefusal::NoFit { .. }) if moved == 0 => {
                         self.wait_for_run(extent.units);

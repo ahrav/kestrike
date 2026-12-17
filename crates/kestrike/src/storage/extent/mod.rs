@@ -36,6 +36,8 @@ mod index_drop_tests;
 #[cfg(test)]
 mod index_tests;
 mod locator;
+#[cfg(test)]
+mod outside_span;
 mod partition;
 #[cfg(test)]
 mod partition_tests;
@@ -62,5 +64,7 @@ pub(crate) use allocator::{
 };
 pub(crate) use index::RunNode;
 pub use locator::{ExtentLocator, LOCATOR_LEN_LIMIT, LOCATOR_START_LIMIT, LocatorError};
+#[cfg(test)]
+pub(crate) use outside_span::SPAN_FIT;
 pub(crate) use partition::HeldPhase;
 pub use partition::{LedgerOverflow, RawPartition};
