@@ -61,8 +61,24 @@ const RUN: &str = "run-of-the-case";
 const UPS: usize = 14;
 const DOWNS: usize = 10;
 
+/// A fresh directory of this user's own, mode 0700, as an entry of the
+/// crate's checked scratch base.
 fn scratch(name: &str) -> PathBuf {
-    crate::scratch::own_dir(&std::env::temp_dir(), &format!("hosted-{name}"), 0o700)
+    let base = crate::bind::fixture::temp_base();
+    crate::scratch::own_dir(&base, &format!("hosted-{name}"), 0o700)
+}
+
+/// A case's state directory grants group and others nothing and is an
+/// entry of the checked scratch base, so no other user can rename it, or a
+/// directory on the path to it, under a case that reads its records.
+#[test]
+fn a_case_s_state_directory_is_an_entry_of_the_checked_scratch_base() {
+    let state = scratch("base");
+    let base = crate::bind::fixture::temp_base();
+    assert_eq!(state.parent(), Some(base.as_path()), "the cases' base");
+    let mode = std::fs::metadata(&state).unwrap().mode();
+    assert_eq!(mode & 0o077, 0, "the state directory: {mode:o}");
+    let _ = std::fs::remove_dir_all(&state);
 }
 
 /// The pools of the bring-up cases' configuration, which back the arena
