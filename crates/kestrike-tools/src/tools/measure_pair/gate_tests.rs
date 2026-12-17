@@ -53,6 +53,16 @@ fn first_two_ended_at(base: &[String], first: u64, second: u64) -> Vec<String> {
     lines
 }
 
+/// `lines` with its third GET first tried and admitted `tried` microseconds behind the first
+/// intended send and ended `ended` microseconds behind it.
+fn third_tried_at(mut lines: Vec<String>, tried: u64, ended: u64) -> Vec<String> {
+    let zero = fixtures::number(&lines[1], 0);
+    for (place, time) in [(1, tried), (2, tried), (3, ended)] {
+        lines[3] = with(&lines[3], place, zero + time);
+    }
+    lines
+}
+
 /// The line of the first GET of `base` that is first tried 2 microseconds behind its intended
 /// send while the GET before it waits for its slot. That GET is admitted behind this one's
 /// first attempt and ahead of this one's own admission and of the first attempt of the GET
@@ -529,13 +539,16 @@ fn a_first_get_admitted_behind_its_first_attempt_refuses_the_file() {
 ///
 /// Each file is [`first_two_ended_at`] of the fixture: its third GET is due 5,000
 /// microseconds behind the first intended send and first tried at 5,300, behind no earlier
-/// first attempt or admission at which it was due. Three files are refused at sample 2: the
+/// first attempt or admission at which it was due. Five files are refused at sample 2: the
 /// two GETs ahead of it ended at 5,100 and at 5,200; at 5,000 and at 5,299, the two ends of
-/// the instants at which the third was due and not tried; and at 5,100 and at 5,200 with the
-/// third GET ended in an error, which stands on no earlier line.
+/// the instants at which the third was due and not tried; at 5,100 and at 5,200 with the
+/// third GET ended in an error, which stands on no earlier line; at 5,200 and at 5,400 with
+/// the third GET first tried at 5,500; and at 5,100 and at 5,200 with the third GET first
+/// tried at 7,000, long behind both.
 ///
 /// The controls are taken: one end among those instants and one behind them; both GETs ended
-/// at 5,100, as one turn decides them; an end at 5,300, the first attempt, the instant of
+/// at 5,100, as one turn decides them, and both at 5,200 ahead of a first attempt at 5,500;
+/// an end at 5,300, the first attempt, the instant of
 /// the pass that tries the third GET; an end at 4,999, ahead of the intended send; and the
 /// ends of 5,100 and 5,200 with the first GET ended in an error, whose retirement can run a
 /// further turn inside its pass, so the two ends prove no pass between them.
@@ -562,6 +575,14 @@ fn a_first_attempt_behind_two_ends_that_differ_refuses_the_file() {
             failed(first_two_ended_at(&base, 5100, 5200), 3),
             "two ends ahead of a GET that itself ended in an error",
         ),
+        (
+            third_tried_at(first_two_ended_at(&base, 5200, 5400), 5500, 7131),
+            "two ends ahead of a first attempt 500 microseconds late",
+        ),
+        (
+            third_tried_at(first_two_ended_at(&base, 5100, 5200), 7000, 7200),
+            "two ends ahead of a first attempt 2,000 microseconds late",
+        ),
     ] {
         let ended = desk.lines(&lines, &[]);
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{what}");
@@ -576,6 +597,10 @@ fn a_first_attempt_behind_two_ends_that_differ_refuses_the_file() {
         (
             first_two_ended_at(&base, 5100, 5100),
             "two GETs that one turn ended",
+        ),
+        (
+            third_tried_at(first_two_ended_at(&base, 5200, 5200), 5500, 7131),
+            "two GETs that one turn ended ahead of a first attempt 500 microseconds late",
         ),
         (
             first_two_ended_at(&base, 5100, 5300),
