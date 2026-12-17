@@ -842,6 +842,42 @@ fn a_read_from_one_root_takes_the_body_at_the_signature_s_depth() {
     assert_eq!(placed_read(&top.0, "declared"), (false, String::new()));
 }
 
+const MACROS: &str = concat!(
+    "#[test]\nfn typed() -> shape! { u8 } {\n    violation()\n}\n\n",
+    "#[test]\nfn pathed() -> crate::kinds::shape ! { [u8; 2] }\n{\n    pathed_violation()\n}\n\n",
+    "#[test]\nfn never() -> ! {\n    never_violation()\n}\n\n",
+    "#[test]\nfn neighbour() {\n    other()\n}\n",
+);
+
+/// The braces of a type macro's call in a signature hold the macro's input, and the function's
+/// body opens behind them. A single-root lookup passes over the braces behind a macro's path
+/// and `!`, and returns the whole function with its body. A `!` that ends no path, the never
+/// type behind `->`, calls no macro: the brace behind it opens the body.
+#[test]
+fn a_read_from_one_root_passes_over_the_braces_of_a_type_macro_in_a_signature() {
+    let top = placed_sources("reader-macros", MACROS);
+    for (id, text) in [
+        (
+            "typed",
+            "#[test]\nfn typed() -> shape! { u8 } {\n    violation()\n}",
+        ),
+        (
+            "pathed",
+            concat!(
+                "#[test]\nfn pathed() -> crate::kinds::shape ! { [u8; 2] }\n",
+                "{\n    pathed_violation()\n}",
+            ),
+        ),
+        (
+            "never",
+            "#[test]\nfn never() -> ! {\n    never_violation()\n}",
+        ),
+        ("neighbour", "#[test]\nfn neighbour() {\n    other()\n}"),
+    ] {
+        assert_eq!(placed_read(&top.0, id), (true, text.to_owned()), "{id}");
+    }
+}
+
 const GATED: &str = concat!(
     "#[cfg(any())]\n#[test]\nfn never() {\n    disabled()\n}\n\n",
     "#[test]\n#[cfg ( false )]\nfn unbuilt() {\n    disabled()\n}\n\n",

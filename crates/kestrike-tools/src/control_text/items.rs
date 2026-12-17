@@ -338,7 +338,8 @@ fn placed_header(source: &str, code: &str, at: usize, name: &str) -> Option<(usi
 /// `body_of` returns the offset of the brace that opens the body of the function whose name
 /// ends at `named` in masked `code`, and the offset behind the body. The body opens at the
 /// first `{` outside every `()`, `[]` and `<>` group
-/// of the signature. `->` preserves the group stack. A `)` or `]` pops consecutive `<`
+/// of the signature that opens no macro's input ([`macro_input`]): the braces of a type
+/// macro's call in the signature are passed over as one block. `->` preserves the group stack. A `)` or `]` pops consecutive `<`
 /// openers and then the next `(` or `[` opener. `body_of` skips each brace block inside a
 /// group. It returns `None` at a `;` outside every group, at a `)` or `]` on an empty stack
 /// and for an unclosed block.
@@ -348,7 +349,9 @@ fn body_of(code: &str, named: usize) -> Option<(usize, usize)> {
     let mut at = named;
     while let Some(&byte) = bytes.get(at) {
         match byte {
-            b'{' if opened.is_empty() => return Some((at, closing(code, at)?)),
+            b'{' if opened.is_empty() && !macro_input(code, at) => {
+                return Some((at, closing(code, at)?));
+            }
             b'{' => {
                 at = closing(code, at)?;
                 continue;
@@ -423,6 +426,18 @@ pub(super) fn placed_items(
         }
     }
     Some(items)
+}
+
+/// Whether the brace at `open` in masked `code` opens the input of a macro's call: behind
+/// blanks, `!` stands ahead of the brace, and ahead of the `!` the last character of the
+/// name that ends the macro's path. A `!` behind anything else, as the never type behind
+/// `->`, calls no macro.
+fn macro_input(code: &str, open: usize) -> bool {
+    let Some(path) = code[..open].trim_end_matches(spaces).strip_suffix('!') else {
+        return false;
+    };
+    let name = path.trim_end_matches(spaces).chars().next_back();
+    name.is_some_and(|last| last == '_' || unicode_ident::is_xid_continue(last))
 }
 
 /// Whether the first tokens behind the brace at `open` in masked `code`, blanks aside, open an
