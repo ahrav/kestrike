@@ -3,7 +3,8 @@
 //! I/O share. Each test checks its bound against the state at every step. The outage, unresolved-Publish, side-list,
 //! ancestry and slot-share tests then recover the named checkpoint from the store record and the prefix image, so a
 //! bound that held by discarding retained entries fails the recovery; the suffix queue and suffix drain tests check
-//! the log's own state and recover nothing.
+//! the log's own state and recover nothing. The late-named-cut test recovers the checkpoint that a held Publish named
+//! behind its tenure's end, from the record's own cut and ancestry.
 
 use super::*;
 use crate::failover::records::MAX_CHAIN;
@@ -118,11 +119,23 @@ fn land_block(layout: &Layout, image: &mut [u8], lsn: u64, bytes: &[u8; BLOCK_LE
 fn recovered_with_suffix(store: &Shared, layout: &Layout, bytes: &[u8], reader: u64) -> SlotLoad {
     let record = stored(store).1;
     let named = record.checkpoint.expect("the record names a checkpoint");
+    let manifest = (named, record.cut, record.ancestry.as_slice());
+    loaded_from(layout, bytes, manifest, reader)
+}
+
+/// The load of the checkpoint `named` and of the suffixes of `ancestry` from `cut` over the prefix image `bytes`,
+/// read by a reader of session `reader`.
+fn loaded_from(
+    layout: &Layout,
+    bytes: &[u8],
+    (named, cut, ancestry): (NamedCheckpoint, u64, &[Suffix]),
+    reader: u64,
+) -> SlotLoad {
     let mut reader = SlotReader::new(
         Crc32c::detect(),
         layout,
         shard(),
-        (named, record.cut, record.ancestry.as_slice()),
+        (named, cut, ancestry),
         reader,
         (recovery_limits(), &EngineBudget::unlimited()),
         routing(4),
@@ -294,8 +307,10 @@ fn an_indefinite_store_outage_refuses_new_history_and_keeps_the_named_checkpoint
 
 /// Two Publishes whose replies never arrive hold the two unnamed slots for as long as the tenure runs: each of 1,000
 /// later attempts finds no free slot, a capture start given the set's free-slot answer refuses before its pass, no
-/// floor is settled, and the store record stays as the held Publishes found it. The first held Publish then commits, and the recovery loads its checkpoint whole from the slot the
-/// set kept. Placement over the named slot alone would have given that slot to the next capture.
+/// floor is settled, and the store record stays as the held Publishes found it. The store applies both behind the
+/// tenure, and the first commits: the name the store then holds, read ahead of the reader's own write, differs from
+/// the acknowledged capture and is the name the reader confirms, and the recovery loads that checkpoint whole from the
+/// slot the set kept. Placement over the named slot alone would have given that slot to the next capture.
 #[test]
 fn unresolved_publishes_hold_their_slots_however_long_they_stay_unresolved() {
     let layout = wide();
@@ -365,7 +380,17 @@ fn unresolved_publishes_hold_their_slots_however_long_they_stay_unresolved() {
         2,
         "both held Publishes reach the store after the tenure"
     );
+    let stored_name = stored(&store).1.checkpoint;
+    assert_ne!(
+        stored_name,
+        Some(first),
+        "the store applied no held Publish: it names the acknowledged capture behind the release"
+    );
     let (named, load) = recovered(&store, &layout, &bytes);
+    assert_eq!(
+        named, stored_name,
+        "the reader confirmed another name than the store held behind the release"
+    );
     let (second, entries) = held.swap_remove(0);
     assert_eq!(
         named,
@@ -373,6 +398,142 @@ fn unresolved_publishes_hold_their_slots_however_long_they_stay_unresolved() {
         "the first held Publish committed over the version it read"
     );
     assert_eq!(load, GuardedLoad::Warm(entries));
+}
+
+/// A checkpoint that the store names only behind its tenure's end loads whole with the journal above its own cut. The
+/// tenure publishes capture 1, acknowledged with cut 0, records its suffix and seals its journal behind one
+/// acknowledged insert: the seal's cut is the late cut. Capture 2's Publish carries that cut, the store holds it and
+/// its caller sees an unknown outcome. A second insert lands at the late cut. Behind the tenure the store applies the
+/// held Publish: the record names capture 2 with the late cut and the tenure's suffix, and a successor's bump of the
+/// attempt count keeps all three. A reader under the successor's session loads exactly capture 2's entries and the
+/// insert at the cut: capture 2 is synthetic and holds no entry for the insert below its cut. The same image read by
+/// the same name and ancestry from the earlier cut, 0, loads the insert below the late cut as well.
+#[test]
+fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
+    let layout = wide();
+    let store = seeded();
+    let mut host = client(&store);
+    let mut possible = PossiblyNamed::new((shard(), SESSION), layout, None);
+    let mut bytes = image(&layout);
+    let (first, _, published) = published_image(
+        (&store, None),
+        &mut host,
+        &mut possible,
+        &layout,
+        &mut bytes,
+        1,
+    );
+    assert_eq!(published, Ok(()));
+    let current = read(&mut host);
+    let recorded = suffix(SESSION, 0, 0, 4);
+    let current = reserve_suffix(&mut host, &mut possible, (&current, own()), recorded).unwrap();
+    let floor = settled_floor(&possible, current.value()).expect("the publish settled the set");
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 4,
+        oldest_ns: 1 << 40,
+        uncertified: 1 << 40,
+    };
+    let mut log = SuffixLog::default();
+    assert!(log.open(
+        (Crc32c::detect(), shard()),
+        (limits, &layout),
+        recorded,
+        floor
+    ));
+    let land_sealed = |log: &mut SuffixLog, bytes: &mut [u8]| {
+        while let Some((lsn, block)) = take(log).map(|(lsn, block)| (lsn, *block)) {
+            land_block(&layout, bytes, lsn, &block);
+            log.written(lsn);
+        }
+    };
+    let below = fresh(0);
+    log.append(0, &Record::Insert(below.clone())).unwrap();
+    let late = log.seal_cut();
+    assert!(late > 0, "the journal's cut lies above the record's");
+    land_sealed(&mut log, &mut bytes);
+
+    let (mut stage, entries) = landed(&mut possible, &layout, &mut bytes, 2);
+    let mut pass = walked_at(2);
+    pass.cut_at(late);
+    let proof = pass
+        .intact((shard(), SESSION), CaptureEpoch::default())
+        .unwrap();
+    store.schedule(Arm::Hold);
+    let outcome = publish(
+        &mut host,
+        &mut possible,
+        &current,
+        (own(), Some(first)),
+        (&proof, CaptureEpoch::default()),
+        &mut stage,
+    );
+    assert_eq!(
+        (proof.cut(), outcome.map(|_| ())),
+        (late, Err(WriteRefused::Store(StoreError::Unknown))),
+        "the Publish of the late cut ends unknown for its caller"
+    );
+    let second = stage.named();
+    let at = fresh(1);
+    let position = log.append(0, &Record::Insert(at.clone())).unwrap();
+    assert_eq!(position >> 32, late, "the second insert lies at the cut");
+    log.seal_cut();
+    land_sealed(&mut log, &mut bytes);
+    let before = stored(&store);
+    assert_eq!(
+        (before.1.checkpoint, before.1.cut),
+        (Some(first), 0),
+        "the store holds the Publish: the record names the acknowledged capture with its cut"
+    );
+
+    drop(host);
+    let released = store.release();
+    assert!(
+        matches!(released[..], [Outcome::Committed(_)]),
+        "the held Publish commits after the tenure: {released:?}"
+    );
+    let after = stored(&store);
+    assert_eq!(
+        (after.1.checkpoint, after.1.cut, after.1.ancestry.as_slice()),
+        (Some(second), late, &[recorded][..]),
+        "the record names the late-committed capture with its cut and the tenure's suffix"
+    );
+    assert!(after != before, "the release moved the stored record");
+
+    let mut successor = client(&store);
+    let current = read(&mut successor);
+    successor.bump(&current).unwrap();
+    let bumped = stored(&store).1;
+    assert_eq!(
+        (
+            bumped.attempts,
+            bumped.checkpoint,
+            bumped.cut,
+            bumped.ancestry
+        ),
+        (
+            after.1.attempts + 1,
+            after.1.checkpoint,
+            after.1.cut,
+            after.1.ancestry
+        ),
+        "the successor's bump keeps the name, the cut and the ancestry"
+    );
+    let successor_session = (bumped.generation.get() << 32) | (2 * u64::from(bumped.attempts));
+
+    let from_late_cut: Vec<_> = entries.into_iter().chain([at]).collect();
+    let load = recovered_with_suffix(&store, &layout, &bytes, successor_session);
+    assert!(
+        whole(load) == GuardedLoad::Warm(canonical(from_late_cut.clone())),
+        "the load is the late-named capture's entries and the insert at its cut"
+    );
+    let from_earlier_cut: Vec<_> = from_late_cut.into_iter().chain([below]).collect();
+    let manifest = (second, before.1.cut, bumped.ancestry.as_slice());
+    let earlier = loaded_from(&layout, &bytes, manifest, successor_session);
+    assert!(
+        earlier.load() == GuardedLoad::Warm(canonical(from_earlier_cut)),
+        "control: a read from the earlier cut loads the insert below the late-named cut"
+    );
 }
 
 /// A pass whose side list holds one entry abandons at the second saved removal: every progress call and the proof
