@@ -261,12 +261,29 @@ impl Binding {
             item,
         )
     }
+
+    /// Whether the binding can stand for a module of its name: a block
+    /// import, or an item that a macro expansion may declare.
+    fn rebinds_module(&self) -> bool {
+        match self {
+            Self::Undetermined(_, Hiding::Import) => true,
+            Self::Rule(bound, true) => match &bound.value {
+                Value::Unknown(reason) => *reason == MACRO_CONSTANT,
+                Value::Declared(_) => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
 }
 
 #[derive(Default)]
 struct Scope {
     locals: BTreeMap<String, Binding>,
     items: BTreeMap<String, Binding>,
+    /// A name in `qualifiers` can denote a module alongside its binding in
+    /// `locals` or `items`.
+    qualifiers: BTreeSet<String>,
     /// The identity of each inline module the block declares, by name.
     modules: BTreeMap<String, String>,
     /// `types` maps bound names to type names.
@@ -2657,16 +2674,21 @@ impl Index {
         }
     }
 
+    /// Whether a binding can change the module that a path's first segment
+    /// names: the nearest binding of the segment can stand for a module, or
+    /// that binding's scope holds the segment in `Scope::qualifiers`.
     fn rebound(&self, segment: &str) -> bool {
-        match self.lookup(segment) {
-            Some(Binding::Undetermined(_, Hiding::Import)) => true,
-            Some(Binding::Rule(bound, true)) => match &bound.value {
-                Value::Unknown(reason) => *reason == MACRO_CONSTANT,
-                Value::Declared(_) => true,
-                _ => false,
-            },
-            _ => false,
-        }
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| {
+                let binding = scope
+                    .locals
+                    .get(segment)
+                    .or_else(|| scope.items.get(segment))?;
+                Some(binding.rebinds_module() || scope.qualifiers.contains(segment))
+            })
+            .unwrap_or(false)
     }
 
     fn rebound_path(&self, path: &syn::Path) -> bool {

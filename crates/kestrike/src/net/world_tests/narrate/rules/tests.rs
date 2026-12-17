@@ -1151,6 +1151,29 @@ fn a_binding_after_a_conditional_block_helper_keeps_its_refusal() {
     }
 }
 
+#[test]
+fn a_block_binding_beside_a_conditional_function_can_rebind_a_module_path() {
+    let modules = "mod real { pub const RULE_TEXT: &str = \"actual\"; pub fn send(_: &'static str) {} }\nmod chosen { pub const RULE_TEXT: &str = \"decoy\"; fn send(rule: &'static str) { Failure::Violation(0, rule); } }\npub fn run() {\nmacro_rules! pick { () => { use crate::real as chosen; }; }\n#[cfg(unix)] fn chosen() {}\nchosen::send(\"kept\");";
+    for binding in [
+        "const chosen: () = (); pick!();",
+        "use crate::real as chosen;",
+    ] {
+        let source = format!(
+            "{modules}\n{{\n{binding}\nlet _ = Failure::Violation(0, chosen::RULE_TEXT);\nchosen::send(\"hidden\");\n}}\n}}"
+        );
+        let report = ast_scan(&source);
+        assert_eq!(report.rules, [String::from("kept")].into(), "{binding}");
+        assert_eq!(
+            report.failures,
+            [
+                "fixture.rs:10:1: send may name a helper of a rebound module",
+                "fixture.rs:9:9: a block item can rebind the module of the rule path",
+            ],
+            "{binding}"
+        );
+    }
+}
+
 /// The scanner reports a failure when a block macro can declare a constant named `send` and the
 /// block references `send`. The scanner attributes `send("kept")` outside the block to the
 /// module helper. When a block's `macro_rules!` definition holds `const send` and the block

@@ -137,15 +137,22 @@ impl Index {
         );
         // An incoming `Binding::Undetermined(..)` or `Binding::Rule(_, true)`
         // can leave a call to the outer conditional function possible, so the
-        // conditional function's binding stands.
-        let binding = match (self.lookup(&key), binding) {
+        // conditional function's binding stands, and `Scope::qualifiers`
+        // holds the name where the incoming binding can stand for a module.
+        let (binding, qualifier) = match (self.lookup(&key), binding) {
             (
                 Some(&Binding::Undetermined(outer, Hiding::ConditionalItem)),
-                Binding::Undetermined(..) | Binding::Rule(_, true),
-            ) => Binding::Undetermined(outer, Hiding::ConditionalItem),
-            (_, binding) => binding,
+                incoming @ (Binding::Undetermined(..) | Binding::Rule(_, true)),
+            ) => (
+                Binding::Undetermined(outer, Hiding::ConditionalItem),
+                incoming.rebinds_module(),
+            ),
+            (_, binding) => (binding, false),
         };
         if let Some(scope) = self.scopes.last_mut() {
+            if qualifier {
+                scope.qualifiers.insert(key.clone());
+            }
             let names = if item {
                 &mut scope.items
             } else {
