@@ -4025,6 +4025,34 @@ fn a_name_in_a_comment_of_the_lane_script_or_of_the_keyops_driver_is_no_name_a_l
 }
 
 #[test]
+fn a_script_name_with_a_reserved_module_segment_is_read_whole() {
+    let rows = [
+        (
+            "scripts/rust-lane.sh",
+            "TSAN_EXTRA=storage::r#type::tests::a_case\n",
+            "storage::r#type::tests::a_case",
+        ),
+        (
+            "crates/kestrike-tools/src/quint_check/keyops.rs",
+            "const EXTRA: &str = \"storage::device::r#type::a_case\";\n",
+            "storage::device::r#type::a_case",
+        ),
+    ];
+    let (mut found, mut expected) = (Vec::new(), Vec::new());
+    for (file, named, test) in rows {
+        let scratch = Top::new();
+        with_storage(&scratch);
+        append_to(&scratch.scratch.0.join(file), named);
+        found.push((file, rule(&scratch, super::storage_unit_cited)));
+        let moved = format!(
+            "the test {test} of storage that a lane runs in the library's target by name builds in storage_unit"
+        );
+        expected.push((file, vec![moved]));
+    }
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn a_moved_test_the_catalog_adds_to_the_asan_entry_s_library_tests_is_a_problem() {
     let scratch = Top::new();
     let mut loaded = scratch.loaded();
@@ -5009,8 +5037,9 @@ fn defines(path: &Path, name: &str) -> bool {
     let tokens = super::tokens_of(path, &text).expect("the source tokenizes");
     let all = tokens.entries();
     (0..all.len()).any(|at| {
-        super::unraw(super::word(&text, &all[at])) == name
-            && super::definition(all, &text, at, at).is_some()
+        super::unraw(super::word(&text, &all[at])) == "macro_rules"
+            && super::definition(all, at, &text)
+                .is_some_and(|(named, _)| super::unraw(super::word(&text, &all[named])) == name)
     })
 }
 
@@ -5040,114 +5069,255 @@ fn put(source: &Path, file: &str, text: &[u8]) {
 #[test]
 fn a_listed_item_macro_keeps_its_exemption_by_the_tokens_of_each_source_file() {
     const CITED: &str = "net/frame_seed_tests.rs";
-    type Plant = fn(&Path);
-    let rows: [(&str, Plant, bool); 13] = [
+    const QUIET: &[u8] = b"macro_rules! labels { () => {}; }\n";
+    const FACTORY: &[u8] =
+        b"macro_rules! make { ($n:ident) => { macro_rules! $n { () => {}; } }; }\n";
+    const PLAIN: (&str, &[u8]) = ("sim/plain.rs", b"fn a() {}\n");
+    const ROUNDS: (&str, &[u8]) = (
+        "sim/rounds.rs",
+        b"macro_rules! block { () => { macro_rules! step { () => {}; } }; }\n",
+    );
+    const OUTER: (&str, &[u8]) = (
+        CITED,
+        b"macro_rules! outer { ($($body:tt)*) => { macro_rules! labels { () => { $($body)* }; } }; }\nouter!(mod stale;);\n",
+    );
+    type Row = (
+        &'static str,
+        &'static [(&'static str, &'static [u8])],
+        Option<&'static str>,
+        bool,
+    );
+    let rows: [Row; 25] = [
         (
             "a definition with no mod in a cited file",
-            |source| put(source, CITED, b"macro_rules! labels { () => {}; }\n"),
+            &[(CITED, QUIET)],
+            None,
             true,
         ),
         (
             "a definition with a mod in a cited file",
-            |source| {
-                put(
-                    source,
-                    CITED,
-                    b"macro_rules! labels { () => { mod stale; }; }\n",
-                )
-            },
+            &[(CITED, b"macro_rules! labels { () => { mod stale; }; }\n")],
+            None,
             false,
         ),
         (
             "a definition in a file named .rs",
-            |source| put(source, "sim/.rs", b"macro_rules! labels { () => {}; }\n"),
+            &[("sim/.rs", QUIET)],
+            None,
             false,
         ),
         (
-            "a definition under a metavariable",
-            |source| {
-                let made =
-                    b"macro_rules! make { ($n:ident) => { macro_rules! $n { () => {}; } }; }\n";
-                put(source, "sim/make.rs", made);
-            },
+            "a factory with a metavariable for the name",
+            &[("sim/make.rs", FACTORY)],
+            None,
             false,
+        ),
+        (
+            "the same factory in a cited file",
+            &[(CITED, FACTORY)],
+            None,
+            false,
+        ),
+        (
+            "a factory with a repetition for the name",
+            &[(
+                "sim/make.rs",
+                b"macro_rules! make { ($($n:ident)?) => { macro_rules! $($n)? { () => { mod stale; }; } }; }\nmake!(labels);\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a head that a macro completes with a body",
+            &[(
+                "sim/finish.rs",
+                b"macro_rules! finish { ($($head:tt)*) => { $($head)* { () => { mod stale; }; } }; }\nfinish!(macro_rules! labels);\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a head whose body is a metavariable",
+            &[(
+                "sim/shell.rs",
+                b"macro_rules! shell { ($body:tt) => { macro_rules! labels $body }; }\nshell!({ () => { mod stale; }; });\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "a definition inside another macro's body in a cited file",
+            &[OUTER],
+            None,
+            false,
+        ),
+        (
+            "a definition of another name inside a macro's body",
+            &[ROUNDS],
+            None,
+            true,
         ),
         (
             "a rename to a metavariable",
-            |source| {
-                let alias =
-                    b"macro_rules! alias { ($n:ident) => { use $crate::mounts as $n; }; }\n";
-                put(source, "sim/alias.rs", alias);
-            },
+            &[(
+                "sim/alias.rs",
+                b"macro_rules! alias { ($n:ident) => { use $crate::mounts as $n; }; }\n",
+            )],
+            None,
             false,
         ),
         (
-            "both metavariable forms inside a string",
-            |source| {
-                let narrated =
-                    b"const RULE: &str = \"macro_rules! $n { () => {}; } use a as $n;\";\n";
-                put(source, "sim/narrated.rs", narrated);
-            },
+            "a rename to a repetition",
+            &[(
+                "sim/alias.rs",
+                b"macro_rules! alias { ($($n:ident)?) => { use $crate::mounts as $($n)?; }; }\nalias!(labels);\n",
+            )],
+            None,
+            false,
+        ),
+        (
+            "an as at the end of its scope",
+            &[("sim/tail.rs", b"tail!(crate::mounts as);\n")],
+            None,
+            false,
+        ),
+        (
+            "casts to a pointer, a reference, a rooted path, an array, a qualified path and never",
+            &[(
+                "sim/casts.rs",
+                b"fn f(a: u8) {\n    let _ = &a as *const u8;\n    let _ = &a as &dyn core::fmt::Debug;\n    let _ = a as ::core::primitive::u8;\n    let _ = [a] as [u8; 1];\n    let _ = a as <u8 as Clone>::Owned;\n    let _ = a as !;\n}\n",
+            )],
+            None,
+            true,
+        ),
+        (
+            "the metavariable forms inside a string",
+            &[(
+                "sim/narrated.rs",
+                b"const RULE: &str = \"macro_rules! $n { () => {}; } use a as $n;\";\n",
+            )],
+            None,
             true,
         ),
         (
             "the three words as the last tokens of a file",
-            |source| put(source, "sim/ends.rs", b"ends! { macro_rules! labels }"),
-            true,
+            &[("sim/ends.rs", b"ends! { macro_rules! labels }")],
+            None,
+            false,
         ),
         (
             "the three words ahead of a group of the scope around them",
-            |source| {
-                let indexed = b"const A: u8 = ends!(macro_rules! labels)[0];\n";
-                put(source, "sim/indexed.rs", indexed);
-            },
-            true,
+            &[(
+                "sim/indexed.rs",
+                b"const A: u8 = ends!(macro_rules! labels)[0];\n",
+            )],
+            None,
+            false,
         ),
         (
             "the name under a metavariable's matcher",
-            |source| {
-                put(
-                    source,
-                    "sim/matched.rs",
-                    b"macro_rules! takes { ($labels:ident) => {}; }\n",
-                )
-            },
+            &[(
+                "sim/matched.rs",
+                b"macro_rules! takes { ($labels:ident) => {}; }\n",
+            )],
+            None,
             true,
         ),
         (
             "a lone carriage return in a file without the name",
-            |source| put(source, "sim/returned.rs", b"// A line.\rfn a() {}\n"),
+            &[("sim/returned.rs", b"// A line.\rfn a() {}\n")],
+            None,
             false,
         ),
         (
             "a text that does not tokenize in a file without the name",
-            |source| put(source, "sim/open.rs", b"fn a( {\n"),
+            &[("sim/open.rs", b"fn a( {\n")],
+            None,
+            false,
+        ),
+        (
+            "a definition with CRLF line ends in a cited file",
+            &[(CITED, b"macro_rules! labels {\r\n    () => {};\r\n}\r\n")],
+            None,
+            true,
+        ),
+        (
+            "a directory whose name ends in .rs",
+            &[("sim/held.rs/plain.rs", b"fn a() {}\n")],
+            None,
+            true,
+        ),
+        (
+            "a definition below a directory whose name ends in .rs",
+            &[("sim/held.rs/inner.rs", QUIET)],
+            None,
             false,
         ),
         (
             "a link at a name that ends in .rs",
-            |source| {
-                put(source, "sim/plain.rs", b"fn a() {}\n");
-                symlink("plain.rs", source.join("sim/linked.rs")).expect("the link is made");
-            },
+            &[PLAIN],
+            Some("sim/linked.rs"),
             false,
         ),
         (
             "a link at a name that does not end in .rs",
-            |source| {
-                put(source, "sim/plain.rs", b"fn a() {}\n");
-                symlink("plain.rs", source.join("sim/linked")).expect("the link is made");
-            },
+            &[PLAIN],
+            Some("sim/linked"),
             true,
         ),
     ];
+    let others: [(Row, &str); 4] = [
+        (
+            (
+                "a definition of another name inside a macro's body",
+                &[ROUNDS],
+                None,
+                true,
+            ),
+            "thread_local",
+        ),
+        (
+            (
+                "a definition of another name inside a macro's body",
+                &[ROUNDS],
+                None,
+                true,
+            ),
+            "generated_corpus",
+        ),
+        (
+            (
+                "a definition of another name inside a macro's body",
+                &[ROUNDS],
+                None,
+                true,
+            ),
+            "drawn_group_shards",
+        ),
+        (
+            (
+                "a definition of labels inside another macro's body in a cited file",
+                &[OUTER],
+                None,
+                true,
+            ),
+            "drawn_group_shards",
+        ),
+    ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (form, plant, alone) in rows {
+    for ((form, files, link, alone), name) in
+        rows.map(|row| (row, "labels")).into_iter().chain(others)
+    {
         let scratch = Scratch::new("selector-check");
-        plant(&scratch.0);
-        let read = super::cited_alone(&scratch.0, "labels").expect("the sources read");
-        found.push((form, read));
-        expected.push((form, alone));
+        for (file, text) in files {
+            put(&scratch.0, file, text);
+        }
+        if let Some(link) = link {
+            symlink("plain.rs", scratch.0.join(link)).expect("the link is made");
+        }
+        let read = super::cited_alone(&scratch.0, name).expect("the sources read");
+        found.push((form, name, read));
+        expected.push((form, name, alone));
     }
     assert_eq!(found, expected);
 }
@@ -5159,44 +5329,67 @@ fn a_source_file_longer_than_the_bound_ends_a_listed_item_macro_s_exemption() {
         put(&scratch.0, "sim/long.rs", " ".repeat(bytes).as_bytes());
         super::cited_alone(&scratch.0, "labels").expect("the sources read")
     };
-    assert_eq!(
-        (read(super::CITED_BYTES), read(super::CITED_BYTES + 1)),
-        (true, false)
-    );
+    assert_eq!((read(8_388_608), read(8_388_609)), (true, false));
 }
 
 #[test]
 fn a_source_entry_that_does_not_read_is_the_fault_of_a_listed_item_macro_s_reading() {
     use std::os::unix::fs::PermissionsExt;
     let scratch = Scratch::new("selector-check");
-    let (unread, closed) = (scratch.0.join("unread"), scratch.0.join("closed"));
+    let unread = scratch.0.join("unread");
+    let closed = scratch.0.join("closed");
+    let absent = scratch.0.join("absent");
     put(&unread, "sim/latin.rs", b"fn caf\xe9() {}\n");
     put(&closed, "sim/plain.rs", b"fn a() {}\n");
-    let fault = |source: &Path| {
+    let read = |source: &Path| {
         super::cited_alone(source, "labels")
-            .err()
-            .map(|error| shown(&[super::problem_of(&error)]).join(""))
+            .map_err(|error| shown(&[super::problem_of(&error)]).join(""))
     };
     let sim = closed.join("sim");
     fs::set_permissions(&sim, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+    let lists = fs::read_dir(&sim).is_ok();
     let found = [
-        (unread.join("sim/latin.rs"), fault(&unread)),
-        (sim.clone(), fault(&closed)),
+        (unread.join("sim/latin.rs"), read(&unread)),
+        (absent.clone(), read(&absent)),
+        (sim.clone(), read(&closed)),
     ];
     fs::set_permissions(&sim, fs::Permissions::from_mode(0o700)).expect("the mode is set");
-    for (path, fault) in found {
-        if path == sim && crate::ownership::real_uid() == 0 {
-            println!("the mode of the directory does not bind this process");
+    for (path, read) in found {
+        if path == sim && lists {
+            assert_eq!(read, Ok(true), "{}", path.display());
             continue;
         }
         let opens = format!("unexpected {}: ", path.display());
         assert!(
-            fault
-                .as_deref()
-                .is_some_and(|words| words.starts_with(&opens)),
-            "{fault:?}"
+            read.as_ref().is_err_and(|words| words.starts_with(&opens)),
+            "{read:?}"
         );
     }
+}
+
+#[test]
+fn a_barrier_caller_of_a_keeper_file_named_by_a_reserved_word_is_a_test() {
+    let scratch = Scratch::new("selector-check");
+    let storage = scratch.0.join("crates/kestrike/src/storage");
+    let inline = b"#[cfg(test)]\nmod tests {\n    #[test]\n    fn a_case() {}\n}\n";
+    put(&storage, "type.rs", inline);
+    put(&storage, "fn.rs", b"#[test]\nfn a_case() {}\n");
+    let read = |file: &str, prefix: &str, name: &str| {
+        super::kept_test(&scratch.0, file, prefix, name).expect("the keeper reads")
+    };
+    assert_eq!(
+        (
+            read("type.rs", "storage::r#type::tests::", "a_case"),
+            read("fn.rs", "storage::r#fn::", "a_case"),
+            read("type.rs", "storage::type::tests::", "a_case"),
+            read(
+                "type.rs",
+                "storage::r#type::tests::",
+                "a_case_the_file_lacks"
+            ),
+        ),
+        (true, true, false, false)
+    );
 }
 
 #[test]

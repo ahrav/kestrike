@@ -1771,20 +1771,41 @@ const SOURCE: &str = "crates/kestrike/src";
 /// bounds the token table a call holds at one time.
 const CITED_BYTES: usize = 8 << 20;
 
-/// `definition` returns the index of the body group of a `macro_rules!` definition whose name
-/// spans the tokens `first..=last` of `all`. The tokens `macro_rules`, `!`, the name and the
-/// group stand in one scope. Where the name ends its scope, as in the argument of another
-/// macro's call, `definition` returns `None`.
-fn definition(all: &[Entry], text: &str, first: usize, last: usize) -> Option<usize> {
-    let scope = all[first].group();
+/// `definition` returns the indexes of the name and the body of the `macro_rules!` definition
+/// that the token at `head` of `all` begins: `macro_rules`, `!`, an identifier and a group, the
+/// four in one scope. Any other sequence behind `head` gives `None`.
+fn definition(all: &[Entry], head: usize, text: &str) -> Option<(usize, usize)> {
+    let scope = all[head].group();
     let within = |at: usize| all.get(at).filter(|entry| entry.group() == scope);
-    let is = |at: usize, expected: &str| {
-        within(at).is_some_and(|entry| unraw(word(text, entry)) == expected)
-    };
-    within(last + 1)
-        .filter(|body| matches!(body.kind(), Token::Group { .. }))
-        .filter(|_| first >= 2 && is(first - 1, "!") && is(first - 2, "macro_rules"))
-        .map(|_| last + 1)
+    let bang = within(head + 1).is_some_and(|entry| word(text, entry) == "!");
+    let named = within(head + 2).is_some_and(|entry| matches!(entry.kind(), Token::Ident { .. }));
+    let body = within(head + 3).is_some_and(|entry| matches!(entry.kind(), Token::Group { .. }));
+    (bang && named && body).then_some((head + 2, head + 3))
+}
+
+/// `in_macro` returns true when a group around the token at `at` of `all` is the body of a
+/// `macro_rules!` definition or stands directly behind a `!`, as the arguments of a macro call
+/// do. Macro expansion can discard or transform these tokens.
+fn in_macro(all: &[Entry], at: usize, text: &str) -> bool {
+    let mut inner = all[at].group();
+    while let Some(group) = inner {
+        let outer = all[group].group();
+        let before = |back: usize| {
+            group
+                .checked_sub(back)
+                .map(|place| &all[place])
+                .filter(|entry| entry.group() == outer)
+        };
+        let is = |back: usize, expected: &str| {
+            before(back).is_some_and(|entry| unraw(word(text, entry)) == expected)
+        };
+        let named = before(1).is_some_and(|entry| matches!(entry.kind(), Token::Ident { .. }));
+        if is(1, "!") || (named && is(2, "!") && is(3, "macro_rules")) {
+            return true;
+        }
+        inner = outer;
+    }
+    false
 }
 
 /// `cited_alone` is true where every `macro_rules!` definition of `name` in a `.rs` file below
@@ -1813,7 +1834,11 @@ fn cited_alone(source: &Path, name: &str) -> Result<bool, Error> {
             if text.len() > CITED_BYTES || crate::text::lone_return(&text).is_some() {
                 return Ok(false);
             }
-            let text = text.replace("\r\n", "\n");
+            let text = if text.contains('\r') {
+                text.replace("\r\n", "\n")
+            } else {
+                text
+            };
             let Ok(tokens) = tokens_of(&path, &text) else {
                 return Ok(false);
             };
@@ -1824,21 +1849,31 @@ fn cited_alone(source: &Path, name: &str) -> Result<bool, Error> {
                 .map(|below| Path::new(SOURCE).join(below));
             let listed = shown
                 .is_ok_and(|shown| cited.iter().any(|file| Path::new(file) == shown.as_path()));
-            for first in 0..all.len() {
-                let bound = is(first, "$")
-                    && all.get(first + 1).is_some_and(|next| {
-                        matches!(next.kind(), Token::Ident { .. })
-                            && next.group() == all[first].group()
-                    });
-                if !bound && !is(first, name) {
-                    continue;
-                }
-                let last = first + usize::from(bound);
-                let renamed = first >= 1 && is(first - 1, "as");
-                let unquiet = definition(all, &text, first, last)
-                    .is_some_and(|body| bound || !listed || holds_mod(all, &text, body));
-                if renamed || unquiet {
-                    return Ok(false);
+            for at in 0..all.len() {
+                if is(at, "macro_rules") {
+                    let Some((named, body)) = definition(all, at, &text) else {
+                        return Ok(false);
+                    };
+                    let unquiet =
+                        !listed || in_macro(all, at, &text) || holds_mod(all, &text, body);
+                    if is(named, name) && unquiet {
+                        return Ok(false);
+                    }
+                } else if word(&text, &all[at]) == "as" {
+                    let next = all
+                        .get(at + 1)
+                        .filter(|next| next.group() == all[at].group());
+                    let renames = match next.map(|next| (next.kind(), word(&text, next))) {
+                        Some((Token::Ident { .. }, _)) => is(at + 1, name),
+                        Some((Token::Group { .. }, _)) => false,
+                        Some((_, sign)) => {
+                            !(sign.starts_with(['*', '&', '<', '!']) || sign.starts_with("::"))
+                        }
+                        None => true,
+                    };
+                    if renames {
+                        return Ok(false);
+                    }
                 }
             }
         }
@@ -3372,7 +3407,7 @@ const ORDERINGS: &str = "verification/orderings/expected.json";
 /// Group 1 of `STORAGE_TEST` captures paths whose first segment is `storage`.
 static STORAGE_TEST: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?:^|[^:\p{{L}}\p{{N}}_])(storage::{WORD}+(?:::{WORD}+)+)"
+        r"(?:^|[^:\p{{L}}\p{{N}}_])(storage::(?:r#)?{WORD}+(?:::(?:r#)?{WORD}+)+)"
     ))
 });
 
@@ -3421,7 +3456,10 @@ fn keeper_test(top: &Path, caller: &Text) -> Result<bool, Error> {
     else {
         return Ok(false);
     };
-    let name = &caller[prefix.len()..];
+    kept_test(top, file, prefix, &caller[prefix.len()..])
+}
+
+fn kept_test(top: &Path, file: &str, prefix: &str, name: &str) -> Result<bool, Error> {
     let bare = unraw(name);
     if bare.is_empty()
         || !bare
