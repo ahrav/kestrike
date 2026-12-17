@@ -39,6 +39,7 @@ struct Full {
     /// The chain stops offering fills once it acknowledged `fills`.
     fills: u64,
     carry: bool,
+    stop_fills: u64,
 }
 
 impl Full {
@@ -51,6 +52,7 @@ impl Full {
             hit_gap: 4,
             fills: u64::MAX,
             carry: false,
+            stop_fills: u64::MAX,
         }
     }
 }
@@ -438,7 +440,7 @@ fn tenure(
                 }
                 let since = turn - *seen.flood_at.get_or_insert(turn);
                 if target.is_none() {
-                    if chain.acked >= shape.fills {
+                    if chain.acked >= shape.fills || seen.acked >= shape.stop_fills {
                         ended.set(true);
                         return None;
                     }
@@ -585,9 +587,10 @@ impl Seen {
 
 fn tag(name: &str, shape: Full) -> String {
     format!(
-        "case={name} carry={} low={} retired={} hot={} hit_gap={} pace={} flush_ns={} round_trip={} covers={:?} \
+        "case={name} carry={} stop={} low={} retired={} hot={} hit_gap={} pace={} flush_ns={} round_trip={} covers={:?} \
          region={}",
         shape.carry,
+        shape.stop_fills,
         shape.low_units,
         shape.retired_units,
         shape.hot,
@@ -633,8 +636,9 @@ fn chained(name: &str, shape: Full) -> Result<(Vec<Seen>, Chain), String> {
             }
             volume = next;
             let rolled = seen.exit == Some(Exit::Rerun(Rerun::Planned));
+            let stopped = seen.exit == Some(Exit::Stopped) && seen.acked >= shape.stop_fills;
             tenures.push(seen);
-            if !rolled {
+            if !rolled && !(stopped && chain.acked < shape.fills) {
                 break;
             }
         }
@@ -888,6 +892,16 @@ fn cases() -> Vec<(String, Full)> {
         ],
         &[("none", 0, 4), ("each40", 8, 40)],
     ));
+    let stopped: Vec<(String, Full)> = (cases.iter())
+        .filter(|(name, _)| name.starts_with("keep-x10-tick-") || name.starts_with("keep-x1-tick-"))
+        .map(|(name, shape)| {
+            let shape = Full {
+                stop_fills: 10,
+                ..*shape
+            };
+            (name.replacen("keep-", "stop-", 1), shape)
+        })
+        .collect();
     let carried: Vec<(String, Full)> = (cases.iter())
         .filter(|(name, _)| name.contains("-tick-") || name.contains("-10ms-"))
         .map(|(name, shape)| {
@@ -899,6 +913,7 @@ fn cases() -> Vec<(String, Full)> {
         })
         .collect();
     cases.extend(carried);
+    cases.extend(stopped);
     cases.extend(costing());
     cases
 }
@@ -1049,6 +1064,50 @@ fn one_tenure_on_a_full_pool_evicts_in_fill_order_and_keeps_each_hit_key() {
     );
     assert!(
         summed.hot_evictions >= 5 && summed.jumping >= 50,
+        "{}",
+        summed.row()
+    );
+}
+
+fn ahead_of_slot_order(first: &[Member]) -> &[Member] {
+    let mut split = first.len().saturating_sub(1);
+    while split > 0 && first[split - 1].0 < first[split].0 {
+        split -= 1;
+    }
+    &first[..split]
+}
+
+#[test]
+fn a_restart_behind_a_stop_links_the_fills_since_the_checkpoint_at_the_tail() {
+    let shape = Full {
+        hot: 0,
+        stop_fills: 10,
+        fills: 80,
+        ..Full::new(Shape::plain(60, 17, 4))
+    };
+    let (tenures, summed) = run("stopped", shape);
+    assert_eq!(tenures.len(), 8, "{}", summed.row());
+    let (mut tailed, mut early) = (0, 0);
+    for (at, seen) in tenures.iter().enumerate().skip(1) {
+        let queue = order(&seen.first, shape.hot);
+        assert_eq!((marks(&seen.first), seen.first_hand), (0, None), "{queue}");
+        let ahead = ahead_of_slot_order(&seen.first);
+        let filled = 10 * at as u64;
+        for (_, who, _) in ahead {
+            let recent = matches!(who, Who::Fresh(serial) if serial + 20 >= filled);
+            assert!(recent, "tenure {at}: {queue}");
+        }
+        tailed += usize::from(!ahead.is_empty());
+        early += (seen.victims.iter())
+            .filter(|(_, _, who, _)| ahead.iter().any(|(_, other, _)| other == who))
+            .count();
+    }
+    assert!(
+        tailed >= 5 && early >= 10,
+        "{tailed} restarts, {early} victims"
+    );
+    assert!(
+        summed.lived.first().is_some_and(|least| *least <= 5),
         "{}",
         summed.row()
     );
