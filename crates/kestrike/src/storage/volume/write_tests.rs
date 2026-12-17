@@ -506,12 +506,14 @@ const A_KEY: u8 = 1;
 /// clears to.
 const NEAR_VERSION: CacheVersion = CacheVersion(0x5EED);
 
-/// Fill B's cache version. It is nonzero and differs from the neighbour's, so fill B's member entry carries
-/// neither the value a slot's return clears to nor the neighbour's.
-const REFILL_VERSION: CacheVersion = CacheVersion(0xB5EED);
+/// The cache version of fill A and of fill B. It is nonzero and differs from the neighbour's, so fill B's member
+/// entry carries neither the value a slot's return clears to nor the neighbour's. The two fills share it, so under
+/// fill A's key the stale header differs from fill B's identity in its allocation alone.
+const FILL_VERSION: CacheVersion = CacheVersion(0xB5EED);
 
 /// The bytes of its last unit that a record of fill A's size occupies, as a member entry's byte tail holds them:
-/// the record's header and its payload of two buffers and 100 bytes end 232 bytes past eight whole units.
+/// the record's 132 header bytes and its payload of two buffers and 100 bytes, 32,868 bytes, end 232 bytes past
+/// eight whole units.
 const TAIL: u16 = 232;
 
 /// The count of a slot that a lease publication with no follower published, while its publisher holds the lease:
@@ -538,8 +540,8 @@ const REFILLED: &str = "behind the refill";
 /// placement windows of [`WINDOW`] slots, and a keyed reservation takes the lowest free slot of the window its
 /// key's fingerprint names. The keyed hash therefore decides whether fill A's slot is the one behind the
 /// neighbour's and whether a refill under another key takes fill A's slot again. Each pair fixes one layout. The
-/// scenario asserts of it, as premises, where fill A's slot lies against the neighbour's and whether fill B takes
-/// fill A's slot again; it does not read which window another slot of fill B's lies in.
+/// scenario's premises on it are two: where fill A's slot lies against the neighbour's, and whether fill B takes
+/// fill A's slot again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Layout {
     /// The neighbour's key, fill A's key and the other key name one window: fill A's slot is the one behind the
@@ -724,7 +726,7 @@ struct Snapshot {
 struct Terminal {
     /// The byte range on the media that the terminal's command submitted, read from the device's capture of the
     /// commands it accepted, by the command's token.
-    command: Range<usize>,
+    submitted: Range<usize>,
     /// The write attempt the device recorded for the command, of a written terminal. A terminal of the injected
     /// failed status has none.
     attempt: Option<Attempt>,
@@ -771,8 +773,9 @@ impl Ended {
     /// The snapshots of what a recovery reads in the order the scenario took them: the one ahead of the first
     /// terminal, then the one behind each terminal.
     fn snapshots(&self) -> impl Iterator<Item = &Snapshot> {
-        let behind = self.terminals().map(|terminal| &terminal.recovery);
-        [&self.before].into_iter().chain(behind)
+        [&self.before]
+            .into_iter()
+            .chain(self.terminals().map(|terminal| &terminal.recovery))
     }
 
     /// Whether each terminal, in the terminals' order, recorded a write attempt. The judges walk one window for
@@ -856,7 +859,7 @@ struct Run {
 ///    ledger and a snapshot. The stale-pair control plants its pair ahead of that snapshot, behind a lookup that
 ///    proves fill A's key absent, and its run fails behind the snapshot where the snapshot returns.
 /// 7. The fill service runs over a fill table whose two departed records are the neighbour's and fill A's, and
-///    releases both. Fill B of A's size takes A's extent under the cache version [`REFILL_VERSION`], is published
+///    releases both. Fill B of A's size takes A's extent under fill A's cache version, [`FILL_VERSION`], is published
 ///    and reads back its own bytes through the lease its publication returned. The snapshot behind the refill
 ///    reads two visible keys, the bindings of the three probed keys (the refill's key bound to fill B, the
 ///    neighbour's key to the neighbour, and the remaining probed key to no object) and the membership: the
@@ -963,7 +966,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     // Step 2.
     let len = 2 * BUFFER as usize + 100;
     let stale_payload = bytes(len, 1);
-    let mut a = reserve(&storage, &key(A_KEY), 4, len - 4).expect("premise: fill A's reservation");
+    let mut a = reserve_at(&storage, &key(A_KEY), FILL_VERSION, 4, len - 4)
+        .expect("premise: fill A's reservation");
     let (slot, stale) = (a.id().slot_index(), a.id().record_tag());
     let placed = match layout {
         Layout::Shared => slot == near_slot + 1,
@@ -1069,7 +1073,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             });
             counts_published(&[near_slot], phase);
             siblings.push(Terminal {
-                command: range.clone(),
+                submitted: range.clone(),
                 attempt,
                 recovery: snapshot(dev, phase),
             });
@@ -1143,27 +1147,26 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     // Step 4.
     let before = ahead.unwrap_or_else(|| snapshot(&dev, AHEAD));
 
-    // Step 5.
-    match late {
-        Late::Written => {}
-        Late::Failed => dev.control.fault(header, FAILED),
+    // Step 5. The byte the device is scripted to land the held command's bytes from: the extent's first, under the
+    // off-range control the first behind the command's range, and none in the failed arm.
+    let scripted = match late {
+        Late::Written => Some(extent.start),
+        Late::Failed => {
+            dev.control.fault(header, FAILED);
+            None
+        }
         Late::OffRange => {
             let target = header_range.end as u64;
             dev.control
                 .fault(header, Fault::MisdirectedWrite { target });
+            Some(header_range.end)
         }
-    }
-    let attempt = deliver(&mut dev, header, late != Late::Failed);
-    // The byte the device is scripted to land the held command's bytes from: the extent's first, and under the
-    // off-range control the first behind the command's range.
-    let scripted = match late {
-        Late::OffRange => header_range.end,
-        Late::Written | Late::Failed => extent.start,
     };
+    let attempt = deliver(&mut dev, header, scripted.is_some());
     assert!(
         attempt.as_ref().is_none_or(|attempt| {
             let start = attempt.start as usize;
-            start == scripted && start + attempt.bytes.len() <= extent.end
+            Some(start) == scripted && start + attempt.bytes.len() <= extent.end
         }),
         "premise: the recorded attempt is the held command's, inside fill A's extent from its first byte, or \
          under the off-range control from the first byte behind the command's range"
@@ -1178,8 +1181,8 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     settle(&mut dev.volume, &dev.control);
     // The terminals this run delivers behind the fill's end, by status: the late one, and one written and one
     // failed sibling's where the siblings were held.
-    let written = u64::from(behind) + u64::from(late != Late::Failed);
-    let failed = u64::from(behind) + u64::from(late == Late::Failed);
+    let writes_done = u64::from(behind) + u64::from(scripted.is_some());
+    let writes_failed = u64::from(behind) + u64::from(scripted.is_none());
     let report = dev.volume.report();
     assert_eq!(
         (
@@ -1187,7 +1190,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             report.writes_failed - ended_at.writes_failed,
             (dev.control.attempts().len() - recorded_at_end) as u64
         ),
-        (written, failed, written),
+        (writes_done, writes_failed, writes_done),
         "premise: from the fill's end to the service behind the late terminal the volume applies the terminals \
          this run delivers and no other, and the device records one attempt for each written one and no other"
     );
@@ -1212,7 +1215,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         _ => {}
     }
     let late_terminal = Terminal {
-        command: header_range,
+        submitted: header_range,
         attempt,
         recovery: snapshot(&dev, SERVED),
     };
@@ -1267,7 +1270,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
          and fill A's, and retains none, and every record of the table then reads free"
     );
     let payload = bytes(len, 2);
-    let mut fill = reserve_at(&storage, &refill, REFILL_VERSION, 4, len - 4)
+    let mut fill = reserve_at(&storage, &refill, FILL_VERSION, 4, len - 4)
         .expect("premise: fill B's reservation");
     dev.fill(&mut fill, &payload);
     let lease = fill
@@ -1328,7 +1331,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             key: refill,
             allocation: owner.record_tag(),
             session: dev.volume.tenure_session(),
-            version: REFILL_VERSION.0,
+            version: FILL_VERSION.0,
             deadline_ns: expiry.0,
             lifetime_ms: expiry.1,
             tail: TAIL,
@@ -1384,12 +1387,9 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     );
     let mut keyed = None;
     let read = if mode == Mode::StaleIdentity {
-        // The stale image's own identity: fill A's key, its allocation and its cache version, the 0 that `reserve`
-        // gave it. The session is the tenure's, which both fills share.
         let expected = RawRead {
             key: key(A_KEY),
             allocation: stale,
-            version: 0,
             ..TestVolume::request(pool, owner, &refill)
         };
         let op = (dev.volume.read_raw(&expected, u64::MAX)).expect("premise: the read is admitted");
@@ -1614,10 +1614,10 @@ fn terminals_move_their_own_bytes_alone(ended: &Ended) {
             let at = attempt.start as usize;
             assert_eq!(
                 at..at + attempt.bytes.len(),
-                terminal.command,
+                terminal.submitted,
                 "{window}, a written terminal's recorded attempt lies off its command's range"
             );
-            let range = &mut expected[terminal.command.clone()];
+            let range = &mut expected[terminal.submitted.clone()];
             assert!(
                 *range != attempt.bytes[..],
                 "premise: a written command's bytes differ from the bytes its range held"
@@ -1884,10 +1884,10 @@ fn negative_control_a_count_planted_to_zero_before_late_siblings_fails_the_no_ov
     count_planted_to_zero(Sibling::AfterEnd);
 }
 
-/// The read after the landing expects the stale image's own identity, fill A's key, allocation and cache version,
-/// the state in which the header's identity check admits the stale image: the read delivers bytes of fill A's
-/// payload from the extent fill B owns, which the scenario asserts as the control's premise. The control takes
-/// that one read and no keyed read, so it judges the read alone.
+/// The read after the landing expects the stale image's own identity, fill A's key and allocation, the state in
+/// which the header's identity check admits the stale image: the read delivers bytes of fill A's payload from the
+/// extent fill B owns, which the scenario asserts as the control's premise. The control takes that one read and
+/// no keyed read, so it judges the read alone.
 #[test]
 #[should_panic(expected = "a read of the reused extent was not refused by identity with no byte")]
 fn negative_control_a_read_that_expects_the_stale_identity_fails_the_refusal_judgment() {
@@ -1978,8 +1978,8 @@ fn negative_control_a_member_s_tail_changed_behind_the_terminal_fails_the_recove
 /// equal-length range next behind the command's own, inside fill A's extent, leaves the command's own range
 /// holding what it held and reports the write complete. The hold, its release and the recovery judgment pass on
 /// that run, and the media behind the terminal equals its earlier reading with the recorded attempt applied where
-/// the device recorded it. The control asserts those as its premises: a judgment that took the attempt's place
-/// from the attempt alone would pass. The media judgment fails on the attempt's range, in the run's one window.
+/// the device recorded it. The control asserts those as its premises, which hold the run to differ from a passing
+/// one in the attempt's place alone. The media judgment fails on the attempt's range, in the run's one window.
 #[test]
 #[should_panic(expected = "a written terminal's recorded attempt lies off its command's range")]
 fn negative_control_a_landing_scripted_off_its_command_s_range_fails_the_media_judgment() {
@@ -2003,7 +2003,7 @@ fn negative_control_a_landing_scripted_off_its_command_s_range_fails_the_media_j
     let landed = attempt.start as usize..attempt.start as usize + attempt.bytes.len();
     assert_eq!(
         (landed.start, landed.len()),
-        (late.command.end, late.command.len()),
+        (late.submitted.end, late.submitted.len()),
         "premise: the device recorded the attempt on the equal-length range next behind the command's own"
     );
     let mut applied = before.media.clone();
