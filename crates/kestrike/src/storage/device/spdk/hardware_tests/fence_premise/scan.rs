@@ -178,10 +178,10 @@ impl Scans {
     ///
     /// `disk` holds no outstanding command, and once a read of a scan failed, which `halted` holds, the caller
     /// submits nothing more through `disk`. The caller keeps the two duties of [`read_units`] for every driver, a
-    /// simulated device's among them. On an unwind out of this call it aborts the process, or lets no call of the
-    /// driver or of a simulated device's control run a command again before the arena is dropped. Behind a failed
-    /// read it ends `disk` through a proven stop before the arena unmaps, or, for a simulated device, makes no
-    /// further call of the driver or of its control.
+    /// simulated device's among them. On an unwind out of this call it aborts the process, or never again lets a
+    /// call of the driver or of a simulated device's control run a command of that device, neither before the
+    /// arena is dropped nor behind it. Behind a failed read it ends `disk` through a proven stop before the arena
+    /// unmaps, or, for a simulated device, never again calls the driver or a control of it.
     ///
     /// # Panics
     ///
