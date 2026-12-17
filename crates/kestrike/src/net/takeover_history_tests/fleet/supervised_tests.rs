@@ -425,6 +425,62 @@ fn an_end_and_a_final_status_of_one_volume_leave_the_core_and_keeper_of_another_
     ));
 }
 
+/// A process whose tenure the fleet tears down with no next incarnation queued ends for its supervisor at once,
+/// and the process its host next runs for the cell takes a start of its own from the core. Two runs of root 1
+/// hold it: the ended handoff, where H4 hands s6 over and later takes it back, and the planned handoff to a
+/// target whose attach ends, where H0 hands s3 over and later takes it back. In each the outgoing owner's exit
+/// is `Stopped`: its supervisor reads the end under that label with no final status left, and the host's next
+/// entry of the shard's log is a start under a greater incarnation that carries the label. The host's tenure
+/// behind its takeover therefore runs under another run than the tenure the transfer stopped.
+#[test]
+fn an_owner_a_committed_transfer_stopped_ends_at_once_and_its_host_s_next_process_takes_a_new_start()
+ {
+    let runs = [
+        (Config::handoff_ended(1), hosts::HANDOFF_CELL, 1005),
+        (Config::planned_handoff_ended(1), hosts::HANDED, H0),
+    ];
+    for (config, cell, host) in runs {
+        let report = run_shared(&config).expect("a run inside the limits");
+        assert_eq!(starting_order(&report), None, "{}", report.summary());
+        let shard = &report.shards[cell];
+        let own: Vec<Supervised> = (shard.supervised.iter())
+            .filter(|entry| entry.host().get() == host)
+            .copied()
+            .collect();
+        let stopped = |entry: &Supervised| {
+            matches!(
+                entry,
+                Supervised::End {
+                    label: Some(Ended::Stopped),
+                    unpublished: false,
+                    ..
+                }
+            )
+        };
+        let at = own.iter().position(stopped);
+        let at = at.unwrap_or_else(|| panic!("no end under Stopped: {own:?}"));
+        let [
+            Supervised::End {
+                incarnation: ended, ..
+            },
+            Supervised::Start {
+                incarnation: next,
+                ended: Some(Ended::Stopped),
+                ..
+            },
+            ..,
+        ] = own[at..]
+        else {
+            panic!("{own:?}");
+        };
+        assert!(next > ended, "{next:?} follows {ended:?}");
+        let hosts: Vec<u64> = (shard.activated.iter())
+            .map(|(_, host)| host.get())
+            .collect();
+        assert_eq!(hosts, [host, host], "the boot's tenure and the takeover's");
+    }
+}
+
 /// `config`'s seeded fleet with its hosts started.
 fn hosted(config: &Config) -> Fleet<'_> {
     let mut draws = Draws::record(config.root);

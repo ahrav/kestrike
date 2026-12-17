@@ -12,7 +12,8 @@
 //! The core's wake is not a second timer of the fleet.
 //!
 //! What the fleet models of a process and what it leaves out. A process ends where the fleet starts its next
-//! incarnation, where a kill drops it ([`Fleet::kill`]), or with its host; the supervisor reads the end there,
+//! incarnation, where a kill drops it ([`Fleet::kill`]), where the fleet tears its tenure down and queues no next
+//! incarnation of it ([`Fleet::end_process`]), or with its host; the supervisor reads the end there,
 //! under the label of the exit the fleet read from the incarnation ([`Fleet::note_exit`]) and under none for a
 //! kill. A hold, a park and a standby wait stand between an incarnation's exit and the next start as the fleet's
 //! own states, so the time between an exit and its end's reading is the fleet's and not the policy's backoff. A
@@ -155,6 +156,9 @@ struct Child {
     /// The label of the child's own exit once the fleet read one ([`Fleet::note_exit`]): none while the child
     /// runs, and none at its end for a child a kill ended.
     exit: Option<Ended>,
+    /// Whether a takeover deposed the tenure the child runs ([`Fleet::depose_child`]): the end the fleet reads
+    /// where that tenure withdraws is this child's, and no child's that started behind it.
+    deposed: bool,
 }
 
 /// One volume's supervisor on one host.
@@ -316,6 +320,7 @@ impl Fleet<'_> {
             stamp,
             behind,
             exit: None,
+            deposed: false,
         });
         drop(supervisors);
         self.cells[at]
@@ -378,6 +383,44 @@ impl Fleet<'_> {
                 self.note_exit(member, at, &records);
             }
             Returned::Tenure(..) | Returned::Waits(_) => {}
+        }
+    }
+
+    /// Gives the supervisor of `member`'s process for cell `at` the end of its child at once, under the label of
+    /// `exit` ([`Fleet::end_child`]): the end of a process whose tenure the fleet tore down and whose next
+    /// incarnation its queue does not run, as the owner that a committed transfer stopped. The process the host
+    /// next runs for the cell, a standby's wait or its takeover, then takes a start of its own from the core
+    /// ([`Fleet::run_or_start`]) with a greater incarnation, and its statuses carry that label. A supervisor that
+    /// holds no child reads no end.
+    pub(super) fn end_process(&self, member: usize, at: usize, exit: &Exit) {
+        self.note_exit(member, at, exit);
+        self.end_child(member, at, None);
+    }
+
+    /// Marks the child of `member`'s supervisor for cell `at` as the one whose tenure a takeover deposed. The
+    /// tenure steps on under its host until it withdraws, and [`Fleet::end_deposed`] then ends this child and no
+    /// other.
+    pub(super) fn depose_child(&self, member: usize, at: usize) {
+        let mut supervisors = self.supervisors.borrow_mut();
+        let child = supervisors.get_mut(&(member, at));
+        if let Some(child) = child.and_then(|of| of.child.as_mut()) {
+            child.deposed = true;
+        }
+    }
+
+    /// The end of the process of `member`'s deposed tenure of cell `at`, which withdrew with `exit`
+    /// ([`Fleet::end_process`]). The supervisor reads it where its child is the one that tenure ran
+    /// ([`Fleet::depose_child`]). A child that started behind the deposed one is another process: the supervisor
+    /// read the deposed child's end at that start, and this exit is not that child's.
+    pub(super) fn end_deposed(&self, member: usize, at: usize, exit: &Exit) {
+        let supervisors = self.supervisors.borrow();
+        let child = supervisors
+            .get(&(member, at))
+            .and_then(|of| of.child.as_ref());
+        let deposed = child.is_some_and(|child| child.deposed);
+        drop(supervisors);
+        if deposed {
+            self.end_process(member, at, exit);
         }
     }
 

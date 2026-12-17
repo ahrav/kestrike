@@ -1175,6 +1175,7 @@ impl Fleet<'_> {
         {
             live.push(Some(deposed));
             self.deposed.push((at, holder));
+            self.depose_child(holder, at);
         }
     }
 

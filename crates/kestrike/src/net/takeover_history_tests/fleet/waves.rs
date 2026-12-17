@@ -916,6 +916,9 @@ impl<'c> Fleet<'c> {
             self.reread_hosts(at);
             let serving = live[at].take().expect("the stopped tenure");
             let tenure = serving.tenure;
+            // The outgoing owner's process is over, and no next incarnation of it is queued. The cell's holder
+            // is still that owner here, ahead of the target-dies cell's change of it.
+            self.end_process(self.cells[at].holder, at, &crate::host::Exit::Stopped);
             let _ = self.tear_down(at, serving);
             self.release_watches(at);
             self.waves.log.borrow_mut().transfers[index].stopped = Some((round, tenure));

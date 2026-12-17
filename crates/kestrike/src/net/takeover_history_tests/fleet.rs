@@ -4844,9 +4844,10 @@ impl<'c> Fleet<'c> {
             let Some(serving) = slot.take_if(|serving| serving.withdrawn) else {
                 continue;
             };
-            // The supervisor reads the end of the deposed tenure's process under the label of its exit.
+            // The deposed tenure's process is over: its supervisor reads the end at once, under the label of
+            // its exit, where its child is still the one that tenure ran.
             let deposed = crate::host::Exit::Deposed;
-            self.note_exit(member, at, serving.duty_exit.as_ref().unwrap_or(&deposed));
+            self.end_deposed(member, at, serving.duty_exit.as_ref().unwrap_or(&deposed));
             self.tear_down(at, serving);
             let resumed = self.resumed.iter().rev().find(|(of, _)| *of == member);
             let rounds = resumed.map_or(0, |&(_, round)| self.round - round);
@@ -5069,9 +5070,13 @@ impl<'c> Fleet<'c> {
                 .is_some()
                 .then(|| self.serving_status(&serving, (at, member), t, flat));
             let tenure = serving.tenure;
-            // The supervisor reads the end of the tenure's process under the label of the exit its turn named.
-            if let Some(exit) = &serving.duty_exit {
-                self.note_exit(member, at, exit);
+            // The supervisor reads the end of the tenure's process under the label of the exit its turn named:
+            // at once behind a `Deposed` exit, which no next incarnation follows, and at the process's next
+            // start otherwise.
+            match &serving.duty_exit {
+                Some(exit @ crate::host::Exit::Deposed) => self.end_process(member, at, exit),
+                Some(exit) => self.note_exit(member, at, exit),
+                None => {}
             }
             let shut = self.tear_down(at, serving);
             self.release_watches(at);

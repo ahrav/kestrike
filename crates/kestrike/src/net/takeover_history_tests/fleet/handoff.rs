@@ -226,6 +226,8 @@ impl<'c> Fleet<'c> {
         if exit == Some(Exit::Stopped) {
             live[at].as_mut().expect("the serving tenure").duty_exit = Some(Exit::Stopped);
             let serving = live[at].take().expect("the serving tenure");
+            // The outgoing owner's process is over, and no next incarnation of it is queued.
+            self.end_process(self.cells[at].holder, at, &Exit::Stopped);
             let _ = self.tear_down(at, serving);
             self.release_watches(at);
         }
