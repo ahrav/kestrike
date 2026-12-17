@@ -2469,6 +2469,78 @@ fn a_last_start_behind_a_clean_stop_and_an_entered_start_with_no_open_stands_beh
     );
 }
 
+/// A start is interrupted where the start it stands behind left no clean stop, and an end record of status 0
+/// alone reads as one. An end record of a failure, which an owner's command writes behind a tenure that ended
+/// in error, and no end record, which a killed command leaves, both leave the start behind them interrupted:
+/// `check` then judges the cycle and passes no standing line through unjudged.
+#[test]
+fn a_start_behind_a_failed_end_record_or_none_is_interrupted_and_one_behind_a_clean_stop_is_not() {
+    for status in [Some(0), Some(1), None] {
+        let row = format!("the end record of start 1 reads status {status:?}");
+        let given = Given::default();
+        let cycle = Cycle::new();
+        let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (first, filled, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+            let filled = fill(exercise, &given);
+            kill.store(status != Some(0), Ordering::Release);
+            filled
+        });
+        assert_eq!(filled, (0, String::new()), "{row}");
+        let ended = match status {
+            Some(0) => {
+                assert_eq!(first.stopped, Stopped::Clean, "{row}: {first:?}");
+                Some(Ended::Clean)
+            }
+            Some(_) => Some(Ended::Failed),
+            None => None,
+        };
+        if let Some(ended) = ended {
+            let end = end_record(base, 1, ended);
+            state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
+        }
+        assert_eq!(
+            super::super::cell::exercise::end_status(dir, 1, base),
+            Ok(status),
+            "{row}"
+        );
+        let listed = || {
+            let (_, opening) = last_open(exercise, &exercise.snapshot().unwrap()).unwrap();
+            let all = Interrupted::all(dir, base, (2, &opening)).unwrap();
+            all.iter().map(|start| start.ordinal).collect::<Vec<u64>>()
+        };
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &fresh);
+        let (second, (older, plain, tapped), _) =
+            tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+                (listed(), standing_check(exercise), check(exercise))
+            });
+        assert_eq!(second.open, Opened::Warm, "{row}: {second:?}");
+        let report = cycle.report(2);
+        if status == Some(0) {
+            assert_eq!(older, Vec::<u64>::new(), "{row}: a clean stop");
+            assert_eq!(
+                tapped, plain,
+                "{row}: behind a clean stop the check prints the standing check's lines"
+            );
+            assert_eq!(report.get("interrupted"), None, "{row}: {report}");
+            continue;
+        }
+        assert_eq!(older, [1], "{row}: start 2 stands behind an interruption");
+        assert_eq!(
+            (&report["interrupted"], &report["interruptions"]),
+            (&json!(1), &json!(1)),
+            "{row}: the check judged the cycle against the interrupted start 1: {report}"
+        );
+        assert!(
+            report.get("missed_noted").is_some() && report.get("owed").is_some(),
+            "{row}: the report holds the judgment's counts: {report}"
+        );
+    }
+}
+
 fn carried(dir: &Path, kind: &str, (from, to): (u64, u64)) {
     let text = state::read(dir, &record_name(kind, from)).unwrap();
     let mut value: Value = serde_json::from_str(text.expect("the record").trim_end()).unwrap();
