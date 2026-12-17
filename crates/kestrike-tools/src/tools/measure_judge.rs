@@ -351,7 +351,8 @@ fio-run's first read of its identity to the second, and keeps every directory th
 of --device, --fio, --job, --output and --receipt passes through, a directory reached through a
 symbolic link included, and the file that --fio resolves to, writable by no account other than
 the operator's and root's during the
-run: fio-run opens --device and starts --fio by name, fio opens DEVICE, --job and --output by name,
+run: fio-run opens --device and starts --fio through /usr/bin/env by name, fio opens DEVICE, --job
+and --output by name,
 and fio-run makes --job, --output and the .part name, checks those names and --receipt, links the
 .part name to --receipt, removes the .part name and --receipt and syncs the directories of --output
 and --receipt by name, so another account that can rename or replace a directory on those paths
