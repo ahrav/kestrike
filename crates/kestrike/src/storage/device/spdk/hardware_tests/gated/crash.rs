@@ -362,16 +362,18 @@ fn refill(
 /// `streamed` refills, behind the pattern's last act, each key that [`filled`] reads from the ledger, at its row's
 /// version: `given.rounds` rounds with one `pause` of `given.pace_ms` between two refills and none behind the
 /// last, until a call ends with no reply. It holds the ledger from its first refill to its return, so it sleeps
-/// no pace with the ledger held behind a stream it sent whole. It sends no refill once [`Noted::lost`] is
-/// raised, which it reads ahead of the ledger, ahead of each pause and ahead of each refill, behind that
-/// refill's pause: behind a watcher that ended with an error no relay follows, so the stream's further refills
-/// would serve no instant, and a pace slept with the ledger held would serve none either.
+/// no pace with the ledger held behind a stream it sent whole. It samples [`Noted::lost`] ahead of the ledger,
+/// ahead of each pause and ahead of each refill, behind that refill's pause, and begins no pause and no refill
+/// behind a read that finds the flag raised: behind a watcher that ended with an error no relay follows, so
+/// the stream's further refills would serve no instant, and a pace slept with the ledger held would serve none
+/// either. The flag is sampled and not held: a refill whose read came ahead of the watcher's error is sent,
+/// and keeps its row behind the owner's acknowledgment.
 ///
 /// # Errors
 ///
 /// Before the first refill, `streamed` checks that the reopened ledger contains exactly the pattern's acts in
-/// order, each under the connected session. `streamed` returns an error on a mismatch, an error where the
-/// watcher's relay is lost, and propagates errors from [`refill`].
+/// order, each under the connected session. `streamed` returns an error on a mismatch, an error where a read
+/// of [`Noted::lost`] finds the watcher's relay lost, and propagates errors from [`refill`].
 pub(super) fn streamed<C: Call>(
     exercise: &Exercise,
     given: &Given,
@@ -473,7 +475,8 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 /// owed. The watcher and the settlement take a record only under the session of the last start's open record.
 /// Behind a pattern or a stream that it sent whole, a fill at a held instant or behind its published ask waits
 /// for the relay to its limit; a streaming fill whose ask could not be published waits for no relay and sends
-/// no stream, and a stream sends no further refill once the watcher ended with an error.
+/// no stream, and a stream begins no refill and no pause behind a read that finds the watcher ended with an
+/// error, while a refill whose read came ahead of that error is sent and keeps its row.
 ///
 /// It exits 2 for a state directory it cannot hold, where the standing fill exits 2, where the start history,
 /// the last start's armed record or its open record is refused, where `given` is not what the last start was
@@ -1719,7 +1722,7 @@ fn changed(dir: &Path, base: &Base, (last, keys): (u64, u64)) -> Result<bool, St
 ///
 /// It returns `None` where the cycle's last start stands behind no interruption (no earlier accepted open, or
 /// one whose tenure ended in a clean stop), was given no instant, and the listing of the cycle's reuse records
-/// reads and no record of them names a hit
+/// and each record of them reads and none of them names a hit
 /// with other bytes. Else it reads the records of every interrupted start of the cycle, the reuse record of
 /// every recovery of the cycle, the ledger and the standing check's report, rewrites the report
 /// `cell-check.<ordinal>` as [`ruled`] returns it, and returns the `RESULT` object and the `CLOCK` text to
