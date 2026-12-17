@@ -178,9 +178,9 @@ printf '%q sha256 %s codegen-units=1 %s\n' "$copy" "$digest" "$(rustc --version)
   keeps its lock until the entry `cell-unstopped` stands in the state directory, and leaves the entry. Under
   it every command that is given that state directory and binds the volume is refused in that boot; a
   command given another state directory, another host the volume is attached to, and the cell's `fill` and
-  `check` read no mark, so the operator keeps them off the volume by hand. A reboot of the host lifts the
-  entry, or the operator's removal of it once `fio-run` and every fio process it started have exited and no
-  process holds the node.
+  `check` read no mark, so the operator keeps them off the volume by hand, from ahead of the run until
+  `fio-run` and every fio process it started have exited and no process holds the node. A reboot of the
+  host lifts the entry, or the operator's removal of it once they have exited and no process holds the node.
 - The block copies the executable once, to a fresh name in `into` that opens with `.measure-io2.`, and sets
   that staged file's mode to 0755 itself, whatever the caller's mask. It lists the cases, runs the probe
   and takes the digest on the staged file, and publishes it as a hard link under the copy's name. The link
