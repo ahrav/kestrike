@@ -5,7 +5,9 @@
 //!
 //! - READ-FIRST: A start that runs its bind step reads ahead of its driver bind, through the kernel's block
 //!   node; a start that reuses a standing bind runs no bind step and reads nothing. Where the node gives no
-//!   read, the start's owner reads through the driver it attached, ahead of handing that driver to the cache.
+//!   read, the start's owner reads through the driver it attached, ahead of handing that driver to the cache;
+//!   on a cell that driver stands under the medium gate at this tree and refuses each such read, so the road
+//!   reads over the simulated disk alone and a cell's report states the pieces unread.
 //!   On either road the reading precedes every write of the start and passes through no serving owner. Its
 //!   report is written and synced under a staging name, renamed over the report's name, and the directory is
 //!   synced, each before the cache opens; a reading whose publish fails at any of those steps takes the

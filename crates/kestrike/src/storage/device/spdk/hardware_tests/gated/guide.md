@@ -343,6 +343,13 @@ the fence on hardware: the driver refuses each of its reads, the report states t
 reads `check:reading`, never a pass. Over the simulated disk the adapter's driver has no medium gate, and the
 road reads. A road that reads behind the gate pass and ahead of the cache's first write is not built.
 
+Further limits of the reading. Where the attached driver takes a read and never reports its completion, the
+read holds the owner until the start's limit ends the owner's unit. The reader holds a record of up to 256 MiB
+as its decoded lines, inside the replay's budget of pieces and attaches. The record, the report and the start
+and tenure records are the cell's own files in a state directory of mode 0700 that the command's user owns:
+the reading and the check hold them to each other, and claim nothing against an actor who writes that
+directory as its owner.
+
 On either road the reading precedes every write of the second start and passes through no serving owner. The
 first runs ahead of the bind that gives the owner its driver, and the second ahead of the cache's hold of that
 driver. The report is replaced by the cell's own publish of a record: the report is written and synced under a
@@ -367,7 +374,7 @@ published: the reading tells the two counts and removes `cell-reading`, and `che
 | `settled` | the count of the pieces the reading must read: the settled pieces, and the pieces of a judged unit that no completed write stands under |
 | `unjudged` | the count of the pieces that the reading does not judge: the pieces a failed write opened, the pieces under one unresolved write that no completed write stands under, outside a judged unit, and the pieces `neither` counts |
 | `overlapped` | the count of the pieces under two or more unresolved writes. The reading does not read them: they are no trial, and are counted apart from `settled` and from `unjudged` |
-| `whole` | the numbers of the unresolved writes that the reading compared as one unit, each qualified by the profile of its attach; their count is the count of trials of a write unit, less the writes `same` lists |
+| `whole` | the numbers of the unresolved writes that the reading compared as one unit, each qualified by the profile of its attach; their count is the count of trials of a write unit, less the writes `same` lists, where the reading read every piece (`read` equals `settled`): the lists state the rule the replay gives each write, and `read`, `failed` and `unread` state what the road read |
 | `same` | of the writes in `whole`, the numbers of those whose old and new image are equal: under each of the write's pieces a completed write's piece of the same length and digest stands, as where the capture of a checkpoint writes a unit again with the bytes it holds. Such a comparison checks integrity, that the unit's bytes stand, and is no trial of the atomic unit |
 | `by_piece` | the numbers of the unresolved writes that the reading compared at each settled piece alone: a write the profile does not qualify, and one that shares a piece with another unresolved write, for its pieces under no other. Such a range is the application's verdict on its bytes and no trial of a write unit |
 | `profiles` | what the record's `profile` lines state, one for each attach of the recorded tenure, in their order, as they stand: null, or the profile's facts. The reading judges nothing by them |

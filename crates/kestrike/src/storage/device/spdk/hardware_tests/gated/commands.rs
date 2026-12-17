@@ -277,7 +277,9 @@ impl Steps for Worded {
 
     /// A start that finds its cycle's writes record reads the device through the kernel's node here, ahead of
     /// the driver bind, which takes the node away. [`worded`] builds the reading for such a start alone. The
-    /// reading's outcome stands in its report and never ends the bind.
+    /// reading's outcome stands in its report and ends no bind here. One case ends a start behind its reading:
+    /// a read that holds the node past the start's wait leaves the node open, and the binder's own check for
+    /// users of the device then refuses the bind.
     fn bind(
         &self,
         serial: &str,
