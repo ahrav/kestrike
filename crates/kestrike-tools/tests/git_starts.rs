@@ -69,7 +69,7 @@ const MAKERS: &[(&str, &str)] = &[
     ("src/tools/native_install/cleared.rs", "cleared"),
     ("src/tools/pre_push_checks/worktree.rs", "checks_in"),
     ("src/tools/reach_measure/hold.rs", "held"),
-    ("src/tools/suite_with_selection/runner.rs", "run"),
+    ("src/tools/suite_with_selection/runner.rs", "entered"),
     ("src/tools/weaken_orderings/execute.rs", "supervised"),
     ("src/tools/weaken_orderings/run.rs", "differs"),
     ("src/tools/weaken_orderings/run.rs", "run"),
