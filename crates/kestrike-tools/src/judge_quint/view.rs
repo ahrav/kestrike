@@ -21,6 +21,7 @@ pub(super) struct NativeView {
 impl NativeView {
     pub(super) fn load(top: &Path) -> Result<Self, Error> {
         let source = top.join("quint");
+        let path = source.join(session::MODEL);
         let value = |refusal: crate::quint_check::Refusal| Error::Value(refusal.to_string());
         let loaded = DISPATCH.load_cases(&source);
         let session = match &loaded {
@@ -28,11 +29,11 @@ impl NativeView {
                 let model = loaded
                     .model("session")
                     .ok_or_else(|| Error::Value("the load holds no session model".into()))?;
-                SessionModel::new(model).map_err(value)?
+                SessionModel::new(model, &path).map_err(value)?
             }
             Err(_) => {
-                let model = read_model(&source.join("session.qnt")).map_err(value)?;
-                SessionModel::new(&model).map_err(value)?
+                let model = read_model(&path).map_err(value)?;
+                SessionModel::new(&model, &path).map_err(value)?
             }
         };
         let constants = Value::Object(object(session::CONSTANTS.iter().copied()));

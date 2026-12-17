@@ -23,6 +23,13 @@ fn deliver(stream: &mut dyn Write, bytes: &[u8]) -> io::Result<()> {
     stream.flush()
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        unused_variables,
+        reason = "the commands that read `top` and `environ` build on Linux alone"
+    )
+)]
 fn judged(top: &Path, values: &Values, environ: &Environ, results: Option<&[u8]>) -> Output {
     match values.get("command").and_then(OsStr::to_str) {
         #[cfg(target_os = "linux")]

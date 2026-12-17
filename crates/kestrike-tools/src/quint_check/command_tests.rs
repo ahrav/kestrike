@@ -11,12 +11,13 @@ use regex::Regex;
 
 use super::*;
 use crate::fixtures::tests::script;
+use crate::gameday::test_support::within_deadline;
 use crate::json::parse_unique;
 use crate::measurement_frame::test_support::{Opens, shell_word};
 use crate::paths::tests::Scratch;
 use crate::process::Held;
 use crate::quint_check::case_tests::{array, object, text, texts};
-use crate::quint_check::dispatch::Module;
+use crate::quint_check::dispatch::{Module, WitnessModel};
 use crate::quint_check::{CaseFields, Family, InputTexts, Refusal, Traces, recorded_tests};
 
 const DOCUMENT: &str = include_str!("command_recorded.json");
@@ -50,7 +51,10 @@ static DATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static MADE_MODULE: Module = Module {
-    witness_model: Some(MODEL),
+    witness_model: Some(WitnessModel {
+        file: MODEL,
+        bare_names: true,
+    }),
     cases: listed,
 };
 static MADE: Family = Family {
@@ -159,25 +163,80 @@ fn made_run<'r>(
     }
 }
 
+/// Each row's Git stand-in expects `git -C <source> rev-parse HEAD` and
+/// `git -C <source> status --porcelain --untracked-files=no`. `head_read` gives each stand-in a
+/// prologue that logs the tool's Git arguments to `words` and passes on the arguments the
+/// stand-in expects.
+fn head_read(standin: &str, words: &Path) -> String {
+    let body = standin
+        .strip_prefix("#!/bin/sh\n")
+        .expect("a stand-in is a script of /bin/sh");
+    let read = HEAD_READ.replace("{words}", &shell_word(words));
+    format!("#!/bin/sh\n{read}\n{body}")
+}
+
+const HEAD_READ: &str = concat!(
+    "if [ \"$#\" -eq 6 ] && [ \"$1 $3 $4 $5 $6\" = \"-C show-ref --verify --hash HEAD\" ]; then ",
+    "printf '%s\\n' \"$*\" >> {words}; set -- -C \"$2/quint\" rev-parse HEAD; ",
+    "elif [ \"$#\" -eq 5 ] && [ \"$1 $3 $4 $5\" = \"-C status --porcelain --untracked-files=no\" ]; ",
+    "then printf '%s\\n' \"$*\" >> {words}; set -- -C \"$2/quint\" \"$3\" \"$4\" \"$5\"; fi",
+);
+
+const GIT_WORDS: &str = "git-words";
+
+fn git_reads(top: &Path) -> [String; 2] {
+    let top = paths::resolve(top).unwrap();
+    [
+        format!("-C {} show-ref --verify --hash HEAD\n", top.display()),
+        format!(
+            "-C {} status --porcelain --untracked-files=no\n",
+            top.display()
+        ),
+    ]
+}
+
 fn private_dir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }
 
-fn laid_out(row: &Value) -> (Scratch, Scratch, String) {
-    let scratch = Scratch::new("quint-command");
-    let top = Scratch::new("quint-command-top");
-    private_dir(&scratch.0.join("bin"));
-    for (path, standin) in object(member(row, "standins")).iter() {
-        let standin = text(standin).replace("{scratch}", &shell_word(&scratch.0));
-        script(&scratch.0.join(path.to_str().unwrap()), &standin);
+/// `placed` writes only after [`paths::plain`] accepts every `standins` and `entries` key of `row`.
+///
+/// # Errors
+///
+/// `placed` reports the first key that [`paths::plain`] rejects, checking `standins` before
+/// `entries`. `scratch` is unchanged.
+fn placed(scratch: &Path, words: &Path, row: &Value) -> Result<(), String> {
+    let standins = object(member(row, "standins"));
+    let entries = object(member(row, "entries"));
+    for (kind, keys) in [("stand-in", standins), ("entry", entries)] {
+        for (key, _) in keys.iter() {
+            paths::plain(Path::new(key.to_str().unwrap()))
+                .map_err(|outside| format!("{kind} key {outside}"))?;
+        }
     }
-    for (path, entry) in object(member(row, "entries")).iter() {
-        let path = scratch.0.join(path.to_str().unwrap());
+    private_dir(&scratch.join("bin"));
+    for (path, standin) in standins.iter() {
+        let standin = text(standin).replace("{scratch}", &shell_word(scratch));
+        script(
+            &scratch.join(path.to_str().unwrap()),
+            &head_read(&standin, words),
+        );
+    }
+    for (path, entry) in entries.iter() {
+        let path = scratch.join(path.to_str().unwrap());
         match entry {
             Value::Null => private_dir(&path),
             entry => fs::write(&path, text(entry)).unwrap(),
         }
     }
+    Ok(())
+}
+
+fn laid_out(row: &Value) -> (Scratch, Scratch, String) {
+    let scratch = Scratch::new("quint-command");
+    let top = Scratch::new("quint-command-top");
+    placed(&scratch.0, &top.0.join(GIT_WORDS), row)
+        .unwrap_or_else(|refusal| panic!("{}: {refusal}", text(member(row, "name"))));
     private_dir(&top.0.join("quint"));
     let mut model = String::new();
     if let Value::Array(names) = member(row, "cases") {
@@ -275,22 +334,24 @@ fn ran_within(row: &Value, bound: Duration) -> Ran {
 
 fn masked(ran: &Ran, bytes: &[u8]) -> String {
     let source = paths::resolve(&ran.top.0.join("quint")).unwrap();
+    let top = paths::resolve(&ran.top.0).unwrap();
     let written = String::from_utf8(bytes.to_vec()).expect("the entry writes UTF-8");
     let written = written
         .replace(scratch_text(&ran.scratch), "{scratch}")
-        .replace(source.to_str().unwrap(), "{source}");
+        .replace(source.to_str().unwrap(), "{source}")
+        .replace(top.to_str().unwrap(), "{top}");
     RANDOM
         .replace_all(&written, "kestrike-quint-{random}")
         .into_owned()
 }
 
-fn tree(ran: &Ran) -> Vec<String> {
+fn tree(scratch: &Path) -> Vec<String> {
     let mut listed = Vec::new();
-    let mut pending = vec![ran.scratch.0.clone()];
+    let mut pending = vec![scratch.to_owned()];
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(&directory).unwrap() {
             let path = entry.unwrap().path();
-            let relative = path.strip_prefix(&ran.scratch.0).unwrap().to_str().unwrap();
+            let relative = path.strip_prefix(scratch).unwrap().to_str().unwrap();
             let relative = RANDOM.replace_all(relative, "kestrike-quint-{random}");
             if fs::symlink_metadata(&path).unwrap().is_dir() {
                 listed.push(format!("{relative}/"));
@@ -323,7 +384,8 @@ fn line(name: &str) -> &'static str {
         }
         "java-exits-1" => "java -version returned exit status 1",
         "no-git-on-the-path" => {
-            "git -C {source} rev-parse HEAD did not start: No such file or directory (os error 2)"
+            "git -C {top} show-ref --verify --hash HEAD did not start: No such file or directory \
+             (os error 2)"
         }
         "quint-version-that-is-no-utf-8" => {
             "the output of {scratch}/quint --version is no UTF-8: invalid utf-8 sequence of 1 bytes \
@@ -376,7 +438,7 @@ fn holds(name: &str) -> Ran {
         assert_eq!(stderr, recorded, "{name}: standard error");
     }
     assert_eq!(
-        tree(&ran),
+        tree(&ran.scratch.0),
         texts(member(row, "tree")),
         "{name}: the scratch listing"
     );
@@ -436,6 +498,7 @@ fn holds(name: &str) -> Ran {
         Value::Null => None,
         results => Some(text(results).to_owned()),
     };
+    let written = results.is_some();
     if differs("java-streams") {
         let results = results.unwrap();
         let swapped = results.replace(r#""runtime": "out\nerr\n""#, r#""runtime": "err\nout\n""#);
@@ -446,6 +509,15 @@ fn holds(name: &str) -> Ran {
         assert_eq!(Some(swapped), recorded_results, "{name}: results.json");
     } else {
         assert_eq!(results, recorded_results, "{name}: results.json");
+    }
+    let started = fs::read_to_string(ran.top.0.join(GIT_WORDS)).unwrap_or_default();
+    let reads = git_reads(&ran.top.0);
+    let both = reads.concat();
+    if written {
+        assert_eq!(started, both, "{name}: the words of the tool's Git reads");
+    } else {
+        let part = started.is_empty() || started == reads[0] || started == both;
+        assert!(part, "{name}: the words of the tool's Git reads: {started}");
     }
     ran
 }
@@ -622,7 +694,7 @@ fn a_failed_start_ends_with_exit_1_and_no_record() {
     hold_each(FAILED_STARTS);
     let noted = with_standin("quint", "#!/bin/sh\necho 'a note' >&2\nexit 3\n");
     let git = "#!/bin/sh\ncase \"$3\" in\nrev-parse) echo 0; /bin/rm \"$0\" ;;\nesac\n";
-    let status = "git -C {source} status --porcelain --untracked-files=no did not start: No such \
+    let status = "git -C {top} status --porcelain --untracked-files=no did not start: No such \
                   file or directory (os error 2)";
     for (row, stderr) in [
         (
@@ -830,10 +902,10 @@ fn refused_with(ran: Ran, refusal: &str) {
 }
 
 fn status_of(top: &Path) -> String {
-    let source = paths::resolve(&top.join("quint")).unwrap();
+    let top = paths::resolve(top).unwrap();
     format!(
         "git -C {} status --porcelain --untracked-files=no",
-        source.display()
+        top.display()
     )
 }
 
@@ -884,10 +956,10 @@ fn a_top_that_the_core_worktree_of_the_repository_above_names_ends_with_exit_1_a
             .trim_end(),
         named
     );
-    let source = paths::resolve(&top.join("quint")).unwrap();
+    let resolved = paths::resolve(&top).unwrap();
     let refusal = format!(
-        "git -C {} rev-parse HEAD returned exit status 128",
-        source.display()
+        "git -C {} show-ref --verify --hash HEAD returned exit status 128",
+        resolved.display()
     );
     refused_with(hosted.ran(row, &top), &refusal);
 }
@@ -919,7 +991,54 @@ fn the_record_reads_the_top_s_repository_under_the_repository_variables_of_anoth
     assert_eq!(texts(record.get("dirty").unwrap()), [""; 0]);
 }
 
+/// Starting in `quint`, Git finds `quint/.git` before `top/.git`.
+#[test]
+fn the_record_reads_the_top_s_repository_beside_one_nested_at_the_model_directory() {
+    let row = row("git-reads-the-source");
+    let hosted = Hosted::new(row);
+    let top = hosted.top.0.clone();
+    let head = hosted.committed();
+    let nested = top.join("quint");
+    hosted.git(&nested, &["init", "--quiet", "--template="]);
+    hosted.git(
+        &nested,
+        &["commit", "--quiet", "--allow-empty", "-m", "nested"],
+    );
+    let inner = hosted.git(&nested, &["rev-parse", "HEAD"]);
+    assert_ne!(inner.trim_end(), head);
+    let ran = hosted.ran(row, &top);
+    assert_eq!(ran.exit, 0, "{}", String::from_utf8_lossy(&ran.stderr));
+    let record = record(&ran);
+    assert_eq!(text(record.get("revision").unwrap()), head);
+    assert_eq!(texts(record.get("dirty").unwrap()), [""; 0]);
+}
+
 const FAILING_GIT: &[&str] = &["a-failing-git"];
+
+/// Git's revision lookup resolves `HEAD` to `refs/tags/HEAD` while HEAD is unborn.
+#[test]
+fn an_unborn_head_ends_with_exit_1_and_no_record_beside_a_tag_named_head() {
+    let row = row("git-reads-the-source");
+    for tagged in [false, true] {
+        let hosted = Hosted::new(row);
+        let top = hosted.top.0.clone();
+        let head = hosted.committed();
+        if tagged {
+            hosted.git(&top, &["update-ref", "refs/tags/HEAD", &head]);
+        }
+        hosted.git(&top, &["symbolic-ref", "HEAD", "refs/heads/none"]);
+        if tagged {
+            let looked_up = hosted.git(&top, &["rev-parse", "--verify", "HEAD"]);
+            assert_eq!(looked_up.trim_end(), head);
+        }
+        let resolved = paths::resolve(&top).unwrap();
+        let refusal = format!(
+            "git -C {} show-ref --verify --hash HEAD returned exit status 128",
+            resolved.display()
+        );
+        refused_with(hosted.ran(row, &top), &refusal);
+    }
+}
 
 #[test]
 fn a_failing_git_ends_with_exit_1_and_no_record_where_the_script_left_the_revision_empty() {
@@ -931,7 +1050,7 @@ fn a_failing_git_ends_with_exit_1_and_no_record_where_the_script_left_the_revisi
         .into_iter()
         .filter(|entry| entry != "out/results.json")
         .collect();
-    assert_eq!(tree(&ran), listed);
+    assert_eq!(tree(&ran.scratch.0), listed);
     let top = paths::resolve(&ran.top.0).unwrap();
     let stderr = String::from_utf8(ran.stderr.clone()).expect("the run writes UTF-8");
     assert_eq!(
@@ -1119,16 +1238,63 @@ fn the_date_is_the_clock_s_utc_reading_with_its_microseconds_floored() {
     assert_eq!(isoformat(last).ok().unwrap(), "9999-12-31T23:59:59+00:00");
 }
 
-fn with_standin(path: &str, standin: &str) -> Value {
-    let mut row = row("the-record-names-no-run").clone();
+fn keyed(row: &Value, of: &str, key: &str, value: Value) -> Value {
+    let mut row = row.clone();
     let Value::Object(fields) = &mut row else {
         panic!("a row is an object")
     };
-    let Some(Value::Object(standins)) = fields.get_mut("standins") else {
-        panic!("a row holds its stand-ins")
+    let Some(Value::Object(keys)) = fields.get_mut(of) else {
+        panic!("a row holds {of}")
     };
-    standins.insert(path, Value::String(Text::from(standin)));
+    keys.insert(key, value);
     row
+}
+
+fn with_standin(path: &str, standin: &str) -> Value {
+    let standin = Value::String(Text::from(standin));
+    keyed(row("the-record-names-no-run"), "standins", path, standin)
+}
+
+#[test]
+fn a_recorded_key_that_leaves_the_scratch_directory_is_refused_before_a_file_is_written() {
+    let recorded = row("an-output-directory-that-exists");
+    let parent = Scratch::new("quint-command-refused");
+    let scratch = parent.0.join("scratch");
+    private_dir(&scratch);
+    let escaped = parent.0.join("escaped");
+    let absolute = escaped.to_str().unwrap();
+    let words = parent.0.join(GIT_WORDS);
+    let members = [
+        ("standins", "stand-in", Value::String("#!/bin/sh\n".into())),
+        ("entries", "entry", Value::String("kept\n".into())),
+        ("entries", "entry", Value::Null),
+    ];
+    for (of, kind, value) in members {
+        for (key, reason) in [
+            (absolute, "is absolute"),
+            ("../escaped", "holds a .. component"),
+        ] {
+            let found = placed(&scratch, &words, &keyed(recorded, of, key, value.clone()));
+            assert_eq!(
+                (found, tree(&parent.0)),
+                (
+                    Err(format!("{kind} key {key} {reason}")),
+                    vec!["scratch/".to_owned()]
+                )
+            );
+        }
+    }
+    assert_eq!(placed(&scratch, &words, recorded), Ok(()));
+    let written = [
+        "scratch/",
+        "scratch/bin/",
+        "scratch/bin/git",
+        "scratch/bin/java",
+        "scratch/out/",
+        "scratch/out/kept",
+        "scratch/quint",
+    ];
+    assert_eq!(tree(&parent.0), written);
 }
 
 fn sleeper(path: &str, seconds: u32) -> Value {
@@ -2118,4 +2284,233 @@ fn a_case_of_a_family_the_run_table_leaves_out_is_refused_by_name() {
         Err(Stop::Refused(2, text)) if text == line
     ));
     assert!(registered(&selected, true, &table[..1]).is_ok());
+}
+
+fn free(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
+    let mut fields = CaseFields::new("free");
+    fields.family = "board".into();
+    fields.command = super::super::Command::Typecheck;
+    Ok(vec![Case::try_from(fields)?])
+}
+
+static FREE_MODULE: Module = Module {
+    witness_model: None,
+    cases: free,
+};
+static FREE: Family = Family {
+    constants: &[],
+    module: &FREE_MODULE,
+    inputs: no_inputs,
+    argv: no_argv,
+    binds_traces: Traces::None,
+};
+static MIXED_DISPATCH: Dispatch = Dispatch(&[("board", &FREE), ("burst", &MADE)]);
+
+const PREFIXED: &str = "prefixed.qnt";
+static PREFIXED_MODULE: Module = Module {
+    witness_model: Some(WitnessModel {
+        file: PREFIXED,
+        bare_names: false,
+    }),
+    cases: |_| Ok(Vec::new()),
+};
+static CLAIMS: Family = Family {
+    constants: &[],
+    module: &PREFIXED_MODULE,
+    inputs: no_inputs,
+    argv: no_argv,
+    binds_traces: Traces::None,
+};
+static THREE_DISPATCH: Dispatch =
+    Dispatch(&[("board", &FREE), ("burst", &MADE), ("claims", &CLAIMS)]);
+
+/// `Witness` selects the file type and contents at a witness model path of a [`run_beside`].
+#[derive(Clone, Copy)]
+enum Witness {
+    /// With `Some(text)`, the writer sends `text` when a reader opens the pipe.
+    /// With `None`, a blocking read-open waits until the test deadline.
+    Pipe(Option<&'static str>),
+    File(&'static str),
+    Committed,
+}
+
+fn mixed_run(
+    chosen: &'static [&'static str],
+    witness: Witness,
+) -> (u8, String, Vec<(String, bool)>) {
+    run_beside(&MIXED_DISPATCH, chosen, vec![(MODEL, witness)])
+}
+
+/// `run_beside` passes one `--case` per `chosen` name and returns the exit code, stderr, and recorded case calls.
+/// `run_beside` resolves each `models` file name relative to the `quint` source directory and places the entry's witness there.
+/// Each call holds the case's name and whether the load read the model of `burst`.
+fn run_beside(
+    dispatch: &'static Dispatch,
+    chosen: &'static [&'static str],
+    models: Vec<(&'static str, Witness)>,
+) -> (u8, String, Vec<(String, bool)>) {
+    let row = row("the-selection-keeps-the-cases-order");
+    within_deadline("a run beside a witness model", move || {
+        let (scratch, top, _) = laid_out(row);
+        fs::remove_file(top.0.join("quint").join(MODEL)).unwrap();
+        let mut writers = Vec::new();
+        for (file, witness) in models {
+            let model = top.0.join("quint").join(file);
+            let served = match witness {
+                Witness::Pipe(served) => {
+                    let name = CString::new(model.as_os_str().as_bytes()).unwrap();
+                    // SAFETY: `mkfifo` reads the NUL-terminated `name`, which outlives the call.
+                    let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+                    assert_eq!(made, 0, "mkfifo: {}", io::Error::last_os_error());
+                    served
+                }
+                Witness::File(text) => {
+                    fs::write(&model, text).unwrap();
+                    None
+                }
+                Witness::Committed => {
+                    let committed = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+                    fs::copy(committed.join(file), &model).unwrap();
+                    None
+                }
+            };
+            writers.extend(served.map(|text| {
+                std::thread::spawn(move || {
+                    let mut pipe = fs::OpenOptions::new().write(true).open(&model).unwrap();
+                    pipe.write_all(text.as_bytes()).unwrap();
+                })
+            }));
+        }
+        let environ = environ_of(row, &scratch);
+        let interrupt = Interrupt::new();
+        let setting = Setting {
+            dispatch,
+            environ: &environ,
+            bound: START_BOUND,
+            now: reading,
+            interrupt: &interrupt,
+        };
+        let at = |arg: &str| OsString::from(arg.replace("{scratch}", scratch_text(&scratch)));
+        let cases = chosen.iter().flat_map(|&name| ["--case", name]);
+        let args = ["--quint", "{scratch}/quint"].into_iter().chain(cases);
+        let args = args.chain(["--output", "{scratch}/out"]);
+        let args: Vec<OsString> = args.map(at).collect();
+        let mut calls = Vec::new();
+        let mut run =
+            |loaded: &LoadedCases<'_>, case: &Case, _: &Path, _: &Path, _: &OsStr, _: &Integer| {
+                let read = loaded.model("burst").is_some();
+                calls.push((case.fields().name.clone(), read));
+                End::Passed(Value::Null)
+            };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let exit = command(&setting, &top.0, &args, &mut run, &mut out, &mut err);
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        (exit, String::from_utf8(err).unwrap(), calls)
+    })
+}
+
+#[test]
+fn a_run_that_names_no_case_of_a_witness_family_opens_no_witness_file() {
+    // An open of a named pipe for reading waits for a writer, and this pipe has none.
+    let (exit, stderr, calls) = mixed_run(&["free"], Witness::Pipe(None));
+    assert_eq!(exit, 0, "{stderr}");
+    assert_eq!(calls, [("free".to_owned(), false)]);
+
+    // The control names a case of the witness family, and its load reads the pipe.
+    let (exit, stderr, calls) = mixed_run(&["b"], Witness::Pipe(Some("a\nb\n")));
+    assert_eq!(exit, 0, "{stderr}");
+    assert_eq!(calls, [("b".to_owned(), true)]);
+}
+
+#[test]
+fn a_misspelt_case_of_a_family_without_a_model_is_refused_and_opens_no_witness_file() {
+    // `board` lists only `free`.
+    // Opening the `burst` model pipe for reading would block until the test deadline.
+    let (exit, stderr, calls) = mixed_run(&["free", "board-typo"], Witness::Pipe(None));
+    assert_eq!(exit, 2, "{stderr}");
+    let refusal = "quint-check: error: unknown cases: ['board-typo']\n";
+    assert!(stderr.ends_with(refusal), "{stderr}");
+    assert_eq!(calls, []);
+}
+
+#[test]
+fn a_misspelt_bare_case_is_refused_once_the_models_that_declare_bare_names_are_read() {
+    // Only `burst` can supply a bare case matching `typo`.
+    // Opening the `claims` model pipe for reading would block until the test deadline.
+    let models = vec![
+        (MODEL, Witness::File("a\nb\n")),
+        (PREFIXED, Witness::Pipe(None)),
+    ];
+    let (exit, stderr, calls) = run_beside(&THREE_DISPATCH, &["free", "typo"], models);
+    assert_eq!(exit, 2, "{stderr}");
+    let refusal = "quint-check: error: unknown cases: ['typo']\n";
+    assert!(stderr.ends_with(refusal), "{stderr}");
+    assert_eq!(calls, []);
+
+    // `claims-typo` selects the `claims` model, and the pipe's writer returns once a reader opens the pipe.
+    let models = vec![
+        (MODEL, Witness::File("a\nb\n")),
+        (PREFIXED, Witness::Pipe(Some(""))),
+    ];
+    let (exit, stderr, calls) = run_beside(&THREE_DISPATCH, &["claims-typo"], models);
+    assert_eq!(exit, 2, "{stderr}");
+    let refusal = "quint-check: error: unknown cases: ['claims-typo']\n";
+    assert!(stderr.ends_with(refusal), "{stderr}");
+    assert_eq!(calls, []);
+}
+
+#[test]
+fn a_misspelt_bare_case_beside_the_committed_models_is_refused_once_the_session_model_is_read() {
+    const EXTENT: &str = "extent.qnt";
+    let placed = |pipe: Witness| {
+        let file = |(_, family): &(&str, &Family)| Some(family.module.witness_model?.file);
+        let witness = |file| {
+            (
+                file,
+                if file == EXTENT {
+                    pipe
+                } else {
+                    Witness::Committed
+                },
+            )
+        };
+        let models = DISPATCH.0.iter().filter_map(file).map(witness);
+        models.collect::<Vec<_>>()
+    };
+    // Dispatch reads the session model to resolve bare case names.
+    // Opening the `extent` model pipe for reading would block until the test deadline.
+    let chosen = &["tenure-typecheck", "reach-witnessNope"];
+    let (exit, stderr, calls) = run_beside(&DISPATCH, chosen, placed(Witness::Pipe(None)));
+    assert_eq!(exit, 2, "{stderr}");
+    let refusal = "quint-check: error: unknown cases: ['reach-witnessNope']\n";
+    assert!(stderr.ends_with(refusal), "{stderr}");
+    assert_eq!(calls, []);
+
+    // `extent-typo` selects the `extent` model, so the writer sends `extent.qnt` when a reader opens the pipe.
+    let served = Witness::Pipe(Some(include_str!("../../../../quint/extent.qnt")));
+    let (exit, stderr, calls) = run_beside(&DISPATCH, &["extent-typo"], placed(served));
+    assert_eq!(exit, 2, "{stderr}");
+    let refusal = "quint-check: error: unknown cases: ['extent-typo']\n";
+    assert!(stderr.ends_with(refusal), "{stderr}");
+    assert_eq!(calls, []);
+}
+
+#[test]
+fn a_case_name_that_two_listed_modules_generate_is_refused_and_a_run_of_one_holder_runs_it() {
+    // The witness model and `board` both supply the case `free`.
+    let shared = Witness::File("free\nb\n");
+    for chosen in [&[][..], &["free", "b"]] {
+        let (exit, stderr, calls) = mixed_run(chosen, shared);
+        assert_eq!(exit, 1, "{chosen:?}: {stderr}");
+        assert!(
+            stderr.ends_with("duplicate case free\n"),
+            "{chosen:?}: {stderr}"
+        );
+        assert_eq!(calls, [], "{chosen:?}");
+    }
+    let (exit, stderr, calls) = mixed_run(&["free"], shared);
+    assert_eq!(exit, 0, "{stderr}");
+    assert_eq!(calls, [("free".to_owned(), false)]);
 }

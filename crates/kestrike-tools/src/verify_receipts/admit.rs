@@ -13,6 +13,7 @@ use regex::Regex;
 use super::catalog::{Catalog, WorkflowJob, workflow_jobs};
 use super::census::census_judgment;
 use super::contract::contract_command;
+use super::evidence;
 use super::fault::Fault;
 use super::histories::history_names;
 use super::intake::{Lookups, intake_judgment};
@@ -25,7 +26,7 @@ use super::regression::Regressions;
 use super::report::{Output, Refusal};
 use super::rows::Target;
 use super::shapes::check_shape;
-use super::shared::{Crash, read_json, spelled};
+use super::shared::{Crash, READ_LIMIT, read_json, spelled};
 use super::starts::Starts;
 use super::values::{member, members};
 use super::world_rules::rule_texts;
@@ -33,9 +34,7 @@ use crate::classes::{SPACE, compiled};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error as JudgeError;
 use crate::json::{Integer, Object, Text, Value};
-use crate::selector::{
-    Committed, Lanes, READ_BYTES, declare, qualified_lanes, read_committed, read_within,
-};
+use crate::selector::{self, Committed, Lanes, READ_BYTES, declare, qualified_lanes, read_within};
 use crate::text::{newlines, text};
 
 pub(super) const CATALOG: &str = "verification/obligations.json";
@@ -70,8 +69,15 @@ fn path(top: &Path, relative: &str) -> PathBuf {
     spelled(&top.join(relative))
 }
 
+/// `read_text` reads the file through [`read_committed`] within [`READ_LIMIT`] bytes and
+/// converts `\r\n` and `\r` to `\n`.
+///
+/// # Errors
+///
+/// `read_text` returns the fault of [`read_committed`], and a `UnicodeDecodeError` fault for
+/// bytes outside UTF-8.
 fn read_text(path: &Path) -> Result<String, Fault> {
-    let bytes = std::fs::read(path).map_err(|error| Fault::system(path, &error))?;
+    let bytes = evidence::read_committed(path, READ_LIMIT)?;
     let text = String::from_utf8(bytes)
         .map_err(|error| Fault::new("UnicodeDecodeError", error.to_string()))?;
     Ok(newlines(text))
@@ -93,7 +99,7 @@ fn read_strict(
     strict_json(&text).map_err(unreadable)
 }
 
-fn unbounded(file: &Path) -> Result<String, String> {
+fn limited(file: &Path) -> Result<String, String> {
     read_text(file).map_err(|fault| fault.reason().to_string())
 }
 
@@ -139,7 +145,7 @@ impl<'a> Checkout<'a> {
     /// declaration's error. A selector's refusal is a `Refusal` fault and its fault a
     /// `ValueError` fault.
     pub(super) fn read(top: &'a Path) -> Result<Self, Fault> {
-        Self::read_through(top, READ_BYTES, read_committed)
+        Self::read_through(top, READ_BYTES, selector::read_committed)
     }
 
     /// `read_through` is [`Checkout::read`] with `selector` in the place of [`read_committed`].
@@ -156,7 +162,7 @@ impl<'a> Checkout<'a> {
             members(declared)?;
         }
         read_strict(top, INVENTORY, |file| bounded(file, bound))?;
-        let catalog = read_strict(top, CATALOG, unbounded)?;
+        let catalog = read_strict(top, CATALOG, limited)?;
         let fault = |error| match error {
             crate::selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.to_string()),
             crate::selector::Error::Fault(reason) => Fault::new("ValueError", reason),

@@ -39,12 +39,13 @@
 //!   port up and down in registration order and report its startup settings
 //!   ([`StartupReport`]).
 //! - Memory falls in three accounts:
-//!   - The engine budget holds the Rust heap state the transport retains:
+//!   - The engine budget holds the Rust heap state that [`PacketMempool`]'s
+//!     constructors, [`Wire::new`] and [`Burst::over`] retain:
 //!     each packet mempool's boxed ops state and a payload pool's
 //!     descriptor stack, out flags and descriptor memory, the burst logic's
-//!     translations, routes, batch arrays and boxed registration callbacks,
-//!     and the addressing's source table and header templates. Each
-//!     constructor charges its state to a
+//!     translations, routes and batch arrays,
+//!     and the addressing's source table and header templates. Each of
+//!     these constructors charges its state to a
 //!     copy of the caller's [`EngineBudget`](crate::storage::EngineBudget)
 //!     before it allocates, claims a pool kind or creates a native pool, and
 //!     commits the copy on success, so a composition that passes one budget
@@ -56,7 +57,10 @@
 //!     process.
 //!   - Process-level work allocates from the process heap uncharged:
 //!     environment initialization and teardown, the environment's arguments,
-//!     its captured probe log, each watchdog's thread and each
+//!     its captured probe log, an [`ArenaRegistration`]'s per-page IOVA table
+//!     and readiness flag, an [`EnaPort`]'s claim of its PCI address and its
+//!     reset flag, which stays allocated for the process's life, each
+//!     watchdog's thread and each
 //!     [`ControllerSupervisor`]'s id, expected acknowledgement and frame
 //!     buffer of up to [`FRAME`] bytes.
 //! - Teardown runs under a [`Watchdog`]. Its expiry asks the [`Supervisor`]
@@ -151,5 +155,6 @@ pub use registration::{
     Unregistered,
 };
 pub(crate) use registration::{Readiness, RegistrationId};
+pub(crate) use watchdog::{Disarm, Reserved};
 pub use watchdog::{Supervisor, Watchdog};
 pub use wire::{Refused, RxMeta, Station, Wire, WireError};

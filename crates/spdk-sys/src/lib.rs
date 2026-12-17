@@ -25,8 +25,10 @@
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
 //! `cf36799c473a686fa14fde9af97f917a2125d3d5`. Build with
 //! `crates/spdk-sys/native/install.sh build PREFIX`. For a manual build,
-//! apply `crates/spdk-sys/native/patches/0001-nvme-skip-pci-uevent-listener.patch`
-//! to the SPDK tree before running:
+//! check out the `dpdk`, `isa-l` and `isa-l-crypto` submodules of the SPDK
+//! tree (`git submodule update --init dpdk isa-l isa-l-crypto`), apply each
+//! patch of `crates/spdk-sys/native/patches/` in name order from the root of
+//! that tree (`git apply PATCH`), and run:
 //!
 //! ```text
 //! ./configure --prefix=/usr/local --without-shared --disable-tests --disable-unit-tests \
@@ -44,6 +46,48 @@
 //! driver SDK installs `bus_pci_driver.h`, which the registry query reads.
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
+//!
+//! Of the patches the build checks the first alone: it refuses an install
+//! whose NVMe archive still names the PCI uevent listener. The ENA patch
+//! changes no symbol and no header, so the build tells an install made
+//! without it only by the archive digests of a record that carries a
+//! lineage. A change of the patch set reaches a host only behind a new build
+//! of its install and a new link of each binary.
+//!
+//! The prefix is the installer's choice, apart from the ones the build
+//! refuses. One is a prefix whose include root `pkg-config` leaves out of
+//! the flags, as it does `/usr/include`: the build refuses an install whose
+//! flags do not open with its include root, and with that flag forced in,
+//! the C library's headers under the root would enter the digest, which no
+//! record holds. The other is a prefix that holds white space, a backslash,
+//! a `#`, a dollar sign or bytes that are no UTF-8, which the flags or the
+//! compiler's listing of the headers do not name as it stands.
+//! `/usr/local` above is the default the build reads and the prefix three of
+//! the six install records were taken at; an install under another prefix is
+//! selected through `SPDK_PKG_CONFIG_PATH`. The installed
+//! `rte_build_config.h` names the prefix on one line, `RTE_EAL_PMD_PATH`, so
+//! the build takes the header digest with each quoted path at the install's
+//! prefix, the `prefix` variable of its libdpdk metadata, read at the prefix
+//! of the record the install selects. An install whose headers differ from
+//! that record's in their prefix alone has the record's digest and passes the
+//! header check, and one whose headers differ in a byte outside the quoted
+//! lead of a path at its prefix is refused.
+//! The record's prefix is its include root without the final `/include`;
+//! where the install's include root is another path than its prefix and
+//! `/include`, or the record's does not end in `/include`, the build compares
+//! the digest of the raw bytes. The replacement reads a path that a header
+//! holds as a fixed literal as it reads the line that names the prefix, so a
+//! prefix that is also the lead of such a path is not supported, for an
+//! install or for a record: at the pinned release a prefix of `/dev` or
+//! `/dev/vfio`, which `rte_vfio.h` names in four fixed strings, a prefix of
+//! `/sys` or of a directory on the way to `/sys/module/vfio/parameters`,
+//! which it names in a fifth, and an empty prefix, an install at the root.
+//! An install at such a prefix is refused against a record taken at another
+//! prefix, since its fixed path is read at the record's prefix too. Against
+//! a record taken at such a prefix, an install whose header holds that fixed
+//! path under the install's own prefix has the record's digest and passes
+//! the header check, although a fixed path changed. None of the six records
+//! was taken at such a prefix.
 //!
 //! On a Graviton5 host (Neoverse V3, Arm part `0xd84`) `install.sh build`
 //! appends `-Dplatform=v2`, DPDK's Neoverse V2 platform, to
@@ -114,10 +158,11 @@
 //! `native/generator-digest.sh` lists. The build selects the record of the
 //! target, the sanitizer and the install's flags, with the install's include
 //! root normalized so the same install at another prefix selects the same
-//! record, then checks the record's header digest and the output's generator
-//! digest. The generated-file test checks every output's generator digest on
-//! any host, so a change to those crate files needs a regeneration on a host
-//! of each install.
+//! record, then checks the record's header digest, which it takes of the
+//! install with its prefix replaced by the record's, and the output's
+//! generator digest. The generated-file test checks every output's generator
+//! digest on any host, so a change to those crate files needs a regeneration
+//! on a host of each install.
 //!
 //! The layout tests compare named structures' size, alignment and field
 //! offsets, plus the listed reservation and status enums' size and alignment,
@@ -144,8 +189,11 @@ pub use bindings::*;
 /// and commits, the digest of the installed headers and the digest of the
 /// generator files, each under its own label. The build checked the header
 /// digest against the selected install record and the generator digest
-/// against the selected output's bindings. A bindings-only build names the
-/// record it read in their place.
+/// against the selected output's bindings. The header digest is taken with
+/// the install's prefix replaced by the record's: for an install under
+/// another prefix it is the record's digest, which differs from the digest
+/// of the install's raw bytes where the replacement changes a byte. A
+/// bindings-only build names the record it read in their place.
 pub const PINS: &str = env!("SPDK_SYS_PINS");
 
 #[cfg(test)]

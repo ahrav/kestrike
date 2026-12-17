@@ -11,7 +11,10 @@
 //! prerequisite, when the metadata, an archive, the pinned version or the
 //! headers the checked-in bindings were generated from are absent or differ,
 //! and reruns when the metadata, a linked archive or an installed header
-//! changes.
+//! changes. Of the patches under `native/patches` it checks the first alone,
+//! by the NVMe archive's symbols: an install built without a patch that
+//! changes no symbol and no header links, unless its record carries a lineage
+//! of other archives.
 //!
 //! Each supported install has a record in `src/generated/installs`, named
 //! `<target triple>-<core>`, or `<target triple>-<core>-asan` for an install
@@ -22,7 +25,14 @@
 //! generate the same bindings and layout tables share one output. The build
 //! selects the record of the target, the sanitizer and the install's flags,
 //! with the install's include root normalized, and an install no record
-//! names fails the build.
+//! names fails the build. The header digest is taken with the install's
+//! prefix replaced by the record's in each quoted path that opens with it,
+//! so an install that holds the record's headers under another prefix passes
+//! this check, and one whose headers differ in a byte outside the quoted
+//! lead of such a path fails the build. A path that a header holds as a
+//! fixed literal under one of the two prefixes is read the same way, and
+//! "Prerequisite install" of `src/lib.rs` states which installs that refuses
+//! and which it accepts.
 //!
 //! Under an ASan install every shim and probe compiles with address
 //! sanitizer and frame pointers, the `asan` system library the install's
@@ -38,6 +48,7 @@
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
+use std::io;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -50,12 +61,8 @@ mod select;
 
 const DEFAULT_PKG_CONFIG_PATH: &str = "/usr/local/lib/pkgconfig";
 const PREREQUISITE: &str = "spdk-sys needs the SPDK v25.05.1 install with its bundled DPDK 25.03.0 \
-     static archives (with the Kestrike native patch applied), headers and pkg-config metadata \
+     static archives (with the Kestrike native patches applied), headers and pkg-config metadata \
      (see crates/spdk-sys/src/lib.rs)";
-const SPDK_MODULES: [&str; 2] = ["spdk_nvme", "spdk_env_dpdk"];
-/// SPDK's record of the system libraries its archives call.
-const SPDK_SYSTEM_MODULE: &str = "spdk_syslibs";
-const DPDK_MODULE: &str = "libdpdk";
 /// The install records and generated outputs, relative to the crate.
 const GENERATED: &str = "src/generated";
 
@@ -74,37 +81,19 @@ fn main() {
     println!("cargo::rerun-if-changed={pc_path}");
     let pc = PkgConfig { path: pc_path };
 
-    let [nvme, env_dpdk] = SPDK_MODULES;
-    let [
+    // `metadata::answers` holds which bytes of each answer the build keeps
+    // and which failure it reports; this function starts the processes.
+    let metadata::Answers {
         libdir,
         includedir,
+        prefix,
         cflags,
         spdk_libs,
         dpdk_libs,
-        nvme_dirs,
-        env_dirs,
-    ] = pc.outputs([
-        &["--variable=libdir", DPDK_MODULE],
-        &["--variable=includedir", DPDK_MODULE],
-        &["--cflags", DPDK_MODULE, nvme, env_dpdk],
-        &["--static", "--libs", nvme, env_dpdk, SPDK_SYSTEM_MODULE],
-        &["--static", "--libs", DPDK_MODULE],
-        &["--libs-only-L", nvme],
-        &["--libs-only-L", env_dpdk],
-    ]);
+        module_dirs,
+    } = metadata::answers(pc.answers(metadata::QUERIES)).unwrap_or_else(|reason| fail(&reason));
     let libdir = PathBuf::from(libdir);
-    for (module, dirs) in SPDK_MODULES.iter().zip([nvme_dirs, env_dirs]) {
-        if !dirs
-            .split_whitespace()
-            .any(|dir| dir.strip_prefix("-L").map(Path::new) == Some(libdir.as_path()))
-        {
-            fail(&format!(
-                "{module} does not link from libdpdk's libdir {}",
-                libdir.display()
-            ));
-        }
-    }
-    let cflags: Vec<String> = cflags.split_whitespace().map(str::to_owned).collect();
+    metadata::modules_link_from(&libdir, &module_dirs).unwrap_or_else(|reason| fail(&reason));
     select::include_root(&cflags, &includedir).unwrap_or_else(|reason| fail(&reason));
     let sanitizer =
         select::sanitizer(&dpdk_libs, &rustflags()).unwrap_or_else(|reason| fail(&reason));
@@ -128,9 +117,14 @@ fn main() {
         .unwrap_or_else(|e| fail(&format!("reading {}: {e}", version.display())));
     metadata::check_spdk_version(&version, &declared).unwrap_or_else(|reason| fail(&reason));
     println!("cargo::rerun-if-changed={includedir}");
+    // The digest is taken with the install's prefix replaced by the record's,
+    // so an install that holds the record's headers under another prefix has
+    // the record's digest.
     let headers = Digest::start(
         "native/header-digest.sh",
-        iter::once(includedir.as_str()).chain(cflags.iter().map(String::as_str)),
+        select::digest_words(&prefix, &includedir, &install.target)
+            .into_iter()
+            .chain(cflags.iter().map(String::as_str)),
     );
     let generator = Digest::start("native/generator-digest.sh", iter::empty::<&str>());
 
@@ -242,7 +236,9 @@ fn compile_shim(
     let compile = |source: &'static str, define: Option<String>| {
         let object = out.join(source).with_extension("o");
         let mut cc = Command::new("cc");
-        cc.arg("-c")
+        cc.env_clear()
+            .envs(kept())
+            .arg("-c")
             .arg(Path::new("native").join(source))
             .args(["-Inative", "-O2", "-fPIC", "-pipe"])
             .arg(format!("-I{}", generated.display()))
@@ -322,10 +318,20 @@ struct Digest {
     child: Child,
 }
 
+/// The digest scripts and the shim compiler inherit the same filtered build environment.
+const KEPT: [&str; 3] = ["PATH", "HOME", "TMPDIR"];
+
+fn kept() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
+    KEPT.into_iter()
+        .filter_map(|name| env::var_os(name).map(|value| (name, value)))
+}
+
 impl Digest {
     fn start<'a>(script: &'static str, args: impl IntoIterator<Item = &'a str>) -> Self {
         Command::new(script)
             .args(args)
+            .env_clear()
+            .envs(kept())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -575,15 +581,15 @@ struct PkgConfig {
 }
 
 impl PkgConfig {
-    /// Runs independent queries concurrently and returns their outputs in
-    /// query order, failing on the first query, in that order, that fails.
-    fn outputs<const N: usize>(&self, queries: [&[&str]; N]) -> [String; N] {
+    /// Starts the queries side by side and returns what each gave, in query
+    /// order: the bytes it printed, or its failure.
+    fn answers<const N: usize>(&self, queries: [&[&str]; N]) -> [Result<Vec<u8>, String>; N] {
         queries
             .map(|args| (args, self.spawn(args)))
-            .map(|(args, child)| self.finish(args, child))
+            .map(|(args, child)| self.answer(args, child))
     }
 
-    fn spawn(&self, args: &[&str]) -> Child {
+    fn spawn(&self, args: &[&str]) -> io::Result<Child> {
         Command::new("pkg-config")
             .args(args)
             .env("PKG_CONFIG_PATH", &self.path)
@@ -591,22 +597,21 @@ impl PkgConfig {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap_or_else(|e| fail(&format!("running pkg-config: {e}")))
     }
 
-    fn finish(&self, args: &[&str], child: Child) -> String {
+    fn answer(&self, args: &[&str], child: io::Result<Child>) -> Result<Vec<u8>, String> {
         let out = child
-            .wait_with_output()
-            .unwrap_or_else(|e| fail(&format!("running pkg-config: {e}")));
+            .and_then(Child::wait_with_output)
+            .map_err(|e| format!("running pkg-config: {e}"))?;
         if !out.status.success() {
-            fail(&format!(
+            return Err(format!(
                 "no usable pkg-config metadata in {} (pkg-config {}: {})",
                 self.path,
                 args.join(" "),
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        Ok(out.stdout)
     }
 }
 
