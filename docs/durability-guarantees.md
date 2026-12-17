@@ -683,7 +683,13 @@ takes out of the membership the entries that accounted damage excludes: the memb
 "less the entries that an acknowledged invalidation, an expiry, a tombstone on the frontier at or above the cut or accounted damage excludes".
 The entry of 2026-12-15 on a recovery under corruption names the present behavior as provisional:
 "Until that decision the recovery behavior of 2026-12-15 stands". So this record states the behavior of the
-commit it was read at, under a decision that names that behavior as provisional. Under the provisional
+commit it was read at, under a decision that names that behavior as provisional. At the end of 2026-12-15
+(UTC), the date the decisions give for the guarantees and the provisional recovery behavior, the index in
+`crates/kestrike/src/storage/mod.rs` already named the close case and, for a service call that observed
+admission closed under the gate, `reusable` in `crates/kestrike/src/storage/recovery/durable.rs` admitted a
+retired slot at any position exactly when it held no rights; on 2026-12-16 the base branch took the close
+clause that EXCLUSION-BEFORE-REUSE quotes from `crates/kestrike/src/storage/recovery/mod.rs` and later reached
+`399ab7e0aeaf7f3ef0cbe5ae0a84754e452f64ac`, the commit both records cite. Under the provisional
 decision, the completed, undamaged handoff load is compared with the withdrawal membership less live-only
 bindings, versions excluded by fenced coverage, and permanently expired pairs. For expiry, the stored deadline
 must be at or below the earliest bound, reduced by one second to a floor of zero on a stepped scale.
