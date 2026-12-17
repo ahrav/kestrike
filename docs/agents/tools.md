@@ -2631,7 +2631,9 @@ where it runs 60 seconds behind them; a child that stays unreaped 10 seconds beh
 gets 125 and no reap. The 60 seconds and the 10 seconds are deadlines on the monotonic clock, which
 runs on while a job-control stop holds the tool: the tool's wait on the process descriptor behind
 the stop signal wakes each second and reads that clock, so a tool that resumes past a deadline acts
-on it within one second. Behind the end that the process descriptor reports, the tool reaps the child
+on it within one second. The tool reads that clock for the 60 seconds behind its stop signal and
+SIGCONT, so a job-control stop that holds the tool after it sends them and before it reads the
+clock starts the 60 seconds at the resume. Behind the end that the process descriptor reports, the tool reaps the child
 within 10 seconds and writes 125 where no status comes in that time, as where a tracer holds the
 child's end. A child that another SIGKILL ended behind a SIGKILL of the tool that failed reads 128
 plus the stop signal. Without `--group`, a child that this SIGKILL ended reads 125 as well, since what it started, such as the supervisor's command in its own session, may run on. The stop
