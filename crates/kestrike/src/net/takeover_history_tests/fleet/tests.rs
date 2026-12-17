@@ -3671,7 +3671,10 @@ fn inventory_row(lane: &str, id: &str) -> serde_json::Value {
 
 /// The members of row `id` of qualified lane `lane` in the test inventory, in their order; a missing row, a missing
 /// member list or a member that is not a string panics.
-pub(super) fn inventory_members(lane: &str, id: &str) -> Vec<String> {
+pub(in crate::net::takeover_history_tests) fn inventory_members(
+    lane: &str,
+    id: &str,
+) -> Vec<String> {
     let row = inventory_row(lane, id);
     let members = row["members"].as_array();
     (members.expect("the row's members").iter())

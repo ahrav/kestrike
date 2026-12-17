@@ -89,12 +89,14 @@ fn none(value: Option<&str>) -> &str {
 }
 
 /// The profiles a batch wrote: the entries of `directory` named `<profile>-<first>-<id>.profraw`
-/// whose `<id>` holds no hyphen. A directory that is absent or refuses its listing by
-/// permission holds none.
+/// whose `<id>` is hyphen-free. `profiles_of` returns an empty vector where `directory` is absent
+/// or names no directory, so that `is_dir(directory)` yields `Ok(false)`, and where `fs::read_dir`
+/// or an entry yields `PermissionDenied`.
 ///
 /// # Errors
 ///
-/// `profiles_of` refuses a listing that fails another way.
+/// `profiles_of` propagates every `is_dir` error, including `PermissionDenied`.
+/// It also propagates a listing error other than `PermissionDenied`.
 fn profiles_of(directory: &Path, profile: &str, first: i64) -> Result<Vec<PathBuf>, Stop> {
     let opening = format!("{profile}-{first}-");
     let mut found = Vec::new();
