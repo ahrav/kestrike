@@ -447,8 +447,8 @@ fn next_piece<'s, 'a>(
 }
 
 /// Two fills whose writes the device holds fill the write share,
-/// `depth - read_commands - metadata_commands`, and the metadata slot no
-/// command claims, and then refuse `TableFull`; a read still submits into
+/// `depth - read_commands - metadata_commands`, the idle metadata slot
+/// and one idle read slot. Further write submissions return `TableFull`; a read still submits into
 /// the read share. Aborting a fill with its writes held returns none of
 /// those slots: the other fill stays refused until the held writes reach
 /// their terminals.
@@ -489,12 +489,12 @@ fn fills_share_the_write_share_and_a_read_keeps_its_own() {
             }
         }
     }
-    // The depth less the read share of 2; no metadata command claims the metadata share of 1.
-    let share = usize::from(DEPTH) - 2;
+    // Writes borrow the idle metadata slot and one idle read slot; the volume keeps the other read slot for reads.
+    let share = usize::from(DEPTH) - 1;
     assert_eq!(
         held.len(),
         share,
-        "the writes hold the write share and the metadata slot"
+        "the writes hold the write share, the metadata slot and the lent read slot"
     );
     let table = dev.volume.table_report();
     assert_eq!(table.pending as usize, share);

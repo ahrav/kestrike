@@ -1848,6 +1848,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
+    pub(crate) fn volume_write_room(&self) -> (u32, u32) {
+        (self.volume.write_room(), self.volume.write_share())
+    }
+
+    #[cfg(test)]
     pub(crate) fn put_admission_order(&self) -> Vec<u32> {
         self.put.admission_order()
     }

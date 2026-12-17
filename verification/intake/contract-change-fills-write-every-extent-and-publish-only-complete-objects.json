@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fills-write-every-extent-and-publish-only-complete-objects",
+  "kind": "contract-change",
+  "changed": "The write room of storage/volume/write.rs, Volume::write_room, adds the lent read slots: while no read operation is live and no metadata cell is staged or outstanding, the fills' writes also take every free read slot but one, so an idle volume's writes hold at most the depth less the reservation share and one slot. The invariant of fills-write-every-extent-and-publish-only-complete-objects states the room as the write share, each metadata slot no metadata command claims and those lent read slots, with a read still submitting at saturation into the read slot kept back and a read's admission ending the lending while the writes in lent read slots keep them to their terminals. Before, the clause read that the writes hold at most the write share and each metadata slot no metadata command claims. A write in a lent slot takes the same charge, uncharge and set accounting as any write, and a fill publishes only after every unit of its set is Written. No item that verification/models/links.json cites changed.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fills-write-every-extent-and-publish-only-complete-objects",
+    "reason": "Its transition names the read slots an idle volume lends, with a read admitted behind them; its tests list storage::volume::write_room_read_share_tests::writes_take_every_idle_read_slot_but_one_and_a_live_read_ends_the_lending beside the restated room cases of volume_tests and sequence_write_tests."
+  }
+}

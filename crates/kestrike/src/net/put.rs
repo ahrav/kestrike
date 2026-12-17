@@ -2175,7 +2175,7 @@ impl<'m> PutCore<'m> {
         self.observed[usize::from(peer.0)] = ended;
     }
 
-    /// Write commands the volume admits now: the write share and each metadata slot no metadata command claims, less the commands the writes hold (WRITE-ROOM).
+    /// [`Volume::write_room`] gives the number of additional writes the volume can admit: the write share plus free metadata slots and lent read slots, minus slots that writes hold (WRITE-ROOM).
     fn free_commands<P: Platform, D: Disk>(&self, volume: &Volume<'_, '_, P, D>) -> u64 {
         u64::from(volume.write_room())
     }

@@ -3708,10 +3708,11 @@ fn an_ungated_run_steps_its_rig_at_no_reading_between_a_phase_s_end_and_the_next
 fn an_ungated_run_writes_the_bytes_the_same_run_writes_at_the_start_head() {
     let (ran, _) = ran(&plan(), &Scratch::new());
     let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
-    assert_eq!(
-        digest,
-        "e3274969fa952bb2b8dac54830da2e7b08e8844582359c77d17ae2ae27e96e05"
-    );
+    let sealed = Cell::new("e3274969fa952bb2b8dac54830da2e7b08e8844582359c77d17ae2ae27e96e05");
+    super::binding::head_form! {
+        sealed.set("3d6e6a91e35daa8edef68e9133f15d43ebb78e1123a5932bea70717c5708d34a");
+    }
+    assert_eq!(digest, sealed.get());
 }
 
 fn drained_plan() -> (Plan, String) {

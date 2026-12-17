@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-tick-cursor-moves-only-on-a-call-that-serves-third",
+  "kind": "contract-change",
+  "changed": "The read share's full test of storage/volume/attach.rs, Volume::share_full, counts the read slots the writes borrowed: the share is full while read_free is at or below the writes held above the write and metadata shares, and with nothing borrowed that is read_free equal to zero, as before. The invariant of tick-cursor-moves-only-on-a-call-that-serves reads that a read whose submit found every command of the read share held, each read slot that writes above the write and metadata shares borrowed counted as held, waits for the share, so a read that the full table refuses while lent writes hold its share waits marked and no later read's first submit passes it. Before, the sentence named every command of the read share held alone, and under held lent writes the share never read full, so later reads passed a waiting read without a bound. No item that verification/models/links.json cites changed.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tick-cursor-moves-only-on-a-call-that-serves",
+    "reason": "Its transition names each read admitted behind writes that fill an idle volume's room under the device's gray delay, three at once and a newcomer each turn, beside a staged metadata command; its tests list storage::volume::write_room_read_share_tests::reads_behind_delayed_lent_writes_take_the_kept_slot_in_arrival_order, which fails on the lent room without the borrowed count and passes with it."
+  }
+}

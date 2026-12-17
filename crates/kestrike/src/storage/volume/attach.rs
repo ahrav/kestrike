@@ -270,13 +270,13 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// Table slots reads may hold at once, `1 <= read_commands < depth`.
     pub(super) read_commands: u32,
     /// Table slots of the read share no read command holds: `read_commands` less the read commands the table holds under a mapped token, from an accepted submit to its applied terminal.
-    /// It is zero exactly while reads hold every command of the share, so [`share_full`](Self::share_full) reads this one field.
+    /// `read_free` is zero exactly when reads occupy the entire read share. [`share_full`](Self::share_full) reports the share full when `read_free` is at most the number of read slots writes have borrowed.
     pub(super) read_free: u32,
     /// Commands a read may submit ahead of its current one, under the conditions [`can_read_ahead`](Self::can_read_ahead) checks.
     pub(super) read_ahead: u8,
-    /// The write share: table slots the fills' writes may hold whatever the metadata commands claim, `depth - read_commands - metadata_commands` minus the driver's reservation share. The writes also hold each metadata slot no metadata command claims, as [`write_room`](Self::write_room) counts.
+    /// The write share guarantees the fills' writes `depth - read_commands - metadata_commands` slots minus the driver's reservation share. [`write_room`](Self::write_room) also counts unclaimed metadata slots and lent read slots.
     pub(super) write_commands: u32,
-    /// Write commands charged against the write share and the unclaimed metadata slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
+    /// Write commands charged against the write share, the unclaimed metadata slots and the lent read slots: each from before its driver call to its applied terminal, a definite refusal, or the proven stop that fails a submit whose driver call unwound.
     pub(super) write_held: u32,
     /// Write commands whose end lowered their set's outstanding count: one for each applied terminal, and one for each submit whose driver call unwound, at the proven stop that fails it. A submit the driver refuses leaves its set's count as the call found it and adds nothing here. A set's outstanding count falls only where this rises, so while it stands every set's count is at or above the value last read.
     pub(super) write_ends: u64,
@@ -1249,9 +1249,14 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.waiting.set(slot, false);
     }
 
+    /// Whether reads hold every slot of the read share that the writes left them.
+    /// Writes that exceed the combined write and metadata shares borrow read slots. The read share is full when `read_free <= borrowed`.
     #[inline]
     pub(super) fn share_full(&self) -> bool {
-        self.read_free == 0
+        let borrowed = self
+            .write_held
+            .saturating_sub(self.write_commands + self.storage.metadata_commands);
+        self.read_free <= borrowed
     }
 
     /// Records `token`'s binding, or marks the record incomplete once its reserved room is full.

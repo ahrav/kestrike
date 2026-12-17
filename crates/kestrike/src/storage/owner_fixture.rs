@@ -110,11 +110,20 @@ pub(crate) fn sequence_storage_filling(
     shape: Shape,
     fills: usize,
 ) -> Storage<TestPlatform> {
-    let mut config = sequence_config(64, shape);
+    sequence_storage_for_puts(body_cap, shape, (4, PUTS, fills))
+}
+
+/// [`sequence_storage_filling`] with `read_ops` read records, whose `low_units` covers one largest-object promise per PUT the owner's cap `puts` allows.
+pub(crate) fn sequence_storage_for_puts(
+    body_cap: usize,
+    shape: Shape,
+    (read_ops, puts, fills): (u32, u32, usize),
+) -> Storage<TestPlatform> {
+    let mut config = sequence_config_reading(64, shape, read_ops);
     config.body_cap = body_cap;
     config.volume.maintenance = None;
     let largest = largest_charge(&config);
-    config.volume.maintenance = Some(floor_marks(&config, PUTS, largest));
+    config.volume.maintenance = Some(floor_marks(&config, puts, largest));
     sharded(
         &config,
         super::publish_tests::BATCH_MAX,
@@ -124,7 +133,11 @@ pub(crate) fn sequence_storage_filling(
 }
 
 fn sequence_config(metadata_cap: usize, shape: Shape) -> StorageConfig {
-    let mut config = sized_config((8, CHUNK_LEN, 0, metadata_cap), 4, shape);
+    sequence_config_reading(metadata_cap, shape, 4)
+}
+
+fn sequence_config_reading(metadata_cap: usize, shape: Shape, read_ops: u32) -> StorageConfig {
+    let mut config = sized_config((8, CHUNK_LEN, 0, metadata_cap), read_ops, shape);
     config.volume.block_roots = 1;
     config
 }

@@ -2,7 +2,7 @@
 //!
 //! A fill's write set tiles each extent of its object once, in order, with commands of `min(remaining, buffer length, max_transfer)` bytes, each a unit multiple at the unit offset the fill names in the extent it writes now.
 //! Every fill's writes share `depth - read_commands - metadata_commands - report_commands` table slots, the write share, and each metadata slot that no staged or outstanding metadata command claims. A command is charged before its driver call and uncharged by a definite refusal, its terminal, or the proven stop after a call that unwound.
-//! WRITE-ROOM: a write submits only while the writes hold fewer slots than the write share plus the unclaimed metadata slots, and a metadata command submits only while the writes and the outstanding metadata commands together hold fewer slots than the write and metadata shares. So the two together stay within those two shares, reads and reservation commands keep theirs, and a staged metadata command finds a slot once the writes holding its slot reach their terminals, since no later write takes a claimed slot.
+//! WRITE-ROOM: A write can submit while the writes' slot count is below the write share plus unclaimed metadata slots plus lendable read slots. When `reads.live() == 0` and `claimed == 0`, writes can borrow up to `read_free - 1` slots; otherwise the lending limit is zero. The idle write limit, `depth - report_commands - 1`, preserves the reservation share and one slot for an arriving read. Staging a metadata command ends read-slot lending and claims a metadata slot against later writes. The command can submit when writes and outstanding metadata commands together hold fewer slots than the combined write and metadata shares. `attach::share_full` counts borrowed slots against the read share.
 //! `completed_units` advances at a `Written` terminal whose token remains admitted; authority refusal and failed, quiesced or abandoned commands fail the set, and a failed set never becomes ready.
 //!
 //! In-flight write right: while any command of a set is outstanding, the set holds one right in its slot's count.
@@ -137,12 +137,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.write_commands
     }
 
-    /// Write commands the volume admits now: the write share and each metadata slot that no staged or outstanding metadata command claims, less the commands the writes hold.
     /// A metadata cell claims its slot from staging to its command's end, so the room falls as soon as a command is staged.
+    /// When reads and metadata cells are idle, writes may borrow free read slots beyond the first, preserving the last free slot for an arriving read.
     pub(crate) fn write_room(&self) -> u32 {
         let claimed = self.metadata.commands.iter().flatten().count() as u32;
         let unclaimed = self.storage.metadata_commands.saturating_sub(claimed);
-        (self.write_commands + unclaimed).saturating_sub(self.write_held)
+        let lent = if claimed == 0 && self.reads.live() == 0 {
+            self.read_free.saturating_sub(1)
+        } else {
+            0
+        };
+        (self.write_commands + unclaimed + lent).saturating_sub(self.write_held)
     }
 
     /// Write commands that ended since attach, by an applied terminal or by the proven stop failing a submit whose driver call unwound. [`write_outstanding`](Self::write_outstanding) of a set falls only when this rises, so a caller that read every set it follows at one value of this count, and reads a set again after each submit it makes on it, holds exact counts for as long as the value stands.

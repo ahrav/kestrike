@@ -2542,11 +2542,7 @@ fn refused_for_room<'a>(
     buffer
 }
 
-/// WRITE-ROOM: with no metadata command staged, writes hold every slot of the write share,
-/// `depth - read_commands - metadata_commands`, and the metadata slot, then
-/// refuse the next write `TableFull` with its buffer back and the set
-/// unchanged, while the table still has the read share free. A set with
-/// nothing outstanding is refused the same way before its right is installed.
+/// When the metadata and read slots are idle, writes can fill the write share (`depth - read_commands - metadata_commands`) plus the metadata slot and one of the two read slots. The other slot stays available for a read. The volume refuses the next write with `Refusal::TableFull { abandoned: 0 }`, returns the original buffer, and leaves the set unchanged. For a set with nothing outstanding, the volume refuses the write before installing the set's right.
 #[test]
 fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     let storage = storage(2);
@@ -2555,8 +2551,8 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     assert_eq!(volume.write_share(), u32::from(DEPTH) - 3);
     assert_eq!(
         volume.write_room(),
-        u32::from(DEPTH) - 2,
-        "the write share and the unclaimed metadata slot"
+        u32::from(DEPTH) - 1,
+        "the write share, the unclaimed metadata slot and the lent read slot"
     );
     let staged = volume.report().metadata_submitted;
     let (_first, set) = write_set(&storage, &mut volume, 13);
@@ -2566,8 +2562,7 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
         assert_eq!(written, Ok(BUFFER), "a free table slot");
     }
     let mut others = Vec::new();
-    // Two read commands leave the writes `DEPTH - 2` slots while no metadata command claims its slot.
-    for _ in 3..DEPTH - 2 {
+    for _ in 3..DEPTH - 1 {
         let (reservation, other) = write_set(&storage, &mut volume, 1);
         let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
         let written = write(&mut volume, other, buffer, 0).map_err(|(_, refusal)| refusal);
@@ -2582,7 +2577,7 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     assert_eq!(volume.write_room(), 0, "the writes hold the whole room");
     assert_eq!(
         volume.table_report().pending,
-        u32::from(DEPTH) - 2,
+        u32::from(DEPTH) - 1,
         "every write is pending"
     );
     let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
@@ -2593,8 +2588,8 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     assert_eq!(volume.write_room(), 0);
     assert_eq!(
         volume.table_report().free_slots,
-        2,
-        "the read share stays free"
+        1,
+        "one read slot stays free"
     );
 
     // The refusal precedes the install of a set's right: a set with nothing outstanding gets the same
@@ -2617,7 +2612,7 @@ fn a_full_write_room_refuses_a_write_with_its_buffer_back() {
     let buffer = refused_for_room(&storage, &mut volume, &control, (late, slot), buffer);
     assert_eq!(
         control.accepted(Operation::Write),
-        usize::from(DEPTH) - 2,
+        usize::from(DEPTH) - 1,
         "the device holds the writes that filled the room and no other"
     );
     assert_eq!(
@@ -2661,7 +2656,11 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     for token in &held {
         control.hold(*token);
     }
-    assert_eq!(volume.write_room(), 0, "the writes hold the metadata slot");
+    assert_eq!(
+        volume.write_room(),
+        1,
+        "the writes hold the metadata slot and the read share lends one more"
+    );
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
         super::placement_tests::default_prefix_layout(),
@@ -2717,11 +2716,9 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     assert_eq!(done, Some(UnitDone::Read { slot: 0, unit: 0 }));
     assert_eq!(
         volume.write_room(),
-        1,
-        "the ended command returns its slot to the writes"
+        2,
+        "the ended command returns its slot to the writes and the read share lends again"
     );
-    // The write with one slot of room is accepted, installs its set's right, reaches the device and
-    // takes the room's last slot.
     let writes = control.accepted(Operation::Write);
     let table = volume.table_report();
     assert_eq!(
@@ -2742,8 +2739,8 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
     );
     assert_eq!(
         volume.write_room(),
-        0,
-        "the write takes the room's last slot"
+        1,
+        "the write takes one slot of the room"
     );
     let accepted = volume.write_progress(late).expect("live");
     assert_eq!(

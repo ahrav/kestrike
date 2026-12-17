@@ -71,8 +71,14 @@ tree expands to nothing.
 `head_form!` holds what the start commit's crate cannot express in two files: the simulated rig's statement of
 single reach (`cell/sim.rs`) and the body of the owner's single-reach cases (`cell/owner_tests/reach.rs`, the
 module that the plain line `mod reach;` of `cell/owner_tests.rs` names and that the start tree compiles empty).
+It also holds the gated `ebs` binder's model case in `cell/binding_tests.rs`, and the head form's value in two
+cases whose figure the head's write room changes: the commands in flight at the cut of
+`exercise_tests::a_fill_in_flight_at_a_quarter_of_the_limit_cuts_the_tenure_behind_its_unproven_stop` (four in
+the start form, seven in the head form, whose fill writes also hold the idle read share's slots but one) and the
+samples digest of `phases_tests::an_ungated_run_writes_the_bytes_the_same_run_writes_at_the_start_head`. Each of
+those cases states the start form's value and sets the head form's inside the macro.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
-each of those two files and none in any other file of this directory. The capped driver's forward of the
+each of those five files and none in any other file of this directory. The capped driver's forward of the
 single-reach statement (`cell/cap.rs`) names `forward_single_reach!` alone, whose body and case stand in the
 binding file, as the next paragraph states.
 
