@@ -989,6 +989,54 @@ fn a_name_that_reaches_a_test_of_storage_in_another_target_than_its_own_is_a_pro
     }
 }
 
+/// A record's citation exempts no name from the rule. `MOVED` is a name no record can cite, so the
+/// cases that read it pass a rule that holds uncited names alone. This case takes the first test of
+/// the committed `storage_unit` entry that a record of the workspace job cites to three places on
+/// the library's side: the asan entry's library tests, a registry row of the library's target and
+/// a list of names a lane runs there.
+#[test]
+fn a_cited_test_of_storage_unit_named_on_the_library_s_side_is_a_problem() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    let cited = super::cited(&Top::new().loaded());
+    let moved = committed_names(&STORAGE_UNIT_TESTS)
+        .into_iter()
+        .find(|test| cited.contains(&Text::from(test.as_str())))
+        .expect("storage_unit's committed tests hold one that a record of the workspace job cites");
+    let asan = Top::new();
+    asan.edit(INVENTORY, |inventory| {
+        push_name(
+            inventory,
+            &["asan", "required", "kestrike", "tests"],
+            &moved,
+        );
+    });
+    let row = Top::new();
+    row.edit("scripts/test-registry.json", |registry| {
+        let mut row = first_row(registry, "miri", "kestrike").clone();
+        set(&mut row, "id", &moved);
+        rows(registry).push(row);
+    });
+    let lane = Top::new();
+    lane.edit(INVENTORY, |inventory| {
+        push_name(inventory, &["miri_sweep", "tests"], &moved);
+    });
+    let found = [&asan, &row, &lane].map(|scratch| rule(scratch, super::storage_unit_cited));
+    assert_eq!(
+        found,
+        [
+            [format!(
+                "the library's asan tests in scripts/test-inventory.json name {moved}, which storage_unit builds"
+            )],
+            [format!(
+                "the registry's miri row of {moved} binds a test of storage_unit to the library's target"
+            )],
+            [format!(
+                "the test {moved} of storage that a lane runs in the library's target by name builds in storage_unit"
+            )],
+        ]
+    );
+}
+
 #[test]
 fn a_storage_unit_entry_of_cited_tests_alone_and_a_keeper_no_lane_names_are_problems() {
     let scratch = Top::new();
