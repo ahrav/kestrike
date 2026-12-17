@@ -106,7 +106,10 @@ impl Chain<'_> {
     }
 
     /// `entered` calls `stands` after the boundary check, even when the boundary check fails. A `stands` error takes precedence. Admission requires both checks to succeed and `name` in the last directory to identify `dir`.
+    ///
+    /// `plain_name` restricts each call to a single normal component, so `boundary` checks one directory per walk step.
     fn entered(&mut self, name: &std::ffi::OsStr, dir: std::fs::File) -> Result<(), String> {
+        plain_name(name)?;
         let admitted = BuildScratch::identity(&dir);
         let inside = BuildScratch::boundary(&dir, self.device, self.mounted);
         self.stands()?;
@@ -538,6 +541,8 @@ impl<'m> Walk<'m> {
     }
 
     /// `removed` returns `Ok` after it removes the directory at `name`, and also when `emptied` adds a line to `left`, in which case the directory stays in place. The caller records a returned `Err` at `at`.
+    ///
+    /// `plain_name` restricts `name` to one normal component, so the open and removal use a direct child path of `within(chain.last())`.
     fn removed(
         &mut self,
         chain: &mut Chain<'_>,
@@ -545,6 +550,7 @@ impl<'m> Walk<'m> {
         at: &Path,
         levels: usize,
     ) -> Result<(), String> {
+        plain_name(name)?;
         let Some(levels) = levels.checked_sub(1) else {
             return Err("below the cleanup's greatest depth".to_owned());
         };
@@ -669,6 +675,15 @@ pub(crate) fn beside_a_substitute(
 fn plain_names(path: &Path) -> bool {
     let named = |part: std::path::Component<'_>| matches!(part, std::path::Component::Normal(_));
     path.components().all(named)
+}
+
+/// Each walk step requires `name` to match the exact spelling of a single `Component::Normal`.
+fn plain_name(name: &std::ffi::OsStr) -> Result<(), String> {
+    let first = Path::new(name).components().next();
+    match matches!(first, Some(std::path::Component::Normal(part)) if part == name) {
+        true => Ok(()),
+        false => Err("a walk takes one plain name at a time".to_owned()),
+    }
 }
 
 fn plain_below(below: &Path) -> Result<(), String> {
@@ -6794,6 +6809,75 @@ fn a_creation_on_a_chain_whose_admitted_directory_moved_is_refused_ahead_of_its_
     assert_eq!(listed(&held), ["state"], "the held root");
     assert_eq!(made, Err((std::io::ErrorKind::Other, refused)));
     assert_eq!(calls.get(), 3, "the mount reads behind the refusal");
+}
+
+#[test]
+fn a_walk_s_removal_and_its_admission_take_one_plain_name_and_refuse_a_path_with_no_entry_opened_or_removed()
+ {
+    let real: Mounted<'_> = &super::owner::mount_root;
+    let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+    let (root, held) = (scratch.path().to_owned(), scratch.anchored());
+    for top in [&held, &other.anchored()] {
+        for dir in ["state", "state/deeper"] {
+            std::fs::create_dir(top.join(dir)).unwrap();
+            put(&top.join(dir).join("kept"), b"kept").unwrap();
+        }
+    }
+    let whole = (entries(&held), entries(&other.anchored()));
+    let beside = Path::new("..").join(other.path().file_name().unwrap());
+    let names = [
+        PathBuf::from("state/deeper"),
+        PathBuf::from("absent/below"),
+        PathBuf::from(".."),
+        beside.join("state"),
+        beside,
+        other.path().join("state"),
+        PathBuf::new(),
+        PathBuf::from("."),
+        PathBuf::from("state/"),
+    ];
+    let one = Err("a walk takes one plain name at a time".to_owned());
+    for name in &names {
+        let name = name.as_os_str();
+        let calls = Cell::new(0);
+        let counting = |dir: &std::fs::File| {
+            calls.set(calls.get() + 1);
+            real(dir)
+        };
+        let admitted = scratch.chain(&scratch.root, scratch.device, &counting);
+        let mut chain = admitted.unwrap();
+        let mut walk = Walk::new(scratch.device, &counting);
+        let removed = walk.removed(&mut chain, name, &root.join("named"), Walk::LEVELS);
+        assert_eq!(removed, one, "a removal of {name:?}");
+        let lines = Vec::<String>::new();
+        assert_eq!(walk.left, lines, "the lines of a removal of {name:?}");
+        let named = BuildScratch::directory(&held.join(name));
+        let named = named.or_else(|_| scratch.root.try_clone()).unwrap();
+        assert_eq!(chain.entered(name, named), one, "an admission of {name:?}");
+        let stands = (chain.below.len(), chain.moved, calls.get());
+        assert_eq!(stands, (0, false, 1), "the chain and its reads, {name:?}");
+        let trees = (entries(&held), entries(&other.anchored()));
+        assert_eq!(trees, whole, "both trees behind {name:?}");
+    }
+
+    let admitted = scratch.chain(&scratch.root, scratch.device, real);
+    let mut chain = admitted.unwrap();
+    let state = BuildScratch::directory(&held.join("state")).unwrap();
+    let plain = std::ffi::OsStr::new("state");
+    assert_eq!(
+        chain.entered(plain, state),
+        Ok(()),
+        "a plain name, admitted"
+    );
+    let entered: Vec<_> = chain.below.iter().map(|(name, ..)| name.clone()).collect();
+    assert_eq!(entered, ["state"], "the chain behind a plain name");
+    let admitted = scratch.chain(&scratch.root, scratch.device, real);
+    let (mut chain, mut walk) = (admitted.unwrap(), Walk::new(scratch.device, real));
+    let removed = walk.removed(&mut chain, plain, &root.join("state"), Walk::LEVELS);
+    assert_eq!((removed, walk.left), (Ok(()), Vec::new()), "a plain name");
+    let nothing = Vec::<std::ffi::OsString>::new();
+    assert_eq!(listed(&held), nothing, "the held root behind a plain name");
+    assert_eq!(entries(&other.anchored()), whole.1, "the other tree");
 }
 
 #[test]
