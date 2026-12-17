@@ -33,36 +33,39 @@ impl Prepared {
     }
 }
 
-/// `definition` gives each place of the one definition that `name` has in `scopes`, as a scope
-/// and the item's span in its text; the places hold equal text. It gives none where the id has
-/// no unique definition across the reached scopes of one defining package: no scope holds an
-/// item, two items differ in text, a scope of the defining package holds none, or a second
-/// package defines the name.
-fn definition<'s>(scopes: &'s [Prepared], name: &str) -> Vec<(&'s Prepared, Range<usize>)> {
-    let text = |(scope, span): &(&'s Prepared, Range<usize>)| &scope.text[span.clone()];
+/// The scopes an id reaches with each place of its one definition in them: a scope's index and
+/// the item's span in that scope's text.
+type Definition = (Rc<[Prepared]>, Rc<[(usize, Range<usize>)]>);
+
+/// `places` gives each place of the one definition that `name` has in `scopes`, as a scope's
+/// index and the item's span in its text; the places hold equal text. It gives none where the
+/// id has no unique definition across the reached scopes of one defining package: no scope
+/// holds an item, two items differ in text, a scope of the defining package holds none, or a
+/// second package defines the name.
+fn places(scopes: &[Prepared], name: &str) -> Vec<(usize, Range<usize>)> {
+    let text = |(scope, span): &(usize, Range<usize>)| &scopes[*scope].text[span.clone()];
     let mut selected = Vec::new();
+    let mut first = 0;
     for package in scopes.chunk_by(|a, b| a.crate_name == b.crate_name) {
         let mut missing = false;
-        let mut places = Vec::new();
-        for scope in package {
+        let mut found = Vec::new();
+        for (offset, scope) in package.iter().enumerate() {
             let spans = scope.spans(name);
             missing |= spans.is_empty();
             for span in spans {
-                let place = (scope, span);
-                if places
-                    .first()
-                    .is_some_and(|seen| text(seen) != text(&place))
-                {
+                let place = (first + offset, span);
+                if found.first().is_some_and(|seen| text(seen) != text(&place)) {
                     return Vec::new();
                 }
-                places.push(place);
+                found.push(place);
             }
         }
-        if !places.is_empty() {
+        first += package.len();
+        if !found.is_empty() {
             if missing || !selected.is_empty() {
                 return Vec::new();
             }
-            selected = places;
+            selected = found;
         }
     }
     selected
@@ -72,12 +75,15 @@ fn definition<'s>(scopes: &'s [Prepared], name: &str) -> Vec<(&'s Prepared, Rang
 /// unchanged while it lives, and reads the expected panic text of the `fn` that
 /// [`control_text`] selects. It keeps the scopes of each module path and package selector once
 /// it reads them, with each scope's masked code and inline module spans, so the ids of one
-/// module share one walk. The module path of an id is its text before the last `::`, and an id
-/// with no `::` has none, which differs from the empty path of an id that opens with `::`.
+/// module share one walk, and it keeps the definition it selects for an id, so the text and the
+/// expected panic text of one id come from one selection. The module path of an id is its text
+/// before the last `::`, and an id with no `::` has none, which differs from the empty path of
+/// an id that opens with `::`.
 pub struct Reader<'a> {
     top: &'a Path,
     declared: Declared,
     scopes: HashMap<(Option<String>, OsString), Rc<[Prepared]>>,
+    definitions: HashMap<(String, OsString), Definition>,
 }
 
 impl<'a> Reader<'a> {
@@ -86,6 +92,7 @@ impl<'a> Reader<'a> {
             top,
             declared: Declared::default(),
             scopes: HashMap::new(),
+            definitions: HashMap::new(),
         }
     }
 
@@ -112,16 +119,30 @@ impl<'a> Reader<'a> {
         Ok(found)
     }
 
+    /// `definition` gives the scopes `test` reaches in `crate_name` with the [`places`] of its
+    /// one definition there, selected on the id's first read.
+    fn definition(&mut self, test: &str, crate_name: &OsStr) -> Result<Definition, PathError> {
+        let key = (test.to_owned(), crate_name.to_owned());
+        if let Some((scopes, places)) = self.definitions.get(&key) {
+            return Ok((Rc::clone(scopes), Rc::clone(places)));
+        }
+        let scopes = self.scopes(test, crate_name)?;
+        let name = test.rsplit("::").next().unwrap_or(test);
+        let places: Rc<[_]> = places(&scopes, name).into();
+        let found = (Rc::clone(&scopes), Rc::clone(&places));
+        self.definitions.insert(key, found);
+        Ok((scopes, places))
+    }
+
     /// `control_text` gives [`control_text`]'s answer for `test` in `crate_name`.
     ///
     /// # Errors
     ///
     /// Propagates the path and error of a failed [module lookup](module_scopes).
     pub fn control_text(&mut self, test: &str, crate_name: &OsStr) -> Result<String, PathError> {
-        let scopes = self.scopes(test, crate_name)?;
-        let name = test.rsplit("::").next().unwrap_or(test);
-        let place = definition(&scopes, name).into_iter().next();
-        Ok(place.map_or_else(String::new, |(scope, span)| scope.text[span].to_owned()))
+        let (scopes, places) = self.definition(test, crate_name)?;
+        let text = |(scope, span): &(usize, Range<usize>)| &scopes[*scope].text[span.clone()];
+        Ok(places.first().map(text).unwrap_or_default().to_owned())
     }
 
     /// `expected_panic` reads the attributes of the one `fn` whose text
@@ -137,11 +158,11 @@ impl<'a> Reader<'a> {
         test: &str,
         crate_name: &OsStr,
     ) -> Result<ExpectedPanic, PathError> {
-        let scopes = self.scopes(test, crate_name)?;
-        let name = test.rsplit("::").next().unwrap_or(test);
-        let mut said = definition(&scopes, name)
-            .into_iter()
-            .map(|(scope, span)| expected_panic(&scope.text, &scope.code, span));
+        let (scopes, places) = self.definition(test, crate_name)?;
+        let mut said = places.iter().map(|(scope, span)| {
+            let scope = &scopes[*scope];
+            expected_panic(&scope.text, &scope.code, span.clone())
+        });
         let Some(first) = said.next() else {
             return Ok(ExpectedPanic::NoText);
         };

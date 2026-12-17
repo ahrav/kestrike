@@ -1,9 +1,14 @@
 //! [`expected_panic`] reads what the attributes of one `fn` say of the panic its test expects.
 //!
 //! The read takes every attribute from the scope's own text and expands no macro, so it does not
-//! see a `should_panic` that only an expansion adds. A `should_panic` that stands in the source
-//! in a form the read does not take gives [`ExpectedPanic::Unreadable`] and never reads as no
-//! attribute. An offset of a scope's masked code is the same offset of its text.
+//! see a `should_panic` that only an expansion adds. It reaches the attributes of the reader's
+//! item and those directly above the item's first line, and the inner attributes behind the
+//! first `{` of the item, where the item's span opens the body. Among those, a `should_panic` in
+//! a form the read does not take gives [`ExpectedPanic::Unreadable`] and never reads as no
+//! attribute. Other code between an attribute and the `fn` line, such as a qualifier on a line
+//! of its own, ends the run, and an attribute above it is not read. The text is the reader's,
+//! in which a lone carriage return stands as a line feed. An offset of a scope's masked code is
+//! the same offset of its text.
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -12,6 +17,7 @@ use regex::Regex;
 
 use super::cfg::cfg_value;
 use super::declarations::spaces;
+use super::items::attribute_run;
 use crate::classes::{SPACE, compiled, word_edges};
 use crate::rust_text::{self, Lexeme};
 
@@ -47,7 +53,7 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// outer attribute that names `should_panic` says, [`ExpectedPanic::NoText`] where none names
 /// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does.
 pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> ExpectedPanic {
-    let header = item.start + header_line(&code[item.clone()]);
+    let header = item.start + attribute_run(&code[item.clone()]);
     let body = code[header..item.end].find('{').map(|open| header + open);
     if body.is_some_and(|open| inner_names(code, open + 1)) {
         return ExpectedPanic::Unreadable;
@@ -62,16 +68,11 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
     }
 }
 
-/// The offset in `item`, the masked code of an item, of the line that holds its `fn` header:
-/// the line behind the run of one-line attributes the item starts with.
-fn header_line(item: &str) -> usize {
-    item.split_inclusive('\n')
-        .take_while(|line| {
-            let line = line.trim_start_matches([' ', '\t']);
-            line.starts_with("#[") && line.ends_with("]\n")
-        })
-        .map(str::len)
-        .sum()
+/// Whether the compiler passes over `c` between two tokens: the white space of [`spaces`], which
+/// a comment's mask also holds, and the two direction marks that are white space to the
+/// compiler alone.
+fn blank(c: char) -> bool {
+    spaces(c) || matches!(c, '\u{200e}' | '\u{200f}')
 }
 
 /// The span of each outer attribute of the run that ends at `at` in `code`, the nearest first.
@@ -79,14 +80,14 @@ fn header_line(item: &str) -> usize {
 fn outer_attributes(code: &str, mut at: usize) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     loop {
-        let end = code[..at].trim_end_matches(spaces).len();
+        let end = code[..at].trim_end_matches(blank).len();
         if !code[..end].ends_with(']') {
             return found;
         }
         let Some(open) = pair(code.as_bytes(), end - 1) else {
             return found;
         };
-        let sign = code[..open].trim_end_matches(spaces);
+        let sign = code[..open].trim_end_matches(blank);
         if !sign.ends_with('#') {
             return found;
         }
@@ -98,21 +99,23 @@ fn outer_attributes(code: &str, mut at: usize) -> Vec<Range<usize>> {
 /// Whether an inner attribute of the run that starts at `at` in `code`, the head of a block,
 /// names `should_panic`.
 fn inner_names(code: &str, at: usize) -> bool {
-    let mut rest = code[at..].trim_start_matches(spaces);
+    let mut rest = code[at..].trim_start_matches(blank);
     loop {
-        let open = rest
+        let list = rest
             .strip_prefix('#')
-            .and_then(|rest| rest.trim_start_matches(spaces).strip_prefix('!'))
-            .map(|rest| rest.trim_start_matches(spaces))
-            .filter(|rest| rest.starts_with('['));
-        let Some((open, close)) = open.and_then(|open| Some((open, pair(open.as_bytes(), 0)?)))
-        else {
+            .and_then(|sign| sign.trim_start_matches(blank).strip_prefix('!'))
+            .map(|mark| mark.trim_start_matches(blank))
+            .filter(|list| list.starts_with('['));
+        let Some(list) = list else {
             return false;
         };
-        if names(&open[..close]) {
+        let Some(close) = pair(list.as_bytes(), 0) else {
+            return false;
+        };
+        if names(&list[..close]) {
             return true;
         }
-        rest = open[close + 1..].trim_start_matches(spaces);
+        rest = list[close + 1..].trim_start_matches(blank);
     }
 }
 
@@ -145,7 +148,7 @@ fn pair(bytes: &[u8], at: usize) -> Option<usize> {
 fn names(code: &str) -> bool {
     code.match_indices(SHOULD_PANIC).any(|(at, _)| {
         word_edges(code, at, at + SHOULD_PANIC.len())
-            && !code[..at].trim_end_matches(spaces).ends_with("::")
+            && !code[..at].trim_end_matches(blank).ends_with("::")
     })
 }
 

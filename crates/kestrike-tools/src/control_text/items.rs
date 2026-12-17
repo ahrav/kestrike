@@ -52,6 +52,18 @@ fn opens(tail: &str) -> bool {
         || rest.starts_with(b"fn")
 }
 
+/// The length of the run of one-line attributes that `item`, the masked code of an item, starts
+/// with: the lines the pattern of [`prefix`] takes ahead of the line of the `fn` header.
+pub(super) fn attribute_run(item: &str) -> usize {
+    item.split_inclusive('\n')
+        .take_while(|line| {
+            let line = line.trim_start_matches([' ', '\t']);
+            line.starts_with("#[") && line.ends_with("]\n")
+        })
+        .map(str::len)
+        .sum()
+}
+
 pub(super) fn headers(source: &str, code: &str, name: &str) -> Vec<Range<usize>> {
     let word = !name.is_empty() && name.chars().all(is_word);
     let mut ranges = Vec::new();
@@ -100,22 +112,12 @@ pub(super) fn fn_spans(source: &str, code: &str, name: &str) -> Vec<Range<usize>
 pub(super) fn direct_items<'a>(source: &'a str, name: &str) -> Vec<&'a str> {
     let code = rust_text::code(source);
     let modules = inline_spans(&code);
-    coded_items(source, &code, &modules, name)
+    let spans = coded_spans(source, &code, &modules, name).into_iter();
+    spans.map(|span| &source[span]).collect()
 }
 
-pub(super) fn coded_items<'a>(
-    source: &'a str,
-    code: &str,
-    modules: &[Range<usize>],
-    name: &str,
-) -> Vec<&'a str> {
-    coded_spans(source, code, modules, name)
-        .into_iter()
-        .map(|r| &source[r])
-        .collect()
-}
-
-/// The span in `source` of each item of [`coded_items`], in the same order.
+/// The span in `source` of each `fn` item named `name` that stands outside every span of
+/// `modules`, the closed inline modules of `code`, the masked code of `source`.
 pub(super) fn coded_spans(
     source: &str,
     code: &str,

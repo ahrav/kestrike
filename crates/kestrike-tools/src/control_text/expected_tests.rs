@@ -68,6 +68,31 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
         ("two places that agree", agreeing.as_str(), text("a text")),
         ("two places that differ", differing.as_str(), Unreadable),
         (
+            "above an attribute that nests brackets",
+            "#[should_panic(expected = \"a text\")]\n#[cases([1, [2]])]\n#[test]\nfn t() {}\n",
+            text("a text"),
+        ),
+        (
+            "characters outside ASCII above the attribute and in its literal",
+            "// é\n#[should_panic(expected = \"naïve ✓\")]\n#[test]\nfn t() {}\n",
+            text("naïve ✓"),
+        ),
+        (
+            "a direction mark, white space to the compiler, behind the attribute",
+            "#[should_panic(expected = \"a text\")]\u{200e}\n#[test]\nfn t() {}\n",
+            text("a text"),
+        ),
+        (
+            "above a qualifier on a line of its own, which ends the run",
+            "#[test]\n#[should_panic(expected = \"a text\")]\nconst\nfn t() {}\n",
+            NoText,
+        ),
+        (
+            "the word inside a longer word",
+            "#[should_panic_free]\n#[test]\nfn t() {}\n",
+            NoText,
+        ),
+        (
             "a tool's path",
             "#[kani::proof]\n#[kani::should_panic]\nfn t() {}\n",
             NoText,
@@ -165,6 +190,16 @@ fn the_expected_text_is_read_from_the_attributes_of_the_selected_fn() {
         (
             "in an inner attribute at the head of the body",
             "#[test]\nfn t() {\n    // The compiler reads this as an attribute of `t`.\n    #![should_panic(expected = \"a text\")]\n}\n",
+            Unreadable,
+        ),
+        (
+            "in the second inner attribute of the body",
+            "#[test]\nfn t() {\n    #![cases([1, [2]])]\n    #![should_panic]\n}\n",
+            Unreadable,
+        ),
+        (
+            "in an inner attribute whose sign holds a direction mark",
+            "#[test]\nfn t() {\n    #\u{200e}![should_panic]\n}\n",
             Unreadable,
         ),
     ];

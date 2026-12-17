@@ -189,8 +189,7 @@ fn text_of(value: Option<&Value>) -> Option<&Text> {
 }
 
 /// `Catalog` judges records for one command. It reads each checker declaration, each runner's
-/// cases, each control's text and the expected panic text of each control's test once, since the
-/// checkout's sources stay unchanged for the call.
+/// cases and each control's text once, since the checkout's sources stay unchanged for the call.
 pub(super) struct Catalog<'a> {
     top: &'a Path,
     quint: &'a Runner,
@@ -200,7 +199,6 @@ pub(super) struct Catalog<'a> {
     declarations: HashMap<&'static str, Value>,
     runners: HashMap<&'static str, HashMap<String, String>>,
     texts: HashMap<(String, String), String>,
-    expected: HashMap<(String, String), ExpectedPanic>,
     tests: HashMap<(String, String), bool>,
     reader: Reader<'a>,
 }
@@ -225,7 +223,6 @@ impl<'a> Catalog<'a> {
             declarations: HashMap::new(),
             runners: HashMap::new(),
             texts: HashMap::new(),
-            expected: HashMap::new(),
             tests: HashMap::new(),
             reader: Reader::new(top),
         }
@@ -417,10 +414,10 @@ impl<'a> Catalog<'a> {
     }
 
     /// `expected_panic` returns what the attributes of a control's test say of the panic the
-    /// test expects: the answer of [`Reader::expected_panic`] for the `fn` whose source
-    /// [`Self::control_text`] judges the control's violation against. A control of a job that is
-    /// not [`judged_by_source`] has no such `fn`, and a test id or a crate name that holds a lone
-    /// surrogate names no item, so each has no expected text.
+    /// test expects, for a control whose violation is judged against [`Self::control_text`]:
+    /// the answer of [`Reader::expected_panic`] for the `fn` that text is the source of. The
+    /// text of a `tlc` control is its runner case's outcome, and a test id or a crate name that
+    /// holds a lone surrogate names no item, so each has no expected text.
     ///
     /// # Errors
     ///
@@ -431,18 +428,10 @@ impl<'a> Catalog<'a> {
         job: &str,
         krate: &Text,
     ) -> Result<ExpectedPanic, Fault> {
-        let (Some(name), Some(krate), true) =
-            (test.to_str(), krate.to_str(), judged_by_source(job))
-        else {
+        let (Some(name), Some(krate), false) = (test.to_str(), krate.to_str(), job == "tlc") else {
             return Ok(ExpectedPanic::NoText);
         };
-        let key = (name.to_owned(), krate.to_owned());
-        if let Some(expected) = self.expected.get(&key) {
-            return Ok(expected.clone());
-        }
-        let expected = self.reader.expected_panic(name, OsStr::new(&key.1))?;
-        self.expected.insert(key, expected.clone());
-        Ok(expected)
+        Ok(self.reader.expected_panic(name, OsStr::new(krate))?)
     }
 
     /// `flags` returns the `flags` of the first site named `test` in the declaration of the
@@ -486,13 +475,6 @@ fn lane_name(job: &Text, module: Option<&Text>) -> Text {
         Some(module) if !module.is_empty() => text!(*job, " ", *module),
         _ => job.clone(),
     }
-}
-
-/// Whether the admission judges a control of `job` against the source of the control's test:
-/// every job but `tlc` and `quint`, whose control states a runner case's outcome, and the tag
-/// comparisons, whose control states a site's flags.
-fn judged_by_source(job: &str) -> bool {
-    !["tlc", "quint"].contains(&job) && !TAG_COMPARE.contains(&job)
 }
 
 /// `unmet` is the reason a control of `test` is refused for its violation `written`, or `None`
@@ -749,17 +731,15 @@ impl Catalog<'_> {
                 (*written != self.control_text(&test, word, &any)?)
                     .then(|| text!(written.repr(), " differs from the outcome of ", test))
             } else {
-                let stands = if TAG_COMPARE.contains(&word) {
-                    holds(&self.flags(&test, word)?, written)?
+                // A tag comparison control states the flags of a site, which names no `fn`.
+                let (stands, expected) = if TAG_COMPARE.contains(&word) {
+                    let stands = holds(&self.flags(&test, word)?, written)?;
+                    (stands, ExpectedPanic::NoText)
                 } else {
-                    self.control_text(&test, word, krate)?.contains(written)
+                    let stands = self.control_text(&test, word, krate)?.contains(written);
+                    (stands, self.expected_panic(&test, word, krate)?)
                 };
-                unmet(
-                    written,
-                    &test,
-                    stands,
-                    self.expected_panic(&test, word, krate)?,
-                )
+                unmet(written, &test, stands, expected)
             };
             if let Some(reason) = reason {
                 refusals.push(refusal("missing-violation", named(), reason));
