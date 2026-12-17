@@ -108,6 +108,10 @@ pub(super) enum Plant {
     /// The teardown watchdog's deadline passes inside the environment's
     /// finish, behind its first finalizer.
     ExpireInFinish,
+    /// The scripted clock reaches the teardown watchdog's deadline ahead of
+    /// the release stage with the worker left in its wait, so no expiry is
+    /// published: only a check that reads the clock finds the deadline.
+    Cross(ReleaseStage),
     /// The teardown watchdog cannot start.
     NoWatchdog,
     /// The calling thread's core is unreadable.
@@ -247,6 +251,14 @@ impl Scripted {
     /// Passes the teardown watchdog's deadline where the script plants its expiry ahead of `stage`.
     fn expire_ahead_of(&self, stage: ReleaseStage) {
         self.expire(Plant::Expire(stage));
+    }
+
+    /// Brings the scripted clock to the teardown watchdog's deadline, and wakes no worker, where the script plants a crossing ahead of `stage`.
+    fn cross_ahead_of(&self, stage: ReleaseStage) {
+        if self.script.plants(Plant::Cross(stage)) {
+            let clock = self.deadline.as_ref().expect("the undo armed the watchdog");
+            clock.cross();
+        }
     }
 }
 
@@ -692,7 +704,7 @@ impl Stages<TestPlatform> for Scripted {
         self.armed += 1;
         match self.script.plant.get() {
             Some(Plant::NoWatchdog) => Err(std::io::ErrorKind::WouldBlock.into()),
-            Some(expiry @ (Plant::Expire(_) | Plant::ExpireInFinish)) => {
+            Some(expiry @ (Plant::Expire(_) | Plant::ExpireInFinish | Plant::Cross(_))) => {
                 let (watchdog, clock) = scripted(supervisor);
                 if expiry == Plant::Expire(ReleaseStage::Undo) {
                     assert!(clock.pass(), "the deadline passed ahead of the undo");
@@ -717,6 +729,10 @@ impl Stages<TestPlatform> for Scripted {
         }
         let undone = registration.unregister(watchdog);
         self.expire_ahead_of(ReleaseStage::PortClose);
+        self.cross_ahead_of(ReleaseStage::PortClose);
+        if self.script.plants(Plant::Cross(ReleaseStage::PortClose)) {
+            assert!(!watchdog.expired(), "the worker published no expiry");
+        }
         undone
     }
 
@@ -730,6 +746,7 @@ impl Stages<TestPlatform> for Scripted {
         }
         let closed = port.close(undone);
         self.expire_ahead_of(ReleaseStage::CallerDetach);
+        self.cross_ahead_of(ReleaseStage::CallerDetach);
         closed
     }
 
@@ -1484,7 +1501,10 @@ fn a_start_without_a_core_or_a_valid_configuration_reaches_no_stage() {
 /// unproven stop and an expired watchdog
 /// each asked the supervisor once; the watchdog's expiry holds ahead of the
 /// undo, of the port's close, of the caller's detach and of the
-/// environment's finish alike.
+/// environment's finish alike. A deadline the clock reaches ahead of the
+/// port's close or of the caller's detach, while the watchdog's worker is
+/// still in its wait and has published no expiry, holds the release there
+/// too: the coordinator's check reads the clock, and neither stage begins.
 /// Each refused pool reports its refused dequeue count and outstanding
 /// object count.
 #[cfg_attr(
@@ -1605,6 +1625,19 @@ fn each_refused_release_stage_ends_the_release_there() {
             Cause::Expired,
             1,
         ),
+        // The clock reaches the deadline behind the stage before, with no expiry published: the coordinator's own check ahead of the stage reads the clock, and the stage does not begin.
+        (
+            Plant::Cross(ReleaseStage::PortClose),
+            ReleaseStage::PortClose,
+            Cause::Expired,
+            1,
+        ),
+        (
+            Plant::Cross(ReleaseStage::CallerDetach),
+            ReleaseStage::CallerDetach,
+            Cause::Expired,
+            1,
+        ),
         (Plant::KeptPool, ReleaseStage::ArenaRelease, blocked, 0),
         (
             Plant::UnprovenDrop,
@@ -1622,8 +1655,12 @@ fn each_refused_release_stage_ends_the_release_there() {
         let called = downs(&log);
         assert_eq!(called[..at], ran, "{plant:?}");
         // The coordinator holds ahead of these stages itself, so their own call is not made; every other row's stage is called and refuses.
-        let ahead = [ReleaseStage::PortClose, ReleaseStage::CallerDetach].map(Plant::Expire);
-        let own = plant != Plant::NoWatchdog && !ahead.contains(&plant);
+        let ahead = [ReleaseStage::PortClose, ReleaseStage::CallerDetach];
+        let ahead = ahead
+            .map(Plant::Expire)
+            .into_iter()
+            .chain(ahead.map(Plant::Cross));
+        let own = plant != Plant::NoWatchdog && !ahead.into_iter().any(|held| held == plant);
         let expected: Vec<_> = ran.iter().copied().chain(own.then_some(stage)).collect();
         assert_eq!(
             called, expected,

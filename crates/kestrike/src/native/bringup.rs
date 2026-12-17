@@ -1044,12 +1044,14 @@ impl Drop for Slot {
     }
 }
 
-/// Holds the release at `stage` once the teardown watchdog expired: its
-/// worker decided the deadline passed and asked the supervisor to contain,
-/// and the stage does not run. The check stands ahead of the stage and
-/// interrupts no call that was already admitted.
+/// Holds the release at `stage` once the teardown's deadline has passed,
+/// and the stage does not begin. The check reads the watchdog's clock
+/// itself through [`Watchdog::due`], so it holds for a deadline whose
+/// expiry the worker has not published as well as for one it has, and the
+/// watchdog then asks the supervisor to contain. The check stands ahead
+/// of the stage and interrupts no call that was already admitted.
 fn in_time<E>(watchdog: &Watchdog, stage: ReleaseStage) -> Result<(), Refused<E>> {
-    if watchdog.expired() {
+    if watchdog.due() {
         return Err((stage, Cause::Expired));
     }
     Ok(())
