@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 #[cfg(test)]
 use super::identity::ControllerIdentity;
 use super::identity::{IDENTITIES, IdentityRow, Mounts};
-use super::tool::{Running, idle};
+use super::tool::{LIMITS, Running, idle};
 
 /// The search path of every tool the bind runs, as root.
 const TOOL_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
@@ -84,8 +84,10 @@ pub trait Kernel {
     ///
     /// # Errors
     ///
-    /// As [`run`](Self::run), and `Other` where the wait ended ahead of
-    /// `at`: the program then got no input.
+    /// As [`run`](Self::run), `InvalidInput` for an instant the
+    /// implementation's deadline for a run or further ahead, and `Other`
+    /// where the wait ended ahead of
+    /// `at`: in both the program got no input.
     fn run_at(&self, program: &str, args: &[&str], input: &str, at: Instant) -> io::Result<String> {
         finish_at(self, self.start(program, args)?, input, at)
     }
@@ -165,7 +167,8 @@ pub trait Kernel {
     ///
     /// # Errors
     ///
-    /// As [`list`](Self::list), and as [`run_at`](Self::run_at) for a
+    /// As [`list`](Self::list), and as [`run_at`](Self::run_at) for an
+    /// instant too far ahead and for a
     /// wait that ended ahead of `at`.
     fn list_at(
         &self,
@@ -271,14 +274,19 @@ pub trait Started {
 }
 
 /// Waits on `kernel` until `at`, then feeds `started` its `input` and
-/// finishes it. A wait that ends ahead of `at`, as [`SysfsKernel`]'s does
+/// finishes it. The program is started ahead of the wait, and the tool
+/// runner counts a run's deadline from its start ([`LIMITS`]): an instant
+/// that lies that deadline or further ahead leaves the run no time, and is
+/// refused ahead of the wait. A wait that ends ahead of `at`, as
+/// [`SysfsKernel`]'s does
 /// where its `poll` fails, gives the program no input ahead of the
-/// instant: the program reads an empty input and is finished inside its
-/// bounds, and the run fails.
+/// instant. In either case the program reads an empty input and is
+/// finished inside its bounds, and the run fails.
 ///
 /// # Errors
 ///
-/// As [`Fed::finish`], and `Other` for a wait that ended ahead of `at`.
+/// As [`Fed::finish`], `InvalidInput` for an instant a run's deadline or
+/// further ahead, and `Other` for a wait that ended ahead of `at`.
 fn finish_at<K: Kernel + ?Sized>(
     kernel: &K,
     started: Box<dyn Started + '_>,
@@ -286,6 +294,13 @@ fn finish_at<K: Kernel + ?Sized>(
     at: Instant,
 ) -> io::Result<String> {
     let wait = at.saturating_duration_since(kernel.now());
+    if wait >= LIMITS.total {
+        let _ended = started.feed("").finish();
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the run's instant lies its deadline or further ahead, and the run got no input",
+        ));
+    }
     if !wait.is_zero() {
         kernel.settle(wait);
         if kernel.now() < at {

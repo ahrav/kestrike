@@ -804,6 +804,42 @@ fn a_wait_whose_poll_fails_ends_ahead_of_its_interval_and_fails_a_run_with_an_in
     );
 }
 
+/// A run with an instant starts its tool ahead of its wait, and the
+/// runner counts the tool's deadline from that start. An instant that
+/// lies the deadline or further ahead leaves the run no time: it is
+/// refused as `InvalidInput` ahead of the wait, inside a few seconds, with
+/// no input given to the tool and the tool finished, in a listing run and
+/// in a plain run. A run whose instant lies inside the deadline gives its
+/// tool the input.
+#[test]
+fn a_run_whose_instant_lies_its_tool_s_deadline_ahead_is_refused_ahead_of_its_wait() {
+    exact_child::run(
+        "bind::tool_tests::a_run_whose_instant_lies_its_tool_s_deadline_ahead_is_refused_ahead_of_its_wait",
+        CHILD_DEADLINE,
+        || {
+            let kernel = SysfsKernel;
+            let echo = ["-c", "cat; echo fed"];
+            let listing = |at: Instant| kernel.list_at("sh", &echo, "neigh flush\n", at);
+            let plain = |at: Instant| kernel.run_at("sh", &echo, "neigh flush\n", at);
+            let forms: [(&str, &dyn Fn(Instant) -> std::io::Result<String>); 2] =
+                [("a listing run", &listing), ("a plain run", &plain)];
+            for (form, run) in forms {
+                let started = Instant::now();
+                let error = run(started + LIMITS.total + Duration::from_secs(1)).expect_err(form);
+                let took = started.elapsed();
+                assert_eq!(error.kind(), ErrorKind::InvalidInput, "{form}: {error}");
+                assert!(took < LIMITS.cleanup, "{form} took {took:?}");
+                let inside = run(Instant::now() + Duration::from_millis(20));
+                assert_eq!(
+                    inside.map_err(|error| error.to_string()),
+                    Ok("neigh flush\nfed\n".to_owned()),
+                    "{form} with an instant inside the deadline"
+                );
+            }
+        },
+    );
+}
+
 /// The run's wait for a tool's exit pauses between two waits where the
 /// tool's descriptor reads as exited and a wait still finds the tool, as
 /// for a traced tool whose tracer holds its status. A pause that fails
