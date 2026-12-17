@@ -606,33 +606,50 @@ fn a_step_outside_the_committed_frame_is_refused() {
     );
 }
 
-/// One run reads one base. A compare by the ref's name asks the code host for the tip a second time,
-/// a body without the tip's file leaves the run's base unwritten, and a fallback to the event's base
-/// commit brings back a base that can lag the base branch.
+/// One run reads one base. A compare by the ref's name and a second call of the reference endpoint
+/// each ask the code host for the tip again, and a body without the tip's file leaves the run's base
+/// unwritten. Each further line reads another commit as the base, the event's base commit or the
+/// default branch's commit at the event, or takes another way to the merge base than the compare; its
+/// row expects the refusal to name that line's text alone.
 #[test]
-fn a_second_read_of_the_base_or_a_read_of_the_events_base_commit_is_refused() {
-    let read = "--jq .object.sha)\n";
-    let fallback = format!("{read}          base_tip=${{base_tip:-$BASE_SHA}}\n");
+fn a_second_read_of_the_base_or_another_way_to_the_merge_base_is_refused() {
+    let once = "the body reads the tip of the base ref once and compares that id with the head";
+    let read = "          base_tip=$(gh api \"repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_REF\" --jq .object.sha)\n";
+    let again = format!("{read}{read}");
+    let written = "          printf '%s\\n' \"$base_tip\" > \"$RUNNER_TEMP/review/base-tip\"\n";
     refuses(
         generated_diff,
         &[
-            (
-                &[("compare/$base_tip...", "compare/$BASE_REF...")],
-                "the body reads the tip of the base ref once and compares that id with the head",
-            ),
-            (
-                &[(
-                    "          printf '%s\\n' \"$base_tip\" > \"$RUNNER_TEMP/review/base-tip\"\n",
-                    "",
-                )],
-                "the body writes base-tip",
-            ),
-            (
-                &[(read, &fallback)],
-                "the step reads the event's base commit or takes another way to the merge base",
-            ),
+            (&[("compare/$base_tip...", "compare/$BASE_REF...")], once),
+            (&[(read, &again)], once),
+            (&[(written, "")], "the body writes base-tip"),
         ],
     );
+    let other = "the step reads a base of the event or takes another way to the merge base";
+    let further = [
+        ("base_tip=${base_tip:-$BASE_SHA}", "BASE_SHA"),
+        (
+            "base_tip=${base_tip:-$(jq -r .pull_request.base.sha \"$GITHUB_EVENT_PATH\")}",
+            "base.sha",
+        ),
+        ("base_tip=${base_tip:-$GITHUB_SHA}", "GITHUB_SHA"),
+        ("git fetch --unshallow origin", "--unshallow"),
+        (
+            "merge_base=$(git merge-base \"$base_tip\" \"$HEAD_SHA\")",
+            "git merge-base",
+        ),
+    ];
+    let planted = further.map(|(line, named)| {
+        let body = format!("{read}          {line}\n");
+        (body, format!("{other}: [{named:?}]"))
+    });
+    let edits = planted.each_ref().map(|(body, _)| [(read, body.as_str())]);
+    let rows: Vec<Row> = edits
+        .iter()
+        .zip(&planted)
+        .map(|(edit, (_, said))| (&edit[..], said.as_str()))
+        .collect();
+    refuses(generated_diff, &rows);
 }
 
 /// GitHub takes a quoted key as the name it spells and matches an input's name without regard to case.

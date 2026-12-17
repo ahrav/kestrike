@@ -34,14 +34,15 @@ pub const MERGE_BASE: &str = "7c9e1f4a2b6d8035e7a1c4f9b2d6083a5e7c1f49";
 
 /// The `gh` stand-in answers by its arguments, joined with spaces: `BASE_TIP` for the reference of the
 /// branch `BASE_REF` by its full name, `MERGE_BASE` for the compare of `BASE_TIP` and `HEAD_SHA`, each
-/// with the filter the diff step passes. For any other arguments it prints nothing and exits 1.
+/// with the filter the diff step passes. For any other arguments it names them on standard error and
+/// exits 1.
 fn gh() -> String {
     format!(
         "#!/bin/sh\n\
          case \"$*\" in\n\
          'api repos/{REPO}/git/ref/heads/{BASE_REF} --jq .object.sha') printf '%s\\n' {BASE_TIP} ;;\n\
          'api repos/{REPO}/compare/{BASE_TIP}...{HEAD_SHA} --jq .merge_base_commit.sha') printf '%s\\n' {MERGE_BASE} ;;\n\
-         *) exit 1 ;;\n\
+         *) echo \"gh: the stand-in answers no call of: $*\" >&2; exit 1 ;;\n\
          esac\n"
     )
 }

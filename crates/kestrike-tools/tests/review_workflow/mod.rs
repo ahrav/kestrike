@@ -545,7 +545,7 @@ fn commands(step: &str) -> String {
     run.join("\n")
 }
 
-const DIFF_BODY: &str = "213c885bdfc182da2fe35ed16d175e1776051ad8419bf322abbcad00f2aace99";
+const DIFF_BODY: &str = "7cafe0fef43bfd61d2dc4ef043b214ec290ad36880ca05d9ae69465f291f6b84";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
 const FORMAT_BODY: &str = "b0f1801f1c207f8e62ae67a0c14059ead3bcc788b4f41435f1a8ff573faacd12";
 const SUMMARY_BODY: &str = "6d560c7e3926cc1ace138545a64f7d3857683e5290eaa18d9a35009011603df4";
@@ -621,15 +621,23 @@ fn generated_diff(workflow: &Workflow) {
         let written = format!(r#"printf '%s\n' "${id}" > "$RUNNER_TEMP/review/{file}""#);
         assert!(body.contains(&written), "the body writes {file}: {body}");
     }
-    // A deeper fetch or git's own merge base would be a second way to the diff's base.
-    let other = ["BASE_SHA", "base.sha", "--unshallow", "git merge-base"];
+    // The event's base commit and `GITHUB_SHA`, the default branch's commit at the event, can both lag
+    // the base branch. A deeper fetch with git's own merge base would be a second way to the diff's
+    // base.
+    let other = [
+        "BASE_SHA",
+        "base.sha",
+        "GITHUB_SHA",
+        "--unshallow",
+        "git merge-base",
+    ];
     let named: Vec<&str> = other
         .into_iter()
         .filter(|text| step.contains(text))
         .collect();
     assert!(
         named.is_empty(),
-        "the step reads the event's base commit or takes another way to the merge base: {named:?}"
+        "the step reads a base of the event or takes another way to the merge base: {named:?}"
     );
     // `.git/info/attributes` outranks the checked-out `.gitattributes`, so `* !diff` keeps a `-diff`
     // attribute of the pull request from hiding source lines, while git still shows a binary as a marker.
@@ -653,7 +661,14 @@ fn generated_diff(workflow: &Workflow) {
 
 #[cfg(target_os = "linux")]
 fn diff_body(workflow: &Workflow) -> String {
-    let body = after_run(&workflow.step_named("Diff of the reviewed commits"));
+    shell_text(&workflow.step_named("Diff of the reviewed commits"))
+}
+
+/// `shell_text` returns the body of `step` as the shell reads it: the lines of [`after_run`], each
+/// less its ten spaces of indentation.
+#[cfg(target_os = "linux")]
+fn shell_text(step: &str) -> String {
+    let body = after_run(step);
     let cut: Vec<&str> = body
         .split('\n')
         .map(|line| {

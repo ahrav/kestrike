@@ -7,27 +7,30 @@
 //! does, so a body that reads either gets the event's value.
 
 use std::path::Path;
+use std::process::Command;
 
 use crate::pre_push_checks::repository::Repository;
 use crate::restart::{bounded, executable};
 
 use super::children::{LIMIT, decoded, first, on_path};
-use super::workflow::{BASE_REF, REPO, Workflow};
-use super::{Scratch, diff_body, directory, read};
+use super::workflow::{BASE_REF, REPO, Workflow, only};
+use super::{Scratch, directory, read, shell_text};
 
 /// The `gh` stand-in answers the two calls of the diff step by asking git in the repository that
-/// `$HISTORY` names: for `api <repository>/git/ref/heads/<name> --jq .object.sha` the commit of the
-/// branch `<name>`, and for `api <repository>/compare/<base>...<head> --jq .merge_base_commit.sha` the
-/// merge base of the two commits. For any other arguments it prints nothing and exits 1.
+/// `$HISTORY` names: for `api repos/<repository>/git/ref/heads/<name> --jq .object.sha` the commit of
+/// the branch whose whole name is `<name>`, and for `api repos/<repository>/compare/<base>...<head>
+/// --jq .merge_base_commit.sha` the merge base of the two commits. For any other arguments it names
+/// them on standard error and exits 1.
 const GH: &str = "#!/bin/sh\n\
-[ \"$#\" -eq 4 ] && [ \"$1\" = api ] && [ \"$3\" = --jq ] || exit 1\n\
+refused() { echo \"gh: the stand-in answers no call of: $*\" >&2; exit 1; }\n\
+[ \"$#\" -eq 4 ] && [ \"$1\" = api ] && [ \"$3\" = --jq ] || refused \"$@\"\n\
 case \"$2 $4\" in\n\
   \"repos/$GITHUB_REPOSITORY/git/ref/heads/\"*' .object.sha')\n\
-    git -C \"$HISTORY\" rev-parse --verify --quiet \"refs/heads/${2#*/git/ref/heads/}^{commit}\" ;;\n\
+    git -C \"$HISTORY\" show-ref --verify --hash \"refs/heads/${2#*/git/ref/heads/}\" ;;\n\
   \"repos/$GITHUB_REPOSITORY/compare/\"*...*' .merge_base_commit.sha')\n\
     pair=${2#*/compare/}\n\
     git -C \"$HISTORY\" merge-base \"${pair%%...*}\" \"${pair#*...}\" ;;\n\
-  *) exit 1 ;;\n\
+  *) refused \"$@\" ;;\n\
 esac\n";
 
 /// A scratch history and the commits a review of it names.
@@ -47,9 +50,6 @@ struct History {
 
 fn history() -> History {
     let repository = Repository::new("review-own-change");
-    // The code host serves a commit by its id. A repository on disk serves the tips of its refs alone
-    // until this setting stands, and the event's base commit is the tip of no branch here.
-    repository.git(&["config", "uploadpack.allowAnySHA1InWant", "true"]);
     let event_base = repository.commit(&[("base.txt", "base\n")]);
     repository.git(&["checkout", "-q", "-b", "landed"]);
     let landed = repository.commit(&[("landed.txt", "landed\n")]);
@@ -95,26 +95,28 @@ impl Review {
     }
 }
 
-/// `git` runs `git args` in `directory` with the environment of the history's repository.
-///
-/// # Panics
-///
-/// `git` panics where the command cannot start or fails.
-fn git(history: &History, directory: &Path, args: &[&str]) {
-    let mut command = history.repository.command("git");
-    let output = command.current_dir(directory).args(args).output();
-    let output = output.expect("git starts");
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+/// `committed_body` cuts the diff step's body from the committed workflow by the step's first line
+/// and compares no line of the workflow with the frame. The contract cases hold the step's keys; this
+/// case judges what the body does, so it reaches its own assertions on a body that reads other
+/// variables than the frame's keys pass.
+fn committed_body() -> String {
+    let lines = Workflow::read().lines;
+    let first = only(&lines, "      - name: Diff of the reviewed commits");
+    let behind = lines[first + 1..].iter();
+    let behind = behind.take_while(|line| !line.starts_with("      - "));
+    let step: Vec<&str> = std::iter::once(&lines[first])
+        .chain(behind)
+        .map(String::as_str)
+        .collect();
+    shell_text(&step.join("\n"))
 }
 
 /// `reviewed` checks `head` out one commit deep from the history, as the workflow's checkout step
 /// does, and runs the committed body of the diff step there as `bash --noprofile --norc -eo pipefail
 /// -c <body>`, with the `gh` stand-in first on `PATH` and the step's variables set for an event whose
-/// base commit is `event_base` and whose base ref is `BASE_REF`.
+/// base commit is `event_base` and whose base ref is `BASE_REF`. The child gets `PATH`, the Git
+/// variables of the history's repository and the step's variables, and no other variable of the test
+/// process.
 ///
 /// # Panics
 ///
@@ -127,28 +129,29 @@ fn reviewed(history: &History, head: &str) -> Review {
     executable(&binaries.join("gh"), GH);
     let path = on_path(&binaries);
     first(&binaries, &path, "gh");
+    let repository = &history.repository;
     let checkout = root.join("checkout");
-    let origin = history.repository.top.to_str();
-    let origin = origin.expect("the scratch root's path is UTF-8");
-    git(history, root, &["init", "-q", "--template=", "checkout"]);
+    let text = |path: &Path| path.to_str().map(str::to_owned);
+    let origin = text(&repository.top).expect("the history's path is UTF-8");
+    let at = text(&checkout).expect("the checkout's path is UTF-8");
+    repository.git(&["init", "-q", "--template=", &at]);
     // The step writes `info/attributes`, and a repository made from no template holds no `info`.
     directory(&checkout.join(".git/info"));
-    git(history, &checkout, &["remote", "add", "origin", origin]);
-    git(
-        history,
-        &checkout,
-        &["fetch", "-q", "--depth=1", "origin", head],
-    );
-    git(
-        history,
-        &checkout,
-        &["checkout", "-q", "--detach", "FETCH_HEAD"],
-    );
-    let body = diff_body(&Workflow::read());
-    let mut command = history.repository.command("bash");
+    repository.git(&["-C", &at, "remote", "add", "origin", &origin]);
+    repository.git(&["-C", &at, "fetch", "-q", "--depth=1", "origin", head]);
+    repository.git(&["-C", &at, "checkout", "-q", "--detach", "FETCH_HEAD"]);
+    let isolated = repository.command("git");
+    let git = isolated.get_envs().filter_map(|(name, value)| {
+        let kept = name.as_encoded_bytes().starts_with(b"GIT_");
+        value.filter(|_| kept).map(|value| (name, value))
+    });
+    let mut command = Command::new("bash");
     command
-        .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", &body])
+        .args(["--noprofile", "--norc", "-eo", "pipefail", "-c"])
+        .arg(committed_body())
         .current_dir(&checkout)
+        .env_clear()
+        .envs(git)
         .env("PATH", path)
         .env("GH_TOKEN", "token")
         .env("GITHUB_REPOSITORY", REPO)
@@ -157,7 +160,7 @@ fn reviewed(history: &History, head: &str) -> Review {
         .env("BASE_REF", BASE_REF)
         .env("HEAD_SHA", head)
         .env("RUNNER_TEMP", root)
-        .env("HISTORY", &history.repository.top);
+        .env("HISTORY", &repository.top);
     let run = decoded(bounded(command, LIMIT));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     Review(scratch)
@@ -188,13 +191,13 @@ fn the_diff_holds_the_heads_own_change_whatever_commit_the_event_names_as_its_ba
 
     let review = reviewed(&history, &history.alone);
     let repository = &history.repository;
-    let today = repository.git(&["merge-base", &history.event_base, &history.alone]);
+    let event_merge_base = repository.git(&["merge-base", &history.event_base, &history.alone]);
     assert_eq!(review.files(), [own(), own()]);
     for (file, mut diff) in [
         ("pr.diffstat", vec!["diff", "--stat"]),
         ("pr.diff", vec!["diff"]),
     ] {
-        diff.extend([today.as_str(), history.alone.as_str()]);
+        diff.extend([event_merge_base.as_str(), history.alone.as_str()]);
         assert_eq!(
             review.held(file).trim(),
             repository.git(&diff),
@@ -203,7 +206,7 @@ fn the_diff_holds_the_heads_own_change_whatever_commit_the_event_names_as_its_ba
     }
     assert_eq!(
         ids(&review),
-        [line(&history.tip), line(&today)],
+        [line(&history.tip), line(&event_merge_base)],
         "the tip of the base branch and the merge base, for the head that merged nothing"
     );
 }
